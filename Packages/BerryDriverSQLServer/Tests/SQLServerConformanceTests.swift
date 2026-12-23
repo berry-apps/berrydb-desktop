@@ -10,14 +10,12 @@ import Testing
 ///
 /// `.serialized`: FreeTDS DB-Library's error/message handlers are
 /// process-global C function pointers (see `SQLServerRuntime`'s doc
-/// comment) — Swift Testing runs `@Test`s within a suite CONCURRENTLY by
-/// default, and a first attempt at that here produced an unexplained abrupt
-/// process exit partway through the run (no final summary line, no crash
-/// report captured), consistent with DB-Library not tolerating truly
-/// concurrent multi-connection use despite being documented as safe for
-/// "one thread per DBPROCESS." Same shared-global-state reasoning this
-/// project already applies elsewhere (`WorkspaceKeyValueTests`,
-/// `WorkspaceGraphTests`).
+/// comment), and Swift Testing runs the tests of a suite concurrently by
+/// default. A first run that way ended the test process without a summary or
+/// a crash report. That is what DB-Library's default error handler does when a
+/// login fails or a connection is lost, and it was the one in effect until the
+/// driver installed its own after `dbinit()`; which login or connection it was
+/// is not known. Running these tests concurrently has not been tried since.
 @Suite("SQL Server driver conformance", .enabled(if: TestServer.sqlServer != nil), .serialized)
 struct SQLServerConformanceTests {
     private var harness: DriverConformance {
@@ -128,6 +126,22 @@ struct SQLServerConformanceTests {
         #expect(row[0] == .int(Int64(SQLServerTextSize.whole.bytes)))
         #expect(row[1].displayString?.count == 100_000)
         #expect(row[2].displayString?.count == 100_000)
+        await connection.close()
+    }
+
+    /// `datetime` counts 1/300 s and the server prints it with three digits,
+    /// .003 and .007 for one and two of them. A value read as 0.00333 s would
+    /// be exported with digits `datetime` does not take back.
+    @Test func datetimeIsReadInMilliseconds() async throws {
+        let connection = try await harness.makeConnection()
+        let times = ["00.000", "00.003", "00.007", "59.997"].map { "2024-03-10T23:30:\($0)" }
+        let columns = times.map { "CAST('\($0)' AS DATETIME), CONVERT(VARCHAR(23), CAST('\($0)' AS DATETIME), 126)" }
+        let read = try await run(connection.execute("SELECT " + columns.joined(separator: ", ")))
+        let row = try #require(read.rows.first)
+        for (index, time) in times.enumerated() {
+            #expect(row[2 * index].displayString == time + "Z")
+            #expect(row[2 * index + 1].displayString?.hasPrefix(time.prefix(19)) == true)
+        }
         await connection.close()
     }
 

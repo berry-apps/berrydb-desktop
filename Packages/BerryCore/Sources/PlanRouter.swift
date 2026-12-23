@@ -5,14 +5,22 @@ import Foundation
 /// own, so that a plan neither waits for the user's statements, nor runs in
 /// the user's transaction, nor is ended by a cancel meant for them.
 ///
-/// `capture` is the entry for a plan that a session asks for. Where the plan
-/// is made depends on what the session's own connection holds, which is read
-/// from `SessionStateTracker` and from the connection's last announcements.
+/// `capture` is the entry for a plan that the user asks for. Two others make
+/// a plan on a connection of its own or not at all: `captureInBackground` for
+/// a plan nobody asked for, and `captureAside` for the plan stored with a run
+/// that has ended. Where a plan is made depends on
+/// what the session's own connection holds, which is read from
+/// `SessionStateTracker` and from the connection's last announcements.
 /// Nothing is sent to that connection to find out.
 public struct PlanRouter: Sendable {
     /// Where a plan is made.
     enum Place: Sendable, Equatable {
         case ownConnection
+        case side(SidePlace)
+    }
+
+    /// Which connection other than the session's own makes a plan.
+    enum SidePlace: Sendable, Equatable {
         /// The session's connection of `ReadOnlyConnections`.
         case readOnly
         /// The session's connection of `PlanConnections`, in `database` when
@@ -28,7 +36,19 @@ public struct PlanRouter: Sendable {
 
     /// How long a plan on the read-only connection may take. The user can
     /// stop it earlier; the bound ends one that nobody waits for any longer.
+    ///
+    /// Only PostgreSQL ends a plan at the bound. The MySQL driver sets a time
+    /// limit on a SELECT but not on an EXPLAIN, although MySQL and MariaDB
+    /// can run a subquery to plan the statement around it, and SQLite has no
+    /// time limit.
     static let timeout: Duration = .seconds(60)
+    /// The same for a plan nobody asked for. It is made on the connection
+    /// that Explain in the editor uses, which can wait behind it, and nobody
+    /// can stop it.
+    static let backgroundTimeout: Duration = .seconds(10)
+    /// The same for each request of `captureAside`, whose caller waits for it
+    /// with a save.
+    static let asideTimeout: Duration = .seconds(15)
 
     public init() {
         self.init(readOnly: ReadOnlyConnections(purpose: .plan), plain: PlanConnections())
@@ -74,35 +94,144 @@ public struct PlanRouter: Sendable {
     public func capture(
         _ steps: PlanSteps, on session: Session, authorization: WriteAuthorization? = nil
     ) async throws -> RawPlan {
-        let place = try self.place(for: steps, on: session)
-        do {
-            switch place {
-            case .ownConnection:
-                break
-            case .readOnly:
-                return try await captureReadOnly(steps, on: session, authorization: authorization)
-            case .plain(let database):
-                return try await plain.withLease(for: session) { connection in
-                    try await QueryService.capturePlan(
-                        steps, of: session, onSide: connection, database: database, authorization: authorization
-                    )
-                }
+        if case .side(let place) = try place(for: steps, on: session) {
+            do {
+                return try await capture(
+                    steps, on: session, at: place, timeout: Self.timeout, authorization: authorization
+                )
+            } catch let error where Self.neverAsked(error) {
+                // The session's own connection is asked below.
             }
-        } catch let error where Self.neverAsked(error) {
-            // The session's own connection is asked below.
         }
         return try await QueryService.capturePlan(steps, on: session, authorization: authorization)
     }
 
+    /// The plan of a statement that nobody asked for, made on a connection
+    /// of its own or not at all: the session's connection is sent nothing,
+    /// and nobody is asked to approve anything.
+    ///
+    /// A changed setting of the session, such as `enable_seqscan`, does not
+    /// keep the plan from being made. The statement comes from the history
+    /// and ran under the settings of its own time, which are not known.
+    ///
+    /// Throws `SidePlanRefused` where another connection is not to be had or
+    /// not to be asked, and `CancellationError` when the caller was cancelled
+    /// or the session was closed here. Any other error is about this one
+    /// statement; `DriverError.cancelled` is among them, since a driver
+    /// reports a plan that took too long with it.
+    public func captureInBackground(_ steps: PlanSteps, on session: Session) async throws -> RawPlan {
+        do {
+            let place = try sidePlace(for: steps, on: session, mindingSettings: false)
+            return try await capture(
+                steps, on: session, at: place, timeout: Self.backgroundTimeout, isBackground: true
+            )
+        } catch {
+            throw Self.asRefusal(error)
+        }
+    }
+
+    /// The plan of a statement that already ran on the session, never made on
+    /// the session's own connection, and whether it was measured. `rowLimit`
+    /// is the automatic row limit the statement ran with, so that the plan is
+    /// of the text that ran.
+    ///
+    /// Measuring runs the statement again. It is done only for a text proven
+    /// to be a read, on the connection the server itself keeps read-only,
+    /// since a function the text calls can still write; off production; and
+    /// when `mayMeasure` says the run may be repeated. A failed measurement,
+    /// as on MariaDB, which has no `EXPLAIN ANALYZE`, is followed by one
+    /// request for the forecast.
+    ///
+    /// MySQL and MariaDB plan a write only on a connection that can write,
+    /// and MySQL can call a stored function while it plans
+    /// (https://dev.mysql.com/doc/refman/8.4/en/derived-tables.html), so a
+    /// write has no plan there.
+    ///
+    /// Throws as `captureInBackground` does, and nobody is asked to approve
+    /// anything here either. A changed setting refuses the plan too, because
+    /// the statement ran under it.
+    package func captureAside(
+        of statement: String, rowLimit: Int?, mayMeasure: Bool, on session: Session
+    ) async throws -> (plan: RawPlan, kind: PlanKind) {
+        let text = QueryService.applyAutoLimitIfNeeded(statement, dialect: session.dialect, limit: rowLimit)
+        let estimate = try QueryService.planSteps(for: text, on: session)
+        do {
+            let place = try sidePlace(for: estimate, on: session, mindingSettings: true)
+            if session.config.driver == .mysql, place != .readOnly { throw SidePlanRefused.statement }
+            if mayMeasure, place == .readOnly, let measured = Self.measuredSteps(for: text, on: session),
+               let plan = try await measure(measured, on: session) {
+                return (plan, .actual)
+            }
+            let plan = try await capture(
+                estimate, on: session, at: place, timeout: Self.asideTimeout, isBackground: true
+            )
+            return (plan, .estimated)
+        } catch {
+            throw Self.asRefusal(error)
+        }
+    }
+
+    /// The request that has the server run `text` and measure it. Nil where
+    /// the statement must not run a second time.
+    private static func measuredSteps(for text: String, on session: Session) -> PlanSteps? {
+        guard !session.isProduction, session.dialect.planSupport.actualForReads else { return nil }
+        let driver = session.config.driver
+        guard SQLReadProof.isPortablyReadOnly(text, driver: driver) else { return nil }
+        guard let steps = try? QueryService.planSteps(for: text, kind: .actual, on: session) else { return nil }
+        guard DangerGuard.classify(steps.plan, driver: driver).allSatisfy({ $0.effect == .read }) else { return nil }
+        return steps
+    }
+
+    /// The measured plan, or nil when the server gave none and may still give
+    /// a forecast. `DriverError.cancelled` alone does not end the capture:
+    /// drivers report a statement that took too long with it.
+    private func measure(_ steps: PlanSteps, on session: Session) async throws -> RawPlan? {
+        do {
+            return try await capture(
+                steps, on: session, at: .readOnly, timeout: Self.asideTimeout, isBackground: true
+            )
+        } catch let error where error is CancellationError || Self.neverAsked(error) {
+            throw error
+        } catch {
+            try Task.checkCancellation()
+            return nil
+        }
+    }
+
+    /// Makes the plan at `place` and nowhere else. `timeout` goes to the
+    /// read-only connection only, where not every engine enforces it (see
+    /// `Self.timeout`). An error for which `neverAsked` is true means that no
+    /// connection was there to send the request on.
+    private func capture(
+        _ steps: PlanSteps, on session: Session, at place: SidePlace, timeout: Duration,
+        authorization: WriteAuthorization? = nil, isBackground: Bool = false
+    ) async throws -> RawPlan {
+        switch place {
+        case .readOnly:
+            return try await captureReadOnly(
+                steps, on: session, timeout: timeout, authorization: authorization, isBackground: isBackground
+            )
+        case .plain(let database):
+            return try await plain.withLease(for: session) { connection in
+                try await QueryService.capturePlan(
+                    steps, of: session, onSide: connection, database: database, authorization: authorization,
+                    isBackground: isBackground
+                )
+            }
+        }
+    }
+
     private func captureReadOnly(
-        _ steps: PlanSteps, on session: Session, authorization: WriteAuthorization?
+        _ steps: PlanSteps, on session: Session, timeout: Duration, authorization: WriteAuthorization?,
+        isBackground: Bool
     ) async throws -> RawPlan {
         let lease = try await readOnly.lease(for: session)
         do {
             try Task.checkCancellation()
             let plan = try await QueryService.capturePlan(
                 steps, on: session,
-                via: { lease.connection.executeReadOnly($0, timeout: Self.timeout) }, authorization: authorization
+                via: { lease.connection.executeReadOnly($0, timeout: timeout) }, authorization: authorization,
+                isBackground: isBackground
             )
             await lease.finish(failed: false)
             return plan
@@ -118,46 +247,68 @@ public struct PlanRouter: Sendable {
         error is ReadOnlyConnectionUnavailable || error is PlanConnectionUnavailable
     }
 
+    /// `error` as the `SidePlanRefused` it means to a caller that has no
+    /// other connection to turn to, and any other error as it is.
+    private static func asRefusal(_ error: any Error) -> any Error {
+        if error is PlanRefusedOnSessionState { return SidePlanRefused.sessionState }
+        return neverAsked(error) ? SidePlanRefused.noConnection : error
+    }
+
     // MARK: - Where a plan is made
 
+    /// Where `capture` has the plan made first.
     func place(for steps: PlanSteps, on session: Session) throws -> Place {
-        if steps.switchesSession { return try placeOfSwitching(session) }
-        let state = tracker.state(for: session.id)
-        if state.isHiddenFromOtherConnections || tracker.hasChangedSettings(sessionID: session.id) {
+        do {
+            return .side(try sidePlace(for: steps, on: session, mindingSettings: true))
+        } catch is SidePlanRefused {
             return .ownConnection
         }
+    }
+
+    /// The connection other than the session's own that gives the plan the
+    /// session's own would give. Throws `SidePlanRefused` when there is none,
+    /// for a reason of the session before one of the statement, and
+    /// `PlanRefusedOnSessionState` when SQL Server's session must not be
+    /// asked for a plan either. `mindingSettings` refuses also a session
+    /// whose changed settings can change the plan.
+    func sidePlace(for steps: PlanSteps, on session: Session, mindingSettings: Bool) throws -> SidePlace {
+        if steps.switchesSession { return try sidePlaceOfSwitching(session, mindingSettings: mindingSettings) }
+        if tracker.state(for: session.id).isHiddenFromOtherConnections { throw SidePlanRefused.sessionState }
+        if mindingSettings, tracker.hasChangedSettings(sessionID: session.id) { throw SidePlanRefused.sessionState }
         let driver = session.config.driver
+        if let database = session.requiredDatabase, database != session.config.database {
+            throw SidePlanRefused.noConnection
+        }
+        if driver == .sqlite, Self.isPrivateDatabase(session.config.filePath) { throw SidePlanRefused.noConnection }
         // An ANALYZE typed in front of the statement. The write gate reads
         // that as the statement alone, so it lets a SELECT through.
-        if Self.mayRunStatement(steps.plan, driver: driver) { return .ownConnection }
+        if Self.mayRunStatement(steps.plan, driver: driver) { throw SidePlanRefused.statement }
         // A request that plans nothing or that the write gate asks about.
         guard DangerGuard.classify(steps.plan, driver: driver).allSatisfy({ $0.effect == .read }) else {
-            return .ownConnection
+            throw SidePlanRefused.statement
         }
-        if let database = session.requiredDatabase, database != session.config.database { return .ownConnection }
-        if driver == .sqlite, Self.isPrivateDatabase(session.config.filePath) { return .ownConnection }
         guard ReadOnlyConnections.supports(session) else { return .plain(database: nil) }
         guard driver == .mysql else { return .readOnly }
         // The read-only connection refuses a text with an executable comment
         // (`ReadOnlyAllowlist`), and what is in it depends on the server.
-        if ExecutableComment.mayOccur(in: steps.plan) { return .ownConnection }
+        if ExecutableComment.mayOccur(in: steps.plan) { throw SidePlanRefused.statement }
         return Self.plansWrite(steps.plan) ? .plain(database: nil) : .readOnly
     }
 
     /// For a request that makes the session answer with plans.
-    private func placeOfSwitching(_ session: Session) throws -> Place {
+    private func sidePlaceOfSwitching(_ session: Session, mindingSettings: Bool) throws -> SidePlace {
         // An import or edits of the app's own, whose transaction the user
-        // cannot end. The session's connection makes the plan after it, and
-        // what the session holds is looked at then.
-        if tracker.openTransactionOrigin(for: session.id) == .scope { return .ownConnection }
+        // cannot end. In `capture` the session's connection makes the plan
+        // after it, and what the session holds is looked at then.
+        if tracker.openTransactionOrigin(for: session.id) == .scope { throw SidePlanRefused.sessionState }
         try QueryService.refuseStateHeld(in: tracker, sessionID: session.id)
         // A setting such as FORCEPLAN or a login changed with EXECUTE AS can
         // change the plan, and is not on another connection.
-        if tracker.hasChangedSettings(sessionID: session.id) { return .ownConnection }
+        if mindingSettings, tracker.hasChangedSettings(sessionID: session.id) { throw SidePlanRefused.sessionState }
         guard let database = (session.connection as? any CurrentDatabaseAnnouncing)?.announcedDatabase else {
-            return .ownConnection
+            throw SidePlanRefused.noConnection
         }
-        if let required = session.requiredDatabase, required != database { return .ownConnection }
+        if let required = session.requiredDatabase, required != database { throw SidePlanRefused.noConnection }
         return .plain(database: database)
     }
 
@@ -196,6 +347,19 @@ public struct PlanRouter: Sendable {
             }
         }
     }
+}
+
+/// Why a plan was not made on a connection other than the session's own, for
+/// a caller that has it made there or not at all. Nothing was sent.
+public enum SidePlanRefused: Error, Sendable, Equatable {
+    /// The session holds a transaction or state that another connection does
+    /// not see.
+    case sessionState
+    /// This text may do more than plan, or only the session's connection can
+    /// plan it.
+    case statement
+    /// No other connection to the session's database can be had.
+    case noConnection
 }
 
 /// The plan connection could not be opened, or not brought to the session's

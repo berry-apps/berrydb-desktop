@@ -48,6 +48,42 @@ struct QueryReplayComparatorTests {
         #expect(QueryReplayComparator.compareLatestTwo([snapshot(1, at: Date())]) == nil)
     }
 
+    private func plans(
+        _ earlier: (json: String?, kind: ReplayPlanKind?), _ later: (json: String?, kind: ReplayPlanKind?)
+    ) -> QueryReplayComparator.PlanComparability {
+        let snapshots = [earlier, later].map { plan in
+            QueryReplaySnapshotRecord(
+                profileID: UUID(), queryHash: "h", sql: "SELECT 1", ts: Date(), durationMS: 1,
+                planJSON: plan.json, planKind: plan.kind
+            )
+        }
+        return QueryReplayComparator.compare(earlier: snapshots[0], later: snapshots[1]).plans
+    }
+
+    @Test func doesNotCompareActualWithEstimated() {
+        #expect(plans(("[]", .actual), ("[]", .estimated)) == .notComparable)
+        #expect(plans(("[]", .estimated), ("[]", .actual)) == .notComparable)
+    }
+
+    @Test func doesNotComparePlansOfUnknownKind() {
+        #expect(plans(("[]", nil), ("[]", .actual)) == .notComparable)
+        #expect(plans(("[]", .estimated), ("[]", nil)) == .notComparable)
+        // Both were saved before the kind was recorded, perhaps on engines
+        // that gave different kinds.
+        #expect(plans(("[]", nil), ("[]", nil)) == .notComparable)
+    }
+
+    @Test func comparesPlansOfOneKind() {
+        #expect(plans(("[]", .actual), ("[]", .actual)) == .comparable(.actual))
+        #expect(plans(("[]", .estimated), ("[]", .estimated)) == .comparable(.estimated))
+    }
+
+    @Test func reportsAMissingPlan() {
+        #expect(plans((nil, nil), ("[]", .actual)) == .missing)
+        #expect(plans(("[]", nil), (nil, nil)) == .missing)
+        #expect(plans((nil, nil), (nil, nil)) == .missing)
+    }
+
     @Test func zeroEarlierDurationHasNoPercentChange() {
         let comparison = QueryReplayComparator.compare(
             earlier: snapshot(0, at: Date(timeIntervalSince1970: 1000)),

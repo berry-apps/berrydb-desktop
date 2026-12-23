@@ -14,7 +14,14 @@ import NIOPosix
 /// nothing.
 ///
 /// A statement runs until it is killed or `endStatements()` is called; one
-/// whose text holds the word `short` ends at once.
+/// whose text holds the word `short` ends at once. One whose text holds the
+/// word `many` returns `manyRows` rows of an `id`, counted from 1, and a
+/// text of 100 characters, written as fast as the client takes them. One of
+/// `longRow(payload:interrupted:)` ends at once, with rows.
+///
+/// A payload of 0xFFFFFF bytes or more travels in several packets, both ways
+/// (https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_basic_packets.html).
+/// The stub refuses packets out of order with error 1156 as MySQL does.
 public final class MySQLStatementStubServer: Sendable {
     public enum Stage: Hashable, Sendable {
         /// The server has the statement and prepares it. The session is
@@ -43,8 +50,45 @@ public final class MySQLStatementStubServer: Sendable {
         public var kills = 0
         /// Statements a KILL ended.
         public var killed = 0
+        /// Rows of `many` statements written so far, which the client may not
+        /// have read yet.
+        public var rowsWritten = 0
+        /// Prepared statements the client closed, which MySQLNIO does once
+        /// it has read a statement's answer to its end.
+        public var statementsClosed = 0
         /// How many commands each stage has held so far.
         public var held: [Stage: Int] = [:]
+        /// The length of the last COM_STMT_EXECUTE, which carries the bound
+        /// values.
+        public var lastExecuteLength = 0
+        /// Commands refused because their packets were out of order.
+        public var outOfOrder = 0
+    }
+
+    /// A statement answered with two rows of one text column. The packet
+    /// payload of the first is exactly `length` bytes long and holds
+    /// `longValue(length:)`; the second holds `after`. An `interrupted` one
+    /// ends as a KILL ends it, with error 1317.
+    public static func longRow(payload length: Int, interrupted: Bool = false) -> String {
+        "\(StubSession.longRowPrefix)\(length)\(interrupted ? StubSession.interruptedSuffix : "")"
+    }
+
+    /// The first `length` bytes of a text that repeats every 31 bytes, so a
+    /// piece that is missing, doubled or out of place shows.
+    public static func longValue(length: Int) -> String {
+        let period = "0123456789abcdefghijklmnopqrstu"
+        let whole = ByteBuffer(string: String(repeating: period, count: length / period.utf8.count + 1))
+        return whole.getString(at: 0, length: length)!
+    }
+
+    /// The length of the value in the first row of
+    /// `longRow(payload:interrupted:)`, which is shorter than the payload by
+    /// what frames it: its own length in front, 4 bytes or 9 from 2^24 on
+    /// (https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_basic_dt_integers.html),
+    /// and in a prepared statement's row a zero and the bitmap of NULLs.
+    public static func longValueLength(payload: Int, asText: Bool) -> Int {
+        let rest = payload - (asText ? 0 : 2)
+        return rest - 4 < 1 << 24 ? rest - 4 : rest - 9
     }
 
     public let port: Int
@@ -53,10 +97,15 @@ public final class MySQLStatementStubServer: Sendable {
 
     /// With `refusesPrepare` every prepare fails with error 1295, as for a
     /// statement the prepared-statement protocol does not support.
-    public init(refusesPrepare: Bool = false) async throws {
+    /// `maxAllowedPacket` is only what the server says when asked.
+    public init(
+        refusesPrepare: Bool = false, manyRows: Int = 0, maxAllowedPacket: Int = 64 << 20
+    ) async throws {
         // One loop for every connection, so the model needs no lock.
         let loop = MultiThreadedEventLoopGroup.singleton.next()
-        let model = StubModel(loop: loop, refusesPrepare: refusesPrepare)
+        let model = StubModel(
+            loop: loop, refusesPrepare: refusesPrepare, manyRows: manyRows,
+            maxAllowedPacket: maxAllowedPacket)
         self.model = model
         channel = try await ServerBootstrap(group: loop)
             .childChannelInitializer { channel in
@@ -121,6 +170,8 @@ public final class MySQLStatementStubServer: Sendable {
 private final class StubModel: @unchecked Sendable {
     let loop: EventLoop
     let refusesPrepare: Bool
+    let manyRows: Int
+    let maxAllowedPacket: Int
     var observed = MySQLStatementStubServer.Observed()
     var loginsToRefuse = 0
     private var draining = false
@@ -128,9 +179,11 @@ private final class StubModel: @unchecked Sendable {
     private var sessions: [Int: StubSession] = [:]
     private var lastID = 0
 
-    init(loop: EventLoop, refusesPrepare: Bool) {
+    init(loop: EventLoop, refusesPrepare: Bool, manyRows: Int, maxAllowedPacket: Int) {
         self.loop = loop
         self.refusesPrepare = refusesPrepare
+        self.manyRows = manyRows
+        self.maxAllowedPacket = maxAllowedPacket
     }
 
     func open(_ session: StubSession) -> Int {
@@ -183,11 +236,17 @@ private final class StubSession: ChannelInboundHandler {
     private var id = 0
     private var channel: Channel?
     private var buffered = ByteBuffer()
+    /// The parts of a command that arrived so far, and the number the next
+    /// one must have.
+    private var received: ByteBuffer?
+    private var nextNumber: UInt8 = 0
     private var loggedIn = false
     private var preparedText = ""
     /// The text the process list shows; nil while the session is idle.
     private(set) var listed: String?
     private var executing = false
+    /// The last `id` written of a `many` statement; nil for any other.
+    private var lastRow: Int?
 
     init(model: StubModel) { self.model = model }
 
@@ -215,9 +274,32 @@ private final class StubSession: ChannelInboundHandler {
             let length = Int(header & 0xFF_FFFF)
             guard buffered.readableBytes >= 4 + length else { return }
             buffered.moveReaderIndex(forwardBy: 4)
-            var payload = buffered.readSlice(length: length)!
-            if loggedIn { command(&payload) } else { login() }
+            let part = buffered.readSlice(length: length)!
+            if loggedIn { receive(part, number: UInt8(header >> 24)) } else { login() }
         }
+    }
+
+    /// The first packet of a command has the number 0, and one of 0xFFFFFF
+    /// bytes is not the last.
+    private func receive(_ part: ByteBuffer, number: UInt8) {
+        guard number == nextNumber else {
+            model.observed.outOfOrder += 1
+            received = nil
+            nextNumber = 0
+            return send([Self.error(1156, "Got packets out of order")])
+        }
+        let isLast = part.readableBytes < Self.longestPacket
+        var part = part
+        var payload = received ?? ByteBuffer()
+        received = nil
+        payload.writeBuffer(&part)
+        guard isLast else {
+            received = payload
+            nextNumber = number &+ 1
+            return
+        }
+        nextNumber = 0
+        command(&payload)
     }
 
     private func login() {
@@ -239,7 +321,10 @@ private final class StubSession: ChannelInboundHandler {
         case 0x01: channel?.close(promise: nil)
         case 0x03: query(payload.readString(length: payload.readableBytes) ?? "")
         case 0x16: prepare(payload.readString(length: payload.readableBytes) ?? "")
-        case 0x17: execute(preparedText)
+        case 0x17:
+            model.observed.lastExecuteLength = payload.readableBytes + 1
+            execute(preparedText, asText: false)
+        case 0x19: model.observed.statementsClosed += 1
         default: break
         }
     }
@@ -259,27 +344,61 @@ private final class StubSession: ChannelInboundHandler {
         }
     }
 
-    private func execute(_ sql: String) {
+    private func execute(_ sql: String, asText: Bool) {
         model.reach(.execute) { [self] in
             model.observed.executed.append(sql)
+            if sql.hasPrefix(Self.longRowPrefix) {
+                let interrupted = sql.hasSuffix(Self.interruptedSuffix)
+                let digits = sql.dropFirst(Self.longRowPrefix.count).prefix(while: \.isNumber)
+                return send(Self.longRow(payload: Int(digits)!, asText: asText, interrupted: interrupted))
+            }
             listed = sql
             executing = true
+            // Not searched for in a long statement, as in `query`: the search
+            // would hold the event loop, which every test shares.
+            if sql.utf8.count < Self.longestSearched, sql.contains("many") {
+                lastRow = 0
+                send([[2], Self.column("id", type: 0x03, characterSet: 63), Self.column("filler")])
+                writeRows()
+            }
             if model.endsAtOnce(sql) { endStatement() }
         }
     }
 
-    func endStatement() { finish(with: Self.ok) }
+    func channelWritabilityChanged(context: ChannelHandlerContext) {
+        writeRows()
+        context.fireChannelWritabilityChanged()
+    }
 
-    private func finish(with answer: [UInt8]) {
+    /// Writes rows until the client stops taking them, and the end of the
+    /// result after the last one.
+    private func writeRows() {
+        while executing, let last = lastRow, let channel, channel.isWritable {
+            let next = min(last + 200, model.manyRows)
+            model.observed.rowsWritten += next - last
+            lastRow = next
+            let rows = (last..<next).map { Self.binaryRow($0 + 1) }
+            // With the last rows, so that a client can read both at once.
+            if next == model.manyRows { finish(with: rows + [Self.endOfRows]) } else { send(rows) }
+        }
+    }
+
+    func endStatement() { finish(with: [lastRow == nil ? Self.ok : Self.endOfRows]) }
+
+    private func finish(with answer: [[UInt8]]) {
         guard executing else { return }
         executing = false
         listed = nil
-        send([answer])
+        lastRow = nil
+        send(answer)
     }
 
     /// The statements the driver sends as text on its own behalf, and any
     /// other text as a statement to run.
     private func query(_ sql: String) {
+        // Not searched for the driver's own texts, which are short: that takes
+        // a second for a statement of 32 MB in a debug build.
+        guard sql.utf8.count < Self.longestSearched else { return execute(sql, asText: true) }
         if sql.contains("CONNECTION_ID()") {
             send(Self.row(String(id)))
         } else if sql.contains("PROCESSLIST") {
@@ -290,7 +409,7 @@ private final class StubSession: ChannelInboundHandler {
             model.reach(.kill) { [self] in
                 if let target = target(of: sql), target.executing {
                     model.observed.killed += 1
-                    target.finish(with: Self.error(1317, "Query execution was interrupted"))
+                    target.finish(with: [Self.error(1317, "Query execution was interrupted")])
                 }
                 send([Self.ok])
             }
@@ -298,10 +417,12 @@ private final class StubSession: ChannelInboundHandler {
             model.reach(.currentDatabase) { [self] in send(Self.row("berry")) }
         } else if sql == "SELECT VERSION()" {
             send(Self.row("8.4.13"))
+        } else if sql == "SELECT @@max_allowed_packet" {
+            send(Self.row(String(model.maxAllowedPacket)))
         } else if ["SET ", "START ", "COMMIT", "ROLLBACK"].contains(where: sql.hasPrefix) {
             send([Self.ok])
         } else {
-            execute(sql)
+            execute(sql, asText: true)
         }
     }
 
@@ -311,16 +432,25 @@ private final class StubSession: ChannelInboundHandler {
     }
 
     /// Writes `payloads` as packets numbered from `sequence`, which is 1 for
-    /// the answer to a command.
+    /// the answer to a command. One of 0xFFFFFF bytes or more takes several,
+    /// the last of them shorter than that and empty when nothing is left.
     private func send(_ payloads: [[UInt8]], from sequence: UInt8 = 1) {
         guard let channel else { return }
         var buffer = channel.allocator.buffer(capacity: 256)
-        for (index, payload) in payloads.enumerated() {
-            // The length takes the low three bytes, the packet's number the
-            // fourth.
-            let number = UInt32(sequence) + UInt32(index)
-            buffer.writeInteger(UInt32(payload.count) | number << 24, endianness: .little)
-            buffer.writeBytes(payload)
+        var number = sequence
+        for payload in payloads {
+            var rest = payload[...]
+            var isLast = false
+            while !isLast {
+                let part = rest.prefix(Self.longestPacket)
+                rest = rest.dropFirst(part.count)
+                isLast = part.count < Self.longestPacket
+                // The length takes the low three bytes, the packet's number
+                // the fourth.
+                buffer.writeInteger(UInt32(part.count) | UInt32(number) << 24, endianness: .little)
+                buffer.writeBytes(part)
+                number &+= 1
+            }
         }
         channel.writeAndFlush(buffer, promise: nil)
     }
@@ -339,15 +469,56 @@ private final class StubSession: ChannelInboundHandler {
     /// EOF packet follows the row only, as with CLIENT_DEPRECATE_EOF, which
     /// is how MySQLNIO 1.10.0 reads every result.
     private static func row(_ value: String?) -> [[UInt8]] {
-        // Catalog, schema, table, original table, name and original name,
-        // each after its length, then 12 bytes: character set, length, type,
-        // flags, decimals and a filler
-        // (https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_com_query_response_text_resultset_column_definition.html).
-        var column: [UInt8] = []
-        for name in ["def", "", "", "", "id", ""] { column += text(name) }
-        column += [0x0C, 0x21, 0, 0xFF, 0, 0, 0, 0xFD, 0, 0, 0, 0, 0]
-        return [[1], column, value.map(text) ?? [0xFB], [0xFE, 0, 0, 0x02, 0x00]]
+        [[1], column("id"), value.map(text) ?? [0xFB], endOfRows]
     }
+
+    static let longRowPrefix = "SELECT long_row "
+    static let interruptedSuffix = " interrupted"
+    private static let longestPacket = 0xFF_FFFF
+    /// Bytes of a statement up to which it is searched for the words that
+    /// ask for something of the server.
+    private static let longestSearched = 10_000
+
+    /// The answer to `MySQLStatementStubServer.longRow(payload:interrupted:)`.
+    private static func longRow(payload length: Int, asText: Bool, interrupted: Bool) -> [[UInt8]] {
+        let valueLength = MySQLStatementStubServer.longValueLength(payload: length, asText: asText)
+        // The zero and the empty bitmap of NULLs of a prepared statement's
+        // row.
+        let head: [UInt8] = asText ? [] : [0, 0]
+        // The marker 0xFD goes before a length of three bytes, 0xFE before
+        // one of eight.
+        let number: [UInt8] = (0..<8).map { UInt8(truncatingIfNeeded: valueLength >> ($0 * 8)) }
+        var long = head
+        long.append(valueLength < 1 << 24 ? 0xFD : 0xFE)
+        long += valueLength < 1 << 24 ? Array(number.prefix(3)) : number
+        long += Array(MySQLStatementStubServer.longValue(length: valueLength).utf8)
+        precondition(long.count == length, "no text value makes a payload of \(length) bytes")
+        let end = interrupted ? error(1317, "Query execution was interrupted") : endOfRows
+        return [[1], column("id"), long, head + text("after"), end]
+    }
+
+    private static let endOfRows: [UInt8] = [0xFE, 0, 0, 0x02, 0x00]
+
+    /// Catalog, schema, table, original table, name and original name, each
+    /// after its length, then 12 bytes: character set, length, type, flags,
+    /// decimals and a filler
+    /// (https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_com_query_response_text_resultset_column_definition.html).
+    /// A VARCHAR in utf8mb3 unless told otherwise.
+    private static func column(_ name: String, type: UInt8 = 0xFD, characterSet: UInt8 = 0x21) -> [UInt8] {
+        var column: [UInt8] = []
+        for part in ["def", "", "", "", name, ""] { column += text(part) }
+        return column + [0x0C, characterSet, 0, 0xFF, 0, 0, 0, type, 0, 0, 0, 0, 0]
+    }
+
+    /// A row of a `many` statement in the binary protocol: a zero byte, a
+    /// bitmap with no NULL, the `id` in four bytes and the text
+    /// (https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_binary_resultset.html).
+    private static func binaryRow(_ id: Int) -> [UInt8] {
+        let number = (0..<4).map { UInt8(truncatingIfNeeded: id >> (8 * $0)) }
+        return [0, 0] + number + filler
+    }
+
+    private static let filler = text(String(repeating: "x", count: 100))
 
     /// A string after its length, for one shorter than 251 bytes.
     private static func text(_ string: String) -> [UInt8] {

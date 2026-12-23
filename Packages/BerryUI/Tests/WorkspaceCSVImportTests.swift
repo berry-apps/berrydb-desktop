@@ -132,6 +132,39 @@ struct WorkspaceCSVImportTests {
         #expect(entry(.failure(DriverError.connectionFailed(Self.value))) == "connection lost, rows imported: unknown")
     }
 
+    /// A refused file is answered in the user's words, and the log names
+    /// none of its values.
+    @Test func aShortenedBinaryValueIsRefusedByLine() async throws {
+        let (vm, session) = try workspace([])
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let message = await vm.runImport(
+            records: [CSVParser.Record(line: 2, fields: ["0x01…"])], from: CSVImporter.SourceFile(name: "people.csv"),
+            into: SchemaObject(kind: .table, name: "people", database: "public"),
+            mapping: [.init(csvIndex: 0, tableColumn: "photo", catalogType: "bytea")], batchSize: 100, presenter: nil
+        )
+        #expect(message == writeFailureMessage(CSVImporter.IncompleteBinaryValue(line: 2, column: "photo")))
+        #expect(message.contains("photo"))
+        #expect(try logged(vm) == [
+            #"CSV import of 1 rows from "people.csv" into "public.people": failed, rows imported: 0"#,
+        ])
+        #expect(try #require(session.connection as? RecordedConnection).statements.isEmpty)
+    }
+
+    @Test(arguments: ["en", "vi"])
+    func binaryValueMessagesAreTranslated(language: String) throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Resources/\(language).lproj/Localizable.strings")
+        let strings = try #require(NSDictionary(contentsOf: file) as? [String: String])
+        for key in [
+            "Nothing was pasted: a value for the binary column “%@” is not complete hexadecimal text such as 0x48656C6C6F.",
+            "A binary value is typed as complete hexadecimal text, such as 0x48656C6C6F. Nothing was changed.",
+            "The cell only names a value that cannot be shown here. Replace the whole text to set a new value. Nothing was changed.",
+            "Line %lld: the value for the binary column “%@” is not complete hexadecimal text such as 0x48656C6C6F. An export of an earlier version holds only the start of a long binary value; export the table again. Nothing was imported.",
+        ] {
+            #expect(strings[key] != nil, "\(key)")
+        }
+    }
+
     // MARK: The confirmation
 
     private func prompt(tableHoldsRows: Bool) async throws -> WritePrompt {

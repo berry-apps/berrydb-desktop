@@ -109,13 +109,13 @@ struct PlanRouterTests {
             "WITH c AS (SELECT 1) DELETE FROM t", "FORMAT=JSON UPDATE t SET a = 1",
             "SELECT * FROM t FOR UPDATE", "SELECT * FROM (SELECT * FROM t FOR UPDATE) d",
         ] {
-            #expect(try place(write, on: session) == .plain(database: nil), "\(write)")
+            #expect(try place(write, on: session) == .side(.plain(database: nil)), "\(write)")
         }
         for read in [
             "WITH c AS (SELECT 1) SELECT * FROM c", "(SELECT 1)", "SELECT * FROM (SELECT `update` FROM t) d",
             "SELECT CONCAT(REPLACE(a, 'x', 'y')) FROM t", "TABLE t",
         ] {
-            #expect(try place(read, on: session) == .readOnly, "\(read)")
+            #expect(try place(read, on: session) == .side(.readOnly), "\(read)")
         }
         // Refused there, whatever it holds.
         #expect(try place("SELECT /*!80000 1, */ 2", on: session) == .ownConnection)
@@ -124,7 +124,7 @@ struct PlanRouterTests {
     @Test func aWriteIsPlannedReadOnlyElsewhere() async throws {
         for driver in [DriverID.postgres, .sqlite] {
             let session = await PlanScript().session(driver, on: recorded(), filePath: "/data/shop.sqlite")
-            #expect(try place("DELETE FROM t", on: session) == .readOnly)
+            #expect(try place("DELETE FROM t", on: session) == .side(.readOnly))
         }
     }
 
@@ -373,6 +373,435 @@ struct PlanRouterTests {
         #expect(script.connections[0].isClosed)
         try await run("SELECT 2", on: session)
         #expect(main.batches == ["SELECT 2"])
+    }
+
+    // MARK: Plans nobody asked for
+
+    @discardableResult
+    private func captureInBackground(
+        _ statement: String, on session: Session, through router: PlanRouter
+    ) async throws -> RawPlan {
+        try await router.captureInBackground(QueryService.planSteps(for: statement, on: session), on: session)
+    }
+
+    @Test(arguments: [DriverID.postgres, .mysql, .sqlite])
+    func aBackgroundPlanIsMadeOnTheOtherConnection(driver: DriverID) async throws {
+        let main = recorded(driver), side = recorded()
+        let script = PlanScript(connections: [side])
+        let session = await script.session(driver, on: main, filePath: "/data/shop.sqlite")
+        let router = router()
+
+        let plan = try await captureInBackground("SELECT * FROM t", on: session, through: router)
+
+        #expect(plan.rows == [[.text("Seq Scan")]])
+        #expect(main.calls.isEmpty)
+        #expect(main.serverTransactionStateReads == 0)
+        #expect(main.transactionStateProbes == 0)
+        #expect(side.calls.map(\.entryPoint) == [.prepareReadOnly, .executeReadOnly])
+        #expect(side.calls.last?.timeout == PlanRouter.backgroundTimeout)
+        #expect(await router.readOnly.unfinishedLeases == 0)
+        await router.closeAll()
+    }
+
+    @Test func aBackgroundPlanOfLibSQLIsMadeOnTheOtherConnection() async throws {
+        let main = SwitchedPlanConnection()
+        let script = PlanScript()
+        let session = await script.session(.libsql, on: main)
+        let router = router()
+
+        try await captureInBackground("SELECT 1", on: session, through: router)
+
+        #expect(main.batches.isEmpty)
+        #expect(script.connections[0].batches == ["EXPLAIN QUERY PLAN SELECT 1"])
+        await router.closeAll()
+    }
+
+    /// On both pools: MySQL plans a locking read on the one that can write.
+    @Test(arguments: [
+        (DriverID.postgres, "SELECT 1"), (.mysql, "SELECT 1"), (.mysql, "SELECT * FROM t FOR UPDATE"),
+    ])
+    func aBackgroundPlanNeverFallsBackToTheSessionsConnection(driver: DriverID, statement: String) async throws {
+        let main = recorded(driver)
+        let session = await PlanScript(connections: []).session(driver, on: main)
+        let router = router()
+
+        await #expect(throws: SidePlanRefused.noConnection) {
+            try await captureInBackground(statement, on: session, through: router)
+        }
+
+        #expect(main.calls.isEmpty)
+        await router.closeAll()
+    }
+
+    @Test(arguments: [
+        (DriverID.postgres, "BEGIN"), (.postgres, "CREATE TEMP TABLE t (id INT)"), (.postgres, "SET search_path = app"),
+        (.mysql, "SET autocommit = 0"), (.mysql, "USE shop"),
+    ])
+    func aBackgroundPlanIsRefusedOnHiddenState(driver: DriverID, sql: String) async throws {
+        let main = recorded(driver)
+        let script = PlanScript(connections: [recorded()])
+        let session = await script.session(driver, on: main)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let router = router()
+        try await run(sql, on: session)
+        let sent = main.statements
+
+        // Also for a text that is refused by itself: the state is the reason
+        // that ends a run of plans.
+        for statement in ["SELECT * FROM t", "ANALYZE SELECT 1"] {
+            await #expect(throws: SidePlanRefused.sessionState) {
+                try await captureInBackground(statement, on: session, through: router)
+            }
+        }
+
+        #expect(main.statements == sent)
+        #expect(script.configs.isEmpty)
+        await router.closeAll()
+    }
+
+    /// The statement ran under the settings of some earlier session, not
+    /// under those this one has now.
+    @Test func aBackgroundPlanIgnoresChangedSettings() async throws {
+        let main = recorded(), side = recorded()
+        let session = await PlanScript(connections: [side]).session(.postgres, on: main)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let router = router()
+        try await run("SET enable_seqscan = off", on: session)
+
+        try await captureInBackground("SELECT * FROM t", on: session, through: router)
+
+        #expect(main.statements == ["SET enable_seqscan = off"])
+        #expect(side.statements == ["EXPLAIN SELECT * FROM t"])
+        await router.closeAll()
+    }
+
+    @Test func aBackgroundPlanOfAPrivateDatabaseIsRefused() async throws {
+        let main = recorded()
+        let script = PlanScript(connections: [recorded()])
+        let session = await script.session(.sqlite, on: main, filePath: ":memory:")
+        let router = router()
+
+        await #expect(throws: SidePlanRefused.noConnection) {
+            try await captureInBackground("SELECT 1", on: session, through: router)
+        }
+
+        #expect(main.calls.isEmpty)
+        #expect(script.configs.isEmpty)
+        await router.closeAll()
+    }
+
+    @Test(arguments: [
+        (DriverID.postgres, "ANALYZE SELECT 1"), (.mysql, "SELECT * FROM (SELECT GET_LOCK('a', 1)) d"),
+        (.mysql, "SELECT /*!80000 1, */ 2"),
+    ])
+    func aBackgroundPlanThatMayDoMoreIsRefused(driver: DriverID, statement: String) async throws {
+        let main = recorded(driver)
+        let script = PlanScript(connections: [recorded()])
+        let session = await script.session(driver, on: main)
+        let router = router()
+
+        await #expect(throws: SidePlanRefused.statement) {
+            try await captureInBackground(statement, on: session, through: router)
+        }
+
+        #expect(main.calls.isEmpty)
+        #expect(script.configs.isEmpty)
+        await router.closeAll()
+    }
+
+    /// The caller must not go on to the next statement.
+    @Test(arguments: ["SELECT 1", "SELECT * FROM t FOR UPDATE"])
+    func aClosedRouterEndsABackgroundPlan(statement: String) async throws {
+        let main = recorded(.mysql)
+        let script = PlanScript(connections: [recorded()])
+        let session = await script.session(.mysql, on: main)
+        let router = router()
+        await router.closeAll()
+
+        await #expect(throws: CancellationError.self) {
+            try await captureInBackground(statement, on: session, through: router)
+        }
+
+        #expect(main.calls.isEmpty)
+        #expect(script.configs.isEmpty)
+    }
+
+    /// SQL Server's plans go to the other connection as well, and a session
+    /// that cannot name its database has none.
+    @Test func aBackgroundPlanOfSQLServerIsMadeOnTheOtherConnectionOrRefused() async throws {
+        let main = SwitchedPlanConnection(database: "shop")
+        let script = PlanScript(connections: [SwitchedPlanConnection(database: "master")])
+        let session = await script.session(.sqlserver, on: main)
+        let router = router()
+        try await captureInBackground("SELECT 1", on: session, through: router)
+        #expect(main.batches.isEmpty)
+        #expect(script.connections[0].batches.contains("SELECT 1"))
+        await router.closeAll()
+
+        let unnamed = SwitchedPlanConnection(database: nil)
+        let other = await PlanScript().session(.sqlserver, on: unnamed)
+        await #expect(throws: SidePlanRefused.noConnection) {
+            try await captureInBackground("SELECT 1", on: other, through: self.router())
+        }
+        #expect(unnamed.batches.isEmpty)
+
+        let held = SwitchedPlanConnection(database: "shop")
+        let holding = await PlanScript().session(.sqlserver, on: held)
+        defer { SessionStateTracker.shared.forget(sessionID: holding.id) }
+        try await run("CREATE TABLE #t (id INT)", on: holding)
+        await #expect(throws: SidePlanRefused.sessionState) {
+            try await captureInBackground("SELECT 1", on: holding, through: self.router())
+        }
+        #expect(held.batches == ["CREATE TABLE #t (id INT)"])
+    }
+}
+
+/// The plan stored with a saved run, which is measured where the server
+/// itself keeps the connection from writing and never made on the session's.
+@Suite("Plan of a saved run", .timeLimit(.minutes(1)))
+struct PlanAsideTests {
+    private static let analyze = "EXPLAIN (ANALYZE, BUFFERS)"
+
+    private func router() -> PlanRouter {
+        PlanRouter(
+            readOnly: ReadOnlyConnections(
+                purpose: .plan, driverType: { _ in PlanScriptedDriver.self }, clock: ManualTime().clock
+            ),
+            plain: PlanConnections(driverType: { _ in PlanScriptedDriver.self })
+        )
+    }
+
+    private func recorded(_ replies: [RecordedConnection.Reply] = []) -> RecordedConnection {
+        RecordedConnection(
+            matching: .contains,
+            replies: replies + [.rows("EXPLAIN", columns: ["plan"], rows: [[.text("Seq Scan")]])]
+        )
+    }
+
+    private func isUntouched(_ connection: RecordedConnection) -> Bool {
+        guard connection.calls.isEmpty else { return false }
+        return connection.serverTransactionStateReads + connection.transactionStateProbes == 0
+    }
+
+    private func run(_ sql: String, on session: Session) async throws {
+        for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {}
+    }
+
+    @Test(arguments: [(DriverID.postgres, "EXPLAIN (ANALYZE, BUFFERS)"), (.mysql, "EXPLAIN ANALYZE")])
+    func asideMeasuresAReadOnTheReadOnlyConnection(driver: DriverID, prefix: String) async throws {
+        let main = recorded(), side = recorded()
+        let script = PlanScript(connections: [side])
+        let session = await script.session(driver, on: main)
+        let router = router()
+
+        let (plan, kind) = try await router.captureAside(
+            of: "SELECT * FROM t", rowLimit: nil, mayMeasure: true, on: session
+        )
+
+        #expect(kind == .actual)
+        #expect(plan.rows == [[.text("Seq Scan")]])
+        #expect(isUntouched(main))
+        #expect(side.calls.map(\.entryPoint) == [.prepareReadOnly, .executeReadOnly])
+        #expect(side.statements == ["\(prefix) SELECT * FROM t"])
+        #expect(side.calls.last?.timeout == PlanRouter.asideTimeout)
+        #expect(await router.readOnly.unfinishedLeases == 0)
+        await router.closeAll()
+    }
+
+    @Test(arguments: [(DriverID.postgres, "EXPLAIN"), (.sqlite, "EXPLAIN QUERY PLAN")])
+    func asideEstimatesAWrite(driver: DriverID, prefix: String) async throws {
+        let main = recorded(), side = recorded()
+        let session = await PlanScript(connections: [side]).session(driver, on: main, filePath: "/data/shop.sqlite")
+        let router = router()
+
+        let (_, kind) = try await router.captureAside(
+            of: "UPDATE t SET a = 1", rowLimit: 500, mayMeasure: true, on: session
+        )
+
+        #expect(kind == .estimated)
+        #expect(isUntouched(main))
+        #expect(side.statements == ["\(prefix) UPDATE t SET a = 1"])
+        await router.closeAll()
+    }
+
+    /// Only a connection that can write plans it there.
+    @Test(arguments: ["UPDATE t SET a = 1", "INSERT INTO t VALUES (1)", "SELECT * FROM t FOR UPDATE"])
+    func asidePlansNoWriteOnMySQL(statement: String) async throws {
+        let main = recorded()
+        let script = PlanScript(connections: [recorded()])
+        let session = await script.session(.mysql, on: main)
+        let router = router()
+
+        await #expect(throws: SidePlanRefused.statement) {
+            _ = try await router.captureAside(of: statement, rowLimit: nil, mayMeasure: true, on: session)
+        }
+
+        #expect(isUntouched(main))
+        #expect(script.configs.isEmpty)
+        await router.closeAll()
+    }
+
+    @Test func asideEstimatesOnProduction() async throws {
+        let main = recorded(), side = recorded()
+        let session = await PlanScript(connections: [side]).session(.postgres, on: main, isProduction: true)
+        let router = router()
+
+        let (_, kind) = try await router.captureAside(of: "SELECT 1", rowLimit: nil, mayMeasure: true, on: session)
+
+        #expect(kind == .estimated)
+        #expect(side.statements == ["EXPLAIN SELECT 1"])
+        #expect(isUntouched(main))
+        await router.closeAll()
+    }
+
+    /// The caller found the run too long to repeat, the text is not proven to
+    /// be a read, or it takes a lock.
+    @Test(arguments: [
+        ("SELECT 1", false), ("SELECT nextval('s')", true), ("SELECT * FROM t FOR SHARE", true),
+        ("WITH d AS (DELETE FROM t RETURNING a) SELECT * FROM d", true), ("SELECT 1 INTO u", true),
+        ("TABLE t", true), ("SELECT f(a := 1)", true),
+    ])
+    func asideEstimatesWhatIsNotToRunAgain(statement: String, mayMeasure: Bool) async throws {
+        let main = recorded(), side = recorded()
+        let session = await PlanScript(connections: [side]).session(.postgres, on: main)
+        let router = router()
+
+        let (_, kind) = try await router.captureAside(
+            of: statement, rowLimit: nil, mayMeasure: mayMeasure, on: session
+        )
+
+        #expect(kind == .estimated)
+        #expect(side.statements == ["EXPLAIN \(statement)"])
+        #expect(isUntouched(main))
+        await router.closeAll()
+    }
+
+    /// MariaDB does not know the request, and a driver reports a measurement
+    /// that took too long as cancelled.
+    @Test(arguments: [DriverError.queryFailed(message: "You have an error in your SQL syntax", code: nil), .cancelled])
+    func asideFallsBackToTheEstimateWhenMeasuringFails(failure: DriverError) async throws {
+        let main = recorded(), side = recorded([.fails("EXPLAIN ANALYZE", with: failure)])
+        let session = await PlanScript(connections: [side]).session(.mysql, on: main)
+        let router = router()
+
+        let (plan, kind) = try await router.captureAside(of: "SELECT 1", rowLimit: nil, mayMeasure: true, on: session)
+
+        #expect(kind == .estimated)
+        #expect(plan.rows == [[.text("Seq Scan")]])
+        #expect(side.statements == ["EXPLAIN ANALYZE SELECT 1", "EXPLAIN SELECT 1"])
+        #expect(isUntouched(main))
+        await router.closeAll()
+    }
+
+    @Test func aCancelledAsideAsksForNoEstimate() async throws {
+        let held = HeldStatement("ANALYZE")
+        let side = RecordedConnection(matching: .contains, hold: held.hold)
+        let session = await PlanScript(connections: [side]).session(.postgres, on: recorded())
+        let router = router()
+        let capture = Task {
+            try await router.captureAside(of: "SELECT 1", rowLimit: nil, mayMeasure: true, on: session).kind
+        }
+        try await until { side.statements.count == 1 }
+
+        capture.cancel()
+
+        await #expect(throws: (any Error).self) { try await capture.value }
+        #expect(side.statements == ["\(Self.analyze) SELECT 1"])
+        #expect(await router.readOnly.unfinishedLeases == 0)
+        await router.closeAll()
+    }
+
+    /// The run had the limit, and without it the plan is one of another
+    /// statement.
+    @Test func asidePlansTheTextWithItsRowLimit() async throws {
+        let side = recorded([.fails("ANALYZE")])
+        let session = await PlanScript(connections: [side]).session(.postgres, on: recorded())
+        let router = router()
+
+        _ = try await router.captureAside(of: "SELECT * FROM t;", rowLimit: 500, mayMeasure: true, on: session)
+        _ = try await router.captureAside(of: "SELECT * FROM t LIMIT 5", rowLimit: 500, mayMeasure: false, on: session)
+
+        #expect(side.statements == [
+            "\(Self.analyze) SELECT * FROM t LIMIT 500;", "EXPLAIN SELECT * FROM t LIMIT 500;",
+            "EXPLAIN SELECT * FROM t LIMIT 5",
+        ])
+        await router.closeAll()
+    }
+
+    /// The run was made under what the session holds, a setting included, so
+    /// a plan made without it is not the plan of that run.
+    @Test(arguments: [
+        ("BEGIN", SidePlanRefused.sessionState), ("CREATE TEMP TABLE t (id INT)", .sessionState),
+        ("SET enable_seqscan = off", .sessionState), ("", .noConnection),
+    ])
+    func asideNeverUsesTheSessionsConnection(before: String, refusal: SidePlanRefused) async throws {
+        let main = recorded()
+        let script = PlanScript(connections: before.isEmpty ? [] : [recorded()])
+        let session = await script.session(.postgres, on: main)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        if !before.isEmpty { try await run(before, on: session) }
+        let sent = main.statements
+        let router = router()
+
+        for statement in ["SELECT 1", "DELETE FROM t"] {
+            await #expect(throws: refusal) {
+                _ = try await router.captureAside(of: statement, rowLimit: nil, mayMeasure: true, on: session)
+            }
+        }
+
+        #expect(main.statements == sent)
+        #expect(script.configs.isEmpty == !before.isEmpty)
+        await router.closeAll()
+    }
+
+    /// Its plan runs nothing and is made on the connection that can write,
+    /// which has no read-only one beside it.
+    @Test func asidePlansAWriteOfSQLServerOnThePlanConnection() async throws {
+        let main = SwitchedPlanConnection(database: "shop")
+        let script = PlanScript(connections: [SwitchedPlanConnection(database: "master")])
+        let session = await script.session(.sqlserver, on: main)
+        let router = router()
+
+        let (plan, kind) = try await router.captureAside(
+            of: "DELETE FROM a", rowLimit: nil, mayMeasure: true, on: session
+        )
+
+        #expect(kind == .estimated)
+        #expect(plan.format == .sqlServerShowplanXML)
+        #expect(main.batches.isEmpty)
+        #expect(script.connections[0].batches.contains("DELETE FROM a"))
+        await router.closeAll()
+    }
+
+    @Test func asideOfASQLServerSessionWithATransactionIsRefused() async throws {
+        let main = SwitchedPlanConnection(database: "shop")
+        let script = PlanScript()
+        let session = await script.session(.sqlserver, on: main)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        try await run("CREATE TABLE #t (id INT)", on: session)
+
+        await #expect(throws: SidePlanRefused.sessionState) {
+            _ = try await self.router().captureAside(of: "SELECT 1", rowLimit: nil, mayMeasure: true, on: session)
+        }
+
+        #expect(main.batches == ["CREATE TABLE #t (id INT)"])
+        #expect(script.configs.isEmpty)
+    }
+
+    /// The server would run the statement with nothing to keep it from
+    /// writing.
+    @Test func aMeasuredPlanIsRefusedOnAConnectionThatCanWrite() async throws {
+        let side = recorded()
+        let session = await PlanScript().session(.postgres, on: recorded())
+        let steps = try QueryService.planSteps(for: "SELECT 1", kind: .actual, on: session)
+
+        await #expect(throws: PlanRequestRefused.wouldRunTheStatement) {
+            try await QueryService.capturePlan(
+                steps, of: session, onSide: side, database: nil, authorization: nil, isBackground: true
+            )
+        }
+
+        #expect(isUntouched(side))
     }
 }
 

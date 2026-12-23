@@ -300,7 +300,7 @@ public enum QueryService {
         // when the statement can have ended the user's transaction without
         // saying so.
         let stateReporter = tracksSessionState ? session.connection as? any TransactionStateReporting : nil
-        return AsyncThrowingStream { continuation in
+        return PacedStream.make { continuation in
             let task = Task {
                 var startedAt = Date()
                 let clock = ContinuousClock()
@@ -389,6 +389,9 @@ public enum QueryService {
                             rowCount += batch.count
                         }
                         continuation.yield(event)
+                        // A result read as fast as the driver delivers it
+                        // would wait here, whole, for a slower reader.
+                        await continuation.room()
                     }
                     report(.success)
                     if tracksSessionState {
@@ -431,7 +434,7 @@ public enum QueryService {
                     finish(throwing: error)
                 }
             }
-            continuation.onTermination = { termination in
+            continuation.onTermination { termination in
                 if case .cancelled = termination {
                     task.cancel()
                 }

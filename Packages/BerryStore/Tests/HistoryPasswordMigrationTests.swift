@@ -48,6 +48,20 @@ struct BerryStoreMigrationTests {
         )
     }
 
+    /// Written as SQL for the same reason as the profiles.
+    private func insert(_ snapshot: QueryReplaySnapshotRecord, into db: Database) throws {
+        try db.execute(
+            sql: """
+                INSERT INTO query_replay (id, profileID, queryHash, sql, ts, durationMS, planJSON)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+            arguments: [
+                snapshot.id, snapshot.profileID, snapshot.queryHash, snapshot.sql, snapshot.ts, snapshot.durationMS,
+                snapshot.planJSON,
+            ]
+        )
+    }
+
     private func rows(_ queue: DatabaseQueue, _ table: String) throws -> [Row] {
         try queue.read { try Row.fetchAll($0, sql: "SELECT rowid, * FROM \(table) ORDER BY rowid") }
     }
@@ -164,10 +178,10 @@ struct BerryStoreMigrationTests {
                 for profile in [profiles[driver], nil, UUID()] {
                     try entry(sql, profile, error: "syntax error near 'hunter2' in \(sql)").insert(db)
                 }
-                try QueryReplaySnapshotRecord(
+                try insert(QueryReplaySnapshotRecord(
                     profileID: profiles[driver]!, queryHash: QueryReplayRecord.hash(of: sql), sql: sql,
                     ts: Date(timeIntervalSince1970: 1_000), durationMS: 1.5, planJSON: "{}"
-                ).insert(db)
+                ), into: db)
             }
         }
         let history = try rows(queue, "query_history")
@@ -219,7 +233,7 @@ struct BerryStoreMigrationTests {
             profileID: profile, queryHash: QueryReplayRecord.hash(of: sql), sql: sql,
             ts: Date(timeIntervalSince1970: 1_000), durationMS: 1.5, planJSON: "{}"
         )
-        try queue.write { try snapshot.insert($0) }
+        try queue.write { try insert(snapshot, into: $0) }
 
         try BerryStore.migrator.migrate(queue)
 
@@ -286,7 +300,7 @@ struct BerryStoreMigrationTests {
 
         do {
             let store = try BerryStore(path: path)
-            #expect(try store.history(profileID: nil).map(\.sql) == ["CREATE USER a IDENTIFIED BY '\(Self.mask)'"])
+            #expect(try store.history(for: .all).map(\.sql) == ["CREATE USER a IDENTIFIED BY '\(Self.mask)'"])
             #expect(try !fileContains("hunter2", at: path))
         }
         #expect(try freePages(at: path) == 0)
@@ -313,7 +327,7 @@ struct BerryStoreMigrationTests {
         let snapshot = try reader.makeSnapshot()
         #expect(try snapshot.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM query_history") } == 1)
 
-        #expect(try BerryStore(path: path).history(profileID: nil).count == 1)
+        #expect(try BerryStore(path: path).history(for: .all).count == 1)
         #expect(try pendingTasks(at: path) == ["erase-masked-passwords"])
 
         try snapshot.close()

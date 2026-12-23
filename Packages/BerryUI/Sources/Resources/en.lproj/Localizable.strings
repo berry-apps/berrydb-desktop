@@ -169,6 +169,10 @@
 "Read-only: the rows are not from the database the sidebar lists" = "Read-only: the rows are not from the database the sidebar lists";
 "Read-only: table has no primary key" = "Read-only: table has no primary key";
 "“%@” is not a valid number for this column" = "“%@” is not a valid number for this column";
+"Nothing was pasted: a value for the binary column “%@” is not complete hexadecimal text such as 0x48656C6C6F." = "Nothing was pasted: a value for the binary column “%@” is not complete hexadecimal text such as 0x48656C6C6F.";
+"A binary value is typed as complete hexadecimal text, such as 0x48656C6C6F. Nothing was changed." = "A binary value is typed as complete hexadecimal text, such as 0x48656C6C6F. Nothing was changed.";
+"The cell only names a value that cannot be shown here. Replace the whole text to set a new value. Nothing was changed." = "The cell only names a value that cannot be shown here. Replace the whole text to set a new value. Nothing was changed.";
+"Line %lld: the value for the binary column “%@” is not complete hexadecimal text such as 0x48656C6C6F. An export of an earlier version holds only the start of a long binary value; export the table again. Nothing was imported." = "Line %lld: the value for the binary column “%@” is not complete hexadecimal text such as 0x48656C6C6F. An export of an earlier version holds only the start of a long binary value; export the table again. Nothing was imported.";
 "SQL Preview" = "SQL Preview";
 "Runs in a transaction — any failure rolls back" = "Runs in a transaction — any failure rolls back";
 "Apply" = "Apply";
@@ -192,6 +196,15 @@
 "Not saved: Replay needs a saved connection." = "Not saved: Replay needs a saved connection.";
 "Not saved: BerryDB could not open its data store." = "Not saved: BerryDB could not open its data store.";
 "Not saved: this result was not run in this tab." = "Not saved: this result was not run in this tab.";
+"plans not comparable" = "plans not comparable";
+"saved without a plan: %@" = "saved without a plan: %@";
+"the plan took too long" = "the plan took too long";
+"the plan was stopped before it was ready" = "the plan was stopped before it was ready";
+"the statement holds a password" = "the statement holds a password";
+"the server sent no plan" = "the server sent no plan";
+"the plan is too large to keep" = "the plan is too large to keep";
+"the connection is closed" = "the connection is closed";
+"this statement cannot be planned on a separate connection without the risk of a change" = "this statement cannot be planned on a separate connection without the risk of a change";
 "Format:" = "Format:";
 "Encoding:" = "Encoding:";
 "Include header row" = "Include header row";
@@ -559,6 +572,7 @@
 "EXPLAIN is not available for this connection" = "EXPLAIN is not available for this connection";
 "plans of this database are not analyzed yet" = "plans of this database are not analyzed yet";
 "a transaction or session setting is open on the connection" = "a transaction or session setting is open on the connection";
+"no separate connection is available for query plans" = "no separate connection is available for query plans";
 
 /* Graph Explorer */
 "Graph Explorer" = "Graph Explorer";
@@ -808,7 +822,6 @@
 "Restore Database" = "Restore Database";
 "Runs every statement in the .sql file against this connection. Existing objects may be overwritten." = "Runs every statement in the .sql file against this connection. Existing objects may be overwritten.";
 "Choose .sql File…" = "Choose .sql File…";
-"Ran %lld statement(s), %lld failed." = "Ran %lld statement(s), %lld failed.";
 "Restore" = "Restore";
 
 // Datasource backup/restore (feature/04 phase C/D)
@@ -1330,3 +1343,22 @@
 "This text could not be read from the app." = "This text could not be read from the app.";
 "Acknowledgements Not Available" = "Acknowledgements Not Available";
 "This copy of BerryDB carries no list of the third-party software in it. The list is also published with the source code." = "This copy of BerryDB carries no list of the third-party software in it. The list is also published with the source code.";
+"Restoring… %lld statement(s) run" = "Restoring… %lld statement(s) run";
+"Restore completed successfully: %lld statement(s) executed." = "Restore completed successfully: %lld statement(s) executed.";
+"The file opens a transaction itself." = "The file opens a transaction itself.";
+"The restore stopped at line %lld, after %lld statement(s)." = "The restore stopped at line %lld, after %lld statement(s).";
+"The restore reached the end of the file: %lld statement(s) ran, %lld failed." = "The restore reached the end of the file: %lld statement(s) ran, %lld failed.";
+"The restore did not finish. It ran %lld statement(s)." = "The restore did not finish. It ran %lld statement(s).";
+"It is not known what of it was saved." = "It is not known what of it was saved.";
+"Nothing of it stays in the database." = "Nothing of it stays in the database.";
+"Statements that stay applied: %lld." = "Statements that stay applied: %lld.";
+"Line %lld: %@" = "Line %lld: %@";
+"This backup was made by a newer version of BerryDB. Update the app to restore it. Nothing was run." = "This backup was made by a newer version of BerryDB. Update the app to restore it. Nothing was run.";
+"This backup was made from another database engine (%@), so it cannot be restored here. Nothing was run." = "This backup was made from another database engine (%@), so it cannot be restored here. Nothing was run.";
+"This backup is not complete: its last line is missing. It may have been cut off. Nothing was run." = "This backup is not complete: its last line is missing. It may have been cut off. Nothing was run.";
+"Line %lld: the file ends in the middle of this statement. It may have been cut off." = "Line %lld: the file ends in the middle of this statement. It may have been cut off.";
+"Line %lld: the file does not mark where the body of this routine ends, so part of it could run as statements of its own. In a MySQL or MariaDB file, put DELIMITER ;; before it and ;; after it. A file of another database engine cannot be used here." = "Line %lld: the file does not mark where the body of this routine ends, so part of it could run as statements of its own. In a MySQL or MariaDB file, put DELIMITER ;; before it and ;; after it. A file of another database engine cannot be used here.";
+"Line %lld: GO %@ runs a batch %@ times, which this app does not do. Repeat the batch in the file, or run it with sqlcmd." = "Line %lld: GO %@ runs a batch %@ times, which this app does not do. Repeat the batch in the file, or run it with sqlcmd.";
+"Line %lld: GO ends a batch only on a line of its own, with nothing after it but a count or a comment." = "Line %lld: GO ends a batch only on a line of its own, with nothing after it but a count or a comment.";
+"Line %lld: this statement needs a batch of its own. Put GO on a line before it." = "Line %lld: this statement needs a batch of its own. Put GO on a line before it.";
+"Line %lld: the backup is damaged or was changed: the object named here does not follow, or is not complete." = "Line %lld: the backup is damaged or was changed: the object named here does not follow, or is not complete.";

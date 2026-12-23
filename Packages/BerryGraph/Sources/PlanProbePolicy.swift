@@ -18,20 +18,24 @@ public enum ProbeSkipReason: String, Codable, Sendable, CaseIterable {
     /// SQL Server's XML. Probes would only cost the server work.
     case engineDeferred
     /// The session's connection holds an open transaction or other state.
-    /// A probe runs on that connection, so it would run inside the user's
-    /// transaction. On PostgreSQL an error inside a transaction block puts
-    /// it in an aborted state, and the user's COMMIT then rolls back
-    /// (https://www.postgresql.org/docs/current/tutorial-transactions.html).
+    /// A probe runs on another connection, which plans without a temporary
+    /// table or a search path of this one, and which can wait for the lock
+    /// of a DDL statement that is not committed yet.
     case sessionHoldsHiddenState
+    /// No connection other than the session's own can make the plans: it does
+    /// not open, was closed, or would reach another database. Only the
+    /// harvest finds that out; the policy does not return it.
+    case sideConnectionUnavailable
 
     /// Whether the same session can pass the policy later without the user
     /// changing its profile. A transaction ends with COMMIT or ROLLBACK;
     /// session state such as a temporary table or a changed search path
-    /// lasts until the session reconnects. A production label or a missing
-    /// capability never changes for the session.
+    /// lasts until the session reconnects. A server or a network that lets no
+    /// further connection through now can do so later. A production label or
+    /// a missing capability never changes for the session.
     public var isTransient: Bool {
         switch self {
-        case .sessionHoldsHiddenState: true
+        case .sessionHoldsHiddenState, .sideConnectionUnavailable: true
         case .noProfile, .production, .planUnsupported, .engineDeferred: false
         }
     }
@@ -73,8 +77,9 @@ public struct ProbeInput: Sendable, Equatable {
 /// Decides whether the Query Analyzer may send a plan probe to the database.
 ///
 /// Probes run without any user action (Daily Review runs on every schema
-/// refresh) and on the session's own connection, so they are sent only when
-/// nothing the user holds on that connection can be disturbed.
+/// refresh), on a connection of their own (`PlanRouter`). They are sent only
+/// when the plans made there are those of the user's own session, and when
+/// they do not wait for a lock that session holds.
 ///
 /// Reasons that last are checked before the transient one, so a session that
 /// is both on production and inside a transaction reports `production`: a
@@ -85,7 +90,8 @@ public struct ProbeInput: Sendable, Equatable {
 /// statements that succeeded and, on libSQL and SQL Server, from the
 /// transaction state the server reports after a failure. On the other engines
 /// a batch that fails after opening a transaction can leave it open without
-/// the tracker seeing it, and a probe would then run inside that transaction.
+/// the tracker seeing it. A probe is sent then, and leaves that transaction
+/// alone, since it runs outside it.
 public enum PlanProbePolicy {
     /// Whether `QueryPlanParser` finds anything in the plans of `driver`.
     static func canRead(plansOf driver: DriverID) -> Bool { driver != .sqlserver }

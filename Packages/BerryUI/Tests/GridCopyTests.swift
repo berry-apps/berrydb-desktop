@@ -52,6 +52,33 @@ struct GridCopyTests {
         ])
     }
 
+    /// Rows with a binary value longer than the grid shows are staged with
+    /// all of its bytes when they are pasted into another grid.
+    @Test func pastingCopiedCSVRestoresBinaryValues() async throws {
+        let photo = BerryValue.bytes(Data((0...255).map { UInt8($0) }))
+        let columns = [ColumnMeta(name: "id", declaredType: ""), ColumnMeta(name: "photo", declaredType: "")]
+        let source = ResultBuffer()
+        source.consume(AsyncThrowingStream { continuation in
+            continuation.yield(.columns(columns))
+            continuation.yield(.rows([[.int(1), photo]]))
+            continuation.finish()
+        })
+        await source.waitUntilFinished()
+        let text = try #require(GridCopy.text(
+            format: .csv, buffer: source, rowIndexes: [0], tableRef: nil, dialect: nil
+        ))
+        let staging = GridEditStaging(), target = ResultBuffer()
+        target.consume(AsyncThrowingStream { $0.finish() })
+        await target.waitUntilFinished()
+        target.seedColumnsIfEmpty(columns)
+        staging.open(
+            ChangeSet(table: TableRef(name: "t"), pkColumns: ["id"], catalogTypes: ["id": "int", "photo": "longblob"]),
+            pkColumns: ["id"], buffer: target
+        )
+        staging.pasteRows(text, removingFormulaProtection: true)
+        #expect(staging.insertedRows.last == [.value(.text("1")), .value(photo)])
+    }
+
     /// The clipboard says whether this app protected the text, so a paste
     /// into a grid removes the apostrophes it added and no others.
     @Test func clipboardMarksProtectedText() throws {

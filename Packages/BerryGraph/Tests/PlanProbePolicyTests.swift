@@ -70,6 +70,7 @@ struct PlanProbePolicyTests {
     @Test func theRawValuesOfTheReasonsAreFixed() {
         #expect(ProbeSkipReason.allCases.map(\.rawValue) == [
             "noProfile", "production", "planUnsupported", "engineDeferred", "sessionHoldsHiddenState",
+            "sideConnectionUnavailable",
         ])
     }
 
@@ -82,8 +83,10 @@ struct PlanProbePolicyTests {
         #expect(decision == .skip(.production))
     }
 
-    @Test func onlyHiddenSessionStateIsTransient() {
+    /// A network that comes back or a transaction that ends lets the same
+    /// session be probed later.
+    @Test func whatCanPassByItselfIsTransient() {
         let transient = ProbeSkipReason.allCases.filter(\.isTransient)
-        #expect(transient == [.sessionHoldsHiddenState])
+        #expect(transient == [.sessionHoldsHiddenState, .sideConnectionUnavailable])
     }
 }

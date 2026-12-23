@@ -191,7 +191,12 @@ struct SQLServerTransactionScopeTests {
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/in-memory-oltp/transact-sql-constructs-not-supported-by-in-memory-oltp),
     /// so in a database that holds one the statements run one by one. Both
     /// need a database with a filegroup of their own.
-    @Test(arguments: TestServer.sqlServerFamily)
+    ///
+    /// Not on SQL Server 2025: its amd64 image, emulated on an arm64 Mac,
+    /// crashed in this test in 1 of 11 runs, with exit code 139 (SIGSEGV), a
+    /// few seconds after the memory-optimized filegroup was created (observed
+    /// with 17.0 CU11). Every later test on that server then failed as well.
+    @Test(arguments: TestServer.sqlServerFamily.filter { $0.label != "BERRYDB_TEST_MSSQL2025" })
     func memoryOptimizedObjectsAreDropped(server: TestServer) async throws {
         try await withTable(on: server) { fixture in
             let database = fixture.table + "_mem"

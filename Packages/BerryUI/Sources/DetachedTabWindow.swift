@@ -58,8 +58,10 @@ public struct DetachedTabWindow: View {
                 onDatabaseMayHaveChanged: { viewModel.refreshAfterDatabaseChange() },
                 availableProfiles: viewModel.profiles,
                 onAttachProfile: { profile in Task { await viewModel.connect(profile: profile) } },
-                onSaveQueryReplay: { sql, durationMS, origin in
-                    await viewModel.saveQueryReplay(sql: sql, durationMS: durationMS, origin: origin)
+                onSaveQueryReplay: { sql, durationMS, origin, rowLimit in
+                    await viewModel.saveQueryReplay(
+                        sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit
+                    )
                 }
             )
         case .table(let state):

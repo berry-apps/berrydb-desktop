@@ -1,4 +1,4 @@
-import BerryCore
+@testable import BerryCore
 import BerryDriverKit
 import BerryDriverSQLServer
 import BerryDriverTestKit
@@ -35,9 +35,14 @@ struct SQLServerPlanHarvesterTests {
             _ = try await Self.result("CREATE TABLE \(table) (id INT)", on: observer)
             #expect(session.capabilities.explain)
 
-            let harvest = await PlanHarvester.analyze(statements: ["SELECT 1 AS x"], session: session) { .run }
+            let router = PlanRouter()
+            let harvest = await PlanHarvester.analyze(
+                statements: ["SELECT 1 AS x"], session: session, through: router
+            ) { .run }
             #expect(harvest.skipped == .engineDeferred)
             #expect(harvest.insights.isEmpty)
+            #expect(await router.plain.cachedSessionCount == 0)
+            await router.closeAll()
 
             let next = try await Self.result("SELECT 1 AS x", on: session)
             #expect(next.columns == ["x"])

@@ -168,6 +168,8 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     private var connection: MySQLConnection
     private let config: ConnectionConfig
     private nonisolated let cancelBox: MySQLCancelBox
+    private nonisolated let readGate = ReadGate()
+    private nonisolated let loop: any EventLoop
     private var isClosed = false
     /// How the server sets a variable for one statement, learned from its
     /// version the first time it matters.
@@ -218,6 +220,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     private var ignoresDatabaseCase: Bool?
 
     static let batchSize = 500
+    /// A batch ends early once its cells hold this many bytes, so that a few
+    /// batches of long values do not take gigabytes.
+    static let batchBytes = 1 << 20
     private static let logger: Logger = {
         var logger = Logger(label: "berrydb.driver.mysql")
         logger.logLevel = .error
@@ -229,13 +234,35 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     }
 
     /// `connectTimeout` is a parameter so a test can bound a connect to a
-    /// silent server in milliseconds.
-    init(config: ConnectionConfig, connectTimeout: Duration) async throws {
+    /// silent server in milliseconds, and `loop` so it can put two
+    /// connections on one event loop.
+    init(
+        config: ConnectionConfig, connectTimeout: Duration = connectTimeout, on loop: (any EventLoop)? = nil
+    ) async throws {
         self.config = config
         self.current = .known(config.database.flatMap { $0.isEmpty ? nil : $0 })
         self.cancelBox = MySQLCancelBox(config: config)
-        self.connection = try await Self.makeRawConnection(config, within: connectTimeout)
+        let connection = try await Self.makeRawConnection(config, within: connectTimeout, on: loop)
+        self.connection = connection
+        self.loop = connection.eventLoop
+        await Self.shareLoop(connection, gate: readGate)
         await refreshConnectionID()
+    }
+
+    /// Connections, and the SSH tunnel, share the event loops of one group,
+    /// and a loop that is busy with one keeps the others on it waiting. A
+    /// login takes several answers of the server, each of which waits for
+    /// the loop to come round. By default swift-nio 2.101.3 reads up to four
+    /// buffers of at most 64 KB before it turns to the next connection
+    /// (`BaseSocketChannel.maxMessagesPerRead`), and every row in them is
+    /// taken apart on the loop. One buffer costs one more `kevent` call for
+    /// each 64 KB.
+    ///
+    /// Neither step can fail except on a channel that has closed, and then
+    /// the next statement says so.
+    private static func shareLoop(_ connection: MySQLConnection, gate: ReadGate) async {
+        try? await connection.channel.setOption(.maxMessagesPerRead, value: 1).get()
+        try? await connection.channel.pipeline.addHandler(gate, position: .first).get()
     }
 
  /// Client TLS config for the verifying modes. A custom CA replaces
@@ -364,7 +391,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// with a finished connection, so its socket stays open until the
     /// server closes it.
     private static func makeRawConnection(
-        _ config: ConnectionConfig, within limit: Duration = connectTimeout
+        _ config: ConnectionConfig, within limit: Duration = connectTimeout, on chosen: (any EventLoop)? = nil
     ) async throws -> MySQLConnection {
         let endpoint = try endpoint(for: config)
         let tls = try tlsConfiguration(for: config)
@@ -394,7 +421,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                 // mysql-nio release adds its handlers in the bootstrap's
                 // `channelInitializer`, as
                 // https://github.com/vapor/mysql-nio/pull/121 does.
-                let loop = MultiThreadedEventLoopGroup.singleton.next()
+                let loop = chosen ?? MultiThreadedEventLoopGroup.singleton.next()
                 loop.flatSubmit {
                     MySQLConnection.connect(
                         to: address,
@@ -409,6 +436,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                     )
                 }
                 .flatMap { connection in Self.requireTLS(on: connection, config: config) }
+                .flatMap { connection in MySQLLongPackets.install(on: connection) }
                 .whenComplete { result in
                     if !answer.give(result), case .success(let late) = result {
                         // MySQLConnection asserts on deinit that its channel
@@ -489,6 +517,19 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// can wait for that before it sends a statement.
     var connectionClosedForTesting: Bool { connection.isClosed }
 
+    /// Test hook: the connection's channel, so a test can count what it reads.
+    var channelForTesting: any Channel { connection.channel }
+
+    /// Test hook: whether the connection has stopped reading because the
+    /// reader of its result is behind.
+    var isReadGateShutForTesting: Bool {
+        get async { (try? await loop.submit { [readGate] in readGate.isShut }.get()) ?? false }
+    }
+
+    func allowForTesting(_ allowance: ReadGate.Allowance) async {
+        _ = try? await loop.submit { [readGate] in readGate.allowance = allowance }.get()
+    }
+
     func holdBeforeStatement(_ hold: @escaping @Sendable (String) async -> Void) {
         beforeStatement = hold
     }
@@ -535,12 +576,12 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     }
 
     private nonisolated func stream(_ sql: String, in database: String?) -> AsyncThrowingStream<ResultEvent, Error> {
-        AsyncThrowingStream { continuation in
+        PacedStream.make(reading: Self.event(from:)) { writer in
             let statementTurn = StatementTurn()
             let task = Task {
-                await self.run(sql: sql, in: database, statementTurn: statementTurn, continuation: continuation)
+                await self.run(sql: sql, in: database, statementTurn: statementTurn, writer: writer)
             }
-            continuation.onTermination = { termination in
+            writer.onTermination { termination in
                 guard case .cancelled = termination else { return }
                 task.cancel()
                 if statementTurn.cancel() { self.cancelStatement(of: statementTurn) }
@@ -548,20 +589,66 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         }
     }
 
+    /// What a statement writes into its stream. Its rows are as MySQLNIO
+    /// hands them over, and `event(from:)` turns their bytes into values when
+    /// the stream's reader takes them, off the event loop.
+    private enum Written: Sendable {
+        case columns([MySQLProtocol.ColumnDefinition41])
+        case rows([MySQLRow])
+        case complete(QueryStats)
+    }
+
+    private static func event(from written: Written) -> ResultEvent {
+        switch written {
+        case .columns(let definitions):
+            .columns(definitions.map { ColumnMeta(name: $0.name, declaredType: String(describing: $0.columnType)) })
+        case .rows(let rows): .rows(rows.map(berryValues(from:)))
+        case .complete(let stats): .complete(stats)
+        }
+    }
+
     /// Streaming accumulator for one statement. The onRow callback runs
     /// sequentially on the connection's event loop, so no lock is needed.
     private final class StreamState: @unchecked Sendable {
-        var sentColumns = false
-        var batch: [[BerryValue]] = []
+        private(set) var sentColumns = false
         var affectedRows: Int64?
+        private var batch: [MySQLRow] = []
+        private var batchBytes = 0
+        /// The stream ended and its rows go nowhere. The server still sends
+        /// what it had written when the cancel reached it.
+        private var isUnread = false
+        private let writer: PacedWriter<Written>
+
+        init(writer: PacedWriter<Written>) { self.writer = writer }
+
+        /// True when the row completed a batch.
+        func add(_ row: MySQLRow) -> Bool {
+            guard !isUnread else { return false }
+            if !sentColumns {
+                sentColumns = true
+                writer.yield(.columns(row.columnDefinitions))
+            }
+            batch.append(row)
+            batchBytes += row.values.reduce(0) { $0 + ($1?.readableBytes ?? 0) }
+            guard batch.count >= MySQLDriverConnection.batchSize || batchBytes >= MySQLDriverConnection.batchBytes
+            else { return false }
+            flush()
+            return true
+        }
+
+        func flush() {
+            guard !batch.isEmpty else { return }
+            isUnread = !writer.yield(.rows(batch))
+            batch = []
+            batchBytes = 0
+        }
     }
 
     private func run(
-        sql statement: String, in database: String?, statementTurn: StatementTurn,
-        continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+        sql statement: String, in database: String?, statementTurn: StatementTurn, writer: PacedWriter<Written>
     ) async {
         guard !isClosed else {
-            continuation.finish(throwing: DriverError.notConnected)
+            writer.finish(throwing: DriverError.notConnected)
             return
         }
         let clock = ContinuousClock()
@@ -569,13 +656,13 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         await turn.take()
         defer { turn.give() }
         guard statementTurn.begin() else {
-            continuation.finish(throwing: DriverError.cancelled)
+            writer.finish(throwing: DriverError.cancelled)
             return
         }
         defer { statementTurn.end() }
         // `close()` may have started while this one waited for the turn.
         guard !isClosed else {
-            continuation.finish(throwing: DriverError.notConnected)
+            writer.finish(throwing: DriverError.notConnected)
             return
         }
         // The check of the database is part of the statement for a cancel:
@@ -595,15 +682,15 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             }
             if !Self.keepsDatabase.contains(lead) { current = .unknown }
             var stats = try await stream(
-                bounded(statement), owner: statementTurn, clock: clock, started: started, into: continuation
+                bounded(statement), owner: statementTurn, clock: clock, started: started, into: writer
             )
             await cancelBox.ended(by: statementTurn)
             if Self.reads.contains(lead) { stats.database = await databaseOfLastStatement() }
-            continuation.yield(.complete(stats))
-            continuation.finish()
+            writer.yield(.complete(stats))
+            writer.finish()
         } catch {
             await cancelBox.ended(by: statementTurn)
-            continuation.finish(throwing: Self.mapError(error))
+            writer.finish(throwing: Self.mapError(error))
         }
     }
 
@@ -615,8 +702,10 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         guard !Task.isCancelled, !cancelBox.isCancelAsked(of: owner) else { throw DriverError.cancelled }
     }
 
-    /// Streams the rows of `sql` into `continuation` and returns the
-    /// statement's statistics, leaving the stream open for the caller.
+    /// Streams the rows of `sql` into `writer` and returns the statement's
+    /// statistics, leaving the stream open for the caller. The connection
+    /// stops reading while the stream's reader is behind, so the duration of
+    /// a large result includes the time its reader takes.
     /// The caller records the statement of `owner` as running before, so a
     /// cancel for it is sent, and as ended after.
     private func stream(
@@ -625,54 +714,52 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         owner: StatementTurn,
         clock: ContinuousClock,
         started: ContinuousClock.Instant,
-        into continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+        into writer: PacedWriter<Written>
     ) async throws -> QueryStats {
+        try await MySQLLongPackets.requireAccepted(sql, binds: binds, on: connection)
         await beforeStatement?(sql)
+        let (loop, readGate) = (loop, readGate)
+        // A Stop meant for the last statement may have opened the gate after
+        // its end. Before the check, so that one for this statement comes
+        // after the reset.
+        loop.execute { readGate.reset() }
         try requireNotCancelled(owner)
         // The onRow callback runs sequentially on the connection's event loop →
-        // the box needs no lock; continuation.yield is thread-safe by design.
-        let state = StreamState()
+        // the box needs no lock.
+        let state = StreamState(writer: writer)
         do {
             try await connection.query(
                 sql,
                 binds,
                 onRow: { row in
-                    if !state.sentColumns {
-                        state.sentColumns = true
-                        continuation.yield(.columns(row.columnDefinitions.map {
-                            ColumnMeta(
-                                name: $0.name,
-                                declaredType: String(describing: $0.columnType)
-                            )
-                        }))
-                    }
-                    state.batch.append(Self.berryValues(from: row))
-                    if state.batch.count >= Self.batchSize {
-                        continuation.yield(.rows(state.batch))
-                        state.batch.removeAll(keepingCapacity: true)
-                    }
+                    guard state.add(row), !writer.hasRoom, readGate.shut() else { return }
+                    writer.whenRoom { loop.execute { readGate.open() } }
                 },
                 onMetadata: { metadata in
                     state.affectedRows = Int64(bitPattern: metadata.affectedRows)
                 }
-            ).get()
+            )
+            // What the driver sends next, such as the COMMIT of a read-only
+            // statement, must be answered however far the reader is.
+            .always { _ in readGate.reset() }
+            .get()
         } catch {
             // MySQL rejects CREATE FUNCTION/TRIGGER/PROCEDURE (and a few SHOW
             // forms) over the prepared-statement protocol (ER_UNSUPPORTED_PS,
             // 1295). Nothing has streamed yet, so retry once via the text
             // protocol, keeping every statement on the single SQL path.
-            let untouched = !state.sentColumns && state.batch.isEmpty && state.affectedRows == nil
+            let untouched = !state.sentColumns && state.affectedRows == nil
             // The text protocol cannot carry binds, so a statement with binds
             // is not retried there: the error is the answer.
             if untouched, binds.isEmpty, Self.isUnsupportedPreparedStatement(error) {
                 try requireNotCancelled(owner)
                 textProtocolRetries += 1
-                return try await streamViaTextProtocol(sql, state: state, clock: clock, started: started, into: continuation)
+                return try await streamViaTextProtocol(sql, state: state, clock: clock, started: started)
             }
-            if !state.batch.isEmpty { continuation.yield(.rows(state.batch)) }
+            state.flush()
             throw error
         }
-        if !state.batch.isEmpty { continuation.yield(.rows(state.batch)) }
+        state.flush()
         return QueryStats(
             rowsAffected: state.sentColumns ? nil : state.affectedRows,
             duration: clock.now - started
@@ -685,24 +772,10 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         _ sql: String,
         state: StreamState,
         clock: ContinuousClock,
-        started: ContinuousClock.Instant,
-        into continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+        started: ContinuousClock.Instant
     ) async throws -> QueryStats {
-        let rows = try await connection.simpleQuery(sql).get()
-        if let first = rows.first {
-            state.sentColumns = true
-            continuation.yield(.columns(first.columnDefinitions.map {
-                ColumnMeta(name: $0.name, declaredType: String(describing: $0.columnType))
-            }))
-            for row in rows {
-                state.batch.append(Self.berryValues(from: row))
-                if state.batch.count >= Self.batchSize {
-                    continuation.yield(.rows(state.batch))
-                    state.batch.removeAll(keepingCapacity: true)
-                }
-            }
-            if !state.batch.isEmpty { continuation.yield(.rows(state.batch)) }
-        }
+        for row in try await connection.simpleQuery(sql).get() { _ = state.add(row) }
+        state.flush()
         return QueryStats(rowsAffected: state.sentColumns ? nil : 0, duration: clock.now - started)
     }
 
@@ -817,6 +890,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         if case MySQLError.server(let packet) = error, cancelErrorCodes.contains(packet.errorCode) {
             return .cancelled
         }
+        if case MySQLError.server(let packet) = error, packet.errorCode == MySQLLongPackets.payloadTooLong {
+            return .rowTooLong(limit: MySQLLongPackets.longestPayload)
+        }
         if let detail = lostConnection(error) { return .connectionLost(detail) }
         return .queryFailed(message: describe(error), code: nil)
     }
@@ -877,6 +953,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// or the introspector, is not one the caller can mean.
     public nonisolated func cancelCurrentQuery() {
         guard let target = cancelBox.startCancel() else { return }
+        // The stream goes on until the server answers the cancel, and its
+        // reader may take nothing until then.
+        loop.execute { [readGate] in readGate.stayOpen() }
         sendCancel(to: target)
     }
 
@@ -1091,11 +1170,18 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// can no longer be written, `MySQLConnectionHandler.errorCaught` takes
     /// the statement off the queue, and `handleCommandState` takes it off
     /// once more (observed with MySQL 8.4.13).
+    ///
+    /// A result that waits for its reader is cancelled here for the same
+    /// reason: the rows already sent would be read during the close and end
+    /// the statement then.
     public func close() async {
         guard !isClosed else { return }
         isClosed = true
+        if await (try? loop.submit({ [readGate] in readGate.hasShut }).get()) ?? false { cancelCurrentQuery() }
         await cancelBox.cancelSettled(within: Self.closeWaitsForCancel)
         cancelBox.markClosed()
+        // A server's answer to the close comes after the rows it has sent.
+        loop.execute { [readGate] in readGate.stayOpen() }
         try? await connection.close().get()
     }
 
@@ -1123,6 +1209,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     private func textQuery(_ sql: String) async throws -> [[BerryValue]] {
         guard !isClosed else { throw DriverError.notConnected }
         do {
+            try await MySQLLongPackets.requireAccepted(sql, on: connection)
             let rows = try await connection.simpleQuery(sql).get()
             return rows.map(Self.berryValues(from:))
         } catch {
@@ -1382,14 +1469,14 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
     public nonisolated func executeReadOnly(
         _ sql: String, parameters: [SQLParameter], timeout: Duration
     ) -> AsyncThrowingStream<ResultEvent, Error> {
-        AsyncThrowingStream { continuation in
+        PacedStream.make(reading: Self.event(from:)) { writer in
             let statementTurn = StatementTurn()
             let task = Task {
                 await self.runReadOnly(
-                    sql, parameters: parameters, timeout: timeout, statementTurn: statementTurn, continuation: continuation
+                    sql, parameters: parameters, timeout: timeout, statementTurn: statementTurn, writer: writer
                 )
             }
-            continuation.onTermination = { termination in
+            writer.onTermination { termination in
                 guard case .cancelled = termination else { return }
                 task.cancel()
                 if statementTurn.cancel() { self.cancelStatement(of: statementTurn) }
@@ -1405,10 +1492,10 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
     /// one (`statement(_:form:timeout:groupConcatMaxLength:)`).
     private func runReadOnly(
         _ statement: String, parameters: [SQLParameter], timeout: Duration, statementTurn: StatementTurn,
-        continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+        writer: PacedWriter<Written>
     ) async {
         if let refusal = ReadOnlyAllowlist.mysql.refusal(of: statement) {
-            continuation.finish(throwing: refusal)
+            writer.finish(throwing: refusal)
             return
         }
         // Without parameters the server refuses a placeholder that has
@@ -1417,11 +1504,11 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
         // text that `MySQLPlaceholders` cannot count still runs without them.
         if !parameters.isEmpty,
            let refusal = MySQLPlaceholders.refusal(of: statement, parameters: parameters.count, in: placeholderSession) {
-            continuation.finish(throwing: refusal)
+            writer.finish(throwing: refusal)
             return
         }
         guard !isClosed else {
-            continuation.finish(throwing: DriverError.notConnected)
+            writer.finish(throwing: DriverError.notConnected)
             return
         }
         let clock = ContinuousClock()
@@ -1429,13 +1516,13 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
         await turn.take()
         defer { turn.give() }
         guard statementTurn.begin() else {
-            continuation.finish(throwing: DriverError.cancelled)
+            writer.finish(throwing: DriverError.cancelled)
             return
         }
         defer { statementTurn.end() }
         // `close()` may have started while this one waited for the turn.
         guard !isClosed else {
-            continuation.finish(throwing: DriverError.notConnected)
+            writer.finish(throwing: DriverError.notConnected)
             return
         }
         let form = await serverForm()
@@ -1445,7 +1532,7 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
             }
         } catch {
             _ = try? await connection.simpleQuery("ROLLBACK").get()
-            continuation.finish(throwing: DriverError.readOnlySetupFailure(Self.mapError(error)))
+            writer.finish(throwing: DriverError.readOnlySetupFailure(Self.mapError(error)))
             return
         }
         await afterReadOnlyPreamble?()
@@ -1454,17 +1541,17 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
             let sql = Self.statement(statement, form: form, timeout: timeout, groupConcatMaxLength: nil)
             let stats = try await stream(
                 sql, binds: Self.binds(for: parameters), owner: statementTurn, clock: clock, started: started,
-                into: continuation
+                into: writer
             )
             // Before COMMIT, which a KILL on its way could end.
             await cancelBox.ended(by: statementTurn)
             _ = try? await connection.simpleQuery("COMMIT").get()
-            continuation.yield(.complete(stats))
-            continuation.finish()
+            writer.yield(.complete(stats))
+            writer.finish()
         } catch {
             await cancelBox.ended(by: statementTurn)
             _ = try? await connection.simpleQuery("ROLLBACK").get()
-            continuation.finish(throwing: Self.mapError(error))
+            writer.finish(throwing: Self.mapError(error))
         }
     }
 

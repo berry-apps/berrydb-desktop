@@ -42,22 +42,52 @@ struct ReplaySaveFeedback: Equatable {
     /// Why nothing was stored; nil after a save.
     let message: String?
     let comparison: QueryReplayComparator.Comparison?
+    /// The button's tooltip: why nothing was stored, or how the stored run
+    /// compares with the previous snapshot of the same query and what became
+    /// of its plan.
+    let help: String
+
+    /// What the button does, shown before a save.
+    static var defaultHelp: String { L("Save this run for later comparison") }
 
     init(_ outcome: ReplaySaveOutcome) {
         switch outcome {
-        case let .saved(comparison, _):
+        case let .saved(comparison, plan):
             showsCheckmark = true
             message = nil
             self.comparison = comparison
+            help = Self.help(for: comparison, plan: plan)
         case let .notSaved(reason):
             showsCheckmark = false
-            message = Self.message(for: reason)
+            let text = Self.message(for: reason)
+            message = text
             comparison = nil
+            help = text
         case let .failed(failure):
             showsCheckmark = false
-            message = L("Not saved: \(failure)")
+            let text = L("Not saved: \(failure)")
+            message = text
             comparison = nil
+            help = text
         }
+    }
+
+    private static func help(
+        for comparison: QueryReplayComparator.Comparison?, plan: ReplayPlanStatus
+    ) -> String {
+        let run = comparison.map(times) ?? defaultHelp
+        if case .unavailable(let reason) = plan { return "\(run); \(L("saved without a plan: \(reason)"))" }
+        return comparison?.plans == .notComparable ? "\(run); \(L("plans not comparable"))" : run
+    }
+
+    private static func times(_ comparison: QueryReplayComparator.Comparison) -> String {
+        let laterMS = Int(comparison.later.durationMS.rounded())
+        let earlierMS = Int(comparison.earlier.durationMS.rounded())
+        guard let percent = comparison.percentChange else {
+            return "\(laterMS)ms (\(L("was")) \(earlierMS)ms)"
+        }
+        let direction = comparison.improved ? L("faster") : L("slower")
+        return "\(laterMS)ms (\(L("was")) \(earlierMS)ms, \(Int(abs(percent).rounded()))% \(direction))"
     }
 
     private static func message(for reason: ReplayNotSavedReason) -> String {

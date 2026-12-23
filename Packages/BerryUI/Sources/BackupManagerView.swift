@@ -5,18 +5,26 @@ import SwiftUI
 /// Backup manager tab: an icon toolbar
 /// (New Backup / Restore / Delete / Reveal / Refresh) over the list of a
 /// connection's past backups. New Backup opens the object-selection sheet;
-/// Restore runs the selected backup (`.sql` dump or Mongo/Qdrant bundle).
+/// Restore opens the restore sheet with the selected `.sql` backup, or runs
+/// the selected Mongo/Qdrant bundle.
 struct BackupManagerView: View {
     @Bindable var viewModel: WorkspaceViewModel
     var onClose: () -> Void
 
     @State private var selection: BackupFile.ID?
     @State private var showNewBackup = false
-    @State private var showRestoreDumpSheet = false
+    @State private var restoreRequest: RestoreRequest?
     @State private var confirmRestore = false
     @State private var isRestoring = false
     @State private var status: String?
     @State private var progress = BackupProgress()
+
+    /// The restore sheet with the file it opens with; nil lets the user pick
+    /// one.
+    private struct RestoreRequest: Identifiable {
+        let id = UUID()
+        let file: URL?
+    }
 
     private var selectedFile: BackupFile? {
         viewModel.backupFiles.first { $0.id == selection }
@@ -51,8 +59,12 @@ struct BackupManagerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { viewModel.refreshBackups() }
         .sheet(isPresented: $showNewBackup) { newBackupSheet }
-        .sheet(isPresented: $showRestoreDumpSheet) {
-            RestoreDumpSheet(session: viewModel.session, dataSourceSession: viewModel.dataSourceSession, onDismiss: { showRestoreDumpSheet = false })
+        .sheet(item: $restoreRequest) { request in
+            RestoreDumpSheet(
+                session: viewModel.session, dataSourceSession: viewModel.dataSourceSession, initialFileURL: request.file,
+                onDismiss: { restoreRequest = nil },
+                onSuccess: { viewModel.refreshSchema(harvestReason: .ownDDL) }
+            )
         }
         .confirmationDialog(
             L("Restore this backup? Existing objects may be overwritten."),
@@ -71,10 +83,14 @@ struct BackupManagerView: View {
                 showNewBackup = true
             }
             toolButton(L("Restore"), "arrow.up.doc", enabled: selectedFile != nil && !isRestoring) {
-                confirmRestore = true
+                if let file = selectedFile, viewModel.session != nil, !file.isBundle {
+                    restoreRequest = RestoreRequest(file: file.url)
+                } else {
+                    confirmRestore = true
+                }
             }
             toolButton(L("Restore from File…"), "arrow.counterclockwise.circle", enabled: !isRestoring && (viewModel.session != nil || viewModel.dataSourceSession != nil)) {
-                showRestoreDumpSheet = true
+                restoreRequest = RestoreRequest(file: nil)
             }
             toolButton(L("Delete"), "trash", enabled: selectedFile != nil) {
                 if let file = selectedFile { viewModel.deleteBackup(file); selection = nil }
@@ -173,10 +189,7 @@ struct BackupManagerView: View {
         }
         Task {
             do {
-                if let session = viewModel.session, !file.isBundle {
-                    let result = try await BackupService.restoreSQL(session: session, from: file.url, progress: onProgress)
-                    status = L("Ran \(result.executed) statement(s), \(result.failures.count) failed.")
-                } else if let ds = viewModel.dataSourceSession, file.isBundle {
+                if let ds = viewModel.dataSourceSession, file.isBundle {
                     let result = try await DataSourceBackupService.restore(session: ds, from: file.url, progress: onProgress)
                     status = DataSourceBackupService.summary(of: result)
                 } else {

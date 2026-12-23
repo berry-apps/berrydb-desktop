@@ -988,7 +988,9 @@ cursor where supported, as `next_cursor` of a DynamoDB query); the
 limiter's cost is linear in the rows it keeps, not in the rows scanned.
 A live read stops reading once it has the row limit: `has_more_rows` says the
 server had more, `byte_limit_reached` that the serialized-result ceiling
-ended the page, and `truncated_cells` counts cells cut at 64 KiB.
+ended the page, and `truncated_cells` counts cells cut at 64 KiB, binary
+values given as their first 64 bytes, and values of a type the driver does not
+decode, of which only the type and the size are given.
 
 ## Audit log
 

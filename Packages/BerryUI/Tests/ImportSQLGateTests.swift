@@ -71,6 +71,24 @@ struct ImportSQLGateTests {
         #expect(unasked.commands.isEmpty)
     }
 
+    /// The client reads the file itself, so what the app would refuse is
+    /// refused before it starts.
+    @Test func aBackupThatIsNotWholeStartsNoClient() async throws {
+        let script = try ExternalToolFixture.temporaryScript(
+            "-- BerryDB backup; format=2; engine=postgres; server=16; consistency=none\nINSERT INTO t VALUES (1);\n"
+        )
+        defer { try? FileManager.default.removeItem(at: script) }
+        let launcher = RecordingToolLauncher()
+        await #expect(throws: BackupFileError.incomplete) {
+            try await importScript(
+                script, into: ExternalToolFixture.session(driver: .postgres, isProduction: false), presenter: nil, launcher: launcher
+            )
+        }
+        #expect(launcher.commands.isEmpty)
+        #expect(ImportSQLSheet.cliFailureMessage(BackupFileError.incomplete, bundle: try ExternalToolFixture.english())
+            .hasSuffix("Nothing was run."))
+    }
+
     /// The estimate adds to the question and takes nothing from it: a file
     /// that cannot be read ahead is still approved by typing the name.
     @Test func unreadableFileStillAsksForTheDatabaseName() async throws {

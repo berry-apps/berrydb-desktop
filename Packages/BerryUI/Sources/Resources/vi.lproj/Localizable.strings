@@ -169,6 +169,10 @@
 "Read-only: the rows are not from the database the sidebar lists" = "Chỉ đọc: các dòng này không thuộc database mà thanh bên đang liệt kê";
 "Read-only: table has no primary key" = "Chỉ đọc: bảng không có primary key";
 "“%@” is not a valid number for this column" = "“%@” không phải là số hợp lệ cho cột này";
+"Nothing was pasted: a value for the binary column “%@” is not complete hexadecimal text such as 0x48656C6C6F." = "Chưa dán gì: một giá trị cho cột nhị phân “%@” không phải là chuỗi thập lục phân đầy đủ như 0x48656C6C6F.";
+"A binary value is typed as complete hexadecimal text, such as 0x48656C6C6F. Nothing was changed." = "Giá trị nhị phân cần được nhập bằng chuỗi thập lục phân đầy đủ, ví dụ 0x48656C6C6F. Chưa có gì thay đổi.";
+"The cell only names a value that cannot be shown here. Replace the whole text to set a new value. Nothing was changed." = "Ô này chỉ ghi tên kiểu của một giá trị không hiển thị được. Thay toàn bộ nội dung để đặt giá trị mới. Chưa có gì thay đổi.";
+"Line %lld: the value for the binary column “%@” is not complete hexadecimal text such as 0x48656C6C6F. An export of an earlier version holds only the start of a long binary value; export the table again. Nothing was imported." = "Dòng %lld: giá trị cho cột nhị phân “%@” không phải là chuỗi thập lục phân đầy đủ như 0x48656C6C6F. File xuất từ phiên bản cũ chỉ giữ phần đầu của giá trị nhị phân dài; hãy xuất lại bảng. Chưa nhập gì.";
 "SQL Preview" = "Xem trước SQL";
 "Runs in a transaction — any failure rolls back" = "Chạy trong transaction — lỗi là rollback toàn bộ";
 "Apply" = "Áp dụng";
@@ -192,6 +196,15 @@
 "Not saved: Replay needs a saved connection." = "Chưa lưu: cần một kết nối đã lưu để so sánh các lần chạy.";
 "Not saved: BerryDB could not open its data store." = "Chưa lưu: BerryDB không thể mở kho dữ liệu cục bộ.";
 "Not saved: this result was not run in this tab." = "Chưa lưu: kết quả này không được chạy trong tab này.";
+"plans not comparable" = "không so sánh được hai kế hoạch truy vấn";
+"saved without a plan: %@" = "đã lưu nhưng không có kế hoạch truy vấn: %@";
+"the plan took too long" = "lấy kế hoạch truy vấn quá lâu";
+"the plan was stopped before it was ready" = "việc lấy kế hoạch truy vấn bị dừng giữa chừng";
+"the statement holds a password" = "câu lệnh có mật khẩu";
+"the server sent no plan" = "server không gửi kế hoạch truy vấn";
+"the plan is too large to keep" = "kế hoạch truy vấn quá lớn nên không lưu";
+"the connection is closed" = "kết nối đã đóng";
+"this statement cannot be planned on a separate connection without the risk of a change" = "không thể lập kế hoạch cho câu lệnh này trên kết nối riêng mà chắc chắn không làm thay đổi dữ liệu";
 "Format:" = "Định dạng:";
 "Encoding:" = "Bảng mã:";
 "Include header row" = "Kèm dòng tiêu đề";
@@ -559,6 +572,7 @@
 "EXPLAIN is not available for this connection" = "kết nối này không hỗ trợ EXPLAIN";
 "plans of this database are not analyzed yet" = "chưa phân tích được kế hoạch truy vấn của database này";
 "a transaction or session setting is open on the connection" = "kết nối đang có transaction hoặc thiết lập phiên chưa đóng";
+"no separate connection is available for query plans" = "không có kết nối riêng để lấy kế hoạch truy vấn";
 
 /* Graph Explorer */
 "Graph Explorer" = "Bản đồ quan hệ";
@@ -808,7 +822,6 @@
 "Restore Database" = "Phục hồi cơ sở dữ liệu";
 "Runs every statement in the .sql file against this connection. Existing objects may be overwritten." = "Chạy mọi câu lệnh trong file .sql lên kết nối này. Các đối tượng đang tồn tại có thể bị ghi đè.";
 "Choose .sql File…" = "Chọn file .sql…";
-"Ran %lld statement(s), %lld failed." = "Đã chạy %lld câu lệnh, %lld lỗi.";
 "Restore" = "Phục hồi";
 
 // Datasource backup/restore (feature/04 phase C/D)
@@ -1330,3 +1343,22 @@
 "This text could not be read from the app." = "Không đọc được văn bản này từ ứng dụng.";
 "Acknowledgements Not Available" = "Không có danh sách giấy phép";
 "This copy of BerryDB carries no list of the third-party software in it. The list is also published with the source code." = "Bản BerryDB này không kèm danh sách phần mềm bên thứ ba có trong ứng dụng. Danh sách cũng được đăng cùng mã nguồn.";
+"Restoring… %lld statement(s) run" = "Đang khôi phục… đã chạy %lld câu lệnh";
+"Restore completed successfully: %lld statement(s) executed." = "Khôi phục hoàn tất: đã chạy %lld câu lệnh.";
+"The file opens a transaction itself." = "Tệp tự mở một giao dịch.";
+"The restore stopped at line %lld, after %lld statement(s)." = "Việc khôi phục dừng ở dòng %lld, sau %lld câu lệnh.";
+"The restore reached the end of the file: %lld statement(s) ran, %lld failed." = "Việc khôi phục đã chạy đến cuối tệp: %lld câu lệnh thành công, %lld lỗi.";
+"The restore did not finish. It ran %lld statement(s)." = "Việc khôi phục chưa hoàn tất. Đã chạy %lld câu lệnh.";
+"It is not known what of it was saved." = "Không xác định được phần nào đã được lưu.";
+"Nothing of it stays in the database." = "Không có thay đổi nào được giữ lại trong cơ sở dữ liệu.";
+"Statements that stay applied: %lld." = "Số câu lệnh vẫn được giữ lại: %lld.";
+"Line %lld: %@" = "Dòng %lld: %@";
+"This backup was made by a newer version of BerryDB. Update the app to restore it. Nothing was run." = "Bản sao lưu này được tạo bởi phiên bản BerryDB mới hơn. Hãy cập nhật ứng dụng để khôi phục. Chưa có câu lệnh nào được chạy.";
+"This backup was made from another database engine (%@), so it cannot be restored here. Nothing was run." = "Bản sao lưu này được tạo từ một hệ cơ sở dữ liệu khác (%@) nên không thể khôi phục tại đây. Chưa có câu lệnh nào được chạy.";
+"This backup is not complete: its last line is missing. It may have been cut off. Nothing was run." = "Bản sao lưu này không đầy đủ: thiếu dòng cuối cùng. Tệp có thể đã bị cắt ngang. Chưa có câu lệnh nào được chạy.";
+"Line %lld: the file ends in the middle of this statement. It may have been cut off." = "Dòng %lld: tệp kết thúc giữa câu lệnh này. Tệp có thể đã bị cắt ngang.";
+"Line %lld: the file does not mark where the body of this routine ends, so part of it could run as statements of its own. In a MySQL or MariaDB file, put DELIMITER ;; before it and ;; after it. A file of another database engine cannot be used here." = "Dòng %lld: tệp không đánh dấu chỗ kết thúc thân của routine này, nên một phần của nó có thể bị chạy như câu lệnh riêng. Trong tệp MySQL hoặc MariaDB, hãy đặt DELIMITER ;; trước và ;; sau routine. Không dùng được tệp của hệ cơ sở dữ liệu khác tại đây.";
+"Line %lld: GO %@ runs a batch %@ times, which this app does not do. Repeat the batch in the file, or run it with sqlcmd." = "Dòng %lld: GO %@ chạy một batch %@ lần, ứng dụng này không hỗ trợ. Hãy lặp lại batch trong tệp hoặc chạy tệp bằng sqlcmd.";
+"Line %lld: GO ends a batch only on a line of its own, with nothing after it but a count or a comment." = "Dòng %lld: GO chỉ kết thúc batch khi đứng riêng một dòng, phía sau chỉ có số lần lặp hoặc chú thích.";
+"Line %lld: this statement needs a batch of its own. Put GO on a line before it." = "Dòng %lld: câu lệnh này cần một batch riêng. Hãy đặt GO ở một dòng phía trước.";
+"Line %lld: the backup is damaged or was changed: the object named here does not follow, or is not complete." = "Dòng %lld: bản sao lưu bị hỏng hoặc đã bị sửa: đối tượng nêu tại đây không có ở phía sau hoặc không đầy đủ.";

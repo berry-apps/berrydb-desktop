@@ -147,9 +147,11 @@ MySQL current database
 MySQL driver conformance
 MySQL errors told apart by number
 MySQL family smoke
+MySQL large result on servers
 MySQL login with a password longer than the nonce
 MySQL password with a backslash
 MySQL read-only connection
+MySQL rows and statements above 16 MB
 MySQL rows read by position
 MySQL statements bounded one by one
 MySQL timestamps in a non-UTC session
@@ -189,6 +191,7 @@ SQL Server family smoke
 SQL Server grid filter
 SQL Server long value export
 SQL Server long values
+SQL Server lost connection
 SQL Server plan connection
 SQL Server query plans
 SQL Server second connection
@@ -235,6 +238,7 @@ Workspace Redis key-value"
 # Tests that need a server inside suites that do not, as Swift Testing
 # prints them: a function name, or a display name in quotes.
 REQUIRED_TESTS="aPostgresSessionGetsANamedReadOnlyConnection()
+failedProbeDoesNotAbortATransactionTheTrackerMissed()
 failedProbeDoesNotAbortUserTransaction()
 mysqlMetadataStatementsLeaveTheSessionUnbounded()
 pgDumpInsertsOutputImports()
@@ -633,6 +637,29 @@ check_expected_labels() {
     return 1
 }
 
+# A server that ended during the tests, or a test process that ended without
+# its summary, explains failures that name neither. Reports only: the tests
+# decide the result.
+report_silent_ends() {
+    local service id state code started ended
+    while read -r service id state code; do
+        # A service that only prepares another one ends with 0.
+        case "$state $code" in "running "*|"exited 0"|" ") continue ;; esac
+        say "server $service is not running: $state, exit code $code, $(docker inspect --format 'out of memory: {{.State.OOMKilled}}, at {{.State.FinishedAt}}' "$id" 2>&1)"
+        compose logs --timestamps --tail 40 "$service" 2>&1 | tee -a "$LOG"
+    done <<EOF
+$(compose ps -a --format '{{.Service}} {{.ID}} {{.State}} {{.ExitCode}}' 2>/dev/null)
+EOF
+    started="$(grep -c 'Test run started\.' "$LOG")"
+    ended="$(grep -cE 'Test run with [0-9]+ tests? .*(passed|failed) after' "$LOG")"
+    [ "$started" -le "$ended" ] ||
+        say "$((started - ended)) test process(es) without a summary: ended early, or swift test dropped the line (see ran_in_log)"
+    if [ -s "$BERRYDB_EXIT_TRACE" ]; then
+        say "test processes that something else ended (Tests/broken-pipe-guard):"
+        tee -a "$LOG" < "$BERRYDB_EXIT_TRACE"
+    fi
+}
+
 check_service_names
 if [ -n "$SERVICES" ]; then
     for service in $SERVICES; do
@@ -673,10 +700,13 @@ case " $STARTED " in *" sqld "*) wait_for_sqld ;; esac
 export_variables
 log_versions
 project_usage "start"
+export BERRYDB_EXIT_TRACE="$LOG.exit-trace"
+rm -f "$BERRYDB_EXIT_TRACE"
 
 if [ -n "$SERVICES" ]; then
     run_logged "$@"
     status=$?
+    report_silent_ends
     if [ "$EXPECT_LABEL" = 1 ] && ! check_expected_labels; then
         [ "$status" -eq 0 ] && status=3
     fi
@@ -687,15 +717,18 @@ fi
 # SQL Server suites run without parallelism: `.serialized` orders tests only
 # within one suite and its children
 # (https://github.com/swiftlang/swift-testing/blob/main/Sources/Testing/Testing.docc/Parallelization.md),
-# and the test process once exited abruptly, with no summary, while SQL
-# Server tests ran concurrently, which points at DB-Library's process-global
-# error and message handlers (see SQLServerConformanceTests). A suite that
-# needs SQL Server has `SQLServer` in its name to be picked up here.
+# and DB-Library's error and message handlers are process-global. The test
+# process once exited with no summary while SQL Server tests ran concurrently;
+# a lost connection did that by itself while the driver ran with DB-Library's
+# default error handler (see SQLServerConformanceTests), so it says nothing
+# against concurrent use, which has not been tried again. A suite that needs
+# SQL Server has `SQLServer` in its name to be picked up here.
 status=0
 run_logged swift test --skip BerryMCPStdioTests --skip SQLServer || status=$?
 run_logged swift test --filter SQLServer --no-parallel || { s=$?; [ "$status" -eq 0 ] && status=$s; }
 run_logged swift test --filter BerryMCPStdioTests || { s=$?; [ "$status" -eq 0 ] && status=$s; }
 project_usage "the tests"
+report_silent_ends
 
 check_full_log || { [ "$status" -eq 0 ] && status=1; }
 exit "$status"

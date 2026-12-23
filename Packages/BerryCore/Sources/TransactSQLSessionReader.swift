@@ -16,6 +16,9 @@ struct TransactSQLSessionReader {
     /// the batch
     /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/execute-transact-sql).
     private(set) var mayChangeTransaction = false
+    /// The batch defines a procedure, function, trigger or view, and runs
+    /// nothing of its body.
+    private(set) var definesRoutine = false
 
     private let source: String
     private let tokens: [SQLToken]
@@ -30,6 +33,7 @@ struct TransactSQLSessionReader {
             return
         }
         if let kind = routineKind(definedAt: lead) {
+            definesRoutine = true
             if isTemporaryName(at: lastPart(ofNameAt: kind + 1)) { effects = [.sessionLocal] }
             return
         }
