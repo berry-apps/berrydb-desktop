@@ -97,7 +97,11 @@ extension EditorResult {
     /// without asking, and an export must never repeat a write.
     func exportSource(session: Session?) -> ExportSource {
         let reason: String?
-        if let session, session.id == sessionID {
+        if origin == .plan {
+            // Where the server is switched to showing plans, the text is the
+            // explained statement, and running it would return its rows.
+            reason = L("A query plan is not requested again. Only the loaded rows can be exported.")
+        } else if let session, session.id == sessionID {
             reason = SQLReadProof.isPortablyReadOnly(sql, driver: session.config.driver)
                 ? nil
                 : L("This statement is not proven to only read, so it is not run again. Only the loaded rows can be exported.")

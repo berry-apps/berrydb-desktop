@@ -9,17 +9,9 @@ import Testing
 
 /// The plan harvester on a real SQL Server from `BERRYDB_TEST_SQLSERVER`.
 ///
-/// `SQLServerDialect.explainPrefix(analyze:)` is `SET SHOWPLAN_XML ON;`
-/// followed by a `--` comment line, so a one-line statement sent after it is
-/// commented out and the session is left with SHOWPLAN_XML on. With that
-/// option on, SQL Server returns the plan of each later statement and does
-/// not run it
-/// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-showplan-xml-transact-sql).
-/// Observed on SQL Server 2022 while the driver still reported EXPLAIN: after
-/// one harvest, the next `SELECT` on the same connection came back as a
-/// single XML Showplan column and the next `INSERT` wrote no row. The driver
-/// now reports no EXPLAIN, so the harvest must send nothing, even when the
-/// probe policy would allow a probe, and the user's statements run.
+/// The driver gives plans as XML, which the Query Analyzer does not read
+/// yet, so the harvest must send nothing, even when the probe policy would
+/// allow a probe, and the user's statements run.
 ///
 /// `.serialized`: FreeTDS DB-Library's error and message handlers are
 /// process-global C function pointers.
@@ -41,10 +33,10 @@ struct SQLServerPlanHarvesterTests {
         var failure: (any Error)?
         do {
             _ = try await Self.result("CREATE TABLE \(table) (id INT)", on: observer)
-            #expect(!session.capabilities.explain)
+            #expect(session.capabilities.explain)
 
             let harvest = await PlanHarvester.analyze(statements: ["SELECT 1 AS x"], session: session) { .run }
-            #expect(harvest.skipped == .planUnsupported)
+            #expect(harvest.skipped == .engineDeferred)
             #expect(harvest.insights.isEmpty)
 
             let next = try await Self.result("SELECT 1 AS x", on: session)

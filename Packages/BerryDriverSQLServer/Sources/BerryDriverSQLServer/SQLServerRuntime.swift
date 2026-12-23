@@ -109,6 +109,11 @@ final class SQLServerErrorBox: @unchecked Sendable {
     private let lock = NSLock()
     private var mostRecent: String?
     private var perConnection: [UInt: String] = [:]
+    /// The connections that were sent message 262, "%ls permission denied in
+    /// database '%.*ls'"
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-0-to-999).
+    /// Known by its number, since the text depends on the login's language.
+    private var databasePermissionDenied: Set<UInt> = []
 
     func clearMostRecent() {
         lock.lock(); mostRecent = nil; lock.unlock()
@@ -121,11 +126,22 @@ final class SQLServerErrorBox: @unchecked Sendable {
         return m
     }
 
-    func record(dbproc: OpaquePointer?, message: String) {
+    func record(dbproc: OpaquePointer?, message: String, number: Int32? = nil) {
         lock.lock()
         mostRecent = message
-        if let dbproc { perConnection[UInt(bitPattern: dbproc)] = message }
+        if let dbproc {
+            perConnection[UInt(bitPattern: dbproc)] = message
+            if number == 262 { databasePermissionDenied.insert(UInt(bitPattern: dbproc)) }
+        }
         lock.unlock()
+    }
+
+    /// Whether the server has refused a database permission since the last
+    /// call. `clear(dbproc:)` leaves this as it is, because reading the rest
+    /// of a failed batch clears.
+    func takeDatabasePermissionDenied(dbproc: OpaquePointer) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return databasePermissionDenied.remove(UInt(bitPattern: dbproc)) != nil
     }
 
     func take(dbproc: OpaquePointer) -> String? {
@@ -157,6 +173,6 @@ private let sqlServerErrorHandler: EHANDLEFUNC = { dbproc, severity, dberr, oser
 private let sqlServerMessageHandler: MHANDLEFUNC = { dbproc, msgno, msgstate, severity, msgtext, srvname, procname, line in
     guard severity > 0 else { return 0 }
     let message = msgtext.map { String(cString: $0) } ?? "Unknown FreeTDS message #\(msgno)"
-    SQLServerErrorBox.shared.record(dbproc: dbproc, message: message)
+    SQLServerErrorBox.shared.record(dbproc: dbproc, message: message, number: Int32(msgno))
     return 0
 }

@@ -20,6 +20,7 @@ private struct ExplainServerFixture {
     let session: Session
     let observer: Session
     let table: String
+    let readOnly = ReadOnlyConnections()
 
     @discardableResult
     func rows(_ sql: String, on session: Session) async throws -> [[BerryValue]] {
@@ -38,9 +39,10 @@ private struct ExplainServerFixture {
 
     /// What `explain_query` with `analyze` answers for `statement`.
     func explainAnalyze(_ statement: String) async throws -> (status: String, answer: [String: Any], json: String) {
+        let router = ReadOnlyRouter(connections: readOnly, transactionIsActive: { false })
         let executor = QueryToolExecutor(
             session: session, gate: ApprovesEveryCard(), onPropose: { _, _ in },
-            activeTabStatements: { _ in [statement] }
+            activeTabStatements: { _ in [statement] }, readOnlyRoute: { await router.route(for: $0) }
         )
         let outcome = await executor.execute(AIToolCall(id: "c", name: "explain_query", args: ["analyze": "true"]))
         let json = outcome.resultJSON ?? "{}"
@@ -75,6 +77,7 @@ private struct ExplainServerFixture {
         } catch {
             failure = error
         }
+        await fixture.readOnly.close(sessionID: session.id)
         _ = try? await fixture.rows("ROLLBACK", on: session)
         _ = try? await fixture.rows("DROP TABLE IF EXISTS \(table)", on: session)
         await manager.close(observer.id)

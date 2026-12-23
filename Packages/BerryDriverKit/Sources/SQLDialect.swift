@@ -90,9 +90,16 @@ public protocol SQLDialect: Sendable {
     /// they are escaped differ by engine, and a dialect that inherited
     /// another's answer would match other rows or fail on the server.
     func likePattern(_ value: String, match: LikeMatch) -> String?
- /// EXPLAIN prefix — "EXPLAIN QUERY PLAN" on SQLite,
-    /// "EXPLAIN [ANALYZE]" elsewhere.
-    func explainPrefix(analyze: Bool) -> String
+    /// The kinds of plan `planSteps(for:)` can ask for. The default is none,
+    /// so a new engine is asked for no plan until its dialect says how.
+    var planSupport: PlanSupport { get }
+    /// The batches that ask for the plan of `request.statement`. Throws
+    /// `PlanRequestRefused.unsupported` for a kind `planSupport` leaves out.
+    ///
+    /// The statement is put in as it is. A caller first makes sure that it is
+    /// one statement that has a plan: put behind an `EXPLAIN`, a second
+    /// statement in the text would run.
+    func planSteps(for request: PlanRequest) throws -> PlanSteps
  /// Process/activity list query — nil when unsupported. Columns are
     /// normalized to: pid, user, db, state, query, seconds.
     func processListSQL() -> String?
@@ -171,8 +178,10 @@ extension SQLDialect {
         value ? "TRUE" : "FALSE"
     }
 
-    public func explainPrefix(analyze: Bool) -> String {
-        analyze ? "EXPLAIN ANALYZE" : "EXPLAIN"
+    public var planSupport: PlanSupport { .none }
+
+    public func planSteps(for request: PlanRequest) throws -> PlanSteps {
+        throw PlanRequestRefused.unsupported(request.kind)
     }
 
     public func requiresOrderByForLimit() -> Bool { false }
@@ -477,9 +486,15 @@ public struct SQLiteDialect: SQLDialect {
         }
     }
 
-    /// SQLite's readable plan variant; plain EXPLAIN dumps VM opcodes.
-    public func explainPrefix(analyze: Bool) -> String {
-        "EXPLAIN QUERY PLAN"
+    /// SQLite measures no plan: neither form of its EXPLAIN runs the
+    /// statement (https://www.sqlite.org/lang_explain.html).
+    public var planSupport: PlanSupport { PlanSupport(estimated: true, actualForReads: false) }
+
+    /// `EXPLAIN QUERY PLAN`, since a plain EXPLAIN lists the opcodes of the
+    /// virtual machine.
+    public func planSteps(for request: PlanRequest) throws -> PlanSteps {
+        guard request.kind == .estimated else { throw PlanRequestRefused.unsupported(request.kind) }
+        return PlanSteps(plan: "EXPLAIN QUERY PLAN \(request.statement)", format: .sqliteQueryPlan)
     }
 
     /// SQLite has no `TRUNCATE TABLE` statement — `DELETE FROM` with no

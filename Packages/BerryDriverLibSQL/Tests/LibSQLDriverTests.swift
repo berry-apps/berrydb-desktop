@@ -133,13 +133,14 @@ struct LibSQLDriverTests {
     }
 
     @Test("driver capabilities report cancelQuery false and reuse SQLiteDialect")
-    func capabilitiesAndDialect() {
+    func capabilitiesAndDialect() throws {
         #expect(LibSQLDriver.capabilities.transactions == true)
         #expect(LibSQLDriver.capabilities.cancelQuery == false)
         #expect(LibSQLDriver.capabilities.explain == true)
 
-        #expect(LibSQLDriver.dialect.explainPrefix(analyze: false) == "EXPLAIN QUERY PLAN")
-        #expect(LibSQLDriver.dialect.explainPrefix(analyze: true) == "EXPLAIN QUERY PLAN")
+        let plan = try LibSQLDriver.dialect.planSteps(for: PlanRequest(statement: "SELECT 1", kind: .estimated))
+        #expect(plan.plan == "EXPLAIN QUERY PLAN SELECT 1")
+        #expect(!LibSQLDriver.dialect.planSupport.actualForReads)
         #expect(LibSQLDriver.dialect.truncateSQL(TableRef(name: "orders")) == "DELETE FROM \"orders\";")
         #expect(LibSQLDriver.dialect.boolLiteral(true) == "1")
         #expect(LibSQLDriver.dialect.boolLiteral(false) == "0")

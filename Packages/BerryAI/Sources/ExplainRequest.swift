@@ -5,24 +5,26 @@ import BerryDriverKit
 /// for a plan never runs a write.
 ///
 /// PostgreSQL's `EXPLAIN ANALYZE` runs the statement it measures, writes
-/// included (https://www.postgresql.org/docs/current/sql-explain.html), on
-/// the session's own connection and so inside the user's transaction. MySQL
+/// included (https://www.postgresql.org/docs/current/sql-explain.html). MySQL
 /// runs the reads of a multiple-table UPDATE or DELETE and left the rows as
 /// they were on 8.4.13 and 9.7.4, which its manual does not promise
 /// (https://dev.mysql.com/doc/refman/8.4/en/explain.html#explain-analyze).
-/// ANALYZE is sent only for a statement proven to be a read, while no
-/// transaction is open; every other statement gets the plan the server
-/// estimates.
+/// ANALYZE is sent only for a statement proven to be a read, and only over the
+/// session's read-only connection, since the text does not show what a stored
+/// function does: there the server refuses one that writes. Every other
+/// statement gets the plan the server estimates.
 ///
-/// The text does not show what a stored function does. An analyzed read that
-/// calls one that writes is not recognised, and MySQL can call one in a
-/// subquery even for a plain EXPLAIN
-/// (https://dev.mysql.com/doc/refman/8.4/en/derived-tables.html).
+/// MySQL can call a stored function in a subquery even for a plain EXPLAIN
+/// (https://dev.mysql.com/doc/refman/8.4/en/derived-tables.html), which runs
+/// on the session's own connection and is not recognised.
 struct ExplainRequest: Equatable {
     enum AnalyzeRefusal: Equatable {
         case write
         case notProvenRead
         case openTransaction
+        /// The session holds something the read-only connection does not see.
+        case sessionState
+        case noReadOnlyConnection
 
         /// What the model is told.
         var message: String {
@@ -34,60 +36,70 @@ struct ExplainRequest: Equatable {
             case .openTransaction:
                 "statements are not executed for a plan while the session has an open transaction or autocommit off; "
                     + "estimated plan returned"
+            case .sessionState:
+                "statements are executed for a plan only on a separate read-only connection, which does not see this "
+                    + "session's temporary tables and settings; estimated plan returned"
+            case .noReadOnlyConnection:
+                "statements are executed for a plan only on a read-only connection, and none is available; "
+                    + "estimated plan returned"
             }
         }
     }
 
-    let sql: String
-    /// The server runs the statement to measure its plan.
-    let runsStatement: Bool
+    /// What asks for the estimated plan, on the session's own connection.
+    let estimate: PlanSteps
+    /// What has the server run the statement and measure it. Nil when that is
+    /// not to happen.
+    let measured: PlanSteps?
     /// Why the statement is not analyzed although the caller asked for it.
     let analyzeRefusal: AnalyzeRefusal?
 
-    init?(statement: String, analyze: Bool, on session: Session) {
-        self.init(
-            statement: statement, analyze: analyze, dialect: session.dialect, driver: session.config.driver,
-            state: SessionStateTracker.shared.state(for: session.id)
-        )
-    }
-
     /// Nil when `statement` is not exactly one statement that has a plan, or
-    /// when an EXPLAIN of it could do more than plan it.
-    init?(
-        statement: String, analyze: Bool, dialect: any SQLDialect, driver: DriverID, state: SessionStateTracker.State
-    ) {
-        let estimate = "\(dialect.explainPrefix(analyze: false)) \(statement)"
-        guard SQLExplain.opensPlannedStatement(statement, driver: driver), Self.isOneRead(estimate, driver: driver)
+    /// when asking for its plan could do more than plan it.
+    init?(statement: String, analyze: Bool, on session: Session) {
+        let driver = session.config.driver
+        guard let estimate = try? QueryService.planSteps(for: statement, on: session),
+              estimate.switchesSession || Self.isPlannedOnly(statement, by: estimate, driver: driver)
         else { return nil }
-        guard analyze else {
-            self.init(sql: estimate)
+        // An engine with one form, which never runs the statement, answers a
+        // request to analyze with it (https://www.sqlite.org/eqp.html).
+        guard analyze, session.dialect.planSupport.actualForReads else {
+            self.init(estimate: estimate)
             return
         }
-        let measured = "\(dialect.explainPrefix(analyze: true)) \(statement)"
-        guard ReadOnlyStatement.isReadOnlySQL(statement, driver: driver), Self.isOneRead(measured, driver: driver) else {
-            self.init(sql: estimate, analyzeRefusal: Self.writes(statement, driver: driver) ? .write : .notProvenRead)
+        guard ReadOnlyStatement.isReadOnlySQL(statement, driver: driver),
+              let measured = try? QueryService.planSteps(for: statement, kind: .actual, on: session),
+              Self.isOneRead(measured.plan, driver: driver)
+        else {
+            self.init(
+                estimate: estimate, analyzeRefusal: Self.writes(statement, driver: driver) ? .write : .notProvenRead
+            )
             return
         }
-        // SQLite has one form, which never runs the statement
-        // (https://www.sqlite.org/eqp.html).
-        guard measured != estimate else {
-            self.init(sql: estimate)
-            return
+        let state = SessionStateTracker.shared.state(for: session.id)
+        if state.hasOpenTransaction || state.isAutocommitOff {
+            self.init(estimate: estimate, analyzeRefusal: .openTransaction)
+        } else if state.hasSessionLocalState {
+            self.init(estimate: estimate, analyzeRefusal: .sessionState)
+        } else {
+            self.init(estimate: estimate, measured: measured)
         }
-        // Only what the user's COMMIT decides on counts. A temporary table or
-        // a setting is on the connection the plan is made on, and measuring
-        // a read leaves it as it was.
-        guard !state.hasOpenTransaction, !state.isAutocommitOff else {
-            self.init(sql: estimate, analyzeRefusal: .openTransaction)
-            return
-        }
-        self.init(sql: measured, runsStatement: true)
     }
 
-    private init(sql: String, runsStatement: Bool = false, analyzeRefusal: AnalyzeRefusal? = nil) {
-        self.sql = sql
-        self.runsStatement = runsStatement
+    private init(estimate: PlanSteps, measured: PlanSteps? = nil, analyzeRefusal: AnalyzeRefusal? = nil) {
+        self.estimate = estimate
+        self.measured = measured
         self.analyzeRefusal = analyzeRefusal
+    }
+
+    /// The same request without the run, once no read-only connection was
+    /// found for it.
+    func estimated(because refusal: AnalyzeRefusal) -> ExplainRequest {
+        ExplainRequest(estimate: estimate, analyzeRefusal: refusal)
+    }
+
+    private static func isPlannedOnly(_ statement: String, by steps: PlanSteps, driver: DriverID) -> Bool {
+        SQLExplain.opensPlannedStatement(statement, driver: driver) && isOneRead(steps.plan, driver: driver)
     }
 
     /// One statement, which the classifier reads in one way and finds

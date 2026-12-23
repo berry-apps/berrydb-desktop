@@ -41,13 +41,17 @@ public struct PostgresDialect: SQLDialect {
         "LIMIT \(limit)"
     }
 
- /// Adds BUFFERS to the default ANALYZE prefix
- /// — buffer hit/read counts land as extra detail lines under each
-    /// plan node, which `ExplainTreeParser`'s indented-text parser already
-    /// handles generically (no parser changes needed). Plain EXPLAIN is
-    /// unaffected (still the default from `SQLDialect`).
-    public func explainPrefix(analyze: Bool) -> String {
-        analyze ? "EXPLAIN (ANALYZE, BUFFERS)" : "EXPLAIN"
+    public var planSupport: PlanSupport { PlanSupport(estimated: true, actualForReads: true) }
+
+    /// With BUFFERS, the measured plan has the buffer hits and reads as more
+    /// detail lines under each node, which `ExplainTreeParser` reads like the
+    /// others.
+    public func planSteps(for request: PlanRequest) -> PlanSteps {
+        let prefix = switch request.kind {
+        case .estimated: "EXPLAIN"
+        case .actual: "EXPLAIN (ANALYZE, BUFFERS)"
+        }
+        return PlanSteps(plan: "\(prefix) \(request.statement)", format: .postgresText, kind: request.kind)
     }
 
     public func blobLiteral(_ data: Data) -> String {

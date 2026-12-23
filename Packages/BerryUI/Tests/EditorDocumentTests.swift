@@ -1,6 +1,7 @@
 @testable import BerryCore
 import BerryDriverKit
 import BerryDriverPostgres
+import BerryDriverSQLServer
 import BerryDriverSQLite
 import BerryDriverTestKit
 import Foundation
@@ -193,7 +194,7 @@ struct EditorDocumentExplainTests {
         document.explain(on: session)
         while document.isRunning { try await Task.sleep(for: .milliseconds(5)) }
 
-        let explain = session.dialect.explainPrefix(analyze: false) + " SELECT 1"
+        let explain = "EXPLAIN SELECT 1"
         let undo = succeeds ? [] : ["ROLLBACK TO SAVEPOINT berrydb_apply_1"]
         #expect(connection.statements
             == ["BEGIN", "SAVEPOINT berrydb_apply_1", explain] + undo + ["RELEASE SAVEPOINT berrydb_apply_1"])
@@ -209,6 +210,96 @@ struct EditorDocumentExplainTests {
             #expect(message.contains("permission denied"))
         }
         #expect(controller.isActive)
+    }
+}
+
+/// Explain on SQL Server, whose plan is one cell of XML.
+@MainActor
+@Suite("EditorDocument explain on SQL Server")
+struct EditorDocumentShowplanTests {
+    private func session(on connection: SwitchedPlanConnection) -> Session {
+        Session(
+            id: UUID(), profileID: nil, isProduction: true,
+            config: ConnectionConfig(driver: .sqlserver, name: "recorded"),
+            connection: connection, capabilities: SQLServerDriver.capabilities, dialect: SQLServerDialect(),
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+    }
+
+    private func explain(_ sql: String, on session: Session) async throws -> EditorResult {
+        let document = EditorDocument(title: "Plan", text: sql)
+        document.explain(on: session, presenter: nil)
+        while document.isRunning { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(document.selectedResultID == document.results.first?.id)
+        return try #require(document.results.first)
+    }
+
+    /// The result names the statement, which was not run, so nothing that
+    /// would run it again or edit its table is offered.
+    @Test func explainShowsRawPlanAsFinishedResult() async throws {
+        let connection = SwitchedPlanConnection()
+        let session = session(on: connection)
+
+        let result = try await explain("SELECT * FROM orders", on: session)
+
+        #expect(connection.batches == ["SET SHOWPLAN_XML ON", "SELECT * FROM orders", "SET SHOWPLAN_XML OFF"])
+        #expect(result.origin == .plan)
+        #expect(result.buffer.state == .complete)
+        #expect(result.buffer.rows == [[.text(SwitchedPlanConnection.planXML)]])
+        #expect(!result.offersSaveForReplay)
+        #expect(!result.canLoadMore)
+        #expect(result.exportSource(session: session).query == nil)
+        await result.resolveEditing(
+            objects: [SchemaObject(kind: .table, name: "orders")], catalog: SchemaCatalog(session: session)
+        )
+        #expect(!result.editing.canEdit)
+        #expect(!result.editing.canInsert)
+    }
+
+    /// On production, where a DELETE that runs is asked about and, with no
+    /// one to ask, refused.
+    @Test func thePlanOfAWriteIsShownWithoutAsking() async throws {
+        let connection = SwitchedPlanConnection()
+
+        let result = try await explain("DELETE FROM orders", on: session(on: connection))
+
+        #expect(result.buffer.state == .complete)
+        #expect(connection.batches == ["SET SHOWPLAN_XML ON", "DELETE FROM orders", "SET SHOWPLAN_XML OFF"])
+        // The run log must not read as if the DELETE had run.
+        #expect(result.label == "EXPLAIN DELETE FROM orders")
+    }
+
+    @Test func aRefusalIsShownAsTheResult() async throws {
+        let connection = SwitchedPlanConnection()
+        connection.reportTransactionState(.open)
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let refusals: [(String, any Error)] = [
+            ("SELECT 1", PlanRefusedOnSessionState.openTransaction), ("SET NOCOUNT ON", PlanRequestRefused.hasNoPlan),
+        ]
+        for (sql, refusal) in refusals {
+            let result = try await explain(sql, on: session)
+            #expect(result.buffer.state == .failed(refusal.localizedDescription))
+        }
+        #expect(connection.batches.isEmpty)
+    }
+
+    @Test func cancelFreesTheTabWhileThePlanWaits() async throws {
+        let held = HeldStatement("INSERT")
+        let connection = SwitchedPlanConnection(hold: held.hold)
+        let session = session(on: connection)
+        let turn = try await session.gate.enter(.csvImport, alone: true)
+        let document = EditorDocument(title: "Plan", text: "SELECT 7")
+        document.explain(on: session, presenter: nil)
+        try await until { session.gate.queuedCount == 1 }
+
+        document.cancel(session: session)
+
+        try await until { await !document.isRunning }
+        #expect(session.gate.queuedCount == 0)
+        turn?.leave()
+        #expect(connection.batches.isEmpty)
     }
 }
 

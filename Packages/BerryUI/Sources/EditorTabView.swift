@@ -551,10 +551,7 @@ struct EditorTabView: View {
             if let result = document.results.first(where: { $0.id == id }) {
                 resultBody(result)
                     .task(id: ResolutionKey(result: result.id, database: listedDatabase)) {
-                        await result.editing.resolve(
-                            sql: result.sql, buffer: result.buffer,
-                            objects: objects, catalog: catalog
-                        )
+                        await result.resolveEditing(objects: objects, catalog: catalog)
                     }
             }
         }

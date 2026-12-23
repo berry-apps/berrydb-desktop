@@ -171,6 +171,7 @@ Process monitor on Postgres
 Process monitor on SQL Server
 Qdrant driver conformance
 Qdrant family smoke
+Query plans on servers with EXPLAIN
 Redis driver conformance
 RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
@@ -182,6 +183,7 @@ SQL Server current database
 SQL Server driver conformance
 SQL Server family smoke
 SQL Server grid filter
+SQL Server query plans
 SQL Server session smoke
 SQL Server session state
 SQL Server statement reproduction

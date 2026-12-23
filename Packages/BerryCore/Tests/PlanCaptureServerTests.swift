@@ -1,0 +1,116 @@
+import BerryDriverKit
+import BerryDriverMySQL
+import BerryDriverPostgres
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryCore
+
+private let explainServers = TestServer.postgresFamily + TestServer.mysqlFamily
+
+/// Plans of the servers that answer an `EXPLAIN`, asked for the way the app
+/// does.
+@Suite("Query plans on servers with EXPLAIN", .serialized, .enabled(if: !explainServers.isEmpty))
+struct PlanCaptureServerTests {
+    private func withSession(on server: TestServer, _ body: (Session, _ table: String) async throws -> Void) async throws {
+        let isPostgres = TestServer.postgresFamily.contains { $0.label == server.label }
+        let driver: any DatabaseDriver.Type = isPostgres ? PostgresDriver.self : MySQLDriver.self
+        DriverRegistry.register(driver)
+        let manager = ConnectionManager()
+        let session = try await manager.open(ConnectionConfig(
+            driver: driver.id, name: server.label, host: server.host, port: server.port,
+            username: server.username, password: server.password, database: server.database
+        ))
+        let table = "berry_plan_\(UUID().uuidString.prefix(8).lowercased())"
+        var failure: (any Error)?
+        do {
+            try await rows("CREATE TABLE \(table) (id INT PRIMARY KEY)", on: session)
+            try await rows("INSERT INTO \(table) VALUES (1)", on: session)
+            try await body(session, table)
+        } catch {
+            failure = error
+        }
+        _ = try? await rows("ROLLBACK", on: session)
+        _ = try? await rows("DROP TABLE IF EXISTS \(table)", on: session)
+        await manager.close(session.id)
+        SessionStateTracker.shared.forget(sessionID: session.id)
+        if let failure { throw failure }
+    }
+
+    @discardableResult
+    private func rows(_ sql: String, on session: Session) async throws -> [[BerryValue]] {
+        var rows: [[BerryValue]] = []
+        for try await event in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {
+            if case .rows(let batch) = event { rows += batch }
+        }
+        return rows
+    }
+
+    private func plan(_ sql: String, on session: Session) async throws -> RawPlan {
+        try await QueryService.capturePlan(QueryService.planSteps(for: sql, on: session), on: session)
+    }
+
+    @Test(arguments: explainServers)
+    func aPlanRunsNothing(server: TestServer) async throws {
+        try await withSession(on: server) { session, table in
+            for sql in ["SELECT * FROM \(table)", "DELETE FROM \(table) WHERE id = 1"] {
+                let plan = try await plan(sql, on: session)
+                #expect(!plan.rows.isEmpty, "\(sql)")
+                #expect(!plan.columns.isEmpty, "\(sql)")
+            }
+            #expect(try await rows("SELECT id FROM \(table)", on: session).count == 1)
+        }
+    }
+
+    /// The failed plan takes nothing of the user's transaction with it.
+    @Test(arguments: explainServers)
+    func aPlanThatFailsLeavesTheOpenTransaction(server: TestServer) async throws {
+        try await withSession(on: server) { session, table in
+            try await rows("BEGIN", on: session)
+            try await rows("INSERT INTO \(table) VALUES (2)", on: session)
+            await #expect(throws: DriverError.self) { try await plan("SELECT * FROM berry_missing", on: session) }
+            #expect(try await !plan("SELECT * FROM \(table)", on: session).rows.isEmpty)
+            try await rows("COMMIT", on: session)
+            #expect(try await rows("SELECT id FROM \(table)", on: session).count == 2)
+        }
+    }
+
+    /// The text looks like a read, and the function it calls writes. The
+    /// server refuses that on the read-only connection.
+    @Test(arguments: TestServer.postgresFamily)
+    func aMeasuredPlanCannotWrite(server: TestServer) async throws {
+        try await withSession(on: server) { session, table in
+            try await rows(
+                """
+                CREATE FUNCTION \(table)_clear() RETURNS int LANGUAGE sql AS 'DELETE FROM \(table); SELECT 1'
+                """, on: session
+            )
+            let pool = ReadOnlyConnections()
+            var failure: (any Error)?
+            do {
+                let lease = try await pool.lease(for: session)
+                let connection = lease.connection
+                let runner: QueryService.StatementRunner = { connection.executeReadOnly($0, timeout: .seconds(10)) }
+                let measured = try await QueryService.capturePlan(
+                    QueryService.planSteps(for: "SELECT * FROM \(table)", kind: .actual, on: session), on: session,
+                    via: runner
+                )
+                #expect(measured.rows.contains { $0.first?.displayString?.contains("actual time") == true })
+                await #expect(throws: DriverError.self) {
+                    try await QueryService.capturePlan(
+                        QueryService.planSteps(for: "SELECT \(table)_clear()", kind: .actual, on: session), on: session,
+                        via: runner
+                    )
+                }
+                await lease.finish(failed: true)
+            } catch {
+                failure = error
+            }
+            await pool.close(sessionID: session.id)
+            #expect(try await rows("SELECT id FROM \(table)", on: session).count == 1)
+            try await rows("DROP FUNCTION \(table)_clear()", on: session)
+            if let failure { throw failure }
+        }
+    }
+}

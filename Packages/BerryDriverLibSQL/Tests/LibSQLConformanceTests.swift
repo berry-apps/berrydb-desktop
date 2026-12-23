@@ -223,8 +223,10 @@ struct LibSQLConformanceTests {
                     && $0.referencedColumn == "id"
             })
 
-            let explainSQL = "\(LibSQLDriver.dialect.explainPrefix(analyze: true)) SELECT * FROM \(parent)"
-            let explainRes = try await harness.drain(conn.execute(explainSQL))
+            let plan = try LibSQLDriver.dialect.planSteps(
+                for: PlanRequest(statement: "SELECT * FROM \(parent)", kind: .estimated)
+            )
+            let explainRes = try await harness.drain(conn.execute(plan.plan))
             #expect(!explainRes.rows.isEmpty)
 
             let truncateSQL = LibSQLDriver.dialect.truncateSQL(TableRef(name: log))

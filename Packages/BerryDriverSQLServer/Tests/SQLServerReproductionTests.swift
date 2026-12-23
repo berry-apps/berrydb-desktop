@@ -12,8 +12,8 @@ import Testing
 /// to expect, cited at the test; a failure means the server answers
 /// otherwise, and the log lines it prints say how.
 ///
-/// The EXPLAIN prefix is why the driver reports no EXPLAIN capability, so the
-/// app no longer sends it. A plain `BEGIN` is why `SQLServerDialect` opens a
+/// The SHOWPLAN prefix is why a plan is asked for in three batches, see
+/// `SQLServerDialect.planSteps(for:)`. A plain `BEGIN` is why `SQLServerDialect` opens a
 /// transaction with `BEGIN TRANSACTION`, which grid edits, table
 /// alterations, table and login creation, CSV import and the editor's
 /// transaction toolbar now send; `SQLServerAppTransactionTests` runs those
@@ -24,10 +24,9 @@ import Testing
 /// runs its tests one at a time.
 @Suite("SQL Server statement reproduction", .serialized, .enabled(if: TestServer.sqlServer != nil))
 struct SQLServerReproductionTests {
-    /// The text `SQLServerDialect.explainPrefix(analyze:)` returns, copied
-    /// verbatim so these tests send the same bytes after that method changes
-    /// or is removed.
-    static let showplanPrefix = "SET SHOWPLAN_XML ON;\n-- BerryDB: SQL Server's plan output needs a multi-statement SET/run/SET sequence, not a text prefix — see SQLServerDialect.explainPrefix's doc comment. This EXPLAIN is a known v1 gap."
+    /// What the app once put before a statement to ask for its plan. It ends
+    /// in a `--` comment, which takes in the rest of the line it is put on.
+    static let showplanPrefix = "SET SHOWPLAN_XML ON;\n-- a comment"
 
     // MARK: - SHOWPLAN
 
