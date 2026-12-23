@@ -158,6 +158,7 @@ MySQL timestamps in a non-UTC session
 MySQL transaction scope
 pg_restore of lz4 and zstd archives
 Plan harvester on SQL Server
+Plan summary on libSQL
 Postgres aborted transaction reproduction
 Postgres bulk introspection
 Postgres cancel target
