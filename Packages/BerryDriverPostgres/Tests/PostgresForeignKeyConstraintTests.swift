@@ -1,0 +1,257 @@
+import BerryDriverKit
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryDriverPostgres
+
+/// Runs on every PostgreSQL server that is set, each test in schemas of its
+/// own; skipped when none is.
+@Suite("Whole foreign keys on Postgres", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty))
+struct PostgresForeignKeyConstraintTests {
+    private static let shop = "bd_keys", sales = "bd_keys_sales", role = "bd_keys_reader"
+
+    private func connect(
+        _ server: TestServer, as user: String? = nil, password: String? = nil
+    ) async throws -> PostgresDriverConnection {
+        try await PostgresDriverConnection(config: ConnectionConfig(
+            driver: .postgres, name: "keys", host: server.host, port: server.port,
+            username: user ?? server.username, password: password ?? server.password, database: server.database
+        ))
+    }
+
+    /// Creates `schema` in two empty schemas and drops them afterwards, also
+    /// when `body` throws.
+    private func withSchema(
+        _ server: TestServer, _ schema: [String],
+        _ body: (PostgresDriverConnection) async throws -> Void
+    ) async throws {
+        let connection = try await connect(server)
+        func exec(_ statements: [String]) async throws {
+            for sql in statements { for try await _ in connection.execute(sql) {} }
+        }
+        let drops = [Self.shop, Self.sales].map { "DROP SCHEMA IF EXISTS \($0) CASCADE" }
+        do {
+            try await exec(drops + ["CREATE SCHEMA \(Self.shop)", "CREATE SCHEMA \(Self.sales)", "SET search_path = \(Self.shop)"])
+            try await exec(schema)
+            try await body(connection)
+        } catch {
+            try? await exec(drops)
+            await connection.close()
+            throw error
+        }
+        try await exec(drops)
+        await connection.close()
+    }
+
+    private func majorVersion(_ connection: PostgresDriverConnection) async throws -> Int {
+        let rows = try await connection.queryAll("SELECT current_setting('server_version_num')::int / 10000")
+        guard case .int(let version) = rows[0][0] else { throw DriverError.notConnected }
+        return Int(version)
+    }
+
+    private func table(_ name: String, in schema: String = shop) -> TableRef { TableRef(database: schema, name: name) }
+
+    private func key(
+        _ name: String, _ source: TableRef, _ target: TableRef, _ pairs: [(String, String)],
+        onDelete: ForeignKeyAction = .noAction, onUpdate: ForeignKeyAction = .noAction
+    ) -> ForeignKeyConstraint {
+        ForeignKeyConstraint(
+            source: source, target: target, name: name, ordinal: 0,
+            pairs: pairs.map { .init(column: $0.0, referencedColumn: $0.1) },
+            onDelete: onDelete, onUpdate: onUpdate, isEnforced: true, isValidated: true
+        )
+    }
+
+    // MARK: - Keys
+
+    @Test(arguments: TestServer.postgresFamily)
+    func eachReachReadsItsOwnKeys(server: TestServer) async throws {
+        try await withSchema(server, [
+            "CREATE TABLE customers (a int, b int, PRIMARY KEY (b, a))",
+            """
+            CREATE TABLE addresses (id int PRIMARY KEY, x int, y int,
+                CONSTRAINT owner FOREIGN KEY (y, x) REFERENCES customers (b, a) ON DELETE CASCADE ON UPDATE SET NULL)
+            """,
+            """
+            CREATE TABLE \(Self.sales).orders (id int PRIMARY KEY,
+                shipping int CONSTRAINT shipping REFERENCES addresses ON DELETE RESTRICT,
+                billing int CONSTRAINT billing REFERENCES addresses ON DELETE SET DEFAULT)
+            """,
+            "CREATE TABLE tree (id int PRIMARY KEY, up int CONSTRAINT up REFERENCES tree)",
+        ]) { (connection) async throws -> Void in
+            let introspector = connection.introspector
+            let orders = table("orders", in: Self.sales)
+            let owner = key("owner", table("addresses"), table("customers"), [("y", "b"), ("x", "a")], onDelete: .cascade, onUpdate: .setNull)
+            let shipping = key("shipping", orders, table("addresses"), [("shipping", "id")], onDelete: .restrict)
+            let billing = key("billing", orders, table("addresses"), [("billing", "id")], onDelete: .setDefault)
+            let up = key("up", table("tree"), table("tree"), [("up", "id")])
+
+            #expect(try await introspector.foreignKeyConstraints(.touching([table("addresses")])) == [owner, billing, shipping])
+            #expect(try await introspector.foreignKeyConstraints(.from([table("addresses"), orders])) == [owner, billing, shipping])
+            #expect(try await introspector.foreignKeyConstraints(.from([table("customers")])).isEmpty)
+            #expect(try await introspector.foreignKeyConstraints(.touching([table("tree")])) == [up])
+            #expect(try await introspector.foreignKeyConstraints(.inScope(.schemas([Self.shop]))) == [owner, up])
+            #expect(Set(try await introspector.foreignKeyConstraints(.inScope(.allUserSchemas))).isSuperset(of: [owner, shipping, billing, up]))
+            #expect(try await introspector.foreignKeyConstraints(.inScope(.schemas([]))).isEmpty)
+            #expect(try await introspector.foreignKeyConstraints(.touching([])).isEmpty)
+            #expect(try await introspector.foreignKeyConstraints(.touching([table("nowhere")])).isEmpty)
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aKeySaysWhatItsServerDoesNotCheck(server: TestServer) async throws {
+        try await withSchema(server, [
+            "CREATE TABLE parent (id int PRIMARY KEY, v int, UNIQUE (id, v))",
+            "CREATE TABLE child (a int, b int)",
+            "ALTER TABLE child ADD CONSTRAINT part FOREIGN KEY (a, b) REFERENCES parent (id, v) ON DELETE SET NULL (b)",
+            "ALTER TABLE child ADD CONSTRAINT late FOREIGN KEY (a) REFERENCES parent NOT VALID",
+        ]) { connection in
+            func keys() async throws -> [String?: ForeignKeyConstraint] {
+                let all = try await connection.introspector.foreignKeyConstraints(.touching([table("parent")]))
+                return Dictionary(uniqueKeysWithValues: all.map { ($0.name, $0) })
+            }
+            let part = try #require(try await keys()["part"]), late = try #require(try await keys()["late"])
+            #expect(part.onDelete == .setNull)
+            #expect(part.onDeleteColumns == ["b"])
+            #expect(part.isValidated == true)
+            #expect(late.onDeleteColumns == nil)
+            #expect(late.isValidated == false)
+            #expect(late.isEnforced == true)
+
+            guard try await majorVersion(connection) >= 18 else { return }
+            for sql in [
+                "ALTER TABLE child ADD CONSTRAINT loose FOREIGN KEY (a) REFERENCES parent NOT ENFORCED",
+                "CREATE TABLE rooms (id int4range, during daterange, PRIMARY KEY (id, during WITHOUT OVERLAPS))",
+                """
+                CREATE TABLE stays (room int4range, during daterange,
+                    CONSTRAINT stay FOREIGN KEY (room, PERIOD during) REFERENCES rooms (id, PERIOD during))
+                """,
+            ] {
+                for try await _ in connection.execute(sql) {}
+            }
+            let loose = try #require(try await keys()["loose"])
+            #expect(loose.isEnforced == false)
+            #expect(loose.isValidated == false)
+            #expect(loose.matchesPeriod == false)
+            let stay = try #require(try await connection.introspector.foreignKeyConstraints(.touching([table("rooms")])).first)
+            #expect(stay.matchesPeriod)
+            #expect(stay.pairs.map(\.column) == ["room", "during"])
+            let rooms = try await connection.introspector.tableDetails([table("rooms")])
+            #expect(rooms.first?.uniqueKeys == [UniqueKey(name: "rooms_pkey", columns: ["id", "during"])])
+        }
+    }
+
+    /// Both ends are partitioned, on two levels. Each table gets one key,
+    /// however many copies PostgreSQL made of it.
+    @Test(arguments: TestServer.postgresFamily)
+    func aPartitionHasTheKeyOfItsTable(server: TestServer) async throws {
+        try await withSchema(server, [
+            "CREATE TABLE parent (id int PRIMARY KEY) PARTITION BY RANGE (id)",
+            "CREATE TABLE parent_low PARTITION OF parent FOR VALUES FROM (0) TO (10) PARTITION BY RANGE (id)",
+            "CREATE TABLE parent_lowest PARTITION OF parent_low FOR VALUES FROM (0) TO (5)",
+            "CREATE TABLE child (id int, parent_id int CONSTRAINT whole REFERENCES parent) PARTITION BY RANGE (id)",
+            "CREATE TABLE child_low PARTITION OF child FOR VALUES FROM (0) TO (10) PARTITION BY RANGE (id)",
+            "CREATE TABLE child_lowest PARTITION OF child_low FOR VALUES FROM (0) TO (5)",
+        ]) { connection in
+            let introspector = connection.introspector
+            let pair = [("parent_id", "id")]
+            let whole = key("whole", table("child"), table("parent"), pair)
+            #expect(try await introspector.foreignKeyConstraints(.touching([table("child")])) == [whole])
+            #expect(try await introspector.foreignKeyConstraints(.touching([table("parent")])) == [whole])
+            #expect(try await introspector.foreignKeyConstraints(.from([table("child")])) == [whole])
+            #expect(try await introspector.foreignKeyConstraints(.inScope(.schemas([Self.shop]))) == [whole])
+
+            for partition in ["child_low", "child_lowest"] {
+                let own = key("whole", table(partition), table("parent"), pair)
+                #expect(try await introspector.foreignKeyConstraints(.touching([table(partition)])) == [own])
+                #expect(try await introspector.foreignKeyConstraints(.from([table(partition)])) == [own])
+            }
+            for partition in ["parent_low", "parent_lowest"] {
+                let inbound = try await introspector.foreignKeyConstraints(.touching([table(partition)]))
+                #expect(inbound.map(\.source) == [table("child")])
+                #expect(inbound.map(\.target) == [table(partition)])
+                #expect(try await introspector.foreignKeyConstraints(.from([table(partition)])).isEmpty)
+            }
+            #expect(try await introspector.tableRefs(in: .schemas([Self.shop])) == [table("child"), table("parent")])
+        }
+    }
+
+    // MARK: - Names and unique keys
+
+    @Test(arguments: TestServer.postgresFamily)
+    func namesWithCommasQuotesAndCapitalsAreReadWhole(server: TestServer) async throws {
+        try await withSchema(server, [
+            #"CREATE TABLE "Or,der ""x"" it's" ("Na,me" int, "q""Q'" int, PRIMARY KEY ("Na,me", "q""Q'"))"#,
+            #"""
+            CREATE TABLE "Li,ne" ("a,b" int, "c\d" int,
+                CONSTRAINT "f,k ""1""" FOREIGN KEY ("a,b", "c\d") REFERENCES "Or,der ""x"" it's")
+            """#,
+            #"CREATE TABLE "caf\#u{E9}" (id int PRIMARY KEY)"#, #"CREATE TABLE "cafe\#u{301}" (id int PRIMARY KEY)"#,
+            #"CREATE TABLE guest (at int CONSTRAINT at REFERENCES "cafe\#u{301}")"#,
+        ]) { connection in
+            let introspector = connection.introspector
+            let parent = table(#"Or,der "x" it's"#)
+            #expect(try await introspector.foreignKeyConstraints(.touching([parent])) == [
+                key(#"f,k "1""#, table("Li,ne"), parent, [("a,b", "Na,me"), (#"c\d"#, #"q"Q'"#)]),
+            ])
+            let detail = try #require(try await introspector.tableDetails([parent]).first)
+            #expect(detail.uniqueKeys?.map(\.columns) == [["Na,me", #"q"Q'"#]])
+            // PostgreSQL keeps the two Unicode forms of `é` as two names.
+            #expect(try await introspector.foreignKeyConstraints(.touching([table("caf\u{E9}")])).isEmpty)
+            #expect(try await introspector.foreignKeyConstraints(.touching([table("cafe\u{301}")])).count == 1)
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func onlyIndexesOverEveryRowAndWholeColumnsAreUniqueKeys(server: TestServer) async throws {
+        try await withSchema(server, [
+            "CREATE TABLE t (id int PRIMARY KEY, a int UNIQUE DEFERRABLE, b int, c int, d int)",
+            "CREATE UNIQUE INDEX whole ON t (c, b) INCLUDE (d)",
+            "CREATE UNIQUE INDEX part ON t (b) WHERE c > 0",
+            "CREATE UNIQUE INDEX expression ON t (d, (b + 1))",
+            "CREATE INDEX plain ON t (d)",
+            "CREATE TABLE split (id int, k int) PARTITION BY RANGE (id)",
+            "CREATE TABLE split_low PARTITION OF split FOR VALUES FROM (0) TO (10)",
+            // Not valid until every partition has an index of its own.
+            "CREATE UNIQUE INDEX unfinished ON ONLY split (id)",
+        ]) { connection in
+            let details = try await connection.introspector.tableDetails([table("t"), table("split")])
+            #expect(details.map(\.uniqueKeys) == [
+                [
+                    UniqueKey(name: "t_a_key", columns: ["a"]), UniqueKey(name: "t_pkey", columns: ["id"]),
+                    UniqueKey(name: "whole", columns: ["c", "b"]),
+                ],
+                [],
+            ])
+        }
+    }
+
+    // MARK: - Privileges
+
+    /// The catalog is open to every role, so a diagram drawn by one that may
+    /// read none of the tables is complete.
+    @Test(arguments: TestServer.postgresFamily)
+    func aRoleWithoutPrivilegesReadsEveryKey(server: TestServer) async throws {
+        try await withSchema(server, [
+            "CREATE TABLE parent (id int PRIMARY KEY)", "CREATE TABLE child (p int CONSTRAINT p REFERENCES parent)",
+            "DROP ROLE IF EXISTS \(Self.role)", "CREATE ROLE \(Self.role) LOGIN PASSWORD 'berrypass'",
+        ]) { owner in
+            let reader = try await connect(server, as: Self.role, password: "berrypass")
+            do {
+                await #expect(throws: DriverError.self) { _ = try await reader.queryAll("SELECT * FROM \(Self.shop).child") }
+                let introspector = reader.introspector
+                let p = key("p", table("child"), table("parent"), [("p", "id")])
+                #expect(try await introspector.foreignKeyConstraints(.touching([table("parent")])) == [p])
+                #expect(try await introspector.foreignKeyConstraints(.from([table("child")])) == [p])
+                #expect(try await introspector.tableDetails([table("parent")]).first?.uniqueKeys?.count == 1)
+            } catch {
+                await reader.close()
+                _ = try? await owner.queryAll("DROP ROLE \(Self.role)")
+                throw error
+            }
+            await reader.close()
+            _ = try await owner.queryAll("DROP ROLE \(Self.role)")
+        }
+    }
+}
