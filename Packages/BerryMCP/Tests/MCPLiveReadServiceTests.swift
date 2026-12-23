@@ -109,6 +109,33 @@ struct MCPLiveReadServiceTests {
         #expect(redacted.redactedColumns == ["email"])
     }
 
+    /// The text of a long binary value ends after 64 bytes, and a value no
+    /// driver decodes is only named. The reader is told how many cells of the
+    /// rows it got are not whole, a redacted one aside.
+    @Test func shortenedCellsAreCounted() async throws {
+        let events: [ResultEvent] = [
+            .columns(["photo", "shape", "id"].map { ColumnMeta(name: $0, declaredType: "") }),
+            .rows([
+                [.bytes(Data(count: 65)), .unknown(raw: Data([1]), typeName: "point"), .int(1)],
+                [.bytes(Data(count: 64)), .null, .int(2)],
+            ]),
+        ]
+        let sql = "SELECT photo, shape, id FROM users"
+        let result = try await Harness(connection: ScriptedReadConnection(events: events)).read(sql)
+        #expect(result.truncatedCells == 2)
+        #expect(result.truncated)
+
+        let first = try await Harness(connection: ScriptedReadConnection(events: events), redactedColumns: ["photo"])
+            .read(sql)
+        #expect(first.truncatedCells == 1)
+
+        let whole = try await Harness(connection: ScriptedReadConnection(events: [
+            .columns([ColumnMeta(name: "photo", declaredType: "")]), .rows([[.bytes(Data(count: 64))]]),
+        ])).read("SELECT photo FROM users")
+        #expect(whole.truncatedCells == 0)
+        #expect(!whole.truncated)
+    }
+
     @Test func aProductionProfileGetsTheProductionLimits() async throws {
         let wide = String(repeating: "x", count: 10_000)
         let connection = ScriptedReadConnection(events: [

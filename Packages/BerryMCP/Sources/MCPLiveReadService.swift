@@ -243,15 +243,22 @@ public struct MCPLiveReadService: Sendable {
             rows: keyedRows, elapsed: collected.elapsed,
             redaction: MCPRedactionPolicy(caseInsensitive: redactedKeys)
         )
+        // `displayString` shortens some values before the limiter sees them,
+        // to keep files out of the answer. The limiter keeps the first rows.
+        var metadata = bounded.metadata
+        for row in collected.rows.prefix(bounded.rows.count) {
+            metadata.truncatedCells += zip(keys, row)
+                .count { key, value in value.isShownShortened && !redactedKeys.contains(key) }
+        }
         let nameForKey = Dictionary(zip(keys, names), uniquingKeysWith: { first, _ in first })
         let rows = bounded.rows.map { row in keys.map { row[$0] ?? nil } }
         return MCPLiveReadResult(
             columns: names,
             rows: rows,
             rowCount: rows.count,
-            truncated: leftSomethingOut(hasMoreRows: collected.hasMoreRows, bounded.metadata),
+            truncated: leftSomethingOut(hasMoreRows: collected.hasMoreRows, metadata),
             hasMoreRows: collected.hasMoreRows,
-            truncatedCells: bounded.metadata.truncatedCells,
+            truncatedCells: metadata.truncatedCells,
             byteLimitReached: bounded.metadata.byteLimitReached,
             elapsedMs: milliseconds(collected.elapsed),
             redactedColumns: Set(bounded.metadata.redactedColumns.compactMap { nameForKey[$0] }).sorted()
