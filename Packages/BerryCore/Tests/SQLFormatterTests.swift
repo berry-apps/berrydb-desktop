@@ -106,7 +106,7 @@ struct SQLFormatterTests {
         "[Order Details]", "[select from]", "[dbo].[Order Details]", "\"a\"\"b  c\".\"d\"", "a.order",
         "@x", "@from", "@@ROWCOUNT", ":from", "$1", "1.5e-3", "-1", "x- -1", "N'a  b'", "E'a'", "x'0F'", "'it''s  a'",
         "'C:\\dir'", "a[1]", "ARRAY['x  y', 'b']", "b::text", "c->>'k'", "d @> e", "(r).f", "f(x)::int", "count (*)",
-        "/* from  x */", "/*! 1 */",
+        "/* from  x */", "/*! 1 */", "a*2", "t.*", "(a)*-1", "a*=b", "x *= 2", "a *<> b",
     ])
     func keepsTogetherWhatBelongsTogether(expression: String) {
         #expect(SQLFormatter.formatted("select \(expression) from t") == "SELECT \(expression)\nFROM t")
@@ -119,6 +119,13 @@ struct SQLFormatterTests {
         #expect(SQLFormatter.formatted("select 1 # it's\n, 'a' from t") == nil)
     }
 
+    /// A long rule is read once, not once for each of its characters.
+    @Test(.timeLimit(.minutes(1)), arguments: ["#", "-"]) func aLongRuleIsQuick(character: String) {
+        let rule = String(repeating: character, count: 40_000)
+        #expect(SQLFormatter.formatted(rule + "\nselect 1") == rule + "\nSELECT 1")
+        #expect(SQLFormatter.formatted("--- it's\nselect 1") == "--- it's\nSELECT 1")
+    }
+
     /// PostgreSQL joins two strings only over a line break.
     @Test func stringsOnTwoLinesStayOnTwoLines() {
         #expect(SQLFormatter.formatted("select 'a'\n'b'") == "SELECT 'a'\n'b'")
@@ -127,9 +134,9 @@ struct SQLFormatterTests {
     /// Where engines disagree on what is a string or a comment, or a client
     /// reads the text by line, it stays as it is.
     @Test(arguments: [
-        "select 'it\\'s  a' from t", "select 'C:\\dir\\' from t", "select 'abc", "select \"abc", "select /* abc",
+        "select 'it\\'s  a' from t", "select 'C:\\dir\\' from t", "select 'abc", "-- c\rselect 'a\n  b', 'c'", "select \"abc", "select /* abc",
         "/* a /* b */ c */ select 1", "select a--'b\n  c' from t", "select ARRAY[[1, 2], [3, 4]]", "select [a]]b]  from t",
-        "create function f() as $$ begin  x; end $$", "select 1\nGO\nselect 2", "DELIMITER //\nselect 1//", "select a, go from t", "\\d  t",
+        "create function f() as $$ begin  x; end $$", "select 2*$$a  b$$", "select 1\nGO\nselect 2", "DELIMITER //\nselect 1//", "select a, go from t", "\\d  t",
     ])
     func leavesDoubtfulTextAlone(sql: String) {
         #expect(SQLFormatter.formatted(sql) == nil)

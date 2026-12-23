@@ -178,7 +178,7 @@ public enum SQLFormatter {
     private static let operatorCharacters = Set("+-*/<>=~!@%^&|?:".unicodeScalars)
 
     private static func isWord(_ scalar: Unicode.Scalar) -> Bool {
-        CharacterSet.alphanumerics.contains(scalar) || "_.*$".unicodeScalars.contains(scalar)
+        CharacterSet.alphanumerics.contains(scalar) || "_.$".unicodeScalars.contains(scalar)
     }
 
     /// The tokens of `sql`: strings, quoted names and comments whole, `( ) , ;`
@@ -221,13 +221,20 @@ public enum SQLFormatter {
             } else if c == "#" || (c == "-" && startsComment(i)) {
                 kind = .lineComment
                 while i < scalars.count, scalars[i] != "\n" { i += 1 }
+                // PostgreSQL ends a comment at a carriage return as well.
+                if c == "-", scalars[start..<i].dropLast().contains("\r") { return nil }
                 // MySQL reads `--` as two minus signs unless white space
                 // follows. `#` starts a comment there, the name of a
                 // temporary table on SQL Server and an operator on
                 // PostgreSQL. The line stays as it is, which suits them all
                 // unless it opens something that ends on a later line.
                 let isCommentEverywhere = c == "-" && (start + 2 == i || whitespace.contains(scalars[start + 2]))
-                if !isCommentEverywhere, tokenize(text(start + (c == "-" ? 2 : 1)..<i)) == nil { return nil }
+                // A row of `#` or `-` is passed at once: one call for each
+                // would take minutes, and the stack, for a long one. The last
+                // two of a row of `-` start a comment on MySQL as well.
+                let rowEnd = scalars[start..<i].firstIndex { $0 != c } ?? i
+                let rest = c == "-" && rowEnd - start > 2 ? rowEnd - 2 : rowEnd
+                if !isCommentEverywhere, tokenize(text(rest..<i)) == nil { return nil }
             } else if startsComment(i) {
                 kind = .blockComment
                 i += 2
