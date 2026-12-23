@@ -58,7 +58,7 @@ struct MongoHelloResponse: Sendable, Equatable {
         } else {
             saslSupportedMechs = nil
         }
-        if case .int(let version)? = reply["maxWireVersion"] {
+        if let version = reply["maxWireVersion"]?.integer {
             maxWireVersion = Int(version)
         } else {
             maxWireVersion = nil

@@ -6,3 +6,14 @@
 "Query cancelled" = "Query cancelled";
 "Not connected" = "Not connected";
 "Unsupported: %@" = "Unsupported: %@";
+
+/* Editing a MongoDB document as text */
+"Line %lld is not valid JSON. Check its quotes, commas and brackets." = "Line %lld is not valid JSON. Check its quotes, commas and brackets.";
+"The document is nested too deeply." = "The document is nested too deeply.";
+"Write one document, starting with { and ending with }." = "Write one document, starting with { and ending with }.";
+"“%@” does not hold a valid date. Write it like %@." = "“%@” does not hold a valid date. Write it like %@.";
+"“%@” does not hold a valid ObjectId. Write its 24 digits, 0–9 and a–f, like %@." = "“%@” does not hold a valid ObjectId. Write its 24 digits, 0–9 and a–f, like %@.";
+"“%@” does not hold a valid %@ value. Write it like %@." = "“%@” does not hold a valid %@ value. Write it like %@.";
+"“%@” is not a MongoDB type. Write a date like %@ and an ObjectId like %@." = "“%@” is not a MongoDB type. Write a date like %@ and an ObjectId like %@.";
+"A field name cannot hold a null character." = "A field name cannot hold a null character.";
+"The _id of a document cannot change. Put it back, or insert a new document." = "The _id of a document cannot change. Put it back, or insert a new document.";

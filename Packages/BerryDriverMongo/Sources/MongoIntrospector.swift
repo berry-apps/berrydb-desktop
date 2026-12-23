@@ -53,6 +53,24 @@ struct MongoIntrospector: DataSourceIntrospector {
         case .vector: return "vector"
         case .array: return "array"
         case .object: return "object"
+        case .bson(let value): return typeLabel(value)
+        }
+    }
+
+    private static func typeLabel(_ value: BSONValue) -> String {
+        switch value {
+        case .int64: return "int"
+        case .decimal128: return "decimal"
+        case .binary: return "binary"
+        case .distantDate: return "date"
+        case .regularExpression: return "regex"
+        case .timestamp: return "timestamp"
+        case .code: return "javascript"
+        case .symbol: return "symbol"
+        case .dbPointer: return "dbPointer"
+        case .undefined: return "undefined"
+        case .minKey: return "minKey"
+        case .maxKey: return "maxKey"
         }
     }
 }
