@@ -64,6 +64,26 @@ struct SQLiteReadOnlyTests {
         }
     }
 
+    /// A plan is made without a look at the file, so nothing else tells this
+    /// connection of an index made on the session's own.
+    @Test func aPlanFollowsASchemaChangedOnTheOtherConnection() async throws {
+        try await withOpened { main, readOnly in
+            func plan(_ sql: String) async throws -> String {
+                let rows = try await drain(readOnly.executeReadOnly("EXPLAIN QUERY PLAN \(sql)", timeout: .seconds(5)))
+                return rows.compactMap { $0.last?.displayString }.joined()
+            }
+            try await drain(main.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)"))
+            let sql = "SELECT * FROM users WHERE email = 'a'"
+            #expect(try await plan(sql).contains("SCAN"))
+
+            try await drain(main.execute("CREATE INDEX users_email ON users (email)"))
+            #expect(try await plan(sql).contains("users_email"))
+
+            try await drain(main.execute("DROP INDEX users_email"))
+            #expect(try await plan(sql).contains("SCAN"))
+        }
+    }
+
     /// A WITH may lead an INSERT (https://www.sqlite.org/lang_with.html), so
     /// this write starts like a read and reaches the database.
     @Test func aWriteIsRefusedByTheDatabase() async throws {

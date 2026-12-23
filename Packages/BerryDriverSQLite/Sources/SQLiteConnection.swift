@@ -309,14 +309,7 @@ extension SQLiteConnection: ReadOnlyExecuting {
         }
         let clock = ContinuousClock()
         let started = clock.now
-        // The tail pointer points into the text, so the text must stay alive
-        // while the rest is checked.
-        let (stmt, hasMore, rc): (OpaquePointer?, Bool, Int32) = sql.withCString { text in
-            var stmt: OpaquePointer?
-            var tail: UnsafePointer<CChar>?
-            let rc = sqlite3_prepare_v2(db, text, -1, &stmt, &tail)
-            return (stmt, rc == SQLITE_OK && Self.hasStatement(after: tail, in: db), rc)
-        }
+        let (stmt, hasMore, rc) = Self.compileWithCurrentSchema(sql, in: db)
         defer { sqlite3_finalize(stmt) }
         guard rc == SQLITE_OK else {
             continuation.finish(throwing: currentError(db))
@@ -366,6 +359,39 @@ extension SQLiteConnection: ReadOnlyExecuting {
         }
         guard await step(stmt, db: db, clock: clock, started: started, continuation: continuation) else { return }
         continuation.finish()
+    }
+
+    /// `compile`, a request for a plan against the schema the file has now.
+    /// SQLite compiles against the schema it holds in memory, and compares
+    /// that with the file each time a statement runs
+    /// (https://www.sqlite.org/pragma.html#pragma_schema_version). An EXPLAIN
+    /// does not read the file, so after a CREATE INDEX on the session's
+    /// connection this one would go on planning without the index. A read
+    /// runs first then; the read of the pragma itself does not compare
+    /// (verified against SQLite 3.54.0).
+    private static func compileWithCurrentSchema(
+        _ sql: String, in db: OpaquePointer
+    ) -> (stmt: OpaquePointer?, hasMore: Bool, rc: Int32) {
+        let compiled = compile(sql, in: db)
+        guard let stmt = compiled.stmt, sqlite3_stmt_isexplain(stmt) != 0 else { return compiled }
+        sqlite3_finalize(stmt)
+        let rc = sqlite3_exec(db, "SELECT 1 FROM sqlite_master LIMIT 1", nil, nil, nil)
+        guard rc == SQLITE_OK else { return (nil, false, rc) }
+        return compile(sql, in: db)
+    }
+
+    /// The first statement of `sql`, and whether another one follows it.
+    private static func compile(
+        _ sql: String, in db: OpaquePointer
+    ) -> (stmt: OpaquePointer?, hasMore: Bool, rc: Int32) {
+        // The tail pointer points into the text, so the text must stay alive
+        // while the rest is checked.
+        sql.withCString { text in
+            var stmt: OpaquePointer?
+            var tail: UnsafePointer<CChar>?
+            let rc = sqlite3_prepare_v2(db, text, -1, &stmt, &tail)
+            return (stmt, rc == SQLITE_OK && hasStatement(after: tail, in: db), rc)
+        }
     }
 
     /// Nil when the parameters bind by position: every placeholder is a
