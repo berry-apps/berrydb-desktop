@@ -19,10 +19,16 @@ enum PostgresPlanReader {
         do {
             json = try OrderedJSON(text)
         } catch {
-            throw error == .tooDeep ? .tooLarge : .notWellFormed
+            switch error {
+            case .tooDeep, .tooManyParts: throw .tooLarge
+            case .cancelled: throw .cancelled
+            case .notWellFormed: throw .notWellFormed
+            }
         }
         var tree = try PostgresPlanTree(json)
+        try PlanReadFailure.checkCancellation()
         tree.markReadsThatMayStopEarly()
+        try PlanReadFailure.checkCancellation()
         let weights = tree.weigh()
         return PlanGraph(
             kind: tree.steps.contains { $0.measured != nil } ? .actual : .estimated, steps: tree.steps,
@@ -99,6 +105,7 @@ struct PostgresPlanTree {
         while let (part, parent) = waiting.popLast() {
             guard json.parts[part].kind == .object else { throw .missing("Node Type") }
             guard steps.count < PlanReader.stepLimit else { throw .tooLarge }
+            try PlanReadFailure.checkCancellation()
             var below: [Int] = []
             var attributes: [PlanAttribute] = []
             for member in json.children(of: part) {

@@ -496,6 +496,42 @@ struct PostgresPlanReaderTests {
         #expect(throws: PlanReadFailure.tooLarge) { try PostgresPlanReader.graph(of: plan) }
     }
 
+    /// Short values take the most memory for their length.
+    @Test func aDocumentOfManyShortValuesIsLeftAsItIs() throws {
+        let values = Array(repeating: "1", count: OrderedJSON.partLimit).joined(separator: ",")
+        let document = "[{\"Plan\": {\"Node Type\": \"Result\", \"Output\": [\(values)]}}]"
+        #expect(document.utf8.count < PostgresPlanReader.sizeLimit)
+        #expect(throws: PlanReadFailure.tooLarge) { try PostgresPlanReader.graph(of: PostgresPlanFixture.raw(document)) }
+    }
+
+    @Test func readingEndsWhenNobodyWaitsForIt() async throws {
+        let plan = try append(of: 5_000, outputs: 5)
+        let work = Task.detached {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try PostgresPlanReader.graph(of: plan)
+        }
+        await #expect(throws: PlanReadFailure.cancelled) { try await work.value }
+    }
+
+    /// The time is printed. Before each name was looked up in all steps, for
+    /// which 300 values took a second and these would take minutes.
+    @Test(arguments: ["InitPlan", "SubPlan"])
+    func aPlanWithManyValuesIsReadWithoutAWait(kind: String) throws {
+        let count = 4_000
+        let uses = (1...count).map { "((\(kind) \($0)).col1 > 5)" }.joined(separator: " AND ")
+        let below = (1...count).map { number in
+            measured("Aggregate", time: 0.01, ["Parent Relationship": kind, "Subplan Name": "\(kind) \(number)"])
+        }
+        let data = try JSONSerialization.data(withJSONObject: [["Plan": measured("Seq Scan", time: 100, ["Filter": uses], below)]])
+        let plan = PostgresPlanFixture.raw(String(decoding: data, as: UTF8.self))
+        var graph: PlanGraph?
+        let time = try ContinuousClock().measure { graph = try PostgresPlanReader.graph(of: plan) }
+        print("\(count) values of the kind \(kind) read in \(time)")
+        #expect(graph?.steps.count == count + 1)
+        #expect(graph?.weights.weights != nil)
+        #expect(time < .seconds(20))
+    }
+
     /// The time is printed. The limit only catches work that grows with the
     /// square of the steps.
     @Test(arguments: [(1_000, 5), (500, 200), (10_000, 5)])

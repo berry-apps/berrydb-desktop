@@ -255,4 +255,10 @@ public enum PlanReadFailure: Error, Sendable, Equatable {
     /// The text ends too early or is not in the format it should be in.
     case notWellFormed
     case tooLarge
+    /// Nobody waits for it any more.
+    case cancelled
+
+    static func checkCancellation() throws(PlanReadFailure) {
+        if Task.isCancelled { throw .cancelled }
+    }
 }
