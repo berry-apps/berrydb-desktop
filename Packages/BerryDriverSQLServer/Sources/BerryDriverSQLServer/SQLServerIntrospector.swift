@@ -353,8 +353,8 @@ public struct SQLServerIntrospector: Introspector {
     /// The keys that a table has and those that point at it are looked up one
     /// after the other, and the rest is joined to them. Written as an OR of
     /// the two sides, or as `object_id IN (...)`, SQL Server 2025 read every
-    /// key of the database for one table: 109 ms with 5,000 tables, against
-    /// 19 ms in this form.
+    /// key of the database for one table: more than 100 ms with 5,000 tables,
+    /// against 19 ms in this form.
     ///
     /// The catalog shows a key to a login with a permission on the table it
     /// belongs to. When the login has none on the parent, the key is there
@@ -362,6 +362,10 @@ public struct SQLServerIntrospector: Introspector {
     /// as unknown rather than the key left out. A key that points at a table
     /// from one the login may not see is missing without a sign that it is
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/security/metadata-visibility-configuration).
+    ///
+    /// A key added WITH NOCHECK, or switched on again without a check, is
+    /// "not trusted"
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-foreign-keys-transact-sql).
     public func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
         var source = "sys.foreign_keys fk", condition = "1 = 1"
         switch reach {

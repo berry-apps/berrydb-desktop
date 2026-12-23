@@ -318,9 +318,12 @@ public struct MySQLIntrospector: Introspector {
     /// and about 15 ms on MySQL 26.10, which reads its data dictionary.
     ///
     /// The server shows a key to an account that has a privilege on the
-    /// table the key belongs to. A key pointing at a table the account may
-    /// read, from one it may not, is missing from the answer without a sign
-    /// that it is.
+    /// table the key belongs to
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-introduction.html#information-schema-privileges).
+    /// A key pointing at a table the account may read, from one it may not,
+    /// is missing from the answer without a sign that it is. With privileges
+    /// on single columns MySQL lists only those columns of a key, and MariaDB
+    /// lists no key.
     public func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
         let columnCondition: String, actionCondition: String
         var asked: [TableRef]?
@@ -329,13 +332,18 @@ public struct MySQLIntrospector: Introspector {
             let tables = try await resolved(refs)
             guard !tables.isEmpty else { return [] }
             asked = tables
+            // A key may hold its parent's name in lower case where the table
+            // is listed with capitals, see `mayMisspellParents`.
+            let parents = Array(Set(tables + tables.map {
+                TableRef(database: $0.database?.lowercased(), name: $0.name.lowercased())
+            })).sorted { ($0.database ?? "", $0.name) < ($1.database ?? "", $1.name) }
             columnCondition = """
                 (\(condition(tables, "TABLE_SCHEMA", "TABLE_NAME")) \
-                OR \(condition(tables, "REFERENCED_TABLE_SCHEMA", "REFERENCED_TABLE_NAME")))
+                OR \(condition(parents, "REFERENCED_TABLE_SCHEMA", "REFERENCED_TABLE_NAME")))
                 """
             actionCondition = """
                 (\(condition(tables, "CONSTRAINT_SCHEMA", "TABLE_NAME")) \
-                OR \(condition(tables, "UNIQUE_CONSTRAINT_SCHEMA", "REFERENCED_TABLE_NAME")))
+                OR \(condition(parents, "UNIQUE_CONSTRAINT_SCHEMA", "REFERENCED_TABLE_NAME")))
                 """
         case .from(let refs):
             let tables = try await resolved(refs)
