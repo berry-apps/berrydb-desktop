@@ -303,8 +303,12 @@ public actor SQLServerConnection: DriverConnection {
         }
     }
 
+    /// The error of the call that just failed. A dead DBPROCESS means that
+    /// the session is gone, whatever the message says: the server gives the
+    /// reason of a KILL as an error of its own.
     static func currentError(_ dbproc: OpaquePointer) -> DriverError {
-        .queryFailed(message: SQLServerErrorBox.shared.take(dbproc: dbproc) ?? "Unknown SQL Server error", code: nil)
+        let message = SQLServerErrorBox.shared.take(dbproc: dbproc) ?? "Unknown SQL Server error"
+        return dbdead(dbproc) == 0 ? .queryFailed(message: message, code: nil) : .connectionLost(message)
     }
 
     // MARK: - Draining
@@ -316,10 +320,21 @@ public actor SQLServerConnection: DriverConnection {
     }
 
     /// The error of a failed command, taken before the rest of its batch is
-    /// read, so the first failure is the one reported.
+    /// read, so the first failure is the one reported. The end of the
+    /// connection can come after it: the server sends the reason of a KILL
+    /// first and then hangs up.
     static func failure(_ dbproc: OpaquePointer) -> any Error {
         let error = currentError(dbproc)
-        return drainResults(dbproc) ? error : UnreadResults(reported: error)
+        guard !drainResults(dbproc) else { return error }
+        if case .queryFailed(let message, _) = error, dbdead(dbproc) != 0 {
+            return UnreadResults(reported: .connectionLost(message))
+        }
+        return UnreadResults(reported: error)
+    }
+
+    /// For a command that worked, up to a result that could not be read.
+    private static func unreadResults(_ dbproc: OpaquePointer) -> UnreadResults {
+        UnreadResults(reported: dbdead(dbproc) == 0 ? .notConnected : currentError(dbproc))
     }
 
     /// Unwraps `UnreadResults` and marks the connection broken.
@@ -339,8 +354,8 @@ public actor SQLServerConnection: DriverConnection {
 
     /// Reads every remaining result of the current command and returns true
     /// once `dbresults` reports NO_MORE_RESULTS. Returns false when the
-    /// DBPROCESS can no longer get there. In FreeTDS 1.6.5
-    /// `src/dblib/dblib.c`:
+    /// DBPROCESS can no longer get there; if it died on the way, the reason is
+    /// left for `currentError`. In FreeTDS 1.6.5 `src/dblib/dblib.c`:
     /// - `dbresults` on a dead DBPROCESS returns FAIL every time (its
     ///   CHECK_CONN guard), never NO_MORE_RESULTS, so `dbdead` ends the drain.
     /// - A statement that failed inside the batch before sending column
@@ -371,6 +386,7 @@ public actor SQLServerConnection: DriverConnection {
                 silentFailures = 0
                 guard discardRows(dbproc) else { return false }
             default:
+                if dbdead(dbproc) != 0 { return false }
                 failures += 1
                 let reportedMessage = SQLServerErrorBox.shared.take(dbproc: dbproc) != nil
                 silentFailures = reportedMessage ? 0 : silentFailures + 1
@@ -451,6 +467,7 @@ public actor SQLServerConnection: DriverConnection {
     private func releaseHandle() {
         guard !isHandleReleased else { return }
         isHandleReleased = true
+        SQLServerErrorBox.shared.forget(dbproc: handle.dbproc)
         dbclose(handle.dbproc)
     }
 
@@ -504,7 +521,7 @@ public actor SQLServerConnection: DriverConnection {
         }
         // DB-Library requires the current command's results to be fully
         // consumed before issuing another.
-        guard drainResults(dbproc) else { throw UnreadResults(reported: .notConnected) }
+        guard drainResults(dbproc) else { throw unreadResults(dbproc) }
         return rows
     }
 
@@ -515,7 +532,7 @@ public actor SQLServerConnection: DriverConnection {
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
         dbcmd(dbproc, sql)
         guard dbsqlexec(dbproc) == SUCCEED else { throw failure(dbproc) }
-        guard drainResults(dbproc) else { throw UnreadResults(reported: .notConnected) }
+        guard drainResults(dbproc) else { throw unreadResults(dbproc) }
     }
 
     private static func queryScalarInt(_ dbproc: OpaquePointer, _ sql: String) throws -> Int32 {

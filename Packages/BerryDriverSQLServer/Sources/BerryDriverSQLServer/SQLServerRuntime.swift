@@ -23,11 +23,16 @@ actor SQLServerRuntime {
     /// opened `DBPROCESS`.
     func open(host: String, port: Int, username: String, password: String, appName: String) throws -> SQLServerHandle {
         if !initialized {
-            dberrhandle(sqlServerErrorHandler)
-            dbmsghandle(sqlServerMessageHandler)
+            // First: `dbinit()` puts DB-Library's default error handler back
+            // (FreeTDS 1.6.5 `src/dblib/dblib.c`). That one answers INT_EXIT
+            // for a dead DBPROCESS, a NULL one and a timeout, and DB-Library
+            // then calls exit(): a refused login or a lost connection would
+            // end the app without a crash report.
             guard dbinit() == SUCCEED else {
                 throw DriverError.connectionFailed("FreeTDS dbinit() failed")
             }
+            dberrhandle(sqlServerErrorHandler)
+            dbmsghandle(sqlServerMessageHandler)
             // `dbopen()` below is a single blocking C call with no per-call
             // cancellation (see `SQLServerConnection.cancelCurrentQuery`'s
             // comment on why client-side Task cancellation can't interrupt
@@ -65,66 +70,120 @@ actor SQLServerRuntime {
             throw DriverError.connectionFailed("FreeTDS could not set the client charset to UTF-8")
         }
 
-        SQLServerErrorBox.shared.clearMostRecent()
+        SQLServerErrorBox.shared.clearLogin()
         guard let dbproc = dbopen(login, "\(host):\(port)") else {
-            let message = SQLServerErrorBox.shared.takeMostRecent() ?? "Could not connect to \(host):\(port)"
+            let message = SQLServerErrorBox.shared.takeLogin() ?? "Could not connect to \(host):\(port)"
             throw DriverError.connectionFailed(message)
         }
+        SQLServerErrorBox.shared.register(dbproc: dbproc)
         return SQLServerHandle(dbproc: dbproc)
     }
 }
 
 /// Correlates DB-Library's global error/message callbacks back to a Swift
-/// error message. Two slots: `mostRecent` (read by `SQLServerRuntime.open`
-/// immediately after a failed `dbopen()`, safe because `open()` is
-/// actor-serialized so no other open() can be interleaving) and a
-/// per-`dbproc`-keyed dictionary (read by an already-open connection's own
-/// query methods, safe because a live `DBPROCESS` pointer is a stable,
-/// unique key once `dbopen()` has actually returned it).
+/// error message. Two slots: one for the login in progress, read by
+/// `SQLServerRuntime.open` after a failed `dbopen()`, which is safe because
+/// `open()` is actor-serialized, and one per registered DBPROCESS, read by
+/// the connection that owns it. DB-Library also reports the errors of a login
+/// with a DBPROCESS, but frees that one itself when the login fails, and a
+/// later one can have the same address. So a DBPROCESS has a slot only from
+/// `register` to `forget`.
 final class SQLServerErrorBox: @unchecked Sendable {
     static let shared = SQLServerErrorBox()
     private let lock = NSLock()
-    private var mostRecent: String?
-    private var perConnection: [UInt: String] = [:]
 
-    func clearMostRecent() {
-        lock.lock(); mostRecent = nil; lock.unlock()
+    private struct Slot {
+        var message: String?
+        /// The server refused something, and `message` says what.
+        var isServerError = false
     }
 
-    func takeMostRecent() -> String? {
-        lock.lock(); defer { lock.unlock() }
-        let m = mostRecent
-        mostRecent = nil
-        return m
+    private var login = Slot()
+    private var perConnection: [UInt: Slot] = [:]
+
+    func clearLogin() {
+        lock.withLock { login = Slot() }
     }
 
-    func record(dbproc: OpaquePointer?, message: String) {
-        lock.lock()
-        mostRecent = message
-        if let dbproc { perConnection[UInt(bitPattern: dbproc)] = message }
-        lock.unlock()
+    func takeLogin() -> String? {
+        lock.withLock {
+            defer { login = Slot() }
+            return login.message
+        }
+    }
+
+    func register(dbproc: OpaquePointer) {
+        lock.withLock { perConnection[UInt(bitPattern: dbproc)] = Slot() }
+    }
+
+    /// Called before `dbclose`, which reports nothing (`tds_disconnect` in
+    /// FreeTDS 1.6.5 `src/tds`), because the address can be in use again as
+    /// soon as it returns.
+    func forget(dbproc: OpaquePointer) {
+        lock.withLock { _ = perConnection.removeValue(forKey: UInt(bitPattern: dbproc)) }
+    }
+
+    /// A message of the server. Above severity 10 it is an error
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-error-severities).
+    func recordServer(dbproc: OpaquePointer?, message: String, severity: Int32) {
+        record(dbproc) { slot in slot = Slot(message: message, isServerError: severity > 10) }
+    }
+
+    /// An error of the library itself. It does not replace an error of the
+    /// server, which is its cause: DB-Library reports "TDS server connection
+    /// failed" after a login the server refused with a reason of its own.
+    /// `isConsequence` marks a text that only says that an earlier error
+    /// ended the login or the connection.
+    func recordLibrary(dbproc: OpaquePointer?, message: String, isConsequence: Bool) {
+        record(dbproc) { slot in
+            guard !slot.isServerError, !isConsequence || slot.message == nil else { return }
+            slot.message = message
+        }
+    }
+
+    private func record(_ dbproc: OpaquePointer?, _ change: (inout Slot) -> Void) {
+        lock.withLock {
+            if let dbproc, var slot = perConnection[UInt(bitPattern: dbproc)] {
+                change(&slot)
+                perConnection[UInt(bitPattern: dbproc)] = slot
+            } else {
+                change(&login)
+            }
+        }
     }
 
     func take(dbproc: OpaquePointer) -> String? {
-        lock.lock(); defer { lock.unlock() }
-        return perConnection.removeValue(forKey: UInt(bitPattern: dbproc))
+        lock.withLock {
+            let message = perConnection[UInt(bitPattern: dbproc)]?.message
+            if message != nil { perConnection[UInt(bitPattern: dbproc)] = Slot() }
+            return message
+        }
     }
 
     func clear(dbproc: OpaquePointer) {
-        lock.lock(); perConnection.removeValue(forKey: UInt(bitPattern: dbproc)); lock.unlock()
+        _ = take(dbproc: dbproc)
     }
 }
 
 /// Registered once via `dberrhandle` — must be a plain top-level `let`
 /// closure capturing no context (C function pointer, not a Swift closure
-/// with state). Returning 2 (`INT_CANCEL`) tells DB-Library to abandon the
-/// operation and return control to the caller instead of DB-Library's own
-/// default retry/prompt behavior, which has no meaning in a non-interactive
-/// driver.
+/// with state). INT_CANCEL makes DB-Library abandon the operation and return
+/// to the caller. It is the right answer to a timeout as well: that can only
+/// be the bound on the login, or a query timeout the user set in
+/// freetds.conf. INT_CANCEL then closes the connection (`tds_goodread` in
+/// FreeTDS 1.6.5 `src/tds/net.c`), INT_CONTINUE and INT_TIMEOUT wait on. For
+/// anything but a timeout those two end the process, as INT_EXIT always does
+/// (`_dblib_report_error` in `src/dblib/dblib.c`).
 private let sqlServerErrorHandler: EHANDLEFUNC = { dbproc, severity, dberr, oserr, dberrstr, oserrstr in
+    // Sent after every server message above severity 10, once the message
+    // handler has had the message itself (`_dblib_handle_info_message` in
+    // `src/dblib/dbutil.c`): "Check messages from the SQL Server".
+    if dberr == SYBESMSG { return INT_CANCEL }
     let message = dberrstr.map { String(cString: $0) } ?? "Unknown FreeTDS error (severity \(severity), dberr \(dberr))"
-    SQLServerErrorBox.shared.record(dbproc: dbproc, message: message)
-    return 2
+    SQLServerErrorBox.shared.recordLibrary(
+        dbproc: dbproc, message: message, isConsequence: dberr == SYBEFCON || dberr == SYBEDDNE
+    )
+    return INT_CANCEL
 }
 
 /// Registered once via `dbmsghandle` — server messages (e.g. `PRINT`, `RAISERROR`)
@@ -134,6 +193,6 @@ private let sqlServerErrorHandler: EHANDLEFUNC = { dbproc, severity, dberr, oser
 private let sqlServerMessageHandler: MHANDLEFUNC = { dbproc, msgno, msgstate, severity, msgtext, srvname, procname, line in
     guard severity > 0 else { return 0 }
     let message = msgtext.map { String(cString: $0) } ?? "Unknown FreeTDS message #\(msgno)"
-    SQLServerErrorBox.shared.record(dbproc: dbproc, message: message)
+    SQLServerErrorBox.shared.recordServer(dbproc: dbproc, message: message, severity: severity)
     return 0
 }

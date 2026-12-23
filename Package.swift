@@ -508,6 +508,17 @@ let package = Package(
                 ]),
             ]
         ),
+        // MARK: SQL Server probe — a test tool, never packaged
+        // DB-Library ends the process it runs in when an error handler tells
+        // it to, or when none is installed. SQLServerLostConnectionTests runs
+        // the driver in this process instead of its own, so such an end is a
+        // failed test and not a test run without a summary.
+        // scripts/make_app.sh copies only the executables it names.
+        .executableTarget(
+            name: "SQLServerProbe",
+            dependencies: ["BerryDriverSQLServer", "BerryDriverKit", "CFreeTDS"],
+            path: "Tests/sqlserver-probe"
+        ),
         // BerryApp has no other consumer to exercise its launch-time
         // scheduling logic (UpdaterAutoStart) against — Sparkle itself can't
         // be driven in a test, but the decision of *when* to call
@@ -573,7 +584,8 @@ let package = Package(
         ),
         .testTarget(
             name: "BerryDriverSQLServerTests",
-            dependencies: ["BerryDriverSQLServer", "BerryDriverKit", "BerryDriverTestKit"],
+            // SQLServerProbe: built for the lost connection tests, which run it.
+            dependencies: ["BerryDriverSQLServer", "BerryDriverKit", "BerryDriverTestKit", "SQLServerProbe"],
             path: "Packages/BerryDriverSQLServer/Tests",
             cSettings: [.unsafeFlags([
                 "-I/opt/homebrew/opt/freetds/include",
