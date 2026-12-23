@@ -16,6 +16,8 @@ struct SQLEditorTextView: NSViewRepresentable {
  /// One-shot format trigger: when this value changes, pretty-print in
     /// place, preserving the caret/selection.
     var formatRequestID: Int = 0
+    /// Called when a format request left the text as it is.
+    var onFormatRefused: (() -> Void)?
  /// One-shot ⌘/ trigger — toggles line comments on the selection.
     var commentToggleRequestID: Int = 0
  /// Completion source: (script, utf16Cursor) → popup rows, already
@@ -156,8 +158,10 @@ struct SQLEditorTextView: NSViewRepresentable {
             guard let textView else { return }
             let selection = textView.selectedRange()
             if selection.length > 0 {
-                let original = (textView.string as NSString).substring(with: selection)
-                let formatted = SQLFormatter.format(original)
+                guard let formatted = SQLFormatter.formatted(textView.string, selection: selection) else {
+                    parent.onFormatRefused?()
+                    return
+                }
                 if textView.shouldChangeText(in: selection, replacementString: formatted) {
                     textView.replaceCharacters(in: selection, with: formatted)
                     textView.didChangeText()
@@ -168,7 +172,10 @@ struct SQLEditorTextView: NSViewRepresentable {
             } else {
                 let caret = selection.location
                 let whole = NSRange(location: 0, length: (textView.string as NSString).length)
-                let formatted = SQLFormatter.format(textView.string)
+                guard let formatted = SQLFormatter.formatted(textView.string) else {
+                    parent.onFormatRefused?()
+                    return
+                }
                 if textView.shouldChangeText(in: whole, replacementString: formatted) {
                     textView.replaceCharacters(in: whole, with: formatted)
                     textView.didChangeText()

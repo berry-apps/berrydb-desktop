@@ -1010,3 +1010,5 @@
 "This sign-in was issued for a different Mac. Sign in again on this Mac." = "Thông tin đăng nhập này được cấp cho một máy Mac khác. Hãy đăng nhập lại trên máy Mac này.";
 "Privacy Policy" = "Chính sách quyền riêng tư";
 "Privacy Policy:" = "Chính sách quyền riêng tư:";
+"The SQL was not formatted" = "SQL chưa được định dạng";
+"Formatting could change what it does, so the text was left as it is. Possible causes: a string or a comment without an end, a backslash before a quote, nested comments or brackets, a function body in $$, or a line with GO or DELIMITER." = "Định dạng có thể làm thay đổi tác dụng của câu lệnh nên văn bản được giữ nguyên. Nguyên nhân có thể là: chuỗi hoặc chú thích chưa đóng, dấu gạch chéo ngược trước dấu nháy, chú thích hoặc ngoặc vuông lồng nhau, thân hàm trong $$, hoặc dòng GO hay DELIMITER.";

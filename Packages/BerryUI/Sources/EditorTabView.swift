@@ -57,6 +57,7 @@ struct EditorTabView: View {
     /// that branch, so without this a second Run tap while a transaction is
     /// still starting looks like the first one did nothing.
     @State private var isBeginningTransaction = false
+    @State private var showFormatRefused = false
 
     var body: some View {
         VSplitView {
@@ -69,6 +70,11 @@ struct EditorTabView: View {
         .onChange(of: document.text) {
             warmReferencedColumns()
             schedulePersist()
+        }
+        .alert(L("The SQL was not formatted"), isPresented: $showFormatRefused) {
+            Button(L("OK"), role: .cancel) {}
+        } message: {
+            Text(L("Formatting could change what it does, so the text was left as it is. Possible causes: a string or a comment without an end, a backslash before a quote, nested comments or brackets, a function body in $$, or a line with GO or DELIMITER."))
         }
         .onDisappear {
             warmTask?.cancel()
@@ -191,6 +197,9 @@ struct EditorTabView: View {
                 onRunCurrent: { selection in runSmart(selection: selection) },
                 onRunAll: { runAll() },
                 formatRequestID: document.formatRequestID,
+                // The editor formats while SwiftUI updates it, when state
+                // must not change.
+                onFormatRefused: { DispatchQueue.main.async { showFormatRefused = true } },
                 commentToggleRequestID: document.commentToggleRequestID,
                 completionItems: { script, cursor in
                     let dialect = session?.dialect
