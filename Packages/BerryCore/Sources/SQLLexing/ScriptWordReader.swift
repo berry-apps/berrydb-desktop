@@ -1,0 +1,163 @@
+/// Cuts the code of a script into words for the rules that need to know what
+/// a statement is while its bytes still arrive. Fed only the bytes that
+/// `SQLScriptSplitter` reads outside strings, quoted names and comments.
+struct ScriptWordReader {
+    /// Kept up to the longest word any rule asks for; a longer one is no
+    /// keyword.
+    private static let longest = 16
+    private var bytes: [UInt8] = []
+    private var isTooLong = false
+
+    /// The word that `byte` ends, in lower case; empty for one too long to
+    /// be a keyword. Nil while none ended.
+    mutating func read(_ byte: UInt8) -> String? {
+        guard Self.isPartOfWord(byte) else { return end() }
+        if bytes.count < Self.longest {
+            // Only an ASCII letter changes with this bit cleared or set.
+            bytes.append((UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte) ? byte | 0x20 : byte)
+        } else {
+            isTooLong = true
+        }
+        return nil
+    }
+
+    /// Ends the word being read, before a byte that is not passed to `read`.
+    mutating func end() -> String? {
+        guard !bytes.isEmpty else { return nil }
+        defer {
+            bytes.removeAll(keepingCapacity: true)
+            isTooLong = false
+        }
+        return isTooLong ? "" : String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// `@` and `#` are part of a T-SQL name
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/databases/database-identifiers).
+    private static func isPartOfWord(_ byte: UInt8) -> Bool {
+        switch byte {
+        case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "0")...UInt8(ascii: "9"),
+             UInt8(ascii: "_"), UInt8(ascii: "$"), UInt8(ascii: "@"), UInt8(ascii: "#"), 0x80...:
+            true
+        default: false
+        }
+    }
+}
+
+/// Whether the `;` just read in a script stands inside the body of a routine,
+/// trigger or event whose end the script does not mark in a way the reader
+/// knows. A client that ends the statement there sends the rest of the body
+/// as statements of their own, and a DELETE among them runs at once.
+///
+/// It says yes too often rather than too rarely: a script that is refused
+/// can be marked, one that ran cannot be taken back.
+struct RoutineBodyWords {
+    private enum Kind {
+        case undecided, function, trigger, event, block, none
+    }
+
+    private var words = ScriptWordReader()
+    private var kind = Kind.undecided
+    private var count = 0
+    private var isDefinedByCreate = false
+    private var opensBlock = false
+    private var caseDepth = 0
+    /// `REPEAT` was read last: with a `(` it is the string function of MySQL.
+    private var endsInRepeat = false
+    private var previous = ""
+    private var isAtomic = false
+    private var calls = false
+
+    mutating func read(_ byte: UInt8) {
+        guard kind != .none else { return }
+        if let word = words.read(byte) { read(word: word) }
+        if endsInRepeat, byte != UInt8(ascii: " "), !(0x09...0x0D).contains(byte) {
+            if byte != UInt8(ascii: "(") { opensBlock = true }
+            endsInRepeat = false
+        }
+    }
+
+    mutating func endWord() {
+        guard kind != .none, let word = words.end() else { return }
+        read(word: word)
+    }
+
+    /// Whether the statement so far is a body cut at a `;`, for a script that
+    /// marks the end of one with DELIMITER, or not at all.
+    var isInsideBody: Bool {
+        switch kind {
+        case .undecided, .none: false
+        case .function, .trigger, .event, .block: opensBlock || caseDepth > 0
+        }
+    }
+
+    /// The same for a PostgreSQL script. There a trigger calls a function
+    /// (https://www.postgresql.org/docs/current/sql-createtrigger.html), and
+    /// a body that is not quoted starts with BEGIN ATOMIC
+    /// (https://www.postgresql.org/docs/current/sql-createfunction.html), so
+    /// anything else comes from another engine.
+    var isForeignToPostgres: Bool {
+        guard isDefinedByCreate else { return false }
+        return switch kind {
+        case .undecided, .none: false
+        case .trigger, .event: !calls
+        case .function, .block: opensBlock && !isAtomic
+        }
+    }
+
+    private mutating func read(word: String) {
+        // The version of an executable comment, `/*!50003` or `/*M!100000`,
+        // stands before the first word.
+        if word.first?.isNumber == true || (count == 0 && word == "m") { return }
+        defer { previous = word }
+        count += 1
+        if kind == .undecided { decide(word) }
+        guard kind != .none, kind != .undecided else { return }
+        switch word {
+        case "begin", "loop", "while": opensBlock = true
+        // A FOR loop of MariaDB; the action of an event follows DO, too.
+        case "do" where kind != .event: opensBlock = true
+        case "repeat": endsInRepeat = true
+        case "case" where previous != "end": caseDepth += 1
+        case "end" where caseDepth > 0: caseDepth -= 1
+        // IF … THEN; within CASE it belongs to WHEN.
+        case "then" where caseDepth == 0: opensBlock = true
+        case "atomic" where previous == "begin": isAtomic = true
+        case "execute": calls = true
+        default: break
+        }
+    }
+
+    /// What the statement defines, from its words up to the kind of object.
+    /// `DEFINER = user@host` can come before it, with any word in it
+    /// (https://dev.mysql.com/doc/refman/8.4/en/create-trigger.html).
+    private mutating func decide(_ word: String) {
+        if count == 1 {
+            switch word {
+            case "create": isDefinedByCreate = true
+            case "alter": break
+            // MariaDB runs these outside a routine, too
+            // (https://mariadb.com/kb/en/using-compound-statements-outside-of-stored-programs/).
+            case "if", "case", "loop", "while", "repeat", "for": kind = .block
+            case "begin": break
+            default: kind = .none
+            }
+            return
+        }
+        if previous == "begin", count == 2 {
+            kind = word == "not" ? .block : .none
+            opensBlock = kind == .block
+            return
+        }
+        switch word {
+        case "function", "procedure", "package": kind = .function
+        case "trigger": kind = .trigger
+        case "event": kind = .event
+        case "table", "view", "index", "database", "schema", "user", "role", "unique", "materialized", "extension", "sequence", "type",
+             "domain", "policy", "rule":
+            // Here it is the kind of object; later it can be part of an
+            // account's name.
+            if count == 2 || ["replace", "temp", "temporary"].contains(previous) { kind = .none }
+        default: break
+        }
+    }
+}

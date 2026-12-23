@@ -17,6 +17,18 @@ extension Session {
         return await reporter.serverTransactionState()
     }
 
+    /// Whether running `sql` opens or ends a transaction. One T-SQL text can
+    /// hold several statements without a separator, which the dialect's look
+    /// at the first words does not see; one that defines a routine has a body
+    /// that does not run now.
+    func controlsTransaction(_ sql: String) -> Bool {
+        if dialect.transactions.isTransactionControl(sql) { return true }
+        guard dialect.transactions.runsUnseparatedStatements,
+              DangerGuard.classify(sql, driver: config.driver).contains(where: { $0.effect == .transactionControl })
+        else { return false }
+        return !TransactSQLSessionReader(sql).definesRoutine
+    }
+
     /// The same, asked with statements on a connection that has no other way
     /// (`TransactionStateProbing`), so only where the answer is in doubt. In
     /// a task of its own: a caller that was cancelled needs the answer too.
@@ -639,7 +651,7 @@ public actor TransactionScopeRunner {
     private func runInTransaction(
         _ sql: String, index: Int, line: Int?, onEvent: @Sendable (ResultEvent) -> Void
     ) async throws -> StatementFailure? {
-        let refusal: (any Error)? = if controlsTransaction(sql) {
+        let refusal: (any Error)? = if session.controlsTransaction(sql) {
             TransactionControlRefused(line: line)
         } else if joinedAt != nil, transactions.mayCommitImplicitly(sql) {
             // It would save what the user has not decided on yet.
@@ -742,14 +754,6 @@ public actor TransactionScopeRunner {
         phase = .committedByServer
         // The tracker reads keywords, and none of them said COMMIT.
         tracker.recordServerTransactionState(.none, sessionID: session.id)
-    }
-
-    /// One T-SQL text can hold several statements without a separator, which
-    /// the dialect's look at the first words does not see.
-    private func controlsTransaction(_ sql: String) -> Bool {
-        if transactions.isTransactionControl(sql) { return true }
-        guard transactions.runsUnseparatedStatements else { return false }
-        return DangerGuard.classify(sql, driver: session.config.driver).contains { $0.effect == .transactionControl }
     }
 
     // MARK: Failures

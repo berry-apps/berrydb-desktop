@@ -134,7 +134,10 @@ public enum SQLScriptPrescan {
         var estimate = ScriptEstimate()
         guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return estimate }
         defer { try? handle.close() }
-        var splitter = SQLScriptSplitter(syntax: .init(driver: driver), skipsClientInput: true)
+        let header = try? BackupFileHeader.read(from: handle)
+        var splitter = SQLScriptSplitter(
+            syntax: .init(driver: driver), skipsClientInput: true, isFormat1Backup: header == .format1
+        )
         var statements: [SQLStreamStatement] = []
         do {
             while true {

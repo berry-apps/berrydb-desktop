@@ -188,7 +188,7 @@ struct SQLStreamReaderTests {
         #expect(SQLStreamReader.Syntax(driver: .sqlite) == .sqlite)
         #expect(SQLStreamReader.Syntax(driver: .libsql) == .sqlite)
         #expect(SQLStreamReader.Syntax(driver: .mysql) == .mysql)
-        #expect(SQLStreamReader.Syntax(driver: .sqlserver) == .standard)
+        #expect(SQLStreamReader.Syntax(driver: .sqlserver) == .sqlserver)
     }
 
     // MARK: - PostgreSQL syntax

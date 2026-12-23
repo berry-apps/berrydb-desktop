@@ -29,6 +29,23 @@ public enum SQLStreamError: Error, LocalizedError, Sendable, Equatable {
     /// it were written for the new one.
     case delimiterWithoutString(lineNumber: Int)
     case delimiterWithBackslash(lineNumber: Int)
+    /// The script ends inside a string, a quoted name, a comment or a body.
+    /// What it holds of the statement may read as something else than what
+    /// was written, so it is not sent.
+    case unfinishedStatement(lineNumber: Int)
+    /// A `;` inside the body of a routine, trigger or event whose end the
+    /// script does not mark. The rest of the body would run as statements.
+    case unmarkedBody(lineNumber: Int)
+    /// `GO` with a count other than 1, which runs the batch that often
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/sql-server-utilities-statements-go).
+    case batchCount(String, lineNumber: Int)
+    /// A batch too long to hold, whose first statements have been sent on
+    /// their own, goes on with a statement that has to share a batch with
+    /// them, or to start one.
+    case batchTooLong(lineNumber: Int)
+    /// A heading in a backup of an earlier version of this app that is not
+    /// followed by the object it names.
+    case damagedBackup(lineNumber: Int)
 
     public var errorDescription: String? {
         switch self {
@@ -42,6 +59,18 @@ public enum SQLStreamError: Error, LocalizedError, Sendable, Equatable {
             return "Line \(lineNumber): DELIMITER needs the new delimiter after it."
         case .delimiterWithBackslash(let lineNumber):
             return "Line \(lineNumber): a delimiter set with DELIMITER cannot hold a backslash."
+        case .unfinishedStatement(let lineNumber):
+            return "Line \(lineNumber): the file ends in the middle of this statement. It may have been cut off."
+        case .unmarkedBody(let lineNumber):
+            return "Line \(lineNumber): the file does not mark where the body of this routine ends, so part of it could run as "
+                + "statements of its own. In a MySQL or MariaDB file, put DELIMITER ;; before it and ;; after it. "
+                + "A file of another database engine cannot be used here."
+        case .batchCount(let count, let lineNumber):
+            return "Line \(lineNumber): GO \(count) runs a batch \(count) times, which this app does not do. Repeat the batch in the file, or run it with sqlcmd."
+        case .batchTooLong(let lineNumber):
+            return "Line \(lineNumber): this statement needs a batch of its own. Put GO on a line before it."
+        case .damagedBackup(let lineNumber):
+            return "Line \(lineNumber): the backup is damaged or was changed: the object named here does not follow, or is not complete."
         case .psqlCommand(let name, let lineNumber):
             let refusal = "Line \(lineNumber): \\\(name) is a psql command, not SQL, and this import cannot run it. "
             // pg_dump --create and pg_dumpall switch databases with \connect
@@ -59,7 +88,7 @@ public enum SQLStreamReader {
     public enum Syntax: Sendable {
         /// `;` ends every statement, `$tag$ … $tag$` quotes a function body,
         /// and a backslash escapes the next character in a single-quoted
-        /// string. Used for drivers without rules of their own.
+        /// string. Used for engines without a script format of their own.
         case standard
         /// PostgreSQL scripts as psql reads them: `$tag$ … $tag$` quotes a
         /// function body, a `;` inside the `BEGIN … END` body of `CREATE
@@ -85,13 +114,23 @@ public enum SQLStreamReader {
         /// https://dev.mysql.com/doc/refman/8.4/en/string-literals.html,
         /// https://dev.mysql.com/doc/refman/8.4/en/identifiers.html).
         case mysql
+        /// SQL Server scripts as sqlcmd reads them: `GO` on a line of its own
+        /// ends a batch, and a `;` does not
+        /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/sql-server-utilities-statements-go).
+        /// A batch of independent statements is handed out one by one, see
+        /// `TransactSQLBatchWords`; any other is one statement. A backslash is
+        /// an ordinary character, `[…]` quotes a name in which `]]` stands for
+        /// `]`, and block comments nest
+        /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/slash-star-comment-transact-sql).
+        case sqlserver
 
         public init(driver: DriverID) {
             switch driver {
             case .postgres: self = .postgres
             case .sqlite, .libsql: self = .sqlite
             case .mysql: self = .mysql
-            case .sqlserver, .redis, .dynamodb, .mongodb, .qdrant, .elasticsearch: self = .standard
+            case .sqlserver: self = .sqlserver
+            case .redis, .dynamodb, .mongodb, .qdrant, .elasticsearch: self = .standard
             }
         }
     }
@@ -134,6 +173,7 @@ public struct SQLStatementSequence: AsyncSequence, Sendable {
 actor SQLFileStatementReader {
     private let fileURL: URL
     private let chunkSize: Int
+    private let syntax: SQLStreamReader.Syntax
     private var splitter: SQLScriptSplitter
     private var handle: FileHandle?
     private var ready: [SQLStreamStatement] = []
@@ -145,6 +185,7 @@ actor SQLFileStatementReader {
     init(fileURL: URL, syntax: SQLStreamReader.Syntax, chunkSize: Int) {
         self.fileURL = fileURL
         self.chunkSize = max(1, chunkSize)
+        self.syntax = syntax
         self.splitter = SQLScriptSplitter(syntax: syntax)
     }
 
@@ -164,7 +205,11 @@ actor SQLFileStatementReader {
             readyIndex = 0
             do {
                 if handle == nil {
-                    handle = try FileHandle(forReadingFrom: fileURL)
+                    let file = try FileHandle(forReadingFrom: fileURL)
+                    handle = file
+                    if try BackupFileHeader.read(from: file) == .format1 {
+                        splitter = SQLScriptSplitter(syntax: syntax, isFormat1Backup: true)
+                    }
                 }
                 let chunk = try handle?.read(upToCount: chunkSize) ?? Data()
                 if chunk.isEmpty {
@@ -196,7 +241,7 @@ struct SQLScriptSplitter {
         case singleQuote
         case doubleQuote
         case backtick
-        /// A SQLite `[…]` identifier, which `sqlite3_complete` reads as one
+        /// A `[…]` identifier. In SQLite, `sqlite3_complete` reads it as one
         /// token up to the first `]` (src/complete.c).
         case bracket
         case lineComment
@@ -228,8 +273,8 @@ struct SQLScriptSplitter {
     /// not keep, so a `DELIMITER` command after it is still recognized.
     private var inLeadingComment = false
     /// Block comments open inside the current one, which only PostgreSQL
-    /// syntax nests
-    /// (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-COMMENTS).
+    /// (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-COMMENTS)
+    /// and SQL Server syntax nest.
     private var commentDepth = 0
     /// Whether the client character set last chosen with `SET NAMES` is
     /// UTF-8. Under any other, a literal that is not UTF-8 holds text in that
@@ -248,12 +293,25 @@ struct SQLScriptSplitter {
     private var sqliteStatement = SQLiteStatementEnd()
     private var postgresWords = PostgresStatementWords()
     private var sqlMode = MySQLSQLMode()
+    private var routine = RoutineBodyWords()
+    private var batch = TransactSQLBatch()
+    /// Reads the routines of a backup in the first format, from the first
+    /// one to the end of the file.
+    private var format1Modules: Format1BackupModules?
+    private let isFormat1Backup: Bool
+    /// Something other than whitespace came before on the current line.
+    private var lineHasText = false
+    private var isAtFileStart = true
     private var lineNumber = 1
     private var statementLine = 1
     private var statementOffset = 0
 
-    init(syntax: SQLStreamReader.Syntax, skipsClientInput: Bool = false) {
+    /// `isFormat1Backup` is for a file that starts as `BackupFileHeader.format1`
+    /// does. Those of MySQL and SQL Server do not mark where a body ends other
+    /// than by the heading of the next object.
+    init(syntax: SQLStreamReader.Syntax, skipsClientInput: Bool = false, isFormat1Backup: Bool = false) {
         self.syntax = syntax
+        self.isFormat1Backup = isFormat1Backup && (syntax == .mysql || syntax == .sqlserver)
         self.skipsClientInput = skipsClientInput
     }
 
@@ -264,7 +322,31 @@ struct SQLScriptSplitter {
 
     mutating func finish(into output: inout [SQLStreamStatement]) throws {
         try scan(isFinal: true, into: &output)
-        try flush(into: &output)
+        if format1Modules != nil {
+            try format1Modules?.finish(into: &output)
+            return
+        }
+        guard skipsClientInput || !isUnfinished else {
+            throw SQLStreamError.unfinishedStatement(
+                lineNumber: atStatementStart ? lineNumber : syntax == .sqlserver ? batch.line ?? lineNumber : statementLine
+            )
+        }
+        if syntax == .sqlserver { try endBatch(into: &output) } else { try flush(into: &output) }
+    }
+
+    /// Whether the bytes so far end inside a token or a body. A client sends
+    /// what it has at the end of the file; for a file that was cut off, that
+    /// can be a statement nobody wrote.
+    private var isUnfinished: Bool {
+        switch state {
+        case .singleQuote, .doubleQuote, .backtick, .bracket, .blockComment, .dollarQuote: return true
+        case .normal, .lineComment: break
+        }
+        switch syntax {
+        case .sqlite: return sqliteStatement.isInsideTriggerBody
+        case .postgres: return postgresWords.isInsideRoutineBody || postgresWords.isInsideParentheses
+        case .standard, .mysql, .sqlserver: return false
+        }
     }
 
     private enum Byte {
@@ -315,6 +397,24 @@ struct SQLScriptSplitter {
     /// Consumes as much of `pending` as can be decided without the bytes
     /// that have not arrived yet; the rest waits for the next chunk.
     private mutating func scan(isFinal: Bool, into output: inout [SQLStreamStatement]) throws {
+        if isAtFileStart {
+            // sqlcmd and SSMS can write a byte order mark. It is no part of
+            // the first statement.
+            let mark: [UInt8] = [0xEF, 0xBB, 0xBF]
+            if pending.count < mark.count, !isFinal, mark.starts(with: pending) { return }
+            isAtFileStart = false
+            if pending.starts(with: mark) {
+                pending.removeFirst(mark.count)
+                pendingOffset = mark.count
+            }
+        }
+        if format1Modules != nil {
+            let bytes = pending
+            pending.removeAll(keepingCapacity: true)
+            pendingOffset += bytes.count
+            try format1Modules?.feed(bytes, into: &output)
+            return
+        }
         let bytes = pending
         let count = bytes.count
         var index = 0
@@ -346,19 +446,55 @@ struct SQLScriptSplitter {
                 continue
             }
 
+            if isFormat1Backup && state == .normal && byte == Byte.dash && isBeforeCode {
+                guard let lineEnd = bytes[index...].firstIndex(of: Byte.newline) ?? (isFinal ? count : nil) else { break scanning }
+                if Format1BackupModules.heading(bytes[index..<lineEnd])?.isModule == true {
+                    try endBatch(into: &output)
+                    var modules = Format1BackupModules(
+                        lineNumber: lineNumber, byteOffset: pendingOffset + index, syntax: syntax
+                    )
+                    pendingOffset += count
+                    pending.removeAll()
+                    try modules.feed(Array(bytes[index...]), into: &output)
+                    format1Modules = modules
+                    return
+                }
+            }
+
+            if syntax == .sqlserver && state == .normal && !lineHasText && byte | 0x20 == UInt8(ascii: "g") {
+                switch Self.batchSeparator(in: bytes, at: index, isFinal: isFinal) {
+                case .undecided:
+                    break scanning
+                case .separator(let batchCount, let lineEnd):
+                    if let batchCount, !skipsClientInput {
+                        throw SQLStreamError.batchCount(batchCount, lineNumber: lineNumber)
+                    }
+                    try endBatch(into: &output)
+                    index = lineEnd
+                    continue
+                case .notASeparator:
+                    break
+                }
+            }
+
             if atStatementStart && state == .normal {
                 if Byte.isWhitespace(byte) {
-                    if byte == Byte.newline { lineNumber += 1 }
+                    if byte == Byte.newline {
+                        lineNumber += 1
+                        lineHasText = false
+                    }
                     index += 1
                     continue
                 }
                 guard let isDelimiter = hasPrefix(delimiter, at: index) else { break scanning }
                 if isDelimiter {
                     index += delimiter.count
+                    lineHasText = true
                     continue
                 }
                 if byte == Byte.semicolon {
                     index += 1
+                    lineHasText = true
                     continue
                 }
                 if syntax == .mysql || syntax == .postgres {
@@ -419,6 +555,11 @@ struct SQLScriptSplitter {
                     }
                 } else if byte == Byte.semicolon {
                     index += 1
+                    if syntax == .sqlserver {
+                        append(byte)
+                        try endStatementInBatch(into: &output)
+                        continue
+                    }
                     if syntax == .sqlite {
                         sqliteStatement.read(.semicolon)
                         if !sqliteStatement.isComplete {
@@ -428,24 +569,33 @@ struct SQLScriptSplitter {
                     }
                     if syntax == .postgres {
                         postgresWords.endWord()
-                        if postgresWords.isInsideRoutineBody {
+                        if postgresWords.isInsideRoutineBody || postgresWords.isInsideParentheses {
+                            routine.endWord()
                             statement.append(byte)
                             continue
                         }
+                    }
+                    if !skipsClientInput {
+                        routine.endWord()
+                        guard !isBodyCutHere else { throw SQLStreamError.unmarkedBody(lineNumber: statementLine) }
                     }
                     try flush(into: &output)
                     continue
                 }
                 switch byte {
                 case Byte.singleQuote:
+                    endWords()
                     state = .singleQuote
                     quoteTakesEscapes = singleQuoteTakesEscapes()
                 case Byte.doubleQuote:
+                    endWords(beforeName: true)
                     state = .doubleQuote
                     quoteTakesEscapes = syntax == .mysql && !sqlMode.noBackslashEscapes
-                case Byte.backtick:
+                case Byte.backtick where syntax != .sqlserver:
+                    endWords(beforeName: true)
                     state = .backtick
-                case Byte.openBracket where syntax == .sqlite:
+                case Byte.openBracket where syntax == .sqlite || syntax == .sqlserver:
+                    endWords(beforeName: true)
                     state = .bracket
                 case Byte.hash, Byte.dash, Byte.slash:
                     let length: Int
@@ -462,6 +612,9 @@ struct SQLScriptSplitter {
                         length = 2
                     }
                     guard length > 0 else { break }
+                    endWords()
+                    batch.beginPiece(at: statement.count, byteOffset: pendingOffset + index)
+                    lineHasText = true
                     if syntax == .sqlite { sqliteStatement.read(.whitespace) }
                     if syntax == .postgres { postgresWords.endWord() }
                     statement.append(contentsOf: bytes[index..<(index + length)])
@@ -477,6 +630,7 @@ struct SQLScriptSplitter {
                     if end == count && !isFinal { break scanning }
                     if end < count && bytes[end] == Byte.dollar {
                         let tag = Array(bytes[index...end])
+                        endWords()
                         if syntax == .postgres { postgresWords.endWord() }
                         statement.append(contentsOf: tag)
                         state = .dollarQuote(tag: tag, bodyStart: statement.count)
@@ -488,6 +642,15 @@ struct SQLScriptSplitter {
                 }
                 if syntax == .sqlite { sqliteStatement.read(byte) }
                 if syntax == .postgres { postgresWords.read(byte) }
+                if syntax == .sqlserver {
+                    if state == .normal { batch.words.read(byte) }
+                    if !Byte.isWhitespace(byte) {
+                        batch.beginPiece(at: statement.count, byteOffset: pendingOffset + index)
+                        batch.readCode(line: lineNumber)
+                    }
+                } else if state == .normal {
+                    routine.read(byte)
+                }
                 append(byte)
                 index += 1
 
@@ -517,6 +680,14 @@ struct SQLScriptSplitter {
                 if byte == Byte.backtick { state = .normal }
 
             case .bracket:
+                if syntax == .sqlserver && byte == Byte.closeBracket {
+                    guard index + 1 < count || isFinal else { break scanning }
+                    if index + 1 < count && bytes[index + 1] == Byte.closeBracket {
+                        statement.append(contentsOf: [byte, byte])
+                        index += 2
+                        continue
+                    }
+                }
                 append(byte)
                 index += 1
                 if byte == Byte.closeBracket { state = .normal }
@@ -538,11 +709,12 @@ struct SQLScriptSplitter {
                     }
                     if bytes[index + 1] == Byte.slash {
                         if !inLeadingComment { statement.append(contentsOf: [Byte.star, Byte.slash]) }
+                        lineHasText = true
                         index += 2
                         if commentDepth > 0 { commentDepth -= 1 } else { endComment() }
                         continue
                     }
-                } else if byte == Byte.slash && syntax == .postgres {
+                } else if byte == Byte.slash && (syntax == .postgres || syntax == .sqlserver) {
                     guard index + 1 < count || isFinal else { break scanning }
                     if index + 1 < count && bytes[index + 1] == Byte.star {
                         if !inLeadingComment { statement.append(contentsOf: [Byte.slash, Byte.star]) }
@@ -576,7 +748,7 @@ struct SQLScriptSplitter {
             return true
         case .mysql:
             return !sqlMode.noBackslashEscapes
-        case .sqlite:
+        case .sqlite, .sqlserver:
             return false
         case .postgres:
             guard standardConformingStrings else { return true }
@@ -587,8 +759,117 @@ struct SQLScriptSplitter {
     }
 
     private mutating func append(_ byte: UInt8) {
-        if byte == Byte.newline { lineNumber += 1 }
+        if byte == Byte.newline {
+            lineNumber += 1
+            lineHasText = false
+        } else if !Byte.isWhitespace(byte) {
+            lineHasText = true
+        }
         statement.append(byte)
+    }
+
+    /// Nothing but comments has been read of the statement. Only SQL Server
+    /// syntax keeps them here, as part of the definition that follows.
+    private var isBeforeCode: Bool {
+        atStatementStart || (syntax == .sqlserver && !batch.hasCode)
+    }
+
+    /// Ends the word being read before a quote or a comment, whose bytes the
+    /// word readers do not see. `beforeName` is for a quote that can open a
+    /// name.
+    private mutating func endWords(beforeName: Bool = false) {
+        if syntax != .sqlserver {
+            routine.endWord()
+        } else if beforeName {
+            batch.words.readQuoted()
+        } else {
+            batch.words.endWord()
+        }
+    }
+
+    /// Whether the `;` just read cuts a body whose end the script does not
+    /// mark.
+    private var isBodyCutHere: Bool {
+        switch syntax {
+        case .postgres: routine.isForeignToPostgres
+        // `sqliteStatement` has found the end of a trigger; SQLite has no
+        // other body.
+        case .sqlite: !sqliteStatement.endedTrigger && routine.isInsideBody
+        case .mysql, .standard: routine.isInsideBody
+        case .sqlserver: false
+        }
+    }
+
+    private enum BatchSeparator {
+        case notASeparator
+        case undecided
+        /// `count` as written, unless it is 1.
+        case separator(count: String?, lineEnd: Int)
+    }
+
+    /// `GO [count]` on a line of its own, in any case, which a comment can
+    /// follow. It never reaches the server.
+    private static func batchSeparator(in bytes: [UInt8], at index: Int, isFinal: Bool) -> BatchSeparator {
+        guard index + 1 < bytes.count else { return isFinal ? .notASeparator : .undecided }
+        guard bytes[index + 1] | 0x20 == UInt8(ascii: "o") else { return .notASeparator }
+        guard index + 2 < bytes.count else { return isFinal ? .separator(count: nil, lineEnd: bytes.count) : .undecided }
+        guard Byte.isWhitespace(bytes[index + 2]) || bytes[index + 2] == Byte.dash else { return .notASeparator }
+        guard let lineEnd = bytes[index...].firstIndex(of: Byte.newline) ?? (isFinal ? bytes.count : nil) else { return .undecided }
+        var rest = bytes[(index + 2)..<lineEnd].drop(while: Byte.isWhitespace)
+        let digits = rest.prefix(while: { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) })
+        rest = rest.dropFirst(digits.count).drop(while: Byte.isWhitespace)
+        guard rest.isEmpty || rest.starts(with: [Byte.dash, Byte.dash]) else { return .notASeparator }
+        let count = String(decoding: digits, as: UTF8.self)
+        return .separator(count: count.isEmpty || Int(count) == 1 ? nil : count, lineEnd: lineEnd)
+    }
+
+    /// Call after the `;` has been added to `statement`.
+    private mutating func endStatementInBatch(into output: inout [SQLStreamStatement]) throws {
+        batch.endPiece(at: statement.count, hasTerminator: true)
+        guard batch.words.isIndependent, batch.isStreamed || statement.count > TransactSQLBatch.heldBytes else { return }
+        try handOutPieces(into: &output)
+        batch.isStreamed = true
+        statement.removeAll(keepingCapacity: true)
+        atStatementStart = true
+    }
+
+    private mutating func endBatch(into output: inout [SQLStreamStatement]) throws {
+        guard syntax == .sqlserver else { return }
+        defer {
+            statement.removeAll(keepingCapacity: true)
+            batch = TransactSQLBatch()
+            atStatementStart = true
+        }
+        batch.words.endWord()
+        batch.endPiece(at: statement.count, hasTerminator: false)
+        guard let first = batch.pieces.first else { return }
+        if batch.words.isIndependent { return try handOutPieces(into: &output) }
+        if batch.isStreamed, batch.words.definesModule || batch.words.readsWhatCameBefore {
+            throw SQLStreamError.batchTooLong(lineNumber: first.line)
+        }
+        var end = statement.count
+        while end > 0 && Byte.isWhitespace(statement[end - 1]) { end -= 1 }
+        output.append(SQLStreamStatement(
+            sql: try batchText(statement[..<end], at: statementOffset), lineNumber: first.line, byteOffset: statementOffset
+        ))
+    }
+
+    private mutating func handOutPieces(into output: inout [SQLStreamStatement]) throws {
+        defer { batch.pieces.removeAll(keepingCapacity: true) }
+        for piece in batch.pieces {
+            var range = piece.range
+            while let last = range.last, Byte.isWhitespace(statement[last]) { range.removeLast() }
+            output.append(SQLStreamStatement(
+                sql: try batchText(statement[range], at: piece.byteOffset), lineNumber: piece.line, byteOffset: piece.byteOffset
+            ))
+        }
+    }
+
+    private func batchText(_ bytes: ArraySlice<UInt8>, at offset: Int) throws -> String {
+        guard let text = String(validating: bytes, as: UTF8.self) else {
+            throw SQLStreamError.invalidEncoding(byteOffset: offset + (MySQLBinaryLiterals.firstInvalidUTF8Index(bytes) ?? 0))
+        }
+        return text
     }
 
     private mutating func endComment() {
@@ -719,6 +1000,7 @@ struct SQLScriptSplitter {
             statement.removeAll(keepingCapacity: true)
             sqliteStatement = SQLiteStatementEnd()
             postgresWords = PostgresStatementWords()
+            routine = RoutineBodyWords()
             atStatementStart = true
             state = .normal
             commentDepth = 0
@@ -940,7 +1222,7 @@ struct PostgresStatementWords {
     private var wordLength = 0
     private var inToken = false
     /// Set once the first words rule out both a routine and COPY, after
-    /// which nothing read can change either; it spares a long INSERT the
+    /// which only parentheses count; it spares a long INSERT most of the
     /// per-byte work.
     private var isSettled = false
 
@@ -949,9 +1231,20 @@ struct PostgresStatementWords {
     private static let recordedCount = 8
 
     var isInsideRoutineBody: Bool { beginDepth > 0 }
+    /// psql ends no statement within parentheses, where CREATE RULE holds the
+    /// statements it runs
+    /// (https://www.postgresql.org/docs/current/sql-createrule.html).
+    var isInsideParentheses: Bool { parenDepth > 0 }
 
     mutating func read(_ byte: UInt8) {
-        guard !isSettled else { return }
+        if isSettled {
+            if byte == UInt8(ascii: "(") {
+                parenDepth += 1
+            } else if byte == UInt8(ascii: ")"), parenDepth > 0 {
+                parenDepth -= 1
+            }
+            return
+        }
         if inToken && Self.continuesIdentifier(byte) {
             if word != nil, wordLength < 9 { word?.append(byte | 0x20) }
             wordLength += 1
@@ -1084,9 +1377,17 @@ struct SQLiteStatementEnd {
 
     /// Whether the last `;` read ends the statement.
     var isComplete: Bool { state == 1 }
+    /// Whether the statement that `isComplete` ended was a trigger.
+    private(set) var endedTrigger = false
+    /// In a trigger, and not after the END that can end it.
+    var isInsideTriggerBody: Bool {
+        guard state >= 5 else { return false }
+        return state != 7 && !(state == 6 && isWord("end"))
+    }
 
     mutating func read(_ token: Token) {
         finishWord()
+        if state == 7, token == .semicolon { endedTrigger = true }
         state = Self.transitions[state][token.rawValue]
     }
 
@@ -1104,6 +1405,10 @@ struct SQLiteStatementEnd {
         } else {
             read(.other)
         }
+    }
+
+    private func isWord(_ text: String) -> Bool {
+        wordLength == text.utf8.count && word.elementsEqual(text.utf8)
     }
 
     private mutating func finishWord() {

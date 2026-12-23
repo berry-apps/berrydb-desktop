@@ -270,6 +270,27 @@ public struct ImportSQLSheet: View {
         var stoppedOnError = false
 
         var succeeded: Bool { !stoppedOnError && errorMessage == nil }
+
+        init() {}
+
+        init(_ report: SQLScriptRunner.Report) {
+            executed = report.succeeded
+            failed = report.failed
+            stoppedOnError = report.stoppedBy != nil
+            errorMessage = message(for: report)
+        }
+
+        /// The error that ended the run says more than the ones before it.
+        private func message(for report: SQLScriptRunner.Report) -> String? {
+            func text(_ failure: SQLScriptRunner.Failure) -> String {
+                failureMessage(writeFailureMessage(failure.error), line: failure.line)
+            }
+            if let error = report.transactionError { return writeFailureMessage(error) }
+            if let error = report.readError { return error.localizedDescription }
+            if let failure = report.stoppedBy { return text(failure) }
+            let shown = [report.failures.first, report.refusedCommit].compactMap(\.self).map(text)
+            return shown.isEmpty ? nil : shown.joined(separator: "\n")
+        }
     }
 
     /// What a wrapped import that failed left in the database, added to its
@@ -303,85 +324,49 @@ public struct ImportSQLSheet: View {
         report: (DirectImportResult) -> Void
     ) async -> DirectImportResult {
         let options = requested.resolved(for: session)
-        var result = DirectImportResult()
-        var settings = RestoredSettings(for: session)
-
-        let byteCount = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
-        guard let authorization = await QueryService.authorizeScript(
-            named: fileURL.lastPathComponent, byteCount: byteCount, file: fileURL, on: session, presenter: presenter
-        ) else {
-            result.errorMessage = DriverError.cancelled.localizedDescription
+        do {
+            let ended = try await SQLScriptRunner.run(
+                fileURL, on: session,
+                options: .init(stopOnError: options.stopOnError, wrapInTransaction: options.wrapInTransaction), presenter: presenter
+            ) { report(DirectImportResult($0)) }
+            var result = DirectImportResult(ended)
+            if options.wrapInTransaction, let message = result.errorMessage, let note = rollbackNote(ended) {
+                result.errorMessage = message + "\n" + note
+            }
+            return result
+        } catch {
+            var result = DirectImportResult()
+            result.errorMessage = scriptFailureMessage(error)
             return result
         }
-        defer { authorization.finish() }
+    }
 
-        let scope = TransactionScope.Options(
-            opensTransaction: options.wrapInTransaction, continueOnError: !options.stopOnError,
-            recordHistory: false, authorization: authorization, work: .script
-        )
-        // Whether the script ran to its end with everything still in the
-        // scope's transaction. A scope that throws after that has rolled the
-        // transaction back.
-        var endedInTransaction = false
-        // The first COMMIT of the script's own that saved nothing. It follows
-        // the failure that caused it, which is the one the result keeps.
-        var reportedRolledBackCommit = false
-        do {
-            let outcome = try await TransactionScope.run(on: session, options: scope) { runner -> (Void, TransactionScope.End) in
-                do {
-                    for try await stmt in SQLStreamReader.statements(from: fileURL, syntax: .init(driver: session.config.driver)) {
-                        do {
-                            if let failure = try await runner.run(stmt.sql, line: stmt.lineNumber) {
-                                result.failed += 1
-                                let message = failureMessage(writeFailureMessage(failure.error), line: stmt.lineNumber)
-                                if let first = result.errorMessage {
-                                    if case DriverError.commitRolledBack = failure.error, !reportedRolledBackCommit {
-                                        reportedRolledBackCommit = true
-                                        result.errorMessage = first + "\n" + message
-                                    }
-                                } else {
-                                    result.errorMessage = message
-                                }
-                                report(result)
-                            } else {
-                                settings.didRun(stmt.sql)
-                                result.executed += 1
-                                if result.executed % 50 == 0 { report(result) }
-                            }
-                        } catch {
-                            result.failed += 1
-                            result.errorMessage = failureMessage(writeFailureMessage(error), line: stmt.lineNumber)
-                            result.stoppedOnError = true
-                            break
-                        }
-                    }
-                } catch {
-                    // The rest of the file could not be read.
-                    result.errorMessage = error.localizedDescription
-                }
-                report(result)
-                endedInTransaction = await runner.isAtomic
-                return ((), result.succeeded ? .commit : .rollback)
-            }
-            if options.wrapInTransaction, let message = result.errorMessage {
-                result.errorMessage = message + "\n" + wrappedFailureNote(isAtomic: outcome.isAtomic, kept: outcome.kept)
-            }
-        } catch {
-            var message = writeFailureMessage(error)
-            switch error {
-            case DriverError.connectionLost, DriverError.notConnected:
-                // The server may have saved the script before the connection
-                // went, so nothing is said about what stays.
-                break
-            default:
-                // A refused COMMIT is rolled back, while the counts of the
-                // sheet still show every statement as run.
-                if endedInTransaction { message += "\n" + wrappedFailureNote(isAtomic: true, kept: 0) }
-            }
-            result.errorMessage = message
+    /// What a wrapped run that failed left behind, nil when that is not known.
+    private static func rollbackNote(_ report: SQLScriptRunner.Report) -> String? {
+        guard let kept = report.kept else { return nil }
+        // The transaction was never opened, so there is none to speak of.
+        if report.transactionError != nil, !report.isAtomic { return nil }
+        return wrappedFailureNote(isAtomic: report.isAtomic, kept: kept)
+    }
+
+    /// Why a script did not run, or did not run to its end, in the app's
+    /// language where BerryCore's own text is English only.
+    nonisolated static func scriptFailureMessage(_ error: any Error, bundle: Bundle = berryModuleBundle) -> String {
+        guard let refusal = error as? BackupFileError else { return writeFailureMessage(error, bundle: bundle) }
+        return switch refusal {
+        case .unknownFormat:
+            String(localized: "This backup was made by a newer version of BerryDB. Update the app to restore it. Nothing was run.", bundle: bundle)
+        case .otherEngine(let engine):
+            String(
+                localized: "This backup was made from another database engine (\(engine.rawValue)), so it cannot be restored here. Nothing was run.",
+                bundle: bundle
+            )
+        case .incomplete:
+            String(
+                localized: "This backup is not complete: its last line is missing. It may have been cut off. Nothing was run.",
+                bundle: bundle
+            )
         }
-        await settings.putBack(on: session, authorization: authorization)
-        return result
     }
 
     /// Runs `client`, a command-line client or `pg_restore` that reads the

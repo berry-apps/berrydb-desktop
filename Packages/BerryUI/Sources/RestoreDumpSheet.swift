@@ -40,8 +40,20 @@ public struct RestoreDumpSheet: View {
     @State private var isFinished = false
     @State private var finishedWithWarnings = false
     @State private var restoreLog: String?
+    @State private var scriptOptions: SQLScriptRunner.Options
+    /// The file opens a transaction itself, so none can be put around it.
+    @State private var scriptOpensTransaction = false
+    /// How much of the script has run, from 0 to 1.
+    @State private var fraction: Double?
 
-    public init(session: Session?, dataSourceSession: DataSourceSession?, onDismiss: @escaping () -> Void, onSuccess: (() -> Void)? = nil) {
+    /// `initialFileURL` is the file the sheet opens with; another one can be
+    /// chosen.
+    public init(
+        session: Session?, dataSourceSession: DataSourceSession?, initialFileURL: URL? = nil,
+        onDismiss: @escaping () -> Void, onSuccess: (() -> Void)? = nil
+    ) {
+        self._fileURL = State(initialValue: initialFileURL)
+        self._scriptOptions = State(initialValue: session.map(SQLScriptRunner.Options.restore(on:)) ?? .init())
         self.session = session
         self.dataSourceSession = dataSourceSession
         self.onDismiss = onDismiss
@@ -84,18 +96,19 @@ public struct RestoreDumpSheet: View {
                     }
                 }
 
-                Toggle(L("Drop / Clean existing objects before restore"), isOn: $state.cleanBeforeRestore)
-                    .disabled(isRestoring)
-
-                // Only pg_restore can leave out ownership and grants; a plain
-                // SQL script runs its statements as written.
+                // Only pg_restore can drop what it restores or leave out
+                // ownership and grants; a SQL script runs as written.
                 if state.inspectionResult?.format == .postgresCustomDump {
+                    Toggle(L("Drop / Clean existing objects before restore"), isOn: $state.cleanBeforeRestore)
+                        .disabled(isRestoring)
                     Toggle(isOn: $state.skipOwnershipAndPrivileges) {
                         Text(L("Skip original owners and privileges"))
                         Text(L("Restored objects belong to the connecting user. Turn off to keep the dump's owners and grants when this server has the same roles."))
                     }
                     .disabled(isRestoring)
                 }
+
+                if let session, runsScript { scriptToggles(session) }
 
                 Toggle(L("I understand this operation will overwrite existing database data"), isOn: $confirmDanger)
                     .disabled(isRestoring)
@@ -107,7 +120,13 @@ public struct RestoreDumpSheet: View {
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        if isRestoring { ProgressView().controlSize(.small) }
+                        if isRestoring {
+                            if let fraction {
+                                ProgressView(value: fraction).frame(width: 120)
+                            } else {
+                                ProgressView().controlSize(.small)
+                            }
+                        }
                         Text(statusMessage ?? (isRestoring ? L("Restoring…") : L("Restore complete")))
                             .font(.callout)
                             .foregroundStyle(statusColor)
@@ -141,7 +160,35 @@ public struct RestoreDumpSheet: View {
             .padding(12)
         }
         .connectionWaitBanner(session)
-        .frame(width: 540, height: restoreLog == nil ? 380 : 520)
+        .frame(width: 540, height: restoreLog == nil ? 400 : 520)
+        .task { if let fileURL { inspect(fileURL) } }
+    }
+
+    /// The file is a SQL script, which `SQLScriptRunner` reads.
+    private var runsScript: Bool {
+        switch state.inspectionResult?.format {
+        case .postgresPlainSQL, .mysqlPlainSQL, .genericSQL, .unknown: true
+        case .postgresCustomDump, .sqliteBinary, .gzippedSQL, .berryBundle, nil: false
+        }
+    }
+
+    @ViewBuilder
+    private func scriptToggles(_ session: Session) -> some View {
+        Toggle(L("Stop on first error"), isOn: $scriptOptions.stopOnError)
+            .disabled(isRestoring)
+        if !session.supportsTransactions || session.dialect.transactions.ddl == .implicitCommit {
+            Text(L("Each statement is saved as it runs. If one fails, the ones before it stay applied and cannot be rolled back."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else {
+            Toggle(L("Wrap in single transaction"), isOn: $scriptOptions.wrapInTransaction)
+                .disabled(isRestoring || scriptOpensTransaction)
+            if scriptOpensTransaction {
+                Text(L("The file opens a transaction itself."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
     private var statusColor: Color {
@@ -173,14 +220,23 @@ public struct RestoreDumpSheet: View {
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
             fileURL = url
-            state.inspectionResult = nil
-            statusMessage = nil
-            do {
-                state.inspectionResult = try DumpInspector.inspect(url: url)
-            } catch {
-                statusMessage = error.localizedDescription
-            }
+            inspect(url)
         }
+    }
+
+    private func inspect(_ url: URL) {
+        state.inspectionResult = nil
+        statusMessage = nil
+        restoreLog = nil
+        isFinished = false
+        do {
+            state.inspectionResult = try DumpInspector.inspect(url: url)
+        } catch {
+            statusMessage = error.localizedDescription
+        }
+        guard let session, runsScript else { return }
+        scriptOpensTransaction = SQLScriptRunner.opensTransaction(url, on: session)
+        scriptOptions.wrapInTransaction = SQLScriptRunner.Options.restore(on: session).wrapInTransaction && !scriptOpensTransaction
     }
 
     /// Restores the archive at `fileURL` into `session` with the pg_restore
@@ -228,7 +284,9 @@ public struct RestoreDumpSheet: View {
         // Read once: the toggles stay on screen while the approval is asked.
         let clean = state.cleanBeforeRestore
         let skipOwnershipAndPrivileges = state.skipOwnershipAndPrivileges
+        let scriptOptions = scriptOptions
         isRestoring = true
+        fraction = nil
         finishedWithWarnings = false
         restoreLog = nil
         statusMessage = L("Starting restore…")
@@ -294,18 +352,20 @@ public struct RestoreDumpSheet: View {
                             )
                         }
                     } else {
-                        let byteCount = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
-                        guard let authorization = await QueryService.authorizeScript(
-                            named: url.lastPathComponent, byteCount: byteCount, file: url, on: session
-                        ) else { throw DriverError.cancelled }
-                        defer { authorization.finish() }
-                        let count = try await Self.run(url, on: session, authorization: authorization)
-                        await MainActor.run {
-                            statusMessage = String(format: L("Restore completed successfully: %d statement(s) executed."), count)
-                            isRestoring = false
-                            isFinished = true
-                            onSuccess?()
+                        let byteCount = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                        let report = try await SQLScriptRunner.run(url, on: session, options: scriptOptions) { report in
+                            statusMessage = L("Restoring… \(report.succeeded) statement(s) run")
+                            if byteCount > 0 { fraction = min(1, Double(report.bytesRun) / Double(byteCount)) }
                         }
+                        statusMessage = Self.headline(of: report)
+                        restoreLog = Self.log(of: report)
+                        isRestoring = false
+                        // With "stop on first error" off, a run that reached
+                        // the end of the file is done, whatever failed in it.
+                        isFinished = report.reachedEnd && (report.isComplete || !report.isAtomic)
+                        finishedWithWarnings = isFinished && !report.isComplete
+                        // Also after a failure: what stays applied is new.
+                        if report.kept != 0 { onSuccess?() }
                     }
                 } else if let ds = dataSourceSession {
                     if state.inspectionResult?.format != .berryBundle && state.inspectionResult?.format != .unknown && state.inspectionResult != nil {
@@ -346,25 +406,37 @@ public struct RestoreDumpSheet: View {
         }
     }
 
-    /// Runs the script up to its first failure and returns the number of
-    /// statements. The session keeps no setting of a backup either way.
-    nonisolated static func run(_ url: URL, on session: Session, authorization: WriteAuthorization) async throws -> Int {
-        var settings = RestoredSettings(for: session)
-        var count = 0
-        do {
-            for try await statement in SQLStreamReader.statements(from: url, syntax: .init(driver: session.config.driver)) {
-                for try await _ in QueryService.execute(
-                    statement.sql, on: session, autoLimit: nil, recordHistory: false, authorization: authorization
-                ) {}
-                settings.didRun(statement.sql)
-                count += 1
-            }
-        } catch {
-            await settings.putBack(on: session, authorization: authorization)
-            throw error
+    /// How far a script came and what of it is in the database now.
+    nonisolated static func headline(of report: SQLScriptRunner.Report, bundle: Bundle = berryModuleBundle) -> String {
+        if report.isComplete {
+            return String(localized: "Restore completed successfully: \(report.succeeded) statement(s) executed.", bundle: bundle)
         }
-        await settings.putBack(on: session, authorization: authorization)
-        return count
+        let run = if let line = report.stoppedBy?.line {
+            String(localized: "The restore stopped at line \(line), after \(report.succeeded) statement(s).", bundle: bundle)
+        } else if report.reachedEnd {
+            String(localized: "The restore reached the end of the file: \(report.succeeded) statement(s) ran, \(report.failed) failed.", bundle: bundle)
+        } else {
+            String(localized: "The restore did not finish. It ran \(report.succeeded) statement(s).", bundle: bundle)
+        }
+        let left = switch report.kept {
+        case nil: String(localized: "It is not known what of it was saved.", bundle: bundle)
+        case 0?: String(localized: "Nothing of it stays in the database.", bundle: bundle)
+        case let kept?: String(localized: "Statements that stay applied: \(kept).", bundle: bundle)
+        }
+        return run + " " + left
+    }
+
+    /// The errors of a script, one per line with the line of the file.
+    nonisolated static func log(of report: SQLScriptRunner.Report, bundle: Bundle = berryModuleBundle) -> String? {
+        func text(_ failure: SQLScriptRunner.Failure) -> String {
+            String(localized: "Line \(failure.line): \(writeFailureMessage(failure.error, bundle: bundle))", bundle: bundle)
+        }
+        var lines = report.failures.map(text)
+        let omitted = report.failed - lines.count
+        if omitted > 0 { lines.append(String(localized: "[\(omitted) more lines not shown]", bundle: bundle)) }
+        if let error = report.readError { lines.append(ImportSQLSheet.scriptFailureMessage(error, bundle: bundle)) }
+        if let error = report.transactionError { lines.append(writeFailureMessage(error, bundle: bundle)) }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
     /// What the sheet shows for a restore that threw. A password that
@@ -374,6 +446,6 @@ public struct RestoreDumpSheet: View {
         if let error = error as? ClientPasswordFileError {
             return ImportSQLSheet.passwordFileFailureMessage(error, bundle: bundle)
         }
-        return error.localizedDescription
+        return ImportSQLSheet.scriptFailureMessage(error, bundle: bundle)
     }
 }

@@ -340,14 +340,15 @@ struct OverlappingScopeTests {
             try await withFile("CREATE TABLE r (id INT);\nINSERT INTO r VALUES (1);\n") { url in
                 let scope = Task { try await TransactionScope.run(["INSERT 1"], on: session) }
                 try await until { connection.statements.contains("INSERT 1") }
-                let restore = Task { try await BackupService.restoreSQL(session: session, from: url) }
+                let restore = Task { try await SQLScriptRunner.run(url, on: session, options: .init(stopOnError: false)) }
                 try await session.gate.untilQueued(1)
                 session.gate.stopWaiting()
                 held.release()
                 _ = try await scope.value
                 let result = try await restore.value
-                #expect(result.executed == 0)
-                #expect(result.failures.map(\.statement) == ["CREATE TABLE r (id INT)"])
+                #expect(result.succeeded == 0)
+                #expect(result.stoppedBy?.line == 1)
+                #expect(result.kept == 0)
             }
         }
         #expect(!connection.statements.contains { $0.contains("INTO r") })

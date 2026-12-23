@@ -808,7 +808,6 @@
 "Restore Database" = "Restore Database";
 "Runs every statement in the .sql file against this connection. Existing objects may be overwritten." = "Runs every statement in the .sql file against this connection. Existing objects may be overwritten.";
 "Choose .sql File…" = "Choose .sql File…";
-"Ran %lld statement(s), %lld failed." = "Ran %lld statement(s), %lld failed.";
 "Restore" = "Restore";
 
 // Datasource backup/restore (feature/04 phase C/D)
@@ -1330,3 +1329,16 @@
 "This text could not be read from the app." = "This text could not be read from the app.";
 "Acknowledgements Not Available" = "Acknowledgements Not Available";
 "This copy of BerryDB carries no list of the third-party software in it. The list is also published with the source code." = "This copy of BerryDB carries no list of the third-party software in it. The list is also published with the source code.";
+"Restoring… %lld statement(s) run" = "Restoring… %lld statement(s) run";
+"Restore completed successfully: %lld statement(s) executed." = "Restore completed successfully: %lld statement(s) executed.";
+"The file opens a transaction itself." = "The file opens a transaction itself.";
+"The restore stopped at line %lld, after %lld statement(s)." = "The restore stopped at line %lld, after %lld statement(s).";
+"The restore reached the end of the file: %lld statement(s) ran, %lld failed." = "The restore reached the end of the file: %lld statement(s) ran, %lld failed.";
+"The restore did not finish. It ran %lld statement(s)." = "The restore did not finish. It ran %lld statement(s).";
+"It is not known what of it was saved." = "It is not known what of it was saved.";
+"Nothing of it stays in the database." = "Nothing of it stays in the database.";
+"Statements that stay applied: %lld." = "Statements that stay applied: %lld.";
+"Line %lld: %@" = "Line %lld: %@";
+"This backup was made by a newer version of BerryDB. Update the app to restore it. Nothing was run." = "This backup was made by a newer version of BerryDB. Update the app to restore it. Nothing was run.";
+"This backup was made from another database engine (%@), so it cannot be restored here. Nothing was run." = "This backup was made from another database engine (%@), so it cannot be restored here. Nothing was run.";
+"This backup is not complete: its last line is missing. It may have been cut off. Nothing was run." = "This backup is not complete: its last line is missing. It may have been cut off. Nothing was run.";

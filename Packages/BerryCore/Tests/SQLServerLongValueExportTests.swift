@@ -53,8 +53,9 @@ struct SQLServerLongValueExportTests {
             ]])
             try await BackupService.backupSQL(session: session, objects: [table], options: .init(includeStructure: false), to: file)
             _ = try await rows("DELETE FROM \(table.name)", on: session)
-            let restored = try await BackupService.restoreSQL(session: session, from: file)
-            #expect(restored.failures.map(\.message) == [])
+            let restored = try await SQLScriptRunner.run(file, on: session, options: .restore(on: session))
+            #expect(restored.failures.map(\.error.localizedDescription) == [])
+            #expect(restored.isComplete)
             #expect(try await rows(hashes, on: session) == before)
         }
     }
