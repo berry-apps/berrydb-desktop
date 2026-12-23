@@ -1306,9 +1306,11 @@ public final class WorkspaceViewModel {
     /// that through `storeError` and leaves `profiles` unchanged.
     func sampleDatabaseProfile(at url: URL) -> ConnectionProfile? {
         if let existing = SampleDatabase.existingProfile(for: url, in: profiles) { return existing }
+        let name = L("Sample Database")
         let profile = ConnectionProfile(
             driverID: DriverID.sqlite.rawValue,
-            name: L("Sample Database"),
+            // An earlier sample file has the name already.
+            name: profiles.contains { $0.name == name } ? name + " 2" : name,
             sortOrder: (profiles.map(\.sortOrder).max() ?? 0) + 1,
             filePath: url.path
         )

@@ -72,7 +72,7 @@ struct SampleDatabaseTests {
 
         try SampleDatabase.ensureFile(at: url, script: SampleDatabase.script())
 
-        #expect(url.lastPathComponent == "BerryDB Sample.sqlite")
+        #expect(url.lastPathComponent == "BerryDB Sample 2.sqlite")
         #expect(url.deletingLastPathComponent().lastPathComponent == "Samples")
         #expect(try rows("PRAGMA quick_check", in: url) == [["ok"]])
         #expect(try rows("PRAGMA foreign_key_check", in: url).isEmpty)
@@ -92,7 +92,7 @@ struct SampleDatabaseTests {
         // Only the final file is left in the folder: no temporary build file
         // and no rollback journal.
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
-        #expect(leftovers == ["BerryDB Sample.sqlite"])
+        #expect(leftovers == ["BerryDB Sample 2.sqlite"])
     }
 
     /// The keys show every kind of relationship: a table that refers to
@@ -353,6 +353,31 @@ struct SampleDatabaseTests {
 
         #expect(found.id == existing.id)
         #expect(viewModel.profiles.count == 1)
+    }
+
+    /// Version 1.2.2 built a file with four tables. A person who has it gets
+    /// the larger store beside it, and keeps every change made to the old one.
+    @Test func theSampleOfAnEarlierVersionIsLeftAlone() async throws {
+        defer { store.remove() }
+        DriverRegistry.register(SQLiteDriver.self)
+        let directory = try makeDataDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let folder = SampleDatabase.fileURL(in: directory).deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let old = folder.appendingPathComponent("BerryDB Sample.sqlite")
+        let content = Data("changed by a person".utf8)
+        try content.write(to: old)
+        let viewModel = try WorkspaceViewModel(storePath: store.path)
+        viewModel.save(
+            profile: ConnectionProfile(driverID: "sqlite", name: L("Sample Database"), filePath: old.path), secrets: .init()
+        )
+
+        await viewModel.openSampleDatabase(dataDirectory: directory)
+
+        #expect(try Data(contentsOf: old) == content)
+        #expect(Set(viewModel.profiles.map(\.name)) == [L("Sample Database"), L("Sample Database") + " 2"])
+        #expect(viewModel.objects.contains { $0.name == "shipments" })
+        viewModel.disconnect()
     }
 
     @Test func openingTheSampleConnectsAndSecondOpenReusesTheProfile() async throws {
