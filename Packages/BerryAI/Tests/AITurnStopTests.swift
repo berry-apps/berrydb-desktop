@@ -238,6 +238,10 @@ struct AITurnStopTests {
 
         #expect(log.stops.map(\.unsentMessages) == [["second", "third"]])
         #expect(session.queuedMessages.isEmpty)
+        // A queued message sent after all leaves the queue at once, before
+        // its request is made, but shows its bubble and a turn in progress.
+        #expect(!session.isTurnInProgress)
+        #expect(session.transcript.map(\.text) == ["first", "Two"])
         #expect(transport.requests.map(\.text) == ["first"])
     }
 
@@ -260,6 +264,8 @@ struct AITurnStopTests {
         await send.value
 
         #expect(log.stops.map(\.unsentMessages) == [["second"]])
+        #expect(!session.isTurnInProgress)
+        #expect(session.transcript.map(\.text) == ["first", "One."])
         #expect(transport.requests.map(\.text) == ["first"])
         #expect(session.transcript.last?.isStopped == false)
     }
