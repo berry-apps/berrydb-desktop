@@ -397,7 +397,8 @@ public struct ImportSQLSheet: View {
                 localized: "Line \(line): the backup is damaged or was changed: the object named here does not follow, or is not complete.",
                 bundle: bundle
             )
-        case .invalidEncoding, .copyFromStandardInput, .psqlCommand, .delimiterWithoutString, .delimiterWithBackslash:
+        case .invalidEncoding, .copyFromStandardInput, .psqlCommand, .delimiterWithoutString, .delimiterWithBackslash,
+             .delimiterInsideStatement:
             error.localizedDescription
         }
     }

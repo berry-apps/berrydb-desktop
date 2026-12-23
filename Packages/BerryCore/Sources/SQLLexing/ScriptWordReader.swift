@@ -4,15 +4,17 @@
 struct ScriptWordReader {
     /// Kept up to the longest word any rule asks for; a longer one is no
     /// keyword.
-    private static let longest = 16
+    private let longest: Int
     private var bytes: [UInt8] = []
     private var isTooLong = false
+
+    init(longest: Int = 16) { self.longest = longest }
 
     /// The word that `byte` ends, in lower case; empty for one too long to
     /// be a keyword. Nil while none ended.
     mutating func read(_ byte: UInt8) -> String? {
         guard Self.isPartOfWord(byte) else { return end() }
-        if bytes.count < Self.longest {
+        if bytes.count < longest {
             // Only an ASCII letter changes with this bit cleared or set.
             bytes.append((UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte) ? byte | 0x20 : byte)
         } else {
@@ -80,6 +82,8 @@ struct RoutineBodyWords {
     private var isAfterDot = false
     private var isAtomic = false
     private var calls = false
+    /// `BEGIN` was read last and opened the only block.
+    private var endsInBegin = false
 
     @inline(__always)
     mutating func read(_ byte: UInt8) {
@@ -146,7 +150,11 @@ struct RoutineBodyWords {
         count += 1
         if kind == .undecided { decide(word) }
         guard kind != .none, kind != .undecided else { return }
+        let closesEmptyBlock = endsInBegin && word == "end"
+        endsInBegin = word == "begin" && !opensBlock
         switch word {
+        // `BEGIN END` holds nothing that could run.
+        case "end" where closesEmptyBlock: opensBlock = false
         case "begin", "loop", "while": opensBlock = true
         // A FOR loop of MariaDB; the action of an event follows DO, too.
         case "do" where kind != .event: opensBlock = true

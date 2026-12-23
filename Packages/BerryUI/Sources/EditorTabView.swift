@@ -78,8 +78,17 @@ struct EditorTabView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: document.text) {
+            document.formatRefusal = nil
             warmReferencedColumns()
             schedulePersist()
+        }
+        .onChange(of: session?.config.driver) { document.formatRefusal = nil }
+        // Only the message log says that nothing ran. It is what shows with
+        // no tab chosen and no rows; choosing it would keep the rows of the
+        // next run out of sight.
+        .onChange(of: document.refusals) {
+            resultsCollapsed = false
+            selectedResultTab = nil
         }
         .onDisappear {
             warmTask?.cancel()
@@ -195,6 +204,10 @@ struct EditorTabView: View {
                 }
             )
             Divider()
+            if let refusal = document.formatRefusal {
+                FormatRefusalNotice(refusal: refusal, driver: session?.config.driver) { document.formatRefusal = nil }
+                Divider()
+            }
 
             SQLEditorTextView(
                 text: $document.text,
@@ -205,6 +218,10 @@ struct EditorTabView: View {
                 onRunCurrent: { selection in runSmart(selection: selection) },
                 onRunAll: { runAll() },
                 formatRequestID: document.formatRequestID,
+                driver: session?.config.driver,
+                // The editor formats while SwiftUI updates it, when state
+                // must not change.
+                onFormat: { refusal in DispatchQueue.main.async { document.formatRefusal = refusal } },
                 commentToggleRequestID: document.commentToggleRequestID,
                 completionItems: { script, cursor in
                     let dialect = session?.dialect
@@ -218,7 +235,8 @@ struct EditorTabView: View {
                         columnsByTable: document.columnsByTable,
                         tableDetails: document.tableDetails,
                         builtins: builtins,
-                        statements: statements
+                        statements: statements,
+                        driver: session?.config.driver
                     ).prefix(50).map { suggestion in
                         CompletionItem(
                             display: suggestion.text,
@@ -775,7 +793,9 @@ struct EditorTabView: View {
         // actually waiting on. Running now always wins.
         warmTask?.cancel()
         let handleCompletion = {
-            let statements = document.statements(for: mode)
+            // The text can have changed since the run into one that cannot
+            // be cut.
+            let statements = (try? document.statements(for: mode, driver: session.config.driver)) ?? []
             let hasDDL = statements.contains { sql in
                 let upper = sql.uppercased()
                 return upper.contains("CREATE ") || upper.contains("DROP ") || upper.contains("ALTER ") || upper.contains("TRUNCATE ") || upper.contains("RENAME ")
@@ -790,11 +810,8 @@ struct EditorTabView: View {
             guard !isBeginningTransaction, !document.isRunning else { return }
             isBeginningTransaction = true
             beginning = Task {
-                let began = await transaction.beginIfNeeded(session: session)
+                await document.run(mode, on: session, within: transaction, onCompleted: handleCompletion)
                 isBeginningTransaction = false
-                if began, !Task.isCancelled {
-                    document.run(mode, on: session, onCompleted: handleCompletion)
-                }
             }
         } else {
             document.run(mode, on: session, onCompleted: handleCompletion)
