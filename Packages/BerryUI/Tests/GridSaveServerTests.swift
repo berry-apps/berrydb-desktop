@@ -480,7 +480,7 @@ struct GridSavePostgresTests {
             .init("timestamp", "'9999-12-31 23:59:59.999999'", "2024-03-01", compared: false),
             .init("json", #"'{"b": 1, "a":  2}'"#, "{}", compared: false),
             .init("jsonb", #"'{"b": 1.50, "a":  2}'"#, "{}"),
-            .init("bytea", "'\\x00ff'", "x", compared: false), .init("time", "'10:00:00.5'", "11:00", compared: false),
+            .init("bytea", "'\\x00ff'", "0x78", compared: false), .init("time", "'10:00:00.5'", "11:00", compared: false),
             .init("integer[]", "'{1,2}'", "{3}", compared: false),
         ]
         try await GridOnServer.with(spelling, server) { try await $0.noTypeGivesAFalseConflict(columns) }
@@ -567,7 +567,7 @@ struct GridSaveMySQLTests {
             .init("DATETIME(6)", "'9999-12-31 23:59:59.999999'", "2024-03-01", compared: false),
             .init("TIMESTAMP(6)", "'2024-03-10 23:30:00.123457'", "2024-03-01"),
             // MariaDB's catalog calls it `longtext`, which it is there.
-            .init("JSON", #"'{"b": 1, "a":  2}'"#, "{}", compared: nil), .init("BLOB", "X'00FF'", "x", compared: false),
+            .init("JSON", #"'{"b": 1, "a":  2}'"#, "{}", compared: nil), .init("BLOB", "X'00FF'", "0x78", compared: false),
             .init("YEAR", "2024", "2025", compared: false), .init("TIME(3)", "'10:00:00.5'", "11:00", compared: false),
         ]
         try await GridOnServer.with(spelling, server) { try await $0.noTypeGivesAFalseConflict(columns) }
