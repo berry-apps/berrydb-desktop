@@ -265,6 +265,8 @@ struct EditorDocumentShowplanTests {
 
         #expect(result.buffer.state == .complete)
         #expect(connection.batches == ["SET SHOWPLAN_XML ON", "DELETE FROM orders", "SET SHOWPLAN_XML OFF"])
+        // The run log must not read as if the DELETE had run.
+        #expect(result.label == "EXPLAIN DELETE FROM orders")
     }
 
     @Test func aRefusalIsShownAsTheResult() async throws {

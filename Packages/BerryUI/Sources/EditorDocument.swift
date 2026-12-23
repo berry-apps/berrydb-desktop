@@ -38,9 +38,12 @@ public struct EditorResult: Identifiable {
     /// that ran here and finished has a measured time to keep.
     var offersSaveForReplay: Bool { origin == .run && buffer.stats != nil }
 
-    /// Short label for the result tab.
+    /// Short label for the result tab and the run log. A plan is always
+    /// named as one, also where the text that was sent is the statement
+    /// itself, which would read as if it had run.
     public var label: String {
-        let flat = sql.replacingOccurrences(of: "\n", with: " ")
+        let isUnmarkedPlan = origin == .plan && !sql.lowercased().hasPrefix("explain")
+        let flat = ((isUnmarkedPlan ? "EXPLAIN " : "") + sql).replacingOccurrences(of: "\n", with: " ")
         return flat.count > 32 ? String(flat.prefix(32)) + "…" : flat
     }
 
