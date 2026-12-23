@@ -543,6 +543,7 @@
 "Edit Table…" = "Sửa bảng…";
 "Edit Table" = "Sửa bảng";
 "Apply Changes" = "Áp dụng thay đổi";
+"The name of column \"%@\" was edited. Renaming a column isn't supported yet, so nothing was changed. Restore the name to apply the other edits." = "Tên cột \"%@\" đã bị sửa. Chưa hỗ trợ đổi tên cột nên không có gì thay đổi. Hãy khôi phục tên cũ để áp dụng các chỉnh sửa khác.";
 "Client certificate (optional)" = "Chứng chỉ client (tùy chọn)";
 "Client key" = "Khóa client";
 "Toggle Comment" = "Bật/tắt comment";

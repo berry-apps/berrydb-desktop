@@ -1,10 +1,21 @@
 import BerryDriverKit
 import Foundation
 
+/// An alteration was refused because it renames columns. Nothing was sent.
+public struct ColumnRenameError: Error, LocalizedError, Equatable {
+    /// The names the columns have in the database.
+    public let columns: [String]
+
+    public var errorDescription: String? {
+        "Renaming a column isn't supported yet, so nothing was changed: \(columns.joined(separator: ", "))"
+    }
+}
+
 /// Diff between an introspected table and its edited design, generating ALTER
 /// statements. v1 supports add/drop column, add/drop index, and
-/// add foreign key (Postgres/MySQL); everything else (type change, rename,
-/// dropping an FK) is reported in `warnings` instead of guessed at.
+/// add foreign key (Postgres/MySQL); everything else (type change, dropping
+/// an FK) is reported in `warnings` instead of guessed at. A renamed column
+/// stops the whole edit, see `renamedColumns`.
 public struct TableAlteration {
     public let original: TableDesign
     public let edited: TableDesign
@@ -55,8 +66,24 @@ public struct TableAlteration {
         return result
     }
 
+    /// The original names of the columns whose name was edited. The
+    /// statements are planned by name, so such a column would be added empty
+    /// under its new name and dropped with its values under the old one. A
+    /// column keeps its `id` while it is edited and an added row has an `id`
+    /// of its own, which tells a rename from a deleted and an added column.
+    /// Names are compared exactly, so another letter case, a swapped name and
+    /// a cleared name count too.
+    public var renamedColumns: [String] {
+        original.columns.filter { column in
+            edited.columns.contains { $0.id == column.id && $0.name != column.name }
+        }.map(\.name)
+    }
+
     /// The ALTER/CREATE/DROP statements the preview shows and apply runs.
+    /// None while a column is renamed: leaving out only the rename would
+    /// apply part of an edit.
     public func statements(dialect: any SQLDialect) -> [String] {
+        guard renamedColumns.isEmpty else { return [] }
         var result: [String] = []
         let table = dialect.qualifiedName(of: ref)
 
@@ -144,9 +171,12 @@ public struct TableAlteration {
     }
 
     /// Runs the alteration through the single SQL path, transactionally
-    /// when supported. Returns the number of statements executed.
+    /// when supported. Returns the number of statements executed. Throws
+    /// `ColumnRenameError` before the first one when a column is renamed.
     @discardableResult
     public func apply(on session: Session) async throws -> Int {
+        let renamed = renamedColumns
+        guard renamed.isEmpty else { throw ColumnRenameError(columns: renamed) }
         let sqls = statements(dialect: session.dialect)
         guard !sqls.isEmpty else { return 0 }
         let useTransaction = session.capabilities.transactions

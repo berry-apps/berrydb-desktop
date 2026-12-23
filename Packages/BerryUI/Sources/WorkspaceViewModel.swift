@@ -2099,8 +2099,12 @@ public final class WorkspaceViewModel {
 
     public func alterWarnings(original: TableDesign, edited: TableDesign) -> [String] {
         guard let session else { return [] }
-        return TableAlteration(original: original, edited: edited, driver: session.config.driver)
-            .warnings
+        let alteration = TableAlteration(original: original, edited: edited, driver: session.config.driver)
+        return alteration.renamedColumns.map(Self.renameRefused) + alteration.warnings
+    }
+
+    private static func renameRefused(_ column: String) -> String {
+        L("The name of column \"\(column)\" was edited. Renaming a column isn't supported yet, so nothing was changed. Restore the name to apply the other edits.")
     }
 
  /// AI Schema Review for an in-progress edit
@@ -2143,6 +2147,8 @@ public final class WorkspaceViewModel {
             ).apply(on: session)
             refreshSchema(harvestReason: .ownDDL)
             return nil
+        } catch let refused as ColumnRenameError {
+            return refused.columns.map(Self.renameRefused).joined(separator: "\n")
         } catch {
             return error.localizedDescription
         }

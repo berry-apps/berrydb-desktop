@@ -543,6 +543,7 @@
 "Edit Table…" = "Edit Table…";
 "Edit Table" = "Edit Table";
 "Apply Changes" = "Apply Changes";
+"The name of column \"%@\" was edited. Renaming a column isn't supported yet, so nothing was changed. Restore the name to apply the other edits." = "The name of column \"%@\" was edited. Renaming a column isn't supported yet, so nothing was changed. Restore the name to apply the other edits.";
 "Client certificate (optional)" = "Client certificate (optional)";
 "Client key" = "Client key";
 "Toggle Comment" = "Toggle Comment";

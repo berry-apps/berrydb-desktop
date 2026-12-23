@@ -1,5 +1,6 @@
 import BerryDriverKit
 import BerryDriverTestKit
+import Foundation
 import Testing
 
 @testable import BerryCore
@@ -101,5 +102,107 @@ struct TableAlterationTests {
         let sqls = TableAlteration(original: base(), edited: edited, driver: .sqlserver)
             .statements(dialect: dialect)
         #expect(sqls.contains(#"DROP INDEX "idx_email" ON "users""#))
+    }
+
+    // MARK: - Renamed columns
+
+    /// Plans nothing, and `apply` fails before it sends a statement, whatever
+    /// else the edit holds.
+    private func expectRefused(
+        _ edited: TableDesign, of original: TableDesign, on driver: DriverID,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async {
+        let alteration = TableAlteration(original: original, edited: edited, driver: driver)
+        #expect(alteration.statements(dialect: dialect).isEmpty, sourceLocation: sourceLocation)
+
+        let connection = RecordedConnection(matching: .contains)
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false,
+            config: ConnectionConfig(driver: driver, name: "recorded"),
+            connection: connection,
+            capabilities: Capabilities(transactions: true), dialect: dialect,
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        await #expect(throws: (any Error).self, sourceLocation: sourceLocation) {
+            try await alteration.apply(on: session)
+        }
+        #expect(connection.statements.isEmpty, sourceLocation: sourceLocation)
+    }
+
+    @Test(arguments: DriverID.allCases)
+    func aRenamedColumnIsRefused(driver: DriverID) async {
+        let original = base()
+        var edited = original
+        edited.columns[1].name = "mail"
+        await expectRefused(edited, of: original, on: driver)
+    }
+
+    @Test func aRenameByLetterCaseIsRefused() async {
+        let original = base()
+        var edited = original
+        edited.columns[1].name = "Email"
+        await expectRefused(edited, of: original, on: .postgres)
+    }
+
+    @Test func swappedNamesAreRefused() async {
+        let original = base()
+        var edited = original
+        edited.columns[0].name = "email"
+        edited.columns[1].name = "id"
+        await expectRefused(edited, of: original, on: .mysql)
+    }
+
+    /// A row without a name is skipped as an added column, but the column it
+    /// stands for was still dropped.
+    @Test func aClearedNameIsRefused() async {
+        let original = base()
+        var edited = original
+        edited.columns[1].name = ""
+        await expectRefused(edited, of: original, on: .sqlite)
+    }
+
+    /// By name alone this reads as "drop email", which drops the values of
+    /// the wrong column.
+    @Test func aRenameToTheNameOfADeletedColumnIsRefused() async {
+        let original = base()
+        var edited = original
+        edited.columns.remove(at: 1)
+        edited.columns[0].name = "email"
+        await expectRefused(edited, of: original, on: .postgres)
+    }
+
+    @Test func aRenameHoldsBackTheOtherEdits() async {
+        var original = base()
+        original.columns.append(ColumnDesign(name: "note"))
+        var edited = original
+        edited.columns[1].name = "mail"
+        edited.columns.removeLast()
+        edited.columns.append(ColumnDesign(name: "age", type: "integer"))
+        edited.indexes = [IndexDesign(name: "idx_age", columns: ["age"])]
+        await expectRefused(edited, of: original, on: .sqlserver)
+    }
+
+    @Test func aDeletedColumnIsStillDropped() {
+        let original = base()
+        var edited = original
+        edited.columns.remove(at: 1)
+        #expect(TableAlteration(original: original, edited: edited, driver: .postgres).statements(dialect: dialect)
+            == [#"ALTER TABLE "users" DROP COLUMN "email""#])
+
+        edited.columns.append(ColumnDesign(name: "mail", type: "text"))
+        #expect(TableAlteration(original: original, edited: edited, driver: .postgres).statements(dialect: dialect)
+            == [#"ALTER TABLE "users" ADD COLUMN "mail" text"#, #"ALTER TABLE "users" DROP COLUMN "email""#])
+    }
+
+    /// A row added in the designer has no column behind it, so its name can
+    /// change until it is applied.
+    @Test func anAddedColumnCanBeNamedAgain() {
+        let original = base()
+        var edited = original
+        edited.columns.append(ColumnDesign(name: "ag", type: "integer"))
+        edited.columns[2].name = "age"
+        #expect(TableAlteration(original: original, edited: edited, driver: .mysql).statements(dialect: dialect)
+            == [#"ALTER TABLE "users" ADD COLUMN "age" integer"#])
     }
 }
