@@ -284,7 +284,7 @@ struct WorkspaceGraphTests {
         let result = try #require(document.results.last)
         #expect(result.offersSaveForReplay)
         #expect(try await balance(on: session) == .int(110))
-        let historyBefore = try store.history(profileID: profileID).count
+        let historyBefore = try store.history(for: .profile(profileID)).count
 
         let outcome = await vm.saveQueryReplay(sql: result.sql, durationMS: 37, origin: result.origin)
 
@@ -293,7 +293,7 @@ struct WorkspaceGraphTests {
         // schema read running in the background is not counted.
         #expect(recorded.statements.filter { $0.contains("balance + 10") } == [sql])
         #expect(try await balance(on: session) == .int(110))
-        #expect(try store.history(profileID: profileID).count == historyBefore)
+        #expect(try store.history(for: .profile(profileID)).count == historyBefore)
 
         vm.disconnect()
     }

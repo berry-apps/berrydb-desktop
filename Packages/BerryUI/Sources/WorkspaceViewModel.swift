@@ -2104,7 +2104,7 @@ public final class WorkspaceViewModel {
         if case let .skip(reason) = probeDecision(for: session) {
             workloadSkipped = reason
         } else {
-            let workload = (try? store?.history(profileID: session.profileID))?
+            let workload = session.profileID.flatMap { try? store?.history(for: .profile($0)) }?
                 .filter { $0.status == "success" }.map(\.sql) ?? []
             let harvest = await PlanHarvester.analyze(statements: workload, session: session) { [weak self] in
                 // A workspace that is gone cannot say what its connection
@@ -2207,8 +2207,10 @@ public final class WorkspaceViewModel {
     /// (`ImpactSimulator.simulate`'s own fallback). Without the Intelligence
     /// entitlement it is nil. The simulation runs off the main actor.
     public func simulateImpact(_ table: String) async -> ImpactSimulator.Report? {
-        guard intelligenceEntitled, let graph = await latestGraph() else { return nil }
-        let workload = (try? store?.history(profileID: activeProfileID))?
+        // Read before the graph loads: the workspace can disconnect or change
+        // its connection meanwhile.
+        guard intelligenceEntitled, let profileID = activeProfileID, let graph = await latestGraph() else { return nil }
+        let workload = (try? store?.history(for: .profile(profileID)))?
             .filter { $0.status == "success" }.map(\.sql) ?? []
         return await Task.detached(priority: .userInitiated) {
             let nodeID = graph.nodes.values.first { $0.kind == .table && $0.name == table }?.id ?? ""
@@ -4017,7 +4019,7 @@ public final class WorkspaceViewModel {
 
     private func fetchHistoryPage(before cursor: QueryHistoryEntry?) -> [QueryHistoryEntry] {
         (try? store?.history(
-            profileID: activeProfileID,
+            for: activeProfileID.map(HistoryScope.profile) ?? .all,
             search: historySearch.isEmpty ? nil : historySearch,
             beforeStartedAt: cursor?.startedAt,
             beforeID: cursor?.id,
@@ -4039,7 +4041,7 @@ public final class WorkspaceViewModel {
     /// rather than scanning the full 10k/profile cap.
     public func slowestQueries(limit: Int = 10) -> [QueryHistoryEntry] {
         guard let store, let profileID = activeProfileID else { return [] }
-        let recent = (try? store.history(profileID: profileID, limit: 500)) ?? []
+        let recent = (try? store.history(for: .profile(profileID), limit: 500)) ?? []
         return Array(
             recent.filter { $0.status == "success" }
                 .sorted { $0.durationMS > $1.durationMS }

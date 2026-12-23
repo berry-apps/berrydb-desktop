@@ -100,13 +100,14 @@ struct PostgresSaveForReplayTests {
             throw ConformanceFailure("the run failed: \(message)")
         }
         let stats = try #require(result.buffer.stats)
-        let historyBefore = try store.history(profileID: session.profileID).count
+        let profileID = try #require(session.profileID)
+        let historyBefore = try store.history(for: .profile(profileID)).count
 
         let outcome = await vm.saveQueryReplay(
             sql: result.sql, durationMS: Double(stats.duration.components.seconds) * 1000, origin: result.origin
         )
 
-        #expect(try store.history(profileID: session.profileID).count == historyBefore)
+        #expect(try store.history(for: .profile(profileID)).count == historyBefore)
         return outcome
     }
 

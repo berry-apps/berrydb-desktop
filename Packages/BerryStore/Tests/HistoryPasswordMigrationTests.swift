@@ -286,7 +286,7 @@ struct BerryStoreMigrationTests {
 
         do {
             let store = try BerryStore(path: path)
-            #expect(try store.history(profileID: nil).map(\.sql) == ["CREATE USER a IDENTIFIED BY '\(Self.mask)'"])
+            #expect(try store.history(for: .all).map(\.sql) == ["CREATE USER a IDENTIFIED BY '\(Self.mask)'"])
             #expect(try !fileContains("hunter2", at: path))
         }
         #expect(try freePages(at: path) == 0)
@@ -313,7 +313,7 @@ struct BerryStoreMigrationTests {
         let snapshot = try reader.makeSnapshot()
         #expect(try snapshot.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM query_history") } == 1)
 
-        #expect(try BerryStore(path: path).history(profileID: nil).count == 1)
+        #expect(try BerryStore(path: path).history(for: .all).count == 1)
         #expect(try pendingTasks(at: path) == ["erase-masked-passwords"])
 
         try snapshot.close()

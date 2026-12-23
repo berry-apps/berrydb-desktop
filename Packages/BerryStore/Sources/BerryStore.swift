@@ -1932,7 +1932,7 @@ public final class BerryStore: Sendable {
     /// pagination on `(startedAt, id)` so the UI can page a large history and
  /// search the whole table, not just a client-side slice.
     public func history(
-        profileID: UUID?,
+        for scope: HistoryScope,
         search: String? = nil,
         beforeStartedAt: Date? = nil,
         beforeID: UUID? = nil,
@@ -1940,8 +1940,10 @@ public final class BerryStore: Sendable {
     ) throws -> [QueryHistoryEntry] {
         try read { db in
             var request = QueryHistoryEntry.all()
-            if let profileID {
-                request = request.filter(Column("profileID") == profileID)
+            switch scope {
+            case .profile(let profileID): request = request.filter(Column("profileID") == profileID)
+            case .unprofiled: request = request.filter(Column("profileID") == nil)
+            case .all: break
             }
             if let search, !search.isEmpty {
                 // Escape LIKE wildcards so a literal % / _ in the search matches itself.
