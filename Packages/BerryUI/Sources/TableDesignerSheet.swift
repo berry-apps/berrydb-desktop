@@ -282,11 +282,23 @@ struct TableDesignerSheet: View {
                 Text(L("No foreign keys")).font(.caption).foregroundStyle(.secondary)
             }
             ForEach($design.foreignKeys) { $fk in
-                VStack(spacing: 4) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         // FK column is one of THIS table's columns.
                         suggestField(L("column"), text: $fk.column, width: 100,
                                      options: design.columns.map(\.name).filter { !$0.isEmpty })
+                        Spacer()
+                        Button {
+                            design.foreignKeys.removeAll { $0.id == fk.id }
+                        } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.red)
+                    }
+                    // A line of its own: with the schema it would not fit
+                    // beside the column in the pane of an existing table.
+                    HStack(spacing: 6) {
                         Image(systemName: "arrow.right").foregroundStyle(.secondary)
                         referencedTableFields($fk)
                         // Referenced column from that table's columns (fetched).
@@ -297,13 +309,6 @@ struct TableDesignerSheet: View {
                                 guard !table.name.isEmpty, refColumnCache[table] == nil else { return }
                                 refColumnCache[table] = await columnsProvider(table)
                             }
-                        Button {
-                            design.foreignKeys.removeAll { $0.id == fk.id }
-                        } label: {
-                            Image(systemName: "minus.circle")
-                        }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.red)
                     }
                     HStack(spacing: 6) {
                         Text(L("ON DELETE")).font(.caption2).foregroundStyle(.secondary)

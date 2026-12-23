@@ -52,7 +52,7 @@ struct SchemaChangeEmitterTests {
             """
             CREATE TABLE \(name("sales", "orders")) (
               \(name("id")) int NOT NULL,
-              \(name("customer_id")) int DEFAULT 0,
+              \(name("customer_id")) int\(driver == .sqlserver ? " NULL" : "") DEFAULT 0,
               PRIMARY KEY (\(name("id"))),
               FOREIGN KEY (\(name("customer_id"))) REFERENCES \(name("crm", "customers")) (\(name("id"))) ON DELETE SET NULL ON UPDATE CASCADE
             )
@@ -61,6 +61,13 @@ struct SchemaChangeEmitterTests {
         ])
         // Only MySQL keeps the table when the index then fails.
         #expect(planned.map(\.risks) == Array(repeating: driver == .mysql ? [.nonTransactional] : [], count: 2))
+    }
+
+    /// SQL Server refuses NULL on a column of the primary key.
+    @Test func aPrimaryKeyColumnIsNotDeclaredNullOnSQLServer() throws {
+        let spec = TableSpec(columns: [ColumnSpec(name: "id", type: "int", isPrimaryKey: true)])
+        #expect(try statements([.createTable(Self.table, spec)], driver: .sqlserver, dialect: SQLServerDialect()).map(\.sql)
+            == ["CREATE TABLE [sales].[orders] (\n  [id] int,\n  PRIMARY KEY ([id])\n)"])
     }
 
     /// A SQLite file has no schemas to name.

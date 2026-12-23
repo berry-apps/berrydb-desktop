@@ -58,6 +58,7 @@ struct AlterationFixture: Sendable {
             try await design.apply(on: session)
 
             let opened = TableDesign(detail: try await detail(table))
+            #expect(opened.columns.map(\.isNullable) == [false, true])
             let key = try #require(opened.foreignKeys.first)
             // MariaDB stores a key without a clause as RESTRICT, which InnoDB
             // treats as NO ACTION (verified against MariaDB 11.8 and 13.1).
@@ -495,6 +496,7 @@ struct SQLServerTableAlterationTests {
             )
         }
     }
+
     /// The name holds the characters that would end or split an unquoted
     /// part of the path `sp_rename` takes.
     @Test(arguments: TestServer.sqlServerFamily, ["berry_alter", "berry.alter]it's"])

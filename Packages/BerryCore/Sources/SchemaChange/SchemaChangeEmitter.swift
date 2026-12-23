@@ -129,7 +129,10 @@ private struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
         let table = dialect.qualifiedName(of: change.table)
         switch change {
         case .createTable(let table, let spec):
-            return createTable(spec, named: table, dialect: dialect)
+            // DB-Library leaves ANSI_NULL_DFLT_ON off, and a column of a new
+            // table that says nothing is then NOT NULL (verified against SQL
+            // Server 2022). ALTER TABLE ADD does not depend on it.
+            return createTable(spec, named: table, dialect: dialect, writingNull: true)
         case .dropTable(let table, _):
             return dropTable(table, dialect: dialect)
         case .addColumn(_, let column):
@@ -274,10 +277,16 @@ private func columnDefinition(
     return columnDefinition(column, dialect: dialect)
 }
 
-/// Without the primary key, which a new table states apart.
-private func columnDefinition(_ column: ColumnSpec, dialect: any SQLDialect) -> String {
+/// Without the primary key, which a new table states apart. `writingNull`
+/// says so when a column takes NULL, except one of the primary key, which
+/// never does.
+private func columnDefinition(_ column: ColumnSpec, dialect: any SQLDialect, writingNull: Bool = false) -> String {
     var definition = "\(dialect.quoteIdentifier(column.name)) \(column.type)"
-    if !column.isNullable { definition += " NOT NULL" }
+    if !column.isNullable {
+        definition += " NOT NULL"
+    } else if writingNull, !column.isPrimaryKey {
+        definition += " NULL"
+    }
     if let value = column.defaultValue { definition += " DEFAULT \(value)" }
     return definition
 }
@@ -292,9 +301,10 @@ private func createIndex(_ index: IndexSpec, on table: TableRef, dialect: any SQ
 }
 
 private func createTable(
-    _ spec: TableSpec, named table: TableRef, dialect: any SQLDialect, leavingOutOwnSchema: Bool = false
+    _ spec: TableSpec, named table: TableRef, dialect: any SQLDialect, leavingOutOwnSchema: Bool = false,
+    writingNull: Bool = false
 ) -> String {
-    var lines = spec.columns.map { columnDefinition($0, dialect: dialect) }
+    var lines = spec.columns.map { columnDefinition($0, dialect: dialect, writingNull: writingNull) }
     let primaryKey = spec.columns.filter(\.isPrimaryKey).map { dialect.quoteIdentifier($0.name) }
     if !primaryKey.isEmpty { lines.append("PRIMARY KEY (\(primaryKey.joined(separator: ", ")))") }
     lines += spec.foreignKeys.map {
