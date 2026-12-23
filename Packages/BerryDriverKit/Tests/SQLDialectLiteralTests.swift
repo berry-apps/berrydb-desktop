@@ -161,4 +161,12 @@ private struct StampedDialect: SQLDialect {
     func dateLiteral(_ components: DateComponents) -> String {
         "day(\(components.year ?? 0)-\(components.month ?? 0)-\(components.day ?? 0))"
     }
+
+    @Test func bytesAreWrittenInHexadecimal() {
+        let bytes = Data([0x00, 0x0F, 0xA0, 0xFF])
+        #expect(TestSQLDialect().blobLiteral(bytes) == "X'000fa0ff'")
+        #expect(TestSQLDialect().blobLiteral(Data()) == "X''")
+        // The indexes of a slice do not start at zero.
+        #expect(SQLQuoting.hex(bytes.dropFirst(2), prefix: "0x") == "0xa0ff")
+    }
 }

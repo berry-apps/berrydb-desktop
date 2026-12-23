@@ -183,6 +183,8 @@ SQL Server current database
 SQL Server driver conformance
 SQL Server family smoke
 SQL Server grid filter
+SQL Server long value export
+SQL Server long values
 SQL Server query plans
 SQL Server session smoke
 SQL Server session state

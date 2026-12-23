@@ -311,6 +311,39 @@ extension GridOnServer {
         #expect(try await behindTheGrid("SELECT count(*) FROM \(texts) WHERE code = 'a'") == [[.int(0)]])
     }
 
+    // MARK: Long values
+
+    /// The cell viewer and the cell editor hand back the text they were
+    /// given, so a cut one would replace the whole.
+    func anEditedLongValueKeepsTheRest(type: String) async throws {
+        let table = texts + "_l"
+        let long = (0..<10_000).map { "Ấn 👩‍👩‍👧 \($0) " }.joined() + "; SET TEXTSIZE 10; SELECT 1"
+        try await behindTheGrid("CREATE TABLE \(table) (id INT NOT NULL PRIMARY KEY, v \(type) NULL)")
+        do {
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, \(session.dialect.literal(.text(long))))")
+            let grid = try await open(table)
+            let copied = GridCopy.text(
+                format: .json, buffer: grid.buffer, rowIndexes: [0], tableRef: grid.object.ref, dialect: session.dialect
+            )
+            let copiesWhole = copied?.contains(long) == true
+            #expect(copiesWhole)
+            let viewed = try #require(CellTarget.from(buffer: grid.buffer, row: 0, column: 1)?.value.displayString)
+            #expect(viewed.utf8.count == long.utf8.count)
+
+            grid.stageEdit(row: 0, column: 1, text: viewed + "!")
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+            for stored in [grid.buffer.rows[0][1], try await behindTheGrid("SELECT v FROM \(table)")[0][0]] {
+                let isWhole = stored == .text(long + "!")
+                #expect(isWhole, "\(stored.displayString?.utf8.count ?? 0) bytes of \(long.utf8.count + 1)")
+            }
+        } catch {
+            _ = try? await behindTheGrid("DROP TABLE \(table)")
+            throw error
+        }
+        try await behindTheGrid("DROP TABLE \(table)")
+    }
+
     // MARK: Types
 
     /// A column that is edited while nobody else touches it.
@@ -605,6 +638,11 @@ struct GridSaveSQLServerTests {
         try await GridOnServer.with(spelling, server) { try await $0.theKeyChangesTogetherWithAnotherColumn() }
     }
 
+    @Test(arguments: TestServer.sqlServerFamily, ["NVARCHAR(MAX)", "NTEXT"])
+    func anEditedLongValueKeepsTheRest(server: TestServer, type: String) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.anEditedLongValueKeepsTheRest(type: type) }
+    }
+
     @Test(arguments: TestServer.sqlServerFamily)
     func noTypeGivesAFalseConflict(server: TestServer) async throws {
         let columns: [GridOnServer.TypedColumn] = [
@@ -617,9 +655,11 @@ struct GridSaveSQLServerTests {
             .init("VARCHAR(20)", "'é'", "x"), .init("NVARCHAR(20)", "N'Ấn'", "x"), .init("NVARCHAR(20)", "N''", "x"),
             .init("NVARCHAR(MAX)", "N''", "x"), .init("CHAR(5)", "'ab'", "cd"), .init("NCHAR(5)", "N'ab'", "cd"),
             .init("VARCHAR(MAX)", "REPLICATE('a', 4095)", "x"), .init("NVARCHAR(MAX)", "REPLICATE(N'ệ', 2047)", "x"),
-            .init("VARCHAR(MAX)", "REPLICATE(CAST('a' AS VARCHAR(MAX)), 100000)", "x", compared: false),
-            .init("VARCHAR(MAX)", "REPLICATE(CAST('é' AS VARCHAR(MAX)), 100000)", "x", compared: false),
-            .init("NVARCHAR(MAX)", "REPLICATE(CAST(N'ệ' AS NVARCHAR(MAX)), 100000)", "x", compared: false),
+            .init("VARCHAR(MAX)", "REPLICATE(CAST('a' AS VARCHAR(MAX)), 100000)", "x"),
+            .init("VARCHAR(MAX)", "REPLICATE(CAST('é' AS VARCHAR(MAX)), 100000)", "x"),
+            .init("NVARCHAR(MAX)", "REPLICATE(CAST(N'ệ' AS NVARCHAR(MAX)), 100000)", "x"),
+            // Longer than `ReadValueExactness` compares.
+            .init("NVARCHAR(MAX)", "REPLICATE(CAST(N'ệ' AS NVARCHAR(MAX)), 400000)", "x", compared: false),
             .init("TEXT", "'long'", "x", compared: false),
             .init("DATETIME", "'2024-03-04T05:06:07.997'", "2024-03-01T00:00:00"),
             .init("SMALLDATETIME", "'2024-03-04T05:06:00'", "2024-03-01T00:00:00"),

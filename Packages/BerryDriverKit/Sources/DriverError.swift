@@ -90,6 +90,25 @@ extension DriverError {
     }
 }
 
+extension DriverError {
+    /// Stands in for a result whose long values the server may have cut
+    /// without saying so. Shown, they would look whole and could be saved
+    /// over the real ones.
+    public static var valuesMayBeCut: DriverError {
+        .queryFailed(message: String(
+            localized: "SQL Server may cut the long values of this result without saying so, because of its TEXTSIZE setting, so they are not shown. Run the statement without SET TEXTSIZE, and use LEFT or SUBSTRING to read a part of a value.",
+            bundle: driverKitModuleBundle
+        ), code: nil)
+    }
+
+    public static func valueTooLong(column: String) -> DriverError {
+        .queryFailed(message: String(
+            localized: "A value in the column \"\(column)\" is too long to be read whole. Read it in parts with SUBSTRING, or leave the column out.",
+            bundle: driverKitModuleBundle
+        ), code: nil)
+    }
+}
+
 extension DriverError: LocalizedError {
     public var errorDescription: String? {
         switch self {
