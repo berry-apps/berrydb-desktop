@@ -1,0 +1,225 @@
+import BerryDriverKit
+import BerryDriverTestKit
+import Foundation
+import NIOCore
+import NIOPosix
+import Testing
+
+@testable import BerryDriverMySQL
+
+/// Runs without a server. Connections share event loops, so one that
+/// streams a large result must leave the loop to the others after every
+/// read, and must stop reading while its own reader is behind.
+@Suite("MySQL large result on a shared event loop")
+struct MySQLLargeResultTests {
+    private static let many = "SELECT many_rows"
+
+    /// A stub server and connections that all run on one event loop of
+    /// their own.
+    private struct Fixture {
+        let stub: MySQLStatementStubServer
+        let loop: any EventLoop
+
+        func connect() async throws -> MySQLDriverConnection {
+            try await MySQLDriverConnection(
+                config: ConnectionConfig(
+                    driver: .mysql, name: "large-result", host: "127.0.0.1", port: stub.port,
+                    username: "berry", password: "secret", database: "berry", tlsMode: .disable
+                ),
+                on: loop
+            )
+        }
+    }
+
+    private func withFixture(
+        rows: Int, _ body: (Fixture, MySQLDriverConnection) async throws -> Void
+    ) async throws {
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let stub = try await MySQLStatementStubServer(manyRows: rows)
+        let fixture = Fixture(stub: stub, loop: group.next())
+        let connection = try await fixture.connect()
+        var failure: (any Error)?
+        do { try await body(fixture, connection) } catch { failure = error }
+        try await stub.stop()
+        // Takes the connection's turn, so every statement has ended.
+        for try await _ in connection.execute("SELECT short_statement") {}
+        await connection.close()
+        try await group.shutdownGracefully()
+        if let failure { throw failure }
+    }
+
+    /// A login is several answers of the server, and each waits for the
+    /// loop to come round. Counted in reads, because how long a read's rows
+    /// take depends on the machine.
+    @Test func theLoopComesRoundAfterEveryReadOfTheResult() async throws {
+        try await withFixture(rows: 20_000) { fixture, connection in
+            let reads = ReadsPerTurn()
+            try await connection.channelForTesting.pipeline.addHandler(reads, position: .first).get()
+
+            var rows = 0
+            for try await event in connection.execute(Self.many) {
+                if case .rows(let batch) = event { rows += batch.count }
+            }
+
+            #expect(rows == 20_000)
+            #expect(try await fixture.loop.submit { reads.most }.get() == 1)
+        }
+    }
+
+    // MARK: - A reader that falls behind
+
+    /// Takes one batch of a `many` statement, and the rest when it is told.
+    /// The test awaits each call before the next, so nothing guards it.
+    private final class SlowReader: @unchecked Sendable {
+        private var iterator: AsyncThrowingStream<ResultEvent, any Error>.Iterator
+        private(set) var ids: [Int64] = []
+        private(set) var largestBatch = 0
+        private(set) var isComplete = false
+
+        init(_ stream: AsyncThrowingStream<ResultEvent, any Error>) { iterator = stream.makeAsyncIterator() }
+
+        /// False at the end of the stream.
+        func takeNext() async throws -> Bool {
+            switch try await iterator.next() {
+            case .rows(let rows):
+                largestBatch = max(largestBatch, rows.count)
+                for row in rows { if case .int(let id)? = row.first { ids.append(id) } }
+            case .complete: isComplete = true
+            case .columns: break
+            case nil: return false
+            }
+            return true
+        }
+
+        func takeFirstBatch() async throws {
+            while ids.isEmpty, try await takeNext() {}
+        }
+
+        func takeRest() async throws {
+            while try await takeNext() {}
+        }
+    }
+
+    /// Starts a `many` statement whose reader takes one batch, and returns
+    /// once the connection has stopped reading.
+    private func stall(_ connection: MySQLDriverConnection) async throws -> SlowReader {
+        let reader = SlowReader(connection.execute(Self.many))
+        try await reader.takeFirstBatch()
+        try await waitUntil { await connection.isReadGateShutForTesting }
+        return reader
+    }
+
+    private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async throws {
+        try await within {
+            while await !condition() { try await Task.sleep(nanoseconds: 2_000_000) }
+        }
+    }
+
+    /// The rows stay with the server and the loop is free for others.
+    @Test func aResultNobodyReadsIsNotReadFromTheServer() async throws {
+        try await withFixture(rows: 200_000) { fixture, connection in
+            let reader = try await stall(connection)
+
+            let other = try await within { try await fixture.connect() }
+            for _ in 0..<20 { #expect(try await within { try await other.currentDatabase() } == "berry") }
+            await other.close()
+
+            #expect(await connection.isReadGateShutForTesting)
+            let seen = try await fixture.stub.observed()
+            #expect(seen.statementsClosed == 0)
+            #expect(seen.rowsWritten < 200_000)
+
+            try await within { try await reader.takeRest() }
+            #expect(reader.ids == Array(1...200_000))
+            #expect(reader.isComplete)
+            #expect(reader.largestBatch <= 500)
+        }
+    }
+
+    /// The answer to the KILL comes after every row already sent, which
+    /// nobody is going to take.
+    @Test func droppingAStalledStreamFreesTheConnection() async throws {
+        try await withFixture(rows: 200_000) { fixture, connection in
+            do {
+                let stream = connection.execute(Self.many)
+                for try await event in stream { if case .rows = event { break } }
+            }
+            let next = Task { for try await _ in connection.execute("SELECT short_statement") {} }
+            try await within { try await next.value }
+            let seen = try await fixture.stub.observed()
+            #expect(seen.killed == 1)
+            #expect(seen.rowsWritten < 200_000)
+        }
+    }
+
+    /// Stop ends the statement on the server whether or not the reader
+    /// takes another row.
+    @Test func stoppingAStalledStatementEndsIt() async throws {
+        try await withFixture(rows: 200_000) { fixture, connection in
+            let reader = try await stall(connection)
+            connection.cancelCurrentQuery()
+            try await fixture.stub.wait { $0.killed == 1 && $0.statementsClosed == 1 }
+
+            do {
+                try await within { try await reader.takeRest() }
+                Issue.record("the statement was not cancelled")
+            } catch DriverError.cancelled {}
+            #expect(reader.ids.count < 200_000)
+            #expect(try await connection.currentDatabase() == "berry")
+        }
+    }
+
+    /// What the driver sends after a statement is answered even when the
+    /// statement's last rows are what made the reader fall behind.
+    @Test func theConnectionAnswersOnceAnUnreadResultHasEnded() async throws {
+        // The column names and seven batches make eight items.
+        let rows = 7 * MySQLDriverConnection.batchSize
+        try await withFixture(rows: rows) { fixture, connection in
+            let reader = SlowReader(connection.execute(Self.many))
+            // The end of the result may come in a later read than its last
+            // row, and the driver then has to be let to it.
+            try await waitUntil {
+                if await connection.isReadGateShutForTesting { return true }
+                return ((try? await fixture.stub.observed().statementsClosed) ?? 0) == 1
+            }
+            while try await fixture.stub.observed().statementsClosed == 0 {
+                _ = try await within { try await reader.takeNext() }
+            }
+            #expect(try await within { try await connection.currentDatabase() } == "berry")
+            try await within { try await reader.takeRest() }
+            #expect(reader.ids.count == rows)
+        }
+    }
+
+    /// A server that can write nothing for its `net_write_timeout` closes
+    /// the connection, so a reader that stands still does not hold back
+    /// every byte.
+    @Test func aStalledReaderStillLetsTheServerWrite() async throws {
+        try await withFixture(rows: 200_000) { fixture, connection in
+            await connection.allowForTesting(.init(bytes: 4 << 20, interval: .milliseconds(20)))
+            let reader = SlowReader(connection.execute(Self.many))
+            try await reader.takeFirstBatch()
+            try await fixture.stub.wait { $0.statementsClosed == 1 }
+
+            try await within { try await reader.takeRest() }
+            #expect(reader.ids == Array(1...200_000))
+        }
+    }
+}
+
+/// Counts the reads a channel hands on before its event loop turns to
+/// anything else. Used on that loop only.
+private final class ReadsPerTurn: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+
+    private(set) var most = 0
+    private var inThisTurn = 0
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        // The loop runs its tasks once it has served its sockets.
+        if inThisTurn == 0 { context.eventLoop.execute { self.inThisTurn = 0 } }
+        inThisTurn += 1
+        most = max(most, inThisTurn)
+        context.fireChannelRead(data)
+    }
+}
