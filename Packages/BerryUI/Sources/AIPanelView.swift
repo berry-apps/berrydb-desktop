@@ -55,6 +55,7 @@ struct AIPanelView: View {
         .frame(minWidth: 300)
         .background(.background)
         .onChange(of: useOnDeviceModel) { controller.onDeviceModelChanged() }
+        .onDisappear { controller.panelClosed() }
     }
 
     private var header: some View {
@@ -1478,7 +1479,7 @@ struct AIPanelView: View {
  // edit reuses the exact composer pre-fill pattern
             // `/command`/`@mention` autocomplete already use elsewhere in
             // this file.
-            canEditMessages: controller.aiSession?.isStreaming != true,
+            canEditMessages: !controller.isTurnInProgress,
             siblingIDs: turn.messageID.flatMap { siblingIDsByMessage[$0] } ?? [],
             onEditMessage: beginEditingMessage,
             onSelectSibling: selectSibling,
@@ -1620,10 +1621,8 @@ struct TurnView: View {
     /// working block expanding or collapsing, or a mermaid diagram reporting
     /// its rendered height.
     var onLayoutChange: () -> Void = {}
- /// false while anything in the session is streaming — editing
-    /// truncates the transcript, which has no defined meaning mid-stream
-    /// (there's no cancellation path for the stream that's still writing to
-    /// the very turns being truncated).
+    /// False while a turn streams or is being saved: editing truncates the
+    /// transcript, and both still write to the turns it would remove.
     var canEditMessages = true
     /// Every version of this (user) turn's message, oldest first — nav shows
     /// only when this has more than one entry.

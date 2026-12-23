@@ -97,12 +97,12 @@ struct MarkdownMessageView: View {
         // `text` was at the time of the last delta — it never guarantees one
         // lands with the true final text (e.g. a coalesced SwiftUI update
         // cycle right at the end of the stream). The moment streaming ends is
-        // an unambiguous signal that `text` is final (`isStreaming` only flips
-        // false in AISession.runTurn's defer, after every delta has been
-        // applied), so force an immediate reparse here rather than trusting
-        // the timer — this is what previously read as "the bubble doesn't show
-        // the whole reply, but Copy has it all" (Copy reads `turn.text`
-        // directly, bypassing `blocks`).
+        // an unambiguous signal that `text` is final (`AISession` clears
+        // `isStreaming` only after every delta has been applied), so force an
+        // immediate reparse here rather than trusting the timer — this is what
+        // previously read as "the bubble doesn't show the whole reply, but
+        // Copy has it all" (Copy reads `turn.text` directly, bypassing
+        // `blocks`).
         .onChange(of: isStreaming) { _, streaming in
             guard !streaming else { return }
             pendingParse?.cancel()

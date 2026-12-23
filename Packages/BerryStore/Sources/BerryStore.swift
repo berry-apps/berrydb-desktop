@@ -2340,6 +2340,52 @@ public final class BerryStore: Sendable {
         try await write { db in try message.insert(db) }
     }
 
+    /// Appends the messages of one finished turn to the end of the thread's
+    /// active path and returns them as stored, or nothing when the thread is
+    /// gone. `seq` and `parentID` are set here. One transaction, so an app
+    /// that quits halfway leaves the whole turn or none of it, and a turn
+    /// can never fork the path by reading the tip another one is replacing.
+    public func appendAITurnAsync(
+        threadID: UUID, messages: [AIMessageRecord], titleIfUntitled: String?, updatedAt: Date
+    ) async throws -> [AIMessageRecord] {
+        try await write { db in
+            guard var thread = try AIThreadRecord.fetchOne(db, key: threadID) else { return [] }
+            var seq = try AIMessageRecord.filter(Column("threadID") == threadID).fetchCount(db)
+            var stored: [AIMessageRecord] = []
+            for message in messages {
+                var next = message
+                next.seq = seq
+                next.parentID = thread.activeLeafMessageID
+                try next.insert(db)
+                stored.append(next)
+                thread.activeLeafMessageID = next.id
+                seq += 1
+            }
+            thread.title = thread.title ?? titleIfUntitled
+            thread.updatedAt = updatedAt
+            try thread.save(db)
+            return stored
+        }
+    }
+
+    /// Stores a rolling summary that covers the thread through `seq`, unless
+    /// a newer one is already there. Only the summary columns are written: a
+    /// summary arrives while a later turn may be saving, and writing back a
+    /// whole thread row read before that would undo the turn's new tip.
+    public func saveAISummaryAsync(
+        _ summary: String, throughSeq seq: Int, threadID: UUID, updatedAt: Date
+    ) async throws {
+        try await write { db in
+            guard let thread = try AIThreadRecord.fetchOne(db, key: threadID),
+                  thread.summaryThroughSeq.map({ $0 < seq }) ?? true
+            else { return }
+            try AIThreadRecord.filter(key: threadID).updateAll(
+                db, Column("summary").set(to: summary), Column("summaryThroughSeq").set(to: seq),
+                Column("updatedAt").set(to: updatedAt)
+            )
+        }
+    }
+
     public func aiMessagesAsync(threadID: UUID) async throws -> [AIMessageRecord] {
         try await read { db in
             try AIMessageRecord
@@ -2492,17 +2538,23 @@ public final class BerryStore: Sendable {
     /// `parentID` against this map and shows nav only when the group has
     /// more than one entry.
     public func siblingGroups(threadID: UUID) throws -> [UUID?: [UUID]] {
-        try read { db in
-            let rows = try AIMessageRecord
-                .filter(Column("threadID") == threadID && Column("role") == "user")
-                .order(Column("createdAt").asc)
-                .fetchAll(db)
-            var groups: [UUID?: [UUID]] = [:]
-            for row in rows {
-                groups[row.parentID, default: []].append(row.id)
-            }
-            return groups
+        try read { db in try Self.siblingGroups(in: db, threadID: threadID) }
+    }
+
+    public func siblingGroupsAsync(threadID: UUID) async throws -> [UUID?: [UUID]] {
+        try await read { db in try Self.siblingGroups(in: db, threadID: threadID) }
+    }
+
+    private static func siblingGroups(in db: Database, threadID: UUID) throws -> [UUID?: [UUID]] {
+        let rows = try AIMessageRecord
+            .filter(Column("threadID") == threadID && Column("role") == "user")
+            .order(Column("createdAt").asc)
+            .fetchAll(db)
+        var groups: [UUID?: [UUID]] = [:]
+        for row in rows {
+            groups[row.parentID, default: []].append(row.id)
         }
+        return groups
     }
 
     // MARK: - Pending AI control interactions

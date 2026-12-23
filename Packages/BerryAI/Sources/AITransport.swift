@@ -743,6 +743,7 @@ public struct AIClient: AITransport {
 
     public func postMessage(threadID: String, text: String, tools: [AIToolSpec], capabilities: AICapabilityAdvertisement?, context: AITurnContext?, dialect: String, resume: AIInteractionResume?) -> AsyncThrowingStream<AIStreamEvent, Error> {
         AsyncThrowingStream { continuation in
+            let events = DeltaCoalescer { continuation.yield($0) }
             let task = Task {
                 do {
                     var req = request("v1/agent/threads/\(threadID)/messages")
@@ -839,15 +840,15 @@ public struct AIClient: AITransport {
                         let mode = http.value(forHTTPHeaderField: "X-BerryDB-Capability-Mode")
                         switch mode?.lowercased() {
                         case "negotiated":
-                            continuation.yield(AIStreamEvent(
+                            events.add(AIStreamEvent(
                                 threadID: threadID, event: .capabilityMode(.negotiated)
                             ))
                         case "legacy" where capabilityCompatibility != .requireNegotiation:
-                            continuation.yield(AIStreamEvent(
+                            events.add(AIStreamEvent(
                                 threadID: threadID, event: .capabilityMode(.legacy)
                             ))
                         case nil where capabilityCompatibility == .allowHeaderlessLegacy:
-                            continuation.yield(AIStreamEvent(
+                            events.add(AIStreamEvent(
                                 threadID: threadID, event: .capabilityMode(.legacy)
                             ))
                         default:
@@ -862,21 +863,21 @@ public struct AIClient: AITransport {
                         // Coalesced, not one line each: this fires per token
  // (681 times in one turn).
                         DiagnosticLog.default.tick("producer: \(raw.event)")
-                        let data = Data(raw.data.utf8)
-                        if let event = AIEvent.decode(event: raw.event, data: data) {
-                            let threadID = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["thread_id"] as? String
-                            continuation.yield(AIStreamEvent(threadID: threadID, event: event))
+                        if let event = AIStreamSignposts.interval("decode event", { AIStreamEvent.decode(raw) }) {
+                            events.add(event)
                         }
                     }
+                    events.flush()
                     DiagnosticLog.default.event("producer: SSE loop EOF", detail: "thread=\(threadID)")
-                    DiagnosticLog.default.flush()
+                    DiagnosticLog.default.scheduleFlush()
                     continuation.finish()
                 } catch {
+                    events.flush()
                     DiagnosticLog.default.event(
                         "producer: SSE loop threw",
                         detail: "thread=\(threadID) error=\(error)"
                     )
-                    DiagnosticLog.default.flush()
+                    DiagnosticLog.default.scheduleFlush()
                     continuation.finish(throwing: error)
                 }
             }
