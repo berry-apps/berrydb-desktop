@@ -55,6 +55,8 @@ struct RoutineBodyWords {
         case undecided, function, trigger, event, block, none
     }
 
+    private static let beforeKind: Set<String> = ["replace", "temp", "temporary", "unlogged", "foreign"]
+
     private var words = ScriptWordReader()
     private var kind = Kind.undecided
     private var count = 0
@@ -130,7 +132,8 @@ struct RoutineBodyWords {
     private mutating func read(word: String) {
         // The version of an executable comment, `/*!50003` or `/*M!100000`,
         // stands before the first word.
-        if word.first?.isNumber == true || (count == 0 && word == "m") { return }
+        if let first = word.first, first.isNumber { return }
+        if count == 0, word == "m" { return }
         guard parenDepth == 0, !isAfterDot else { return }
         defer { previous = word }
         count += 1
@@ -180,7 +183,7 @@ struct RoutineBodyWords {
              "domain", "policy", "rule":
             // Here it is the kind of object; later it can be part of an
             // account's name.
-            if count == 2 || ["replace", "temp", "temporary", "unlogged", "foreign"].contains(previous) { kind = .none }
+            if count == 2 || Self.beforeKind.contains(previous) { kind = .none }
         default: break
         }
     }

@@ -68,13 +68,15 @@ public enum SQLScriptRunner {
         public var bytesRun = 0
 
         public var isComplete: Bool {
-            failed == 0 && stoppedBy == nil && readError == nil && transactionError == nil
+            failed == 0 && reachedEnd
         }
 
         /// The run reached the end of the file, with or without failures on
         /// the way.
         public var reachedEnd: Bool {
-            stoppedBy == nil && readError == nil && transactionError == nil
+            if stoppedBy != nil { return false }
+            if readError != nil { return false }
+            return transactionError == nil
         }
     }
 

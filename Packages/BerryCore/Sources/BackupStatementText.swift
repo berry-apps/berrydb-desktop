@@ -72,6 +72,10 @@ struct BackupStatementText {
             return false
         }
         if driver == .postgres, !Self.definitions.contains(kind) { return true }
-        return read.map(\.sql).elementsEqual(statements) { $0 == $1 || $0 + ";" == $1 }
+        guard read.count == statements.count else { return false }
+        for (found, written) in zip(read, statements) where found.sql != written {
+            guard found.sql + ";" == written else { return false }
+        }
+        return true
     }
 }

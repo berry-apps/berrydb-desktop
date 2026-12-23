@@ -453,7 +453,7 @@ struct SQLScriptSplitter {
                 continue
             }
 
-            if isFormat1Backup && state == .normal && byte == Byte.dash && isBeforeCode {
+            if isFormat1Backup, state == .normal, byte == Byte.dash, isBeforeCode {
                 guard let lineEnd = bytes[index...].firstIndex(of: Byte.newline) ?? (isFinal ? count : nil) else { break scanning }
                 if Format1BackupModules.heading(bytes[index..<lineEnd])?.isModule == true {
                     try endBatch(into: &output)
@@ -468,7 +468,7 @@ struct SQLScriptSplitter {
                 }
             }
 
-            if syntax == .sqlserver && state == .normal && !lineHasText && byte | 0x20 == UInt8(ascii: "g") {
+            if syntax == .sqlserver, state == .normal, !lineHasText, byte == UInt8(ascii: "g") || byte == UInt8(ascii: "G") {
                 switch Self.batchSeparator(in: bytes, at: index, isFinal: isFinal) {
                 case .undecided:
                     break scanning
@@ -841,10 +841,12 @@ struct SQLScriptSplitter {
             rest = bytes[(end + 2)..<lineEnd].drop(while: Byte.isWhitespace)
         }
         guard rest.isEmpty || rest.starts(with: [Byte.dash, Byte.dash]) else {
-            return hasComment || rest.first == Byte.semicolon ? .refused : .notASeparator
+            if hasComment { return .refused }
+            return rest.first == Byte.semicolon ? .refused : .notASeparator
         }
         let count = String(decoding: digits, as: UTF8.self)
-        return .separator(count: count.isEmpty || Int(count) == 1 ? nil : count, lineEnd: lineEnd)
+        let runsOnce = count.isEmpty || Int(count) == 1
+        return .separator(count: runsOnce ? nil : count, lineEnd: lineEnd)
     }
 
     /// Call after the `;` has been added to `statement`.
