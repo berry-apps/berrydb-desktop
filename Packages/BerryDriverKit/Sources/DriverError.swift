@@ -107,6 +107,24 @@ extension DriverError {
             bundle: driverKitModuleBundle
         ), code: nil)
     }
+
+    /// Ends a MySQL or MariaDB result with a row longer than the driver
+    /// joins. The rows before it may have been shown already.
+    public static func rowTooLong(limit: Int) -> DriverError {
+        .queryFailed(message: String(
+            localized: "A row of this result is longer than \(limit.formatted()) bytes, the most that can be read at once, so the result is not complete. Leave a long column out, or read it in parts with SUBSTRING.",
+            bundle: driverKitModuleBundle
+        ), code: nil)
+    }
+
+    /// A statement, or its bound values, longer than a MySQL or MariaDB
+    /// server accepts. It was not sent.
+    public static func statementTooLong(bytes: Int, limit: Int) -> DriverError {
+        .queryFailed(message: String(
+            localized: "This statement needs \(bytes.formatted()) bytes, and the server accepts at most \(limit.formatted()) (max_allowed_packet), so it was not sent. Raise max_allowed_packet on the server and connect again, or write less in one statement.",
+            bundle: driverKitModuleBundle
+        ), code: nil)
+    }
 }
 
 extension DriverError: LocalizedError {

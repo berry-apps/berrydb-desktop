@@ -409,6 +409,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                     )
                 }
                 .flatMap { connection in Self.requireTLS(on: connection, config: config) }
+                .flatMap { connection in MySQLLongPackets.install(on: connection) }
                 .whenComplete { result in
                     if !answer.give(result), case .success(let late) = result {
                         // MySQLConnection asserts on deinit that its channel
@@ -627,6 +628,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         started: ContinuousClock.Instant,
         into continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async throws -> QueryStats {
+        try await MySQLLongPackets.requireAccepted(sql, binds: binds, on: connection)
         await beforeStatement?(sql)
         try requireNotCancelled(owner)
         // The onRow callback runs sequentially on the connection's event loop →
@@ -816,6 +818,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         if let driverError = error as? DriverError { return driverError }
         if case MySQLError.server(let packet) = error, cancelErrorCodes.contains(packet.errorCode) {
             return .cancelled
+        }
+        if case MySQLError.server(let packet) = error, packet.errorCode == MySQLLongPackets.payloadTooLong {
+            return .rowTooLong(limit: MySQLLongPackets.longestPayload)
         }
         if let detail = lostConnection(error) { return .connectionLost(detail) }
         return .queryFailed(message: describe(error), code: nil)
@@ -1123,6 +1128,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     private func textQuery(_ sql: String) async throws -> [[BerryValue]] {
         guard !isClosed else { throw DriverError.notConnected }
         do {
+            try await MySQLLongPackets.requireAccepted(sql, on: connection)
             let rows = try await connection.simpleQuery(sql).get()
             return rows.map(Self.berryValues(from:))
         } catch {
