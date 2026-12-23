@@ -33,9 +33,7 @@ struct EditorPlanTests {
     }
 
     private let objects = [SchemaObject(kind: .table, name: "customers")]
-    private let everyCustomer = PlanSummary.Finding.readsEveryRow(.init(
-        names: ["customers"], mayRepeatNames: false, mayStopEarly: false, othersSearched: 0, wholeIndexes: []
-    ))
+    private let everyCustomer = PlanSummary.Finding.readsEveryRow(of: "customers")
 
     @Test(arguments: [DriverID.sqlite, .libsql])
     func explainGivesAPlanWithItsSummary(driver: DriverID) async throws {
@@ -164,12 +162,12 @@ struct EditorPlanTests {
 
         let scan = try await summary("SELECT name FROM customers WHERE city = 'Oakmont'")
         #expect(scan?.finding == everyCustomer)
-        #expect(scan?.advice == .indexForCondition)
+        #expect(scan?.advice == .init(table: "customers", column: "city"))
         // The names in this plan are the aliases inside the view.
         #expect(try await summary("SELECT * FROM product_revenue")?.unmatched == [])
         for try await _ in session.connection.execute("CREATE INDEX customers_city ON customers (city)") {}
         #expect(try await summary("SELECT name FROM customers WHERE city = 'Oakmont'")?.finding
-            == .searchesEveryTable(.init(hasRange: false, hasVirtualTable: false)))
+            == .findsRows(.init(names: ["customers"], index: .named("customers_city", coversTheRead: false), range: nil)))
 
         let join = """
             SELECT c.name, p.name FROM orders o JOIN customers c ON c.id = o.customer_id
@@ -193,6 +191,11 @@ struct EditorPlanTests {
 @Suite("Plan tab pictures", .serialized)
 struct PlanResultViewTests {
     private static let objects = ["customers", "orders", "order_items", "products"].map { SchemaObject(kind: .table, name: $0) }
+
+    private static let tables: [String: PlanSchema.Table] = [
+        "customers": .init(columns: ["id", "name", "city"], indexedFirst: ["id"]),
+        "orders": .init(columns: ["id", "customer_id", "ordered_at", "status", "total", "city"], indexedFirst: ["id", "customer_id"]),
+    ]
 
     private func plan(_ statement: String, age: TimeInterval = 0, missingRowLimit: Int? = 1_000) -> PlanResult {
         let session = Session(
@@ -231,7 +234,7 @@ struct PlanResultViewTests {
         var plan = plan(statement)
         plan.reading = await PlanResult.read(
             RawPlan(format: .sqliteQueryPlan, columns: columns, rows: rows), statement: statement,
-            objects: Self.objects, driver: .sqlite
+            objects: Self.objects, schema: PlanSchema(tables: Self.tables), driver: .sqlite
         )
         return PlanResultView(plan: plan, buffer: buffer, showsOriginal: original)
     }
@@ -254,7 +257,7 @@ struct PlanResultViewTests {
             "SELECT * FROM late_orders", [(0, "SCAN o"), (0, "SEARCH zz USING INTEGER PRIMARY KEY (rowid=?)")]
         ))
         try await ViewSnapshot.write("plan-sqlite-read-again", size: size, view(
-            "SELECT c.name, (SELECT max(o.total) FROM orders o WHERE o.city = c.city) FROM customers c",
+            "SELECT c.name, (SELECT sum(o.total) FROM orders o WHERE o.city = c.city) FROM customers c",
             [(0, "SCAN c"), (0, "CORRELATED SCALAR SUBQUERY 1"), (1, "SCAN o")]
         ))
         try await ViewSnapshot.write("plan-sqlite-one-table", size: size, view(
@@ -262,7 +265,14 @@ struct PlanResultViewTests {
             [(0, "SCAN customers"), (0, "USE TEMP B-TREE FOR ORDER BY")]
         ))
         try await ViewSnapshot.write("plan-original", size: size, view(
-            "SELECT * FROM customers", [(0, "SCAN customers")], original: true
+            "SELECT * FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'late'", [
+                (0, "SEARCH o USING INDEX orders_status_ordered_at (status=? AND ordered_at>? AND ordered_at<?)"),
+                (0, "SEARCH c USING INTEGER PRIMARY KEY (rowid=?)"),
+            ], original: true
+        ))
+        try await ViewSnapshot.write("plan-sqlite-range", size: size, view(
+            "SELECT * FROM orders WHERE status = 'late' AND ordered_at > '2026-01-01'",
+            [(0, "SEARCH orders USING INDEX orders_status_ordered_at (status=? AND ordered_at>?)")]
         ))
         try await ViewSnapshot.write("plan-sqlite-table", size: NSSize(width: 700, height: 420), view(
             """

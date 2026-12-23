@@ -252,6 +252,8 @@ struct SQLitePlanReaderTests {
         #expect(graph.steps[0].object?.kind == .unmatched)
         // Tables of SQLite itself, which no list has.
         #expect(names("SCAN m", "SELECT * FROM sqlite_schema m") == ["table sqlite_schema"])
+        // `CREATE TABLE … AS` writes into it under this name.
+        #expect(names("SCAN main.sqlite_master", "CREATE TABLE copy AS SELECT * FROM customers") == ["table sqlite_master"])
     }
 
     // MARK: Results that steps build

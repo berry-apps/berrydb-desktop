@@ -27,12 +27,20 @@ enum SQLitePlan {
         "customers", "orders", "order_items", "products", "employees", "order", "order items", "fts",
     ].map { SchemaObject(kind: .table, name: $0) } + [SchemaObject(kind: .view, name: "open_orders")]
 
+    static let tables: [String: PlanSchema.Table] = [
+        "customers": .init(columns: ["id", "name", "city"], indexedFirst: ["id", "name"]),
+        "orders": .init(columns: ["id", "customer_id", "status", "total"], indexedFirst: ["id"]),
+        "products": .init(columns: ["id", "x"], indexedFirst: ["id"]),
+        "employees": .init(columns: ["id", "manager_id"], indexedFirst: ["id"]),
+    ]
+
     static func read(
         _ lines: String, of statement: String, objects: [SchemaObject] = objects, views: [String: String] = [:],
         driver: DriverID = .sqlite
     ) -> PlanReading? {
         PlanReader.read(
-            raw(lines), statement: statement, objects: objects, viewDefinitions: views, driver: driver
+            raw(lines), statement: statement, objects: objects,
+            schema: PlanSchema(viewDefinitions: views, tables: tables), driver: driver
         )
     }
 
