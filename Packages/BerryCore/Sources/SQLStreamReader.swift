@@ -336,6 +336,9 @@ struct SQLScriptSplitter {
     private var sqlMode = MySQLSQLMode()
     private var routine = RoutineBodyWords()
     private var batch = TransactSQLBatch()
+    /// What each batch of an editor starts with, nil when its statements are
+    /// not sent.
+    private let links: TransactSQLStatementLinks?
     /// Reads the routines of a backup in the first format, from the first
     /// one to the end of the file.
     private var format1Modules: Format1BackupModules?
@@ -356,15 +359,17 @@ struct SQLScriptSplitter {
         self.syntax = syntax
         self.isFormat1Backup = isFormat1Backup && (syntax == .mysql || syntax == .sqlserver)
         purpose = skipsClientInput ? .count : .file
+        links = nil
         standardStringsTakeEscapes = true
     }
 
     /// Reads the text of an editor, or a part of it that starts on
     /// `firstLine` with `delimiter` in force. `backslashEscapes` is about
-    /// strings in the MySQL and the standard syntax.
+    /// strings in the MySQL and the standard syntax, and `isForCaret` about a
+    /// T-SQL batch, see `TransactSQLStatementLinks`.
     init(
-        editorText syntax: SQLStreamReader.Syntax, isTyping: Bool = false, backslashEscapes: Bool = true,
-        delimiter: [UInt8] = [UInt8(ascii: ";")], firstLine: Int = 1
+        editorText syntax: SQLStreamReader.Syntax, isTyping: Bool = false, isForCaret: Bool = false,
+        backslashEscapes: Bool = true, delimiter: [UInt8] = [UInt8(ascii: ";")], firstLine: Int = 1
     ) {
         self.syntax = syntax
         purpose = isTyping ? .completion : .editor
@@ -374,9 +379,9 @@ struct SQLScriptSplitter {
         self.delimiter = delimiter
         lineNumber = firstLine
         statementLine = firstLine
-        batch = TransactSQLBatch(findsLinks: !isTyping)
+        links = isTyping ? nil : TransactSQLStatementLinks(joinsOnlySyntax: isForCaret)
+        batch = TransactSQLBatch(links: links)
     }
-
 
     mutating func feed(_ data: Data, into output: inout [SQLStreamStatement]) throws {
         pending.append(contentsOf: data)
@@ -530,9 +535,11 @@ struct SQLScriptSplitter {
                 case .undecided:
                     break scanning
                 case .refused where !skipsClientInput:
+                    try endBatchBeforeRefusal(into: &output)
                     throw SQLStreamError.batchSeparatorLine(lineNumber: lineNumber)
                 case .separator(let batchCount, let lineEnd):
                     if let batchCount, !skipsClientInput {
+                        try endBatchBeforeRefusal(into: &output)
                         throw SQLStreamError.batchCount(batchCount, lineNumber: lineNumber)
                     }
                     try endBatch(into: &output)
@@ -952,11 +959,17 @@ struct SQLScriptSplitter {
         atStatementStart = true
     }
 
+    /// The batch before a `GO` that is refused is whole. An editor can still
+    /// take the statement at the caret from it; a file stops before it.
+    private mutating func endBatchBeforeRefusal(into output: inout [SQLStreamStatement]) throws {
+        if isEditorText { try endBatch(into: &output) }
+    }
+
     private mutating func endBatch(into output: inout [SQLStreamStatement]) throws {
         guard syntax == .sqlserver else { return }
         defer {
             statement.removeAll(keepingCapacity: true)
-            batch = TransactSQLBatch(findsLinks: purpose == .editor)
+            batch = TransactSQLBatch(links: links)
             atStatementStart = true
         }
         batch.words.endWord()
@@ -1219,7 +1232,9 @@ struct SQLScriptSplitter {
     /// Whether a statement starts with `SET` or an executable comment, which
     /// is where `namesCharset` and `MySQLSQLMode` find a setting.
     private static func mayBeMySQLSet(_ statement: ArraySlice<UInt8>) -> Bool {
-        statement.starts(with: "/*!".utf8) || statement.prefix(3).elementsEqual("set".utf8) { $0 | 0x20 == $1 }
+        if statement.starts(with: "/*!".utf8) { return true }
+        let lowercased = statement.prefix(3).map { $0 | 0x20 }
+        return lowercased == Array("set".utf8)
     }
 
     /// The value a `SET standard_conforming_strings` statement chooses, in

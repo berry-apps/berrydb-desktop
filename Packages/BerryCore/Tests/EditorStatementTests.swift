@@ -166,6 +166,37 @@ struct EditorStatementTests {
         #expect(throws: SQLStreamError.self) { try StatementSplitter.statement(at: 14, in: script, driver: .mysql) }
     }
 
+    /// The batch before a refused `GO` line is whole, so Explain and the
+    /// assistant can take a statement of it.
+    @Test(arguments: ["GO 5", "GO;"])
+    func aStatementBeforeARefusedBatchSeparatorCanBeTaken(line: String) throws {
+        let script = "SELECT 1;\nINSERT INTO a VALUES (1);\n\(line)\nSELECT 2;"
+        #expect(try StatementSplitter.statement(at: 3, in: script, driver: .sqlserver)?.sql == "SELECT 1")
+        #expect(try StatementSplitter.statement(at: 14, in: script, driver: .sqlserver)?.sql == "INSERT INTO a VALUES (1)")
+        #expect(throws: SQLStreamError.self) {
+            try StatementSplitter.statement(at: script.utf16.count, in: script, driver: .sqlserver)
+        }
+        #expect(throws: SQLStreamError.self) { try split(script, .sqlserver) }
+    }
+
+    /// Explain takes one statement only, and the assistant asks for the one
+    /// at the caret. Others of its batch are sent with it only where they are
+    /// one statement for the server.
+    @Test(arguments: [
+        ("RETURN; SELECT |1; DELETE FROM a", "SELECT 1"),
+        ("again: SELECT |1; GOTO again; DELETE FROM a", "again: SELECT 1"),
+        ("INSERT INTO |a VALUES (1); SELECT SCOPE_IDENTITY()", "INSERT INTO a VALUES (1)"),
+        ("DECLARE @id int = 5; DELETE FROM a; SELECT |@id; DELETE FROM b WHERE id = @id", "SELECT @id"),
+        ("SELECT 0; IF 1 = 1 BEGIN SELECT |1; SELECT 2; END; SELECT 3", "IF 1 = 1 BEGIN SELECT 1; SELECT 2; END;"),
+        ("IF 1 = 1 SELECT 1; ELSE SELECT |2; SELECT 3", "IF 1 = 1 SELECT 1; ELSE SELECT 2;"),
+        ("CREATE PROCEDURE p AS SELECT |1; SELECT 2;", "CREATE PROCEDURE p AS SELECT 1; SELECT 2;"),
+    ])
+    func theCaretInABatchMeansOneStatement(marked: String, expected: String) throws {
+        let cursor = (marked as NSString).range(of: "|").location
+        let script = marked.replacingOccurrences(of: "|", with: "")
+        #expect(try StatementSplitter.statement(at: cursor, in: script, driver: .sqlserver)?.sql == expected)
+    }
+
     // MARK: Completion
 
     @Test(arguments: [

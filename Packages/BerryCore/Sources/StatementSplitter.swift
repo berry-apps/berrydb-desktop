@@ -41,9 +41,11 @@ public enum StatementSplitter {
 
     /// The statement at the cursor. Falls back to the last statement before
     /// the cursor when it sits between statements. Throws when the cursor is
-    /// past the place up to which the script can be cut.
+    /// past the place up to which the script can be cut. Statements that a
+    /// run sends together, because one needs a variable of another, are taken
+    /// one by one here.
     public static func statement(at utf16Cursor: Int, in script: String, driver: DriverID? = nil) throws -> Statement? {
-        let reading = Reading(script, driver: driver)
+        let reading = Reading(script, driver: driver, isForCaret: true)
         if let refusal = reading.refusal {
             let end = min(reading.statements.last?.range.upperBound ?? 0, utf16Cursor)
             let passed = (script as NSString).substring(with: NSRange(location: end, length: utf16Cursor - end))
@@ -96,12 +98,15 @@ public enum StatementSplitter {
         private(set) var refusal: SQLStreamError?
         private(set) var hasReadOtherDelimiter: Bool
 
-        init(_ script: String, driver: DriverID?, firstLine: Int = 1, delimiter: [UInt8] = [UInt8(ascii: ";")]) {
+        init(
+            _ script: String, driver: DriverID?, isForCaret: Bool = false, firstLine: Int = 1,
+            delimiter: [UInt8] = [UInt8(ascii: ";")]
+        ) {
             let bytes = Data(script.utf8)
             func read(backslashEscapes: Bool) -> (Reading, endsInsideString: Bool) {
                 var splitter = SQLScriptSplitter(
-                    editorText: syntax(for: driver), backslashEscapes: backslashEscapes, delimiter: delimiter,
-                    firstLine: firstLine
+                    editorText: syntax(for: driver), isForCaret: isForCaret, backslashEscapes: backslashEscapes,
+                    delimiter: delimiter, firstLine: firstLine
                 )
                 var found: [SQLStreamStatement] = []
                 var refusal: SQLStreamError?

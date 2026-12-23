@@ -27,11 +27,11 @@ struct TransactSQLBatchWords {
     /// The current statement has the word MERGE in it.
     private(set) var hasMerge = false
 
-    init(findsLinks: Bool = false) {
-        links = findsLinks ? TransactSQLStatementLinks() : nil
+    init(links: TransactSQLStatementLinks? = nil) {
+        self.links = links
         // The links compare names, which have up to 128 characters
         // (https://learn.microsoft.com/en-us/sql/relational-databases/databases/database-identifiers).
-        words = findsLinks ? ScriptWordReader(longest: 128) : ScriptWordReader()
+        words = links == nil ? ScriptWordReader() : ScriptWordReader(longest: 128)
     }
 
     /// Statements that work the same alone as in a batch. A statement needs no
@@ -110,7 +110,16 @@ struct TransactSQLBatchWords {
 /// a block, or the body of a routine, is one statement whatever `;` it holds.
 /// A file shows no results, so `TransactSQLBatchWords.isIndependent` can keep
 /// a batch whole on less than that.
+///
+/// `joinsOnlySyntax` is for the one statement at the caret: only a block, an
+/// `ELSE` and the body of a routine are then kept together. Explain refuses a
+/// text of several statements, and a run of one `SELECT` must not bring along
+/// the `DELETE` between it and the variable it reads.
 struct TransactSQLStatementLinks {
+    private let joinsOnlySyntax: Bool
+
+    init(joinsOnlySyntax: Bool = false) { self.joinsOnlySyntax = joinsOnlySyntax }
+
     private enum Module {
         /// A procedure or a trigger, whose body is all of the batch after it
         /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-procedure-transact-sql).
@@ -170,9 +179,9 @@ struct TransactSQLStatementLinks {
     }
 
     private mutating func readOutsideModule(_ word: String, after previous: String, opensStatement: Bool) {
+        if word == "else", opensStatement { need(current - 1) }
+        guard !joinsOnlySyntax else { return }
         switch word {
-        case "else" where opensStatement:
-            need(current - 1)
         case "declare":
             isDeclaring = true
         case "insert", "merge":
@@ -249,8 +258,8 @@ struct TransactSQLBatch {
     /// The first line of the statement being read, after any comment.
     private(set) var line: Int?
 
-    init(findsLinks: Bool = false) {
-        words = TransactSQLBatchWords(findsLinks: findsLinks)
+    init(links: TransactSQLStatementLinks? = nil) {
+        words = TransactSQLBatchWords(links: links)
     }
 
     /// The pieces in the groups that have to be sent together.
