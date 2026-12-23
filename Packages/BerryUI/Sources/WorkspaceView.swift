@@ -183,9 +183,12 @@ public struct WorkspaceView: View {
         // NSWindow.title is the only source that UI reads. An empty title
         // here previously left native tabs blank.
         .navigationTitle(viewModel.connectionTitle)
-        // Each window owns its workspace; when the window closes, its schema
-        // passes, drains and catalog connections stop with it.
-        .background(WindowCloseObserver { viewModel.closeWorkspace() })
+        // Each window owns its workspace; when the window closes, its AI turn,
+        // schema passes, drains and catalog connections stop with it.
+        .background(WindowCloseObserver {
+            aiController.workspaceClosed()
+            viewModel.closeWorkspace()
+        })
         .toolbar { toolbarContent }
         .focusedSceneValue(\.workspaceMenu, menuActions)
         .modifier(LegacyDataImportPresenter(isPresented: $showLegacyImport, viewModel: viewModel))

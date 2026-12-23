@@ -502,7 +502,7 @@ private struct NoToolExecutor: AIToolExecutor {
 
 /// Keeps the store's one connection busy, so every other use of the store
 /// waits until `end`.
-private final class StoreHold: @unchecked Sendable {
+final class StoreHold: @unchecked Sendable {
     private let release = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var ended = false
@@ -543,7 +543,7 @@ private final class StoreHold: @unchecked Sendable {
 
 /// A gateway whose streams stay open until the test closes them. Request N
 /// answers with the N-th script; more events can follow by hand.
-private final class OpenStreamTransport: AITransport, @unchecked Sendable {
+final class OpenStreamTransport: AITransport, @unchecked Sendable {
     static let token = "AbCdEf0123456789AbCdEf0123456789"
 
     struct Request {
@@ -558,6 +558,12 @@ private final class OpenStreamTransport: AITransport, @unchecked Sendable {
     private var _requests: [Request] = []
     private var streams: [AsyncThrowingStream<AIStreamEvent, Error>.Continuation] = []
     private var ended = 0
+    private var _stops: [String] = []
+    private var closings: [CheckedContinuation<Void, Never>] = []
+    private var _toolResults: [String] = []
+    /// Whether a stopped stream stays open until `closeStopped`, like one
+    /// whose server has not answered the cancel request yet.
+    var holdsStops = false
     /// Whether a resumed request starts with the receipt that proves the
     /// gateway accepted it.
     var sendsReceipts = true
@@ -565,6 +571,9 @@ private final class OpenStreamTransport: AITransport, @unchecked Sendable {
     init(_ scripts: [[AIEvent]]) { self.scripts = scripts }
 
     var requests: [Request] { lock.withLock { _requests } }
+    /// The threads whose turn the session asked to stop, in order.
+    var stops: [String] { lock.withLock { _stops } }
+    var toolResults: [String] { lock.withLock { _toolResults } }
     /// Streams neither closed by the test nor given up by the session.
     var openStreams: Int { lock.withLock { streams.count - ended } }
 
@@ -621,6 +630,27 @@ private final class OpenStreamTransport: AITransport, @unchecked Sendable {
     func postToolResult(
         threadID: String, callID: String, dispatchNonce: String, capabilitySetDigest: String, status: String,
         resultJSON: String?
-    ) async throws {}
+    ) async throws {
+        lock.withLock { _toolResults.append(callID) }
+    }
+
+    func stopTurn(threadID: String) -> Task<Void, Never>? {
+        lock.withLock { _stops.append(threadID) }
+        guard holdsStops else { return Task {} }
+        return Task { [self] in
+            await withCheckedContinuation { closing in lock.withLock { closings.append(closing) } }
+        }
+    }
+
+    /// Returns false when no stop is waiting yet.
+    func closeStopped() -> Bool {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            defer { closings = [] }
+            return closings
+        }
+        waiting.forEach { $0.resume() }
+        return !waiting.isEmpty
+    }
+
     func rankSkills(skills: [SkillRankInput], query: String) async -> [String] { [] }
 }

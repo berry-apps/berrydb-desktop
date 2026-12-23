@@ -15,7 +15,7 @@ public protocol LocalCompletionProvider: Sendable {
 public extension LocalCompletionProvider {
     func stream(prompt: String) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
-            Task {
+            let task = Task {
                 do {
                     continuation.yield(try await complete(prompt: prompt))
                     continuation.finish()
@@ -23,6 +23,7 @@ public extension LocalCompletionProvider {
                     continuation.finish(throwing: error)
                 }
             }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 }
@@ -113,6 +114,9 @@ public final class LocalAgentLoop {
                 }
                 return .completed(shown)
             }
+            // A cancelled reader sees the stream end like any other, and what
+            // it has read must not be taken for a finished tool call.
+            if Task.isCancelled { return .completed(shown) }
 
             // The gate held everything from the first `{`/``` onward; a tool call
             // (pure or trailing a preamble) lives there.
@@ -145,6 +149,7 @@ public final class LocalAgentLoop {
                     args: Self.flatten(call.args)
                 )
                 let outcome = await executor.execute(toolCall)
+                if Task.isCancelled { return .completed(shown) }
                 let resultText = Self.truncatedForLocalContext(outcome.resultJSON ?? outcome.status)
                 transcript += "Assistant used tool \(call.name); result: \(resultText)\n"
                 continue

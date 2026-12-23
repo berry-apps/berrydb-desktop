@@ -69,13 +69,13 @@ struct AIPanelView: View {
             if controller.availability == .ready {
                 historyToggle
                 Button {
-                    controller.newChat()
+                    Task { await controller.newChat() }
                 } label: {
                     Image(systemName: "square.and.pencil")
                 }
                 .buttonStyle(.borderless)
                 .focusEffectDisabled()
-                .disabled(!controller.canChangeThread)
+                .disabled(!controller.canLeaveThread)
                 .help(L("New chat"))
                 .accessibilityLabel(L("New chat"))
                 settingsMenu
@@ -108,7 +108,7 @@ struct AIPanelView: View {
         }
         .buttonStyle(.borderless)
         .focusEffectDisabled()
-        .disabled(!controller.canChangeThread)
+        .disabled(!controller.canLeaveThread)
         .help(L("Conversation history"))
         .accessibilityLabel(L("Conversation history"))
     }
@@ -1228,6 +1228,7 @@ struct AIPanelView: View {
                         // repeatedly in quick succession).
                         if !isStreaming, !promptFieldFocused { promptFieldFocused = true }
                     }
+                if controller.isStreaming { stopButton }
                 // Kept visible (not swapped for a ProgressView) while streaming:
                 // AISession.send already queues a turn typed during an active
                 // stream (shown in queuedMessagesStrip below, not as a
@@ -1296,6 +1297,21 @@ struct AIPanelView: View {
         .onKeyPress(.escape) { dismissMentionPalette() }
         .onKeyPress(.return) { acceptHighlightedCommand() }
         .onKeyPress(.return) { acceptHighlightedMention() }
+    }
+
+    /// Beside Send rather than in its place, because a message can be queued
+    /// while the answer is still arriving.
+    private var stopButton: some View {
+        Button {
+            controller.stopTurn()
+        } label: {
+            Image(systemName: "stop.circle.fill").font(.title2)
+        }
+        .buttonStyle(.borderless)
+        .focusEffectDisabled()
+        .keyboardShortcut(".", modifiers: .command)
+        .help(L("Stop"))
+        .accessibilityLabel(L("Stop"))
     }
 
  /// Shown above the composer while editing a past message instead
@@ -1824,6 +1840,13 @@ struct TurnView: View {
                 }
                 .animation(.easeInOut(duration: 0.15), value: hasWorkingBlock)
                 .animation(.easeInOut(duration: 0.15), value: showsResponseText)
+
+                if turn.isStopped {
+                    Label(L("Stopped"), systemImage: "stop.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                }
 
                 if !turn.artifactRefs.isEmpty {
                     artifactChips
@@ -2385,7 +2408,7 @@ struct ActionRow: View {
             Spacer()
             Text(statusText)
                 .font(.system(size: 9))
-                .foregroundStyle(action.status == .completed ? Color.secondary : Color.red)
+                .foregroundStyle([.completed, .stopped].contains(action.status) ? Color.secondary : Color.red)
         }
     }
 
@@ -2397,6 +2420,7 @@ struct ActionRow: View {
         case .completed: return L("Completed")
         case .denied: return L("Denied")
         case .failed: return L("Failed")
+        case .stopped: return L("Stopped")
         }
     }
 
