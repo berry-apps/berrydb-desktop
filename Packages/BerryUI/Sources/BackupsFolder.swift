@@ -40,6 +40,25 @@ enum BackupsFolder {
         return dir
     }
 
+    /// Where a backup called `name` goes. The name is free text, so a `/` or a
+    /// `..` in it would otherwise point outside the backups folder.
+    static func url(for name: String, isBundle: Bool, in directory: URL) -> URL {
+        let file = safeFileComponent(name.trimmingCharacters(in: .whitespaces))
+        return directory.appendingPathComponent(isBundle ? file : "\(file).sql", isDirectory: isBundle)
+    }
+
+    /// `name`, or when a backup has it already, `name` with the first number
+    /// that is free: "shop", "shop 2", "shop 3".
+    static func freeName(_ name: String, isBundle: Bool, in directory: URL) -> String {
+        var free = name
+        var number = 2
+        while FileManager.default.fileExists(atPath: url(for: free, isBundle: isBundle, in: directory).path) {
+            free = "\(name) \(number)"
+            number += 1
+        }
+        return free
+    }
+
     /// Backups in `directory`, newest first. A directory counts only when it
     /// holds a `manifest.json` (our bundle marker); files only when `.sql`.
     static func list(in directory: URL) -> [BackupFile] {

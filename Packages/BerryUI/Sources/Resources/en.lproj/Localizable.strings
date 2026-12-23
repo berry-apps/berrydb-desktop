@@ -1394,3 +1394,7 @@
 "Not formatted: a backslash outside quotes belongs to a psql command or to COPY data, where line breaks matter. Remove it first." = "Not formatted: a backslash outside quotes belongs to a psql command or to COPY data, where line breaks matter. Remove it first.";
 "Not formatted: the new layout could change what this text does, so it was left as it is." = "Not formatted: the new layout could change what this text does, so it was left as it is.";
 "Not formatted: database engines read this text in different ways. Connect to a database first." = "Not formatted: database engines read this text in different ways. Connect to a database first.";
+"“%@” already exists. Replace it?" = "“%@” already exists. Replace it?";
+"The earlier backup stays until the new one is complete, and is then gone." = "The earlier backup stays until the new one is complete, and is then gone.";
+"Replace" = "Replace";
+"This backup was made from %@ and cannot be restored into %@." = "This backup was made from %@ and cannot be restored into %@.";

@@ -28,7 +28,7 @@ struct BackupSheet: View {
         self.directory = directory
         self.onCreated = onCreated
         self.onCancel = onCancel
-        _name = State(initialValue: "\(session.displayName)")
+        _name = State(initialValue: BackupsFolder.freeName(session.displayName, isBundle: false, in: directory))
         _selected = State(initialValue: Set(objects.map(\.id)))
     }
 
@@ -168,14 +168,13 @@ struct BackupSheet: View {
         // All of them stand for the whole database, with what the list does
         // not show, such as types and other schemas.
         let chosen = objects.allSatisfy { selected.contains($0.id) } ? nil : objects.filter { selected.contains($0.id) }
-        // The Name field is free text, prefilled with the connection name;
-        // a `/` in it would otherwise point outside the backups folder.
-        let url = directory.appendingPathComponent("\(safeFileComponent(name.trimmingCharacters(in: .whitespaces))).sql")
+        let url = BackupsFolder.url(for: name, isBundle: false, in: directory)
         isRunning = true
         status = nil
         progress.reset()
         let progress = progress
         Task {
+            guard await ReplaceBackupAlert.mayWrite(to: url) else { return isRunning = false }
             do {
                 let result = try await BackupService.backupSQL(
                     session: session,

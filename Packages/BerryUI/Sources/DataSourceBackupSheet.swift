@@ -23,7 +23,7 @@ struct DataSourceBackupSheet: View {
         self.directory = directory
         self.onCreated = onCreated
         self.onCancel = onCancel
-        _name = State(initialValue: "\(session.displayName)")
+        _name = State(initialValue: BackupsFolder.freeName(session.displayName, isBundle: true, in: directory))
         _selected = State(initialValue: Set(collections))
     }
 
@@ -94,17 +94,14 @@ struct DataSourceBackupSheet: View {
 
     private func create() {
         let chosen = collections.filter { selected.contains($0) }
-        // The Name field is free text, prefilled with the connection name;
-        // a `/` or `..` in it would otherwise point outside the backups folder.
-        let url = directory.appendingPathComponent(
-            safeFileComponent(name.trimmingCharacters(in: .whitespaces)), isDirectory: true
-        )
+        let url = BackupsFolder.url(for: name, isBundle: true, in: directory)
         let stamp = ISO8601DateFormatter().string(from: Date())
         isRunning = true
         status = nil
         progress.reset()
         let progress = progress
         Task {
+            guard await ReplaceBackupAlert.mayWrite(to: url) else { return isRunning = false }
             do {
                 try await DataSourceBackupService.backup(
                     session: session, collections: chosen, to: url, createdAt: stamp,

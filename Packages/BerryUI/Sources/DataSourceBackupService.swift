@@ -30,6 +30,7 @@ enum DataSourceBackupService {
     enum BundleError: LocalizedError, Equatable {
         case newerFormat
         case noCollectionList
+        case otherEngine(backup: String, connection: String)
 
         var errorDescription: String? {
             switch self {
@@ -37,6 +38,8 @@ enum DataSourceBackupService {
                 return L("This backup was made by a newer version of BerryDB. Update BerryDB to restore it.")
             case .noCollectionList:
                 return L("This backup cannot be restored: its manifest does not list the collections.")
+            case .otherEngine(let backup, let connection):
+                return L("This backup was made from \(backup) and cannot be restored into \(connection).")
             }
         }
     }
@@ -90,23 +93,14 @@ enum DataSourceBackupService {
         createdAt: String,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
     ) async throws -> Int {
-        // Written beside its place and moved there when complete. Writing
-        // into an existing bundle of the same name would, when it fails half
-        // way, leave the old manifest over files in the new format.
-        let files = FileManager.default
-        let folder = bundleURL.deletingLastPathComponent()
-            .appendingPathComponent(".\(UUID().uuidString).partial", isDirectory: true)
-        try files.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? files.removeItem(at: folder) }
-        let count = try await writeBundle(
-            session: session, collections: collections, in: folder, createdAt: createdAt, progress: progress
-        )
-        if files.fileExists(atPath: bundleURL.path) {
-            _ = try files.replaceItemAt(bundleURL, withItemAt: folder)
-        } else {
-            try files.moveItem(at: folder, to: bundleURL)
+        // Writing into an existing bundle of the same name would, when it
+        // fails half way, leave the old manifest over files in the new format.
+        try await PartialFile.write(to: bundleURL) { folder in
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            return try await writeBundle(
+                session: session, collections: collections, in: folder, createdAt: createdAt, progress: progress
+            )
         }
-        return count
     }
 
     private static func writeBundle(
@@ -179,6 +173,11 @@ enum DataSourceBackupService {
         let manifest = try JSONDecoder().decode(Manifest.self, from: manifestData)
         guard let entries = isExtendedJSON ? manifest.extendedJSONCollections : manifest.collections else {
             throw BundleError.noCollectionList
+        }
+        // A kind stands for one engine. Its documents mean something else in
+        // another one: points without a vector, an `_id` that is not allowed.
+        guard manifest.kind == session.kind.rawValue else {
+            throw BundleError.otherEngine(backup: manifest.driver, connection: session.driverDisplayName)
         }
         let total = entries.count
 

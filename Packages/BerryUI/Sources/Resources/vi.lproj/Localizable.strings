@@ -1394,3 +1394,7 @@
 "Not formatted: a backslash outside quotes belongs to a psql command or to COPY data, where line breaks matter. Remove it first." = "Chưa định dạng: dấu gạch chéo ngược ngoài dấu nháy thuộc về lệnh psql hoặc dữ liệu COPY, nơi vị trí xuống dòng có ý nghĩa. Hãy xoá phần đó trước.";
 "Not formatted: the new layout could change what this text does, so it was left as it is." = "Chưa định dạng: bố cục mới có thể làm thay đổi kết quả khi chạy, nên văn bản được giữ nguyên.";
 "Not formatted: database engines read this text in different ways. Connect to a database first." = "Chưa định dạng: các hệ cơ sở dữ liệu đọc văn bản này theo cách khác nhau. Hãy kết nối tới cơ sở dữ liệu trước.";
+"“%@” already exists. Replace it?" = "“%@” đã tồn tại. Thay thế?";
+"The earlier backup stays until the new one is complete, and is then gone." = "Bản backup cũ được giữ cho đến khi bản mới hoàn tất, sau đó sẽ mất.";
+"Replace" = "Thay thế";
+"This backup was made from %@ and cannot be restored into %@." = "Bản backup này được tạo từ %@ nên không khôi phục được vào %@.";

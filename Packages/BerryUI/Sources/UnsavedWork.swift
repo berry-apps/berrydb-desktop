@@ -242,21 +242,8 @@ enum UnsavedWorkAlert {
             case .cancel: button.keyEquivalent = work.save == nil ? "\r" : "\u{1b}"
             }
         }
-        if work.save == nil, let cancel = alert.buttons.last { addEscape(for: cancel, to: alert) }
+        if work.save == nil, let cancel = alert.buttons.last { alert.answerEscape(with: cancel) }
         return alert
-    }
-
-    /// A button has one key equivalent, so a Cancel that answers Return
-    /// needs a second, invisible one for Escape.
-    private static func addEscape(for cancel: NSButton, to alert: NSAlert) {
-        let escape = NSButton(title: "", target: cancel, action: #selector(NSButton.performClick(_:)))
-        escape.keyEquivalent = "\u{1b}"
-        escape.frame = .zero
-        escape.isBordered = false
-        escape.refusesFirstResponder = true
-        escape.setAccessibilityElement(false)
-        alert.layout()
-        alert.window.contentView?.addSubview(escape)
     }
 
     private static func title(for step: UnsavedWork.Step, bundle: Bundle) -> String {
@@ -305,5 +292,20 @@ enum UnsavedWorkAlert {
         case .openTransaction:
             String(localized: "Open transaction, to be rolled back", bundle: bundle)
         }
+    }
+}
+
+extension NSAlert {
+    /// A button has one key equivalent, so a Cancel that answers Return
+    /// needs a second, invisible one for Escape.
+    func answerEscape(with cancel: NSButton) {
+        let escape = NSButton(title: "", target: cancel, action: #selector(NSButton.performClick(_:)))
+        escape.keyEquivalent = "\u{1b}"
+        escape.frame = .zero
+        escape.isBordered = false
+        escape.refusesFirstResponder = true
+        escape.setAccessibilityElement(false)
+        layout()
+        window.contentView?.addSubview(escape)
     }
 }
