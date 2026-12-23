@@ -1036,6 +1036,19 @@ run_check "$ROOT"
 expect_gate "fails when the direct download carries the App Store index" \
     "Acknowledgements.json does not list sparkle, which is in the developer-id build"
 
+# `make size` packages the direct download without Sparkle.framework, which
+# deploy/release.sh embeds after make_app.sh, so the variant is read from what
+# the app links.
+ROOT="$(make_sparkle_repo)"
+rm -rf "$ROOT/dist/BerryDB.app/Contents/Frameworks/Sparkle.framework"
+set +e
+OUT="$(cd "$ROOT" && sh "$NOTICES" 2>&1)"
+CODE=$?
+set -e
+[ "$CODE" -eq 0 ] \
+    && pass "accepts the direct download before Sparkle.framework is embedded" \
+    || fail "accepts the direct download before Sparkle.framework is embedded" "exit=$CODE out: $OUT"
+
 # The block run on the real repository, into a throwaway bundle: every
 # committed licence text is copied, and the gate accepts the result.
 mkdir -p "$TMP/real/BerryDB.app/Contents/Resources"

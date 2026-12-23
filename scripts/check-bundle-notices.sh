@@ -5,9 +5,10 @@
 # scripts/make_app.sh has scripts/third-party/generate-notices.py write
 # THIRD-PARTY-NOTICES.md into Contents/Resources/Acknowledgements/, every
 # licence text it names into licenses/ beside it, and an index of the
-# components of the bundle, Acknowledgements.json. MIT, BSD and Apache-2.0 require those notices in every
-# copy of the software, so a bundle without them, or with the notices of an
-# earlier state of the repository, must not ship. Checked here:
+# components of the bundle, Acknowledgements.json. MIT, BSD and Apache-2.0
+# require those notices in every copy of the software, so a bundle without
+# them, or with the notices of an earlier state of the repository, must not
+# ship. Checked here:
 #
 #   THIRD-PARTY-NOTICES.md   present and identical to the repository's file.
 #   licenses/<name>          for every deploy/third-party-notices/*.txt,
@@ -24,10 +25,11 @@
 #                            must then be that file.
 #   Acknowledgements.json    lists every component of this variant and no
 #                            other, each with its licence texts in the
-#                            folder: generate-notices.py --check-bundle. A
-#                            bundle with Sparkle.framework is the direct
-#                            download, and FreeTDS and OpenSSL are expected
-#                            when Contents/Frameworks holds them.
+#                            folder: generate-notices.py --check-bundle. An
+#                            app that links Sparkle is the direct download;
+#                            the framework itself is embedded later, by
+#                            deploy/release.sh. FreeTDS and OpenSSL are
+#                            expected when Contents/Frameworks holds them.
 #
 # scripts/check-size.sh runs it on the release and App Store bundles, and CI
 # runs it on the App Store bundle it builds for every pull request. It reads
@@ -98,7 +100,9 @@ else
 fi
 
 VARIANT=appstore
-[ ! -e "$APP/Contents/Frameworks/Sparkle.framework" ] || VARIANT=developer-id
+if otool -L "$APP/Contents/MacOS/BerryDB" 2>/dev/null | grep -q 'Sparkle\.framework/'; then
+    VARIANT=developer-id
+fi
 EMBEDDED=""
 for library in "$APP"/Contents/Frameworks/*.dylib; do
     case "$(basename "$library")" in
