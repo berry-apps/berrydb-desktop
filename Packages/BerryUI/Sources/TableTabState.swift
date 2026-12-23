@@ -113,9 +113,14 @@ public final class TableTabState: @preconcurrency Identifiable {
     /// `finishApply` reads the rows again itself.
     public func reload(session: Session) {
         guard !isApplying else { return }
-        discard()
         loadedFilter = filterClause.isEmpty ? nil : filterClause
         loadedSort = sortColumn.map { ($0, sortAscending) }
+        readAgain(session: session)
+    }
+
+    /// Reads with the filter and the sort of the rows shown.
+    private func readAgain(session: Session) {
+        discard()
         buffer.consume(QueryService.selectAll(
             table: TableRef(database: object.database, name: object.name),
             on: session,
@@ -364,7 +369,61 @@ public final class TableTabState: @preconcurrency Identifiable {
     func transactionRolledBack(session: Session) {
         guard awaitsCommit else { return }
         awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
-        if pendingCount == 0, !isApplying { reload(session: session) }
+        guard session.dialect.transactions.failedStatementBlocksTransaction else {
+            if canReadAgain { readAgain(session: session) }
+            return
+        }
+        rollbacksSeen += 1
+        guard rollbacksSeen == 1 else { return }
+        Task { [weak self] in await self?.readAgainWithoutFailing(session: session) }
+    }
+
+    /// The rollbacks since `readAgainWithoutFailing(session:)` was started,
+    /// zero when it does not run.
+    private var rollbacksSeen = 0
+
+    private var canReadAgain: Bool { pendingCount == 0 && !isApplying }
+
+    /// Reads the table again in a way that does not fail because of what was
+    /// rolled back. The user did not ask for this read, and where a failure
+    /// blocks the transaction it would cost the work that a ROLLBACK TO
+    /// SAVEPOINT kept. So it waits for the read in progress, which it would
+    /// otherwise cancel, and asks the catalog first, whose queries do not
+    /// fail for a table that is not there. A savepoint around the read would
+    /// not do: a ROLLBACK TO an older one, sent by the editor meanwhile,
+    /// removes it, and releasing it then fails.
+    private func readAgainWithoutFailing(session: Session) async {
+        let table = TableRef(database: object.database, name: object.name)
+        var found: TableDetail?
+        var isAnswered = false
+        var seen = 0
+        while seen != rollbacksSeen {
+            seen = rollbacksSeen
+            while buffer.state == .running || buffer.isAppending { await buffer.waitUntilFinished() }
+            let details = try? await session.connection.introspector.tableDetails([table])
+            isAnswered = details != nil
+            found = details?.first
+        }
+        rollbacksSeen = 0
+        guard canReadAgain else { return }
+        // Without an answer the connection or the transaction is of no use
+        // anyway, and the read says why.
+        if !isAnswered || canRead(found) { return readAgain(session: session) }
+        discard()
+        let message = L("The rollback removed this table or columns that were shown here.")
+        buffer.consume(AsyncThrowingStream { $0.finish(throwing: DriverError.queryFailed(message: message, code: nil)) })
+    }
+
+    /// Whether reading the rows shown again finds what it names. The filter
+    /// is free text, so with one every column shown has to be there still.
+    private func canRead(_ table: TableDetail?) -> Bool {
+        guard let table else { return false }
+        guard loadedFilter != nil || loadedSort != nil else { return true }
+        let names = Set(table.columns.map(\.name))
+        // A read that found no rows brought no columns, so the ones the table
+        // had when it was opened count too.
+        let shown = buffer.columns.map(\.name) + (detail?.columns.map(\.name) ?? [])
+        return names.isSuperset(of: shown)
     }
 
     /// Must be called directly from the tap handler, before any `Task` is

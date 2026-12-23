@@ -239,6 +239,13 @@ public struct TransactionDialect: Sendable, Equatable {
         }
     }
 
+    /// A statement that fails, a cancelled one included, leaves the open
+    /// transaction only able to roll back, to a savepoint or as a whole
+    /// (https://www.postgresql.org/docs/current/tutorial-transactions.html),
+    /// so a statement the user did not ask for must not be sent when it may
+    /// fail.
+    public var failedStatementBlocksTransaction: Bool { grammar == .postgres }
+
     /// Whether the server can have ended the open transaction at `statement`
     /// without the statement's own words saying so. For a connection that is
     /// asked for its state with statements (`TransactionStateProbing`), so
