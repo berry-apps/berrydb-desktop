@@ -166,6 +166,7 @@ struct TableDesignTests {
         #expect(design.referenceChoices(among: [here, elsewhere]) == [here])
         let listed = [TableRef(database: "sales", name: "customers"), TableRef(database: "crm", name: "customers")]
         #expect(design.referenceChoices(among: listed) == listed)
+        #expect(TableDesign(name: "orders").referenceChoices(among: [here, elsewhere]) == [here, elsewhere])
     }
 
     @Test func sqlServerOffersNoRestrict() {
@@ -247,7 +248,7 @@ struct TableDesignTests {
         #expect(connection.statements.isEmpty)
     }
 
-    /// PartiQL has no CREATE TABLE.
+    /// The app writes no schema changes for DynamoDB.
     @Test func anEngineWithoutTableStatementsGetsNone() throws {
         let design = TableDesign(name: "t", columns: [ColumnDesign(name: "id", type: "S")])
         #expect(design.creationPlan(for: .dynamodb).blocked.map(\.reason) == [.unsupportedEngine])

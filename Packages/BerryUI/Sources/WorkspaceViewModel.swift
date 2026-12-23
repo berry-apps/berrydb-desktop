@@ -2538,8 +2538,9 @@ public final class WorkspaceViewModel {
     /// suggestions. Without a schema in `table`, the first one of its name.
     func columns(ofReferenced table: TableRef) async -> [String] {
         let sameName = objects.filter { object in
-            object.kind == .table && object.name.caseInsensitiveCompare(table.name) == .orderedSame
-                && (table.database == nil || object.database == table.database)
+            guard object.kind == .table else { return false }
+            if let schema = table.database, object.database != schema { return false }
+            return object.name.caseInsensitiveCompare(table.name) == .orderedSame
         }
         guard let object = sameName.first(where: { $0.name == table.name }) ?? sameName.first else { return [] }
         return await columns(of: object)

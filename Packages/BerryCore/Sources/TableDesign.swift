@@ -169,7 +169,8 @@ public struct TableDesign: Sendable, Equatable {
     /// SQL Server a key cannot leave its database, and the listed one can
     /// change while a designer is open.
     public func referenceChoices(among tables: [TableRef]) -> [TableRef] {
-        tables.filter { $0.catalog == nil || $0.catalog == catalog }
+        guard let catalog else { return tables }
+        return tables.filter { ($0.catalog ?? catalog) == catalog }
     }
 
     /// The `referencedSchema` of a key that is to reference `table`. It names

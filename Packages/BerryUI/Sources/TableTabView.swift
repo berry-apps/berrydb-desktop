@@ -69,7 +69,7 @@ struct TableTabView: View {
         .sheet(isPresented: $showSQLExport) {
             SQLExportSheet(
                 source: state.exportSource(session: session),
-                // PartiQL has no CREATE TABLE.
+                // Without an emitter there is no CREATE TABLE to include.
                 canIncludeDDL: state.detail != nil && session?.config.driver.schemaChangeEmitter != nil,
                 chooseDestination: { batchSize, includeDDL in
                     guard let session else { return nil }

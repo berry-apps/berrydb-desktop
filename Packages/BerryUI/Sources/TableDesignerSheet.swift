@@ -525,8 +525,8 @@ struct TableDesignerSheet: View {
 
     private var canReview: Bool {
         guard design.isValid else { return false }
-        return (editingExisting == nil || hasStatements(design))
-            && alteration.allowsApply(acknowledging: acknowledgedDrops)
+        if editingExisting != nil, !hasStatements(design) { return false }
+        return alteration.allowsApply(acknowledging: acknowledgedDrops)
     }
 
     private func splitList(_ text: String) -> [String] {

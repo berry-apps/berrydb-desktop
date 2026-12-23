@@ -62,9 +62,12 @@ struct AlterationFixture: Sendable {
             let key = try #require(opened.foreignKeys.first)
             // MariaDB stores a key without a clause as RESTRICT, which InnoDB
             // treats as NO ACTION (verified against MariaDB 11.8 and 13.1).
-            let stored: Set<ForeignKeyAction?> = action == .noAction && driver == .mysql ? [.noAction, .restrict] : [action]
-            #expect(stored.contains(key.onDelete), "\(action)")
-            #expect(stored.contains(key.onUpdate), "\(action)")
+            func asCreated(_ stored: ForeignKeyAction?) -> ForeignKeyAction? {
+                guard driver == .mysql, action == .noAction, stored == .restrict else { return stored }
+                return .noAction
+            }
+            #expect(asCreated(key.onDelete) == action)
+            #expect(asCreated(key.onUpdate) == action)
             #expect(key.referencedSchema == parent.database)
             #expect(key.referencedTable == parent.name)
             #expect(key.referencedColumn == "id")
@@ -383,7 +386,10 @@ struct MySQLTableAlterationTests {
                 try await AlterationFixture.run(reader, setup: [], cleanup: []) { reader in
                     let key = try #require(try await reader.detail(TableRef(database: database, name: child)).foreignKeys.first)
                     #expect(key.referencedTable == parent)
-                    #expect(key.onDelete == .cascade || (key.onDelete == nil && key.onUpdate == nil))
+                    if key.onDelete != .cascade {
+                        #expect(key.onDelete == nil)
+                        #expect(key.onUpdate == nil)
+                    }
                 }
             } catch {
                 failure = error
