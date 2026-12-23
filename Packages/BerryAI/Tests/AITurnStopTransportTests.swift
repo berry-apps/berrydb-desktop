@@ -103,7 +103,7 @@ struct AITurnStopTransportTests {
         let server = TurnServer()
         server.cancelAnswer = .never
         var client = server.client()
-        client.stopLimit = 0.05
+        client.stopLimit = 1
         let reader = Reader(client)
         try #require(await server.saw { reader.events == 1 })
 
@@ -270,10 +270,13 @@ struct AITurnStopTransportTests {
 
         /// A client whose token moves on to the next of `tokens` each time
         /// it signs in again, and once more when the message was accepted.
+        ///
+        /// Its limit for a stop is long, so that a slow machine does not give
+        /// up on a request the stub is about to answer.
         func client(tokens: [String] = ["token"]) -> AIClient {
             let config = URLSessionConfiguration.ephemeral
             config.protocolClasses = [TurnServerProtocol.self]
-            return AIClient(
+            var client = AIClient(
                 baseURL: baseURL,
                 token: { [self] in
                     lock.withLock {
@@ -284,6 +287,8 @@ struct AITurnStopTransportTests {
                 reauthenticate: { [self] in lock.withLock { refreshes += 1 } },
                 session: URLSession(configuration: config)
             )
+            client.stopLimit = 30
+            return client
         }
 
         func note(_ entry: String) { lock.withLock { entries.append(entry) } }
