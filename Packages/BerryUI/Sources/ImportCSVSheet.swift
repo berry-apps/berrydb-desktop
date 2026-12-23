@@ -12,7 +12,7 @@ struct ImportCSVSheet: View {
     let tables: [SchemaObject]
     let loadColumns: (SchemaObject) async -> [ColumnInfo]
     let onImport: (_ records: [CSVParser.Record], _ file: URL, _ table: SchemaObject,
-                   _ mapping: [CSVImporter.ColumnMapping], _ batchSize: Int) async -> String
+                   _ mapping: [CSVImporter.ColumnMapping], _ batchSize: Int) async -> ImportOutcome
 
  /// Close this tool tab.
     let onClose: () -> Void
@@ -21,7 +21,7 @@ struct ImportCSVSheet: View {
     @State private var batchSize = 100
     @State private var selectedTable: SchemaObject?
     @State private var mappings: [MappingRow] = []
-    @State private var result: String?
+    @State private var result: ImportOutcome?
     @State private var isRunning = false
 
     struct MappingRow: Identifiable {
@@ -33,7 +33,7 @@ struct ImportCSVSheet: View {
 
     init(
         tables: [SchemaObject], loadColumns: @escaping (SchemaObject) async -> [ColumnInfo],
-        onImport: @escaping ([CSVParser.Record], URL, SchemaObject, [CSVImporter.ColumnMapping], Int) async -> String,
+        onImport: @escaping ([CSVParser.Record], URL, SchemaObject, [CSVImporter.ColumnMapping], Int) async -> ImportOutcome,
         onClose: @escaping () -> Void, model: ImportCSVModel? = nil
     ) {
         self.tables = tables
@@ -59,6 +59,8 @@ struct ImportCSVSheet: View {
                 Divider()
                 mappingColumn
             }
+            // The result is about the file and the table it was started with.
+            .disabled(isRunning)
             Divider()
             notes
             footer
@@ -99,6 +101,15 @@ struct ImportCSVSheet: View {
             }
 
             Toggle(L("First row is header"), isOn: $model.hasHeader)
+
+            if let count = model.file?.protectedValueCount, count > 0 {
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(L("Remove the apostrophe before =, +, - and @"), isOn: $model.removesFormulaProtection)
+                    Text(L("Values that start like '=, '+, '- or '@: \(count). An export adds the apostrophe so that a spreadsheet does not run the value as a formula."))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
 
             HStack {
                 Text(L("Rows per INSERT"))
@@ -194,7 +205,7 @@ struct ImportCSVSheet: View {
             ScrollView([.horizontal, .vertical]) {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 2) {
                     previewRow(sourceColumns).fontWeight(.semibold)
-                    ForEach(Array(previewRows.enumerated()), id: \.offset) { _, record in
+                    ForEach(Array(model.previewRows.enumerated()), id: \.offset) { _, record in
                         previewRow(record.fields)
                     }
                 }
@@ -238,11 +249,19 @@ struct ImportCSVSheet: View {
     private var footer: some View {
         HStack {
             if let result {
-                Text(result).font(.caption)
-                    .foregroundStyle(result.contains("failed") ? .red : .secondary)
+                Label {
+                    Text(result.text).textSelection(.enabled)
+                } icon: {
+                    switch result.kind {
+                    case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    case .failed: Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+                    case .cancelled: Image(systemName: "minus.circle").foregroundStyle(.secondary)
+                    }
+                }
+                .font(.callout)
             }
             Spacer()
-            Button(L("Cancel")) { onClose() }
+            Button(result?.kind == .done ? L("Close") : L("Cancel")) { onClose() }
                 .keyboardShortcut(.cancelAction)
             Button {
                 runImport()
@@ -264,10 +283,10 @@ struct ImportCSVSheet: View {
 
     private var sourceColumns: [String] { model.sourceColumns }
 
-    private var previewRows: ArraySlice<CSVParser.Record> { model.rows.prefix(8) }
-
     private var canImport: Bool {
-        selectedTable != nil && model.canImport && mappings.contains { $0.sourceIndex != nil }
+        // Imported again, the rows would be in the table twice. Another file
+        // or table clears the result.
+        selectedTable != nil && result?.kind != .done && model.canImport && mappings.contains { $0.sourceIndex != nil }
     }
 
     // MARK: - Actions
@@ -283,11 +302,14 @@ struct ImportCSVSheet: View {
     }
 
     private func loadTable() {
+        result = nil
         guard let selectedTable else { return }
         mappings = []
         Task {
             let columns = await loadColumns(selectedTable)
             await MainActor.run {
+                // Another table was picked while this one's columns were read.
+                guard self.selectedTable?.id == selectedTable.id else { return }
                 mappings = columns.map {
                     MappingRow(tableColumn: $0.name, catalogType: $0.declaredType, sourceIndex: nil)
                 }
@@ -321,13 +343,13 @@ struct ImportCSVSheet: View {
                 csvIndex: index, tableColumn: row.tableColumn, catalogType: row.catalogType
             )
         }
-        // Taken now, with the file and the mapping: a newly picked file can
-        // finish loading before the task starts.
-        let rows = Array(model.rows)
+        // Taken now, with the file and the mapping.
+        let rows = model.rowsToImport()
         let batchSize = batchSize
         isRunning = true
+        result = nil
         Task {
-            result = await onImport(rows, file, selectedTable, mapping, batchSize)
+            result = await onImport(await rows.value, file, selectedTable, mapping, batchSize)
             isRunning = false
         }
     }

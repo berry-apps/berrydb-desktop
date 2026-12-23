@@ -35,7 +35,7 @@ struct WorkspaceCSVImportTests {
         return (vm, session)
     }
 
-    private func importTwoRows(_ vm: WorkspaceViewModel, presenter: (any WritePrompter)?) async -> String {
+    private func importTwoRows(_ vm: WorkspaceViewModel, presenter: (any WritePrompter)?) async -> ImportOutcome {
         await vm.runImport(
             records: [
                 CSVParser.Record(line: 2, fields: ["an@example.com"]), CSVParser.Record(line: 3, fields: [Self.value]),
@@ -56,7 +56,8 @@ struct WorkspaceCSVImportTests {
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
         let recorded = try await HistoryRecorder.statements(of: session, control: "SELECT 1") {
-            _ = await importTwoRows(vm, presenter: RecordingToolPrompter(.approved(typed: nil)))
+            let outcome = await importTwoRows(vm, presenter: RecordingToolPrompter(.approved(typed: nil)))
+            #expect(outcome.kind == .done)
         }
 
         #expect(try logged(vm).allSatisfy {
@@ -73,7 +74,8 @@ struct WorkspaceCSVImportTests {
 
         let message = await importTwoRows(vm, presenter: RecordingToolPrompter(.approved(typed: nil)))
 
-        #expect(message.contains(Self.value))
+        #expect(message.text.contains(Self.value))
+        #expect(message.kind == .failed)
         #expect(try logged(vm) == [
             #"CSV import of 2 rows from "people.csv" into "public.people": failed at line 3, rows imported: 0"#,
         ])
@@ -85,7 +87,7 @@ struct WorkspaceCSVImportTests {
 
         let message = await importTwoRows(vm, presenter: RecordingToolPrompter(.declined))
 
-        #expect(message == DriverError.cancelled.localizedDescription)
+        #expect(message == ImportOutcome(text: DriverError.cancelled.localizedDescription, kind: .cancelled))
         #expect(try logged(vm) == [
             #"CSV import of 2 rows from "people.csv" into "public.people": cancelled, rows imported: 0"#,
         ])
@@ -142,8 +144,10 @@ struct WorkspaceCSVImportTests {
             into: SchemaObject(kind: .table, name: "people", database: "public"),
             mapping: [.init(csvIndex: 0, tableColumn: "photo", catalogType: "bytea")], batchSize: 100, presenter: nil
         )
-        #expect(message == writeFailureMessage(CSVImporter.IncompleteBinaryValue(line: 2, column: "photo")))
-        #expect(message.contains("photo"))
+        #expect(message == ImportOutcome(
+            text: writeFailureMessage(CSVImporter.IncompleteBinaryValue(line: 2, column: "photo")), kind: .failed
+        ))
+        #expect(message.text.contains("photo"))
         #expect(try logged(vm) == [
             #"CSV import of 1 rows from "people.csv" into "public.people": failed, rows imported: 0"#,
         ])

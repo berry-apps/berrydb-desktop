@@ -1,3 +1,4 @@
+import BerryDriverKit
 import Foundation
 
 /// A CSV file read for an import, with what is wrong with its form, so that
@@ -42,6 +43,14 @@ public struct CSVFile: Sendable {
     /// The line a quote opens on that nothing closes. The records end before
     /// it.
     public let openQuoteLine: Int?
+
+    /// The values with an apostrophe in front of a formula character, as an
+    /// export writes them for a spreadsheet (`CSVFormulaProtection`).
+    public let protectedValueCount: Int
+    /// All values that could run as a formula have that apostrophe, so it is
+    /// the work of an export rather than part of the values. Always false
+    /// without such values.
+    public let isFormulaProtected: Bool
 
     /// The number of values in the first record.
     public var columnCount: Int { records.first?.fields.count ?? 0 }
@@ -91,6 +100,7 @@ public struct CSVFile: Sendable {
         let delimiter = chosen ?? hint?.delimiter ?? Self.likelyDelimiter(bytes[start...])
         var records: [CSVParser.Record] = []
         var short = OddRecordCounter(), long = OddRecordCounter()
+        var protected = 0, bare = 0
         openQuoteLine = CSVParser.parse(
             bytes[start...], delimiter: CSVParser.byte(delimiter), firstLine: firstLine
         ) { record in
@@ -100,12 +110,34 @@ public struct CSVFile: Sendable {
             } else if record.fields.dropFirst(expected).contains(where: { !$0.isEmpty }) {
                 long.add(record)
             }
+            for field in record.fields {
+                switch Self.formulaStart(of: field) {
+                case .protected: protected += 1
+                case .bare: bare += 1
+                case nil: break
+                }
+            }
             records.append(record)
         }
         self.records = records
         self.delimiter = delimiter
         shortRecords = short.found
         longRecords = long.found
+        protectedValueCount = protected
+        isFormulaProtected = protected > 0 && bare == 0
+    }
+
+    private enum FormulaStart { case protected, bare }
+
+    /// How a value that a spreadsheet could take for a formula starts, nil for
+    /// any other. A number is none: an export leaves `-5` as it is.
+    private static func formulaStart(of field: String) -> FormulaStart? {
+        // Nearly every value starts with a letter or a digit.
+        guard let first = field.utf8.first, !(UInt8(ascii: "A")...UInt8(ascii: "z")).contains(first), !isDigit(first),
+              CSVFormulaProtection.needsProtection(field)
+        else { return nil }
+        if first == UInt8(ascii: "'") { return .protected }
+        return SQLNumericLiteral.isValid(field) ? nil : .bare
     }
 
     private struct OddRecordCounter {
@@ -138,9 +170,11 @@ public struct CSVFile: Sendable {
     }
 
     /// The delimiter found most often in the first record outside quotes, and
-    /// a comma when there is none.
+    /// a comma when there is none. Commas that all stand between digits are
+    /// decimal ones when there is another delimiter: `1,5;2,5`.
     private static func likelyDelimiter(_ slice: Slice<UnsafeBufferPointer<UInt8>>) -> Character {
         var counts = [Int](repeating: 0, count: delimiters.count)
+        var decimalCommas = 0
         var isQuoted = false
         var isBlank = true
         for index in slice.indices {
@@ -153,12 +187,17 @@ public struct CSVFile: Sendable {
                     break
                 }
                 if let position = delimiters.firstIndex(where: { $0.asciiValue == byte }) { counts[position] += 1 }
+                if byte == UInt8(ascii: ","), index > slice.startIndex, index + 1 < slice.endIndex,
+                   isDigit(slice.base[index - 1]), isDigit(slice.base[index + 1]) { decimalCommas += 1 }
             }
             isBlank = false
         }
+        if counts[0] == decimalCommas, counts.dropFirst().contains(where: { $0 > 0 }) { counts[0] = 0 }
         let most = counts.max() ?? 0
         return delimiters[counts.firstIndex(of: most) ?? 0]
     }
+
+    private static func isDigit(_ byte: UInt8) -> Bool { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) }
 
     // MARK: - Encoding
 

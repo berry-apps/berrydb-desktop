@@ -73,6 +73,43 @@ struct ImportCSVModelTests {
         }
     }
 
+    /// An export of this app protects every text a spreadsheet could run. A
+    /// file with an unprotected one was not protected, so its apostrophes are
+    /// left alone until the person says otherwise.
+    @Test func theApostropheOfAnExportIsLeftOut() async throws {
+        try await open("phone,n\n\"'+84 90\",-5\n\"''=x\",1\n'tis,2\n") { model in
+            #expect(model.file?.protectedValueCount == 2)
+            #expect(model.removesFormulaProtection)
+            let expected = [["+84 90", "-5"], ["'=x", "1"], ["'tis", "2"]]
+            #expect(model.previewRows.map(\.fields) == expected)
+            #expect(await model.rowsToImport().value.map(\.fields) == expected)
+            #expect(await model.rowsToImport().value.map(\.line) == [2, 3, 4])
+            model.removesFormulaProtection = false
+            #expect(await model.rowsToImport().value.first?.fields == ["'+84 90", "-5"])
+        }
+        try await open("phone\n'+84 90\n+84 91\n") { model in
+            #expect(model.file?.protectedValueCount == 1)
+            #expect(!model.removesFormulaProtection)
+            #expect(await model.rowsToImport().value.map(\.fields) == [["'+84 90"], ["+84 91"]])
+        }
+        try await open("a\n'tis\n-5\n") { #expect($0.file?.protectedValueCount == 0) }
+    }
+
+    @Test func aFileWithoutRowsSaysSo() async throws {
+        try await open("") { model in
+            let notes = try model.notes(bundle: english())
+            #expect(notes.map(\.text) == ["The file is empty, so there is nothing to import."])
+        }
+        try await open("a,b\r\n") { model in
+            let notes = try model.notes(bundle: english())
+            #expect(notes.first?.text.contains("taken as the header") == true)
+            #expect(!model.canImport)
+            model.hasHeader = false
+            #expect(model.notes() == [])
+            #expect(model.canImport)
+        }
+    }
+
     @Test func anOpenQuoteStopsTheImport() async throws {
         try await open("a,b\n1,2\n3,\"x\n4,5\n") { model in
             let notes = try model.notes(bundle: english())
@@ -139,6 +176,10 @@ struct ImportCSVModelTests {
             "The file cannot be read with this encoding. Choose another one.", "The file could not be read: %@",
             "Nothing was pasted: a quote opens on line %lld of the text and is never closed.",
             "Some pasted values were left out: line %lld holds %lld, the grid has %lld columns. Discard the new rows if those values are needed.",
+            "Remove the apostrophe before =, +, - and @",
+            "Values that start like '=, '+, '- or '@: %lld. An export adds the apostrophe so that a spreadsheet does not run the value as a formula.",
+            "The file is empty, so there is nothing to import.",
+            "The file has one row, which is taken as the header, so there is nothing to import.",
         ] {
             #expect(strings[key] != nil, "\(key)")
         }

@@ -3,10 +3,15 @@ import Foundation
 /// Reads CSV and TSV as RFC 4180 describes them
 /// (https://www.rfc-editor.org/rfc/rfc4180): a field may be quoted, a quote
 /// inside is written twice, and a quoted field may hold the delimiter and
-/// line breaks. Beyond that a record may end in LF or a bare CR as well as
-/// CR LF, a UTF-8 byte order mark is skipped, and text after a closing quote
-/// is kept. Each record carries the line it starts on, so the importer can
-/// report failures by source line.
+/// line breaks. Beyond that a record may end in LF as well as CR LF, a UTF-8
+/// byte order mark is skipped, and text after a closing quote is kept. Each
+/// record carries the line it starts on, so the importer can report failures
+/// by source line.
+///
+/// A bare CR ends a record only where it ends the first one, as in files of
+/// old Macs, or the text. In any other file it is part of a value: taken for
+/// the end of a row, it would put what is behind it into the first column of
+/// another row.
 ///
 /// The scan compares bytes, not `Character`s: Swift joins CR LF, and a
 /// delimiter or quote with a combining mark behind it, into one `Character`
@@ -16,6 +21,12 @@ public enum CSVParser {
         /// Counted from 1. CR LF is one line break.
         public let line: Int
         public let fields: [String]
+
+        /// The record without the apostrophes an export put in front of
+        /// formula characters (`CSVFormulaProtection`).
+        public func removingFormulaProtection() -> Record {
+            Record(line: line, fields: fields.map(CSVFormulaProtection.unprotect))
+        }
     }
 
     /// Calls `onRecord` for each record of `text`. A blank line is none.
@@ -71,6 +82,8 @@ public enum CSVParser {
         var index = slice.startIndex
         var line = firstLine
         var width = 0
+        /// Known from the end of the first line on.
+        var bareReturnEndsRecords: Bool?
 
         func text(_ range: Range<Int>) -> String {
             String(decoding: UnsafeBufferPointer(rebasing: bytes[range]), as: UTF8.self)
@@ -78,7 +91,11 @@ public enum CSVParser {
         func skipToFieldEnd() {
             while index < end {
                 let byte = bytes[index]
-                if byte == delimiter || byte == lineFeed || byte == carriageReturn { return }
+                if byte == delimiter || byte == lineFeed { return }
+                if byte == carriageReturn {
+                    guard bareReturnEndsRecords == false, index + 1 < end, bytes[index + 1] != lineFeed else { return }
+                    line += 1
+                }
                 index += 1
             }
         }
@@ -133,6 +150,9 @@ public enum CSVParser {
                 isBlank = false
             }
             if index < end {
+                if bareReturnEndsRecords == nil {
+                    bareReturnEndsRecords = bytes[index] == carriageReturn && endsLine(bytes, at: index, end: end)
+                }
                 index += endsLine(bytes, at: index, end: end) ? 1 : 2
                 line += 1
             }

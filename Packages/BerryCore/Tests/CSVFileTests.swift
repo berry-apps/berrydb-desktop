@@ -60,6 +60,8 @@ struct CSVFileTests {
     @Test(arguments: [
         ("a;b;c\r\n1,5;2,5;3", ";"), ("a\tb\n1,2\t3", "\t"), ("a,b\n1;2;3,4", ","), ("name\nx", ","), ("", ","),
         ("\"a;b;c\",d", ","), ("\n\na;b", ";"), ("sep=;\r\na;b", ";"), ("sep=\t\na,b\tc", "\t"),
+        // No header, and commas that can only be decimal ones.
+        ("1,5;2,5;3\n", ";"), ("1,5\t2,5\t3\n", "\t"), ("1,2,3\n", ","), ("1,2,a;b\n", ","),
     ] as [(String, Character)])
     func theDelimiterIsFound(text: String, delimiter: Character) throws {
         #expect(try file(text).delimiter == delimiter)

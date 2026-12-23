@@ -1,5 +1,7 @@
 import BerryDriverDynamoDB
 import BerryDriverKit
+import BerryDriverMySQL
+import BerryDriverPostgres
 import BerryDriverTestKit
 import Foundation
 import Testing
@@ -20,9 +22,16 @@ struct CSVParserTests {
         #expect(records.map(\.line) == [1, 2, 5])
     }
 
+    /// CR LF and LF mix. A bare CR ends a record only in a file whose first
+    /// record ends in one: elsewhere it is part of a value, and what is
+    /// behind it would land in the first column of a row of its own.
     @Test func lineEndingsMixInOneFile() {
-        #expect(CSVParser.parse("a\nb\rc\r\nd").map(\.fields) == [["a"], ["b"], ["c"], ["d"]])
-        #expect(CSVParser.parse("a\nb\rc\r\nd").map(\.line) == [1, 2, 3, 4])
+        #expect(CSVParser.parse("a\nb\r\nc").map(\.fields) == [["a"], ["b"], ["c"]])
+        #expect(CSVParser.parse("a,b\n1,x\ry\n2,z").map(\.fields) == [["a", "b"], ["1", "x\ry"], ["2", "z"]])
+        #expect(CSVParser.parse("a,b\r\n1,x\ry\r\n2,z").map(\.fields) == [["a", "b"], ["1", "x\ry"], ["2", "z"]])
+        #expect(CSVParser.parse("a,b\r1,x\r\n2,z").map(\.fields) == [["a", "b"], ["1", "x"], ["2", "z"]])
+        // CR LF written through a program that turned each LF into CR LF.
+        #expect(CSVParser.parse("a,b\r\r\n1,x\r\r\n").map(\.fields) == [["a", "b"], ["1", "x"]])
     }
 
     /// With the mark in front, a quoted first name is not quoted any more and
@@ -78,6 +87,33 @@ struct CSVParserTests {
             treatEmptyAsNull: true, dialect: TestSQLDialect()
         )
         #expect(sql.hasSuffix("('00123', '1e5')"))
+    }
+
+    /// MySQL stores the character code of a string in a `bit` column, and
+    /// PostgreSQL refuses a number for one.
+    @Test func aBitIsWrittenTheWayEachServerReadsIt() {
+        func sql(_ text: String, _ type: String, _ dialect: any SQLDialect) -> String {
+            let sql = CSVImporter.insertSQL(
+                [CSVParser.Record(line: 2, fields: [text])], into: TableRef(name: "t"),
+                mapping: [.init(csvIndex: 0, tableColumn: "b", catalogType: type)], treatEmptyAsNull: true, dialect: dialect
+            )
+            return String(sql.dropFirst(sql.range(of: "VALUES\n  ").map { sql.distance(from: sql.startIndex, to: $0.upperBound) } ?? 0))
+        }
+        for (text, written) in [("5", "(5)"), ("0", "(0)"), ("0x0105", "(X'0105')"), ("x", "('x' + 0)")] {
+            #expect(sql(text, "bit(12)", MySQLDialect()) == written)
+        }
+        #expect(sql("5", "varchar(12)", MySQLDialect()) == "('5')")
+        #expect(sql("1010", "bit(4)", PostgresDialect()) == "('1010')")
+
+        var changes = ChangeSet(table: TableRef(name: "t"), pkColumns: ["id"], catalogTypes: ["b": "bit(12)"])
+        changes.stageUpdate(pk: ["id": .int(1)], column: "b", value: .text("6"))
+        changes.stageInsert(values: ["b": .text("7")])
+        #expect(changes.statements(dialect: MySQLDialect()) == [
+            "UPDATE `t` SET `b` = 6 WHERE `id` = 1", "INSERT INTO `t` (`b`) VALUES (7)",
+        ])
+        changes.clear()
+        changes.stageInsert(values: ["b": .int(1010)])
+        #expect(changes.statements(dialect: PostgresDialect()) == [#"INSERT INTO "t" ("b") VALUES ('1010')"#])
     }
 
     /// DynamoDB converts nothing: it refuses a string for a number key.

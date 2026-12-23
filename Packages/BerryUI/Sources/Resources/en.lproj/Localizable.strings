@@ -395,6 +395,10 @@
 "The file could not be read: %@" = "The file could not be read: %@";
 "Nothing was pasted: a quote opens on line %lld of the text and is never closed." = "Nothing was pasted: a quote opens on line %lld of the text and is never closed.";
 "Some pasted values were left out: line %lld holds %lld, the grid has %lld columns. Discard the new rows if those values are needed." = "Some pasted values were left out: line %lld holds %lld, the grid has %lld columns. Discard the new rows if those values are needed.";
+"Remove the apostrophe before =, +, - and @" = "Remove the apostrophe before =, +, - and @";
+"Values that start like '=, '+, '- or '@: %lld. An export adds the apostrophe so that a spreadsheet does not run the value as a formula." = "Values that start like '=, '+, '- or '@: %lld. An export adds the apostrophe so that a spreadsheet does not run the value as a formula.";
+"The file is empty, so there is nothing to import." = "The file is empty, so there is nothing to import.";
+"The file has one row, which is taken as the header, so there is nothing to import." = "The file has one row, which is taken as the header, so there is nothing to import.";
 "(skip)" = "(skip)";
 "Preview" = "Preview";
 "Column %lld" = "Column %lld";

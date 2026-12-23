@@ -2,6 +2,19 @@ import BerryCore
 import Foundation
 import Observation
 
+/// How an import ended, for the tab.
+public struct ImportOutcome: Equatable, Sendable {
+    public enum Kind: Sendable {
+        case done
+        case failed
+        /// The person said no, or stopped it.
+        case cancelled
+    }
+
+    public let text: String
+    public let kind: Kind
+}
+
 /// The file an import takes its rows from: read again when its delimiter or
 /// encoding is chosen, and what is said about it before anything is written.
 @MainActor
@@ -18,6 +31,11 @@ final class ImportCSVModel {
     /// The file is not UTF-8, so its encoding is for the person to choose.
     private(set) var asksForEncoding = false
     var hasHeader = true
+    /// The apostrophes an export put in front of formula characters are left
+    /// out, so that an exported table is imported as it was. Nothing in the
+    /// file says who wrote them, so the tab offers it whenever there are such
+    /// values and shows the result in the preview.
+    var removesFormulaProtection = false
 
     /// The reading in progress or the last one, for tests to wait for.
     @ObservationIgnored private(set) var reading: Task<Void, Never>?
@@ -66,6 +84,7 @@ final class ImportCSVModel {
             case .success(let file):
                 self.file = file
                 self.delimiter = file.delimiter
+                removesFormulaProtection = file.isFormulaProtected
                 failure = nil
             case .failure(let error):
                 file = nil
@@ -88,8 +107,27 @@ final class ImportCSVModel {
 
     var sourceColumns: [String] {
         guard let first = file?.records.first else { return [] }
-        if hasHeader { return first.fields }
+        if hasHeader { return shown(first).fields }
         return first.fields.indices.map { L("Column \($0 + 1)") }
+    }
+
+    /// The first rows as they are imported.
+    var previewRows: [CSVParser.Record] {
+        rows.prefix(8).map(shown)
+    }
+
+    /// All rows as they are imported, those of the file and the choices at the
+    /// time of the call. Made off the main actor.
+    func rowsToImport() -> Task<[CSVParser.Record], Never> {
+        let rows = rows
+        let removes = removesFormulaProtection
+        return Task.detached(priority: .userInitiated) {
+            removes ? rows.map { $0.removingFormulaProtection() } : Array(rows)
+        }
+    }
+
+    private func shown(_ record: CSVParser.Record) -> CSVParser.Record {
+        removesFormulaProtection ? record.removingFormulaProtection() : record
     }
 
     /// The rows can be written as they were read, or with `notes` said.
@@ -113,6 +151,12 @@ final class ImportCSVModel {
                 localized: "A quote opens on line \(line) and is never closed, so the rows from there on cannot be told apart. Correct the line and choose the file again.",
                 bundle: bundle
             ), isBlocking: true)]
+        }
+        guard !rows.isEmpty else {
+            let text = file.records.isEmpty
+                ? String(localized: "The file is empty, so there is nothing to import.", bundle: bundle)
+                : String(localized: "The file has one row, which is taken as the header, so there is nothing to import.", bundle: bundle)
+            return [Note(text: text, isBlocking: true)]
         }
         var notes: [Note] = []
         if let long = file.longRecords {
