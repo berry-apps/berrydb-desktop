@@ -231,6 +231,19 @@ struct DiagramLayoutTests {
         #expect(try grown.arranged(keeping: order) == grown.arranged())
     }
 
+    // MARK: Limits
+
+    private struct BrokenText: DiagramTextMeasuring {
+        let width: CGFloat
+        func width(of text: String, as role: DiagramTextRole) -> CGFloat { width }
+    }
+
+    @Test(arguments: [CGFloat.nan, .infinity, -.infinity, .greatestFiniteMagnitude, -1])
+    func aCardHasAWidthWhateverIsMeasured(width: CGFloat) throws {
+        let result = try DiagramLayout.arrange(DiagramSample.shop.model, measuring: BrokenText(width: width))
+        #expect(result.cards.allSatisfy { (160...320).contains($0.frame.width) })
+    }
+
     // MARK: Time
 
     /// Moves on by a second whenever it is read.
