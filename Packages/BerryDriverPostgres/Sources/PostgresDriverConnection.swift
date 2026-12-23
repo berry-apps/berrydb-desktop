@@ -367,7 +367,10 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
 
     /// The command tag of a statement that returns no rows. PostgresNIO
     /// 1.33.0 hands it on only through its future-based `query`; for the
-    /// async one see https://github.com/vapor/postgres-nio/issues/525.
+    /// async one see https://github.com/vapor/postgres-nio/issues/504 and
+    /// https://github.com/vapor/postgres-nio/issues/525. Once a release has
+    /// the metadata on its row sequence, `streamRows` can report the count and
+    /// this can go.
     private func rowsAffected(by sql: String) async throws -> Int64? {
         try requireOpenConnection()
         let running = cancelBox.started(sql)
@@ -495,25 +498,50 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         }
     }
 
-    /// A `numeric`, exact. PostgresNIO 1.33.0 decodes `NaN` and the infinities
-    /// as 0, because it does not read their sign word, and `Decimal` keeps 38
-    /// digits (https://developer.apple.com/documentation/foundation/decimal),
-    /// so those are taken from the wire. The sign words are `NUMERIC_NAN`,
-    /// `NUMERIC_PINF` and `NUMERIC_NINF` of PostgreSQL's
-    /// `src/backend/utils/adt/numeric.c`.
+    /// A `numeric`, exact. `Decimal` keeps 38 digits and exponents down to
+    /// -128 (https://developer.apple.com/documentation/foundation/decimal).
+    /// Beyond that PostgresNIO 1.33.0 rounds or, for `1e1000`, ends the
+    /// process (https://github.com/vapor/postgres-nio/pull/729), and it reads
+    /// `NaN` and the infinities as 0. Such a value is written out here. A
+    /// release with that pull request throws for `1e1000`, which cannot show
+    /// the value either, so this stays as long as `Decimal` is what the
+    /// library decodes to.
     private static func numericValue(from cell: PostgresCell) throws -> BerryValue {
-        if cell.format == .binary, let bytes = cell.bytes, bytes.readableBytes >= 8 {
-            switch bytes.getInteger(at: bytes.readerIndex + 4, as: UInt16.self) {
-            case 0xC000: return .decimal("NaN")
-            case 0xD000: return .decimal("Infinity")
-            case 0xF000: return .decimal("-Infinity")
-            default: break
-            }
-            if bytes.readableBytes > 8 + 2 * 9, let exact = PostgresData(type: .numeric, value: bytes).numeric?.string {
-                return .decimal(exact)
-            }
+        if cell.format == .binary, let bytes = cell.bytes, let text = numericBeyondDecimal(bytes) {
+            return .decimal(text)
         }
         return .decimal(String(describing: try cell.decode(Decimal.self)))
+    }
+
+    /// The text of a `numeric` as the server prints it, or nil for one that
+    /// `Decimal` holds exactly. The wire has the number of digit groups, the
+    /// position of the first one, the sign and the digits after the point,
+    /// each in 16 bits, then the groups of four decimal digits (`numeric_send`
+    /// and `NUMERIC_NAN`, `NUMERIC_PINF`, `NUMERIC_NINF` in PostgreSQL's
+    /// `src/backend/utils/adt/numeric.c`).
+    private static func numericBeyondDecimal(_ bytes: ByteBuffer) -> String? {
+        var bytes = bytes
+        guard let count = bytes.readInteger(as: UInt16.self), let first = bytes.readInteger(as: Int16.self),
+              let sign = bytes.readInteger(as: UInt16.self), let scale = bytes.readInteger(as: UInt16.self)
+        else { return nil }
+        switch sign {
+        case 0xC000: return "NaN"
+        case 0xD000: return "Infinity"
+        case 0xF000: return "-Infinity"
+        default: break
+        }
+        // Nine groups are at most 36 digits, and 20 groups from the point at
+        // most 116 places, both within `Decimal`.
+        if count <= 9, (-20...20).contains(first) { return nil }
+        let groups = (0..<Int(count)).map { _ in bytes.readInteger(as: UInt16.self) ?? 0 }
+        func digits(at position: Int) -> String {
+            let group = groups.indices.contains(position) ? String(groups[position]) : ""
+            return String(repeating: "0", count: 4 - group.count) + group
+        }
+        let weight = Int(first)
+        let whole = (0..<max(weight + 1, 0)).map(digits).joined().drop { $0 == "0" }
+        let fraction = (0..<(Int(scale) + 3) / 4).map { digits(at: weight + 1 + $0) }.joined().prefix(Int(scale))
+        return (sign == 0x4000 ? "-" : "") + (whole.isEmpty ? "0" : whole) + (fraction.isEmpty ? "" : "." + fraction)
     }
 
     /// A `date` as its calendar day, not an instant: decoded as a `Date` at

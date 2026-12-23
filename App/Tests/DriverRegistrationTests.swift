@@ -1,4 +1,5 @@
 import BerryDriverBootstrap
+import BerryDriverKit
 import Testing
 @testable import BerryApp
 
@@ -22,5 +23,20 @@ struct DriverRegistrationTests {
         #expect(registered.sql.map(\.rawValue) == sql)
         #expect(registered.dataSource.map(\.rawValue) == dataSource)
         #expect(registered.keyValue.map(\.rawValue) == keyValue)
+    }
+
+    /// A grid edit compares with what was read where the dialect has
+    /// transactions, and looks at the changed rows where the session has
+    /// them. A driver where the two differ would lose a refused edit.
+    @Test
+    func driversAndTheirDialectsAgreeOnTransactions() {
+        var drivers: [any DatabaseDriver.Type] = []
+        let registrar = BerryDriverRegistrar(
+            registerSQL: { drivers.append($0) }, registerDataSource: { _ in }, registerKeyValue: { _ in }
+        )
+        _ = BerryDBAppComposition.registerDrivers(using: registrar)
+        for driver in drivers {
+            #expect(driver.capabilities.transactions == (driver.dialect.transactions.support == .sql), "\(driver.id)")
+        }
     }
 }

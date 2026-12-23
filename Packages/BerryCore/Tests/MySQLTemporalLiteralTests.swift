@@ -70,6 +70,15 @@ struct MySQLTemporalLiteralTests {
                 let note = try await MySQLBackslash.rows("SELECT note FROM `\(name)` WHERE id = 1", on: session)
                 #expect(note.first?.first == .text("by \(column)"), "\(server.label): update keyed by \(column)")
             }
+
+            // An UPDATE also compares an edited column with what was read.
+            let types = ["at": "timestamp(6)", "wall": "datetime(6)", "day": "date"]
+            for (index, column) in ["at", "wall", "day"].enumerated() {
+                var update = ChangeSet(table: table, pkColumns: ["id"], catalogTypes: types)
+                update.stageUpdate(pk: ["id": .int(1)], column: column, value: .null, original: row[index])
+                #expect(update.uncomparedColumns(dialect: session.dialect).isEmpty)
+                try await update.apply(on: session)
+            }
         } catch {
             failure = error
         }

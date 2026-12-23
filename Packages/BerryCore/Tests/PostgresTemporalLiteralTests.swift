@@ -100,6 +100,15 @@ struct PostgresTemporalLiteralTests {
                 )
                 #expect(note.first?.first == .text("by \(column)"), "\(server.label): update keyed by \(column)")
             }
+
+            // An UPDATE also compares an edited column with what was read.
+            let types = ["at": "timestamp with time zone", "wall": "timestamp without time zone", "day": "date"]
+            for (index, column) in ["at", "wall", "day"].enumerated() {
+                var update = ChangeSet(table: table, pkColumns: ["id"], catalogTypes: types)
+                update.stageUpdate(pk: ["id": .int(1)], column: column, value: .null, original: row[index])
+                #expect(update.uncomparedColumns(dialect: fixture.session.dialect).isEmpty)
+                try await update.apply(on: fixture.session)
+            }
         } catch {
             failure = error
         }
