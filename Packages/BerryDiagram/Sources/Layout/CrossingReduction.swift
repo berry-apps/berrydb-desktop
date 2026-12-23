@@ -24,7 +24,6 @@ struct CrossingReduction {
         _ graph: LayeredGraph, shouldStop: () throws -> Bool
     ) rethrows -> (graph: LayeredGraph, crossings: Int) {
         var reduction = CrossingReduction(graph)
-        reduction.orderByVisit()
         var best = reduction.graph
         var bestScore = reduction.score()
         var sweepsWithoutGain = 0
@@ -119,35 +118,6 @@ struct CrossingReduction {
     }
 
     // MARK: Ordering
-
-    /// The order to start from: each layer in the order a breadth-first walk
-    /// from the cards without a parent first comes to its nodes. The walk
-    /// takes the lines of a card from its top row down.
-    private mutating func orderByVisit() {
-        var isVisited = [Bool](repeating: false, count: graph.heights.count)
-        var layerOf = isVisited.map { _ in 0 }
-        for (rank, layer) in graph.layers.enumerated() {
-            for node in layer { layerOf[node] = rank }
-        }
-        var layers = [[Int]](repeating: [], count: graph.layers.count)
-        for root in isVisited.indices where leftSegments[root].isEmpty {
-            var queue = [root]
-            isVisited[root] = true
-            var next = 0
-            while next < queue.count {
-                let node = queue[next]
-                next += 1
-                layers[layerOf[node]].append(node)
-                for segment in rightSegments[node].sorted(by: { ($0.leftPort, $0.right) < ($1.leftPort, $1.right) })
-                where !isVisited[segment.right] {
-                    isVisited[segment.right] = true
-                    queue.append(segment.right)
-                }
-            }
-        }
-        graph.layers = layers
-        tops = graph.stackedTops()
-    }
 
     /// Orders every layer but the first by its neighbours in the layer
     /// before it, going to the right or to the left, and then exchanges

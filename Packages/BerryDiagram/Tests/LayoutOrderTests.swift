@@ -202,7 +202,7 @@ struct CrossingReductionTests {
     /// layout gets better, and never raise one.
     private static let limits = [
         "crossed ports": 2, "ring of 3": 1, "ring of 200": 1, "sample database": 1, "shop of 30 tables": 21,
-        "generated 60 tables": 70, "generated 200 tables": 1398,
+        "generated 60 tables": 70, "generated 200 tables": 1358,
     ]
 
     @Test(arguments: DiagramSample.all)
