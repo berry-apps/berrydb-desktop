@@ -414,6 +414,46 @@ struct OverlappingScopeTests {
         #expect(connection.statementsWithoutProbe == ["INSERT 1", "BEGIN", "INSERT 2", "COMMIT"])
     }
 
+    /// What the check found has to hold until the read has run. On PostgreSQL
+    /// a scope that drops a column in between would make the read fail, and
+    /// with it the user's transaction.
+    @Test(arguments: [true, false])
+    func nothingRunsBetweenAReadAndItsCheck(allows: Bool) async throws {
+        let scopes = HeldStatement("INSERT 1")
+        let check = HeldStatement()
+        let connection = RecordedConnection(matching: .contains, hold: scopes.hold)
+        try await withSession(on: connection) { session in
+            #expect(await TransactionController(session: session).begin(session: session))
+            let first = Task { try await TransactionScope.run(["INSERT 1"], on: session) }
+            try await until { connection.statements.contains("INSERT 1") }
+            let read = Task {
+                let events = QueryService.selectAll(table: TableRef(name: "t"), on: session) {
+                    for try await _ in session.connection.execute("CHECK") {}
+                    await check.hold("")
+                    if !allows { throw Self.refused }
+                }
+                for try await _ in events {}
+            }
+            try await session.gate.untilQueued(1)
+            #expect(!connection.statements.contains("CHECK"))
+
+            scopes.release()
+            _ = try await first.value
+            try await until { connection.statements.contains("CHECK") }
+            let second = Task { try await TransactionScope.run(["INSERT 2"], on: session) }
+            let statement = Task { try await run("DELETE FROM t WHERE id = 1", on: session) }
+            try await session.gate.untilQueued(2)
+            check.release()
+            if allows { try await read.value } else { await #expect(throws: DriverError.self) { try await read.value } }
+            _ = try await second.value
+            try await statement.value
+
+            let asked = try #require(connection.statements.firstIndex(of: "CHECK"))
+            #expect(connection.statements[asked + 1].hasPrefix("SELECT") == allows)
+            #expect(connection.statements.contains { $0.contains(#"FROM "t""#) } == allows)
+        }
+    }
+
     // MARK: The user's transaction goes while others wait
 
     /// Run after it, they would be saved although the transaction they were
@@ -440,6 +480,51 @@ struct OverlappingScopeTests {
             // Asked for again, it runs.
             try await run("DELETE FROM t WHERE id = 1", on: session)
         }
+    }
+
+    /// ROLLBACK TO keeps the transaction open, and whoever asked for it knows
+    /// of it, so what came after it runs.
+    @Test func whatWaitedBehindARollbackThatWasAskedForRuns() async throws {
+        let held = HeldStatement("ROLLBACK TO user_point")
+        let connection = RecordedConnection(matching: .contains, hold: held.hold)
+        try await withSession(on: connection) { session in
+            #expect(await TransactionController(session: session).begin(session: session))
+            try await run("SAVEPOINT user_point", on: session)
+            let undo = Task { try await run("ROLLBACK TO user_point", on: session) }
+            try await until { connection.statements.contains("ROLLBACK TO user_point") }
+            let scope = Task { try await TransactionScope.run(["INSERT 1"], on: session) }
+            try await session.gate.untilQueued(1)
+
+            held.release()
+            try await undo.value
+            #expect(try await scope.value == 1)
+        }
+    }
+
+    /// The second press finds nothing left to roll back. Another ROLLBACK
+    /// would fail on SQLite and SQL Server.
+    @MainActor
+    @Test(arguments: [true, false])
+    func aSecondPressFindsTheTransactionEnded(commits: Bool) async throws {
+        let held = HeldStatement("ROLLBACK")
+        let connection = RecordedConnection(matching: .contains, hold: held.hold)
+        try await withSession(on: connection) { session in
+            let controller = TransactionController(session: session)
+            #expect(await controller.begin(session: session))
+            let first = Task { await controller.rollback(session: session) }
+            try await until { connection.statements.contains("ROLLBACK") }
+            let second = Task {
+                commits ? await controller.commit(session: session) : await controller.rollback(session: session)
+            }
+            try await session.gate.untilQueued(1)
+
+            held.release()
+            #expect(await first.value)
+            #expect(await second.value)
+            #expect(controller.lastError == nil)
+        }
+        #expect(connection.statements.last == "ROLLBACK")
+        #expect(connection.statements.count { $0 == "ROLLBACK" } == 1)
     }
 
     /// libSQL's next statement would run on a new stream of the server,
