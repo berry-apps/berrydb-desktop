@@ -94,7 +94,7 @@ final class GridEditStaging {
     var applyError: String?
     /// Set when typed text does not fit the cell's type and was not staged;
     /// cleared by the next accepted edit or by a discard.
-    private(set) var editError: String?
+    var editError: String?
     /// Says which rows show the values that were sent rather than those the
     /// server holds; nil when none do.
     private(set) var savedRowsNote: String?

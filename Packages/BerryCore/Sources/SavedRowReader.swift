@@ -116,7 +116,7 @@ public enum SavedRowReader {
     /// The value as text where typing it gives another case than the server:
     /// a typed `7` is a number, and text in a `varchar` column. Other values
     /// stay as they are, since their text is shortened or rounded.
-    private static func comparable(_ value: BerryValue) -> BerryValue {
+    static func comparable(_ value: BerryValue) -> BerryValue {
         switch value {
         case .int, .double, .decimal, .bool, .uuid: .text(value.displayString ?? "")
         default: value

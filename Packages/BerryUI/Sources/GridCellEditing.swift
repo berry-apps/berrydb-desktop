@@ -16,6 +16,8 @@ extension GridEditStaging {
         else { return review() }
         var table = cell.superview
         while let view = table, !(view is NSTableView) { table = view.superview }
+        // An earlier refusal says nothing about this text.
+        editError = nil
         window.makeFirstResponder(table)
         // The grid stages the text on the next turn of the main queue
         // (`controlTextDidEndEditing`), so this turn comes after it.

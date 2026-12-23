@@ -9,16 +9,21 @@ import Testing
 @MainActor
 @Suite("Grid cell editing")
 struct GridCellEditingTests {
-    /// Opens a cell of the only row, types `text` over it and asks for the
-    /// review, as Command-S does, which leaves the cell in editing.
+    /// Opens a cell of the only row, types `text` over it, if any, and asks
+    /// for the review, as Command-S does, which leaves the cell in editing.
+    /// `refused` was typed into the number column before that.
     private func reviewWhileTyping(
-        _ text: String, column: Int, _ check: @MainActor (TableTabState) throws -> Void
+        _ text: String?, column: Int, after refused: String? = nil, _ check: @MainActor (TableTabState) throws -> Void
     ) async throws {
         try await SQLiteGridFixture.with([
             "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, amount REAL)", "INSERT INTO t VALUES (1, 'one', 1.5)",
         ]) { fixture in
             let state = try await fixture.openTable()
             state.stageEdit(row: 0, column: column == 1 ? 2 : 1, text: "2")
+            if let refused {
+                state.stageEdit(row: 0, column: 2, text: refused)
+                #expect(state.editError != nil)
+            }
             let coordinator = DataGridView.Coordinator()
             let tableView = NSTableView()
             coordinator.tableView = tableView
@@ -40,8 +45,10 @@ struct GridCellEditingTests {
             window.contentView?.addSubview(cell)
             #expect(window.makeFirstResponder(cell))
             let editor = try #require(cell.currentEditor() as? NSTextView)
-            editor.selectAll(nil)
-            editor.insertText(text, replacementRange: editor.selectedRange())
+            if let text {
+                editor.selectAll(nil)
+                editor.insertText(text, replacementRange: editor.selectedRange())
+            }
 
             await withCheckedContinuation { asked in
                 state.staging.endCellEditing(in: window) {
@@ -70,6 +77,16 @@ struct GridCellEditingTests {
             #expect(state.staging.review == nil)
             #expect(state.editError != nil)
             #expect(state.pendingCount == 1)
+        }
+    }
+
+    /// The refusal is about text that is gone, not about the cell that is
+    /// open now.
+    @Test func anEarlierRefusalHoldsNoReviewBack() async throws {
+        try await reviewWhileTyping(nil, column: 1, after: "1e999") { state in
+            let review = try #require(state.staging.review)
+            #expect(review.statements.count == 1)
+            #expect(state.editError == nil)
         }
     }
 

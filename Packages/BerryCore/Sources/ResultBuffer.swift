@@ -221,7 +221,7 @@ public final class ResultBuffer {
         rows = merged + added
         if canLoadMore, !key.isEmpty {
             keyPositions = key
-            savedKeys.formUnion(added.map { row in key.map { row[$0] } })
+            savedKeys.formUnion(added.map(comparableKey(of:)))
         }
         return true
     }
@@ -229,7 +229,11 @@ public final class ResultBuffer {
     /// Leaves out each row a save already added.
     private func withoutSavedRows(_ newRows: [[BerryValue]]) -> [[BerryValue]] {
         guard !savedKeys.isEmpty else { return newRows }
-        return newRows.filter { row in savedKeys.remove(keyPositions.map { row[$0] }) == nil }
+        return newRows.filter { savedKeys.remove(comparableKey(of: $0)) == nil }
+    }
+
+    private func comparableKey(of row: [BerryValue]) -> [BerryValue] {
+        keyPositions.map { SavedRowReader.comparable(row[$0]) }
     }
 
     private func add(_ newRows: [[BerryValue]], columns newColumns: [ColumnMeta]?, stats newStats: QueryStats?) throws {

@@ -250,10 +250,11 @@ struct ResultBufferTests {
 
     /// The server returns a saved row in other values than were sent, `1.5`
     /// as a decimal for example, or the row was changed again since. Its key
-    /// tells that it is the same row.
-    @Test func aSavedRowIsKnownByItsKey() async {
+    /// tells that it is the same row, and is compared by what it says too.
+    @Test(arguments: [(BerryValue.int(1200), "1200"), (.double(1200.5), "1200.5")])
+    func aSavedRowIsKnownByItsKey(sent: BerryValue, stored: String) async {
         let connection = PagedConnection(
-            columns: ["v", "n"], rows: (0..<1500).map { [.decimal("1.5"), .int(Int64($0))] }
+            columns: ["v", "n"], rows: (0..<1500).map { [.decimal("1.5"), $0 == 1200 ? .decimal(stored) : .int(Int64($0))] }
         )
         let session = Session(
             id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .dynamodb, name: "key"),
@@ -263,11 +264,11 @@ struct ResultBufferTests {
         let buffer = ResultBuffer()
         buffer.consume(QueryService.selectAll(table: TableRef(name: "t"), on: session))
         await buffer.waitUntilFinished()
-        buffer.merge(changed: [:], removed: [], added: [[.double(1.5), .int(1200)]], keyedBy: [1])
+        buffer.merge(changed: [:], removed: [], added: [[.double(1.5), sent]], keyedBy: [1])
         buffer.loadMore(on: session)
         await buffer.waitUntilFinished()
         #expect(buffer.rowCount == 1500)
-        #expect(Set(buffer.rows.map { $0[1] }).count == 1500)
+        #expect(buffer.rows.contains { $0[1] == sent })
     }
 
     @Test func loadMoreReadsOnceWhileALoadIsRunning() async throws {
