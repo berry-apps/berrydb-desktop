@@ -110,6 +110,12 @@ final class ResultEditState {
             readOnlyReason = L("Read-only: the rows are not from the database the sidebar lists")
             return
         }
+        if case .failure(DriverError.cancelled) = read {
+            // The wait for the connection was given up. The next look at the
+            // result asks again.
+            readOnlyReason = "Read-only: couldn't read \(object.name)'s columns"
+            return
+        }
         resolved = true
         guard case .success(let detail) = read else {
             readOnlyReason = "Read-only: couldn't read \(object.name)'s columns"

@@ -46,7 +46,14 @@ struct ConnectionWaitTests {
         defer { store.remove() }
         let held = HeldStatement("INSERT import")
         let connection = RecordedConnection(
-            matching: .contains, replies: [.noTransactionIsOpen(.postgres)], hold: held.hold
+            matching: .contains, replies: [.noTransactionIsOpen(.postgres)], hold: held.hold,
+            tableDetail: TableDetail(
+                ref: TableRef(name: "t"),
+                columns: [ColumnInfo(
+                    name: "id", declaredType: "int", isNullable: false, defaultValue: nil, isPrimaryKey: true
+                )],
+                indexes: [], foreignKeys: []
+            )
         )
         let session = session(on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
@@ -159,6 +166,77 @@ struct ConnectionWaitTests {
             fixture.held.release()
             try await fixture.running.value
             #expect(!fixture.connection.statements.contains { $0.contains("SELECT 7") })
+        }
+    }
+
+    /// Cancel with an idle editor in front, and closing one, must leave what
+    /// another tab runs.
+    @Test func anIdleEditorTabStopsNothing() async throws {
+        let held = HeldStatement("SELECT 7")
+        let connection = RecordedConnection(matching: .contains, hold: held.hold)
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let running = EditorDocument(title: "Running", text: "SELECT 7")
+        running.run(.all, on: session, presenter: nil)
+        try await until { connection.statements.contains { $0.contains("SELECT 7") } }
+
+        EditorDocument(title: "Idle", text: "SELECT 8").cancel(session: session)
+        #expect(connection.cancelRequests == 0)
+
+        running.cancel(session: session)
+        #expect(connection.cancelRequests == 1)
+        try await until { session.gate.isFree }
+    }
+
+    /// The columns were not read, which says nothing about the table.
+    @Test func aTableWhoseWaitWasStoppedCanBeEditedAfterAReload() async throws {
+        try await withImport { fixture in
+            let gate = fixture.session.gate
+            let table = TableTabState(object: SchemaObject(kind: .table, name: "t"))
+            table.load(session: fixture.session, catalog: SchemaCatalog(session: fixture.session))
+            // The rows wait first, then the columns.
+            for _ in 1...2 {
+                try await until { gate.queuedCount == 1 }
+                gate.stopWaiting()
+            }
+            fixture.held.release()
+            try await fixture.running.value
+            #expect(!table.canEdit)
+
+            table.reload(session: fixture.session)
+            try await until { await table.canEdit }
+        }
+    }
+
+    @Test func aResultWhoseWaitWasStoppedCanStillBecomeEditable() async throws {
+        try await withImport { fixture in
+            let gate = fixture.session.gate
+            let catalog = SchemaCatalog(session: fixture.session)
+            let buffer = ResultBuffer()
+            buffer.consume(AsyncThrowingStream { continuation in
+                continuation.yield(.columns([ColumnMeta(name: "id", declaredType: "int")]))
+                continuation.yield(.rows([[.int(1)]]))
+                continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
+                continuation.finish()
+            })
+            let editing = ResultEditState()
+            func resolve() async {
+                await editing.resolve(
+                    sql: "SELECT * FROM t", buffer: buffer, objects: [SchemaObject(kind: .table, name: "t")],
+                    catalog: catalog
+                )
+            }
+            let first = Task { await resolve() }
+            try await until { gate.queuedCount == 1 }
+            gate.stopWaiting()
+            await first.value
+            #expect(!editing.canEdit)
+            #expect(editing.readOnlyReason != nil)
+
+            fixture.held.release()
+            await resolve()
+            #expect(editing.canEdit)
+            #expect(editing.readOnlyReason == nil)
         }
     }
 
