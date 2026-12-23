@@ -77,4 +77,28 @@ struct MySQLLargeResultLiveTests {
             #expect(rows == 50_000)
         }
     }
+
+    /// A disconnect while a result waits for its reader. Over TLS, MySQLNIO
+    /// stops the process when a prepared statement ends while the connection
+    /// closes, and the rows of this one that the server has already sent
+    /// would end it then.
+    @Test(arguments: TestServer.mysqlFamily, [TLSMode.prefer, .disable])
+    func closingAStalledConnectionEndsItsStatementFirst(server: TestServer, tlsMode: TLSMode) async throws {
+        let loop = MultiThreadedEventLoopGroup.singleton.next()
+        try await withConnection(to: server, tlsMode, on: loop) { connection in
+            do {
+                for try await event in connection.execute(Self.manyRows + " LIMIT 40000") {
+                    guard case .rows = event, await !connection.connectionClosedForTesting else { continue }
+                    try await within {
+                        while await !connection.isReadGateShutForTesting {
+                            try await Task.sleep(nanoseconds: 2_000_000)
+                        }
+                    }
+                    try await within { await connection.close() }
+                }
+            } catch DriverError.cancelled {
+                // The KILL can also come after the last row was sent.
+            }
+        }
+    }
 }

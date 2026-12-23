@@ -57,8 +57,9 @@ struct MySQLLargeResultTests {
         var failure: (any Error)?
         do { try await body(fixture, connection) } catch { failure = error }
         try await stub.stop()
-        // Takes the connection's turn, so every statement has ended.
-        for try await _ in connection.execute("SELECT short_statement") {}
+        // Takes the connection's turn, so every statement has ended. It fails
+        // when `body` closed the connection.
+        _ = await Task { for try await _ in connection.execute("SELECT short_statement") {} }.result
         await connection.close()
         try await group.shutdownGracefully()
         if let failure { throw failure }
@@ -185,6 +186,24 @@ struct MySQLLargeResultTests {
             } catch DriverError.cancelled {}
             #expect(reader.ids.count < 200_000)
             #expect(try await connection.currentDatabase() == "berry")
+        }
+    }
+
+    /// A disconnect ends the statement before the connection closes, whether
+    /// or not the reader takes another row. MySQLNIO stops a debug build
+    /// when the connection closes first.
+    @Test func closingAStalledConnectionEndsItsStatementFirst() async throws {
+        try await withFixture(rows: 200_000) { fixture, connection in
+            let reader = try await stall(connection)
+            try await within { await connection.close() }
+
+            let seen = try await fixture.stub.observed()
+            #expect(seen.killed == 1)
+            #expect(seen.statementsClosed == 1)
+            do {
+                try await within { try await reader.takeRest() }
+                Issue.record("the statement was not cancelled")
+            } catch DriverError.cancelled {}
         }
     }
 

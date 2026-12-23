@@ -43,6 +43,10 @@ final class ReadGate: ChannelDuplexHandler, @unchecked Sendable {
     private var owed = 0
     private var timer: RepeatedTask?
 
+    /// Whether the gate has shut since the last `reset()`: the result under
+    /// way is larger than its reader has kept up with.
+    var hasShut: Bool { timer != nil }
+
     func handlerAdded(context: ChannelHandlerContext) { self.context = context }
 
     func handlerRemoved(context: ChannelHandlerContext) {

@@ -1165,9 +1165,14 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// can no longer be written, `MySQLConnectionHandler.errorCaught` takes
     /// the statement off the queue, and `handleCommandState` takes it off
     /// once more (observed with MySQL 8.4.13).
+    ///
+    /// A result that waits for its reader is cancelled here for the same
+    /// reason: the rows already sent would be read during the close and end
+    /// the statement then.
     public func close() async {
         guard !isClosed else { return }
         isClosed = true
+        if await (try? loop.submit({ [readGate] in readGate.hasShut }).get()) ?? false { cancelCurrentQuery() }
         await cancelBox.cancelSettled(within: Self.closeWaitsForCancel)
         cancelBox.markClosed()
         // A server's answer to the close comes after the rows it has sent.
