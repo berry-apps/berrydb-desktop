@@ -39,8 +39,11 @@
 #      publishes them. When deploy.sh fails, it has rewritten nothing in
 #      webapp/, because it checks the recorded files, the versions and the
 #      placeholders before it writes anything.
+#   7. every image under public/images/ is named by a page, a stylesheet or a
+#      site script. deploy.sh publishes the whole folder, so a forgotten
+#      capture stays readable on the site although nothing links to it.
 #   With --rebuild (needs `npm ci` in webapp/deploy first):
-#   7. rebuilding the stylesheet and the vendored scripts from package-lock.json
+#   8. rebuilding the stylesheet and the vendored scripts from package-lock.json
 #      reproduces the committed files byte for byte, so the stylesheet cannot
 #      fall behind a class added to a page.
 #
@@ -320,7 +323,16 @@ for f in deploy node_modules package.json package-lock.json tailwind.config.js; 
 done
 check "no build tooling is published" "" "$LEAKED"
 
-# ── 7. The committed build output is reproducible ─────────────────────────────
+# ── 7. No published image is unused ───────────────────────────────────────────
+UNUSED=""
+while IFS= read -r f; do
+    grep -qF "/public/images/${f##*/}" $(page_paths "$WEBAPP") $(stylesheets "$WEBAPP") $(site_scripts "$WEBAPP") \
+        || UNUSED="$UNUSED${UNUSED:+
+}${f#"$WEBAPP"/}"
+done < <(find "$WEBAPP/public/images" -type f ! -name '.DS_Store' 2>/dev/null | sort)
+check "every image under public/images is used by the site" "" "$UNUSED"
+
+# ── 8. The committed build output is reproducible ─────────────────────────────
 if [ "$REBUILD" -eq 1 ]; then
     if [ ! -d "$WEBAPP/deploy/node_modules" ]; then
         check "node_modules installed for --rebuild (run npm ci in webapp/deploy)" "present" "missing"
