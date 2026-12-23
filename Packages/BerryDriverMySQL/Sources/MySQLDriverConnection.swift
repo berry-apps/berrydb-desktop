@@ -892,11 +892,12 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// One KILL is not enough. MySQLNIO 1.10.0 sends each statement as a
     /// COM_STMT_PREPARE and, once that is answered, a COM_STMT_EXECUTE
     /// (`MySQLQueryCommand`). Between the two the server runs nothing and
-    /// lists the connection as idle, and a KILL during the prepare can end
-    /// nothing. A cancel that asked once let a statement run for 27 minutes
-    /// on MySQL 8.4.13. So this one asks again until the statement ends, the
-    /// connection closes, the second connection is lost or `cancelLimit`
-    /// passes.
+    /// lists the connection as idle (verified against MySQL 8.4.13, where a
+    /// cancel that asked once let the statement run on). During the prepare
+    /// the list already shows the text; whether a KILL sent then is noticed
+    /// is up to the server. So the cancel asks again until the statement
+    /// ends, the connection closes, the second connection is lost or
+    /// `cancelLimit` passes.
     ///
     /// A statement sent without the connection's turn, such as a catalog
     /// read, may wait behind the cancelled one in MySQLNIO's queue. A KILL

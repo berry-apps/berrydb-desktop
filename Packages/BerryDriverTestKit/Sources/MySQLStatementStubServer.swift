@@ -316,9 +316,10 @@ private final class StubSession: ChannelInboundHandler {
         guard let channel else { return }
         var buffer = channel.allocator.buffer(capacity: 256)
         for (index, payload) in payloads.enumerated() {
-            let length = payload.count
-            buffer.writeBytes([UInt8(length & 0xFF), UInt8(length >> 8 & 0xFF), UInt8(length >> 16 & 0xFF)])
-            buffer.writeInteger(sequence + UInt8(index))
+            // The length takes the low three bytes, the packet's number the
+            // fourth.
+            let number = UInt32(sequence) + UInt32(index)
+            buffer.writeInteger(UInt32(payload.count) | number << 24, endianness: .little)
             buffer.writeBytes(payload)
         }
         channel.writeAndFlush(buffer, promise: nil)

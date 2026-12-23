@@ -141,10 +141,14 @@ public final class MySQLExecuteRelay: @unchecked Sendable {
         guard stopped !== pair else { return }
         while pair.unread.count >= 4 {
             let header = [UInt8](pair.unread.prefix(4))
-            let length = 4 + Int(header[0]) + Int(header[1]) << 8 + Int(header[2]) << 16
+            let low = Int(header[0])
+            let middle = Int(header[1]) << 8
+            let high = Int(header[2]) << 16
+            let length = 4 + low + middle + high
             guard pair.unread.count >= length else { return }
             let packet = Data(pair.unread.prefix(length))
-            let command = header[3] == 0 && length > 4 ? packet[4] : nil
+            var command: UInt8?
+            if header[3] == 0, length > 4 { command = packet[4] }
             if command == 0x17, !released, stopped == nil {
                 stopped = pair
                 return
