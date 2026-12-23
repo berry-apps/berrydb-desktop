@@ -292,6 +292,14 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
                 let affected = dbcount(dbproc)
                 if affected >= 0 { totalAffected = (totalAffected ?? 0) + Int64(affected) }
             }
+            if let error = Self.lateFailure(dbproc) {
+                continuation.finish(throwing: reported(error))
+                return
+            }
+        }
+        if let error = Self.lateFailure(dbproc) {
+            continuation.finish(throwing: reported(error))
+            return
         }
 
         continuation.yield(.complete(QueryStats(
@@ -462,6 +470,16 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// read, so the first failure is the one reported.
     static func failure(_ dbproc: OpaquePointer) -> any Error {
         let error = currentError(dbproc)
+        return drainResults(dbproc) ? error : UnreadResults(reported: error)
+    }
+
+    /// The error of a statement that failed after sending its column
+    /// metadata, nil when there is none. DB-Library ends such a result like a
+    /// whole one, so this is asked after the rows, before the drain clears
+    /// it.
+    private static func lateFailure(_ dbproc: OpaquePointer) -> (any Error)? {
+        guard let message = SQLServerErrorBox.shared.takeServerError(dbproc: dbproc) else { return nil }
+        let error = DriverError.queryFailed(message: message, code: nil)
         return drainResults(dbproc) ? error : UnreadResults(reported: error)
     }
 
@@ -937,6 +955,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
                 continue rowLoop
             }
         }
+        if let error = lateFailure(dbproc) { throw error }
         // DB-Library requires the current command's results to be fully
         // consumed before issuing another.
         guard drainResults(dbproc) else { throw UnreadResults(reported: .notConnected) }

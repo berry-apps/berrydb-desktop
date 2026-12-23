@@ -123,6 +123,23 @@ final class SQLServerErrorBox: @unchecked Sendable {
     /// The noted messages each connection was sent since `clearNotes`.
     private var notes: [UInt: Set<Note>] = [:]
 
+    /// The first error the server sent each connection since the last
+    /// `clear(dbproc:)`. DB-Library reports a statement that fails after its
+    /// column metadata as complete, so this is all that tells such a result
+    /// from a whole one.
+    private var serverErrors: [UInt: String] = [:]
+
+    func recordServerError(dbproc: OpaquePointer, message: String) {
+        lock.lock(); defer { lock.unlock() }
+        let key = UInt(bitPattern: dbproc)
+        if serverErrors[key] == nil { serverErrors[key] = message }
+    }
+
+    func takeServerError(dbproc: OpaquePointer) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return serverErrors.removeValue(forKey: UInt(bitPattern: dbproc))
+    }
+
     func clearMostRecent() {
         lock.lock(); mostRecent = nil; lock.unlock()
     }
@@ -162,7 +179,9 @@ final class SQLServerErrorBox: @unchecked Sendable {
     }
 
     func clear(dbproc: OpaquePointer) {
-        lock.lock(); perConnection.removeValue(forKey: UInt(bitPattern: dbproc)); lock.unlock()
+        lock.lock(); defer { lock.unlock() }
+        perConnection.removeValue(forKey: UInt(bitPattern: dbproc))
+        serverErrors.removeValue(forKey: UInt(bitPattern: dbproc))
     }
 }
 
@@ -186,5 +205,10 @@ private let sqlServerMessageHandler: MHANDLEFUNC = { dbproc, msgno, msgstate, se
     guard severity > 0 else { return 0 }
     let message = msgtext.map { String(cString: $0) } ?? "Unknown FreeTDS message #\(msgno)"
     SQLServerErrorBox.shared.record(dbproc: dbproc, message: message, number: Int32(msgno))
+    // Up to 10 a message is a notice or a warning
+    // (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-error-severities).
+    if severity > 10, let dbproc {
+        SQLServerErrorBox.shared.recordServerError(dbproc: dbproc, message: message)
+    }
     return 0
 }
