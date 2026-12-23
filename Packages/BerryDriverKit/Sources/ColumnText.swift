@@ -40,8 +40,9 @@ public struct ColumnText: Sendable {
             return .number
         case "number", "n":
             return .unconvertedNumber
-        // MySQL stores the character codes of a string in a `bit` column, and
-        // PostgreSQL takes only a string for one, so its text decides.
+        // MySQL 8.4.13 stores the string '5' in a `bit(8)` column as 53, its
+        // character code, and PostgreSQL 16.16 refuses a number for a `bit`
+        // column. The type does not tell the two apart, so the text decides.
         case "", "any", "sql_variant", "bit", "null":
             return .unknown
         default:
