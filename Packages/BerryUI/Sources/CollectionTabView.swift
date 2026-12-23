@@ -11,7 +11,7 @@ struct CollectionTabView: View {
     @Bindable var state: CollectionTabState
     let session: DataSourceSession?
     let isProduction: Bool
-    let onWrite: ([DataSourceChangeSet]) async -> String?
+    let onWrite: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
 
     @State private var viewerTarget: DocumentTarget?
     @State private var showInsertSheet = false
@@ -32,13 +32,9 @@ struct CollectionTabView: View {
             DocumentCellViewerSheet(
                 title: state.ref.name,
                 document: target.document,
-                editable: target.editable,
+                kind: state.kind,
                 onSave: target.editable ? { edited in
-                    let patch = CollectionTabState.patch(from: edited, kind: state.kind)
-                    Task {
-                        writeError = await onWrite([.update(collection: state.ref.name, id: target.id, patch: patch)])
-                        state.run()
-                    }
+                    await state.save(edited, opened: target.document, write: onWrite)
                 } : nil
             )
         }
@@ -46,13 +42,8 @@ struct CollectionTabView: View {
             DocumentCellViewerSheet(
                 title: L("Insert Document"),
                 document: .object([]),
-                editable: true,
-                onSave: { doc in
-                    Task {
-                        writeError = await onWrite([.insert(collection: state.ref.name, document: doc)])
-                        state.run()
-                    }
-                }
+                kind: state.kind,
+                onSave: { document in await state.save(document, opened: nil, write: onWrite) }
             )
         }
     }
@@ -128,7 +119,11 @@ struct CollectionTabView: View {
                             )
                         }
                         guard !deletes.isEmpty else { return }
-                        writeError = await onWrite(deletes)
+                        if case .failed(let message) = await onWrite(deletes).outcome {
+                            writeError = message
+                        } else {
+                            writeError = nil
+                        }
                         state.run()
                     }
                 }

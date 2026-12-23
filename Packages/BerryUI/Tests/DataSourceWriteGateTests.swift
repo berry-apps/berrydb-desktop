@@ -27,7 +27,7 @@ struct DataSourceWriteGateTests {
 
         let batch = await DataSourceWriteGate.apply([insertAnn], on: session, presenter: prompter)
 
-        #expect(batch == DataSourceBatchOutcome(succeeded: 1, outcome: .succeeded))
+        #expect(batch == DataSourceBatchOutcome(succeeded: 1, affected: 1, outcome: .succeeded))
         #expect(prompter.levels == [.confirm(.writeOnProduction)])
         #expect(prompter.prompts.first?.operations.map(\.display) == [
             DataSourceCommandPreview.render(insertAnn, kind: .document),
@@ -80,7 +80,7 @@ struct DataSourceWriteGateTests {
 
         let batch = await DataSourceWriteGate.apply(changes, on: session, presenter: prompter)
 
-        #expect(batch == DataSourceBatchOutcome(succeeded: 3, outcome: .succeeded))
+        #expect(batch == DataSourceBatchOutcome(succeeded: 3, affected: 3, outcome: .succeeded))
         #expect(prompter.levels == [
             .typedConfirm(objectName: GateTestSessions.connectionName, reason: .batchOnProduction(count: 3)),
         ])
@@ -119,7 +119,7 @@ struct DataSourceWriteGateTests {
 
         let batch = await DataSourceWriteGate.apply([numbered(1), rejected, numbered(2)], on: session, presenter: nil)
 
-        #expect(batch == DataSourceBatchOutcome(succeeded: 1, outcome: .failed("rejected by the server")))
+        #expect(batch == DataSourceBatchOutcome(succeeded: 1, affected: 1, outcome: .failed("rejected by the server")))
         #expect(await connection.commands == commands([numbered(1)]))
     }
 

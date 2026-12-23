@@ -4516,10 +4516,19 @@ public final class WorkspaceViewModel {
     public func applyDataSourceWrite(
         _ changes: [DataSourceChangeSet], presenter: (any WritePrompter)? = QueryService.writePrompter
     ) async -> String? {
-        let batch = await applyDataSourceWrites(changes, presenter: presenter)
-        if batch.succeeded > 0 { refreshSchema() }
+        let batch = await applyCollectionWrites(changes, presenter: presenter)
         if case .failed(let message) = batch.outcome { return message }
         return nil
+    }
+
+    /// `applyDataSourceWrites` followed by a refresh of the sidebar, for a
+    /// tab that shows the documents of one collection.
+    func applyCollectionWrites(
+        _ changes: [DataSourceChangeSet], presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async -> DataSourceBatchOutcome {
+        let batch = await applyDataSourceWrites(changes, presenter: presenter)
+        if batch.succeeded > 0 { refreshSchema() }
+        return batch
     }
 
     /// One approval for all of `changes`, then each in order until one
@@ -4677,10 +4686,14 @@ public enum DataSourceWriteOutcome: Sendable, Equatable {
 /// stopped when not all did.
 public struct DataSourceBatchOutcome: Sendable, Equatable {
     public let succeeded: Int
+    /// The documents the changes matched. A change can succeed and match
+    /// none, when another client changed or deleted the document first.
+    public let affected: Int
     public let outcome: DataSourceWriteOutcome
 
-    public init(succeeded: Int, outcome: DataSourceWriteOutcome) {
+    public init(succeeded: Int, affected: Int = 0, outcome: DataSourceWriteOutcome) {
         self.succeeded = succeeded
+        self.affected = affected
         self.outcome = outcome
     }
 }

@@ -329,7 +329,7 @@ actor MongoWireClient {
             ("options", .object([("skipEmptyExchange", .bool(true))])),
         ]), database: authDatabase)
 
-        guard case .int(let conversationId)? = startReply["conversationId"],
+        guard let conversationId = startReply["conversationId"]?.integer,
               case .binary(let payload1)? = startReply["payload"] else {
             throw DataSourceError.connectionFailed("Malformed saslStart reply")
         }
@@ -432,10 +432,10 @@ actor MongoWireClient {
 
     private static func checkOK(_ reply: BerryDocument) throws {
         let ok: Double?
-        switch reply["ok"] {
-        case .double(let d)?: ok = d
-        case .int(let i)?: ok = Double(i)
-        default: ok = nil
+        if case .double(let value)? = reply["ok"] {
+            ok = value
+        } else {
+            ok = reply["ok"]?.integer.map(Double.init)
         }
         guard ok == 1.0 else {
             var message = "Command failed"
@@ -531,9 +531,7 @@ actor MongoWireClient {
         } else {
             batchDocs = []
         }
-        var cursorID: Int64 = 0
-        if case .int(let id)? = cursor["id"] { cursorID = id }
-        return CursorPage(documents: batchDocs, cursorID: cursorID)
+        return CursorPage(documents: batchDocs, cursorID: cursor["id"]?.integer ?? 0)
     }
 
  // MARK: - Write
@@ -558,9 +556,28 @@ actor MongoWireClient {
             ("insert", .string(collection)),
             ("documents", .array([.object(docFields)])),
         ]), database: database)
-        var n = 0
-        if case .int(let count)? = reply["n"] { n = Int(count) }
-        return (n, insertedID)
+        return (try Self.writtenCount(reply), insertedID)
+    }
+
+    /// How many documents a write command matched or wrote. The server
+    /// answers `ok: 1` also when it refused a document, for instance for a
+    /// duplicate `_id` or a failed validation, and says why in `writeErrors`
+    /// (https://www.mongodb.com/docs/manual/reference/command/insert/#output).
+    /// With a `writeConcernError` the write was applied, but a change of
+    /// primary can still undo it, so it is not reported as done either.
+    private static func writtenCount(_ reply: BerryDocument) throws -> Int {
+        if case .array(let errors)? = reply["writeErrors"], let first = errors.first {
+            guard case .string(let message)? = first["errmsg"] else {
+                throw DataSourceError.queryFailed("The server refused the write")
+            }
+            throw DataSourceError.queryFailed(message)
+        }
+        if let error = reply["writeConcernError"] {
+            var message = "The write was applied, but the server did not confirm that it will be kept"
+            if case .string(let reason)? = error["errmsg"] { message += ": \(reason)" }
+            throw DataSourceError.queryFailed(message)
+        }
+        return Int(reply["n"]?.integer ?? 0)
     }
 
     func update(database: String, collection: String, filter: BerryDocument, update: BerryDocument, multi: Bool) async throws -> Int {
@@ -568,8 +585,7 @@ actor MongoWireClient {
             ("update", .string(collection)),
             ("updates", .array([.object([("q", filter), ("u", update), ("multi", .bool(multi))])])),
         ]), database: database)
-        if case .int(let n)? = reply["n"] { return Int(n) }
-        return 0
+        return try Self.writtenCount(reply)
     }
 
     func delete(database: String, collection: String, filter: BerryDocument, multi: Bool) async throws -> Int {
@@ -577,8 +593,7 @@ actor MongoWireClient {
             ("delete", .string(collection)),
             ("deletes", .array([.object([("q", filter), ("limit", .int(multi ? 0 : 1))])])),
         ]), database: database)
-        if case .int(let n)? = reply["n"] { return Int(n) }
-        return 0
+        return try Self.writtenCount(reply)
     }
 
     func drop(database: String, collection: String) async throws {

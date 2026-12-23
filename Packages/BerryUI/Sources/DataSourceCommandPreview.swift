@@ -4,8 +4,9 @@ import Foundation
 /// Native-command preview for a `DataSourceChangeSet` (sibling,
 /// — shown before every write via
 /// `WorkspaceViewModel.applyDataSourceWrite`, same "preview then apply" rule
-/// as SQL's `ChangeSet.statements()`. Pseudo-mongosh for Mongo; the literal
-/// REST method/path/JSON body for Qdrant.
+/// as SQL's `ChangeSet.statements()`. Pseudo-mongosh for Mongo, with values in
+/// Extended JSON so that a date is told from a string and fields stand in the
+/// order they are sent; the literal REST method/path/JSON body for Qdrant.
 public enum DataSourceCommandPreview {
     public static func render(_ change: DataSourceChangeSet, kind: DataSourceKind) -> String {
         switch kind {
@@ -31,31 +32,31 @@ public enum DataSourceCommandPreview {
     /// An aggregation as the mongosh command it maps to, shown in the
     /// confirmation of a pipeline that writes.
     public static func renderAggregate(collection: String, pipeline: [BerryDocument]) -> String {
-        "db.\(collection).aggregate(\(json(.array(pipeline))))"
+        "db.\(collection).aggregate(\(ExtendedJSON.text(.array(pipeline))))"
     }
 
     private static func mongo(_ change: DataSourceChangeSet) -> String {
         switch change {
         case .insert(let collection, let document):
-            return "db.\(collection).insertOne(\(json(document)))"
+            return "db.\(collection).insertOne(\(ExtendedJSON.text(document)))"
         case .update(let collection, let id, let patch):
-            return "db.\(collection).updateOne({ _id: \(json(id)) }, { $set: \(json(patch)) })"
+            return "db.\(collection).updateOne({ _id: \(ExtendedJSON.text(id)) }, { $set: \(ExtendedJSON.text(patch)) })"
         case .delete(let collection, let id):
             if DataSourceDangerGuard.isUnfiltered(change) {
                 return "db.\(collection).deleteMany({})"
             }
-            return "db.\(collection).deleteOne({ _id: \(json(id)) })"
+            return "db.\(collection).deleteOne({ _id: \(ExtendedJSON.text(id)) })"
         case .updateByFilter(let collection, let filter, let update, let multi):
-            return "db.\(collection).\(multi ? "updateMany" : "updateOne")(\(json(filter)), \(json(update)))"
+            return "db.\(collection).\(multi ? "updateMany" : "updateOne")(\(ExtendedJSON.text(filter)), \(ExtendedJSON.text(update)))"
         case .deleteByFilter(let collection, let filter, let multi):
-            return "db.\(collection).\(multi ? "deleteMany" : "deleteOne")(\(json(filter)))"
+            return "db.\(collection).\(multi ? "deleteMany" : "deleteOne")(\(ExtendedJSON.text(filter)))"
         case .dropCollection(let collection):
             return "db.\(collection).drop()"
         case .createIndex(let collection, let keys, let options):
             if let options {
-                return "db.\(collection).createIndex(\(json(keys)), \(json(options)))"
+                return "db.\(collection).createIndex(\(ExtendedJSON.text(keys)), \(ExtendedJSON.text(options)))"
             }
-            return "db.\(collection).createIndex(\(json(keys)))"
+            return "db.\(collection).createIndex(\(ExtendedJSON.text(keys)))"
         case .dropIndex(let collection, let indexName):
             return "db.\(collection).dropIndex(\"\(indexName)\")"
         case .renameCollection(let collection, let newName):

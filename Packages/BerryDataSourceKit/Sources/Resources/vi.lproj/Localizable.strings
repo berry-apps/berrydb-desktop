@@ -6,3 +6,14 @@
 "Query cancelled" = "Đã hủy truy vấn";
 "Not connected" = "Chưa kết nối";
 "Unsupported: %@" = "Không hỗ trợ: %@";
+
+/* Editing a MongoDB document as text */
+"Line %lld is not valid JSON. Check its quotes, commas and brackets." = "Dòng %lld không phải JSON hợp lệ. Hãy kiểm tra dấu nháy, dấu phẩy và dấu ngoặc ở dòng đó.";
+"The document is nested too deeply." = "Document lồng nhau quá nhiều cấp.";
+"Write one document, starting with { and ending with }." = "Hãy viết một document, bắt đầu bằng { và kết thúc bằng }.";
+"“%@” does not hold a valid date. Write it like %@." = "“%1$@” không phải ngày giờ hợp lệ. Hãy viết dạng %2$@.";
+"“%@” does not hold a valid ObjectId. Write its 24 digits, 0–9 and a–f, like %@." = "“%1$@” không phải ObjectId hợp lệ. Hãy viết đủ 24 chữ số, gồm 0–9 và a–f, dạng %2$@.";
+"“%@” does not hold a valid %@ value. Write it like %@." = "“%1$@” không phải giá trị %2$@ hợp lệ. Hãy viết dạng %3$@.";
+"“%@” is not a MongoDB type. Write a date like %@ and an ObjectId like %@." = "“%1$@” không phải kiểu dữ liệu của MongoDB. Hãy viết ngày giờ dạng %2$@ và ObjectId dạng %3$@.";
+"A field name cannot hold a null character." = "Tên trường không được chứa ký tự null.";
+"The _id of a document cannot change. Put it back, or insert a new document." = "Không thể đổi _id của document. Hãy trả lại giá trị cũ hoặc thêm một document mới.";

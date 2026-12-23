@@ -155,16 +155,54 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         }
     }
 
+    /// Writes what a person typed in the document sheet: `edited` as a new
+    /// document, or as the new state of `opened`. Nil when there is nothing
+    /// more to do; otherwise why the document was not saved.
+    func save(
+        _ edited: BerryDocument, opened: BerryDocument?,
+        write: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
+    ) async -> String? {
+        let change: DataSourceChangeSet
+        do {
+            guard let changed = try self.change(to: edited, from: opened) else { return nil }
+            change = changed
+        } catch {
+            return error.localizedDescription
+        }
+        let batch = await write([change])
+        switch batch.outcome {
+        case .cancelled:
+            return WriteNotApprovedError().localizedDescription
+        case .failed(let message):
+            return message
+        case .succeeded:
+            run()
+            guard kind == .document, opened != nil, batch.affected == 0 else { return nil }
+            return L("This document was changed or deleted on the server after you opened it, so nothing was saved. Copy the part you edited, close this window and open the document again. Pasting the whole text back would undo the other change.")
+        }
+    }
+
+    /// Nil when a MongoDB document was not changed.
+    private func change(to edited: BerryDocument, from opened: BerryDocument?) throws -> DataSourceChangeSet? {
+        guard let opened else { return .insert(collection: ref.name, document: edited) }
+        if kind == .document {
+            return try MongoDocumentEdit.change(collection: ref.name, opened: opened, edited: edited)
+        }
+        return .update(
+            collection: ref.name, id: Self.id(of: opened, kind: kind), patch: Self.patch(from: edited, kind: kind)
+        )
+    }
+
     /// Builds an `.update` patch from a fully-edited document, stripping
-    /// fields the write model doesn't accept as part of a patch: Mongo's
-    /// immutable `_id`, and Qdrant's server-computed `score` (present on
-    /// search results, never settable — `QdrantConnection.update` only reads
-    /// `vector`/`payload`).
+    /// fields the write model doesn't accept as part of a patch, such as
+    /// Qdrant's server-computed `score` (present on search results, never
+    /// settable — `QdrantConnection.update` only reads `vector`/`payload`).
+    /// A MongoDB edit is a `MongoDocumentEdit` instead.
     static func patch(from edited: BerryDocument, kind: DataSourceKind) -> BerryDocument {
         guard case .object(let fields) = edited else { return edited }
         switch kind {
         case .document:
-            return .object(fields.filter { $0.0 != "_id" })
+            return edited
         case .vector:
             return .object(fields.filter { $0.0 != "id" && $0.0 != "score" })
         case .search:
