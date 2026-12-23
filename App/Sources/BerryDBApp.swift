@@ -311,6 +311,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Each workspace's schema harvest passes stop and their catalog and
     /// read-only connections, one of each per open session, close alongside.
     ///
+    /// An AI turn still answering is stopped on the server too, which would
+    /// otherwise go on charging for it until it noticed the closed connection.
+    ///
     /// Bounded at 3s: quitting the app must never hang if an external driver
     /// connection close takes longer than expected. Whichever finishes first wins;
     /// any uncompleted cleanup is abandoned as the process terminates.
@@ -336,7 +339,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     async let catalogs: Void = WorkspaceViewModel.closeAllMetadataConnections()
                     async let readOnly: Void = WorkspaceViewModel.closeAllReadOnlyConnections()
                     async let relaySessions: Void = Self.stop(relay)
-                    _ = await (sessions, catalogs, readOnly, relaySessions)
+                    async let turns: Void = AIPanelController.stopRunningTurns()
+                    _ = await (sessions, catalogs, readOnly, relaySessions, turns)
                 }
                 group.addTask { try? await Task.sleep(nanoseconds: 3_000_000_000) }
                 await group.next()

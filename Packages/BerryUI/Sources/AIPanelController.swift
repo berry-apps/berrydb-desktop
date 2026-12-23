@@ -617,6 +617,8 @@ public final class AIPanelController {
     private var session: Session?
     public private(set) var dataSourceSession: DataSourceSession?
     public private(set) var aiSession: AISession?
+    /// The session of the latest command palette query, while it runs.
+    @ObservationIgnored private weak var paletteSession: AISession?
     private var executor: QueryToolExecutor?
 
     /// Local chat history and sqlite-vec RAG, on a connection independent of
@@ -667,24 +669,41 @@ public final class AIPanelController {
         }
     }
 
-    /// New chat: clear the panel and start a fresh thread.
-    public func newChat() {
-        guard aiSession?.canChangeThread ?? true else { return }
+    /// New chat: clear the panel and start a fresh thread. A turn in progress
+    /// is stopped first.
+    public func newChat() async {
+        guard await leaveThread() else { return }
         aiSession?.startNewThread()
-        Task { await refreshThreads() }
+        await refreshThreads()
     }
 
-    /// Open a saved conversation by id.
+    /// Open a saved conversation by id. A turn in progress is stopped first,
+    /// unless it is in that conversation.
     public func openThread(_ id: String) async {
-        guard aiSession?.canChangeThread ?? true else { return }
+        if isTurnInProgress, aiSession?.currentThreadID == id { return }
+        guard await leaveThread() else { return }
         await aiSession?.openThread(id)
     }
 
-    /// Delete a saved conversation, then refresh the list.
+    /// Delete a saved conversation, then refresh the list. A turn in progress
+    /// in it is stopped first; one in another conversation goes on.
     public func deleteThread(_ id: String) async {
-        guard aiSession?.canChangeThread ?? true else { return }
+        if aiSession?.currentThreadID == id {
+            guard await leaveThread() else { return }
+        }
         await aiSession?.deleteThread(id)
         await refreshThreads()
+    }
+
+    /// Stops a turn in progress and waits until what it answered is saved, so
+    /// the thread can change. False while a question or a report review waits
+    /// for the user, who answers or cancels it there.
+    private func leaveThread() async -> Bool {
+        guard let aiSession else { return true }
+        guard aiSession.canLeaveThread else { return false }
+        aiSession.stopTurn()
+        await aiSession.turnSaved()
+        return aiSession.canChangeThread
     }
 
  /// Persisted per-connection AI preferences (+ consent).
@@ -963,8 +982,10 @@ public final class AIPanelController {
     public var isInteractionResolving: Bool {
         isResolvingLocally || (aiSession?.isInteractionResolving ?? false)
     }
-    public var canChangeThread: Bool {
-        aiSession?.canChangeThread ?? true
+    /// Whether another conversation can be shown now, once a turn in progress
+    /// is stopped.
+    public var canLeaveThread: Bool {
+        aiSession?.canLeaveThread ?? true
     }
     /// Messages typed while a turn/interaction was still in flight — queued,
     /// not lost, and run automatically as each earlier one finishes.
@@ -1201,15 +1222,12 @@ public final class AIPanelController {
             return
         }
 
+        // The turn's tools belong to the previous connection, and its answer
+        // would be written into a session no panel shows any more.
+        aiSession?.stopTurn()
+        paletteSession?.stopTurn()
         // Abandon any approval left pending on the previous connection.
-        approvalTimeoutTask?.cancel()
-        approvalTimeoutTask = nil
-        approvalContinuation?.resume(returning: .declined)
-        approvalContinuation = nil
-        pendingApproval = nil
-        mcpApprovalContinuation?.resume(returning: false)
-        mcpApprovalContinuation = nil
-        pendingMCPApproval = nil
+        abandonApprovals()
 
         self.session = session
         self.dataSourceSession = dataSourceSession
@@ -1447,6 +1465,7 @@ public final class AIPanelController {
     /// doc). This is what lets "impact of dropping X"/"optimize this
  /// table"/"show slow queries" actually investigate
     /// instead of only opening a blank panel.
+    /// Cancelling the task that awaits this stops the turn.
     /// Runs as its own `AISession`/thread rather than the panel's main one,
     /// so it costs the same as one ordinary chat turn (per the doc) without
     /// splicing routing exchanges into the user's actual conversation
@@ -1508,6 +1527,8 @@ public final class AIPanelController {
             transport: transport, executor: router,
             dialect: dialect, schemaDigest: "command-palette", store: store
         )
+        routingSession.onTurnStopped = { [weak self] in self?.refreshBalance(afterStop: $0) }
+        paletteSession = routingSession
         if route == .onDevice {
             await routingSession.sendLocal(text, provider: makeOnDeviceProvider())
         } else {
@@ -1861,7 +1882,7 @@ public final class AIPanelController {
     /// Keeps the balance right for every completed turn of `session`, the
     /// queued and resumed ones included: the turn's own price is taken off at
     /// once, and the server's figures replace it when the turn's stream has
-    /// ended.
+    /// ended. A stopped turn has no price here, only the server's figures.
     func refreshBalance(afterTurnsOf session: AISession) {
         session.onAnswerCompleted = { [weak self] sellMicros in
             guard let self else { return }
@@ -1883,12 +1904,66 @@ public final class AIPanelController {
                 await self?.refreshBalance(force: true)
             }
         }
+        session.onTurnStopped = { [weak self] in self?.turnStopped($0) }
     }
 
-    /// Stops reading the stream of a completed turn once the panel is closed.
-    /// The balance is still refreshed.
+    // MARK: - Stopping a turn
+
+    /// The Stop button: ends the answer now and has the server stop the turn.
+    public func stopTurn() {
+        aiSession?.stopTurn()
+    }
+
+    private func turnStopped(_ turn: AIStoppedTurn) {
+        // Nothing waits for the answer to these any more.
+        abandonApprovals()
+        if !turn.unsentMessages.isEmpty {
+            draft = (turn.unsentMessages + [draft]).filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+        refreshBalance(afterStop: turn)
+    }
+
+    /// The server charges what a stopped turn used until then, and books it
+    /// after the stream is closed, without telling the price.
+    private func refreshBalance(afterStop turn: AIStoppedTurn) {
+        guard let streamClosed = turn.streamClosed else { return }
+        completedTurnRefresh?.cancel()
+        completedTurnRefresh = Task { [weak self, turnBooked] in
+            await streamClosed.value
+            await turnBooked()
+            guard !Task.isCancelled else { return }
+            await self?.refreshBalance(force: true)
+        }
+    }
+
+    private func abandonApprovals() {
+        approvalTimeoutTask?.cancel()
+        approvalTimeoutTask = nil
+        approvalContinuation?.resume(returning: .declined)
+        approvalContinuation = nil
+        pendingApproval = nil
+        mcpApprovalContinuation?.resume(returning: false)
+        mcpApprovalContinuation = nil
+        pendingMCPApproval = nil
+    }
+
+    /// Stops the turn that nobody can see any more, and the reading of a
+    /// completed turn's stream. The balance is still refreshed.
     func panelClosed() {
+        aiSession?.stopTurn()
         aiSession?.stopReadingCompletedStream()
+    }
+
+    /// The window closed: nothing it started may go on.
+    func workspaceClosed() {
+        panelClosed()
+        paletteSession?.stopTurn()
+    }
+
+    /// Stops the running turns of every window. Returns once the server was
+    /// asked to stop them, or did not answer in time.
+    public static func stopRunningTurns() async {
+        await AISession.stopRunningTurns()
     }
 
     /// Returns once every finished turn is saved, whichever window it ran in.

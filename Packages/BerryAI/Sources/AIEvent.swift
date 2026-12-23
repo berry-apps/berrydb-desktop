@@ -338,6 +338,9 @@ public enum AIEvent: Equatable, Sendable {
     /// for a sub-agent's, and from a gateway that predates the field.
     case complete(totalTokens: Int, sellMicros: Int? = nil)
     case error(code: String, message: String)
+    /// The turn was stopped before its answer was complete. The gateway sends
+    /// it as an `error` event, but it is the outcome the user asked for.
+    case turnCancelled
 
     /// Short case name for `DiagnosticLog`. Deliberately not
     /// `String(describing:)`, which renders the whole associated payload —
@@ -360,6 +363,7 @@ public enum AIEvent: Equatable, Sendable {
         case .protocolError: return "protocol_error"
         case .complete: return "message.complete"
         case .error: return "error"
+        case .turnCancelled: return "turn_cancelled"
         }
     }
 
@@ -640,8 +644,10 @@ public enum AIEvent: Equatable, Sendable {
                 sellMicros: (object?["sell_micros"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
             )
         case "error":
+            let code = object?["code"] as? String ?? "unknown"
+            if code == "turn_cancelled" { return .turnCancelled }
             return .error(
-                code: object?["code"] as? String ?? "unknown",
+                code: code,
                 message: object?["message"] as? String ?? ""
             )
         default:

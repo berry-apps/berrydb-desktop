@@ -11,6 +11,7 @@
 "Comment" = "Ghi chú";
 "Stats not available" = "Không có dữ liệu thống kê";
 "Stop" = "Dừng";
+"Stopped" = "Đã dừng";
 "Disconnect" = "Ngắt kết nối";
 "Connections" = "Kết nối";
 "No connections yet — press ＋" = "Chưa có kết nối nào — bấm ＋";
@@ -770,7 +771,6 @@
 "Conversation history" = "Lịch sử hội thoại";
 "No saved conversations" = "Chưa có hội thoại nào được lưu";
 "Delete conversation" = "Xóa hội thoại";
-"The assistant is replying — wait for it to finish to open another conversation." = "Trợ lý đang trả lời — đợi xong để mở hội thoại khác.";
 
 // Qdrant query tab (feature/03)
 "Form" = "Form";

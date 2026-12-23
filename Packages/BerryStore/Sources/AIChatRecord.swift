@@ -78,6 +78,11 @@ public struct AIMessageRecord: Codable, Sendable, Equatable, FetchableRecord, Pe
     /// and part of the context of a later cloud turn in the same thread.
     public static let onDeviceMarker = "local:on-device"
 
+    /// `toolCalls` value of an answer whose turn was stopped before it was
+    /// complete, so that the conversation still says so after it was closed.
+    /// The answer is ordinary conversation otherwise.
+    public static let stoppedMarker = "local:stopped"
+
     public init(
         id: UUID = UUID(), threadID: UUID, seq: Int, role: String, content: String,
         toolCalls: String? = nil, toolCallID: String? = nil, createdAt: Date, artifactsJSON: String? = nil,

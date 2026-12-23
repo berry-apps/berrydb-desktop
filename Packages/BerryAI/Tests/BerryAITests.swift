@@ -415,6 +415,12 @@ private func submissionProofFixture(
             == .complete(totalTokens: 42), "a price below zero would add credit"
     )
     #expect(AIEvent.decode(event: "error", data: Data(#"{"code":"quota_exceeded","message":"over limit"}"#.utf8)) == .error(code: "quota_exceeded", message: "over limit"))
+    #expect(
+        AIEvent.decode(event: "error", data: Data(
+            #"{"code":"turn_cancelled","message":"The answer was stopped.","sell_micros":120,"estimated":true}"#.utf8
+        )) == .turnCancelled
+    )
+    #expect(AIEvent.decode(event: "error", data: Data(#"{"code":"turn_budget_exhausted","message":"cap"}"#.utf8)) == .error(code: "turn_budget_exhausted", message: "cap"))
 }
 
 /// Task 13: the backend now sends round/segment_id/provisional additively
