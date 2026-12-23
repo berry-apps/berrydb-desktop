@@ -45,6 +45,10 @@ struct PostgresPlanTree {
     private(set) var nodes: [Node] = []
     private(set) var attributes: [PlanAttribute] = []
     private(set) var executionTime: Double?
+    /// By step.
+    private(set) var mentions: [PostgresPlanMentions] = []
+    /// By step, the position after the last one below it.
+    private(set) var ends: [Int] = []
 
     init(_ json: OrderedJSON) throws(PlanReadFailure) {
         guard json.parts[0].kind == .array else { throw .notWellFormed }
@@ -69,6 +73,10 @@ struct PostgresPlanTree {
         // Counted apart from the walk, so that a step in a place this reader
         // does not look at is noticed instead of missing without a word.
         guard json.parts.count(where: { $0.name == "Node Type" }) == steps.count else { throw .stepsLost }
+        ends = steps.map { $0.id + 1 }
+        for step in steps.reversed() {
+            if let parent = step.parent { ends[parent] = max(ends[parent], ends[step.id]) }
+        }
     }
 
     private mutating func readSteps(from root: Int, of json: OrderedJSON) throws(PlanReadFailure) {
@@ -94,6 +102,7 @@ struct PostgresPlanTree {
                 attributes: attributes, hasStepsBelow: !below.isEmpty
             ))
             nodes.append(Node(type: type))
+            mentions.append(PostgresPlanMentions(attributes))
             if let parent { nodes[parent].children.append(id) }
             for child in below.reversed() { waiting.append((child, id)) }
         }
@@ -289,25 +298,11 @@ extension PostgresPlanTree {
     /// memory, instead of again for every row of `parent`.
     func isHashed(_ id: Int, in parent: Int) -> Bool {
         guard case .expression(let name) = steps[id].role else { return false }
-        return steps[parent].attributes.contains { $0.values.contains { $0.names("hashed " + Self.shortName(name)) } }
+        return mentions[parent].all.contains("hashed " + Self.shortName(name))
     }
 
     /// `SubPlan 1 (returns $1)` is called `SubPlan 1` where it is used.
     static func shortName(_ name: String) -> String {
         name.range(of: " (returns ").map { String(name[..<$0.lowerBound]) } ?? name
-    }
-}
-
-extension String {
-    /// Whether `name` occurs, and not only as the start of a longer one.
-    func names(_ name: String) -> Bool {
-        var rest = self[...]
-        while let range = rest.range(of: name) {
-            guard let next = rest[range.upperBound...].first, next.isLetter || next.isNumber || next == "_" else {
-                return true
-            }
-            rest = rest[range.upperBound...]
-        }
-        return false
     }
 }

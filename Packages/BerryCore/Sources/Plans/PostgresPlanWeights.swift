@@ -54,11 +54,7 @@ extension PostgresPlanTree {
             // A value in the output is worked out for each row that is given.
             // One in a condition is for each row that is looked at, a number
             // the plan does not have.
-            let short = Self.shortName(name)
-            let isOnlyInOutput = steps[parent].attributes.allSatisfy { attribute in
-                attribute.name == "Output" || !attribute.values.contains { $0.names(short) }
-            }
-            guard isOnlyInOutput, let rows = steps[parent].estimate?.rows else {
+            guard !mentions[parent].outsideOutput.contains(Self.shortName(name)), let rows = steps[parent].estimate?.rows else {
                 return [PlanCharge(payer: parent, amount: estimate.cost, certainty: .remainder)]
             }
             return [PlanCharge(payer: parent, amount: estimate.cost * max(1, rows), certainty: .estimated)]
@@ -150,6 +146,10 @@ extension PostgresPlanTree {
 
     private func timeCharges(_ times: [Double]) -> [[PlanCharge]] {
         let readersByBuilder = readersOfSharedResults()
+        var users: [String: [Int]] = [:]
+        for id in steps.indices {
+            for name in mentions[id].all { users[name, default: []].append(id) }
+        }
         return steps.indices.map { id in
             guard let parent = steps[id].parent else { return [] }
             switch steps[id].role {
@@ -164,7 +164,7 @@ extension PostgresPlanTree {
                         certainty: readers.count == 1 ? .exact : .estimated
                     )
                 }
-            case .valueBefore(let name): return [chargeForValue(id, named: name, of: parent, times)]
+            case .valueBefore(let name): return [chargeForValue(id, named: name, of: parent, users, times)]
             case .child, .outer, .inner, .expression:
                 let isAverage = steps[parent].operation == .gather
                     && (steps[id].measured?.runs ?? 0) > (steps[parent].measured?.runs ?? 0)
@@ -174,10 +174,11 @@ extension PostgresPlanTree {
     }
 
     /// By the step that builds a shared result, the steps that read it.
-    private func readersOfSharedResults() -> [Int: [Int]] {
-        var builders: [String: [Int]] = [:]
+    func readersOfSharedResults() -> [Int: [Int]] {
+        /// By name and the step above.
+        var builders: [String: [Int: Int]] = [:]
         for step in steps {
-            if case .sharedResult(let name) = step.role { builders[name, default: []].append(step.id) }
+            if case .sharedResult(let name) = step.role, let parent = step.parent { builders[name, default: [:]][parent] = step.id }
         }
         var readers: [Int: [Int]] = [:]
         for step in steps where nodes[step.id].type == "CTE Scan" {
@@ -186,7 +187,7 @@ extension PostgresPlanTree {
             // one counts.
             var above = step.parent
             while let owner = above {
-                if let builder = candidates.first(where: { steps[$0].parent == owner && $0 < step.id }) {
+                if let builder = candidates[owner], builder < step.id {
                     readers[builder, default: []].append(step.id)
                     break
                 }
@@ -199,37 +200,25 @@ extension PostgresPlanTree {
     /// A value is worked out when a step first asks for it, and that step's
     /// time contains it. The plan lists it below the step at the top of its
     /// query.
-    private func chargeForValue(_ id: Int, named name: String, of owner: Int, _ times: [Double]) -> PlanCharge {
-        let names = Self.namesOfValue(name)
+    private func chargeForValue(
+        _ id: Int, named name: String, of owner: Int, _ users: [String: [Int]], _ times: [Double]
+    ) -> PlanCharge {
         // The steps of a subtree follow each other.
-        let inside = steps[(owner + 1)...].prefix { $0.depth > steps[owner].depth }
-        let users = inside.filter { step in
-            times[step.id] >= times[id] && !isPart(step.id, of: id)
-                && step.attributes.contains { attribute in
-                    attribute.values.contains { value in names.contains { value.names($0) } }
-                }
+        let users = Self.namesOfValue(name).flatMap { users[$0] ?? [] }.filter { user in
+            user > owner && user < ends[owner] && !(id..<ends[id]).contains(user) && times[user] >= times[id]
         }
         // A step above the user can mention the value because it passes it
         // on, and its time is longer.
-        guard let user = users.min(by: { (times[$0.id], -$0.depth) < (times[$1.id], -$1.depth) }) else {
+        guard let user = users.min(by: { (times[$0], -steps[$0].depth, $0) < (times[$1], -steps[$1].depth, $1) }) else {
             return PlanCharge(payer: owner, amount: times[id], certainty: times[id] > 0 ? .estimated : .exact)
         }
         // Other processes get the value from the Gather that starts them.
-        var above: Int? = user.id
+        var above: Int? = user
         while let step = above, step != owner {
             if steps[step].operation == .gather { return PlanCharge(payer: step, amount: times[id]) }
             above = steps[step].parent
         }
-        return PlanCharge(payer: user.id, amount: times[id])
-    }
-
-    private func isPart(_ id: Int, of root: Int) -> Bool {
-        var step: Int? = id
-        while let current = step, current >= root {
-            if current == root { return true }
-            step = steps[current].parent
-        }
-        return false
+        return PlanCharge(payer: user, amount: times[id])
     }
 
     /// How conditions refer to a value: `$0` for `InitPlan 1 (returns $0)`,
