@@ -89,7 +89,8 @@ struct SSHRekeyDockerTests {
     /// each and its bytes come back while key exchanges run. The echo server
     /// reads fast enough that no open here was seen to find the SSH
     /// connection not writable; `SSHChannelOpenDuringUploadTests` covers
-    /// that case. Stops at the first that fails, which takes the 15 seconds
+    /// that case. On a fast machine the transfer can end before the last of
+    /// them open. Stops at the first that fails, which takes the 15 seconds
     /// of `EchoTransfer.stallTimeout`.
     @Test(arguments: Engine.allCases)
     func connectionsOpenedDuringATransferEchoTheirBytesToo(engine: Engine) async throws {

@@ -532,7 +532,8 @@ services:
   # right after the other, for 128 MiB. sshd leaves a channel whose
   # connection to the target is not established yet alone while one runs
   # (`channel_handler` in channels.c), so a second connection got its
-  # CHANNEL_OPEN answered 5.2 s late, when the first had ended.
+  # CHANNEL_OPEN answered 5.2 s late, when the first had ended. 1M can
+  # come back once sshd counts that packet in blocks too.
   # `ssh-rekey` and `ssh-keys` depend on the echo server, so
   # `scripts/test-docker.sh --service ssh-rekey` or `--service ssh-keys`
   # starts it too. `ssh-rekey` is also on `jump-edge-net`, so a route can
