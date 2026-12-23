@@ -144,9 +144,10 @@ struct MySQLLongPacketTests {
     }
 
     /// Past the limit the rest of the result is read and dropped, so the
-    /// statement fails and the connection stays in step.
-    @Test(arguments: [2 * longest - 1, 2 * longest, 3 * longest])
-    func aRowPastTheLimitEndsTheStatementWithAnError(payload: Int) async throws {
+    /// statement fails and the connection stays in step. A Stop meanwhile
+    /// ends the result with the server's own error.
+    @Test(arguments: [2 * longest - 1, 2 * longest, 3 * longest], [false, true])
+    func aRowPastTheLimitEndsTheStatementWithAnError(payload: Int, interrupted: Bool) async throws {
         let stub = try await MySQLStatementStubServer()
         let loop = MultiThreadedEventLoopGroup.singleton.next()
         let address = try SocketAddress(ipAddress: "127.0.0.1", port: stub.port)
@@ -159,7 +160,7 @@ struct MySQLLongPacketTests {
         let answers = try await within {
             var errors: [DriverError] = []
             for asText in [false, true] {
-                let sql = MySQLStatementStubServer.longRow(payload: payload)
+                let sql = MySQLStatementStubServer.longRow(payload: payload, interrupted: interrupted)
                 do {
                     let rows = asText
                         ? try await connection.simpleQuery(sql).get() : try await connection.query(sql).get()
@@ -176,7 +177,8 @@ struct MySQLLongPacketTests {
         try await connection.close().get()
         try await stub.stop()
 
-        #expect(answers.map(\.errorDescription) == Array(repeating: DriverError.rowTooLong(limit: 1 << 30).errorDescription, count: 2))
+        let expected = interrupted ? DriverError.cancelled : .rowTooLong(limit: 1 << 30)
+        #expect(answers.map(\.errorDescription) == Array(repeating: expected.errorDescription, count: 2))
         #expect(next == 2)
     }
 
@@ -229,6 +231,26 @@ struct MySQLLongPacketTests {
         }
     }
 
+    /// Values of every kind a parameter can be, and texts around the lengths
+    /// from which their own length takes more bytes. The stub does not read
+    /// the values, so it takes any number of them.
+    @Test func theLengthOfBoundValuesIsCountedAsSent() async throws {
+        let texts = [0, 250, 251, 65_535, 65_536].map { SQLParameter.text(MySQLStatementStubServer.longValue(length: $0)) }
+        let parameters = [.null, .bool(true), .int(-1), .double(1.5)] + texts
+        let stub = try await MySQLStatementStubServer()
+        try await withConnection(to: stub) { connection in
+            for count in [1, 4, 8, 9] {
+                let some = Array(parameters.prefix(count))
+                let answer = try await Self.read(connection.executeReadOnly(
+                    "SELECT 'short'" + String(repeating: ", ?", count: count), parameters: some, timeout: .seconds(60)
+                ))
+                #expect(answer.error == nil)
+                let sent = try await stub.observed().lastExecuteLength
+                #expect(MySQLLongPackets.executeLength(MySQLDriverConnection.binds(for: some)) == sent, "\(count) values")
+            }
+        }
+    }
+
     /// A server that gets a longer payload than it accepts closes the
     /// connection, and with it an open transaction, so none is sent.
     @Test func aStatementTheServerWouldRefuseIsNotSent() async throws {
@@ -254,6 +276,15 @@ struct MySQLLongPacketTests {
             #expect(observed.prepared.isEmpty && observed.executed.isEmpty)
             let longest = try await Self.read(connection.execute(Self.statement(payload: accepted - 1)))
             #expect(longest.completed)
+            // 14 bytes and the value's own length, 4 bytes, go before it, as
+            // in `aLongBoundValueArrivesWhole(length:)`.
+            let longestBound = try await Self.read(connection.executeReadOnly(
+                "SELECT 'short', ?",
+                parameters: [.text(MySQLStatementStubServer.longValue(length: accepted - 1 - 14 - 4))],
+                timeout: .seconds(60)
+            ))
+            #expect(longestBound.error == nil)
+            #expect(try await stub.observed().lastExecuteLength == accepted - 1)
             try await expectNextStatementRuns(on: connection)
         }
     }
@@ -282,11 +313,18 @@ struct MySQLLongPacketLiveTests {
         to server: TestServer, _ body: (MySQLDriverConnection) async throws -> Void
     ) async throws {
         let admin = try await Self.open(server)
-        let before = try #require(try await admin.queryAll("SELECT @@GLOBAL.max_allowed_packet").first?.first?.displayString)
-        _ = try await admin.queryAll("SET GLOBAL max_allowed_packet = \(Self.accepted)")
         let opened: Result<MySQLDriverConnection, Error>
-        do { opened = .success(try await Self.open(server)) } catch { opened = .failure(error) }
-        _ = try await admin.queryAll("SET GLOBAL max_allowed_packet = \(before)")
+        do {
+            let before = try await admin.queryAll("SELECT @@GLOBAL.max_allowed_packet").first?.first?.displayString
+            _ = try await admin.queryAll("SET GLOBAL max_allowed_packet = \(Self.accepted)")
+            do { opened = .success(try await Self.open(server)) } catch { opened = .failure(error) }
+            _ = try await admin.queryAll("SET GLOBAL max_allowed_packet = \(try #require(before))")
+        } catch {
+            // MySQLConnection asserts on deinit that its channel is closed,
+            // which would stop every test of the process.
+            await admin.close()
+            throw error
+        }
         await admin.close()
 
         let connection = try opened.get()

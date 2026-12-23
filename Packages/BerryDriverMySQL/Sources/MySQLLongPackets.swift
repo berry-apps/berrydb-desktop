@@ -73,16 +73,39 @@ enum MySQLLongPackets {
     static func requireAccepted(
         _ sql: String, binds: [MySQLData] = [], on connection: MySQLConnection
     ) async throws {
-        // A bound value has its type, 2 bytes, and at most 9 bytes for its
-        // length around it, and COM_STMT_EXECUTE begins with 11 bytes and
-        // one bit for each value.
-        let bound = binds.reduce(11 + binds.count) { $0 + 11 + ($1.buffer?.readableBytes ?? 0) }
-        let length = max(1 + sql.utf8.count, bound)
+        let length = max(1 + sql.utf8.count, executeLength(binds))
         guard length >= longestPacket else { return }
         let rows = try? await connection.simpleQuery("SELECT @@max_allowed_packet").get()
         guard let answer = rows?.first?.values.first ?? nil,
               let accepted = Int(String(buffer: answer)), length >= accepted else { return }
         throw DriverError.statementTooLong(bytes: length, limit: accepted)
+    }
+
+    /// The length of the COM_STMT_EXECUTE that MySQLNIO writes for `binds`:
+    /// the command, the statement's ID, the flags and the iteration count,
+    /// 10 bytes, then a bit for each value that says whether it is NULL, the
+    /// flag before the types, and for each value its type, 2 bytes, and the
+    /// value
+    /// (https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_com_stmt_execute.html).
+    static func executeLength(_ binds: [MySQLData]) -> Int {
+        guard !binds.isEmpty else { return 10 }
+        return binds.reduce(10 + (binds.count + 7) / 8 + 1) { $0 + 2 + valueLength($1) }
+    }
+
+    private static func valueLength(_ value: MySQLData) -> Int {
+        guard let length = value.buffer?.readableBytes else { return 0 }
+        switch value.type {
+        // The numbers `MySQLDriverConnection.binds(for:)` makes go without
+        // their length.
+        case .tiny, .longlong, .double: return length
+        default: break
+        }
+        switch length {
+        case ..<251: return 1 + length
+        case ..<(1 << 16): return 3 + length
+        case ..<(1 << 24): return 4 + length
+        default: return 9 + length
+        }
     }
 }
 

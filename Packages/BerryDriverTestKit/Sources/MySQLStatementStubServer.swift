@@ -14,8 +14,8 @@ import NIOPosix
 /// nothing.
 ///
 /// A statement runs until it is killed or `endStatements()` is called; one
-/// whose text holds the word `short` ends at once. `longRow(payload:)` is a
-/// statement that ends at once with rows.
+/// whose text holds the word `short` ends at once, and so does one of
+/// `longRow(payload:interrupted:)`, with rows.
 ///
 /// A payload of 0xFFFFFF bytes or more travels in several packets, both ways
 /// (https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_basic_packets.html).
@@ -59,8 +59,11 @@ public final class MySQLStatementStubServer: Sendable {
 
     /// A statement answered with two rows of one text column. The packet
     /// payload of the first is exactly `length` bytes long and holds
-    /// `longValue(length:)`; the second holds `after`.
-    public static func longRow(payload length: Int) -> String { "\(StubSession.longRowPrefix)\(length)" }
+    /// `longValue(length:)`; the second holds `after`. An `interrupted` one
+    /// ends as a KILL ends it, with error 1317.
+    public static func longRow(payload length: Int, interrupted: Bool = false) -> String {
+        "\(StubSession.longRowPrefix)\(length)\(interrupted ? StubSession.interruptedSuffix : "")"
+    }
 
     /// The first `length` bytes of a text that repeats every 31 bytes, so a
     /// piece that is missing, doubled or out of place shows.
@@ -70,9 +73,9 @@ public final class MySQLStatementStubServer: Sendable {
         return whole.getString(at: 0, length: length)!
     }
 
-    /// The length of the value in the first row of `longRow(payload:)`,
-    /// which is shorter than the payload by what frames it: its own length
-    /// in front, 4 bytes or 9 from 2^24 on
+    /// The length of the value in the first row of
+    /// `longRow(payload:interrupted:)`, which is shorter than the payload by
+    /// what frames it: its own length in front, 4 bytes or 9 from 2^24 on
     /// (https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_basic_dt_integers.html),
     /// and in a prepared statement's row a zero and the bitmap of NULLs.
     public static func longValueLength(payload: Int, asText: Bool) -> Int {
@@ -327,8 +330,10 @@ private final class StubSession: ChannelInboundHandler {
     private func execute(_ sql: String, asText: Bool) {
         model.reach(.execute) { [self] in
             model.observed.executed.append(sql)
-            if sql.hasPrefix(Self.longRowPrefix), let length = Int(sql.dropFirst(Self.longRowPrefix.count)) {
-                return send(Self.longRow(payload: length, asText: asText))
+            if sql.hasPrefix(Self.longRowPrefix) {
+                let interrupted = sql.hasSuffix(Self.interruptedSuffix)
+                let digits = sql.dropFirst(Self.longRowPrefix.count).prefix(while: \.isNumber)
+                return send(Self.longRow(payload: Int(digits)!, asText: asText, interrupted: interrupted))
             }
             listed = sql
             executing = true
@@ -438,10 +443,11 @@ private final class StubSession: ChannelInboundHandler {
     }
 
     static let longRowPrefix = "SELECT long_row "
+    static let interruptedSuffix = " interrupted"
     private static let longestPacket = 0xFF_FFFF
 
-    /// The answer to `MySQLStatementStubServer.longRow(payload:)`.
-    private static func longRow(payload length: Int, asText: Bool) -> [[UInt8]] {
+    /// The answer to `MySQLStatementStubServer.longRow(payload:interrupted:)`.
+    private static func longRow(payload length: Int, asText: Bool, interrupted: Bool) -> [[UInt8]] {
         let valueLength = MySQLStatementStubServer.longValueLength(payload: length, asText: asText)
         // The zero and the empty bitmap of NULLs of a prepared statement's
         // row.
@@ -454,7 +460,8 @@ private final class StubSession: ChannelInboundHandler {
         long += valueLength < 1 << 24 ? Array(number.prefix(3)) : number
         long += Array(MySQLStatementStubServer.longValue(length: valueLength).utf8)
         precondition(long.count == length, "no text value makes a payload of \(length) bytes")
-        return [[1], column("id"), long, head + text("after"), endOfRows]
+        let end = interrupted ? error(1317, "Query execution was interrupted") : endOfRows
+        return [[1], column("id"), long, head + text("after"), end]
     }
 
     /// A string after its length, for one shorter than 251 bytes.
