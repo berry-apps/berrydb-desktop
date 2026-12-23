@@ -11,12 +11,8 @@ import Testing
 
 /// A session on a test server that drops objects the way the sidebar does:
 /// the object comes from the introspector, its statement from the session's
-/// dialect, and it runs approved through `QueryService`.
+/// dialect, and it runs approved through `TransactionScope.runDrops`.
 private struct DropFixture: Sendable {
-    struct Approve: WritePrompter {
-        func present(_ prompt: WritePrompt) async -> WritePromptAnswer { .approved(typed: prompt.expectedTypedName) }
-    }
-
     let session: Session
 
     @discardableResult
@@ -42,10 +38,7 @@ private struct DropFixture: Sendable {
     }
 
     func drop(_ object: SchemaObject) async throws {
-        let sql = try #require(statement(for: object))
-        let authorization = try #require(await QueryService.authorize([sql], on: session, presenter: Approve()))
-        defer { authorization.finish() }
-        for try await _ in QueryService.execute(sql, on: session, recordHistory: false, authorization: authorization) {}
+        try await TransactionScope.runApprovedDrops([try #require(statement(for: object))], on: session)
     }
 
     static func uniqueName(_ prefix: String) -> String {

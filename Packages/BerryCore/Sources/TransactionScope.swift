@@ -133,13 +133,17 @@ public enum TransactionScope {
     /// It runs inside the scope because it may read from the same connection:
     /// on PostgreSQL a read that fails leaves an open transaction only able
     /// to roll back, unless a savepoint is there to return to.
+    ///
+    /// With `joinsOnly` the statements run inside a transaction that is
+    /// already open, and otherwise each on its own.
     @discardableResult
     public static func run(
-        _ statements: [String], on session: Session, changesSchema: Bool = false,
+        _ statements: [String], on session: Session, changesSchema: Bool = false, joinsOnly: Bool = false,
         authorization: WriteAuthorization? = nil, check: (@Sendable () async throws -> Void)? = nil,
         onSaved: (@Sendable (Int) async -> Void)? = nil
     ) async throws -> Int {
-        let options = Options(changesSchema: changesSchema, authorization: authorization)
+        var options = Options(changesSchema: changesSchema, authorization: authorization)
+        options.joinsOnly = joinsOnly
         let outcome = try await run(on: session, options: options) { runner -> ((any Error)?, End) in
             try await check?()
             for (index, sql) in statements.enumerated() {
@@ -374,7 +378,7 @@ public actor TransactionScopeRunner {
         guard !isKnown || commitsAtSchemaChange else { return true }
         let isAutocommitOff = await isAutocommitOff()
         if !isKnown, !isAutocommitOff {
-            if options.joinsOnly { return false }
+            if options.joinsOnly, !commitsAtSchemaChange { return false }
             throw OpenTransactionRefusal.openedElsewhere
         }
         if commitsAtSchemaChange {

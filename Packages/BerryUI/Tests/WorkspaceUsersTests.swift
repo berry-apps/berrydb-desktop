@@ -14,13 +14,15 @@ import Testing
 @MainActor
 @Suite("Workspace users", .serialized)
 struct WorkspaceUsersTests {
-    private func workspace(_ replies: [RecordedConnection.Reply]) throws -> (WorkspaceViewModel, Session) {
+    private func workspace(
+        _ replies: [RecordedConnection.Reply], transactionIsOpen: Bool = false
+    ) throws -> (WorkspaceViewModel, Session) {
         let path = NSTemporaryDirectory() + "berry-users-\(UUID().uuidString).sqlite"
         let vm = try WorkspaceViewModel(storePath: path)
         let session = Session(
             id: UUID(), profileID: UUID(), isProduction: false,
             config: ConnectionConfig(driver: .postgres, name: "Shop", database: "shop"),
-            connection: RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)] + replies),
+            connection: RecordedConnection(matching: .contains, replies: (transactionIsOpen ? [] : [.noTransactionIsOpen(.postgres)]) + replies),
             capabilities: Capabilities(transactions: true, userManagement: true), dialect: PostgresDialect(),
             driverDisplayName: "PostgreSQL", tunnel: nil, recordHistory: true
         )
@@ -99,6 +101,41 @@ struct WorkspaceUsersTests {
 
         #expect(await vm.applyUserDesign(design, presenter: Prompter(approves: true)) == nil)
         #expect(connection.statements.contains("ALTER SERVER ROLE sysadmin ADD MEMBER app"))
+    }
+
+    /// A role that owns objects cannot be dropped, and the error must not
+    /// cost the user the transaction that is open.
+    @Test func aRefusedDropIsUndoneInTheOpenTransaction() async throws {
+        let refused = DriverError.queryFailed(message: "role \"app\" cannot be dropped", code: nil)
+        let (vm, session) = try workspace([.fails("DROP ROLE", with: refused)], transactionIsOpen: true)
+
+        #expect(await vm.dropUser(username: "app", host: nil) == refused.localizedDescription)
+
+        #expect(try #require(session.connection as? RecordedConnection).statements == [
+            "SAVEPOINT berrydb_apply_1", #"DROP ROLE "app""#,
+            "ROLLBACK TO SAVEPOINT berrydb_apply_1", "RELEASE SAVEPOINT berrydb_apply_1",
+        ])
+    }
+
+    /// MySQL commits the open transaction at a DROP USER.
+    @Test func aDropThatWouldCommitTheOpenTransactionIsRefused() async throws {
+        let vm = try WorkspaceViewModel(storePath: NSTemporaryDirectory() + "berry-users-\(UUID().uuidString).sqlite")
+        let connection = RecordedConnection(matching: .contains, replies: [])
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false,
+            config: ConnectionConfig(driver: .mysql, name: "Shop", database: "shop"),
+            connection: connection, capabilities: Capabilities(transactions: true, userManagement: true),
+            dialect: TestSQLDialect(transactions: .mysql, dropUser: { username, _ in "DROP USER \(username)" }),
+            driverDisplayName: "MySQL", tunnel: nil, recordHistory: false
+        )
+        vm.session = session
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        #expect(await TransactionController(session: session).begin(session: session))
+
+        let message = await vm.dropUser(username: "app", host: nil)
+
+        #expect(message == writeFailureMessage(OpenTransactionRefusal.schemaChange))
+        #expect(!connection.statements.contains("DROP USER app"))
     }
 
     private final class Prompter: WritePrompter, @unchecked Sendable {

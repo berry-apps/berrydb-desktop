@@ -1,4 +1,5 @@
 import BerryCore
+import BerryDriverKit
 import Foundation
 
 /// Statements shown in each list of a message; a longer list ends in a count.
@@ -53,6 +54,8 @@ func writeFailureMessage(
         )
     case let refused as BlockedEditsError:
         return refused.edits.map { blockedEditMessage($0, bundle: bundle) }.joined(separator: "\n")
+    case is CancellationError:
+        return DriverError.cancelled.localizedDescription
     default:
         return error.localizedDescription
     }
