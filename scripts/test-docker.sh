@@ -201,6 +201,7 @@ SSH tunnel public-key auth
 SSH tunnel through a jump host
 SSH tunnel through a jump host across key exchanges the server starts
 SSH tunnel to the bastion itself
+Skipped comments on MySQL
 Statistics on MySQL
 Statistics on Postgres
 System SSH engine on the RSA-only bastion

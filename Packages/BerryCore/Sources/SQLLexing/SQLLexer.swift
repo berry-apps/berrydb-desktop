@@ -88,6 +88,12 @@ package enum PortabilityHazard: Hashable, Sendable {
     case hashMark
     /// `/*!` or `/*M!`: code to MySQL or MariaDB, a comment to the others.
     case executableComment
+    /// An executable comment that servers may end or number differently, or
+    /// that decides where a word or a statement ends: one opened inside
+    /// another, a sixth version digit that only MariaDB counts, any `/*` in
+    /// one that is skipped, and a `;` inside, or a word on both sides of,
+    /// one that a server may skip.
+    case ambiguousExecutableComment
     /// `/*` inside a block comment opens a nested comment in PostgreSQL and
     /// SQL Server
     /// (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-COMMENTS,
@@ -124,6 +130,19 @@ package struct SQLLexResult: Sendable {
     /// Split at each `;` outside parentheses, literals and comments.
     package let statements: [SQLStatementTokens]
     package let hazards: Set<PortabilityHazard>
+    /// The executable comments that some servers skip, in the order they
+    /// open.
+    let skippableComments: [SkippableComment]
+    /// Scalar reads made to lex the text.
+    let reads: Int
+}
+
+/// An executable comment that a server may skip, by scalar offsets.
+struct SkippableComment: Equatable, Sendable {
+    let opener: ExecutableComment
+    let start: Int
+    /// The offset after its `*/`; nil when it never closes.
+    var end: Int?
 }
 
 /// Splits SQL text into statements and tokens. With a driver it reads
@@ -131,21 +150,45 @@ package struct SQLLexResult: Sendable {
 /// the engines share and records every form they do not share.
 package enum SQLLexer {
     package static func lex(_ text: String, driver: DriverID?) -> SQLLexResult {
-        lexCountingReads(text, driver: driver).result
+        lex(text, driver: driver, skipping: [])
+    }
+
+    /// `text` as each kind of server reads it. The first reading, the only
+    /// one for most texts, takes every executable comment as code. Where
+    /// some server skips one, a reading for each kind that does follows.
+    ///
+    /// `areProven` is false when a server may read the text in a way that is
+    /// not among them: there are too many versions to try, or a comment does
+    /// not end at the same place run and skipped. A server that skips one
+    /// sees no strings in it. It ends the comment at the first `*/`, or at a
+    /// later one after a `/*`, both inside a string too (checked on servers
+    /// by `MySQLSkippedCommentServerTests`).
+    static func readings(_ text: String, driver: DriverID?) -> (readings: [SQLLexResult], areProven: Bool) {
+        let whole = lex(text, driver: driver)
+        guard driver == .mysql else { return ([whole], true) }
+        let (skipped, isComplete) = ExecutableComment.skippedSets(of: Set(whole.skippableComments.map(\.opener)))
+        let others = skipped.map { lex(text, driver: driver, skipping: $0) }
+        let endsAgree = others.allSatisfy { $0.skippableComments == whole.skippableComments }
+        let all = [whole] + others
+        let isAmbiguous = all.contains { $0.hazards.contains(.ambiguousExecutableComment) }
+        return (all, isComplete && endsAgree && !isAmbiguous)
     }
 
     /// Scalar reads made while lexing `text`. Statements are classified on
     /// the main actor before any query timeout applies, so tests hold this
     /// linear in the length of the text.
     package static func scalarReads(_ text: String, driver: DriverID?) -> Int {
-        lexCountingReads(text, driver: driver).reads
+        lex(text, driver: driver).reads
     }
 
-    private static func lexCountingReads(_ text: String, driver: DriverID?) -> (result: SQLLexResult, reads: Int) {
-        var scanner = Scanner(text, rules: LexRules(driver: driver))
+    private static func lex(_ text: String, driver: DriverID?, skipping skipped: Set<ExecutableComment>) -> SQLLexResult {
+        var scanner = Scanner(text, rules: LexRules(driver: driver), skipping: skipped)
         let raw = scanner.scan()
         let statements = assemble(raw, in: text, driver: driver)
-        return (SQLLexResult(text: text, statements: statements, hazards: scanner.hazards), scanner.reads)
+        return SQLLexResult(
+            text: text, statements: statements, hazards: scanner.hazards,
+            skippableComments: scanner.skippableComments, reads: scanner.reads
+        )
     }
 
     /// Assigns depths, splits at top-level `;`, and marks statement starts
@@ -286,6 +329,8 @@ private struct CountedScalars {
 private struct Scanner {
     private var text: CountedScalars
     private let rules: LexRules
+    /// The executable comments to read as plain ones.
+    private let skipped: Set<ExecutableComment>
     private var index = 0
     private var tokens: [RawToken] = []
     private var insideExecutableComment = false
@@ -293,10 +338,12 @@ private struct Scanner {
     /// with no name characters read yet; see `computeParameterSuffixes`.
     private var suffixAfterEmptyName: [Bool]?
     private(set) var hazards: Set<PortabilityHazard> = []
+    private(set) var skippableComments: [SkippableComment] = []
 
-    init(_ sql: String, rules: LexRules) {
+    init(_ sql: String, rules: LexRules, skipping skipped: Set<ExecutableComment>) {
         text = CountedScalars(sql)
         self.rules = rules
+        self.skipped = skipped
     }
 
     var reads: Int { text.reads }
@@ -322,6 +369,10 @@ private struct Scanner {
             case "*" where insideExecutableComment && at(index + 1) == "/":
                 insideExecutableComment = false
                 index += 2
+                closeSkippableComment()
+            case ";" where isInsideSkippableComment:
+                hazards.insert(.ambiguousExecutableComment)
+                emitPunctuation(scalar)
             case "'":
                 scanQuoted(scalar, kind: .string, from: index)
             case "\"":
@@ -406,8 +457,9 @@ private struct Scanner {
         let mariaDB = at(index + 2) == "M"
         if at(index + 2) == "!" || (mariaDB && at(index + 3) == "!") {
             hazards.insert(.executableComment)
-            if rules.executableComments, !insideExecutableComment {
-                scanExecutableCommentOpener(bang: index + (mariaDB ? 3 : 2))
+            if insideExecutableComment {
+                hazards.insert(.ambiguousExecutableComment)
+            } else if rules.executableComments, scanExecutableCommentOpener(bang: index + (mariaDB ? 3 : 2)) {
                 return
             }
         }
@@ -421,6 +473,8 @@ private struct Scanner {
             }
             if current == "/", following == "*" {
                 hazards.insert(.nestedBlockComment)
+                // Not run, so this is a skippable comment being skipped.
+                if !insideExecutableComment, isInsideSkippableComment { hazards.insert(.ambiguousExecutableComment) }
                 if rules.nestedBlockComments {
                     open += 1
                     index += 2
@@ -430,15 +484,34 @@ private struct Scanner {
             if current == "*", following == "/" {
                 open -= 1
                 index += 2
-                if open == 0 { return }
+                if open == 0 {
+                    if !insideExecutableComment { closeSkippableComment() }
+                    return
+                }
                 continue
             }
             index += 1
         }
     }
 
+    private var isInsideSkippableComment: Bool {
+        guard let last = skippableComments.last else { return false }
+        return last.end == nil
+    }
+
+    /// Notes that the skippable comment that is open, if one is, ends here.
+    private mutating func closeSkippableComment() {
+        guard isInsideSkippableComment else { return }
+        let start = skippableComments[skippableComments.count - 1].start
+        skippableComments[skippableComments.count - 1].end = index
+        if start > 0, let before = at(start - 1), let after = at(index), isWordContinuation(before), isWordContinuation(after) {
+            hazards.insert(.ambiguousExecutableComment)
+        }
+    }
+
     /// Emits the opener of an executable comment, with its version when it
-    /// has one, and leaves the text after it to be lexed as code.
+    /// has one, and leaves the text after it to be lexed as code. False,
+    /// with nothing consumed, for a comment to be skipped.
     ///
     /// The rule is MySQL's, from state `MY_LEX_LONG_COMMENT` in
     /// `sql/sql_lex.cc` of `mysql/mysql-server`, branch 8.4. Five digits
@@ -460,8 +533,9 @@ private struct Scanner {
     /// MariaDB reads one six-digit version. Either server skips the text of
     /// a comment whose version is above its own, and MariaDB also skips
     /// `/*!` versions 50700 to 99999. Which server runs the text is unknown
-    /// here, so it is always lexed as code and the comment is a hazard.
-    private mutating func scanExecutableCommentOpener(bang: Int) {
+    /// here, so it is lexed as code unless the caller asks for the reading
+    /// that skips it (`SQLLexer.readings`), and the comment is a hazard.
+    private mutating func scanExecutableCommentOpener(bang: Int) -> Bool {
         let start = index
         let mariaDB = bang == start + 3
         let first = bang + 1
@@ -481,9 +555,14 @@ private struct Scanner {
             }
             version = value
         }
+        if digits > versionDigits, versionDigits > 0 { hazards.insert(.ambiguousExecutableComment) }
+        let opener = ExecutableComment(isMariaDBOnly: mariaDB, version: version)
+        if opener.isSkippable { skippableComments.append(SkippableComment(opener: opener, start: start)) }
+        guard !skipped.contains(opener) else { return false }
         index = first + versionDigits
         emit(.executableComment(version: version), from: start)
         insideExecutableComment = true
+        return true
     }
 
     /// A string or quoted name. A doubled quote stands for one quote in
