@@ -41,7 +41,7 @@ public struct EditorResult: Identifiable {
     }
 
     /// Same rule as `TableTabState.canLoadMore`.
-    var canLoadMore: Bool { buffer.canLoadMore && editing.pendingCount == 0 }
+    var canLoadMore: Bool { buffer.canLoadMore && !editing.holdsBackLoadingMore }
 
     func loadMore(on session: Session) {
         guard canLoadMore else { return }

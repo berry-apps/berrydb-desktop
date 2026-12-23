@@ -8,6 +8,8 @@ struct RowTarget {
         let id: Int
         let column: ColumnMeta
         let value: BerryValue
+        /// Shown instead of the value in a new row's cell that nobody set.
+        let unsetText: String?
     }
 
     let row: Int
@@ -18,7 +20,8 @@ struct RowTarget {
         buffer: ResultBuffer,
         row: Int,
         appendedRowCount: Int = 0,
-        overlay: ((Int) -> BerryValue?)? = nil
+        overlay: ((Int) -> BerryValue?)? = nil,
+        unsetText: ((Int) -> String?)? = nil
     ) -> RowTarget? {
         guard row >= 0, row < buffer.rowCount + max(0, appendedRowCount),
               !buffer.columns.isEmpty else { return nil }
@@ -26,7 +29,8 @@ struct RowTarget {
         return RowTarget(row: row, fields: buffer.columns.enumerated().map { index, column in
             Field(
                 id: index, column: column,
-                value: overlay?(index) ?? (index < values.count ? values[index] : .null)
+                value: overlay?(index) ?? (index < values.count ? values[index] : .null),
+                unsetText: unsetText?(index)
             )
         })
     }

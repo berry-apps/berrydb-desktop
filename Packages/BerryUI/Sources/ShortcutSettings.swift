@@ -112,6 +112,12 @@ public final class ShortcutStore {
         overrides[action.rawValue] ?? action.defaultShortcut
     }
 
+    /// The combination as SwiftUI takes it. A stored one without a key falls
+    /// back to the default.
+    func keyboardShortcut(for action: ShortcutAction) -> KeyboardShortcut {
+        shortcut(for: action).keyboardShortcut ?? action.defaultShortcut.keyboardShortcut!
+    }
+
     public func isCustomized(_ action: ShortcutAction) -> Bool {
         overrides[action.rawValue] != nil
     }

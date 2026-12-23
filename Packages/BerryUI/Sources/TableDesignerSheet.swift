@@ -3,24 +3,25 @@ import BerryDriverKit
 import BerryGraph
 import SwiftUI
 
-/// Table designer — a form that edits a `TableDesign`, shows the
-/// generated DDL live, and applies it through the single SQL path. Creates a
-/// new table, or changes the existing one given as `editingExisting`.
+/// Table designer — a form that edits a `TableDesign`. Its statements are
+/// shown and run in `ReviewChangesSheet`. Creates a new table, or changes the
+/// existing one given as `editingExisting`.
 struct TableDesignerSheet: View {
-    let preview: (TableDesign) -> [String]
-    let onApply: (TableDesign) async -> String?
+    /// The review of a design's statements, or nil when there is nothing to
+    /// run or no connection. The closure is called once they have run.
+    let review: (TableDesign, @escaping @MainActor () -> Void) -> ReviewChangesSheetModel?
+    /// Whether the design has statements to run (ALTER mode).
+    let hasStatements: (TableDesign) -> Bool
 
  /// Close this tool tab.
     let onClose: () -> Void
  /// Non-nil when EDITING an existing table (ALTER mode): the
-    /// name is fixed and the caller's preview/apply closures diff against it.
+    /// name is fixed and the caller's closures diff against it.
     let editingExisting: TableDesign?
     /// Edits that cannot be applied and columns that would be dropped (ALTER
-    /// mode). Both hold back Apply, so the parameter has no default: a caller
-    /// that left it out would offer Apply without either check.
+    /// mode). Both hold back the review, so the parameter has no default: a
+    /// caller that left it out would offer it without either check.
     let alterReview: (TableDesign) -> AlterationReview
-    /// What the statements cost beyond the edits (ALTER mode).
-    let alterWarnings: (TableDesign) -> [String]
  /// AI Schema Review findings for the edit-in-progress (ALTER mode).
     let migrationPreview: (TableDesign) async -> [Insight]
  /// Existing table names for FK "referenced table" suggestions.
@@ -33,8 +34,8 @@ struct TableDesignerSheet: View {
     let availableSchemas: [String]
 
     @State private var design: TableDesign
-    @State private var isApplying = false
-    @State private var applyError: String?
+    @State private var reviewing: ReviewChangesSheetModel?
+    @State private var reviewError: String?
     /// Columns whose deletion was ticked, by the name they have in the table.
     @State private var acknowledgedDrops: Set<String> = []
  /// Fetched columns per referenced table, for FK column suggestions.
@@ -46,12 +47,11 @@ struct TableDesignerSheet: View {
     @State private var previewTask: Task<Void, Never>?
 
     init(
-        preview: @escaping (TableDesign) -> [String],
-        onApply: @escaping (TableDesign) async -> String?,
+        review: @escaping (TableDesign, @escaping @MainActor () -> Void) -> ReviewChangesSheetModel?,
+        hasStatements: @escaping (TableDesign) -> Bool = { _ in true },
         onClose: @escaping () -> Void,
         editingExisting: TableDesign? = nil,
         alterReview: @escaping (TableDesign) -> AlterationReview,
-        alterWarnings: @escaping (TableDesign) -> [String] = { _ in [] },
         migrationPreview: @escaping (TableDesign) async -> [Insight] = { _ in [] },
         tableNames: [String] = [],
         columnsProvider: @escaping (String) async -> [String] = { _ in [] },
@@ -59,12 +59,11 @@ struct TableDesignerSheet: View {
         availableSchemas: [String] = [],
         listedDatabase: String? = nil
     ) {
-        self.preview = preview
-        self.onApply = onApply
+        self.review = review
+        self.hasStatements = hasStatements
         self.onClose = onClose
         self.editingExisting = editingExisting
         self.alterReview = alterReview
-        self.alterWarnings = alterWarnings
         self.migrationPreview = migrationPreview
         self.tableNames = tableNames
         self.columnsProvider = columnsProvider
@@ -82,21 +81,26 @@ struct TableDesignerSheet: View {
         VStack(spacing: 0) {
             header
             Divider()
-            HSplitView {
+            if let editingExisting {
+                HSplitView {
+                    form
+                        .frame(minWidth: 460, idealWidth: 520)
+                    noticesPane(original: editingExisting)
+                        .frame(minWidth: 300, idealWidth: 340)
+                }
+            } else {
                 form
-                    .frame(minWidth: 460, idealWidth: 520)
-                previewPane
-                    .frame(minWidth: 300, idealWidth: 340)
             }
             Divider()
             footer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sheet(item: $reviewing) { ReviewChangesSheet(model: $0) }
         .onAppear { schedulePreviewRefresh() }
         .onChange(of: design) {
             schedulePreviewRefresh()
             // A column put back and removed again is asked for again.
-            acknowledgedDrops.formIntersection(review.droppedColumns)
+            acknowledgedDrops.formIntersection(alteration.droppedColumns)
         }
         .onDisappear { previewTask?.cancel() }
     }
@@ -350,45 +354,44 @@ struct TableDesignerSheet: View {
         .frame(width: 130)
     }
 
-    // MARK: - Preview + footer
+    // MARK: - Notices + footer
 
-    private var previewPane: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    /// What has to be settled or considered before the edits can be reviewed.
+    private func noticesPane(original: TableDesign) -> some View {
+        let alteration = self.alteration
+        return VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Image(systemName: "doc.text.magnifyingglass")
-                Text(L("SQL Preview")).font(.headline)
+                Image(systemName: "checklist")
+                Text(L("Notices")).font(.headline)
             }
             .padding(10)
             Divider()
-            // The notices scroll with the SQL: an edit can drop more columns
-            // than fit above it, and each has its own checkbox.
+            // An edit can drop more columns than fit here, and each has its
+            // own checkbox.
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if let editingExisting {
-                        ForEach(review.blocked) { edit in
-                            blockedEditRow(edit, original: editingExisting)
-                        }
-                        ForEach(review.droppedColumns, id: \.self) { column in
-                            Toggle(isOn: Binding(
-                                get: { acknowledgedDrops.contains(column) },
-                                set: { isOn in
-                                    if isOn { acknowledgedDrops.insert(column) } else { acknowledgedDrops.remove(column) }
-                                }
-                            )) {
-                                Text(L("Delete column \"\(column)\" and its data")).foregroundStyle(.red)
-                            }
-                            .toggleStyle(.checkbox)
+                    if alteration.blocked.isEmpty, alteration.droppedColumns.isEmpty, previewInsights.isEmpty {
+                        Text(L("No notices for these edits."))
                             .font(.caption)
-                            .padding(.horizontal, 10)
-                            .padding(.top, 6)
-                        }
+                            .foregroundStyle(.secondary)
+                            .padding(12)
                     }
-                    ForEach(alterWarnings(design), id: \.self) { warning in
-                        Label(warning, systemImage: "exclamationmark.triangle")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                            .padding(.horizontal, 10)
-                            .padding(.top, 6)
+                    ForEach(alteration.blocked) { edit in
+                        blockedEditRow(edit, original: original)
+                    }
+                    ForEach(alteration.droppedColumns, id: \.self) { column in
+                        Toggle(isOn: Binding(
+                            get: { acknowledgedDrops.contains(column) },
+                            set: { isOn in
+                                if isOn { acknowledgedDrops.insert(column) } else { acknowledgedDrops.remove(column) }
+                            }
+                        )) {
+                            Text(L("Delete column \"\(column)\" and its data")).foregroundStyle(.red)
+                        }
+                        .toggleStyle(.checkbox)
+                        .font(.caption)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 6)
                     }
                     // AI Schema Review — findings this edit would introduce,
                     // compared against the currently harvested schema. Debounced via
@@ -405,10 +408,6 @@ struct TableDesignerSheet: View {
                         .padding(.horizontal, 10)
                         .padding(.top, 6)
                     }
-                    Text(statements.joined(separator: ";\n\n"))
-                        .font(.system(.callout, design: .monospaced))
-                        .textSelection(.enabled)
-                        .padding(12)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -438,34 +437,26 @@ struct TableDesignerSheet: View {
                 Label(first, systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundStyle(.orange)
-            } else if let applyError {
-                Label(applyError, systemImage: "xmark.octagon.fill")
+            } else if let reviewError {
+                Label(reviewError, systemImage: "xmark.octagon.fill")
                     .font(.caption)
                     .foregroundStyle(.red)
             }
             Spacer()
             Button(L("Cancel")) { onClose() }
                 .keyboardShortcut(.cancelAction)
-            Button {
-                guard !isApplying else { return }
-                isApplying = true
-                Task {
-                    applyError = await onApply(design)
-                    isApplying = false
-                    if applyError == nil { onClose() }
+            Button(L("Review Changes…")) {
+                let opened = review(design) {
+                    reviewing = nil
+                    onClose()
                 }
-            } label: {
-                if isApplying {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Text(editingExisting == nil ? L("Create Table") : L("Apply Changes"))
-                }
+                reviewing = opened
+                reviewError = opened == nil ? L("No connection") : nil
             }
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
-            .disabled(!design.isValid || isApplying
-                || (editingExisting != nil
-                    && (statements.isEmpty || !review.allowsApply(acknowledging: acknowledgedDrops))))
+            .accessibilityHint(L("Shows the SQL before anything is saved."))
+            .disabled(!canReview)
         }
         .padding(10)
     }
@@ -482,10 +473,12 @@ struct TableDesignerSheet: View {
         }
     }
 
-    private var review: AlterationReview { alterReview(design) }
+    private var alteration: AlterationReview { alterReview(design) }
 
-    private var statements: [String] {
-        preview(design)
+    private var canReview: Bool {
+        guard design.isValid else { return false }
+        guard editingExisting != nil else { return true }
+        return hasStatements(design) && alteration.allowsApply(acknowledging: acknowledgedDrops)
     }
 
     private func splitList(_ text: String) -> [String] {

@@ -83,6 +83,68 @@ struct DataGridViewReentrancyTests {
         #expect(editCalls[0].value == "staged_name")
     }
 
+    /// AppKit ends the editing of a cell that was only entered and left as it
+    /// ends any other, with the text the cell shows. For a NULL that text is
+    /// `NULL`, which would be saved as four letters.
+    @Test func leavingACellWithoutTypingStagesNothing() async throws {
+        let buffer = ResultBuffer()
+        buffer.consume(AsyncThrowingStream {
+            $0.yield(.columns([ColumnMeta(name: "note", declaredType: "text")]))
+            $0.yield(.rows([[.null]]))
+            $0.finish()
+        })
+        await buffer.waitUntilFinished()
+        var edits: [String] = []
+        var grid = DataGridView(buffer: buffer, isEditable: true)
+        grid.onEdit = { _, _, text in edits.append(text) }
+        let coordinator = DataGridView.Coordinator()
+        let tableView = NSTableView()
+        coordinator.tableView = tableView
+        coordinator.parent = grid
+        coordinator.sync(buffer: buffer, columns: buffer.columns, rowCount: 1)
+        let column = try #require(tableView.tableColumns.first)
+        let cell = try #require(coordinator.tableView(tableView, viewFor: column, row: 0) as? EditableCellField)
+        #expect(cell.stringValue == "NULL")
+
+        let ended = Notification(name: NSControl.textDidEndEditingNotification, object: cell)
+        coordinator.controlTextDidEndEditing(ended)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(edits.isEmpty)
+
+        cell.stringValue = "typed"
+        coordinator.controlTextDidEndEditing(ended)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(edits == ["typed"])
+    }
+
+    /// A new row's cell shows `DEFAULT` until it is set, which tells it from
+    /// one that is NULL.
+    @Test func anUntouchedNewCellShowsItsDefault() async throws {
+        let buffer = ResultBuffer()
+        buffer.consume(AsyncThrowingStream {
+            $0.yield(.columns([ColumnMeta(name: "a", declaredType: ""), ColumnMeta(name: "b", declaredType: "")]))
+            $0.yield(.rows([[.null, .text("x")]]))
+            $0.finish()
+        })
+        await buffer.waitUntilFinished()
+        let grid = DataGridView(
+            buffer: buffer, isEditable: true, overlay: { row, _ in row == 1 ? .null : nil },
+            unsetText: { row, column in row == 1 && column == 0 ? "DEFAULT" : nil }, appendedRowCount: 1
+        )
+        let coordinator = DataGridView.Coordinator()
+        let tableView = NSTableView()
+        coordinator.tableView = tableView
+        coordinator.parent = grid
+        coordinator.sync(buffer: buffer, columns: buffer.columns, rowCount: 1)
+        func text(row: Int, column: Int) -> String? {
+            let view = coordinator.tableView(tableView, viewFor: tableView.tableColumns[column], row: row)
+            return (view as? EditableCellField)?.stringValue
+        }
+        #expect(text(row: 0, column: 0) == "NULL")
+        #expect(text(row: 1, column: 0) == "DEFAULT")
+        #expect(text(row: 1, column: 1) == "NULL")
+    }
+
     @Test func rebuildColumnsDoesNotCallReloadDataTwice() {
         let coordinator = DataGridView.Coordinator()
         let tableView = TrackingTableView()
