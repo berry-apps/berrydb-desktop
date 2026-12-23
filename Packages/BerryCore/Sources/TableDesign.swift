@@ -1,23 +1,6 @@
 import BerryDriverKit
 import Foundation
 
-/// Declarative table definition for the table designer
-/// The form edits this model; the dialect renders
-/// DDL; the SQL preview is ALWAYS shown before applying, and apply
-/// runs through the single QueryService path.
-///
-/// Scope: this generates CREATE TABLE for a NEW table plus its indexes and
-/// foreign keys — the portable subset shared by SQLite/Postgres/MySQL. Editing
-/// an existing table via ALTER (dialect-divergent, SQLite especially) is a
-/// separate follow-up noted
-
-public enum ForeignKeyAction: String, Sendable, Equatable, CaseIterable {
-    case noAction = "NO ACTION"
-    case cascade = "CASCADE"
-    case setNull = "SET NULL"
-    case restrict = "RESTRICT"
-}
-
 public struct ColumnDesign: Sendable, Equatable, Identifiable {
     public var id = UUID()
     public var name: String
@@ -65,8 +48,9 @@ public struct ForeignKeyDesign: Sendable, Equatable, Identifiable {
     public var referencedSchema: String?
     public var referencedTable: String
     public var referencedColumn: String
-    public var onDelete: ForeignKeyAction
-    public var onUpdate: ForeignKeyAction
+    /// Nil when the key was read from a table and its action was not.
+    public var onDelete: ForeignKeyAction?
+    public var onUpdate: ForeignKeyAction?
 
     public init(
         id: UUID = UUID(),
@@ -74,8 +58,8 @@ public struct ForeignKeyDesign: Sendable, Equatable, Identifiable {
         referencedSchema: String? = nil,
         referencedTable: String = "",
         referencedColumn: String = "",
-        onDelete: ForeignKeyAction = .noAction,
-        onUpdate: ForeignKeyAction = .noAction
+        onDelete: ForeignKeyAction? = .noAction,
+        onUpdate: ForeignKeyAction? = .noAction
     ) {
         self.id = id
         self.column = column
@@ -85,8 +69,14 @@ public struct ForeignKeyDesign: Sendable, Equatable, Identifiable {
         self.onDelete = onDelete
         self.onUpdate = onUpdate
     }
+
+    var isComplete: Bool { ![column, referencedTable, referencedColumn].contains(where: \.isBlank) }
 }
 
+/// A table definition as the table designer edits it. For a new table it
+/// becomes the changes that create it, for an existing one `DesignEditDiff`
+/// compares it with the original; the driver's `SchemaChangeEmitter` writes
+/// either, and the statements are shown before they run.
 public struct TableDesign: Sendable, Equatable {
     public var name: String
     public var database: String?
@@ -113,9 +103,9 @@ public struct TableDesign: Sendable, Equatable {
         self.foreignKeys = foreignKeys
     }
 
-    /// Reconstructs a design from an introspected table (used for the SQL
- /// export DDL header). Column types come from `declaredType`, so the
-    /// generated CREATE mirrors the source schema.
+    /// Reconstructs a design from an introspected table, for the ALTER
+    /// designer and the CREATE TABLE of the SQL export. Column types come
+    /// from `declaredType`, so the generated CREATE mirrors the source schema.
     public init(detail: TableDetail) {
         self.init(
             name: detail.ref.name,
@@ -135,7 +125,9 @@ public struct TableDesign: Sendable, Equatable {
                     column: $0.column,
                     referencedSchema: $0.referencedSchema,
                     referencedTable: $0.referencedTable,
-                    referencedColumn: $0.referencedColumn
+                    referencedColumn: $0.referencedColumn,
+                    onDelete: $0.onDelete,
+                    onUpdate: $0.onUpdate
                 )
             },
             catalog: detail.ref.catalog
@@ -144,83 +136,91 @@ public struct TableDesign: Sendable, Equatable {
 
     var ref: TableRef { TableRef(database: database, name: name, catalog: catalog) }
 
+    /// Why no statement can be written for the design. The UI translates it.
+    public enum ValidationError: Sendable, Hashable, CaseIterable {
+        case nameMissing
+        case noColumns
+        case duplicateColumns
+    }
+
     /// Reasons the design can't be applied yet — drives the designer's
     /// disabled Apply button and inline warnings. Empty = valid.
-    public var validationErrors: [String] {
-        var errors: [String] = []
+    public var validationErrors: [ValidationError] {
+        var errors: [ValidationError] = []
         if name.trimmingCharacters(in: .whitespaces).isEmpty {
-            errors.append("Table name is required")
+            errors.append(.nameMissing)
         }
         let named = columns.filter { !$0.name.trimmingCharacters(in: .whitespaces).isEmpty }
         if named.isEmpty {
-            errors.append("At least one column is required")
+            errors.append(.noColumns)
         }
         let lowered = named.map { $0.name.lowercased() }
         if Set(lowered).count != lowered.count {
-            errors.append("Duplicate column names")
+            errors.append(.duplicateColumns)
         }
         return errors
     }
 
     public var isValid: Bool { validationErrors.isEmpty }
 
+    // MARK: - Referenced tables
+
+    /// Those of `tables` that a foreign key of this table can reference. On
+    /// SQL Server a key cannot leave its database, and the listed one can
+    /// change while a designer is open.
+    public func referenceChoices(among tables: [TableRef]) -> [TableRef] {
+        tables.filter { $0.catalog == nil || $0.catalog == catalog }
+    }
+
+    /// The `referencedSchema` of a key that is to reference `table`. It names
+    /// the schema even when it is this table's own, because a new table can
+    /// still be moved to another one. On MySQL and MariaDB, where a schema is
+    /// a database and the designer cannot move a table, the own database is
+    /// nil.
+    public func referencedSchema(for table: TableRef, driver: DriverID) -> String? {
+        driver == .mysql && table.database == (database ?? catalog) ? nil : table.database
+    }
+
     // MARK: - DDL generation (SQL preview + apply)
 
-    /// CREATE TABLE followed by CREATE INDEX statements — exactly what the SQL
-    /// preview shows and what `apply` executes. Columns/indexes with blank
-    /// names are skipped so a half-filled form still previews cleanly.
-    public func statements(dialect: any SQLDialect) -> [String] {
-        let cols = columns.filter { !$0.name.trimmingCharacters(in: .whitespaces).isEmpty }
-        guard !cols.isEmpty else { return [] }
-
-        var lines: [String] = cols.map { column in
-            var line = "  \(dialect.quoteIdentifier(column.name)) \(column.type)"
-            if !column.isNullable { line += " NOT NULL" }
-            if let def = column.defaultValue, !def.trimmingCharacters(in: .whitespaces).isEmpty {
-                line += " DEFAULT \(def)"
-            }
-            return line
+    /// The changes that create the table, then its indexes. Rows of the form
+    /// that are not filled in are left out and listed as blocked, since the
+    /// table would be created without them. No changes for a table without
+    /// columns, which `validationErrors` reports.
+    public func creationPlan(for driver: DriverID) -> SchemaChangePlan {
+        guard driver.schemaChangeEmitter != nil else {
+            return SchemaChangePlan(blocked: [BlockedEdit(subject: .table, name: name, reason: .unsupportedEngine)])
         }
+        let named = columns.filter { !$0.name.isBlank }
+        guard !named.isEmpty else { return SchemaChangePlan() }
+        func isComplete(_ index: IndexDesign) -> Bool { !index.name.isBlank && !IndexSpec(index).columns.isEmpty }
 
-        let pkColumns = cols.filter(\.isPrimaryKey).map { dialect.quoteIdentifier($0.name) }
-        if !pkColumns.isEmpty {
-            lines.append("  PRIMARY KEY (\(pkColumns.joined(separator: ", ")))")
+        let spec = TableSpec(
+            columns: named.map(ColumnSpec.init), foreignKeys: foreignKeys.filter(\.isComplete).map(ForeignKeySpec.init)
+        )
+        let unnamed = columns.filter(\.name.isBlank).map {
+            BlockedEdit(subject: .column($0.id), name: "", reason: .incomplete)
         }
-
-        for fk in foreignKeys where isValidForeignKey(fk) {
-            var line = "  FOREIGN KEY (\(dialect.quoteIdentifier(fk.column)))"
-                + " REFERENCES \(dialect.quoteIdentifier(fk.referencedTable))"
-                + " (\(dialect.quoteIdentifier(fk.referencedColumn)))"
-            if fk.onDelete != .noAction { line += " ON DELETE \(fk.onDelete.rawValue)" }
-            if fk.onUpdate != .noAction { line += " ON UPDATE \(fk.onUpdate.rawValue)" }
-            lines.append(line)
+        let unfinishedIndexes = indexes.filter { !isComplete($0) }.map {
+            BlockedEdit(subject: .index($0.id), name: $0.name, reason: .incomplete)
         }
-
-        var result = ["CREATE TABLE \(dialect.qualifiedName(of: ref)) (\n"
-            + lines.joined(separator: ",\n") + "\n)"]
-
-        for index in indexes where isValidIndex(index) {
-            let unique = index.isUnique ? "UNIQUE " : ""
-            let indexCols = index.columns
-                .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-                .map(dialect.quoteIdentifier)
-                .joined(separator: ", ")
-            result.append(
-                "CREATE \(unique)INDEX \(dialect.quoteIdentifier(index.name))"
-                + " ON \(dialect.qualifiedName(of: ref)) (\(indexCols))"
-            )
+        let unfinishedKeys = foreignKeys.filter { !$0.isComplete }.map {
+            BlockedEdit(subject: .foreignKey($0.id), name: $0.column, reason: .incomplete)
         }
-        return result
+        return SchemaChangePlan(
+            changes: [.createTable(ref, spec)] + indexes.filter(isComplete).map { .createIndex(ref, IndexSpec($0)) },
+            blocked: unnamed + unfinishedIndexes + unfinishedKeys
+        )
     }
 
-    private func isValidForeignKey(_ fk: ForeignKeyDesign) -> Bool {
-        ![fk.column, fk.referencedTable, fk.referencedColumn]
-            .contains { $0.trimmingCharacters(in: .whitespaces).isEmpty }
+    /// CREATE TABLE followed by CREATE INDEX statements: what the review
+    /// shows and `apply` executes. Empty for an engine without them.
+    public func plannedStatements(driver: DriverID, dialect: any SQLDialect) throws -> [PlannedStatement] {
+        try driver.schemaChangeEmitter?.statements(for: creationPlan(for: driver), dialect: dialect) ?? []
     }
 
-    private func isValidIndex(_ index: IndexDesign) -> Bool {
-        !index.name.trimmingCharacters(in: .whitespaces).isEmpty
-            && index.columns.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    public func statements(driver: DriverID, dialect: any SQLDialect) throws -> [String] {
+        try plannedStatements(driver: driver, dialect: dialect).map(\.sql)
     }
 
     // MARK: - Apply
@@ -231,11 +231,14 @@ public struct TableDesign: Sendable, Equatable {
     /// statements executed.
     /// The statements are approved as one request: `authorization` when the
     /// caller holds one, otherwise one prompt now. Throws
-    /// `DriverError.cancelled` when refused.
+    /// `DriverError.cancelled` when refused, and `BlockedEditsError` without
+    /// sending anything when a row of the design is not filled in.
     @discardableResult
     public func apply(on session: Session, authorization: WriteAuthorization? = nil) async throws -> Int {
+        let blocked = creationPlan(for: session.config.driver).blocked
+        guard blocked.isEmpty else { throw BlockedEditsError(edits: blocked) }
         let session = session.requiring(database: catalog)
-        let sqls = statements(dialect: session.dialect)
+        let sqls = try statements(driver: session.config.driver, dialect: session.dialect)
         guard !sqls.isEmpty else { return 0 }
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
         return try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval)

@@ -147,8 +147,10 @@ public struct SQLServerIntrospector: Introspector {
 
         let fkRows = try await queryAll(
             """
-            SELECT pc.name, rs.name, rt.name, rc.name
+            SELECT pc.name, rs.name, rt.name, rc.name,
+                   CAST(fk.delete_referential_action AS INT), CAST(fk.update_referential_action AS INT)
             FROM sys.foreign_key_columns fkc
+            JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
             JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id
             JOIN sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id
             JOIN sys.tables rt ON rt.object_id = fkc.referenced_object_id
@@ -165,11 +167,24 @@ public struct SQLServerIntrospector: Introspector {
                 column: column,
                 referencedSchema: refSchema,
                 referencedTable: refTable,
-                referencedColumn: refColumn
+                referencedColumn: refColumn,
+                onDelete: Self.foreignKeyAction(row[4]),
+                onUpdate: Self.foreignKeyAction(row[5])
             )
         }
 
         return TableDetail(ref: ref, columns: columns, indexes: indexes, foreignKeys: foreignKeys)
+    }
+
+    /// https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-foreign-keys-transact-sql
+    private static func foreignKeyAction(_ code: BerryValue) -> ForeignKeyAction? {
+        switch code {
+        case .int(0): .noAction
+        case .int(1): .cascade
+        case .int(2): .setNull
+        case .int(3): .setDefault
+        default: nil
+        }
     }
 
  /// `sys.dm_db_partition_stats` for an estimated row count (cheap

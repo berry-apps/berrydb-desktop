@@ -89,22 +89,41 @@ public struct IndexInfo: Sendable, Hashable {
     }
 }
 
+/// What happens to the rows that reference a row when it is deleted or its
+/// key changes. The raw value is the SQL after `ON DELETE` or `ON UPDATE`.
+public enum ForeignKeyAction: String, Sendable, Hashable, CaseIterable {
+    case noAction = "NO ACTION"
+    case cascade = "CASCADE"
+    case setNull = "SET NULL"
+    case restrict = "RESTRICT"
+    case setDefault = "SET DEFAULT"
+}
+
 public struct ForeignKeyInfo: Sendable, Hashable {
     public let column: String
     public let referencedSchema: String?
     public let referencedTable: String
     public let referencedColumn: String
+    /// Nil when the catalog's answer is missing or not one of the known
+    /// actions. It is not `noAction`: a reader that writes the key again
+    /// must not drop a rule it was never told about.
+    public let onDelete: ForeignKeyAction?
+    public let onUpdate: ForeignKeyAction?
 
     public init(
         column: String,
         referencedSchema: String? = nil,
         referencedTable: String,
-        referencedColumn: String
+        referencedColumn: String,
+        onDelete: ForeignKeyAction? = nil,
+        onUpdate: ForeignKeyAction? = nil
     ) {
         self.column = column
         self.referencedSchema = referencedSchema
         self.referencedTable = referencedTable
         self.referencedColumn = referencedColumn
+        self.onDelete = onDelete
+        self.onUpdate = onUpdate
     }
 }
 

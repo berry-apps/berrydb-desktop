@@ -69,12 +69,13 @@ struct TableTabView: View {
         .sheet(isPresented: $showSQLExport) {
             SQLExportSheet(
                 source: state.exportSource(session: session),
-                canIncludeDDL: state.detail != nil,
+                // PartiQL has no CREATE TABLE.
+                canIncludeDDL: state.detail != nil && session?.config.driver.schemaChangeEmitter != nil,
                 chooseDestination: { batchSize, includeDDL in
                     guard let session else { return nil }
-                    let ddlHeader: String? = includeDDL ? state.detail.map { detail in
-                        TableDesign(detail: detail)
-                            .statements(dialect: session.dialect)
+                    let ddlHeader: String? = includeDDL ? state.detail.flatMap { detail in
+                        try? TableDesign(detail: detail)
+                            .statements(driver: session.config.driver, dialect: session.dialect)
                             .joined(separator: ";\n") + ";"
                     } : nil
                     return ExportPanel.chooseSQLDestination(

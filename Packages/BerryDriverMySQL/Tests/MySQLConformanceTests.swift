@@ -168,7 +168,10 @@ struct MySQLConformanceTests {
 
             let childDetail = try await introspector.tableDetail(TableRef(name: child))
             #expect(childDetail.foreignKeys == [
-                ForeignKeyInfo(column: "parent_id", referencedSchema: TestServer.mysql!.database, referencedTable: parent, referencedColumn: "id")
+                ForeignKeyInfo(
+                    column: "parent_id", referencedSchema: TestServer.mysql!.database, referencedTable: parent, referencedColumn: "id",
+                    onDelete: .noAction, onUpdate: .noAction
+                )
             ])
 
             let ddl = try await introspector.ddl(of: SchemaObject(kind: .table, name: parent))

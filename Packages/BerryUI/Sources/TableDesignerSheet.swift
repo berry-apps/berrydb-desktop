@@ -18,16 +18,16 @@ struct TableDesignerSheet: View {
  /// Non-nil when EDITING an existing table (ALTER mode): the
     /// name is fixed and the caller's closures diff against it.
     let editingExisting: TableDesign?
-    /// Edits that cannot be applied and columns that would be dropped (ALTER
-    /// mode). Both hold back the review, so the parameter has no default: a
+    /// Edits that cannot be applied and, in ALTER mode, columns that would be
+    /// dropped. Both hold back the review, so the parameter has no default: a
     /// caller that left it out would offer it without either check.
     let alterReview: (TableDesign) -> AlterationReview
  /// AI Schema Review findings for the edit-in-progress (ALTER mode).
     let migrationPreview: (TableDesign) async -> [Insight]
- /// Existing table names for FK "referenced table" suggestions.
-    let tableNames: [String]
+    /// The connection's tables, to pick the one a foreign key references.
+    let referenceableTables: [TableRef]
     /// Columns of a referenced table, for FK "referenced column" suggestions.
-    let columnsProvider: (String) async -> [String]
+    let columnsProvider: (TableRef) async -> [String]
  /// Connected engine — picks the dialect-aware type list; the field
     /// stays free-text so any DBMS-specific type still works.
     let driver: DriverID
@@ -39,7 +39,7 @@ struct TableDesignerSheet: View {
     /// Columns whose deletion was ticked, by the name they have in the table.
     @State private var acknowledgedDrops: Set<String> = []
  /// Fetched columns per referenced table, for FK column suggestions.
-    @State private var refColumnCache: [String: [String]] = [:]
+    @State private var refColumnCache: [TableRef: [String]] = [:]
     /// Debounced AI Schema Review results (see `schedulePreviewRefresh`) — the
     /// analyzer runs over the whole harvested schema graph, so it must not
     /// re-run synchronously in the view body on every keystroke.
@@ -53,8 +53,8 @@ struct TableDesignerSheet: View {
         editingExisting: TableDesign? = nil,
         alterReview: @escaping (TableDesign) -> AlterationReview,
         migrationPreview: @escaping (TableDesign) async -> [Insight] = { _ in [] },
-        tableNames: [String] = [],
-        columnsProvider: @escaping (String) async -> [String] = { _ in [] },
+        referenceableTables: [TableRef],
+        columnsProvider: @escaping (TableRef) async -> [String] = { _ in [] },
         driver: DriverID = .sqlite,
         availableSchemas: [String] = [],
         listedDatabase: String? = nil
@@ -65,7 +65,7 @@ struct TableDesignerSheet: View {
         self.editingExisting = editingExisting
         self.alterReview = alterReview
         self.migrationPreview = migrationPreview
-        self.tableNames = tableNames
+        self.referenceableTables = referenceableTables
         self.columnsProvider = columnsProvider
         self.driver = driver
         self.availableSchemas = availableSchemas
@@ -288,15 +288,13 @@ struct TableDesignerSheet: View {
                         suggestField(L("column"), text: $fk.column, width: 100,
                                      options: design.columns.map(\.name).filter { !$0.isEmpty })
                         Image(systemName: "arrow.right").foregroundStyle(.secondary)
- // Referenced table from the known tables.
-                        suggestField(L("ref table"), text: $fk.referencedTable, width: 120,
-                                     options: tableNames)
+                        referencedTableFields($fk)
                         // Referenced column from that table's columns (fetched).
                         suggestField(L("ref column"), text: $fk.referencedColumn, width: 110,
-                                     options: refColumnCache[fk.referencedTable] ?? [])
-                            .task(id: fk.referencedTable) {
-                                let table = fk.referencedTable
-                                guard !table.isEmpty, refColumnCache[table] == nil else { return }
+                                     options: refColumnCache[referencedTable(of: fk)] ?? [])
+                            .task(id: referencedTable(of: fk)) {
+                                let table = referencedTable(of: fk)
+                                guard !table.name.isEmpty, refColumnCache[table] == nil else { return }
                                 refColumnCache[table] = await columnsProvider(table)
                             }
                         Button {
@@ -321,33 +319,73 @@ struct TableDesignerSheet: View {
         }
     }
 
+    /// The referenced table and its schema, each in a field of its own: a dot
+    /// can be part of a name, so one field could not tell them apart. The
+    /// menu lists the tables with their schemas and fills in both.
+    @ViewBuilder
+    private func referencedTableFields(_ key: Binding<ForeignKeyDesign>) -> some View {
+        if driver != .sqlite, driver != .libsql {
+            TextField(design.database ?? (driver == .mysql ? L("ref database") : L("ref schema")), text: Binding(
+                get: { key.wrappedValue.referencedSchema ?? "" },
+                set: { key.wrappedValue.referencedSchema = $0.isEmpty ? nil : $0 }
+            ))
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 90)
+            .help(driver == .mysql ? L("ref database") : L("ref schema"))
+        }
+        HStack(spacing: 2) {
+            TextField(L("ref table"), text: key.referencedTable)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 120)
+            suggestions(design.referenceChoices(among: referenceableTables), title: referenceTitle) { table in
+                key.wrappedValue.referencedSchema = design.referencedSchema(for: table, driver: driver)
+                key.wrappedValue.referencedTable = table.name
+            }
+        }
+    }
+
+    private func referenceTitle(_ table: TableRef) -> String {
+        design.referencedSchema(for: table, driver: driver).map { "\($0).\(table.name)" } ?? table.name
+    }
+
+    private func referencedTable(of key: ForeignKeyDesign) -> TableRef {
+        TableRef(database: key.referencedSchema ?? design.database, name: key.referencedTable)
+    }
+
     /// A text field with a chevron menu of suggestions — type freely (for
- /// cross-schema or not-yet-created names) or pick a known one.
+    /// not-yet-created names) or pick a known one.
     private func suggestField(_ placeholder: String, text: Binding<String>, width: CGFloat, options: [String]) -> some View {
         HStack(spacing: 2) {
             TextField(placeholder, text: text)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: width)
-            if !options.isEmpty {
-                Menu {
-                    ForEach(options, id: \.self) { option in
-                        Button(option) { text.wrappedValue = option }
-                    }
-                } label: {
-                    Image(systemName: "chevron.down").font(.caption2)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .frame(width: 16)
-            }
+            suggestions(options, title: { $0 }) { text.wrappedValue = $0 }
         }
     }
 
-    private func actionPicker(_ action: Binding<ForeignKeyAction>) -> some View {
+    @ViewBuilder
+    private func suggestions<Option: Hashable>(
+        _ options: [Option], title: @escaping (Option) -> String, choose: @escaping (Option) -> Void
+    ) -> some View {
+        if !options.isEmpty {
+            Menu {
+                ForEach(options, id: \.self) { option in
+                    Button(title(option)) { choose(option) }
+                }
+            } label: {
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .frame(width: 16)
+        }
+    }
+
+    private func actionPicker(_ action: Binding<ForeignKeyAction?>) -> some View {
         Picker("", selection: action) {
-            ForEach(ForeignKeyAction.allCases, id: \.self) { candidate in
-                Text(candidate.rawValue).tag(candidate)
+            ForEach(ForeignKeyActionMatrix.choices(for: driver, current: action.wrappedValue), id: \.self) { candidate in
+                Text(candidate?.rawValue ?? L("Unknown")).tag(candidate)
             }
         }
         .labelsHidden()
@@ -434,7 +472,12 @@ struct TableDesignerSheet: View {
     private var footer: some View {
         HStack(spacing: 10) {
             if let first = design.validationErrors.first {
-                Label(first, systemImage: "exclamationmark.triangle")
+                Label(designErrorMessage(first), systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            } else if editingExisting == nil, let edit = alteration.blocked.first {
+                // An existing table's are listed in the notices.
+                Label(blockedEditMessage(edit), systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundStyle(.orange)
             } else if let reviewError {
@@ -477,8 +520,8 @@ struct TableDesignerSheet: View {
 
     private var canReview: Bool {
         guard design.isValid else { return false }
-        guard editingExisting != nil else { return true }
-        return hasStatements(design) && alteration.allowsApply(acknowledging: acknowledgedDrops)
+        return (editingExisting == nil || hasStatements(design))
+            && alteration.allowsApply(acknowledging: acknowledgedDrops)
     }
 
     private func splitList(_ text: String) -> [String] {

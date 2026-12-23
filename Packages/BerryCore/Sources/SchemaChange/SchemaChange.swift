@@ -43,12 +43,13 @@ public struct ForeignKeySpec: Sendable, Hashable {
     public var referencedSchema: String?
     public var referencedTable: String
     public var referencedColumn: String
-    public var onDelete: ForeignKeyAction
-    public var onUpdate: ForeignKeyAction
+    /// Nil when the key was read from a table and its action was not.
+    public var onDelete: ForeignKeyAction?
+    public var onUpdate: ForeignKeyAction?
 
     public init(
         constraintName: String? = nil, column: String, referencedSchema: String? = nil, referencedTable: String,
-        referencedColumn: String, onDelete: ForeignKeyAction = .noAction, onUpdate: ForeignKeyAction = .noAction
+        referencedColumn: String, onDelete: ForeignKeyAction? = .noAction, onUpdate: ForeignKeyAction? = .noAction
     ) {
         self.constraintName = constraintName
         self.column = column
@@ -60,11 +61,27 @@ public struct ForeignKeySpec: Sendable, Hashable {
     }
 }
 
-/// One change to an existing table, independent of the engine that runs it.
+/// A new table as a schema change describes it. Its indexes are changes of
+/// their own.
+public struct TableSpec: Sendable, Hashable {
+    public var columns: [ColumnSpec]
+    public var foreignKeys: [ForeignKeySpec]
+
+    public init(columns: [ColumnSpec], foreignKeys: [ForeignKeySpec] = []) {
+        self.columns = columns
+        self.foreignKeys = foreignKeys
+    }
+}
+
+/// One change to a schema, independent of the engine that runs it.
 ///
 /// The cases that remove something carry its whole definition, not only its
 /// name, so that every change has an `inverse`.
 public enum SchemaChange: Sendable, Hashable {
+    case createTable(TableRef, TableSpec)
+    /// The inverse of `createTable`, for undoing it in a design that has not
+    /// been applied. The table designers never plan it.
+    case dropTable(TableRef, TableSpec)
     case addColumn(TableRef, ColumnSpec)
     case dropColumn(TableRef, ColumnSpec)
     case renameColumn(TableRef, from: String, to: String)
@@ -76,7 +93,8 @@ public enum SchemaChange: Sendable, Hashable {
 
     public var table: TableRef {
         switch self {
-        case .addColumn(let table, _), .dropColumn(let table, _), .renameColumn(let table, _, _),
+        case .createTable(let table, _), .dropTable(let table, _),
+             .addColumn(let table, _), .dropColumn(let table, _), .renameColumn(let table, _, _),
              .createIndex(let table, _), .dropIndex(let table, _), .renameIndex(let table, _, _),
              .addForeignKey(let table, _), .dropForeignKey(let table, _):
             table
@@ -84,10 +102,12 @@ public enum SchemaChange: Sendable, Hashable {
     }
 
     /// The change that takes the definition back. The inverse of
-    /// `dropColumn` brings back an empty column, not its values, which is why
-    /// `dropColumn` carries `ChangeRisk.dataLoss`.
+    /// `dropColumn` or `dropTable` brings back an empty column or table, not
+    /// its values, which is why both carry `ChangeRisk.dataLoss`.
     public var inverse: SchemaChange {
         switch self {
+        case .createTable(let table, let spec): .dropTable(table, spec)
+        case .dropTable(let table, let spec): .createTable(table, spec)
         case .addColumn(let table, let column): .dropColumn(table, column)
         case .dropColumn(let table, let column): .addColumn(table, column)
         case .renameColumn(let table, let from, let to): .renameColumn(table, from: to, to: from)

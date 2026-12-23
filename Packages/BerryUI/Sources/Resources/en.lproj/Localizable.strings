@@ -280,6 +280,11 @@
 "ref table" = "ref table";
 "ref column" = "ref column";
 "ON DELETE" = "ON DELETE";
+"Table name is required" = "Table name is required";
+"At least one column is required" = "At least one column is required";
+"Two columns have the same name" = "Two columns have the same name";
+"ref schema" = "ref schema";
+"ref database" = "ref database";
 "ON UPDATE" = "ON UPDATE";
 
 /* SQL export */

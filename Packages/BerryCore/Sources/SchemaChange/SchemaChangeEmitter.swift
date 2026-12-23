@@ -74,6 +74,10 @@ private struct PostgresSchemaChangeEmitter: StatementPerChangeEmitter {
             dialect.qualifiedName(of: TableRef(database: change.table.database, name: name))
         }
         switch change {
+        case .createTable(let table, let spec):
+            return createTable(spec, named: table, dialect: dialect)
+        case .dropTable(let table, _):
+            return dropTable(table, dialect: dialect)
         case .addColumn(_, let column):
             return "\(alter) ADD COLUMN \(try columnDefinition(column, of: change, dialect: dialect))"
         case .dropColumn(_, let column):
@@ -100,6 +104,10 @@ private struct SQLiteSchemaChangeEmitter: StatementPerChangeEmitter {
     func sql(for change: SchemaChange, dialect: any SQLDialect) throws -> String {
         let alter = "ALTER TABLE \(dialect.qualifiedName(of: change.table))"
         switch change {
+        case .createTable(let table, let spec):
+            return createTable(spec, named: table, dialect: dialect)
+        case .dropTable(let table, _):
+            return dropTable(table, dialect: dialect)
         case .addColumn(_, let column):
             return "\(alter) ADD COLUMN \(try columnDefinition(column, of: change, dialect: dialect))"
         case .dropColumn(_, let column):
@@ -120,6 +128,10 @@ private struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
     func sql(for change: SchemaChange, dialect: any SQLDialect) throws -> String {
         let table = dialect.qualifiedName(of: change.table)
         switch change {
+        case .createTable(let table, let spec):
+            return createTable(spec, named: table, dialect: dialect)
+        case .dropTable(let table, _):
+            return dropTable(table, dialect: dialect)
         case .addColumn(_, let column):
             // T-SQL takes no COLUMN after ADD
             // (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql).
@@ -166,25 +178,51 @@ private struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
 /// MySQL and MariaDB commit each schema change on its own, but one ALTER
 /// TABLE with several clauses is applied as a whole or not at all on InnoDB
 /// (https://dev.mysql.com/doc/refman/8.4/en/atomic-ddl.html). So all changes
-/// of a table become the clauses of one statement.
+/// of an existing table become the clauses of one statement.
 private struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
+    /// A new table and its indexes are statements of their own, in the form
+    /// the other engines take, and changes are not collected past a CREATE or
+    /// DROP TABLE, which they may depend on.
     func statements(for plan: SchemaChangePlan, dialect: any SQLDialect) throws -> [PlannedStatement] {
-        var tables: [TableRef] = []
+        var statements: [PlannedStatement] = []
+        var created: Set<TableRef> = []
+        var altered: [TableRef] = []
         var clauses: [TableRef: [String]] = [:]
         var risks: [TableRef: Set<ChangeRisk>] = [:]
-        for change in plan.changes {
-            if clauses[change.table] == nil { tables.append(change.table) }
-            clauses[change.table, default: []].append(try clause(for: change, dialect: dialect))
-            risks[change.table, default: []].formUnion(plan.risks(of: change))
+        func finishAlterations() {
+            statements += altered.map { table in
+                let list = clauses[table] ?? []
+                let separator = list.count > 1 ? "\n  " : " "
+                return PlannedStatement(
+                    sql: "ALTER TABLE \(dialect.qualifiedName(of: table))\(separator)" + list.joined(separator: ",\n  "),
+                    risks: risks[table] ?? []
+                )
+            }
+            altered = []
+            clauses = [:]
+            risks = [:]
         }
-        return tables.map { table in
-            let list = clauses[table] ?? []
-            let separator = list.count > 1 ? "\n  " : " "
-            return PlannedStatement(
-                sql: "ALTER TABLE \(dialect.qualifiedName(of: table))\(separator)" + list.joined(separator: ",\n  "),
-                risks: risks[table] ?? []
-            )
-        }.markingNonTransactional(dialect)
+        for change in plan.changes {
+            switch change {
+            case .createTable(let table, let spec):
+                finishAlterations()
+                created.insert(table)
+                statements.append(PlannedStatement(
+                    sql: createTable(spec, named: table, dialect: dialect, leavingOutOwnSchema: true)
+                ))
+            case .dropTable(let table, _):
+                finishAlterations()
+                statements.append(PlannedStatement(sql: dropTable(table, dialect: dialect), risks: plan.risks(of: change)))
+            case .createIndex(let table, let spec) where created.contains(table) && clauses[table] == nil:
+                statements.append(PlannedStatement(sql: createIndex(spec, on: table, dialect: dialect)))
+            default:
+                if clauses[change.table] == nil { altered.append(change.table) }
+                clauses[change.table, default: []].append(try clause(for: change, dialect: dialect))
+                risks[change.table, default: []].formUnion(plan.risks(of: change))
+            }
+        }
+        finishAlterations()
+        return statements.markingNonTransactional(dialect)
     }
 
     /// https://dev.mysql.com/doc/refman/8.4/en/alter-table.html. A server
@@ -192,6 +230,10 @@ private struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
     /// as a syntax error.
     private func clause(for change: SchemaChange, dialect: any SQLDialect) throws -> String {
         switch change {
+        case .createTable, .dropTable:
+            // Not clauses of an ALTER TABLE; `statements(for:dialect:)`
+            // writes them.
+            throw SchemaChangeNotExpressible(change: change)
         case .addColumn(_, let column):
             return "ADD COLUMN \(try columnDefinition(column, of: change, dialect: dialect))"
         case .dropColumn(_, let column):
@@ -206,7 +248,7 @@ private struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
         case .renameIndex(_, let from, let to):
             return "RENAME INDEX \(dialect.quoteIdentifier(from)) TO \(dialect.quoteIdentifier(to))"
         case .addForeignKey(let table, let key):
-            return addForeignKey(key, to: table, dialect: dialect)
+            return addForeignKey(key, to: table, dialect: dialect, leavingOutOwnSchema: true)
         case .dropForeignKey(_, let key):
             guard let name = key.constraintName else { throw SchemaChangeNotExpressible(change: change) }
             return "DROP FOREIGN KEY \(dialect.quoteIdentifier(name))"
@@ -229,6 +271,11 @@ private func columnDefinition(
 ) throws -> String {
     // Left out, the new column would silently not be part of the key.
     guard !column.isPrimaryKey else { throw SchemaChangeNotExpressible(change: change) }
+    return columnDefinition(column, dialect: dialect)
+}
+
+/// Without the primary key, which a new table states apart.
+private func columnDefinition(_ column: ColumnSpec, dialect: any SQLDialect) -> String {
     var definition = "\(dialect.quoteIdentifier(column.name)) \(column.type)"
     if !column.isNullable { definition += " NOT NULL" }
     if let value = column.defaultValue { definition += " DEFAULT \(value)" }
@@ -244,13 +291,53 @@ private func createIndex(_ index: IndexSpec, on table: TableRef, dialect: any SQ
         + " ON \(dialect.qualifiedName(of: table)) \(columnList(index, dialect: dialect))"
 }
 
-private func addForeignKey(_ key: ForeignKeySpec, to table: TableRef, dialect: any SQLDialect) -> String {
-    let referenced = TableRef(database: key.referencedSchema ?? table.database, name: key.referencedTable)
-    var clause = "ADD "
-    if let name = key.constraintName { clause += "CONSTRAINT \(dialect.quoteIdentifier(name)) " }
-    clause += "FOREIGN KEY (\(dialect.quoteIdentifier(key.column)))"
+private func createTable(
+    _ spec: TableSpec, named table: TableRef, dialect: any SQLDialect, leavingOutOwnSchema: Bool = false
+) -> String {
+    var lines = spec.columns.map { columnDefinition($0, dialect: dialect) }
+    let primaryKey = spec.columns.filter(\.isPrimaryKey).map { dialect.quoteIdentifier($0.name) }
+    if !primaryKey.isEmpty { lines.append("PRIMARY KEY (\(primaryKey.joined(separator: ", ")))") }
+    lines += spec.foreignKeys.map {
+        foreignKey($0, of: table, dialect: dialect, leavingOutOwnSchema: leavingOutOwnSchema)
+    }
+    return "CREATE TABLE \(dialect.qualifiedName(of: table)) (\n  " + lines.joined(separator: ",\n  ") + "\n)"
+}
+
+private func dropTable(_ table: TableRef, dialect: any SQLDialect) -> String {
+    "DROP TABLE \(dialect.qualifiedName(of: table))"
+}
+
+private func addForeignKey(
+    _ key: ForeignKeySpec, to table: TableRef, dialect: any SQLDialect, leavingOutOwnSchema: Bool = false
+) -> String {
+    "ADD " + foreignKey(key, of: table, dialect: dialect, leavingOutOwnSchema: leavingOutOwnSchema)
+}
+
+/// The referenced table is named with its schema, since PostgreSQL and SQL
+/// Server look for a bare name elsewhere than in the schema of the table.
+/// `leavingOutOwnSchema` is for MySQL and MariaDB, which look in the database
+/// of the table, whichever is current (verified for CREATE and ALTER TABLE
+/// against MySQL 8.4, 9.7 and 26.10, MariaDB 11.8 and 13.1). There the name
+/// would tie an exported table to the database it came from.
+private func foreignKey(
+    _ key: ForeignKeySpec, of table: TableRef, dialect: any SQLDialect, leavingOutOwnSchema: Bool
+) -> String {
+    var schema = key.referencedSchema ?? table.database
+    if leavingOutOwnSchema, schema == table.database { schema = nil }
+    let referenced = TableRef(database: schema, name: key.referencedTable)
+    let constraint = key.constraintName.map { "CONSTRAINT \(dialect.quoteIdentifier($0)) " } ?? ""
+    return constraint + "FOREIGN KEY (\(dialect.quoteIdentifier(key.column)))"
         + " REFERENCES \(dialect.qualifiedName(of: referenced)) (\(dialect.quoteIdentifier(key.referencedColumn)))"
-    if key.onDelete != .noAction { clause += " ON DELETE \(key.onDelete.rawValue)" }
-    if key.onUpdate != .noAction { clause += " ON UPDATE \(key.onUpdate.rawValue)" }
-    return clause
+        + referentialAction("ON DELETE", key.onDelete) + referentialAction("ON UPDATE", key.onUpdate)
+}
+
+/// NO ACTION is what a key without the clause has. An action that was not
+/// read is written as a comment, so that the statement does not pass for the
+/// whole definition.
+private func referentialAction(_ event: String, _ action: ForeignKeyAction?) -> String {
+    switch action {
+    case .noAction: ""
+    case nil: " /* \(event) unknown */"
+    case let action?: " \(event) \(action.rawValue)"
+    }
 }

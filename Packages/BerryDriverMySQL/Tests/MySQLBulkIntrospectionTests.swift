@@ -393,7 +393,8 @@ struct MySQLBulkIntrospectionTests {
         #expect(Set(relations.map {
             ForeignKeyInfo(
                 column: $0.column, referencedSchema: $0.target.database,
-                referencedTable: $0.target.name, referencedColumn: $0.referencedColumn
+                referencedTable: $0.target.name, referencedColumn: $0.referencedColumn,
+                onDelete: .noAction, onUpdate: .noAction
             )
         }) == Set(single.foreignKeys))
     }
