@@ -1,10 +1,12 @@
 import AppKit
+import BerryCore
 import BerryDriverKit
 import SwiftUI
 
 /// Read-only DDL viewer: the CREATE statement for a table/view, from
 /// the driver introspector. Selectable + copyable.
 struct DDLSheet: View {
+    let session: Session?
     let object: SchemaObject
     let load: () async -> String?
 
@@ -35,6 +37,7 @@ struct DDLSheet: View {
             Divider()
             content
         }
+        .connectionWaitBanner(session)
         .frame(width: 640, height: 460)
         .task {
             ddl = await load()

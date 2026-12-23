@@ -132,9 +132,11 @@ struct WorkspaceUsersTests {
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
         #expect(await TransactionController(session: session).begin(session: session))
 
-        let message = await vm.dropUser(username: "app", host: nil)
+        let prompter = Prompter(approves: true)
+        let message = await vm.dropUser(username: "app", host: nil, presenter: prompter)
 
         #expect(message == writeFailureMessage(OpenTransactionRefusal.schemaChange))
+        #expect(prompter.levels.isEmpty)
         #expect(!connection.statements.contains("DROP USER app"))
     }
 

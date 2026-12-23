@@ -85,6 +85,7 @@ struct BackupSheet: View {
             }
             .padding(12)
         }
+        .connectionWaitBanner(session)
         .frame(width: 500, height: 480)
     }
 

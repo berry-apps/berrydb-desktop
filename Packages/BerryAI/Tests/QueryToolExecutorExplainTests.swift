@@ -95,6 +95,46 @@ struct QueryToolExecutorExplainTests {
         connection.statements.filter { $0.contains("EXPLAIN") }
     }
 
+    // MARK: Waiting for the connection
+
+    /// The statement was never sent, and "try reconnecting" would have the
+    /// user end the import it waited for.
+    @Test func aTimeoutBehindAnImportNamesTheImport() async throws {
+        let held = HeldStatement("INSERT")
+        let connection = RecordedConnection(
+            matching: .contains, replies: [.noTransactionIsOpen(.postgres)], hold: held.hold
+        )
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let running = Task {
+            _ = try await TransactionScope.run(
+                on: session, options: TransactionScope.Options(recordHistory: false, work: .csvImport)
+            ) { runner in
+                try await runner.run("INSERT INTO t VALUES (1)")
+                return (true, .commit)
+            }
+        }
+        try await until { connection.statements.contains("INSERT INTO t VALUES (1)") }
+
+        let executor = QueryToolExecutor(
+            session: session, gate: ExplainGate(), onPropose: { _, _ in },
+            activeTabStatements: { _ in ["SELECT 1"] }, queryTimeoutSeconds: 0.1
+        )
+        let outcomes = [
+            await executor.execute(AIToolCall(id: "a", name: "explain_query", args: [:])),
+            await executor.execute(AIToolCall(id: "b", name: "run_sql", args: ["sql": "SELECT 2"])),
+        ]
+        held.release()
+        try await running.value
+
+        for outcome in outcomes {
+            #expect(outcome.status == "error")
+            #expect(outcome.resultJSON?.contains("a CSV import") == true, "\(outcome.resultJSON ?? "")")
+            #expect(outcome.resultJSON?.contains("reconnecting") == false)
+        }
+        #expect(!connection.statements.contains { $0.contains("SELECT 1") || $0.contains("SELECT 2") })
+    }
+
     // MARK: Writes
 
     @Test(arguments: [DriverID.postgres, .mysql], [

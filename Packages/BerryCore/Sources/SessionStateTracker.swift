@@ -115,6 +115,8 @@ public final class SessionStateTracker: @unchecked Sendable {
     private var joined: Set<UUID> = []
     /// How many savepoints `TransactionScope` has named on each session.
     private var savepointCounts: [UUID: Int] = [:]
+    /// How often the user's transaction was undone on each session.
+    private var undoneCounts: [UUID: Int] = [:]
     private var observers: [UUID: [UUID: @Sendable (Change) -> Void]] = [:]
 
     public init() {}
@@ -247,6 +249,7 @@ public final class SessionStateTracker: @unchecked Sendable {
             origins[sessionID] = nil
             joined.remove(sessionID)
             savepointCounts[sessionID] = nil
+            undoneCounts[sessionID] = nil
         }
     }
 
@@ -336,8 +339,19 @@ public final class SessionStateTracker: @unchecked Sendable {
 
     /// Tells the observers that work in the user's transaction was undone.
     func announceUndone(sessionID: UUID) {
-        let handlers = lock.withLock { Array((observers[sessionID] ?? [:]).values) }
-        for handler in handlers { handler(.undone) }
+        let handlers = lock.withLock {
+            undoneCounts[sessionID, default: 0] += 1
+            return Array((observers[sessionID] ?? [:]).values)
+        }
+        // What a handler reads next is not part of the scope that ends here.
+        SessionGate.$held.withValue([]) { for handler in handlers { handler(.undone) } }
+    }
+
+    /// How often `announceUndone` was called for the session, so that work
+    /// which waited can tell whether the transaction it was meant for is
+    /// still the same.
+    func undoneCount(for sessionID: UUID) -> Int {
+        lock.withLock { undoneCounts[sessionID] ?? 0 }
     }
 
     /// Called with the lock held.

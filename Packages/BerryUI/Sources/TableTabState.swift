@@ -95,6 +95,10 @@ public final class TableTabState: @preconcurrency Identifiable {
                 // The next reload may find the connection back in the
                 // table's database, and then reads the columns too.
                 return
+            } catch DriverError.cancelled {
+                // The wait for the connection was given up, which says
+                // nothing about the table. The next reload reads them.
+                return
             } catch {
                 read = .failure(error)
             }

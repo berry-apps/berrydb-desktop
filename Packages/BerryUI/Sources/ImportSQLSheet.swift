@@ -138,6 +138,7 @@ public struct ImportSQLSheet: View {
         }
         // A command-line client connects on its own, outside the transaction.
         .openTransactionBanner(options.useCLIIfAvailable && cliClient != nil ? nil : transaction, session: session)
+        .connectionWaitBanner(session)
         .frame(width: 520, height: 400)
         .task {
             let driver = session.config.driver
@@ -315,7 +316,7 @@ public struct ImportSQLSheet: View {
 
         let scope = TransactionScope.Options(
             opensTransaction: options.wrapInTransaction, continueOnError: !options.stopOnError,
-            recordHistory: false, authorization: authorization
+            recordHistory: false, authorization: authorization, work: .script
         )
         // Whether the script ran to its end with everything still in the
         // scope's transaction. A scope that throws after that has rolled the

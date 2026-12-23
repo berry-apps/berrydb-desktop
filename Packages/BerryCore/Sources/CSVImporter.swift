@@ -137,7 +137,7 @@ public enum CSVImporter {
         }
 
         let size = max(1, batchSize)
-        let options = TransactionScope.Options(recordHistory: false, authorization: authorization)
+        let options = TransactionScope.Options(recordHistory: false, authorization: authorization, work: .csvImport)
         let outcome = try await TransactionScope.run(on: session, options: options) { runner -> (FailedBatch?, TransactionScope.End) in
             var index = 0
             while index < records.count {

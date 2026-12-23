@@ -64,6 +64,9 @@ struct EditorTabView: View {
     /// that branch, so without this a second Run tap while a transaction is
     /// still starting looks like the first one did nothing.
     @State private var isBeginningTransaction = false
+    /// Opens the transaction and then starts the run. Stop cancels it: the
+    /// document has no statement to stop yet.
+    @State private var beginning: Task<Void, Never>?
 
     var body: some View {
         VSplitView {
@@ -122,7 +125,7 @@ struct EditorTabView: View {
                     return nil
                 }()
                 guard let targetRef = resolvedRef else { continue }
-                if let detail = try? await catalog.tableDetail(targetRef) {
+                if let detail = try? await catalog.tableDetail(targetRef, quietly: true) {
                     document.tableDetails[targetRef] = detail
                     document.columnsByTable[targetRef.name] = detail.columns.map(\.name)
                 }
@@ -140,7 +143,10 @@ struct EditorTabView: View {
                 isRunning: document.isRunning || isBeginningTransaction,
                 isProduction: isProduction,
                 onRun: { runSmart() },
-                onStop: { document.cancel(session: session) },
+                onStop: {
+                    beginning?.cancel()
+                    document.cancel(session: session)
+                },
                 leading: {
                     if session?.capabilities.explain == true {
                         Button {
@@ -263,11 +269,11 @@ struct EditorTabView: View {
                     Button(L("Commit")) {
                         if let session { Task { await transaction.commit(session: session) } }
                     }
-                    .help(Text(verbatim: session?.dialect.transactions.commit ?? ""))
+                    .help(Text(verbatim: transactionControlHelp(session?.dialect.transactions.commit, for: transaction)))
                     Button(L("Rollback")) {
                         if let session { Task { await transaction.rollback(session: session) } }
                     }
-                    .help(Text(verbatim: session?.dialect.transactions.rollback ?? ""))
+                    .help(Text(verbatim: transactionControlHelp(session?.dialect.transactions.rollback, for: transaction)))
                 }
                 if let failure = transaction.lastError {
                     // A refused COMMIT can find the transaction already
@@ -815,10 +821,10 @@ struct EditorTabView: View {
         if let transaction, !transaction.autoCommit {
             guard !isBeginningTransaction, !document.isRunning else { return }
             isBeginningTransaction = true
-            Task {
+            beginning = Task {
                 let began = await transaction.beginIfNeeded(session: session)
                 isBeginningTransaction = false
-                if began {
+                if began, !Task.isCancelled {
                     document.run(mode, on: session, onCompleted: handleCompletion)
                 }
             }

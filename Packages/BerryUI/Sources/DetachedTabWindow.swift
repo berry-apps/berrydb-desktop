@@ -26,6 +26,7 @@ public struct DetachedTabWindow: View {
         if let viewModel = DetachedWorkspace.shared.viewModel,
            let tab = viewModel.tab(for: tabID) {
             content(tab, viewModel: viewModel)
+                .connectionWaitBanner(viewModel.session)
                 .navigationTitle(tab.title)
                 .frame(minWidth: 640, minHeight: 420)
                 .onDisappear {
