@@ -436,6 +436,24 @@ public protocol UpdateStatementWriting: SQLDialect {
     func setClause(_ values: [(column: String, value: BerryValue)]) -> String
 }
 
+/// A dialect whose server does not read the plain literal of a value as that
+/// value when it is written to a `bit` column. The catalog names the type
+/// alike on every engine, and each reads another literal for it.
+public protocol BitLiteralWriting: SQLDialect {
+    /// `value` as it is written to a `bit` or `bit varying` column.
+    func bitLiteral(_ value: BerryValue) -> String
+}
+
+extension SQLDialect {
+    /// Writes a value as the literal to store it with in a column whose type
+    /// the catalog names `catalogType`, nil when it is not known. A function
+    /// for the whole column, since an import writes many values to each.
+    public func literalWriter(to catalogType: String?) -> (BerryValue) -> String {
+        if ColumnText.isBit(catalogType), let dialect = self as? any BitLiteralWriting { return dialect.bitLiteral }
+        return { self.literal($0) }
+    }
+}
+
 /// Shared dialect for SQLite and libSQL.
 public struct SQLiteDialect: SQLDialect {
     public init() {}

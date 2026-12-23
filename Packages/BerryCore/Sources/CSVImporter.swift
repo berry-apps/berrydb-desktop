@@ -106,7 +106,7 @@ public enum CSVImporter {
     }
 
     /// One multi-row `INSERT` for `batch`, every field written by
-    /// `dialect.literal`, so it takes the dialect's escaping.
+    /// the dialect, so it takes the dialect's escaping.
     static func insertSQL(
         _ batch: some Collection<CSVParser.Record>,
         into table: TableRef,
@@ -116,14 +116,16 @@ public enum CSVImporter {
     ) -> String {
         let columns = mapping.map { dialect.quoteIdentifier($0.tableColumn) }.joined(separator: ", ")
         let types = mapping.map { ColumnText(catalogType: $0.catalogType) }
+        let literals = mapping.map { dialect.literalWriter(to: $0.catalogType) }
         let tuples = batch.map { record in
-            let values: [BerryValue] = zip(mapping, types).map { column, type in
-                let value = column.csvIndex < record.fields.count ? record.fields[column.csvIndex] : ""
-                if value.isEmpty, treatEmptyAsNull { return .null }
+            let values = mapping.indices.map { index in
+                let csvIndex = mapping[index].csvIndex
+                let value = csvIndex < record.fields.count ? record.fields[csvIndex] : ""
+                if value.isEmpty, treatEmptyAsNull { return literals[index](.null) }
                 // `import` refused the file if this is nil for any field.
-                return type.imported(value) ?? .text(value)
+                return literals[index](types[index].imported(value) ?? .text(value))
             }
-            return "(" + values.map(dialect.literal).joined(separator: ", ") + ")"
+            return "(" + values.joined(separator: ", ") + ")"
         }
         return "INSERT INTO \(dialect.qualifiedName(of: table)) (\(columns)) VALUES\n  "
             + tuples.joined(separator: ",\n  ")

@@ -40,14 +40,20 @@ public struct ColumnText: Sendable {
             return .number
         case "number", "n":
             return .unconvertedNumber
-        // MySQL 8.4.13 stores the string '5' in a `bit(8)` column as 53, its
-        // character code, and PostgreSQL 16.16 refuses a number for a `bit`
-        // column. The type does not tell the two apart, so the text decides.
+        // `bit` is a number on MySQL, digits on PostgreSQL and a truth value on
+        // SQL Server, and the type does not tell them apart. The dialect
+        // writes the value in the form its server reads (`BitLiteralWriting`).
         case "", "any", "sql_variant", "bit", "null":
             return .unknown
         default:
             return .text
         }
+    }
+
+    /// Whether the catalog's `catalogType` is `bit` or `bit varying`.
+    static func isBit(_ catalogType: String?) -> Bool {
+        guard let catalogType else { return false }
+        return ["bit", "bit varying", "varbit"].contains(ReadValueExactness.typeName(catalogType).trimmingCharacters(in: .whitespaces))
     }
 
     /// The value of `text` typed into a cell that holds none, or nil when it
