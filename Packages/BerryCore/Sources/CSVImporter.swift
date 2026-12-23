@@ -19,9 +19,26 @@ public enum CSVImporter {
     public struct ColumnMapping: Sendable, Equatable {
         public let csvIndex: Int
         public let tableColumn: String
-        public init(csvIndex: Int, tableColumn: String) {
+        /// The type the catalog names for the column. Text for a binary
+        /// column is read as bytes (`BinaryText`); with nil every field is
+        /// sent as text.
+        public let catalogType: String?
+        public init(csvIndex: Int, tableColumn: String, catalogType: String? = nil) {
             self.csvIndex = csvIndex
             self.tableColumn = tableColumn
+            self.catalogType = catalogType
+        }
+    }
+
+    /// A field for a binary column that holds only part of a binary value.
+    /// Sent as text, its characters would be stored in place of the bytes.
+    public struct IncompleteBinaryValue: LocalizedError, Equatable {
+        /// The line its row starts on.
+        public let line: Int
+        public let column: String
+
+        public var errorDescription: String? {
+            "Line \(line): the value for the binary column \"\(column)\" is not complete hexadecimal text."
         }
     }
 
@@ -75,10 +92,13 @@ public enum CSVImporter {
         dialect: any SQLDialect
     ) -> String {
         let columns = mapping.map { dialect.quoteIdentifier($0.tableColumn) }.joined(separator: ", ")
+        let binaryTypes = mapping.map { BinaryText.isBinary($0.catalogType) ? $0.catalogType : nil }
         let tuples = batch.map { record in
-            let values: [BerryValue] = mapping.map { column in
+            let values: [BerryValue] = zip(mapping, binaryTypes).map { column, type in
                 let value = column.csvIndex < record.fields.count ? record.fields[column.csvIndex] : ""
-                return value.isEmpty && treatEmptyAsNull ? .null : .text(value)
+                if value.isEmpty, treatEmptyAsNull { return .null }
+                // `import` refused the file if this is nil for any field.
+                return BinaryText.value(of: value, forColumnOfType: type) ?? .text(value)
             }
             return "(" + values.map(dialect.literal).joined(separator: ", ") + ")"
         }
@@ -94,7 +114,7 @@ public enum CSVImporter {
     /// Asks through `presenter` once, before anything is written, when the
     /// session's policy asks for it, and throws `DriverError.cancelled` when
     /// refused. `file` is what that question names; without one it names the
-    /// table.
+    /// table. Throws `IncompleteBinaryValue` before it asks.
     public static func `import`(
         records: [CSVParser.Record],
         into table: TableRef,
@@ -107,6 +127,13 @@ public enum CSVImporter {
     ) async throws -> Result {
         guard !records.isEmpty, !mapping.isEmpty else {
             return Result(insertedRows: 0, failure: nil)
+        }
+        for column in mapping where BinaryText.isBinary(column.catalogType) {
+            for record in records where column.csvIndex < record.fields.count {
+                guard BinaryText.read(record.fields[column.csvIndex]) != .incomplete else {
+                    throw IncompleteBinaryValue(line: record.line, column: column.tableColumn)
+                }
+            }
         }
         guard let authorization = try await QueryService.authorizeRowImport(
             from: file, rowCount: records.count, into: table, on: session, presenter: presenter

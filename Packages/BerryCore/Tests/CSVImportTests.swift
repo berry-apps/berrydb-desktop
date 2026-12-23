@@ -120,6 +120,60 @@ struct CSVImportTests {
         #expect(rows == [[.int(2)]])
     }
 
+    // MARK: - Binary columns
+
+    private static let binaryMapping: [CSVImporter.ColumnMapping] = [
+        .init(csvIndex: 0, tableColumn: "id", catalogType: "INTEGER"),
+        .init(csvIndex: 1, tableColumn: "photo", catalogType: "BLOB"),
+        .init(csvIndex: 2, tableColumn: "note", catalogType: "TEXT"),
+    ]
+
+    /// An exported file imports as the same values. A text column keeps text
+    /// that looks like a binary value.
+    @Test func exportedBinaryValuesImportAsTheSameBytes() async throws {
+        let (session, path) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        for table in ["source", "copy"] {
+            _ = try await exec("CREATE TABLE \(table) (id INTEGER PRIMARY KEY, photo BLOB, note TEXT)", on: session)
+        }
+        let long = BerryValue.bytes(Data((0..<1000).map { UInt8(truncatingIfNeeded: $0) }))
+        let stored: [[BerryValue]] = [
+            [.int(1), long, .text("0x41")], [.int(2), .bytes(Data()), .null], [.int(3), .null, .text(#"\x41"#)],
+        ]
+        for row in stored {
+            let literals = row.map(session.dialect.literal).joined(separator: ", ")
+            _ = try await exec("INSERT INTO source VALUES (\(literals))", on: session)
+        }
+        let file = URL(fileURLWithPath: path + ".csv")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await ExportEngine.export(
+            stream: QueryService.execute("SELECT * FROM source ORDER BY id", on: session, autoLimit: nil),
+            to: file, format: .csv()
+        )
+        let records = CSVParser.parse(try String(contentsOf: file, encoding: .utf8))
+        let result = try await CSVImporter.import(
+            records: Array(records.dropFirst()), into: TableRef(name: "copy"), mapping: Self.binaryMapping, on: session
+        )
+        #expect(result == CSVImporter.Result(insertedRows: 3, failure: nil))
+        #expect(try await exec("SELECT * FROM copy ORDER BY id", on: session) == stored)
+    }
+
+    /// A long value of a file that holds only its start is refused by line,
+    /// before anything is asked or sent.
+    @Test func aShortenedBinaryValueImportsNothing() async throws {
+        let connection = RecordedConnection()
+        let session = session(on: connection, transactions: .sqlite)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let shortened = try #require(BerryValue.bytes(Data(count: 100)).displayString)
+        await #expect(throws: CSVImporter.IncompleteBinaryValue(line: 3, column: "photo")) {
+            try await CSVImporter.import(
+                records: [.init(line: 2, fields: ["1", "0x01"]), .init(line: 3, fields: ["2", shortened])],
+                into: TableRef(name: "copy"), mapping: Self.binaryMapping, on: session
+            )
+        }
+        #expect(connection.statements.isEmpty)
+    }
+
     // MARK: - Importer on an engine without transactions
 
     private func session(on connection: RecordedConnection, transactions: TransactionDialect) -> Session {

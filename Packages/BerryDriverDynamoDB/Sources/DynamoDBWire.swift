@@ -32,7 +32,7 @@ enum DynamoDBWire {
         if let ss = attribute["SS"] as? [String] { return .json(jsonString(from: ss) ?? "[]") }
         if let ns = attribute["NS"] as? [String] { return .json(jsonString(from: ns) ?? "[]") }
         if let bs = attribute["BS"] as? [String] { return .json(jsonString(from: bs) ?? "[]") }
-        return .unknown(raw: Data(), typeName: "DynamoDB(\(attribute.keys.first ?? "?"))")
+        return .unknown(raw: Data((jsonString(from: attribute) ?? "").utf8), typeName: "DynamoDB(\(attribute.keys.first ?? "?"))")
     }
 
     /// A DynamoDB item (`{"Attr": {"S": "x"}, ...}`) → one grid row, in

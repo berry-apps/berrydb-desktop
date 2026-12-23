@@ -24,7 +24,13 @@ extension BerryValue {
         return false
     }
 
- /// Display string for grid/copy. NULL returns nil so the UI can style it separately.
+    /// The bytes of a binary value a grid shows.
+    static let shownBytes = 64
+
+    /// The value as a grid shows it: a binary value ends after
+    /// `shownBytes`, and one of a type no driver decodes is only named. For
+    /// text that is read back, by a program or by a person who saves it, use
+    /// `fullText`. NULL returns nil so the UI can style it separately.
     public var displayString: String? {
         switch self {
         case .null:
@@ -38,13 +44,13 @@ extension BerryValue {
         case .decimal(let s), .text(let s), .json(let s):
             return s
         case .bytes(let data):
-            return "0x" + data.prefix(64).map { String(format: "%02x", $0) }.joined()
-                + (data.count > 64 ? "… (\(data.count) bytes)" : "")
+            return BinaryText.text(data.prefix(Self.shownBytes))
+                + (data.count > Self.shownBytes ? "… (\(data.count) bytes)" : "")
         case .date(let c):
             let y = c.year ?? 0, m = c.month ?? 0, d = c.day ?? 0
             return String(format: "%04d-%02d-%02d", y, m, d)
         case .timestamp(let date, _):
-            return date.formatted(Self.timestampFormat)
+            return Self.timestampText(date)
         case .uuid(let u):
             return u.uuidString.lowercased()
         case .unknown(let raw, let typeName):
@@ -52,7 +58,56 @@ extension BerryValue {
         }
     }
 
-    private static let timestampFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    /// The whole value as text, nil for NULL. A value of a type no driver
+    /// decodes is the bytes the server sent, as in the JSON export: they lose
+    /// nothing, and cannot be taken for the value the way its name could.
+    public var fullText: String? {
+        guard let binary else { return displayString }
+        return BinaryText.text(binary)
+    }
+
+    /// The bytes behind a value that `fullText` writes in hexadecimal.
+    public var binary: Data? {
+        switch self {
+        case .bytes(let data), .unknown(let data, _): data
+        default: nil
+        }
+    }
+
+    /// Whether `displayString` leaves out a part of the value.
+    public var isShownShortened: Bool {
+        switch self {
+        case .bytes(let data): data.count > Self.shownBytes
+        case .unknown: true
+        default: false
+        }
+    }
+
+    /// ISO 8601 in UTC with milliseconds, or microseconds where the value has
+    /// them. `Date.ISO8601FormatStyle` cuts the fraction off after three
+    /// digits instead of rounding it, and most decimal fractions are a little
+    /// less as a `Double`: on macOS 27.3 it wrote 0.123 s of a time in 2024
+    /// as `.122`. A `Date` past the year 2106 cannot tell microseconds apart,
+    /// so its fraction is rounded to milliseconds.
+    private static func timestampText(_ date: Date) -> String {
+        let instant = date.timeIntervalSince1970
+        guard instant.isFinite else { return date.formatted(wholeSecondFormat) }
+        let step = abs(instant) < 4_294_967_296 ? 1.0 : 1000.0
+        var second = instant.rounded(.down)
+        var microseconds = ((instant - second) * 1_000_000 / step).rounded() * step
+        if microseconds >= 1_000_000 {
+            second += 1
+            microseconds = 0
+        }
+        let text = Date(timeIntervalSince1970: second).formatted(wholeSecondFormat)
+        guard text.hasSuffix("Z") else { return text }
+        let count = Int(microseconds)
+        let (fraction, digits) = count.isMultiple(of: 1000) ? (count / 1000, 3) : (count, 6)
+        let written = String(fraction)
+        return text.dropLast() + "." + String(repeating: "0", count: digits - written.count) + written + "Z"
+    }
+
+    private static let wholeSecondFormat = Date.ISO8601FormatStyle()
 
     /// Numeric value for charting (Visualize Result), or nil for anything
     /// that isn't actually a number. Never coerces text/dates/etc. (no lossy

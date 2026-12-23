@@ -22,6 +22,11 @@ struct WholeTableExportServerTests {
     func connectionAnswersAfterACancelledExport(server: WholeTableExport.Server) async throws {
         try await WholeTableExport.expectAnswerAfterCancel(from: server)
     }
+
+    @Test(arguments: WholeTableExport.servers)
+    func binaryValuesAreWrittenWhole(server: WholeTableExport.Server) async throws {
+        try await WholeTableExport.expectWholeBinaryValues(from: server)
+    }
 }
 
 /// The same on SQL Server. A suite of its own, because
@@ -37,6 +42,11 @@ struct SQLServerWholeTableExportTests {
     @Test(arguments: WholeTableExport.sqlServers)
     func connectionAnswersAfterACancelledExport(server: WholeTableExport.Server) async throws {
         try await WholeTableExport.expectAnswerAfterCancel(from: server)
+    }
+
+    @Test(arguments: WholeTableExport.sqlServers)
+    func binaryValuesAreWrittenWhole(server: WholeTableExport.Server) async throws {
+        try await WholeTableExport.expectWholeBinaryValues(from: server)
     }
 }
 
@@ -94,6 +104,59 @@ enum WholeTableExport {
             #expect(!FileManager.default.fileExists(atPath: file.path))
             let answers = try await answers(session)
             #expect(answers, "\(server)")
+        }
+    }
+
+    /// Lengths around the 64 bytes a grid shows of a value, and one well past
+    /// a network packet. Every byte value occurs in the long one.
+    private static let binaryValues: [BerryValue] = [0, 3, 64, 65, 100_000].map { count in
+        .bytes(Data((0..<count).map { UInt8(truncatingIfNeeded: $0) }))
+    } + [.null]
+
+    /// Exports the values, compares the file with them and imports it into a
+    /// second table with the types the server's catalog names.
+    static func expectWholeBinaryValues(from server: Server) async throws {
+        try await withTable(on: server) { session, table, file in
+            let type = switch server.driver {
+            case .postgres: "BYTEA"
+            case .mysql: "LONGBLOB"
+            default: "VARBINARY(MAX)"
+            }
+            let stored = TableRef(name: table.name + "_b"), copy = TableRef(name: table.name + "_c")
+            var failure: (any Error)?
+            do {
+                for name in [stored.name, copy.name] {
+                    _ = try await rows("CREATE TABLE \(name) (id INT PRIMARY KEY, v \(type) NULL)", on: session)
+                }
+                for (id, value) in binaryValues.enumerated() {
+                    _ = try await rows("INSERT INTO \(stored.name) VALUES (\(id), \(session.dialect.literal(value)))", on: session)
+                }
+                let sql = session.dialect.select(from: stored, whereClause: nil, orderBy: (column: "id", ascending: true), limit: nil)
+                let stream = QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false)
+                let count = try await ExportEngine.export(stream: stream, to: file, format: .csv())
+                #expect(count == binaryValues.count)
+
+                let records = CSVParser.parse(try String(contentsOf: file, encoding: .utf8)).dropFirst()
+                #expect(records.map { $0.fields[1] } == binaryValues.map { value in
+                    guard case .bytes(let data) = value else { return "" }
+                    return "0x" + data.map { String(format: "%02x", $0) }.joined()
+                })
+
+                let columns = try await SchemaCatalog(session: session).tableDetail(copy).columns
+                let result = try await CSVImporter.import(
+                    records: Array(records), into: copy,
+                    mapping: columns.enumerated().map {
+                        CSVImporter.ColumnMapping(csvIndex: $0.offset, tableColumn: $0.element.name, catalogType: $0.element.declaredType)
+                    },
+                    on: session
+                )
+                #expect(result == CSVImporter.Result(insertedRows: binaryValues.count, failure: nil))
+                #expect(try await rows("SELECT v FROM \(copy.name) ORDER BY id", on: session) == binaryValues.map { [$0] })
+            } catch {
+                failure = error
+            }
+            for name in [stored.name, copy.name] { _ = try? await rows("DROP TABLE IF EXISTS \(name)", on: session) }
+            if let failure { throw failure }
         }
     }
 
