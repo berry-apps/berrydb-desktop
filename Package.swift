@@ -346,6 +346,17 @@ let package = Package(
             path: "Tests/sandbox-gate/Sources"
         ),
 
+        // MARK: SQL Server probe — a test tool, never packaged
+        // DB-Library ends the process it runs in when an error handler tells
+        // it to, or when none is installed. SQLServerLostConnectionTests runs
+        // the driver in this process instead of its own, so such an end is a
+        // failed test and not a test run without a summary.
+        .executableTarget(
+            name: "SQLServerProbe",
+            dependencies: ["TestBrokenPipeGuard", "BerryDriverSQLServer", "BerryDriverKit", "CFreeTDS"],
+            path: "Tests/sqlserver-probe"
+        ),
+
         // MARK: bcrypt_pbkdf (vendored C from OpenSSH 10.6p2)
         // The key derivation function of passphrase-protected OpenSSH
         // private keys. Provenance, file hashes and licences:
@@ -618,7 +629,10 @@ let package = Package(
         ),
         .testTarget(
             name: "BerryDriverSQLServerTests",
-            dependencies: ["TestBrokenPipeGuard", "BerryDriverSQLServer", "BerryDriverKit", "BerryDriverTestKit"],
+            // SQLServerProbe: built for the lost connection tests, which run it.
+            dependencies: [
+                "TestBrokenPipeGuard", "BerryDriverSQLServer", "BerryDriverKit", "BerryDriverTestKit", "SQLServerProbe",
+            ],
             path: "Packages/BerryDriverSQLServer/Tests",
             cSettings: [.unsafeFlags([
                 "-I/opt/homebrew/opt/freetds/include",
