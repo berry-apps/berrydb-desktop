@@ -22,10 +22,6 @@ struct MySQLLongPacketTests {
         longest - 1, longest, longest + 1, longest + 20, 2 * longest - 1, 2 * longest, 2 * longest + 1,
     ]
 
-    /// A payload cut short is never answered. Its test fails after this,
-    /// sooner than after `hangLimit`.
-    private static let limit = Duration.seconds(60)
-
     /// How a statement ended. The values are compared outside `#expect`,
     /// which would print tens of megabytes.
     private struct Answer {
@@ -35,7 +31,7 @@ struct MySQLLongPacketTests {
     }
 
     private static func read(_ stream: AsyncThrowingStream<ResultEvent, Error>) async throws -> Answer {
-        try await within(limit) {
+        try await within {
             var answer = Answer()
             do {
                 for try await event in stream {
@@ -138,7 +134,7 @@ struct MySQLLongPacketTests {
     func aLongRowOfACatalogReadArrivesWhole(payload: Int) async throws {
         let stub = try await MySQLStatementStubServer()
         try await withConnection(to: stub) { connection in
-            let rows = try await within(Self.limit) {
+            let rows = try await within {
                 try await connection.queryAll(MySQLStatementStubServer.longRow(payload: payload))
             }
 
@@ -160,7 +156,7 @@ struct MySQLLongPacketTests {
             ).flatMap { MySQLLongPackets.install(on: $0, longestPayload: 20_000_000) }
         }.get()
 
-        let answers = try await within(Self.limit) {
+        let answers = try await within {
             var errors: [DriverError] = []
             for asText in [false, true] {
                 let sql = MySQLStatementStubServer.longRow(payload: payload)
@@ -174,7 +170,7 @@ struct MySQLLongPacketTests {
             }
             return errors
         }
-        let next = try await within(Self.limit) {
+        let next = try await within {
             try await connection.query(MySQLStatementStubServer.longRow(payload: 70_000)).get().count
         }
         try await connection.close().get()
@@ -246,7 +242,7 @@ struct MySQLLongPacketTests {
                 timeout: .seconds(60)
             ))
             let catalogRead = await #expect(throws: DriverError.self) {
-                try await within(Self.limit) { try await connection.queryAll(tooLong) }
+                try await within { try await connection.queryAll(tooLong) }
             }
 
             for error in [executed.error, bound.error, catalogRead] {
@@ -364,6 +360,22 @@ struct MySQLLongPacketLiveTests {
             _ = try await drain(connection.execute("DROP TABLE \(table)"))
 
             let isWhole = try written.get() == [[.int(1), .text(value)], [.int(2), .text("after")]]
+            #expect(isWhole)
+        }
+    }
+
+    /// Bound values travel in another command than the statement's text.
+    @Test(arguments: TestServer.mysqlFamily, lengths)
+    func aLongBoundValueArrivesWhole(server: TestServer, length: Int) async throws {
+        try await withConnection(to: server) { connection in
+            try await connection.prepareReadOnly()
+            let value = MySQLStatementStubServer.longValue(length: length)
+
+            let rows = try await drain(connection.executeReadOnly(
+                "SELECT ? AS v", parameters: [.text(value)], timeout: .seconds(60)
+            ))
+
+            let isWhole = rows == [[.text(value)]]
             #expect(isWhole)
         }
     }

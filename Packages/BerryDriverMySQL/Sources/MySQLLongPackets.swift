@@ -126,9 +126,14 @@ struct MySQLPacketHeaders {
 
 /// Adds the joining handler when the first long packet begins, before
 /// MySQLNIO's decoder can have the whole of it. A handler for `MySQLPacket`
-/// costs every row one more step through the pipeline, 3 % of the time to
-/// read a million rows of four short columns; this one costs a look at each
-/// header.
+/// costs every row one more step through the pipeline: a million rows of
+/// four short columns took 1.54 s with it and 1.50 s without it or with this
+/// handler, which only looks at each header (release build, MySQL 8.4.13 on
+/// the same machine).
+///
+/// Its first byte must be the first of a packet. It is added when the login
+/// has just been accepted, and from then on the server only answers
+/// commands, of which none is sent yet.
 private final class MySQLLongPacketWatch: ChannelInboundHandler {
     typealias InboundIn = ByteBuffer
 
