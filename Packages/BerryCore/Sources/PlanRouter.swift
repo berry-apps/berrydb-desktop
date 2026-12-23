@@ -35,6 +35,11 @@ public struct PlanRouter: Sendable {
 
     /// How long a plan on the read-only connection may take. The user can
     /// stop it earlier; the bound ends one that nobody waits for any longer.
+    ///
+    /// Only PostgreSQL ends a plan at the bound. The MySQL driver sets a time
+    /// limit on a SELECT but not on an EXPLAIN, although MySQL and MariaDB
+    /// can run a subquery to plan the statement around it, and SQLite has no
+    /// time limit.
     static let timeout: Duration = .seconds(60)
     /// The same for a plan nobody asked for. It is made on the connection
     /// that Explain in the editor uses, which can wait behind it, and nobody
@@ -123,9 +128,10 @@ public struct PlanRouter: Sendable {
         }
     }
 
-    /// Makes the plan at `place` and nowhere else. `timeout` holds on the
-    /// read-only connection only. An error for which `neverAsked` is true
-    /// means that no connection was there to send the request on.
+    /// Makes the plan at `place` and nowhere else. `timeout` goes to the
+    /// read-only connection only, where not every engine enforces it (see
+    /// `Self.timeout`). An error for which `neverAsked` is true means that no
+    /// connection was there to send the request on.
     private func capture(
         _ steps: PlanSteps, on session: Session, at place: SidePlace, timeout: Duration,
         authorization: WriteAuthorization? = nil, isBackground: Bool = false

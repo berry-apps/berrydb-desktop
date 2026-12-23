@@ -110,11 +110,14 @@ struct PlanHarvesterTests {
         await recorded.plans.router.closeAll()
     }
 
-    /// Each further try would be another login.
-    @Test func stopsWhenNoSideConnectionOpens() async throws {
-        let recorded = Recorded(hasSide: false)
+    /// Each further try would be another login where the pool forgets one
+    /// that failed, as the one that plans a locking read on MySQL does. The
+    /// read-only pool remembers it.
+    @Test(arguments: [(DriverID.postgres, ""), (.mysql, " FOR UPDATE")])
+    func stopsWhenNoSideConnectionOpens(driver: DriverID, suffix: String) async throws {
+        let recorded = Recorded(driver, hasSide: false)
 
-        let result = await recorded.harvest(["SELECT * FROM a", "SELECT * FROM b", "SELECT * FROM c"])
+        let result = await recorded.harvest(["a", "b", "c"].map { "SELECT * FROM \($0)\(suffix)" })
 
         #expect(result.skipped == .sideConnectionUnavailable)
         #expect(recorded.plans.connects == 1)
