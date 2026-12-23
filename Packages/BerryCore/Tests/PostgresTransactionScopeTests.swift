@@ -399,4 +399,55 @@ struct PostgresTransactionScopeTests {
             #expect(try await fixture.savedIDs() == [[.int(2)]])
         }
     }
+
+    // MARK: Work that comes in while a scope runs
+
+    @Test(arguments: TestServer.postgresFamily)
+    func overlappingAppliesKeepTheirOwnResult(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            try await OverlappingApplies(session: fixture.session, observer: fixture.observer, table: fixture.table)
+                .eachKeepsItsOwnResult()
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aStatementStaysOutOfTheTransactionOfAnApply(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            try await OverlappingApplies(session: fixture.session, observer: fixture.observer, table: fixture.table)
+                .aStatementStaysOutOfTheirTransaction()
+        }
+    }
+
+    /// The drop waits for a lock while a plan is asked for. With both at once,
+    /// releasing the savepoint of the drop took the other one along, and the
+    /// error that followed aborted the transaction.
+    @MainActor
+    @Test(arguments: TestServer.postgresFamily)
+    func anExplainDuringADropKeepsTheTransaction(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let session = fixture.session
+            let dropped = fixture.table + "_two"
+            try await fixture.rows("CREATE TABLE \(dropped) (id INT)", on: session)
+            let transaction = TransactionController(session: session)
+            #expect(await transaction.begin(session: session))
+            try await fixture.insert(1)
+            try await fixture.rows("BEGIN", on: fixture.observer)
+            try await fixture.rows("SELECT * FROM \(dropped)", on: fixture.observer)
+
+            let drop = Task { try await TransactionScope.runApprovedDrops(["DROP TABLE \(dropped)"], on: session) }
+            try await until { session.gate.running == .drop }
+            let plan = TransactionScope.stream("EXPLAIN SELECT * FROM \(fixture.table)", on: session)
+            try await session.gate.untilQueued(1)
+            try await fixture.rows("COMMIT", on: fixture.observer)
+
+            try await drop.value
+            for try await _ in plan.events {}
+            await plan.run.value
+            #expect(transaction.isActive)
+            #expect(await transaction.commit(session: session), "\(transaction.lastError ?? "")")
+            #expect(try await fixture.savedIDs() == [[.int(1)]])
+            let exists = "SELECT to_regclass('\(dropped)') IS NOT NULL"
+            #expect(try await fixture.rows(exists, on: fixture.observer) == [[.bool(false)]])
+        }
+    }
 }

@@ -468,4 +468,49 @@ struct MySQLTransactionScopeTests {
             #expect(try await fixture.savedIDs() == [[.int(1)]])
         }
     }
+
+    // MARK: Work that comes in while a scope runs
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func overlappingAppliesKeepTheirOwnResult(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            try await OverlappingApplies(session: fixture.session, observer: fixture.observer, table: fixture.table)
+                .eachKeepsItsOwnResult()
+        }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aStatementStaysOutOfTheTransactionOfAnApply(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            try await OverlappingApplies(session: fixture.session, observer: fixture.observer, table: fixture.table)
+                .aStatementStaysOutOfTheirTransaction()
+        }
+    }
+
+    /// Asked before the confirmation is shown. The question itself must
+    /// neither commit the transaction nor leave a savepoint in it.
+    @MainActor
+    @Test(arguments: TestServer.mysqlFamily)
+    func aDropIsRefusedBeforeItIsAskedAbout(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let drop = ["DROP TABLE `\(fixture.table)`"]
+            try await TransactionScope.checkDrops(drop, on: fixture.session)
+
+            let transaction = TransactionController(session: fixture.session)
+            #expect(await transaction.begin(session: fixture.session))
+            try await insert(1, into: fixture)
+            await #expect(throws: OpenTransactionRefusal.schemaChange) {
+                try await TransactionScope.checkDrops(drop, on: fixture.session)
+            }
+            #expect(await transaction.rollback(session: fixture.session))
+            #expect(try await fixture.savedIDs() == [])
+
+            _ = try await fixture.rows("START TRANSACTION", on: fixture.session)
+            await #expect(throws: OpenTransactionRefusal.openedElsewhere) {
+                try await TransactionScope.checkDrops(drop, on: fixture.session)
+            }
+            _ = try await fixture.rows("ROLLBACK", on: fixture.session)
+            try await TransactionScope.checkDrops(drop, on: fixture.session)
+        }
+    }
 }
