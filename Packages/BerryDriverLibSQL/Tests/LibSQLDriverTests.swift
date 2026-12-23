@@ -723,13 +723,19 @@ struct LibSQLDriverTests {
                     )
                 } else if sql == "PRAGMA foreign_key_list(\"Orders\")" {
                     return okExecuteResult(
-                        cols: [["name": "id"], ["name": "seq"], ["name": "table"], ["name": "from"], ["name": "to"]],
+                        cols: [
+                            ["name": "id"], ["name": "seq"], ["name": "table"], ["name": "from"], ["name": "to"],
+                            ["name": "on_update"], ["name": "on_delete"], ["name": "match"],
+                        ],
                         rows: [[
                             ["type": "integer", "value": "0"],
                             ["type": "integer", "value": "0"],
                             ["type": "text", "value": "users"],
                             ["type": "text", "value": "user_id"],
                             ["type": "null"],
+                            ["type": "text", "value": "RESTRICT"],
+                            ["type": "text", "value": "SET DEFAULT"],
+                            ["type": "text", "value": "NONE"],
                         ]]
                     )
                 } else if sql == "PRAGMA foreign_key_list(\"Users\")" {
@@ -798,7 +804,9 @@ struct LibSQLDriverTests {
             column: "user_id",
             referencedSchema: nil,
             referencedTable: "Users",
-            referencedColumn: "user_pk"
+            referencedColumn: "user_pk",
+            onDelete: .setDefault,
+            onUpdate: .restrict
         )])
         #expect(roundTrips.withLock { $0 } == 2)
     }

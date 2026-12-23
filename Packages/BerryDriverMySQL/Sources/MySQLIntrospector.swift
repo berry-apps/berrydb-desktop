@@ -112,12 +112,20 @@ public struct MySQLIntrospector: Introspector {
             return IndexInfo(name: name, isUnique: !nonUnique, columns: cols)
         }
 
+        // An outer join: MariaDB lists the keys of a table to a user who may
+        // only read it and leaves them out of REFERENTIAL_CONSTRAINTS, so
+        // their actions are then not known. The table is part of the
+        // condition because MariaDB 13.1 names constraints per table. Both
+        // verified against MariaDB 11.8 and 13.1.
         let fkRows = try await connection.queryAll(
             """
-            SELECT COLUMN_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
-            FROM information_schema.KEY_COLUMN_USAGE
-            WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = \(table)
-              AND REFERENCED_TABLE_NAME IS NOT NULL
+            SELECT k.COLUMN_NAME, k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME,
+                   r.DELETE_RULE, r.UPDATE_RULE
+            FROM information_schema.KEY_COLUMN_USAGE k
+            LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+              ON r.CONSTRAINT_SCHEMA = \(schemaExpr) AND r.TABLE_NAME = \(table) AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME
+            WHERE k.TABLE_SCHEMA = \(schemaExpr) AND k.TABLE_NAME = \(table)
+              AND k.REFERENCED_TABLE_NAME IS NOT NULL
             """
         )
         let foreignKeys: [ForeignKeyInfo] = fkRows.compactMap { row in
@@ -129,7 +137,9 @@ public struct MySQLIntrospector: Introspector {
                 column: column,
                 referencedSchema: refSchema,
                 referencedTable: refTable,
-                referencedColumn: refColumn
+                referencedColumn: refColumn,
+                onDelete: row[4].displayString.flatMap(ForeignKeyAction.init(rawValue:)),
+                onUpdate: row[5].displayString.flatMap(ForeignKeyAction.init(rawValue:))
             )
         }
 

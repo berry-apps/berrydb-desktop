@@ -1,7 +1,7 @@
 import BerryCore
 import Foundation
 
-/// What holds back Apply in the designer of an existing table.
+/// What holds back Apply in the table designer.
 struct AlterationReview: Equatable {
     /// Edits that cannot be applied. Applying the rest would leave a table
     /// that differs from the one on screen.
@@ -23,6 +23,15 @@ extension AlterationReview {
                 if case .dropColumn(_, let column) = change { column.name } else { nil }
             }
         )
+    }
+}
+
+/// Why no statement can be written for a design yet.
+func designErrorMessage(_ error: TableDesign.ValidationError, bundle: Bundle = berryModuleBundle) -> String {
+    switch error {
+    case .nameMissing: String(localized: "Table name is required", bundle: bundle)
+    case .noColumns: String(localized: "At least one column is required", bundle: bundle)
+    case .duplicateColumns: String(localized: "Two columns have the same name", bundle: bundle)
     }
 }
 

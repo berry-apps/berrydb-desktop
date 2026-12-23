@@ -156,7 +156,7 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
 
         let fkRows = try await connection.queryAll(
             """
-            SELECT att.attname, fn.nspname, ft.relname, fatt.attname
+            SELECT att.attname, fn.nspname, ft.relname, fatt.attname, c.confdeltype::text, c.confupdtype::text
             FROM pg_constraint c
             JOIN pg_class ft ON ft.oid = c.confrelid
             JOIN pg_namespace fn ON fn.oid = ft.relnamespace
@@ -176,11 +176,26 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                 column: column,
                 referencedSchema: refSchema,
                 referencedTable: refTable,
-                referencedColumn: refColumn
+                referencedColumn: refColumn,
+                onDelete: Self.foreignKeyAction(row[4]),
+                onUpdate: Self.foreignKeyAction(row[5])
             )
         }
 
         return TableDetail(ref: ref, columns: columns, indexes: indexes, foreignKeys: foreignKeys)
+    }
+
+    /// `confdeltype` and `confupdtype`
+    /// (https://www.postgresql.org/docs/16/catalog-pg-constraint.html).
+    private static func foreignKeyAction(_ code: BerryValue) -> ForeignKeyAction? {
+        switch code {
+        case .text("a"): .noAction
+        case .text("r"): .restrict
+        case .text("c"): .cascade
+        case .text("n"): .setNull
+        case .text("d"): .setDefault
+        default: nil
+        }
     }
 
  /// `pg_stat_user_tables.n_live_tup` (autovacuum's estimate, cheap

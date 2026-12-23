@@ -87,6 +87,20 @@ struct MigrationPreviewAnalyzerTests {
         })
     }
 
+    /// Two schemas can hold a table of the same name.
+    @Test func aKeyPointsToTheSchemaItNames() {
+        let edited = TableDesign(
+            name: "orders", database: "sales", columns: [column("id", pk: true, nullable: false)],
+            foreignKeys: [
+                ForeignKeyDesign(column: "a", referencedSchema: "crm", referencedTable: "customers", referencedColumn: "id"),
+                ForeignKeyDesign(column: "b", referencedTable: "customers", referencedColumn: "id"),
+            ]
+        )
+        let hypothetical = MigrationPreviewAnalyzer.applying(edited, to: SchemaGraph())
+        let targets = hypothetical.edges.filter { $0.kind == .references }.map(\.dst)
+        #expect(Set(targets) == ["table:crm.customers", "table:sales.customers"])
+    }
+
     @Test func riskLevelReflectsWorstSeverity() {
         #expect(MigrationPreviewAnalyzer.riskLevel(for: []) == .low)
         let warning = Insight(id: "x", severity: .warning, category: .schema, title: "t", detail: "d")

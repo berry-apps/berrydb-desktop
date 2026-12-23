@@ -151,7 +151,7 @@ struct ExportEngineTests {
         #expect(content.contains("INSERT INTO \"t\""))
     }
 
-    @Test func tableDesignFromDetailReconstructsCreate() {
+    @Test func tableDesignFromDetailReconstructsCreate() throws {
         let detail = TableDetail(
             ref: TableRef(name: "users"),
             columns: [
@@ -161,7 +161,7 @@ struct ExportEngineTests {
             indexes: [IndexInfo(name: "idx_name", isUnique: false, columns: ["name"])],
             foreignKeys: []
         )
-        let sql = TableDesign(detail: detail).statements(dialect: TestSQLDialect())
+        let sql = try TableDesign(detail: detail).statements(driver: .sqlite, dialect: TestSQLDialect())
         #expect(sql[0].contains(#"CREATE TABLE "users""#))
         #expect(sql[0].contains(#""id" INTEGER NOT NULL"#))
         #expect(sql[0].contains(#"PRIMARY KEY ("id")"#))

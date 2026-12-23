@@ -56,6 +56,11 @@ struct AlterationReviewTests {
         }
     }
 
+    @Test(arguments: TableDesign.ValidationError.allCases)
+    func everyDesignErrorIsTranslated(error: TableDesign.ValidationError) throws {
+        #expect(designErrorMessage(error, bundle: try bundle("vi")) != designErrorMessage(error, bundle: try bundle("en")))
+    }
+
     @Test func warnsOnceAboutEachRisk() throws {
         let risky = PlannedStatement(sql: "x", risks: [.indexRebuild, .nonTransactional])
         let vietnamese = alterationWarnings(for: [risky, risky], bundle: try bundle("vi"))

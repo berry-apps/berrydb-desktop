@@ -2535,20 +2535,23 @@ public final class WorkspaceViewModel {
         return (try? await catalog.tableDetail(ref))?.columns.map(\.name) ?? []
     }
 
-    /// Columns of a table by (possibly schema-qualified) name — for the FK
- /// designer's referenced-column suggestions.
-    public func columns(ofTableNamed name: String) async -> [String] {
-        let parts = name.split(separator: ".").map(String.init)
-        let bare = parts.last ?? name
-        guard let object = objects.first(where: {
-            $0.kind.isRelational && $0.name.caseInsensitiveCompare(bare) == .orderedSame
-        }) else { return [] }
+    /// Columns of a table a foreign key references, for the designer's
+    /// suggestions. Without a schema in `table`, the first one of its name.
+    func columns(ofReferenced table: TableRef) async -> [String] {
+        let sameName = objects.filter { object in
+            guard object.kind == .table else { return false }
+            if let schema = table.database, object.database != schema { return false }
+            return object.name.caseInsensitiveCompare(table.name) == .orderedSame
+        }
+        guard let object = sameName.first(where: { $0.name == table.name }) ?? sameName.first else { return [] }
         return await columns(of: object)
     }
 
-    /// Relational object names for the designer's referenced-table suggestions.
-    public var relationalTableNames: [String] {
-        objects.filter { $0.kind.isRelational }.map(\.name).sorted()
+    /// The tables a foreign key can reference. A view cannot be the target
+    /// of one on any engine.
+    var referenceableTables: [TableRef] {
+        objects.filter { $0.kind == .table }.map(\.ref)
+            .sorted { ($0.database ?? "", $0.name) < ($1.database ?? "", $1.name) }
     }
 
     /// Distinct schemas available in the active session when driver supports schemas.
@@ -2872,12 +2875,16 @@ public final class WorkspaceViewModel {
         guard let session else { return nil }
         var design = design
         design.catalog = design.catalog ?? listedDatabase
-        return schemaReview(
-            of: design.statements(dialect: session.dialect).map { PlannedStatement(sql: $0) }, in: design.catalog,
-            onApplied: onApplied
-        ) { [weak self, design] in
+        let planned = try? design.plannedStatements(driver: session.config.driver, dialect: session.dialect)
+        return schemaReview(of: planned ?? [], in: design.catalog, onApplied: onApplied) { [weak self, design] in
             await self?.applyTableDesign(design, authorization: $0)
         }
+    }
+
+    /// What keeps the statements of a new table from being reviewed.
+    func newTableReview(_ design: TableDesign) -> AlterationReview {
+        guard let session else { return AlterationReview() }
+        return AlterationReview(plan: design.creationPlan(for: session.config.driver))
     }
 
     /// Applies a table design through the single SQL path, then refreshes

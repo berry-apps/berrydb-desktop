@@ -42,7 +42,7 @@ struct DesignerReviewTests {
             )
             var applied = 0
             let review = try #require(workspace.reviewNewTable(design) { applied += 1 })
-            #expect(review.statements.map(\.sql) == design.statements(dialect: session.dialect))
+            #expect(try review.statements.map(\.sql) == design.statements(driver: .sqlite, dialect: session.dialect))
             #expect(review.summary == nil)
             #expect(try await columns(of: "made", on: session).isEmpty)
 
@@ -58,6 +58,33 @@ struct DesignerReviewTests {
             await again.commit()?.value
             #expect(again.error?.contains("made") == true)
             #expect(applied == 1)
+        }
+    }
+
+    @Test func aNewTableKeepsTheKeyThatWasPicked() async throws {
+        try await withWorkspace { workspace, session in
+            for sql in ["CREATE TABLE a (code INTEGER PRIMARY KEY)", "CREATE VIEW w AS SELECT id FROM t"] {
+                for try await _ in session.connection.execute(sql) {}
+            }
+            try await workspace.refreshObjects()
+            #expect(workspace.referenceableTables == [TableRef(name: "a"), TableRef(name: "t")])
+            #expect(await workspace.columns(ofReferenced: TableRef(name: "a")) == ["code"])
+            #expect(await workspace.columns(ofReferenced: TableRef(database: "other", name: "a")).isEmpty)
+
+            var design = TableDesign(name: "made", columns: [ColumnDesign(name: "a_code", type: "INTEGER")])
+            design.foreignKeys = [ForeignKeyDesign(column: "a_code", referencedTable: "a", onDelete: .cascade)]
+            #expect(workspace.newTableReview(design).blocked.map(\.reason) == [.incomplete])
+            design.foreignKeys[0].referencedColumn = "code"
+            #expect(workspace.newTableReview(design) == AlterationReview())
+
+            let review = try #require(workspace.reviewNewTable(design) {})
+            await review.commit()?.value
+
+            #expect(review.error == nil)
+            let keys = try await session.connection.introspector.tableDetail(TableRef(name: "made")).foreignKeys
+            #expect(keys == [ForeignKeyInfo(
+                column: "a_code", referencedTable: "a", referencedColumn: "code", onDelete: .cascade, onUpdate: .noAction
+            )])
         }
     }
 

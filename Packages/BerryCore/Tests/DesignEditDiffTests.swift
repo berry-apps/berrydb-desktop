@@ -189,6 +189,17 @@ struct DesignEditDiffTests {
         #expect(blockedReasons(driver) { $0.foreignKeys[0].onUpdate = .setNull } == [.foreignKeyChanged])
     }
 
+    /// A key read with the name of its own schema and one that leaves it out
+    /// are the same key.
+    @Test(arguments: sqlEngines)
+    func leavingOutTheOwnSchemaIsNotAChangeOfTheKey(driver: DriverID) {
+        var table = original
+        table.foreignKeys[0].referencedSchema = "sales"
+        var edited = table
+        edited.foreignKeys[0].referencedSchema = nil
+        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: driver) == SchemaChangePlan())
+    }
+
     @Test(arguments: sqlEngines)
     func droppedForeignKeyIsBlocked(driver: DriverID) {
         #expect(blockedReasons(driver) { $0.foreignKeys = [] } == [.foreignKeyRemoved])
@@ -303,7 +314,9 @@ struct DesignEditDiffTests {
     // MARK: Inverses
 
     @Test(arguments: [
-        SchemaChange.addColumn(table, ColumnSpec(name: "a", type: "int")),
+        SchemaChange.createTable(table, TableSpec(columns: [ColumnSpec(name: "a", type: "int")])),
+        .dropTable(table, TableSpec(columns: [ColumnSpec(name: "a", type: "int")])),
+        .addColumn(table, ColumnSpec(name: "a", type: "int")),
         .dropColumn(table, ColumnSpec(name: "a", type: "int")),
         .renameColumn(table, from: "a", to: "b"),
         .createIndex(table, IndexSpec(name: "i", columns: ["a"])),

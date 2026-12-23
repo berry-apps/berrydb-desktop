@@ -58,13 +58,26 @@ public struct SQLiteIntrospector: Introspector {
             indexes.append(IndexInfo(name: indexName, isUnique: isUnique, columns: cols))
         }
 
-        // PRAGMA foreign_key_list: id, seq, table, from, to, ...
+        // PRAGMA foreign_key_list: id, seq, table, from, to, on_update, on_delete, match
         let fkRows = try await connection.queryAll("PRAGMA foreign_key_list(\(quoted))")
-        let foreignKeys: [ForeignKeyInfo] = fkRows.compactMap { row in
-            guard case .text(let refTable) = row[2],
-                  case .text(let from) = row[3] else { return nil }
-            let to: String = if case .text(let t) = row[4] { t } else { "" }
-            return ForeignKeyInfo(column: from, referencedTable: refTable, referencedColumn: to)
+        var foreignKeys: [ForeignKeyInfo] = []
+        for row in fkRows {
+            guard case .text(let refTable) = row[2], case .text(let from) = row[3] else { continue }
+            var referenced = ""
+            if case .text(let to) = row[4] {
+                referenced = to
+            } else if case .int(let position) = row[1] {
+                // The key names no column and references the primary key, as
+                // in `foreignKeys(scope:)`. Without one it has no column to
+                // name, and the table can still be opened.
+                let key = (try? await primaryKeyColumns(of: refTable)) ?? []
+                if key.indices.contains(Int(position)) { referenced = key[Int(position)] }
+            }
+            foreignKeys.append(ForeignKeyInfo(
+                column: from, referencedTable: refTable, referencedColumn: referenced,
+                onDelete: row[6].displayString.flatMap(ForeignKeyAction.init(rawValue:)),
+                onUpdate: row[5].displayString.flatMap(ForeignKeyAction.init(rawValue:))
+            ))
         }
 
         return TableDetail(ref: ref, columns: columns, indexes: indexes, foreignKeys: foreignKeys)

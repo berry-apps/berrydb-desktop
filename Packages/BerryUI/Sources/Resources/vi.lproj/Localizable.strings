@@ -281,6 +281,11 @@
 "ref table" = "bảng tham chiếu";
 "ref column" = "cột tham chiếu";
 "ON DELETE" = "ON DELETE";
+"Table name is required" = "Bảng cần có tên";
+"At least one column is required" = "Bảng cần ít nhất một cột";
+"Two columns have the same name" = "Có hai cột trùng tên";
+"ref schema" = "schema tham chiếu";
+"ref database" = "database tham chiếu";
 "ON UPDATE" = "ON UPDATE";
 
 /* SQL export */

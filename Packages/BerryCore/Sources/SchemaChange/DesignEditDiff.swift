@@ -281,10 +281,10 @@ private struct Comparison {
                 let referencedBefore: ColumnReference = referencesItself(before)
                     ? originalReference(before.referencedColumn) : .unknown(before.referencedColumn)
                 let isSame = column == originalReference(before.column) && referenced == referencedBefore
-                    && key.referencedTable == before.referencedTable && key.referencedSchema == before.referencedSchema
+                    && key.referencedTable == before.referencedTable && referencedSchema(key) == referencedSchema(before)
                     && key.onDelete == before.onDelete && key.onUpdate == before.onUpdate
                 if !isSame { block(subject, before.column, .foreignKeyChanged) }
-            } else if [key.column, key.referencedTable, key.referencedColumn].contains(where: \.isBlank) {
+            } else if !key.isComplete {
                 block(subject, key.column, .incomplete)
             } else if driver == .sqlite || driver == .libsql {
                 block(subject, key.column, .foreignKeyAdded)
@@ -304,8 +304,10 @@ private struct Comparison {
     }
 
     private func referencesItself(_ key: ForeignKeyDesign) -> Bool {
-        key.referencedTable == original.name && (key.referencedSchema ?? original.database) == original.database
+        key.referencedTable == original.name && referencedSchema(key) == original.database
     }
+
+    private func referencedSchema(_ key: ForeignKeyDesign) -> String? { key.referencedSchema ?? original.database }
 
     /// PostgreSQL drops the constraints of a column with it
     /// (https://www.postgresql.org/docs/current/sql-altertable.html), the
@@ -315,7 +317,7 @@ private struct Comparison {
     private func isDroppedWithItsColumn(_ key: ForeignKeyDesign) -> Bool {
         guard driver == .postgres, isRemoved(key.column) else { return false }
         return !edited.foreignKeys.contains {
-            $0.referencedTable == key.referencedTable && $0.referencedSchema == key.referencedSchema
+            $0.referencedTable == key.referencedTable && referencedSchema($0) == referencedSchema(key)
                 && $0.referencedColumn != key.referencedColumn
         }
     }
@@ -338,7 +340,7 @@ private struct ColumnNames {
 }
 
 extension String {
-    fileprivate var isBlank: Bool { allSatisfy(\.isWhitespace) }
+    var isBlank: Bool { allSatisfy(\.isWhitespace) }
 }
 
 // MARK: - Definitions without ids
