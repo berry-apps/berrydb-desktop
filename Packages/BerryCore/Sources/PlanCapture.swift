@@ -9,10 +9,10 @@ extension QueryService {
     /// `capturePlan` checks them, so that a caller can refuse before it asks
     /// the user anything. Throws `PlanRequestRefused`.
     public static func planSteps(
-        for statement: String, kind: PlanKind = .estimated, on session: Session
+        for statement: String, kind: PlanKind = .estimated, detail: PlanDetail = .text, on session: Session
     ) throws -> PlanSteps {
         guard session.capabilities.explain else { throw PlanRequestRefused.unsupported(kind) }
-        let steps = try session.dialect.planSteps(for: PlanRequest(statement: statement, kind: kind))
+        let steps = try session.dialect.planSteps(for: PlanRequest(statement: statement, kind: kind, detail: detail))
         try PlanText.check(steps, driver: session.config.driver)
         return steps
     }

@@ -70,6 +70,31 @@ struct PlanRouterTests {
         await router.closeAll()
     }
 
+    /// The structured form is sent where the text is, and takes nothing that
+    /// can run the statement: only what the user's text begins with can.
+    @Test func aStructuredPlanIsMadeOnTheReadOnlyConnection() async throws {
+        let main = recorded(), side = recorded()
+        let script = PlanScript(connections: [side])
+        let session = await script.session(.postgres, on: main)
+        let router = router()
+
+        let steps = try QueryService.planSteps(for: "DELETE FROM t", detail: .structured, on: session)
+        #expect(steps.format == .postgresJSON)
+        #expect(!PlanRouter.mayRunStatement(steps.plan, driver: .postgres))
+        let plan = try await router.capture(steps, on: session)
+
+        #expect(plan.format == .postgresJSON)
+        #expect(main.statements.isEmpty)
+        #expect(side.calls.map(\.entryPoint) == [.prepareReadOnly, .executeReadOnly])
+        #expect(side.statements.last == "EXPLAIN (VERBOSE, FORMAT JSON) DELETE FROM t")
+        await router.closeAll()
+
+        for text in ["ANALYZE DELETE FROM t", #"("analyze") DELETE FROM t"#] {
+            let steps = try QueryService.planSteps(for: text, detail: .structured, on: session)
+            #expect(PlanRouter.mayRunStatement(steps.plan, driver: .postgres), "\(text)")
+        }
+    }
+
     /// A long statement in another tab holds the session's connection.
     @Test func aPlanDoesNotWaitForTheUsersStatement() async throws {
         let held = HeldStatement("long")

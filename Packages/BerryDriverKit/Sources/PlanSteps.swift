@@ -26,6 +26,9 @@ public struct PlanSupport: Sendable, Equatable {
 /// How the rows of a plan are to be read.
 public enum PlanFormat: Sendable, Equatable {
     case postgresText
+    /// One row with one cell, an array with one plan for each statement that
+    /// the rules of the server made of the text.
+    case postgresJSON
     case mysqlTable
     case mysqlTree
     case sqliteQueryPlan
@@ -33,13 +36,26 @@ public enum PlanFormat: Sendable, Equatable {
     case sqlServerShowplanXML
 }
 
+/// How much of a plan is asked for.
+public enum PlanDetail: Sendable, Equatable {
+    /// The form people read, which stored plans, the assistant and the
+    /// background analyzer take apart as text.
+    case text
+    /// The form made for programs, with everything the server tells about
+    /// each step. An engine without one answers as for `text`; `PlanSteps`
+    /// names the format either way.
+    case structured
+}
+
 public struct PlanRequest: Sendable, Equatable {
     public var statement: String
     public var kind: PlanKind
+    public var detail: PlanDetail
 
-    public init(statement: String, kind: PlanKind) {
+    public init(statement: String, kind: PlanKind, detail: PlanDetail = .text) {
         self.statement = statement
         self.kind = kind
+        self.detail = detail
     }
 }
 

@@ -23,6 +23,18 @@ struct PostgresDialectTests {
             == PlanSteps(plan: "EXPLAIN (ANALYZE, BUFFERS) SELECT 1", format: .postgresText, kind: .actual))
     }
 
+    @Test func structuredPlansAreAskedForAsJSON() throws {
+        func steps(_ kind: PlanKind) throws -> PlanSteps {
+            try PostgresDriver.dialect.planSteps(for: PlanRequest(statement: "SELECT 1", kind: kind, detail: .structured))
+        }
+        #expect(try steps(.estimated)
+            == PlanSteps(plan: "EXPLAIN (VERBOSE, FORMAT JSON) SELECT 1", format: .postgresJSON))
+        #expect(try steps(.actual) == PlanSteps(
+            plan: "EXPLAIN (ANALYZE, VERBOSE, BUFFERS, SETTINGS, FORMAT JSON) SELECT 1", format: .postgresJSON,
+            kind: .actual
+        ))
+    }
+
     @Test func spellsTransactionStatements() {
         let dialect: any SQLDialect = PostgresDriver.dialect
         let transactions = dialect.transactions

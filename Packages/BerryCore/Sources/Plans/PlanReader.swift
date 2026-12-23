@@ -14,7 +14,7 @@ public enum PlanReader {
         switch plan.format {
         case .sqliteQueryPlan:
             SQLitePlanReader.read(plan, names: PlanNames(statement: statement, objects: objects, driver: driver))
-        case .postgresText, .mysqlTable, .mysqlTree, .sqlServerShowplanXML:
+        case .postgresText, .postgresJSON, .mysqlTable, .mysqlTree, .sqlServerShowplanXML:
             nil
         }
     }

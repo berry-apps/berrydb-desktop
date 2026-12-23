@@ -63,6 +63,28 @@ struct PlanCaptureServerTests {
         }
     }
 
+    /// The structured plan runs nothing either, also when the text begins with
+    /// an ANALYZE, which PostgreSQL refuses behind a list of options.
+    @Test(arguments: TestServer.postgresFamily)
+    func aStructuredPlanRunsNothing(server: TestServer) async throws {
+        try await withSession(on: server) { session, table in
+            func capture(_ sql: String) async throws -> RawPlan {
+                try await QueryService.capturePlan(
+                    QueryService.planSteps(for: sql, detail: .structured, on: session), on: session
+                )
+            }
+            for sql in ["SELECT * FROM \(table)", "DELETE FROM \(table)", "UPDATE \(table) SET id = 2"] {
+                let plan = try await capture(sql)
+                #expect(plan.rows.count == 1, "\(sql)")
+                #expect(plan.rows.first?.first?.displayString?.contains("Node Type") == true, "\(sql)")
+            }
+            for sql in ["ANALYZE DELETE FROM \(table)", "(ANALYZE) DELETE FROM \(table)"] {
+                await #expect(throws: (any Error).self, "\(sql)") { _ = try await capture(sql) }
+            }
+            #expect(try await rows("SELECT id FROM \(table)", on: session) == [[.int(1)]])
+        }
+    }
+
     /// The same plans, on a connection apart from the user's. MySQL and
     /// MariaDB plan a write on another one than a read.
     @Test(arguments: explainServers)
