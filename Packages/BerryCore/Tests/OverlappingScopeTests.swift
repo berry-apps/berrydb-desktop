@@ -243,6 +243,38 @@ struct OverlappingScopeTests {
         #expect(sent.count == 6)
     }
 
+    /// A read of the schema that fails, such as one of a table somebody
+    /// dropped, would abort the scope's transaction on PostgreSQL. Inside a
+    /// scope it is the scope's own.
+    @Test func aReadOfTheSchemaStaysOutOfAScopesTransaction() async throws {
+        let ref = TableRef(name: "t")
+        let held = HeldStatement("INSERT 1")
+        let connection = RecordedConnection(
+            matching: .contains, replies: [.noTransactionIsOpen(.postgres)], hold: held.hold,
+            tableDetail: TableDetail(ref: ref, columns: [], indexes: [], foreignKeys: [])
+        )
+        try await withSession(on: connection) { session in
+            let catalog = SchemaCatalog(session: session)
+            let scope = Task {
+                try await TransactionScope.run(on: session) { runner in
+                    try await runner.run("INSERT 1")
+                    return (try await catalog.tableDetail(ref), .commit)
+                }
+            }
+            try await until { connection.statements.contains("INSERT 1") }
+            let read = Task { try await catalog.tableDetail(ref) }
+            let list = Task { try await catalog.objects() }
+            try await session.gate.untilQueued(2)
+
+            held.release()
+            #expect(try await within { try await scope.value.value.ref } == ref)
+            #expect(try await read.value.ref == ref)
+            // The recorded connection has no list to give.
+            await #expect(throws: DriverError.self) { try await list.value }
+            #expect(session.gate.isFree)
+        }
+    }
+
     /// It runs on another connection, so it neither waits nor holds others up.
     @Test func aStatementOnAnotherConnectionDoesNotWait() async throws {
         let held = HeldStatement("INSERT 1")

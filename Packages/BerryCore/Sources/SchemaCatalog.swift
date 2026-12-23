@@ -3,6 +3,11 @@ import Foundation
 
 /// Per-Session metadata cache — the source for the sidebar and
 /// autocomplete; many readers, one writer, hence an actor.
+///
+/// A read waits while a `TransactionScope` runs on the session: it would
+/// become part of that transaction, and one that fails aborts it on
+/// PostgreSQL. It does not depend on the user's transaction, so it also runs
+/// when that was undone during the wait.
 public actor SchemaCatalog {
     private let session: Session
     private var cachedObjects: [SchemaObject]?
@@ -41,6 +46,8 @@ public actor SchemaCatalog {
     /// queries, and the editor can run a `USE` between them, so it starts
     /// again when that happens.
     private func list() async throws -> ([SchemaObject], String?) {
+        let hold = try await enter()
+        defer { hold?.leave() }
         guard let switching = session.connection as? any DatabaseSwitching else {
             return (try await session.connection.introspector.objects(in: nil), nil)
         }
@@ -98,12 +105,18 @@ public actor SchemaCatalog {
     private func read<Value: Sendable>(
         _ database: String?, _ body: @Sendable (any Introspector) async throws -> Value
     ) async throws -> Value {
+        let hold = try await enter()
+        defer { hold?.leave() }
         do {
             return try await body(session.requiring(database: database).introspector)
         } catch let error as DriverError {
             if case .databaseChanged = error { session.onDatabaseChanged?() }
             throw error
         }
+    }
+
+    private func enter() async throws -> SessionGate.Hold? {
+        session.supportsTransactions ? try await session.gate.enter(.statement, alone: false) : nil
     }
 
     public func invalidate() {
