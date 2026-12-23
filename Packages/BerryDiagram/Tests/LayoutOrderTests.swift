@@ -26,19 +26,44 @@ struct CycleBreakingTests {
     }
 
     @Test func aGraphWithoutLoopsKeepsEveryArc() {
-        let arcs = [Arc(from: 2, to: 1, weight: 1), Arc(from: 2, to: 0, weight: 2), Arc(from: 1, to: 0, weight: 1)]
+        let arcs = [Arc(from: 2, to: 1, isRequired: false), Arc(from: 2, to: 0, isRequired: true), Arc(from: 1, to: 0, isRequired: false)]
         #expect(CycleBreaking.reversals(nodeCount: 3, arcs: arcs) == [false, false, false])
     }
 
     @Test func theOptionalKeyOfALoopIsTheOneReversed() {
         for optional in 0..<3 {
-            let arcs = (0..<3).map { Arc(from: $0, to: ($0 + 1) % 3, weight: $0 == optional ? 1 : 2) }
+            let arcs = (0..<3).map { Arc(from: $0, to: ($0 + 1) % 3, isRequired: $0 != optional) }
             #expect(CycleBreaking.reversals(nodeCount: 3, arcs: arcs) == (0..<3).map { $0 == optional })
         }
     }
 
+    /// `customers` and `addresses` refer to each other, one key that every
+    /// row has against two optional ones.
+    @Test func severalOptionalKeysAreReversedBeforeOneThatIsRequired() {
+        let arcs = [Arc(from: 1, to: 0, isRequired: true), Arc(from: 0, to: 1, isRequired: false), Arc(from: 0, to: 1, isRequired: false)]
+        #expect(CycleBreaking.reversals(nodeCount: 2, arcs: arcs) == [false, true, true])
+    }
+
+    @Test func aRequiredKeyIsReversedOnlyWhenTheOptionalOnesDoNotSuffice() {
+        var random = SeededRandom(seed: 4)
+        var counted = 0
+        for _ in 0..<1000 {
+            let nodeCount = 2 + random.number(below: 8)
+            let arcs = (0..<3 * nodeCount).compactMap { _ -> Arc? in
+                let (from, to) = (random.number(below: nodeCount), random.number(below: nodeCount))
+                return from == to ? nil : Arc(from: from, to: to, isRequired: random.number(below: 3) == 0)
+            }
+            let required = arcs.filter { $0.isRequired }.map { (from: $0.from, to: $0.to) }
+            guard isAcyclic(nodeCount, required), !isAcyclic(nodeCount, arcs.map { (from: $0.from, to: $0.to) }) else { continue }
+            counted += 1
+            let reversals = CycleBreaking.reversals(nodeCount: nodeCount, arcs: arcs)
+            #expect(!zip(arcs, reversals).contains { $0.isRequired && $1 })
+        }
+        #expect(counted > 100)
+    }
+
     @Test func aLongLoopNeedsOneReversal() {
-        let arcs = (0..<5000).map { Arc(from: $0, to: ($0 + 1) % 5000, weight: 2) }
+        let arcs = (0..<5000).map { Arc(from: $0, to: ($0 + 1) % 5000, isRequired: true) }
         #expect(CycleBreaking.reversals(nodeCount: 5000, arcs: arcs).count { $0 } == 1)
     }
 
@@ -48,7 +73,7 @@ struct CycleBreakingTests {
             let nodeCount = Int.random(in: 2...12, using: &random)
             let arcs = (0..<Int.random(in: 1...30, using: &random)).compactMap { _ -> Arc? in
                 let from = Int.random(in: 0..<nodeCount, using: &random), to = Int.random(in: 0..<nodeCount, using: &random)
-                return from == to ? nil : Arc(from: from, to: to, weight: Int.random(in: 1...2, using: &random))
+                return from == to ? nil : Arc(from: from, to: to, isRequired: Bool.random(using: &random))
             }
             let reversals = CycleBreaking.reversals(nodeCount: nodeCount, arcs: arcs)
             let kept = zip(arcs, reversals).map { $1 ? (from: $0.to, to: $0.from) : (from: $0.from, to: $0.to) }
@@ -67,7 +92,7 @@ struct RankingTests {
             let ranks = Ranking.ranks(of: graph)
             #expect(Set(ranks) == Set(0..<layered.layers.count))
             let arcs = graph.edges.map {
-                CycleBreaking.Arc(from: $0.parent, to: $0.child, weight: $0.parentEnd == .zeroOrOne ? 1 : 2)
+                CycleBreaking.Arc(from: $0.parent, to: $0.child, isRequired: $0.parentEnd == .exactlyOne)
             }
             let reversals = CycleBreaking.reversals(nodeCount: graph.cards.count, arcs: arcs)
             for (edge, isReversed) in zip(graph.edges, reversals) {

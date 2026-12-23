@@ -10,7 +10,7 @@ enum Ranking {
     static func ranks(of graph: LayoutGraph) -> [Int] {
         // An optional key is reversed before one that every row has.
         let arcs = graph.edges.map {
-            CycleBreaking.Arc(from: $0.parent, to: $0.child, weight: $0.parentEnd == .zeroOrOne ? 1 : 2)
+            CycleBreaking.Arc(from: $0.parent, to: $0.child, isRequired: $0.parentEnd == .exactlyOne)
         }
         let isReversed = CycleBreaking.reversals(nodeCount: graph.cards.count, arcs: arcs)
         var lefts = [[Int]](repeating: [], count: graph.cards.count)
