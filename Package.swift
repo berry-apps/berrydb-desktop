@@ -69,7 +69,7 @@ let package = Package(
         // the test SSH server sign with.
         // `Insecure.ChaCha20CTR` first shipped in 2.5.0; the floor follows
         // the 3.x line the SSH transport already resolves.
-        .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0" ..< "5.0.0"),
+        .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0" ..< "6.0.0"),
         // The SSH transport of the in-process engine, from a fork in the
         // project owner's account: apple/swift-nio-ssh 0.15.5 plus upstream
         // pull requests #253 (channel writes and window adjustments held
