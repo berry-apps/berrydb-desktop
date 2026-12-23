@@ -178,7 +178,7 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         case .succeeded:
             run()
             guard kind == .document, opened != nil, batch.affected == 0 else { return nil }
-            return L("This document was changed or deleted on the server after you opened it, so nothing was saved. Copy your text, close this window and open the document again.")
+            return L("This document was changed or deleted on the server after you opened it, so nothing was saved. Copy the part you edited, close this window and open the document again. Pasting the whole text back would undo the other change.")
         }
     }
 

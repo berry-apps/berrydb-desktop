@@ -761,7 +761,7 @@
 "Insert Document" = "Insert Document";
 "Invalid JSON" = "Invalid JSON";
 "Date" = "Date";
-"This document was changed or deleted on the server after you opened it, so nothing was saved. Copy your text, close this window and open the document again." = "This document was changed or deleted on the server after you opened it, so nothing was saved. Copy your text, close this window and open the document again.";
+"This document was changed or deleted on the server after you opened it, so nothing was saved. Copy the part you edited, close this window and open the document again. Pasting the whole text back would undo the other change." = "This document was changed or deleted on the server after you opened it, so nothing was saved. Copy the part you edited, close this window and open the document again. Pasting the whole text back would undo the other change.";
 "Pick a collection from the sidebar" = "Pick a collection from the sidebar";
 "Collections (%lld)" = "Collections (%lld)";
 "%lld items" = "%lld items";
@@ -837,6 +837,7 @@
 "%lld document(s) could not be restored." = "%lld document(s) could not be restored.";
 "%@, line %lld: %@" = "%1$@, line %2$lld: %3$@";
 "not a JSON document" = "not a JSON document";
+"%@: its file is missing from the backup" = "%@: its file is missing from the backup";
 "This backup was made by a newer version of BerryDB. Update BerryDB to restore it." = "This backup was made by a newer version of BerryDB. Update BerryDB to restore it.";
 "This backup cannot be restored: its manifest does not list the collections." = "This backup cannot be restored: its manifest does not list the collections.";
 

@@ -236,6 +236,34 @@ struct DataSourceBackupServiceTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["shop"])
     }
 
+    /// Two names that differ only in case, or by a character no file name can
+    /// hold, are one file on most Macs. The second collection must not
+    /// replace the first one.
+    @Test func collectionsWhoseNamesMakeOneFileNameAreBothKept() async throws {
+        let bundle = FileManager.default.temporaryDirectory
+            .appendingPathComponent("berry-bundle-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let names = ["Users", "users", "a/b", "a_b", "users-2"]
+        let source = BundleTestConnection(names: names)
+        try await DataSourceBackupService.backup(session: source.session(kind: .document), to: bundle, createdAt: "")
+        let target = BundleTestConnection()
+        try await DataSourceBackupService.restore(session: target.session(kind: .document), from: bundle, presenter: nil)
+        #expect(await target.inserted == names.map { .object([("from", .string($0))]) })
+        #expect(await target.insertedInto == names)
+    }
+
+    @Test func aCollectionWhoseFileIsMissingIsReported() async throws {
+        let bundle = try makeBundle(lines: [#"{"a": 1}"#])
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        try FileManager.default.removeItem(at: bundle.appendingPathComponent("users.ndjson"))
+        let target = BundleTestConnection()
+        let result = try await DataSourceBackupService.restore(
+            session: target.session(kind: .document), from: bundle, presenter: nil
+        )
+        #expect(result.failed == 1)
+        #expect(result.failures.first?.contains("users") == true)
+    }
+
     @Test func aQdrantBundleRecordsTheDistanceOfTheCollection() async throws {
         let point = BerryDocument.object([("id", .int(1)), ("vector", .vector([1, 0]))])
         let target = try await roundTrip(
@@ -245,7 +273,8 @@ struct DataSourceBackupServiceTests {
     }
 }
 
-/// A store with one collection, `things`, that hands out `documents` and
+/// A store that hands out `documents` from one collection, `things`, or from
+/// each collection of `names` one document that says where it is from. It
 /// keeps what a restore writes.
 private actor BundleTestConnection: DataSourceConnection {
     struct Introspector: DataSourceIntrospector {
@@ -257,7 +286,9 @@ private actor BundleTestConnection: DataSourceConnection {
     nonisolated let id = UUID()
     private nonisolated let documents: [BerryDocument]
     private nonisolated let schema: [String: String]
+    private nonisolated let names: [String]
     private(set) var inserted: [BerryDocument] = []
+    private(set) var insertedInto: [String] = []
     private(set) var createOptions: [BerryDocument] = []
 
     private nonisolated let failure: DataSourceError?
@@ -266,6 +297,14 @@ private actor BundleTestConnection: DataSourceConnection {
         self.documents = documents
         self.schema = schema
         self.failure = failure
+        names = ["things"]
+    }
+
+    init(names: [String]) {
+        documents = []
+        schema = [:]
+        failure = nil
+        self.names = names
     }
 
     nonisolated func session(kind: DataSourceKind) -> DataSourceSession {
@@ -275,11 +314,15 @@ private actor BundleTestConnection: DataSourceConnection {
         )
     }
 
-    func listCollections() async throws -> [CollectionRef] { [CollectionRef(name: "things")] }
+    func listCollections() async throws -> [CollectionRef] { names.map { CollectionRef(name: $0) } }
     func createCollection(_ ref: CollectionRef, options: BerryDocument) async throws { createOptions.append(options) }
 
     nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
-        AsyncThrowingStream { continuation in
+        var documents = documents
+        if names.count > 1, case .mongoFind(let collection, _, _, _) = request {
+            documents = [.object([("from", .string(collection))])]
+        }
+        return AsyncThrowingStream { [documents] continuation in
             continuation.yield(.items(documents))
             if let failure { return continuation.finish(throwing: failure) }
             continuation.yield(.complete(DataSourceStats(itemsReturned: documents.count, duration: .zero)))
@@ -288,7 +331,10 @@ private actor BundleTestConnection: DataSourceConnection {
     }
 
     func write(_ change: DataSourceChangeSet) async throws -> DataSourceWriteResult {
-        if case .insert(_, let document) = change { inserted.append(document) }
+        if case .insert(let collection, let document) = change {
+            inserted.append(document)
+            insertedInto.append(collection)
+        }
         return DataSourceWriteResult(affectedCount: 1)
     }
 

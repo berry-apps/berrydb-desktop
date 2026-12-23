@@ -761,7 +761,7 @@
 "Insert Document" = "Thêm tài liệu";
 "Invalid JSON" = "JSON không hợp lệ";
 "Date" = "Ngày giờ";
-"This document was changed or deleted on the server after you opened it, so nothing was saved. Copy your text, close this window and open the document again." = "Document này đã bị sửa hoặc xoá trên máy chủ sau khi được mở, nên chưa có gì được lưu. Hãy sao chép phần đã nhập, đóng cửa sổ này rồi mở lại document.";
+"This document was changed or deleted on the server after you opened it, so nothing was saved. Copy the part you edited, close this window and open the document again. Pasting the whole text back would undo the other change." = "Document này đã bị sửa hoặc xoá trên máy chủ sau khi được mở, nên chưa có gì được lưu. Hãy sao chép phần đã sửa, đóng cửa sổ này rồi mở lại document. Dán lại toàn bộ nội dung sẽ làm mất thay đổi kia.";
 "Pick a collection from the sidebar" = "Chọn một collection từ thanh bên";
 "Collections (%lld)" = "Collections (%lld)";
 "%lld items" = "%lld mục";
@@ -837,6 +837,7 @@
 "%lld document(s) could not be restored." = "Không phục hồi được %lld document.";
 "%@, line %lld: %@" = "%1$@, dòng %2$lld: %3$@";
 "not a JSON document" = "không phải document JSON";
+"%@: its file is missing from the backup" = "%@: thiếu file của collection này trong bản sao lưu";
 "This backup was made by a newer version of BerryDB. Update BerryDB to restore it." = "Bản sao lưu này được tạo bởi một phiên bản BerryDB mới hơn. Hãy cập nhật BerryDB để phục hồi.";
 "This backup cannot be restored: its manifest does not list the collections." = "Không thể phục hồi bản sao lưu này: manifest không liệt kê các collection.";
 

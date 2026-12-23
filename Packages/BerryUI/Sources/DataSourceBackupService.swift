@@ -47,6 +47,9 @@ enum DataSourceBackupService {
         /// How the collection compares vectors. Bundles made before the
         /// collection was asked for it always say "Cosine".
         var distance: String?
+        /// The name of the collection's file, without its extension, where
+        /// it is not `safeFileComponent(name)`.
+        var file: String?
     }
 
     struct RestoreResult: Sendable, Equatable {
@@ -54,6 +57,7 @@ enum DataSourceBackupService {
         /// Documents the server accepted.
         var documents: Int
         /// Lines that were not restored: not JSON, or refused by the server.
+        /// A collection whose file is missing counts as one.
         var failed = 0
         /// The first `failureListLimit` of them, each as "collection, line
         /// N: reason". Capped so a bundle that fails throughout does not
@@ -61,9 +65,16 @@ enum DataSourceBackupService {
         var failures: [String] = []
 
         mutating func recordFailure(collection: String, line: Int, reason: String) {
+            record(String(localized: "\(collection), line \(line): \(reason)", bundle: berryModuleBundle))
+        }
+
+        mutating func recordMissingFile(collection: String) {
+            record(L("\(collection): its file is missing from the backup"))
+        }
+
+        private mutating func record(_ failure: String) {
             failed += 1
-            guard failures.count < DataSourceBackupService.failureListLimit else { return }
-            failures.append(String(localized: "\(collection), line \(line): \(reason)", bundle: berryModuleBundle))
+            if failures.count < DataSourceBackupService.failureListLimit { failures.append(failure) }
         }
     }
 
@@ -107,12 +118,14 @@ enum DataSourceBackupService {
         let total = refs.count
 
         var entries: [Entry] = []
+        var usedFiles: Set<String> = []
         for ref in refs {
             progress?(entries.count, total, ref.name)
             // The name comes from the server, so only a sanitized copy names
             // the file; the manifest keeps the real name for restore's
             // database calls.
-            let fileURL = bundleURL.appendingPathComponent("\(safeFileComponent(ref.name)).ndjson")
+            let file = unusedFile(for: ref.name, among: &usedFiles)
+            let fileURL = bundleURL.appendingPathComponent("\(file).ndjson")
             FileManager.default.createFile(atPath: fileURL.path, contents: nil)
             let handle = try FileHandle(forWritingTo: fileURL)
             defer { try? handle.close() }
@@ -124,7 +137,8 @@ enum DataSourceBackupService {
             }
             entries.append(Entry(
                 name: ref.name, vectorSize: vectorSize,
-                distance: session.kind == .vector ? try await distance(of: ref, on: session) : nil
+                distance: session.kind == .vector ? try await distance(of: ref, on: session) : nil,
+                file: file == safeFileComponent(ref.name) ? nil : file
             ))
         }
 
@@ -195,8 +209,11 @@ enum DataSourceBackupService {
 
             // Stream the NDJSON line by line so a large collection never loads
             // wholesale into RAM (the backup side already writes incrementally).
-            let fileURL = bundleURL.appendingPathComponent("\(safeFileComponent(entry.name)).ndjson")
-            guard FileManager.default.fileExists(atPath: fileURL.path) else { continue }
+            let fileURL = bundleURL.appendingPathComponent("\(safeFileComponent(entry.file ?? entry.name)).ndjson")
+            guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                result.recordMissingFile(collection: entry.name)
+                continue
+            }
             var lineNumber = 0
             for try await line in fileURL.lines {
                 lineNumber += 1
@@ -233,6 +250,20 @@ enum DataSourceBackupService {
     }
 
     // MARK: - Helpers
+
+    /// A file name for `collection` that no name in `used` stands for on a
+    /// volume that ignores case, as the startup volume of a Mac does by
+    /// default: `Users` and `users` are two collections but one file there.
+    private static func unusedFile(for collection: String, among used: inout Set<String>) -> String {
+        let name = safeFileComponent(collection)
+        var file = name
+        var number = 2
+        while !used.insert(file.folding(options: .caseInsensitive, locale: nil)).inserted {
+            file = "\(name)-\(number)"
+            number += 1
+        }
+        return file
+    }
 
     /// Stream every document/point in a collection to `body`. Mongo streams a
     /// single `find({})`; Qdrant pages through `scroll`; Elasticsearch pages
