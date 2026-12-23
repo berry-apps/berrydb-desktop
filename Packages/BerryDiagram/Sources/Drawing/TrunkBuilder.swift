@@ -74,9 +74,7 @@ struct TrunkBuilder {
             strokes[index].startInset = inset(at: first, towards: strokes[index].points[1])
             strokes[index].endInset = inset(at: last, towards: strokes[index].points[strokes[index].points.count - 2])
         }
-        for route in routes where relationships[route.id]?.constraint.isEnforced == false {
-            if let place = Self.strikePlace(of: route, among: routes) { strikes.append(place) }
-        }
+        strikes = strikePlaces(of: routes) { relationships[$0.id]?.constraint.isEnforced == false }
     }
 
     // MARK: Marks
@@ -105,7 +103,10 @@ struct TrunkBuilder {
     /// The lines cut at every point where another one ends or turns, each
     /// piece once.
     private static func pieces(of lines: [[CGPoint]]) -> Set<Piece> {
-        let nodes = Set(lines.joined())
+        pieces(of: lines, cutAt: Set(lines.joined()))
+    }
+
+    private static func pieces(of lines: [[CGPoint]], cutAt nodes: Set<CGPoint>) -> Set<Piece> {
         var pieces: Set<Piece> = []
         for line in lines {
             for (from, to) in zip(line, line.dropFirst()) {
@@ -163,14 +164,39 @@ struct TrunkBuilder {
         }.map { points[$0] }
     }
 
-    /// The middle of the longest part that the route has to itself.
-    private static func strikePlace(of route: DiagramRoute, among routes: [DiagramRoute]) -> CGPoint? {
-        let shared = pieces(of: routes.filter { $0.id != route.id }.map(\.points))
-        let whole = zip(route.points, route.points.dropFirst()).map { Piece($0, $1) }
-        let own = pieces(of: routes.map(\.points)).filter { piece in
-            !shared.contains(piece) && whole.contains { $0.passes(piece.middle) }
+    /// For each route that `isStruck` holds for, the middle of the longest
+    /// part that it has to itself and that is clear of the marks. Routes that
+    /// run as one all the way, which only a crowded header has, share it.
+    private func strikePlaces(of routes: [DiagramRoute], where isStruck: (DiagramRoute) -> Bool) -> [CGPoint] {
+        guard routes.contains(where: isStruck) else { return [] }
+        let nodes = Set(routes.flatMap(\.points))
+        let pieces = routes.map { Self.pieces(of: [$0.points], cutAt: nodes) }
+        var uses: [Piece: Int] = [:]
+        for piece in pieces.joined() { uses[piece, default: 0] += 1 }
+        return zip(routes, pieces).compactMap { route, pieces in
+            guard isStruck(route) else { return nil }
+            let fewest = pieces.compactMap { uses[$0] }.min()
+            let own = pieces.filter { uses[$0] == fewest }.map(clearOfMarks)
+            return own.max { ($0.length, $0.from.x, $0.from.y) < ($1.length, $1.from.x, $1.from.y) }?.middle
         }
-        return own.max { ($0.length, $0.from.x, $0.from.y) < ($1.length, $1.from.x, $1.from.y) }?.middle
+    }
+
+    /// The part of a piece between the marks or the forks at its ends.
+    private func clearOfMarks(_ piece: Piece) -> Piece {
+        guard piece.from.y == piece.to.y else { return piece }
+        var left = piece.from.x + (junctions.contains(piece.from) ? DiagramMetrics.junctionRadius : 0)
+        var right = piece.to.x - (junctions.contains(piece.to) ? DiagramMetrics.junctionRadius : 0)
+        for mark in marks where mark.point.y == piece.from.y {
+            guard mark.point.x >= piece.from.x, mark.point.x <= piece.to.x else { continue }
+            if mark.direction > 0 {
+                left = max(left, mark.point.x + mark.extent)
+            } else {
+                right = min(right, mark.point.x - mark.extent)
+            }
+        }
+        // Nothing is clear: a place of no length, which any other one beats.
+        guard left < right else { return Piece(piece.middle, piece.middle) }
+        return Piece(CGPoint(x: left, y: piece.from.y), CGPoint(x: right, y: piece.from.y))
     }
 
     // MARK: Crossings
@@ -193,7 +219,8 @@ struct TrunkBuilder {
         strokes.flatMap { zip($0.points, $0.points.dropFirst()) }
     }
 
-    /// For each trunk, where a line of another one passes over it. The level
+    /// For each trunk, where another line passes over it. That can be its own,
+    /// when a key of several columns refers to its own table. The level
     /// line gives way, with two exceptions. Next to its own bend it would
     /// leave a hook of a few points behind. And the branches of a key of
     /// several columns give way to every line, because there are many lines
@@ -222,8 +249,9 @@ struct TrunkBuilder {
                 while low < uprights.count, uprights[low].x < right {
                     let upright = uprights[low]
                     low += 1
-                    guard upright.trunk != index, upright.span.lowerBound < y, upright.span.upperBound > y else { continue }
+                    guard upright.span.lowerBound < y, upright.span.upperBound > y else { continue }
                     let place = CGPoint(x: upright.x, y: y)
+                    if upright.trunk == index, trunk.nodes.contains(place) { continue }
                     let isAtBend = min(upright.x - left, right - upright.x) < DiagramMetrics.leastPiece
                         && min(y - upright.span.lowerBound, upright.span.upperBound - y) >= DiagramMetrics.leastPiece
                     if !upright.isBranch, !isAtBend {
@@ -242,7 +270,7 @@ struct TrunkBuilder {
     private func reach(at place: CGPoint) -> CGFloat {
         let isOnMark = marks.contains { mark in
             let distance = (place.x - mark.point.x) * mark.direction
-            return mark.point.y == place.y && distance > -2 && distance < max(mark.length, DiagramMetrics.secondBar) + 2
+            return mark.point.y == place.y && distance > -2 && distance < mark.extent + 2
         }
         return isOnMark ? DiagramMetrics.barLength / 2 + 2 : DiagramMetrics.crossingGap
     }
@@ -266,23 +294,39 @@ struct TrunkBuilder {
                     let inside = min(max(along, min(start, end)), max(start, end))
                     return isLevel ? CGPoint(x: inside, y: line) : CGPoint(x: line, y: inside)
                 }
-                var here: [(at: CGFloat, reach: CGFloat)] = []
+                // Along the line, whichever way it runs.
+                let direction: CGFloat = end > start ? 1 : -1
+                var here: [ClosedRange<CGFloat>] = []
                 for gap in gaps where gap.isLevel == isLevel && (isLevel ? gap.place.y : gap.place.x) == line {
                     let at = isLevel ? gap.place.x : gap.place.y
-                    if at > min(start, end), at < max(start, end) { here.append((at, gap.reach)) }
+                    guard at > min(start, end), at < max(start, end) else { continue }
+                    here.append(at * direction - gap.reach...at * direction + gap.reach)
                 }
-                let direction: CGFloat = end > start ? 1 : -1
-                here.sort { $0.at * direction < $1.at * direction }
-                for gap in here {
-                    add(point(gap.at - gap.reach * direction))
+                for gap in Self.joined(here) {
+                    add(point(gap.lowerBound * direction))
                     if current.points.count > 1 { result.append(current) }
-                    current = DiagramScene.Stroke(points: [point(gap.at + gap.reach * direction)])
+                    current = DiagramScene.Stroke(points: [point(gap.upperBound * direction)])
                 }
                 add(to)
             }
             current.endInset = stroke.endInset
             return current.points.count > 1 ? result + [current] : result
         }
+    }
+
+    /// The gaps in order, and as one where no more than a speck is left
+    /// between them. Two lines in one row are closer to each other than the
+    /// gap beside a mark is long.
+    private static func joined(_ gaps: [ClosedRange<CGFloat>]) -> [ClosedRange<CGFloat>] {
+        var result: [ClosedRange<CGFloat>] = []
+        for gap in gaps.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if let last = result.last, gap.lowerBound - last.upperBound < DiagramMetrics.lineWidth {
+                result[result.count - 1] = last.lowerBound...max(last.upperBound, gap.upperBound)
+            } else {
+                result.append(gap)
+            }
+        }
+        return result
     }
 }
 

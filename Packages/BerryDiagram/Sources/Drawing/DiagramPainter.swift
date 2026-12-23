@@ -79,7 +79,12 @@ private struct Drawing {
             context.beginPath()
             for stroke in trunk.strokes { add(stroke, width, showsMarks: showsMarks, &lines) }
             if showsMarks {
-                for mark in trunk.marks where isNearClip(mark.point) { add(mark, width) }
+                for mark in trunk.marks where isNearClip(mark.point) {
+                    add(mark, width)
+                    // One by one: a path costs by the area it spans, and the
+                    // marks of a trunk are far apart.
+                    if !isPage { context.strokePath() }
+                }
                 for place in trunk.strikes where isNearClip(place) {
                     let half = DiagramMetrics.strikeLength / 2 * 0.7
                     context.move(to: CGPoint(x: place.x - half, y: place.y + half))

@@ -36,6 +36,8 @@ public struct DiagramScene: Sendable, Equatable {
         let group: Int?
         let name: Text
         let schema: Text?
+        /// Whether a table of another schema has the same name.
+        let isNameShared: Bool
         let rows: [Row]
         /// Why there are no columns, or how many are left out.
         let footnote: Text?
@@ -67,6 +69,9 @@ public struct DiagramScene: Sendable, Equatable {
             case .child(.zeroOrMany): DiagramMetrics.footLength + ringDiameter
             }
         }
+
+        /// How far from its point the mark reaches along the line.
+        var extent: CGFloat { max(length, DiagramMetrics.secondBar) }
 
         var ringDiameter: CGFloat { min(DiagramMetrics.ringDiameter, 2 * reach + 1) }
     }

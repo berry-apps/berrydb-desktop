@@ -13,12 +13,14 @@ extension DiagramScene {
         let relationships = Dictionary(model.relationships.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let schemas = Set(model.tables.map { ($0.ref.database ?? "").spelledOut }).sorted()
 
+        let names = Dictionary(grouping: tables.values, by: \.ref.name.spelledOut)
+
         cards = layout.cards.compactMap { card in
             tables[card.id].map { table in
                 Card(
                     card, table, isRoot: card.id == root,
                     group: schemas.count > 1 ? schemas.firstIndex(of: (table.ref.database ?? "").spelledOut) : nil,
-                    labels: labels, measuring: measuring
+                    isNameShared: (names[table.ref.name.spelledOut] ?? []).count > 1, labels: labels, measuring: measuring
                 )
             }
         }
@@ -42,8 +44,8 @@ extension DiagramScene {
 
 extension DiagramScene.Card {
     fileprivate init(
-        _ card: DiagramLayoutResult.Card, _ table: DiagramTable, isRoot: Bool, group: Int?, labels: DiagramLabels,
-        measuring: some DiagramTextMeasuring
+        _ card: DiagramLayoutResult.Card, _ table: DiagramTable, isRoot: Bool, group: Int?, isNameShared: Bool,
+        labels: DiagramLabels, measuring: some DiagramTextMeasuring
     ) {
         let margin = CGFloat(CardShape.margin), rowHeight = CGFloat(CardShape.rowHeight)
         let left = card.frame.minX + margin
@@ -55,6 +57,7 @@ extension DiagramScene.Card {
         headerHeight = card.headerHeight
         self.isRoot = isRoot
         self.group = group
+        self.isNameShared = isNameShared
         schema = schemaName.map {
             .init(string: $0, role: .schemaName, x: left, width: room, middle: card.frame.minY + 13)
         }

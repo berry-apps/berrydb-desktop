@@ -217,6 +217,98 @@ struct DiagramSceneTests {
         #expect(try strikes(false).count == 1)
     }
 
+    /// The strike says something about one key, so it is on a part that only
+    /// this key has, and clear of the marks at the ends.
+    @Test(arguments: [DiagramSample.chain, .hub(children: 2), .hub(children: 5), .compositeKey, .sampleDatabase, .shop])
+    func aStrikeIsOnTheLineOfItsKey(sample: DiagramSample) throws {
+        func passes(_ route: DiagramRoute, _ place: CGPoint) -> Bool {
+            zip(route.points, route.points.dropFirst()).contains { one, other in
+                (min(one.x, other.x)...max(one.x, other.x)).contains(place.x)
+                    && (min(one.y, other.y)...max(one.y, other.y)).contains(place.y)
+            }
+        }
+        let layout = try sample.arranged()
+        for index in sample.constraints.indices {
+            let scene = DiagramScene(layout, of: sample.with(isEnforced: { $0 != index }).model, measuring: FixedWidthText())
+            let strikes = scene.trunks.flatMap(\.strikes)
+            #expect(strikes.count == 1)
+            let place = try #require(strikes.first)
+            let id = DiagramRelationship.id(of: sample.constraints[index])
+            #expect(layout.routes.filter { passes($0, place) }.map(\.id) == [id], "\(sample.name)")
+            for mark in scene.trunks.flatMap(\.marks) where mark.point.y == place.y {
+                let distance = (place.x - mark.point.x) * mark.direction
+                #expect(distance < 0 || distance > mark.extent, "\(sample.name)")
+            }
+        }
+    }
+
+    /// A warehouse enforces none of its keys. To find a place for the strikes
+    /// takes about as long as the lines do, and not a hundred times as long.
+    @Test func manyKeysThatAreNotEnforcedTakeNoLonger() throws {
+        func time(isEnforced: Bool) throws -> Duration {
+            let sample = DiagramSample.hub(children: 200).with(isEnforced: { _ in isEnforced })
+            let layout = try sample.arranged()
+            // The best of three, because other work on the machine only adds.
+            let times = (0..<3).map { _ in
+                ContinuousClock().measure { _ = DiagramScene(layout, of: sample.model, measuring: FixedWidthText()) }
+            }
+            return try #require(times.min())
+        }
+        #expect(try time(isEnforced: false) / time(isEnforced: true) < 25)
+    }
+
+    /// Where one line passes another there is a gap, also between two lines
+    /// close to each other and where a line passes its own other end.
+    @Test(arguments: DiagramSample.all + [linesInTheWay])
+    func noLineRunsThroughAnother(sample: DiagramSample) throws {
+        typealias Piece = (trunk: Int, from: CGPoint, to: CGPoint)
+        let trunks = try scene(sample).trunks
+        var levels: [Piece] = [], uprights: [Piece] = []
+        for (index, trunk) in trunks.enumerated() {
+            for stroke in trunk.strokes {
+                for (one, other) in zip(stroke.points, stroke.points.dropFirst()) {
+                    let isInOrder = (one.x, one.y) < (other.x, other.y)
+                    let piece = isInOrder ? (index, one, other) : (index, other, one)
+                    if one.y == other.y { levels.append(piece) } else { uprights.append(piece) }
+                }
+            }
+        }
+        /// Whether the trunk forks or ends there.
+        func isJoined(_ trunk: Int, _ place: CGPoint) -> Bool {
+            trunks[trunk].junctions.contains(place) || trunks[trunk].strokes.contains { $0.points.contains(place) }
+        }
+        for level in levels {
+            for upright in uprights where upright.from.x > level.from.x && upright.from.x < level.to.x {
+                guard upright.from.y < level.from.y, upright.to.y > level.from.y else { continue }
+                let place = CGPoint(x: upright.from.x, y: level.from.y)
+                #expect(isJoined(level.trunk, place) || isJoined(upright.trunk, place), "\(sample.name) at \(place)")
+            }
+        }
+        // Nor through its marks.
+        for (index, trunk) in trunks.enumerated() {
+            for mark in trunk.marks {
+                let end = mark.point.x + mark.direction * mark.extent
+                for upright in uprights where upright.trunk != index {
+                    guard upright.from.x > min(mark.point.x, end), upright.from.x <= max(mark.point.x, end) else { continue }
+                    #expect(
+                        upright.to.y <= mark.point.y - mark.reach || upright.from.y >= mark.point.y + mark.reach,
+                        "\(sample.name) at \(mark.point)"
+                    )
+                }
+            }
+        }
+    }
+
+    /// The branch to `code` passes the row of `id`, which has two lines.
+    private static let linesInTheWay = DiagramSample("lines in the way", [
+        SampleTable("accounts", ["tenant_id*", "id!", "code*"]),
+        SampleTable("cards", ["id*", "tenant_id", "account_code"], keys: [
+            .init(columns: ["tenant_id", "account_code"], parent: "accounts", parentColumns: ["tenant_id", "code"]),
+        ]),
+        SampleTable("logins", ["id*", "account_id"], keys: [.init(columns: ["account_id"], parent: "accounts", parentColumns: ["id"])]),
+        SampleTable("notes", ["id*", "account_id?"], keys: [.init(columns: ["account_id"], parent: "accounts", parentColumns: ["id"])]),
+    ])
+
     @Test func theTableTheDiagramIsAboutComesFirst() throws {
         let root = DiagramNodeID(TableRef(name: "suppliers"))
         let scene = try scene(.sampleDatabase, CardContent(root: root))

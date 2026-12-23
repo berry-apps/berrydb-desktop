@@ -22,6 +22,16 @@ struct DiagramSample: Sendable, CustomTestStringConvertible {
     init(_ name: String, details: [TableDetail], constraints: [ForeignKeyConstraint]) {
         (self.name, self.details, self.constraints) = (name, details, constraints)
     }
+
+    /// The same with other keys enforced, by the index of the key.
+    func with(isEnforced: (Int) -> Bool) -> DiagramSample {
+        DiagramSample(name, details: details, constraints: constraints.enumerated().map { index, key in
+            ForeignKeyConstraint(
+                source: key.source, target: key.target, ordinal: key.ordinal, pairs: key.pairs, onDelete: key.onDelete,
+                isEnforced: isEnforced(index), isValidated: key.isValidated
+            )
+        })
+    }
 }
 
 /// A table in short: `id*` is a column of the primary key, `x!` a unique
