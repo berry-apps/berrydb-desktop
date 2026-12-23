@@ -8,12 +8,13 @@ import Valkey
 @available(macOS 15, *)
 public actor RedisConnection: KeyValueConnection {
     public nonisolated let id = UUID()
-    private let client: ValkeyClient
-    private let runTask: Task<Void, Never>
+    private let address: ValkeyServerAddress
+    private var configuration: ValkeyClientConfiguration
+    private var client: ValkeyClient
+    private var runTask: Task<Void, Never>
+    private var isClosed = false
 
     public init(config: ConnectionConfig) async throws {
-        let logger = Logger(label: "berrydb.redis")
-
         var configuration = ValkeyClientConfiguration()
         if let password = config.password, !password.isEmpty {
             configuration.authentication = .init(
@@ -28,15 +29,16 @@ public actor RedisConnection: KeyValueConnection {
             configuration.tls = try .enable(tls.configuration, tlsServerName: tls.serverName)
         }
 
-        let client = ValkeyClient(
-            Self.serverAddress(for: config),
-            configuration: configuration,
-            logger: logger
-        )
-        self.client = client
-        let runTask = Task { await client.run() }
-        self.runTask = runTask
+        address = Self.serverAddress(for: config)
+        self.configuration = configuration
+        (client, runTask) = try await Self.open(address, configuration)
+    }
 
+    private static func open(
+        _ address: ValkeyServerAddress, _ configuration: ValkeyClientConfiguration
+    ) async throws -> (ValkeyClient, Task<Void, Never>) {
+        let client = ValkeyClient(address, configuration: configuration, logger: Logger(label: "berrydb.redis"))
+        let runTask = Task { await client.run() }
         // The pool retries a failed connection in the background, so on its
         // own this ping fails only once the pool's circuit breaker trips:
         // 60 seconds after the first failure by default in valkey-swift
@@ -45,11 +47,12 @@ public actor RedisConnection: KeyValueConnection {
         // without shortening the breaker that an open session relies on to
         // ride out a brief outage.
         do {
-            try await Self.ping(client, within: Self.connectTimeout, stopping: runTask)
+            try await ping(client, within: connectTimeout, stopping: runTask)
         } catch {
             runTask.cancel()
             throw error
         }
+        return (client, runTask)
     }
 
     /// Through an SSH tunnel the tunnel's Unix domain socket, not its TCP
@@ -115,8 +118,27 @@ public actor RedisConnection: KeyValueConnection {
         }
     }
 
+    /// SELECT counts for the connection it is sent on
+    /// (https://valkey.io/commands/select/), and the client keeps several of
+    /// them. So a new client takes over, which opens each of its connections
+    /// on the database.
     public func selectDatabase(_ index: Int) async throws {
-        try await client.select(index: index)
+        let current = configuration.databaseNumber
+        // The server says why it refuses a number. A client told to connect
+        // with one would only try again until the time is up.
+        try await client.withConnection { connection in
+            try await connection.select(index: index)
+            try await connection.select(index: current)
+        }
+        var selected = configuration
+        selected.databaseNumber = index
+        let (newClient, newTask) = try await Self.open(address, selected)
+        guard !isClosed else {
+            newTask.cancel()
+            throw CancellationError()
+        }
+        runTask.cancel()
+        (configuration, client, runTask) = (selected, newClient, newTask)
     }
 
     /// Caps reads over the collection-shaped types so a full result set is
@@ -265,6 +287,7 @@ public actor RedisConnection: KeyValueConnection {
     }
 
     public func close() async {
+        isClosed = true
         runTask.cancel()
     }
 

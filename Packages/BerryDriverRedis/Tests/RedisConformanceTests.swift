@@ -270,6 +270,29 @@ struct RedisConformanceTests {
         #expect(typeByKey[zsetKey] == .sortedSet)
     }
 
+    /// The client keeps a pool of connections, which the first round of reads
+    /// fills, so a database chosen on one of them would answer only some of
+    /// the second round.
+    @Test func selectingADatabaseMovesEveryRead() async throws {
+        guard #available(macOS 15, *) else { return }
+        let conn = try await makeConnection()
+        let key = "berry:conformance:select:\(UUID().uuidString)"
+        try await seed(["SELECT", "5"], ["SET", key, "five"])
+        func readAtOnce() async throws -> [KeyValueValue] {
+            try await withThrowingTaskGroup(of: KeyValueValue.self) { group in
+                for _ in 0..<50 { group.addTask { try await conn.get(key) } }
+                return try await group.reduce(into: []) { $0.append($1) }
+            }
+        }
+        #expect(try await readAtOnce().allSatisfy { $0 == .none })
+        try await conn.selectDatabase(5)
+        #expect(try await readAtOnce().allSatisfy { $0 == .string("five") })
+        await #expect(throws: (any Error).self) { try await conn.selectDatabase(9999) }
+        #expect(try await conn.get(key) == .string("five"), "a refused number changes nothing")
+        try await conn.write(.delete(key: key))
+        await conn.close()
+    }
+
     /// Every non-string `write()` case, round-tripped through `get()` —
     /// mirrors `getDecodesEveryNonStringType`'s per-type coverage, but for
     /// the write path this driver had none of until now (v1 was
