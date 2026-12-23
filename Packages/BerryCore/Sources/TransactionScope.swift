@@ -211,9 +211,10 @@ public enum TransactionScope {
         )
     }
 
-    /// Runs one statement that needs no transaction, such as an EXPLAIN. When
-    /// one is open it runs behind a savepoint, because on PostgreSQL an error
-    /// leaves the whole transaction only able to roll back
+    /// Runs one statement that needs no transaction, an EXPLAIN, and records
+    /// no history. When a transaction is open it runs behind a savepoint,
+    /// because on PostgreSQL an error leaves the whole transaction only able
+    /// to roll back
     /// (https://www.postgresql.org/docs/current/tutorial-transactions.html).
     ///
     /// `events` ends once the savepoint is gone, and `run` once that is so for
@@ -223,7 +224,7 @@ public enum TransactionScope {
         _ sql: String, on session: Session, authorization: WriteAuthorization? = nil
     ) -> (events: AsyncThrowingStream<ResultEvent, Error>, run: Task<Void, Never>) {
         let (events, continuation) = AsyncThrowingStream<ResultEvent, Error>.makeStream()
-        var options = Options(authorization: authorization, work: .explain)
+        var options = Options(recordHistory: false, authorization: authorization, work: .explain)
         options.joinsOnly = true
         let work = Task { [options] in
             do {

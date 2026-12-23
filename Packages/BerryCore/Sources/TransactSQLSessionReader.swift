@@ -86,7 +86,7 @@ struct TransactSQLSessionReader {
                 readOptions(after: index)
             case "USE" where tokens[index].depth == 0:
                 // Inside parentheses it opens a query hint, OPTION (USE HINT ...).
-                effects.append(.sessionLocal)
+                effects.append(.changesDatabase)
             case "DECLARE":
                 // A variable ends with its batch; a cursor lasts until the
                 // session closes unless it is declared LOCAL

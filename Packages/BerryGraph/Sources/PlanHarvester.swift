@@ -16,7 +16,7 @@ public struct PlanHarvestResult: Sendable {
 }
 
 /// Harvests execution plans for the recent workload
-/// For each distinct recent SELECT it runs plain `EXPLAIN` — which
+/// For each distinct recent SELECT it asks for the estimated plan — which
 /// estimates the plan WITHOUT executing the query, so no user rows are read
 /// — parses the plan, and feeds the Query Analyzer.
 ///
@@ -28,8 +28,8 @@ public enum PlanHarvester {
     ///
     /// `shouldProbe` is asked before every probe, not once, because the user
     /// can open a transaction on the same connection while the harvest runs.
-    /// A session whose driver has no EXPLAIN sends nothing, whatever
-    /// `shouldProbe` answers.
+    /// A session whose driver has no EXPLAIN, or whose plans cannot be read
+    /// here, sends nothing, whatever `shouldProbe` answers.
     public static func analyze(
         statements: [String], session: Session, limit: Int = 30,
         shouldProbe: @Sendable () async -> ProbeDecision
@@ -38,6 +38,9 @@ public enum PlanHarvester {
         guard !candidates.isEmpty else { return PlanHarvestResult(insights: [], skipped: nil) }
         guard session.capabilities.explain else {
             return PlanHarvestResult(insights: [], skipped: .planUnsupported)
+        }
+        guard PlanProbePolicy.canRead(plansOf: session.config.driver) else {
+            return PlanHarvestResult(insights: [], skipped: .engineDeferred)
         }
         var analyzed: [AnalyzedQuery] = []
         var skipped: ProbeSkipReason?
@@ -85,46 +88,22 @@ public enum PlanHarvester {
 
     // MARK: - EXPLAIN
 
+    /// Best-effort: nil for a statement that cannot be planned.
     private static func explain(_ sql: String, session: Session) async -> QueryPlan? {
-        let probe = "\(session.dialect.explainPrefix(analyze: false)) \(sql)"
         // No one asked for the probe, so one that could do more than plan is
         // left out rather than put to the write gate.
-        guard DangerGuard.classify(probe, driver: session.config.driver).allSatisfy({ $0.effect == .read }) else {
-            return nil
+        guard let steps = try? QueryService.planSteps(for: sql, on: session),
+              DangerGuard.classify(steps.plan, driver: session.config.driver).allSatisfy({ $0.effect == .read }),
+              let plan = try? await QueryService.capturePlan(steps, on: session, isBackground: true)
+        else { return nil }
+        let names = plan.columns.map(\.name)
+        let rows = plan.rows.map { row in
+            Dictionary(
+                zip(names, row).compactMap { name, value in value.displayString.map { (name, $0) } },
+                uniquingKeysWith: { $1 }
+            )
         }
-        let rows = await rows(of: probe, session)
         guard !rows.isEmpty else { return nil }
         return QueryPlanParser.parse(rows: rows, dialect: session.config.driver)
-    }
-
-    /// Runs a plan probe through the single SQL path with NO auto-LIMIT
-    /// (it would corrupt the EXPLAIN) and NO history recording. Best-effort —
-    /// any error yields no rows and the statement is skipped.
-    private static func rows(of sql: String, _ session: Session) async -> [[String: String]] {
-        do {
-            var columns: [String] = []
-            var result: [[String: String]] = []
-            for try await event in QueryService.execute(
-                sql, on: session, autoLimit: nil, recordHistory: false, isBackground: true
-            ) {
-                switch event {
-                case let .columns(metas):
-                    columns = metas.map(\.name)
-                case let .rows(batch):
-                    for row in batch {
-                        var map: [String: String] = [:]
-                        for (index, value) in row.enumerated() where index < columns.count {
-                            if let string = value.displayString { map[columns[index]] = string }
-                        }
-                        result.append(map)
-                    }
-                case .complete:
-                    break
-                }
-            }
-            return result
-        } catch {
-            return []
-        }
     }
 }

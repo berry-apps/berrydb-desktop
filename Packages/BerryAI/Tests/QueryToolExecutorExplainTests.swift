@@ -1,6 +1,7 @@
 import BerryDriverKit
 import BerryDriverMySQL
 import BerryDriverPostgres
+import BerryDriverSQLServer
 import BerryDriverSQLite
 import BerryDriverTestKit
 import Foundation
@@ -69,11 +70,42 @@ struct QueryToolExecutorExplainTests {
         )
     }
 
+    /// A read-only connection of the session, with the answers of
+    /// `connection()` and what became of its lease.
+    @MainActor
+    private final class ReadOnlyTwin {
+        let connection: RecordedConnection
+        private(set) var handedBack: [Bool] = []
+
+        init(failingWith error: DriverError? = nil) {
+            let plan = RecordedConnection.Reply.rows(
+                "EXPLAIN", columns: ["QUERY PLAN"], rows: [[.text("Sort")], [.text("  ->  Seq Scan on t")]]
+            )
+            let reply = error.map { RecordedConnection.Reply.fails("EXPLAIN", with: $0) } ?? plan
+            connection = RecordedConnection(matching: .contains, replies: [reply])
+        }
+
+        /// Refuses while the session holds state another connection cannot
+        /// see, as `ReadOnlyRouter` does.
+        func route(_ session: Session) -> ReadOnlyRoute {
+            if SessionStateTracker.shared.state(for: session.id).isHiddenFromOtherConnections {
+                return .unavailable(.sessionState)
+            }
+            return .readOnly(ReadOnlyLease(connection: connection) { failed in await self.handBack(failed) })
+        }
+
+        private func handBack(_ failed: Bool) { handedBack.append(failed) }
+    }
+
     private func explain(
-        _ statement: String, analyze: Bool, on session: Session, gate: ExplainGate = ExplainGate()
+        _ statement: String, analyze: Bool, on session: Session, gate: ExplainGate = ExplainGate(),
+        readOnly: ReadOnlyTwin? = nil
     ) async -> ToolOutcome {
+        var route: (@MainActor (Session) async -> ReadOnlyRoute)?
+        if let readOnly { route = { readOnly.route($0) } }
         let executor = QueryToolExecutor(
-            session: session, gate: gate, onPropose: { _, _ in }, activeTabStatements: { _ in [statement] }
+            session: session, gate: gate, onPropose: { _, _ in }, activeTabStatements: { _ in [statement] },
+            readOnlyRoute: route
         )
         return await executor.execute(
             AIToolCall(id: "c", name: "explain_query", args: analyze ? ["analyze": "true"] : [:])
@@ -170,29 +202,154 @@ struct QueryToolExecutorExplainTests {
         #expect(explains(connection) == ["EXPLAIN \(sql)"])
     }
 
-    @Test func aProvenReadIsStillAnalyzed() async throws {
+    /// The statement runs, so the server has to keep it from writing: a
+    /// function the read calls can.
+    @Test func aProvenReadIsAnalyzedOnTheReadOnlyConnectionOnly() async throws {
+        let connection = connection()
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let readOnly = ReadOnlyTwin()
+
+        let outcome = await explain("SELECT * FROM t", analyze: true, on: session, readOnly: readOnly)
+
+        #expect(try refusal(outcome) == nil)
+        #expect(readOnly.connection.statements == ["\(Self.postgresAnalyze) SELECT * FROM t"])
+        #expect(readOnly.connection.log.calls.map(\.entryPoint) == [.executeReadOnly])
+        #expect(connection.statements.isEmpty)
+        try await until { await readOnly.handedBack == [false] }
+    }
+
+    @Test func aMeasuredPlanThatFailsHandsTheConnectionBack() async throws {
+        let session = session(on: connection())
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let readOnly = ReadOnlyTwin(failingWith: .queryFailed(message: "permission denied", code: nil))
+
+        let outcome = await explain("SELECT * FROM t", analyze: true, on: session, readOnly: readOnly)
+
+        #expect(outcome.status == "error")
+        try await until { await readOnly.handedBack == [true] }
+    }
+
+    /// The lease was there, and the server then kept no read-only mode, as
+    /// behind some connection poolers, or the idle connection was gone.
+    @Test(arguments: [DriverError.readOnlyUnavailable("no read-only mode"), .connectionLost("closed")])
+    func aReadOnlyConnectionThatFailsLeavesTheEstimatedPlan(error: DriverError) async throws {
+        let connection = connection()
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let readOnly = ReadOnlyTwin(failingWith: error)
+
+        let outcome = await explain("SELECT * FROM t", analyze: true, on: session, readOnly: readOnly)
+
+        let reason = try #require(try refusal(outcome))
+        #expect(reason.contains("none is available"))
+        #expect(explains(connection) == ["EXPLAIN SELECT * FROM t"])
+        try await until { await readOnly.handedBack == [true] }
+    }
+
+    @Test func withoutAReadOnlyConnectionTheReadIsNotAnalyzed() async throws {
         let connection = connection()
         let session = session(on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
 
         let outcome = await explain("SELECT * FROM t", analyze: true, on: session)
 
-        #expect(try refusal(outcome) == nil)
-        #expect(explains(connection) == ["\(Self.postgresAnalyze) SELECT * FROM t"])
+        let reason = try #require(try refusal(outcome))
+        #expect(reason.contains("none is available"))
+        #expect(explains(connection) == ["EXPLAIN SELECT * FROM t"])
     }
 
-    /// A temporary table or a setting is on the session's own connection,
-    /// where the plan is made, so it is no reason to refuse.
-    @Test func sessionSettingsDoNotStopAnAnalyzedRead() async throws {
+    /// The read-only connection does not see a temporary table or a setting,
+    /// so the plan there could be another one.
+    @Test func sessionSettingsLeaveTheEstimatedPlan() async throws {
         let connection = connection()
         let session = session(on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
         try await run("SET search_path TO shop", on: session)
+        let readOnly = ReadOnlyTwin()
+        let gate = ExplainGate()
 
-        let outcome = await explain("SELECT * FROM t", analyze: true, on: session)
+        let outcome = await explain("SELECT * FROM t", analyze: true, on: session, gate: gate, readOnly: readOnly)
 
-        #expect(try refusal(outcome) == nil)
-        #expect(explains(connection) == ["\(Self.postgresAnalyze) SELECT * FROM t"])
+        let reason = try #require(try refusal(outcome))
+        #expect(reason.contains("temporary tables and settings"))
+        #expect(gate.asked.map(\.planOnly) == [true])
+        #expect(explains(connection) == ["EXPLAIN SELECT * FROM t"])
+        #expect(readOnly.connection.statements.isEmpty)
+    }
+
+    // MARK: SQL Server
+
+    private func sqlServerSession(on connection: SwitchedPlanConnection) -> Session {
+        Session(
+            id: UUID(), profileID: nil, isProduction: false,
+            config: ConnectionConfig(driver: .sqlserver, name: "recorded"),
+            connection: connection, capabilities: SQLServerDriver.capabilities, dialect: SQLServerDialect(),
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+    }
+
+    /// The server is sent the write itself, between the switches, and the
+    /// card says that nothing runs.
+    @Test(arguments: [false, true])
+    func sqlServerShowsThePlanOfAWriteWithoutRunningIt(analyze: Bool) async throws {
+        let connection = SwitchedPlanConnection()
+        let session = sqlServerSession(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let gate = ExplainGate()
+
+        let outcome = await explain("UPDATE t SET a = 1 WHERE id = 1", analyze: analyze, on: session, gate: gate)
+
+        #expect(outcome.status == "ok")
+        #expect(outcome.resultJSON?.contains("ShowPlanXML") == true)
+        #expect(gate.asked.map(\.planOnly) == [true])
+        #expect(connection.batches == [
+            "SET SHOWPLAN_XML ON", "UPDATE t SET a = 1 WHERE id = 1", "SET SHOWPLAN_XML OFF",
+        ])
+        #expect(session.gate.isFree)
+    }
+
+    @Test(arguments: ["SET SHOWPLAN_XML OFF", "SELECT 1 DELETE FROM t", "SELECT * FROM OPENQUERY(far, 'x')"])
+    func sqlServerIsNotSentATextThatIsNotOnePlannedStatement(sql: String) async throws {
+        let connection = SwitchedPlanConnection()
+        let session = sqlServerSession(on: connection)
+        let gate = ExplainGate()
+
+        let outcome = await explain(sql, analyze: false, on: session, gate: gate)
+
+        #expect(outcome.status == "error")
+        #expect(connection.batches.isEmpty)
+        #expect(gate.asked.isEmpty)
+    }
+
+    /// The assistant asks while the user's import has the connection. It
+    /// gives up, and the import goes on.
+    @Test func aPlanBehindAnImportOnSQLServerGivesUpItsWait() async throws {
+        let held = HeldStatement("INSERT")
+        let connection = SwitchedPlanConnection(hold: held.hold)
+        let session = sqlServerSession(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let running = Task {
+            _ = try await TransactionScope.run(
+                on: session, options: TransactionScope.Options(recordHistory: false, work: .csvImport)
+            ) { runner in
+                try await runner.run("INSERT INTO t VALUES (1)")
+                return (true, .commit)
+            }
+        }
+        try await until { session.gate.running == .csvImport }
+
+        let executor = QueryToolExecutor(
+            session: session, gate: ExplainGate(), onPropose: { _, _ in },
+            activeTabStatements: { _ in ["SELECT 1"] }, queryTimeoutSeconds: 0.1
+        )
+        let outcome = await executor.execute(AIToolCall(id: "a", name: "explain_query", args: [:]))
+        held.release()
+        try await within { try await running.value }
+
+        #expect(outcome.resultJSON?.contains("a CSV import") == true, "\(outcome.resultJSON ?? "")")
+        #expect(!connection.batches.contains { $0.contains("SHOWPLAN") })
+        #expect(session.gate.isFree)
     }
 
     // MARK: The card
@@ -212,7 +369,9 @@ struct QueryToolExecutorExplainTests {
             defer { SessionStateTracker.shared.forget(sessionID: session.id) }
             let gate = ExplainGate()
 
-            let outcome = await explain(expected.sql, analyze: expected.analyze, on: session, gate: gate)
+            let outcome = await explain(
+                expected.sql, analyze: expected.analyze, on: session, gate: gate, readOnly: ReadOnlyTwin()
+            )
 
             #expect(outcome.status == "ok")
             #expect(gate.asked.map(\.sql) == [expected.sql])
@@ -330,7 +489,7 @@ struct QueryToolExecutorExplainTests {
         let outcome = await explain(text.1, analyze: false, on: session)
 
         #expect(outcome.status == "ok", "\(outcome.resultJSON ?? "")")
-        #expect(explains(connection) == ["\(session.dialect.explainPrefix(analyze: false)) \(text.1)"])
+        #expect(explains(connection) == ["\(text.0 == .mysql ? "EXPLAIN" : "EXPLAIN QUERY PLAN") \(text.1)"])
     }
 
     // MARK: The user's transaction

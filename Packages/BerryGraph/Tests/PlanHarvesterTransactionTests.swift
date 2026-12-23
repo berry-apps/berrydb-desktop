@@ -51,6 +51,7 @@ struct PlanHarvesterTransactionTests {
             statements: ["SELECT * FROM berry_missing_table"], session: session
         ) {
             PlanProbePolicy.decide(ProbeInput(
+                driver: session.config.driver,
                 profileID: session.profileID,
                 isProduction: session.isProduction,
                 explainSupported: session.capabilities.explain,

@@ -30,6 +30,28 @@ struct SQLServerDialectTests {
         #expect(transactions.releaseSavepoint("s") == nil)
     }
 
+    /// `SET SHOWPLAN_XML` must be alone in its batch
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-showplan-xml-transact-sql),
+    /// and the statement is sent as the user wrote it: a comment at its end
+    /// must not reach the batch that switches back.
+    @Test func estimatedPlanUsesThreeSeparateBatches() throws {
+        let statement = "SELECT 1 -- one\nFROM t -- two"
+        let steps = try SQLServerDialect().planSteps(for: PlanRequest(statement: statement, kind: .estimated))
+        #expect(steps.setup == ["SET SHOWPLAN_XML ON"])
+        #expect(steps.plan == statement)
+        #expect(steps.cleanup == ["SET SHOWPLAN_XML OFF"])
+        #expect(steps.format == .sqlServerShowplanXML)
+        #expect(steps.switchesSession)
+        #expect(SQLServerDriver.capabilities.explain)
+    }
+
+    @Test func actualPlanIsUnsupported() {
+        #expect(!SQLServerDialect().planSupport.actualForReads)
+        #expect(throws: PlanRequestRefused.unsupported(.actual)) {
+            try SQLServerDialect().planSteps(for: PlanRequest(statement: "SELECT 1", kind: .actual))
+        }
+    }
+
     @Test(arguments: [
         "BEGIN TRAN", "BEGIN TRANSACTION", "begin transaction t1", "BEGIN DISTRIBUTED TRANSACTION", "COMMIT", "COMMIT WORK",
         "COMMIT TRAN", "ROLLBACK", "ROLLBACK TRANSACTION s", "SAVE TRAN s", "SAVE TRANSACTION s",

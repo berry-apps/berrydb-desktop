@@ -14,6 +14,15 @@ struct PostgresDialectTests {
         #expect(sql == "TRUNCATE TABLE \"shop\".\"orders\";")
     }
 
+    @Test func actualPlanUsesAnalyzeBuffers() throws {
+        let dialect: any SQLDialect = PostgresDialect()
+        #expect(dialect.planSupport == PlanSupport(estimated: true, actualForReads: true))
+        #expect(try dialect.planSteps(for: PlanRequest(statement: "SELECT 1", kind: .estimated))
+            == PlanSteps(plan: "EXPLAIN SELECT 1", format: .postgresText))
+        #expect(try dialect.planSteps(for: PlanRequest(statement: "SELECT 1", kind: .actual))
+            == PlanSteps(plan: "EXPLAIN (ANALYZE, BUFFERS) SELECT 1", format: .postgresText, kind: .actual))
+    }
+
     @Test func spellsTransactionStatements() {
         let dialect: any SQLDialect = PostgresDriver.dialect
         let transactions = dialect.transactions

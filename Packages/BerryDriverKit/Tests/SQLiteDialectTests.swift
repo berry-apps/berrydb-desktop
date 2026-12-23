@@ -9,6 +9,19 @@ import Testing
 struct SQLiteDialectTests {
     private let dialect: any SQLDialect = SQLiteDialect()
 
+    @Test func estimatedPlanUsesQueryPlan() throws {
+        let steps = try dialect.planSteps(for: PlanRequest(statement: "SELECT 1", kind: .estimated))
+        #expect(steps == PlanSteps(plan: "EXPLAIN QUERY PLAN SELECT 1", format: .sqliteQueryPlan))
+        #expect(!steps.switchesSession)
+    }
+
+    @Test func actualPlanIsUnsupported() {
+        #expect(dialect.planSupport == PlanSupport(estimated: true, actualForReads: false))
+        #expect(throws: PlanRequestRefused.unsupported(.actual)) {
+            try dialect.planSteps(for: PlanRequest(statement: "SELECT 1", kind: .actual))
+        }
+    }
+
     @Test func stringLiteralDoublesQuotesOnly() {
         #expect(dialect.stringLiteral(#"C:\new\it's"#) == #"'C:\new\it''s'"#)
         #expect(dialect.plainQuotedString(#"a\'b"#) == #"'a\''b'"#)

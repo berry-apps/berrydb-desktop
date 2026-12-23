@@ -226,4 +226,171 @@ struct SQLServerConformanceTests {
         #expect(detail.columns.map(\.name) == ["id", "label"])
         #expect(detail.columns.first?.isPrimaryKey == true)
     }
+
+    // MARK: - Plans
+
+    /// Runs `body` on a connection of its own, closed before this returns.
+    private func withConnection(_ body: (SQLServerConnection) async throws -> Void) async throws {
+        let connection = try await SQLServerRepro.connect()
+        var failure: (any Error)?
+        do { try await body(connection) } catch { failure = error }
+        await connection.close()
+        if let failure { throw failure }
+    }
+
+    private func steps(_ statement: String) throws -> PlanSteps {
+        try SQLServerDialect().planSteps(for: PlanRequest(statement: statement, kind: .estimated))
+    }
+
+    /// 42 when the session runs statements, a plan when it shows them.
+    private func expectExecuting(_ connection: SQLServerConnection, after what: String) async throws {
+        let answer = try await SQLServerRepro.run(connection, "SELECT 42 AS answer")
+        #expect(answer.columns == ["answer"], "after \(what)")
+        #expect(answer.rows == [[.int(42)]], "after \(what)")
+    }
+
+    @Test func planCaptureLeavesSessionExecuting() async throws {
+        try await withConnection { connection in
+            for statement in ["SELECT 1", "SELECT 1 -- one\nAS a -- two\nWHERE 1 = 1 -- three"] {
+                let plan = try await connection.capturePlan(steps(statement), in: nil)
+                #expect(plan.format == .sqlServerShowplanXML)
+                #expect(plan.columns.count == 1)
+                try await expectExecuting(connection, after: statement)
+            }
+            let missing = "SELECT * FROM berry_plan_missing_table"
+            await #expect(throws: DriverError.self) {
+                try await connection.capturePlan(steps(missing), in: nil)
+            }
+            try await expectExecuting(connection, after: missing)
+        }
+    }
+
+    /// A `SET` the server refuses leaves the session running statements, so
+    /// the DELETE would delete.
+    @Test func planCaptureNeverExecutesWriteWhenSetupFails() async throws {
+        try await withConnection { connection in
+            _ = try await SQLServerRepro.run(connection, "CREATE TABLE #t (id INT); INSERT INTO #t VALUES (1), (2), (3)")
+            let steps = PlanSteps(
+                setup: ["SET SHOWPLAN_XML BOGUS"], plan: "DELETE FROM #t", cleanup: ["SET SHOWPLAN_XML OFF"],
+                format: .sqlServerShowplanXML
+            )
+            await #expect(throws: PlanSetupFailed.self) { try await connection.capturePlan(steps, in: nil) }
+            #expect(try await SQLServerRepro.run(connection, "SELECT COUNT(*) FROM #t").rows == [[.int(3)]])
+            try await expectExecuting(connection, after: "a refused SET")
+        }
+    }
+
+    /// Each of these acts when it is run.
+    @Test func planningAWriteChangesNothing() async throws {
+        try await withConnection { connection in
+            let name = "berry_plan_\(UUID().uuidString.prefix(8))"
+            _ = try await SQLServerRepro.run(connection, "CREATE TABLE \(name) (id INT)")
+            _ = try await SQLServerRepro.run(connection, "INSERT INTO \(name) VALUES (1), (2), (3)")
+            _ = try await SQLServerRepro.run(connection, "CREATE PROCEDURE \(name)_clear AS DELETE FROM \(name)")
+            var failure: (any Error)?
+            do {
+                for statement in [
+                    "INSERT INTO \(name) VALUES (4)",
+                    "UPDATE \(name) SET id = 0",
+                    "DELETE FROM \(name)",
+                    "MERGE \(name) AS t USING (SELECT 1 AS id) AS s ON t.id = s.id WHEN MATCHED THEN DELETE;",
+                    "SELECT * INTO \(name)_copy FROM \(name)",
+                    "EXEC \(name)_clear",
+                    "EXEC ('DELETE FROM \(name)')",
+                ] {
+                    _ = try await connection.capturePlan(steps(statement), in: nil)
+                    let left = try await SQLServerRepro.run(
+                        connection, "SELECT CAST(COUNT(*) AS INT), CAST(SUM(id) AS INT), OBJECT_ID('\(name)_copy') FROM \(name)"
+                    )
+                    #expect(left.rows == [[.int(3), .int(6), .null]], "\(statement)")
+                }
+            } catch {
+                failure = error
+            }
+            for drop in ["PROCEDURE \(name)_clear", "TABLE \(name)", "TABLE \(name)_copy"] {
+                let kind = drop.prefix { $0 != " " }
+                _ = try? await SQLServerRepro.run(connection, "DROP \(kind) IF EXISTS \(drop.dropFirst(kind.count + 1))")
+            }
+            if let failure { throw failure }
+        }
+    }
+
+    /// The plans are longer than the 4096 bytes at which a session cuts a
+    /// long value by default
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-textsize-transact-sql),
+    /// and the last one longer than 64 KB.
+    @Test(arguments: [6, 60])
+    func planXMLArrivesComplete(tables: Int) async throws {
+        try await withConnection { connection in
+            let joins = (1..<tables).map { "JOIN sys.objects o\($0) ON o\($0).object_id = o0.object_id" }
+            let plan = try await connection.capturePlan(
+                steps("SELECT o0.name FROM sys.objects o0 \(joins.joined(separator: " "))"), in: nil
+            )
+            guard case .text(let xml)? = plan.rows.first?.first else {
+                throw ConformanceFailure("the plan is no text: \(plan.columns)")
+            }
+            #expect(xml.utf8.count > (tables == 6 ? 4096 : 65536), "\(xml.utf8.count) bytes")
+            #expect(xml.hasPrefix("<ShowPlanXML"))
+            #expect(XMLParser(data: Data(xml.utf8)).parse())
+        }
+    }
+
+    /// Cancelled while it waits for its turn, a plan is not asked for.
+    /// Cancelled later, it is finished, and the session is switched back.
+    @Test func aCancelledPlanLeavesSessionExecuting() async throws {
+        try await withConnection { connection in
+            for delay in [0, 1, 5, 20] {
+                let capture = Task { try await connection.capturePlan(steps("SELECT * FROM sys.objects"), in: nil) }
+                try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000)
+                capture.cancel()
+                _ = await capture.result
+                try await expectExecuting(connection, after: "a cancel at \(delay) ms")
+            }
+        }
+    }
+
+    @Test func aFailedCleanupBreaksTheConnection() async throws {
+        try await withConnection { connection in
+            let steps = PlanSteps(
+                setup: ["SET SHOWPLAN_XML ON"], plan: "SELECT 1", cleanup: ["SET SHOWPLAN_XML BOGUS"],
+                format: .sqlServerShowplanXML
+            )
+            await #expect(throws: PlanCleanupFailed.self) { try await connection.capturePlan(steps, in: nil) }
+            await #expect(throws: DriverError.self) { try await SQLServerRepro.run(connection, "SELECT 42 AS answer") }
+        }
+    }
+
+    /// A session cuts long values at a size of its own, which the user may
+    /// have chosen.
+    @Test func aPlanLeavesTheTextSizeAsItWas() async throws {
+        try await withConnection { connection in
+            _ = try await SQLServerRepro.run(connection, "SET TEXTSIZE 5000")
+            _ = try await connection.capturePlan(steps("SELECT * FROM sys.objects"), in: nil)
+            await #expect(throws: DriverError.self) {
+                try await connection.capturePlan(steps("SELECT * FROM berry_plan_missing_table"), in: nil)
+            }
+            #expect(try await SQLServerRepro.run(connection, "SELECT @@TEXTSIZE").rows == [[.int(5000)]])
+        }
+    }
+
+    /// A user who can read the table and was not granted SHOWPLAN.
+    @Test func aMissingPermissionIsNamed() async throws {
+        try await withConnection { connection in
+            let user = "berry_plan_\(UUID().uuidString.prefix(8))"
+            let table = user + "_t"
+            for sql in [
+                "CREATE TABLE \(table) (id INT)", "CREATE USER \(user) WITHOUT LOGIN",
+                "GRANT SELECT ON \(table) TO \(user)", "EXECUTE AS USER = '\(user)'",
+            ] {
+                _ = try await SQLServerRepro.run(connection, sql)
+            }
+            await #expect(throws: PlanPermissionMissing.self) {
+                try await connection.capturePlan(steps("SELECT * FROM \(table)"), in: nil)
+            }
+            try await expectExecuting(connection, after: "a missing permission")
+            _ = try await SQLServerRepro.run(connection, "REVERT")
+            _ = try await SQLServerRepro.run(connection, "DROP TABLE \(table)")
+            _ = try await SQLServerRepro.run(connection, "DROP USER \(user)")
+        }
+    }
 }
