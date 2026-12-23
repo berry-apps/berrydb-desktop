@@ -145,6 +145,7 @@ struct SQLServerLostConnectionTests {
     @Test(arguments: [TDSStubServer.Order.close, .reset, .rowThenClose, .noticeThenClose])
     func aConnectionThatEndsDuringAStatementIsReported(order: TDSStubServer.Order) async throws {
         let steps = try await statements("SELECT \(order.rawValue)", "SELECT 1")
+        #expect(steps.first?.outcome == "connectionLost")
         #expect(Self.isLoss(steps.first?.text), "\(steps)")
         #expect(steps.last == Step(name: "run", outcome: "notConnected", text: ""))
     }
@@ -152,14 +153,14 @@ struct SQLServerLostConnectionTests {
     /// What the server said before it hung up is why it did.
     @Test func theServersLastWordsAreKept() async throws {
         let steps = try await statements("SELECT \(TDSStubServer.Order.errorThenClose.rawValue)", "SELECT 1")
-        #expect(steps.first?.text == TDSStubServer.killed)
+        #expect(steps.first == Step(name: "run", outcome: "connectionLost", text: TDSStubServer.killed))
         #expect(steps.last == Step(name: "run", outcome: "notConnected", text: ""))
     }
 
     /// The next statement finds out.
     @Test func aConnectionThatEndsWhileIdleIsReported() async throws {
         let steps = try await statements("SELECT \(TDSStubServer.Order.answerThenClose.rawValue)", "SELECT 1", "SELECT 2")
-        #expect(steps.first?.outcome == "ok")
+        #expect(steps.map(\.outcome) == ["ok", "connectionLost", "notConnected"])
         #expect(steps.dropFirst().first.map { Self.isLoss($0.text) } == true, "\(steps)")
         #expect(steps.last == Step(name: "run", outcome: "notConnected", text: ""))
     }

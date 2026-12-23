@@ -190,6 +190,7 @@ SQL Server family smoke
 SQL Server grid filter
 SQL Server long value export
 SQL Server long values
+SQL Server lost connection
 SQL Server plan connection
 SQL Server query plans
 SQL Server second connection
