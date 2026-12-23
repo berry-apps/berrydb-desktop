@@ -62,8 +62,7 @@ struct PostgresGridRollbackTests {
 
     private func apply(_ name: String, in grid: TableTabState, _ fixture: Fixture) async {
         grid.stageEdit(row: 0, column: 1, text: name)
-        #expect(grid.beginApply())
-        await grid.finishApply(session: fixture.session)
+        await grid.save(on: fixture.session)
         #expect(grid.applyError == nil)
         await grid.buffer.waitUntilFinished()
         #expect(names(in: grid) == [.text(name)])
@@ -151,8 +150,8 @@ struct PostgresGridRollbackTests {
             grid.setFilterAndReload("rank IS NULL AND name = 'one'", session: fixture.session)
             await grid.buffer.waitUntilFinished()
             grid.stageEdit(row: 0, column: 1, text: "two")
-            #expect(grid.beginApply())
-            await grid.finishApply(session: fixture.session)
+            await grid.save(on: fixture.session)
+            grid.reload(session: fixture.session)
             await grid.buffer.waitUntilFinished()
             #expect(grid.buffer.state == .complete)
             #expect(grid.buffer.columns.isEmpty)
