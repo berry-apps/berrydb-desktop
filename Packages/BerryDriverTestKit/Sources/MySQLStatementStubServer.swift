@@ -17,7 +17,8 @@ import NIOPosix
 /// whose text holds the word `short` ends at once. One whose text holds the
 /// word `many` returns `manyRows` rows of an `id`, counted from 1, and a
 /// text of 100 characters, written as fast as the client takes them. One of
-/// `longRow(payload:interrupted:)` ends at once, with rows.
+/// `longRow(payload:interrupted:)` ends at once, with rows, and one of
+/// `manyThenLongRow(payload:)` is a `many` statement with a longer last row.
 ///
 /// A payload of 0xFFFFFF bytes or more travels in several packets, both ways
 /// (https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_basic_packets.html).
@@ -71,6 +72,13 @@ public final class MySQLStatementStubServer: Sendable {
     /// ends as a KILL ends it, with error 1317.
     public static func longRow(payload length: Int, interrupted: Bool = false) -> String {
         "\(StubSession.longRowPrefix)\(length)\(interrupted ? StubSession.interruptedSuffix : "")"
+    }
+
+    /// A `many` statement with one row more, whose packet payload is exactly
+    /// `length` bytes long and whose text is
+    /// `longValue(length: longValueLength(payload: length - 4, asText: false))`.
+    public static func manyThenLongRow(payload length: Int) -> String {
+        "\(StubSession.manyThenLongPrefix)\(length)"
     }
 
     /// The first `length` bytes of a text that repeats every 31 bytes, so a
@@ -247,6 +255,8 @@ private final class StubSession: ChannelInboundHandler {
     private var executing = false
     /// The last `id` written of a `many` statement; nil for any other.
     private var lastRow: Int?
+    /// The row that ends a `manyThenLongRow(payload:)` statement.
+    private var lastLongRow: [[UInt8]] = []
 
     init(model: StubModel) { self.model = model }
 
@@ -356,6 +366,8 @@ private final class StubSession: ChannelInboundHandler {
             executing = true
             if sql.contains("many") {
                 lastRow = 0
+                lastLongRow = sql.hasPrefix(Self.manyThenLongPrefix)
+                    ? [Self.binaryRow(model.manyRows + 1, payload: Int(sql.dropFirst(Self.manyThenLongPrefix.count))!)] : []
                 send([[2], Self.column("id", type: 0x03, characterSet: 63), Self.column("filler")])
                 writeRows()
             }
@@ -377,7 +389,7 @@ private final class StubSession: ChannelInboundHandler {
             lastRow = next
             let rows = (last..<next).map { Self.binaryRow($0 + 1) }
             // With the last rows, so that a client can read both at once.
-            if next == model.manyRows { finish(with: rows + [Self.endOfRows]) } else { send(rows) }
+            if next == model.manyRows { finish(with: rows + lastLongRow + [Self.endOfRows]) } else { send(rows) }
         }
     }
 
@@ -471,6 +483,7 @@ private final class StubSession: ChannelInboundHandler {
     }
 
     static let longRowPrefix = "SELECT long_row "
+    static let manyThenLongPrefix = "SELECT many_rows_then_long "
     static let interruptedSuffix = " interrupted"
     private static let longestPacket = 0xFF_FFFF
 
@@ -480,16 +493,18 @@ private final class StubSession: ChannelInboundHandler {
         // The zero and the empty bitmap of NULLs of a prepared statement's
         // row.
         let head: [UInt8] = asText ? [] : [0, 0]
-        // The marker 0xFD goes before a length of three bytes, 0xFE before
-        // one of eight.
-        let number: [UInt8] = (0..<8).map { UInt8(truncatingIfNeeded: valueLength >> ($0 * 8)) }
-        var long = head
-        long.append(valueLength < 1 << 24 ? 0xFD : 0xFE)
-        long += valueLength < 1 << 24 ? Array(number.prefix(3)) : number
-        long += Array(MySQLStatementStubServer.longValue(length: valueLength).utf8)
+        let long = head + longText(length: valueLength)
         precondition(long.count == length, "no text value makes a payload of \(length) bytes")
         let end = interrupted ? error(1317, "Query execution was interrupted") : endOfRows
         return [[1], column("id"), long, head + text("after"), end]
+    }
+
+    /// `longValue(length:)` after its length. The marker 0xFD goes before a
+    /// length of three bytes, 0xFE before one of eight.
+    private static func longText(length: Int) -> [UInt8] {
+        let number: [UInt8] = (0..<8).map { UInt8(truncatingIfNeeded: length >> ($0 * 8)) }
+        let framed = length < 1 << 24 ? [0xFD] + number.prefix(3) : [0xFE] + number
+        return framed + Array(MySQLStatementStubServer.longValue(length: length).utf8)
     }
 
     private static let endOfRows: [UInt8] = [0xFE, 0, 0, 0x02, 0x00]
@@ -511,6 +526,15 @@ private final class StubSession: ChannelInboundHandler {
     private static func binaryRow(_ id: Int) -> [UInt8] {
         let number = (0..<4).map { UInt8(truncatingIfNeeded: id >> (8 * $0)) }
         return [0, 0] + number + filler
+    }
+
+    private static func binaryRow(_ id: Int, payload length: Int) -> [UInt8] {
+        let head = binaryRow(id).dropLast(filler.count)
+        // What is left for the value is that of a `longRow` row 4 bytes
+        // shorter, the length of the `id`.
+        let row = head + longText(length: MySQLStatementStubServer.longValueLength(payload: length - 4, asText: false))
+        precondition(row.count == length, "no text value makes a payload of \(length) bytes")
+        return Array(row)
     }
 
     private static let filler = text(String(repeating: "x", count: 100))
