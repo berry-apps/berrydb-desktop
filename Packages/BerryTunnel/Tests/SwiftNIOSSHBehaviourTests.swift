@@ -12,9 +12,11 @@ import Testing
 @testable import BerryTunnel
 
 /// What the tunnel relies on in swift-nio-ssh at the pinned revision, each
-/// a fix 0.15.5 does not have. Every test here fails against 0.15.5, so a
-/// change of the pin that loses one of the fixes fails here before the
-/// tunnel code that no longer works around it misbehaves.
+/// a fix 0.15.5 does not have, and one defect the tunnel works around. The
+/// tests of the fixes fail against 0.15.5, so a change of the pin that loses
+/// one of them fails here before the tunnel code that no longer works around
+/// it misbehaves. The test of the defect is a known issue, which fails once
+/// the pinned revision no longer has it and names the workaround to remove.
 @Suite("swift-nio-ssh behaviour the tunnel relies on", .timeLimit(.minutes(1)))
 struct SwiftNIOSSHBehaviourTests {
     /// A CHANNEL_EOF sent after the server's own is accepted, so
@@ -92,6 +94,56 @@ struct SwiftNIOSSHBehaviourTests {
         #expect(outcomes["write"]?.failed == true, "\(outcomes.all)")
         #expect(outcomes["first close"]?.failed == false, "\(outcomes.all)")
         #expect(outcomes["second close"] != nil, "\(outcomes.all)")
+        await transport.close()
+    }
+
+    /// A channel created while its connection is not writable stays not
+    /// writable once the connection is writable again: `SSHChildChannel`
+    /// copies the connection's writability when it is created, and nothing
+    /// updates the copy (https://github.com/apple/swift-nio-ssh/issues/251).
+    /// Once this known issue no longer occurs, the pinned revision has
+    /// https://github.com/apple/swift-nio-ssh/pull/252 or another fix, and
+    /// `SSHChannelOpenGate` can go.
+    @Test func aChannelCreatedWhileTheConnectionIsNotWritableNeverBecomesWritable() async throws {
+        let server = try await LoopbackSSHServer.start()
+        defer { Task { await server.close() } }
+        let transport = try await NIOSSHEngine().connect(to: hop(port: server.port), forwardingTo: target)
+        let first = NIOLockedValueBox<Channel?>(nil)
+        try await transport.openChannel { channel in
+            first.withLockedValue { $0 = channel }
+            return channel.eventLoop.makeSucceededVoidFuture()
+        }
+        let uploading = try #require(first.withLockedValue { $0 })
+        let connection = try #require(uploading.parent)
+
+        // The server reads nothing, so most of a whole channel window, 8 MiB
+        // for this server, stays queued in the client.
+        await server.stopResponding()
+        uploading.writeAndFlush(ByteBuffer(repeating: 0x30, count: 8 << 20), promise: nil)
+        try await waitUntil { !connection.isWritable }
+        try #require(!connection.isWritable)
+        let originator = try SocketAddress(ipAddress: "127.0.0.1", port: 0)
+        let second = try await connection.eventLoop.submit { () -> EventLoopFuture<Channel> in
+            let opened = connection.eventLoop.makePromise(of: Channel.self)
+            let ssh = try connection.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+            let type = SSHChannelType.directTCPIP(.init(
+                targetHost: target.host, targetPort: target.port, originatorAddress: originator))
+            ssh.createChannel(opened, channelType: type) { channel, _ in
+                channel.eventLoop.makeSucceededVoidFuture()
+            }
+            return opened.futureResult
+        }.get()
+
+        await server.resumeResponding()
+        let created = try await second.get()
+        try await waitUntil { connection.isWritable }
+        // On the event loop, behind the turn that made the connection
+        // writable and would have told its channels.
+        let writable = try await connection.eventLoop.submit { (connection.isWritable, created.isWritable) }.get()
+        #expect(writable.0)
+        withKnownIssue("a channel keeps the writability its connection had at its creation") {
+            #expect(writable.1)
+        }
         await transport.close()
     }
 }

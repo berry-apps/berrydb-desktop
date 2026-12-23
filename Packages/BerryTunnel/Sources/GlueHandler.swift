@@ -109,11 +109,16 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     /// glue is created at the accept but added only after a `Task` hop and
     /// the engine's channel setup, and `handlerAdded` clears it on either
     /// side for a channel not active yet. Once attached, the channel's
-    /// writability sets it and a change to true resumes the partner's
-    /// reads; a writability change before then counts for nothing.
+    /// writability sets it, held at false while `anotherOpenWaits`, and a
+    /// change to true resumes the partner's reads; a writability change
+    /// before then counts for nothing.
     private let writableCache: NIOLockedValueBox<Bool>
 
     // On this side's own event loop only.
+    /// Another channel of the SSH connection waits to be opened
+    /// (`SSHChannelOpenWaiting`): this side counts as not writable, so the
+    /// partner reads nothing that would lengthen the wait.
+    private var anotherOpenWaits = false
     private var pendingRead = false
     private var inputEnded = false
     private var outputEnded = false
@@ -320,10 +325,10 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
         }
     }
 
-    /// Publishes the channel's writability to the partner, and resumes the
-    /// partner's reads when it is writable.
+    /// Publishes to the partner whether this side takes its writes, and
+    /// resumes the partner's reads when it does.
     private func updateWritability(context: ChannelHandlerContext) {
-        let writable = context.channel.isWritable
+        let writable = context.channel.isWritable && !anotherOpenWaits
         writableCache.withLockedValue { $0 = writable }
         if writable {
             partner?.partnerBecameWritable()
@@ -360,6 +365,12 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
             partner?.request(.endOutput)
             if outputEnded {
                 closeAfterWrites(context: context)
+            }
+        }
+        if let open = event as? SSHChannelOpenWaiting {
+            anotherOpenWaits = open.isWaiting
+            if case .attached = attachment.withLockedValue({ $0 }) {
+                updateWritability(context: context)
             }
         }
         context.fireUserInboundEventTriggered(event)

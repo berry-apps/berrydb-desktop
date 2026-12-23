@@ -217,11 +217,13 @@ struct NIOSSHEngine: SSHTransportEngine {
                     let configuration = SSHClientConfiguration(
                         userAuthDelegate: SingleOfferAuthentication(username: username, offer: offer),
                         serverAuthDelegate: validator)
+                    let ssh = NIOSSHHandler(
+                        role: .client(configuration), allocator: channel.allocator,
+                        inboundChildChannelInitializer: Self.refuseChannelFromServer)
                     do {
                         try channel.pipeline.syncOperations.addHandlers([
-                            NIOSSHHandler(
-                                role: .client(configuration), allocator: channel.allocator,
-                                inboundChildChannelInitializer: Self.refuseChannelFromServer),
+                            ssh,
+                            SSHChannelOpenGate(createChannel: ssh.createChannel),
                             SignInHandler(signedIn: signedIn, timeout: loginTimeout),
                             CloseOnErrorHandler(),
                         ])
@@ -281,8 +283,10 @@ struct NIOSSHEngine: SSHTransportEngine {
             channel = try await parent.eventLoop.flatSubmit { () -> EventLoopFuture<Channel> in
                 let opened = parent.eventLoop.makePromise(of: Channel.self)
                 do {
-                    let ssh = try parent.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
-                    ssh.createChannel(opened, channelType: type) { child, _ in
+                    let gate = try parent.pipeline.syncOperations.handler(type: SSHChannelOpenGate.self)
+                    // `SignInHandler` starts the connect timeout only as the
+                    // channel is created, so the wait before that has it too.
+                    gate.open(opened, type: type, waitLimit: timeouts.connect) { child, _ in
                         child.eventLoop.makeCompletedFuture {
                             let promise = child.eventLoop.makePromise(of: Void.self)
                             signedIn.withLockedValue { $0 = promise.futureResult }
@@ -292,12 +296,14 @@ struct NIOSSHEngine: SSHTransportEngine {
                             let configuration = SSHClientConfiguration(
                                 userAuthDelegate: SingleOfferAuthentication(username: username, offer: offer),
                                 serverAuthDelegate: validator)
+                            let ssh = NIOSSHHandler(
+                                role: .client(configuration), allocator: child.allocator,
+                                inboundChildChannelInitializer: Self.refuseChannelFromServer)
                             do {
                                 try child.pipeline.syncOperations.addHandlers([
                                     SSHChannelDataCodec(),
-                                    NIOSSHHandler(
-                                        role: .client(configuration), allocator: child.allocator,
-                                        inboundChildChannelInitializer: Self.refuseChannelFromServer),
+                                    ssh,
+                                    SSHChannelOpenGate(createChannel: ssh.createChannel),
                                     SignInHandler(
                                         signedIn: promise, timeout: timeouts.login, connectTimeout: timeouts.connect),
                                     CloseOnErrorHandler(),
@@ -604,6 +610,14 @@ final class NIOSSHTransport: SSHTransport {
     /// failed key exchange (`CloseOnErrorHandler`).
     var endReason: SSHTunnelEnd { ends.recorded ?? .connectionClosed }
 
+    /// While the connection holds more than it can send, the open waits for
+    /// it (`SSHChannelOpenGate`), with no limit of its own: the wait ends
+    /// once what the other channels already took has gone out, and a server
+    /// that reads nothing any more is one the keepalive ends the connection
+    /// for, which fails the open. A local connection that closes meanwhile
+    /// does not withdraw it: the channel opens, delivers what the client
+    /// wrote before it left, and closes, as when the client leaves during
+    /// any other open.
     func openChannel(initializer: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws {
         let channel = channel
         let target = target
@@ -611,10 +625,10 @@ final class NIOSSHTransport: SSHTransport {
         _ = try await channel.eventLoop.flatSubmit { () -> EventLoopFuture<Channel> in
             let opened = channel.eventLoop.makePromise(of: Channel.self)
             do {
-                let ssh = try channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                let gate = try channel.pipeline.syncOperations.handler(type: SSHChannelOpenGate.self)
                 let type = SSHChannelType.directTCPIP(.init(
                     targetHost: target.host, targetPort: target.port, originatorAddress: originator))
-                ssh.createChannel(opened, channelType: type) { child, _ in
+                gate.open(opened, type: type) { child, _ in
                     // Without the option the child channel closes completely
                     // at the server's CHANNEL_EOF instead of reporting
                     // `ChannelEvent.inputClosed`, and what the local client
