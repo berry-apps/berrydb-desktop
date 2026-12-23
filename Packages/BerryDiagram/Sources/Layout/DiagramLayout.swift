@@ -71,10 +71,15 @@ public enum DiagramLayout {
         var parts: [PartLayout] = []
         for graph in related {
             try Task.checkCancellation()
-            let layered = try options.order?.applied(to: graph) ?? CrossingReduction.reduce(
-                LayeredGraph(graph, ranks: Ranking.ranks(of: graph)), shouldStop: shouldStop
-            ).graph
-            order.add(graph, layered)
+            let layered: LayeredGraph
+            if let earlier = options.order, let kept = earlier.applied(to: graph) {
+                layered = kept
+                order.add(graph, from: earlier)
+            } else {
+                let start = LayeredGraph(graph, ranks: Ranking.ranks(of: graph))
+                layered = try CrossingReduction.reduce(start, shouldStop: shouldStop).graph
+                order.add(graph, layered)
+            }
             parts.append(PartLayout(graph, layered, tops: try Coordinates.tops(of: layered, shouldStop: shouldStop)))
         }
 

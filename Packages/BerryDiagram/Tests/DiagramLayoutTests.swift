@@ -190,8 +190,19 @@ struct DiagramLayoutTests {
             }
             #expect(layers(other) == layers(first))
         }
-        // And back.
-        #expect(try sample.arranged(keeping: other.order).cards.map(\.id) == first.cards.map(\.id))
+        // And back to where everything was.
+        #expect(try sample.arranged(keeping: other.order) == first)
+    }
+
+    /// Without columns, lines that left a card from different rows leave it
+    /// as one. Their order comes back with the columns.
+    @Test func theOrderOfTheLinesSurvivesADetailWithoutColumns() throws {
+        for seed in 0..<200 {
+            let sample = DiagramSample.random(seed: UInt64(seed))
+            let first = try sample.arranged()
+            let names = try sample.arranged(CardContent(detail: .names), keeping: first.order)
+            #expect(try sample.arranged(keeping: names.order) == first, "\(sample.name)")
+        }
     }
 
     @Test func aModelThatTheOrderDoesNotCoverGetsANewOne() throws {

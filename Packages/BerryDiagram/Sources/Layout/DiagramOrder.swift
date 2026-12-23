@@ -27,6 +27,14 @@ public struct DiagramOrder: Sendable, Equatable {
         }
     }
 
+    /// Takes over the places that an earlier order gave to a graph it was
+    /// applied to. Reading them from the result would lose the order of lines
+    /// that ran as one there and may not the next time.
+    mutating func add(_ graph: LayoutGraph, from earlier: DiagramOrder) {
+        for id in graph.ids { cards[id] = earlier.cards[id] }
+        for edge in graph.edges { lines[edge.id] = earlier.lines[edge.id] }
+    }
+
     /// The graph in this order. Nil when it has a card or a relationship that
     /// the order does not, and needs a new one.
     ///
