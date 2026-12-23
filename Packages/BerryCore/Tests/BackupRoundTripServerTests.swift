@@ -55,6 +55,36 @@ struct BackupRoundTripServerTests {
         }
     }
 
+    /// The definition the app shows makes the same table.
+    @Test(arguments: TestServer.postgresFamily)
+    func postgresDefinitionMakesTheSameTable(server: TestServer) async throws {
+        let tables = ["customers", "a_orders", "Mixed Case", "no_rows"].map { SchemaObject(kind: .table, name: $0, database: "public") }
+        try await BackupRoundTrip.run(
+            .postgres, server, setup: BackupRoundTrip.structure(PostgresBackupFixture.tables),
+            copy: { try await BackupRoundTrip.runDefinitions(of: tables, from: $0, on: $1) }
+        ) { trip in
+            try await trip.expectSameCatalog(PostgresBackupFixture.catalog)
+        }
+    }
+
+    /// A table brings the types, sequences, functions and extensions it
+    /// needs, and nothing else.
+    @Test(arguments: TestServer.postgresFamily)
+    func postgresChosenTableBringsWhatItNeeds(server: TestServer) async throws {
+        let chosen = [("tickets", SchemaObjectKind.table), ("z_open", .view)].map { SchemaObject(kind: $1, name: $0, database: "app") }
+        try await BackupRoundTrip.run(
+            .postgres, server, setup: PostgresBackupFixture.everythingElse,
+            copy: { try await BackupRoundTrip.backUpAndRestore(chosen, from: $0, into: $1) }
+        ) { trip in
+            try await trip.expectSameRows([
+                "SELECT id, state::text, owner::text, pos::text, during::text, number, label FROM app.tickets ORDER BY id",
+                "SELECT * FROM app.z_open ORDER BY id",
+            ])
+            #expect(!trip.text.contains("a_totals") && !trip.text.contains("events"))
+            #expect(!trip.text.contains("Not in this backup"))
+        }
+    }
+
     /// MySQL and MariaDB answer SHOW CREATE TABLE with the whole table, so
     /// they are the control.
     @Test(arguments: TestServer.mysqlFamily)
@@ -122,6 +152,36 @@ struct SQLServerBackupRoundTripTests {
             #expect(trip.text.contains("ticket_xml"))
         }
     }
+
+    /// The definition the app shows makes the same table.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func definitionMakesTheSameTable(server: TestServer) async throws {
+        let tables = ["customers", "a_orders", "no_rows", "odd.na]me", "never_filled", "emptied"]
+            .map { SchemaObject(kind: .table, name: $0, database: "dbo") }
+        try await BackupRoundTrip.run(
+            .sqlserver, server, setup: BackupRoundTrip.structure(SQLServerBackupFixture.tables),
+            copy: {
+                try await BackupRoundTrip.runDefinitions(of: tables, from: $0, on: $1, after: SQLServerBackupFixture.options)
+            }
+        ) { trip in
+            try await trip.expectSameCatalog(SQLServerBackupFixture.catalog)
+        }
+    }
+
+    /// A table brings the types, sequences and functions it needs, and
+    /// nothing else.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func chosenTableBringsWhatItNeeds(server: TestServer) async throws {
+        let chosen = [SchemaObject(kind: .table, name: "tickets", database: "sales")]
+        try await BackupRoundTrip.run(
+            .sqlserver, server, setup: SQLServerBackupFixture.everythingElse,
+            copy: { try await BackupRoundTrip.backUpAndRestore(chosen, from: $0, into: $1) }
+        ) { trip in
+            try await trip.expectSameRows(["SELECT id, number, phone, label FROM sales.tickets ORDER BY id"])
+            #expect(!trip.text.contains("a_totals") && !trip.text.contains("id_list"))
+            #expect(!trip.text.contains("Not in this backup"))
+        }
+    }
 }
 
 // MARK: - The round trip
@@ -133,7 +193,7 @@ struct BackupRoundTrip: Sendable {
     private let sourceSession: Session
     private let targetSession: Session
     private let databases: (source: String, target: String)
-    /// The backup file.
+    /// The backup file, or the definitions.
     let text: String
 
     @discardableResult
@@ -168,8 +228,43 @@ struct BackupRoundTrip: Sendable {
             .replacingOccurrences(of: databases.source, with: databases.target)
     }
 
+    /// Only what makes objects, so that no counter has moved.
+    static func structure(_ setup: [String]) -> [String] {
+        setup.filter { !$0.hasPrefix("INSERT") && !$0.hasPrefix("DELETE") }
+    }
+
+    /// Runs the definition of each object, as the app shows it, on `target`.
+    static func runDefinitions(
+        of objects: [SchemaObject], from source: Session, on target: Session, after settings: String? = nil
+    ) async throws -> String {
+        if let settings { _ = try await rows(settings, on: target) }
+        var text = ""
+        for object in objects {
+            let definition = try await SchemaCatalog(session: source).ddl(of: object)
+            text += definition + "\n"
+            for statement in StatementSplitter.split(definition) { _ = try await rows(statement.sql, on: target) }
+        }
+        return text
+    }
+
+    /// Returns the text of the backup.
+    static func backUpAndRestore(_ objects: [SchemaObject]?, from source: Session, into target: Session) async throws -> String {
+        let dump = FileManager.default.temporaryDirectory.appendingPathComponent("berry-backup-\(UUID().uuidString).sql")
+        defer { try? FileManager.default.removeItem(at: dump) }
+        try await BackupService.backupSQL(session: source, objects: objects, to: dump)
+        let result = try await BackupService.restoreSQL(session: target, from: dump)
+        for failed in result.failures {
+            Issue.record("Not restored: \(failed.statement.prefix(300)) -- \(failed.message)")
+        }
+        return try String(contentsOf: dump, encoding: .utf8)
+    }
+
+    /// `copy` brings the source, its first session, to the empty target and
+    /// returns the text it used.
     static func run(
-        _ driver: DriverID, _ server: TestServer, setup: [String], _ body: (BackupRoundTrip) async throws -> Void
+        _ driver: DriverID, _ server: TestServer, setup: [String],
+        copy: (Session, Session) async throws -> String = { try await backUpAndRestore(nil, from: $0, into: $1) },
+        _ body: (BackupRoundTrip) async throws -> Void
     ) async throws {
         DriverRegistry.register(PostgresDriver.self)
         DriverRegistry.register(MySQLDriver.self)
@@ -184,8 +279,6 @@ struct BackupRoundTrip: Sendable {
             ))
         }
         let admin = try await open(server.database)
-        let dump = FileManager.default.temporaryDirectory.appendingPathComponent("berry-backup-\(suffix).sql")
-        defer { try? FileManager.default.removeItem(at: dump) }
         var sessions: [Session] = []
         var failure: (any Error)?
         do {
@@ -194,14 +287,9 @@ struct BackupRoundTrip: Sendable {
                 sessions.append(try await open(name))
             }
             for sql in setup { _ = try await rows(sql, on: sessions[0]) }
-            try await BackupService.backupSQL(session: sessions[0], to: dump)
-            let result = try await BackupService.restoreSQL(session: sessions[1], from: dump)
-            for failed in result.failures {
-                Issue.record("Not restored: \(failed.statement.prefix(300)) -- \(failed.message)")
-            }
+            let text = try await copy(sessions[0], sessions[1])
             try await body(BackupRoundTrip(
-                sourceSession: sessions[0], targetSession: sessions[1], databases: databases,
-                text: try String(contentsOf: dump, encoding: .utf8)
+                sourceSession: sessions[0], targetSession: sessions[1], databases: databases, text: text
             ))
         } catch {
             failure = error
@@ -468,7 +556,7 @@ private enum SQLServerBackupFixture {
     /// A filtered index and an index on a computed column need these
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-index-transact-sql#required-set-options-for-filtered-indexes),
     /// and DB-Library leaves them off.
-    private static let options =
+    static let options =
         "SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON"
 
     /// No trigger and no routine with a `;` in its body: the reader of a
