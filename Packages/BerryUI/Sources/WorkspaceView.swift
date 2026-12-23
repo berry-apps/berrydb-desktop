@@ -1703,9 +1703,8 @@ public struct WorkspaceView: View {
                 .accessibilityLabel(L("Move Down"))
             }
             Divider()
-            Button(L("Delete"), role: .destructive) {
-                guard viewModel.activeProfileID == profile.id else { return viewModel.delete(profile: profile) }
-                viewModel.confirmingUnsavedWork(before: .deletingConnection) { viewModel.delete(profile: profile) }
+            Button(L("Delete…"), role: .destructive) {
+                viewModel.confirmingDeletion(of: profile)
             }
         }
     }

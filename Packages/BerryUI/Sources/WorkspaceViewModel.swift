@@ -505,6 +505,9 @@ public final class WorkspaceViewModel {
     /// stop their passes and close their catalog and read-only connections.
     /// Weak, so a closed window's workspace is released.
     static let openWorkspaces = NSHashTable<WorkspaceViewModel>.weakObjects()
+    /// The question before quitting has been answered for a step that takes
+    /// things down before it quits.
+    static var quitIsApproved = false
 
     public init() {
         (embeddingDrains, passGate) = Self.sharedGraphWork(forStorePath: try? BerryStore.defaultStoreURL().path)
@@ -604,13 +607,12 @@ public final class WorkspaceViewModel {
     /// its passes, statistics refresh and embedding drains stop, its catalog,
     /// read-only and plan connections close, and the full graph it cached is
     /// dropped whatever the graph views reported. The session itself is left
-    /// open; what the tracker recorded of its connection is forgotten. No
-    /// statement can reach a read-only connection by that, since once closed
-    /// the pool opens none again, for any session, so a turn still running
-    /// gets the card. An open transaction is not rolled back, and the
-    /// transaction controller reports none until a later statement or apply
-    /// records it again. Nothing else stops them, because the view model is
-    /// not released with its window (see `WindowCloseObserver`).
+    /// open; without a tab in a window of its own, its open transaction is
+    /// rolled back and what the tracker recorded of its connection is
+    /// forgotten. No statement can reach a read-only connection by that,
+    /// since once closed the pool opens none again, for any session, so a
+    /// turn still running gets the card. Nothing else stops them, because the
+    /// view model is not released with its window (see `WindowCloseObserver`).
     public func closeWorkspace() {
         guard !isClosed else { return }
         isClosed = true
@@ -622,13 +624,15 @@ public final class WorkspaceViewModel {
         graphViewers = 0
         embeddingDrains.cancelAll(ownedBy: workspaceID)
         storeMemory?.stop()
-        Self.openWorkspaces.remove(self)
+        // A tab in a window of its own goes on with the session, so quitting
+        // still has to ask about it.
+        let end = detachedTabIDs.isEmpty ? endOfSession() : nil
+        if end != nil { Self.openWorkspaces.remove(self) }
         let coordinator = harvestCoordinator
         let connections = metadataConnections
         let monitor = monitorConnections
         let readOnly = readOnlyConnections
         let plans = planRouter
-        let sessionID = session?.id
         let hold = beforeClosingConnections
         let id = workspaceID
         let teardown = Task.detached {
@@ -638,11 +642,24 @@ public final class WorkspaceViewModel {
             await monitor.closeAll()
             await readOnly.closeAll()
             await plans.closeAll()
-            if let sessionID { SessionStateTracker.shared.forget(sessionID: sessionID) }
+            await end?()
             await Self.teardownFinished(id)
         }
         closingGraphWork = teardown
         Self.closingWorkspaces[id] = teardown
+    }
+
+    /// Rolls the open transaction back, whose locks would otherwise stay
+    /// until the app quits, and forgets what the tracker recorded of the
+    /// connection.
+    private func endOfSession() -> @Sendable () async -> Void {
+        guard let session else { return {} }
+        // What it refreshes is off the screen, over closed connections.
+        transaction.onRollback = nil
+        return { [transaction] in
+            await transaction.rollback(session: session)
+            SessionStateTracker.shared.forget(sessionID: session.id)
+        }
     }
 
     /// The teardowns of closed workspaces still closing their catalog
@@ -2967,12 +2984,21 @@ public final class WorkspaceViewModel {
         if !groups.contains(where: { $0.tabIDs.contains(tabID) }) {
             disposeTab(tabID)
         }
+        if isClosed, detachedTabIDs.isEmpty {
+            Self.openWorkspaces.remove(self)
+            let end = endOfSession()
+            Task { await end() }
+        }
     }
 
- /// Open (or focus) the ALTER designer for a table as a tab.
+    /// Opens the ALTER designer for a table as a tab, or focuses the open
+    /// one. `design` has just been read from the server, so a designer
+    /// without edits takes it: the table can have changed since.
     public func openAlterTable(_ design: TableDesign) {
         let tabID = WorkspaceTab.alterID(of: design)
-        if !tabs.contains(where: { $0.id == tabID }) {
+        if case .alterTable(let draft) = tabs.first(where: { $0.id == tabID }) {
+            if !draft.hasEdits { draft.restart(from: design) }
+        } else {
             tabs.append(.alterTable(TableDesignDraft(design)))
         }
         activeTabID = tabID
@@ -3260,8 +3286,10 @@ public final class WorkspaceViewModel {
             document.savedQueryID = record.savedQueryID
             document.artifactID = record.artifactID
             // Closing the tab deletes the stored text, so what no saved query
-            // holds is unsaved.
-            document.initialText = record.savedQueryID.flatMap { savedTexts[$0] } ?? ""
+            // and no artifact holds is unsaved.
+            document.initialText = record.savedQueryID.flatMap { savedTexts[$0] }
+                ?? record.artifactID.flatMap { try? store.latestArtifactVersion(artifactID: $0)?.payload }
+                ?? ""
             tabs.append(.editor(document))
         }
         // Keep "SQL n" numbering monotonic after restore.
