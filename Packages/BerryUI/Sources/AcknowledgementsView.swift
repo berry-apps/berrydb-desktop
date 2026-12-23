@@ -285,6 +285,13 @@ struct LicenseTextView: NSViewRepresentable {
         view.isSelectable = true
         view.isRichText = false
         view.drawsBackground = false
+        // SwiftUI alone sets the frame. A text view that may resize itself
+        // does so while `sizeThatFits` lays its text out, and SwiftUI then
+        // took the height for 0: at the first layout, and again after the
+        // window changed its width (observed on macOS 27.3; on macOS 15 the
+        // text view itself also stayed at height 0).
+        view.isVerticallyResizable = false
+        view.isHorizontallyResizable = false
         view.textContainerInset = .zero
         view.textContainer?.lineFragmentPadding = 0
         view.textContainer?.widthTracksTextView = true
