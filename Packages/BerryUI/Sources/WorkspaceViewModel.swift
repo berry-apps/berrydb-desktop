@@ -98,6 +98,8 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
     case alterTable(TableDesign)
  /// A Mermaid diagram from the AI chat, opened full-size with zoom.
     case mermaidDiagram(MermaidTabState)
+    /// The entity-relationship diagram of a table and those next to it.
+    case diagram(DiagramTabState)
     /// A Mongo collection / Qdrant point-collection tab.
     case collection(CollectionTabState)
     /// A Mongo shell query tab — sibling of `.editor` for the NoSQL side.
@@ -120,6 +122,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .qdrantQuery(let state): "qdrantQuery:\(state.id.uuidString)"
         case .elasticsearchQuery(let state): "elasticsearchQuery:\(state.id.uuidString)"
         case .mermaidDiagram(let state): "mermaidDiagram:\(state.id.uuidString)"
+        case .diagram(let state): Self.diagramID(of: state.table)
         }
     }
 
@@ -127,6 +130,10 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
     /// before a USE must not stand in for the other one's.
     private static func scope(_ catalog: String?) -> String {
         catalog.map { "\($0)/" } ?? ""
+    }
+
+    static func diagramID(of object: SchemaObject) -> String {
+        "diagram:\(scope(object.catalog))\(object.id)"
     }
 
     static func tableID(of object: SchemaObject) -> String {
@@ -154,6 +161,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .qdrantQuery(let state): state.title
         case .elasticsearchQuery(let state): state.title
         case .mermaidDiagram(let state): state.title
+        case .diagram(let state): L("\(state.table.name) – Diagram")
         }
     }
 
@@ -168,6 +176,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .qdrantQuery: "point.3.filled.connected.trianglepath.dotted"
         case .elasticsearchQuery: "magnifyingglass"
         case .mermaidDiagram: "point.3.connected.trianglepath.dotted"
+        case .diagram: DiagramText.systemImage
         }
     }
 }
@@ -1813,6 +1822,7 @@ public final class WorkspaceViewModel {
             case .mongoShell(let state): state.cancel()
             case .qdrantQuery(let state): state.cancel()
             case .elasticsearchQuery(let state): state.cancel()
+            case .diagram(let state): closeDiagram(state)
             case .tool, .alterTable, .mermaidDiagram: break
             }
         }
@@ -3035,6 +3045,12 @@ public final class WorkspaceViewModel {
         activeTabID = "mermaidDiagram:\(state.id.uuidString)"
     }
 
+    /// Adds a tab whose ID no open tab has, and shows it.
+    func openTab(_ tab: WorkspaceTab) {
+        tabs.append(tab)
+        activeTabID = tab.id
+    }
+
     public func newEditorTab(text: String = "", title: String? = nil) {
         editorCounter += 1
         let resolved = SnippetPlaceholder.resolve(text)
@@ -3167,6 +3183,8 @@ public final class WorkspaceViewModel {
  // not resurrect on the next connect.
             try? store?.deleteEditorSession(id: document.id)
             logWorkspaceAction("tab_closed", description: "Closed tab \"\(document.title)\"")
+        case .diagram(let state):
+            closeDiagram(state)
         case .tool, .alterTable, .mermaidDiagram:
             break // no per-tab resources to tear down
         case .collection(let state):
@@ -3502,6 +3520,7 @@ public final class WorkspaceViewModel {
             case .qdrantQuery(let state): kind = "qdrantQuery"; sql = state.rawJSON
             case .elasticsearchQuery(let state): kind = "elasticsearchQuery"; sql = state.rawJSON
             case .mermaidDiagram: kind = "mermaidDiagram"
+            case .diagram: kind = "diagram"
             }
             return OpenTabsSnapshot.Pane(
                 id: tab.id,
@@ -3539,6 +3558,7 @@ public final class WorkspaceViewModel {
             case .qdrantQuery: kind = "qdrantQuery"
             case .elasticsearchQuery: kind = "elasticsearchQuery"
             case .mermaidDiagram: kind = "mermaidDiagram"
+            case .diagram: kind = "diagram"
             }
             return UIGraphSnapshot.Tab(id: tab.id, kind: kind, title: tab.title)
         }

@@ -107,6 +107,8 @@ public struct WorkspaceMenuActions {
  /// Global quick-open: fuzzy-search tables/views/collections from
     /// anywhere, not just via the sidebar's own filter field.
     public var goToTable: () -> Void
+    /// Opens the diagram of the table at hand; nil when there is none.
+    public var openDiagram: (() -> Void)?
  /// Global command palette (⌘K): fuzzy-search and run a workspace
     /// action from anywhere.
     public var commandPalette: () -> Void
@@ -157,6 +159,7 @@ public struct WorkspaceMenuActions {
         backup: @escaping () -> Void,
         restoreDump: @escaping () -> Void = {},
         goToTable: @escaping () -> Void,
+        openDiagram: (() -> Void)? = nil,
         commandPalette: @escaping () -> Void,
         importLegacyData: (() -> Void)? = nil
     ) {
@@ -202,6 +205,7 @@ public struct WorkspaceMenuActions {
         self.backup = backup
         self.restoreDump = restoreDump
         self.goToTable = goToTable
+        self.openDiagram = openDiagram
         self.commandPalette = commandPalette
         self.importLegacyData = importLegacyData
     }
@@ -319,6 +323,9 @@ public struct WorkspaceCommands: Commands {
             Button(L("Go to Table…")) { actions?.goToTable() }
                 .keyboardShortcut(combo(.goToTable))
                 .disabled(actions?.hasAnySession != true)
+            Button(L("Open Diagram")) { actions?.openDiagram?() }
+                .keyboardShortcut(combo(.openDiagram))
+                .disabled(actions?.openDiagram == nil)
             Divider()
             Button(L("New Table…")) { actions?.newTable() }
                 .disabled(actions?.hasSession != true)

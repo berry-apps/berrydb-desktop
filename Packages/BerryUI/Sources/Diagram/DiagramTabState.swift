@@ -1,0 +1,161 @@
+import AppKit
+import BerryDiagram
+import BerryDriverKit
+import Observation
+
+/// The tab of a diagram that was opened from one table. It holds what was
+/// read for as long as the tab is open and writes nothing to disk.
+@MainActor
+@Observable
+public final class DiagramTabState {
+    /// How long the canvas stays empty before it shows that something is
+    /// being read. Most diagrams are there sooner, and a card that comes and
+    /// goes before them would only flicker.
+    static let patience = Duration.milliseconds(300)
+    /// How long before the tab offers to stop.
+    static let longPatience = Duration.seconds(1)
+    static let messageDuration = Duration.seconds(2)
+    /// An error is longer to read and is not expected.
+    static let errorDuration = Duration.seconds(6)
+
+    let loader: DiagramLoader
+    /// The database that was read. The connection can move to another one
+    /// while the tab is open.
+    let database: String
+    let driver: DriverID
+
+    /// What the canvas shows: the finished diagram, or after a moment the one
+    /// table that is known from the start.
+    private(set) var drawing: DiagramDrawing?
+    /// What `drawing` was made from. Nil until a reading ended.
+    private(set) var reading: DiagramReading?
+    private(set) var showsProgress = false
+    /// The outcome of the last copy, for a moment.
+    private(set) var message: String?
+
+    /// What a person scrolled or zoomed to. Nil before that.
+    @ObservationIgnored var viewport: DiagramViewport?
+    /// Set to give the keyboard to a canvas that is on the screen already.
+    var wantsFocus = false
+
+    private let pasteboard: NSPasteboard
+    /// Nil for a diagram too large for a picture.
+    private let picture: @Sendable (DiagramDrawing) -> Data?
+    @ObservationIgnored private var waiting: Task<Void, Never>?
+    @ObservationIgnored private var arranging: Task<Void, Never>?
+    @ObservationIgnored private var copying: Task<Void, Never>?
+
+    init(
+        loader: DiagramLoader, database: String, driver: DriverID, pasteboard: NSPasteboard = .general,
+        picture: @escaping @Sendable (DiagramDrawing) -> Data? = {
+            DiagramPicture($0.scene, painter: DiagramDrawing.painter).png()
+        }
+    ) {
+        self.loader = loader
+        self.database = database
+        self.driver = driver
+        self.pasteboard = pasteboard
+        self.picture = picture
+        loader.onEnd = { [weak self] in self?.arrange($0) }
+    }
+
+    var table: SchemaObject { loader.table }
+    var isReading: Bool { loader.progress != nil }
+
+    // MARK: Reading
+
+    func load() {
+        guard !isReading else { return }
+        loader.start()
+        waiting?.cancel()
+        waiting = Task {
+            await showProgress()
+        }
+    }
+
+    private func showProgress() async {
+        try? await Task.sleep(nanoseconds: Self.patience.nanoseconds)
+        guard !Task.isCancelled else { return }
+        if drawing == nil {
+            let known = loader.placeholder
+            let card = await Self.drawing(of: known)
+            guard !Task.isCancelled, drawing == nil else { return }
+            drawing = card
+        }
+        try? await Task.sleep(nanoseconds: (Self.longPatience - Self.patience).nanoseconds)
+        guard !Task.isCancelled else { return }
+        showsProgress = true
+    }
+
+    /// Lays out what was read and shows it in one step: cards that appear one
+    /// after the other would have to move for each other.
+    private func arrange(_ reading: DiagramReading) {
+        arranging?.cancel()
+        arranging = Task {
+            guard let drawing = await Self.drawing(of: reading), !Task.isCancelled else { return }
+            waiting?.cancel()
+            showsProgress = false
+            // The cards stand elsewhere than on the one before, which was not
+            // complete.
+            if self.reading?.interruption != nil || self.reading == nil { viewport = nil }
+            self.reading = reading
+            self.drawing = drawing
+        }
+    }
+
+    /// Off the main actor. Nil when the task is cancelled.
+    private nonisolated static func drawing(of reading: DiagramReading) async -> DiagramDrawing? {
+        try? DiagramDrawing(reading)
+    }
+
+    /// Stops all work of a tab that is closed.
+    func cancel() {
+        loader.cancel()
+        waiting?.cancel()
+        arranging?.cancel()
+        copying?.cancel()
+        showsProgress = false
+    }
+
+    // MARK: Copying
+
+    /// False for the card that stands in while the tables are read.
+    var canCopy: Bool { reading != nil && drawing != nil }
+
+    /// Puts all of the diagram on the pasteboard as a picture.
+    func copyPicture() {
+        guard canCopy, let drawing, let reading else { return }
+        copying?.cancel()
+        message = nil
+        copying = Task {
+            let png = await Self.make(picture, of: drawing)
+            guard !Task.isCancelled else { return }
+            if let png {
+                pasteboard.clearContents()
+                pasteboard.setData(png, forType: .png)
+            }
+            let text = DiagramText.copied(tableCount: png == nil ? nil : reading.model.tables.count)
+            message = text
+            if let app = NSApp {
+                NSAccessibility.post(element: app, notification: .announcementRequested, userInfo: [
+                    .announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue,
+                ])
+            }
+            try? await Task.sleep(nanoseconds: (png == nil ? Self.errorDuration : Self.messageDuration).nanoseconds)
+            guard !Task.isCancelled else { return }
+            message = nil
+        }
+    }
+
+    /// Off the main actor: a large picture takes a while.
+    private nonisolated static func make(
+        _ picture: @Sendable (DiagramDrawing) -> Data?, of drawing: DiagramDrawing
+    ) async -> Data? {
+        picture(drawing)
+    }
+
+    /// What VoiceOver reads for the canvas as a whole.
+    var summary: String {
+        DiagramText.summary(of: table.name, neighbourCount: reading.map { $0.model.tables.count - 1 + $0.omittedTableCount })
+    }
+}

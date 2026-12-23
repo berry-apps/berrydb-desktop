@@ -17,6 +17,7 @@ public enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     case refreshSchema
     case aiAssistant
     case goToTable
+    case openDiagram
     case commandPalette
 
     public var id: String { rawValue }
@@ -34,6 +35,7 @@ public enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .refreshSchema: L("Refresh Schema")
         case .aiAssistant: L("AI Assistant")
         case .goToTable: L("Go to Table…")
+        case .openDiagram: L("Open Diagram")
         case .commandPalette: L("Command Palette")
         }
     }
@@ -51,6 +53,7 @@ public enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .refreshSchema: StoredShortcut(key: "r", modifiers: ["cmd", "shift"])
         case .aiAssistant: StoredShortcut(key: "j", modifiers: ["cmd"])
         case .goToTable: StoredShortcut(key: "p", modifiers: ["cmd"])
+        case .openDiagram: StoredShortcut(key: "d", modifiers: ["cmd", "shift"])
         case .commandPalette: StoredShortcut(key: "k", modifiers: ["cmd"])
         }
     }

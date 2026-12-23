@@ -67,6 +67,9 @@ final class DiagramLoader {
         latest = Self.nothingRead(of: table)
     }
 
+    /// The table alone, waiting for its columns.
+    var placeholder: DiagramReading { Self.nothingRead(of: table) }
+
     private static func nothingRead(of table: SchemaObject) -> DiagramReading {
         let root = DiagramModelBuilder.ref(of: table)
         return DiagramReading(
