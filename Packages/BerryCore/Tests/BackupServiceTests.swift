@@ -97,6 +97,35 @@ struct BackupServiceTests {
         #expect(rows.lowerBound < trigger.lowerBound)
     }
 
+    /// The statements of a trigger's body are valid on their own, so a
+    /// restore that ends one at the `;` before it deletes the rows it has
+    /// just written.
+    @Test func triggerBodyIsNotRunByTheRestore() async throws {
+        let (source, sp) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: sp) }
+        for sql in [
+            "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT)",
+            "CREATE TABLE log (m TEXT)",
+            "INSERT INTO people VALUES (1, 'An'), (2, 'a;b')",
+            """
+            CREATE TRIGGER log_ai AFTER INSERT ON log BEGIN
+                UPDATE people SET name = CASE WHEN name IS NULL THEN ';' ELSE name END;
+                DELETE FROM people WHERE id > 0;
+            END
+            """,
+        ] { try await exec(sql, on: source) }
+        let dump = tempURL()
+        defer { try? FileManager.default.removeItem(at: dump) }
+        try await BackupService.backupSQL(session: source, to: dump)
+        let (target, tp) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: tp) }
+        let restored = try await BackupService.restoreSQL(session: target, from: dump)
+        #expect(restored.failures.isEmpty, "restore failures: \(restored.failures.map(\.message))")
+        #expect(try await exec("SELECT id, name FROM people ORDER BY id", on: target) == [[.int(1), .text("An")], [.int(2), .text("a;b")]])
+        let catalog = "SELECT type, name, sql FROM sqlite_master ORDER BY type, name"
+        #expect(try await exec(catalog, on: target) == exec(catalog, on: source))
+    }
+
     @Test func structureOnlyOmitsData() async throws {
         let (source, sp) = try await makeSession()
         defer { try? FileManager.default.removeItem(atPath: sp) }

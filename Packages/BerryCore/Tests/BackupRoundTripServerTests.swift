@@ -197,6 +197,22 @@ struct BackupRoundTripServerTests {
             #expect(try await trip.source("SELECT COUNT(*) FROM a_orders") == [[.int(2)]])
         }
     }
+
+    /// Bodies hold statements that delete the rows just restored, each valid
+    /// on its own, so a reader that ends a statement at the `;` before one
+    /// runs it.
+    @Test(arguments: TestServer.mysqlFamily)
+    func mysqlTriggerAndProcedureSurvive(server: TestServer) async throws {
+        try await BackupRoundTrip.run(.mysql, server, setup: MySQLBackupFixture.routines) { trip in
+            try await trip.expectSameRows(["SELECT * FROM items ORDER BY id", "SELECT m FROM log ORDER BY m"])
+            try await trip.expectSameCatalog(MySQLBackupFixture.routineCatalog)
+            // What came back works.
+            try await trip.target("CALL clear_log(1)")
+            #expect(try await trip.target("SELECT m FROM log") == [])
+            try await trip.target("INSERT INTO log VALUES ('fires')")
+            #expect(try await trip.target("SELECT COUNT(*) FROM items") == [[.int(0)]])
+        }
+    }
 }
 
 /// The same on SQL Server. A suite of its own, because
@@ -249,6 +265,21 @@ struct SQLServerBackupRoundTripTests {
             let long = SchemaObject(kind: .procedure, name: "long_text", database: "sales")
             let shown = try await SchemaCatalog(session: trip.sourceSession).ddl(of: long)
             #expect(shown.contains(SQLServerBackupFixture.longProcedure))
+        }
+    }
+
+    /// As `mysqlTriggerAndProcedureSurvive`, with bodies that hold what
+    /// could be taken for the end of a batch or of a string.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func triggerAndProcedureSurvive(server: TestServer) async throws {
+        try await BackupRoundTrip.run(.sqlserver, server, setup: SQLServerBackupFixture.routines) { trip in
+            try await trip.expectSameRows(["SELECT * FROM items ORDER BY id", "SELECT m FROM log ORDER BY m", "SELECT * FROM kept"])
+            try await trip.expectSameCatalog(SQLServerBackupFixture.catalog.filter { ["objects", "modules", "triggers"].contains($0.part) })
+            // What came back works.
+            try await trip.target("EXEC clear_log 1")
+            #expect(try await trip.target("SELECT m FROM log") == [])
+            try await trip.target("INSERT INTO log VALUES ('fires')")
+            #expect(try await trip.target("SELECT COUNT(*) FROM items") == [[.int(0)]])
         }
     }
 
@@ -714,6 +745,44 @@ private enum MySQLBackupFixture {
         "CREATE VIEW a_report AS SELECT id, z_twice(qty) AS twice FROM z_orders",
     ]
 
+    static let routines = [
+        "CREATE TABLE items (id INT PRIMARY KEY, name VARCHAR(20))",
+        "CREATE TABLE log (m VARCHAR(100))",
+        "INSERT INTO items VALUES (1, 'a;b'), (2, 'it''s \\\\'), (3, NULL)",
+        "INSERT INTO log VALUES ('one'), ('two')",
+        """
+        CREATE TRIGGER log_ai AFTER INSERT ON log FOR EACH ROW BEGIN
+            SET @berry_last = NEW.m; -- the last one; seen
+            DELETE FROM items WHERE id > 0;
+        END
+        """,
+        """
+        CREATE PROCEDURE clear_log (IN low INT) BEGIN
+            DECLARE found INT DEFAULT 0;
+            /* The first;; statement */
+            SELECT COUNT(*) INTO found FROM log WHERE m <> ';;';
+            IF found >= low THEN
+                DELETE FROM log WHERE m <> '';
+            END IF;
+            DELETE FROM items WHERE id = -1;
+        END
+        """,
+        "CREATE FUNCTION plain_one () RETURNS INT DETERMINISTIC RETURN CASE WHEN 1 THEN 1 ELSE 2 END",
+        "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'",
+        "CREATE TRIGGER items_bi BEFORE INSERT ON items FOR EACH ROW BEGIN SET NEW.name = CONCAT(NEW.name, 'C:\\'); DELETE FROM log WHERE m <> ''; END",
+    ]
+
+    static let routineCatalog: [(part: String, sql: String)] = [
+        ("triggers", """
+            SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, EVENT_MANIPULATION, ACTION_TIMING, ACTION_STATEMENT, SQL_MODE
+            FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = '%DB%'
+            """),
+        ("routines", """
+            SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION, SQL_MODE
+            FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '%DB%'
+            """),
+    ]
+
     static let catalog: [(part: String, sql: String)] = [
         ("tables", "SELECT TABLE_NAME, TABLE_TYPE, ENGINE, TABLE_COLLATION, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = '%DB%'"),
         ("columns", """
@@ -746,8 +815,6 @@ private enum SQLServerBackupFixture {
     static let options =
         "SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON"
 
-    /// No trigger and no routine with a `;` in its body: the reader of a
-    /// backup still ends a statement at one.
     static let tables = [
         options,
         """
@@ -807,6 +874,45 @@ private enum SQLServerBackupFixture {
         "DELETE FROM a_orders WHERE id = 120",
         "INSERT INTO emptied (v) VALUES (1), (2)",
         "DELETE FROM emptied",
+    ]
+
+    static let routines = [
+        options,
+        "CREATE TABLE items (id int NOT NULL PRIMARY KEY, name nvarchar(20) NULL)",
+        "CREATE TABLE log (m nvarchar(100) NOT NULL)",
+        "CREATE TABLE kept (path nvarchar(100) NOT NULL)",
+        "INSERT INTO items VALUES (1, N'a;b'), (2, N'it''s \\'), (3, NULL)",
+        "INSERT INTO log VALUES (N'one'), (N'two')",
+        "INSERT INTO kept VALUES (N'C:\\')",
+        """
+        CREATE TRIGGER log_ai ON log AFTER INSERT AS
+        BEGIN
+            SET NOCOUNT ON;
+            DELETE FROM items WHERE id > 0;
+            UPDATE kept SET path = N'gone';
+        END;
+        """,
+        """
+        -- Clears the log; keeps the items
+        CREATE PROCEDURE clear_log @low int AS
+        DECLARE @found int = (SELECT COUNT(*) FROM log WHERE m <> N'C:\\');
+        /* a comment /* in a comment; */
+        GO
+        */
+        DECLARE @text nvarchar(100) = N'
+        GO
+        ', @also int = 1;
+        SELECT 1 AS [a;]]b], CASE WHEN @low > 0 THEN 1 ELSE 0 END AS n INTO #seen;
+        IF @found >= @low
+        BEGIN
+            DELETE FROM log WHERE m <> N'';
+        END;
+        DELETE FROM items WHERE id = -1;
+        """,
+        "CREATE FUNCTION doubled (@n int) RETURNS int AS BEGIN DECLARE @m int; SET @m = @n * 2; RETURN @m; END",
+        "CREATE VIEW names AS SELECT name FROM items;",
+        "SET QUOTED_IDENTIFIER OFF",
+        "CREATE PROCEDURE quoted AS SELECT \"it's; here\" AS a; DELETE FROM items WHERE id = -1;",
     ]
 
     static let everythingElse = [
