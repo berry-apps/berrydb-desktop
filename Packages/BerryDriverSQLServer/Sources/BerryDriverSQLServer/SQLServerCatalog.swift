@@ -172,7 +172,10 @@ struct SQLServerCatalog: Sendable {
 // MARK: - Reading
 
 /// Reads a `SQLServerCatalog` over the user's connection, with queries that
-/// only read.
+/// only read. DB-Library leaves CONCAT_NULL_YIELDS_NULL and ANSI_NULLS off,
+/// so NULL joined to a text is that text and `<>` holds for NULL
+/// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-concat-null-yields-null-transact-sql):
+/// a query here must not count on either setting.
 struct SQLServerCatalogReader: Sendable {
     let connection: SQLServerConnection
     let database: String?
@@ -287,8 +290,21 @@ struct SQLServerCatalogReader: Sendable {
         return bytes.compactMapValues { String(data: $0, encoding: .utf16LittleEndian) }
     }
 
+    /// What a table is that has no statement here, as pairs of a name and a
+    /// condition on `sys.tables`. A graph table has columns the server
+    /// refuses to read
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/graphs/sql-graph-architecture),
+    /// and the rows of an external table are somewhere else.
+    private var unwrittenTables: [(kind: String, condition: String)] {
+        (version >= 13 ? [("external table", "s.is_external = 1")] : [])
+            + (version >= 14 ? [("graph table", "(s.is_node = 1 OR s.is_edge = 1)")] : [])
+    }
+
     private func objects(_ texts: [String: String]) async throws -> [SQLServerCatalog.Object] {
-        try await queryAll(
+        let isWritten = object != nil ? "" : unwrittenTables.map {
+            "AND NOT EXISTS (SELECT 1 FROM sys.tables s WHERE s.object_id = o.object_id AND \($0.condition))"
+        }.joined(separator: "\n              ")
+        return try await queryAll(
             """
             SELECT o.object_id, SCHEMA_NAME(o.schema_id), o.name, RTRIM(o.type), CONVERT(int, o.parent_object_id),
                    m.uses_quoted_identifier, m.uses_ansi_nulls, t.is_disabled,
@@ -298,6 +314,7 @@ struct SQLServerCatalogReader: Sendable {
             LEFT JOIN sys.sql_modules m ON m.object_id = o.object_id
             LEFT JOIN sys.triggers t ON t.object_id = o.object_id
             WHERE o.is_ms_shipped = 0 AND o.type IN ('U', 'V', 'P', 'FN', 'IF', 'TF', 'TR') AND \(only("o.object_id"))
+              \(isWritten)
             ORDER BY SCHEMA_NAME(o.schema_id), o.name
             """
         ).compactMap { row in
@@ -318,8 +335,9 @@ struct SQLServerCatalogReader: Sendable {
                    CONVERT(int, c.max_length), CONVERT(int, c.precision), CONVERT(int, c.scale), c.is_nullable,
                    CASE WHEN t.is_user_defined = 0 AND c.collation_name <> CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), 'Collation'))
                         THEN c.collation_name END,
-                   CONVERT(varchar(40), CONVERT(decimal(38, 0), i.seed_value)) + ', '
-                       + CONVERT(varchar(40), CONVERT(decimal(38, 0), i.increment_value)),
+                   CASE WHEN i.object_id IS NOT NULL
+                        THEN CONVERT(varchar(40), CONVERT(decimal(38, 0), i.seed_value)) + ', '
+                             + CONVERT(varchar(40), CONVERT(decimal(38, 0), i.increment_value)) END,
                    i.is_not_for_replication, c.is_sparse, c.is_rowguidcol, c.is_column_set, c.is_computed, k.is_persisted,
                    d.object_id, CASE WHEN d.is_system_named = 0 THEN d.name END
             FROM sys.columns c
@@ -662,7 +680,9 @@ struct SQLServerCatalogReader: Sendable {
             "SELECT 'symmetric key', name, 1 FROM sys.symmetric_keys",
             "SELECT 'asymmetric key', name, 1 FROM sys.asymmetric_keys",
             "SELECT 'certificate', name, 1 FROM sys.certificates",
-        ]
+        ] + unwrittenTables.map {
+            "SELECT '\($0.kind)', SCHEMA_NAME(s.schema_id) + '.' + s.name, 0 FROM sys.tables s WHERE \($0.condition)"
+        }
         if version >= 13 {
             queries += [
                 "SELECT 'security policy', SCHEMA_NAME(schema_id) + '.' + name, 0 FROM sys.security_policies",
