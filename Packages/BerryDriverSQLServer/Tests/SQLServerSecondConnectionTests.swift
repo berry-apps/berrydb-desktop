@@ -52,7 +52,11 @@ struct SQLServerSecondConnectionTests {
     }
 
     /// Runs `body` a second after a connection began to wait for five, and
-    /// expects its plan before that wait is over.
+    /// expects its plan before that wait is over. Both times are read here:
+    /// how long the wait took by this clock is not checked, because the server
+    /// measures it with its own. Observed with SQL Server 2022 in a virtual
+    /// machine whose clock was being set forward: the five seconds were over
+    /// after 3.5 to 4.0. A wait that ends before `body` starts still fails.
     private func whileAStatementBlocks(
         _ body: @escaping @Sendable () async throws -> String
     ) async throws {
@@ -73,7 +77,6 @@ struct SQLServerSecondConnectionTests {
         await first.close()
         #expect(outcome.0.contains("ShowPlanXML"))
         #expect(outcome.1 < firstFinished)
-        #expect(firstFinished >= .milliseconds(4_900))
     }
 
     /// `SET SHOWPLAN_XML` must be alone in its batch
