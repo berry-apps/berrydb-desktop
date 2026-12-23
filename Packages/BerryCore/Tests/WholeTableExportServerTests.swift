@@ -109,9 +109,14 @@ enum WholeTableExport {
 
     /// Lengths around the 64 bytes a grid shows of a value, and one well past
     /// a network packet. Every byte value occurs in the long one.
-    private static let binaryValues: [BerryValue] = [0, 3, 64, 65, 100_000].map { count in
-        .bytes(Data((0..<count).map { UInt8(truncatingIfNeeded: $0) }))
-    } + [.null]
+    private static let binaryValues: [BerryValue] = {
+        var values: [BerryValue] = [0, 3, 64, 65, 100_000].map { (count: Int) -> BerryValue in
+            let bytes = (0..<count).map { UInt8(truncatingIfNeeded: $0) }
+            return .bytes(Data(bytes))
+        }
+        values.append(.null)
+        return values
+    }()
 
     /// Exports the values, compares the file with them and imports it into a
     /// second table with the types the server's catalog names.

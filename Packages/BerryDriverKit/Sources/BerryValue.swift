@@ -99,12 +99,17 @@ extension BerryValue {
             second += 1
             microseconds = 0
         }
-        let text = Date(timeIntervalSince1970: second).formatted(wholeSecondFormat)
+        var text = Date(timeIntervalSince1970: second).formatted(wholeSecondFormat)
         guard text.hasSuffix("Z") else { return text }
         let count = Int(microseconds)
-        let (fraction, digits) = count.isMultiple(of: 1000) ? (count / 1000, 3) : (count, 6)
-        let written = String(fraction)
-        return text.dropLast() + "." + String(repeating: "0", count: digits - written.count) + written + "Z"
+        let digits = count.isMultiple(of: 1000) ? 3 : 6
+        let written = String(digits == 3 ? count / 1000 : count)
+        text.removeLast()
+        text += "."
+        text += String(repeating: "0", count: digits - written.count)
+        text += written
+        text += "Z"
+        return text
     }
 
     private static let wholeSecondFormat = Date.ISO8601FormatStyle()
