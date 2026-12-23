@@ -1696,8 +1696,9 @@ public final class AISession {
             // Coalesced: this is the consumer side of the same per-token
             // firehose. Pairing its counts/spans against the producer's
             // ("producer: …" in the same file) is what makes the client
-            // falling behind visible — a burst with the same count taking
-            // longer here than there is the signal.
+            // falling behind visible — the same burst taking longer here
+            // than there is the signal. Fewer deltas arrive here than there,
+            // since `DeltaCoalescer` joins the ones that come close together.
             DiagnosticLog.default.tick("consumer: \(stream.event.diagnosticKind)")
             sequence += 1
             AIStreamSignposts.signposter.emitEvent(

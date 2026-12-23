@@ -56,6 +56,18 @@ public struct AIStreamEvent: Sendable, Equatable {
         self.threadID = threadID
         self.event = event
     }
+
+    /// Reads one SSE event and the thread it names, or nil for an event this
+    /// client does not know. `parse` is replaceable so that a test can count
+    /// it: this runs for every token, and parses its JSON once.
+    static func decode(
+        _ raw: SSERawEvent, parse: (Data) -> [String: Any]? = AIEvent.parseObject
+    ) -> AIStreamEvent? {
+        let data = Data(raw.data.utf8)
+        let object = parse(data)
+        guard let event = AIEvent.decode(event: raw.event, object: object, byteCount: data.count) else { return nil }
+        return AIStreamEvent(threadID: object?["thread_id"] as? String, event: event)
+    }
 }
 
 public struct AIInteraction: Equatable, Sendable, Identifiable {
@@ -354,7 +366,16 @@ public enum AIEvent: Equatable, Sendable {
     /// Decodes an event from its SSE name + JSON data. Unknown event names
     /// return nil so new server events don't break old clients.
     public static func decode(event: String, data: Data) -> AIEvent? {
-        let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        decode(event: event, object: parseObject(data), byteCount: data.count)
+    }
+
+    static func parseObject(_ data: Data) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    /// `object` is the event's parsed JSON and `byteCount` the size it had on
+    /// the wire, which the strict contracts below bound.
+    static func decode(event: String, object: [String: Any]?, byteCount: Int) -> AIEvent? {
         switch event {
         case "message.delta":
             return .delta(AIEventDelta(
@@ -388,7 +409,7 @@ public enum AIEvent: Equatable, Sendable {
                 "registry_version", "tool_version", "schema_version",
                 "risk", "approval", "capability_set_digest", "thread_id",
             ]
-            guard data.count <= 512 * 1_024,
+            guard byteCount <= 512 * 1_024,
                   let object,
                   Set(object.keys) == allowedKeys,
                   let id = boundedNonblankString(
@@ -445,7 +466,7 @@ public enum AIEvent: Equatable, Sendable {
                 capabilitySetDigest: capabilityDigest
             ))
         case "interaction.required":
-            guard data.count <= 128 * 1_024 else {
+            guard byteCount <= 128 * 1_024 else {
                 return .protocolError(code: "invalid_interaction_contract")
             }
             return decodeInteraction(object)
@@ -457,7 +478,7 @@ public enum AIEvent: Equatable, Sendable {
                 "receipt_id", "client_request_id", "request_digest",
                 "duplicate", "thread_id",
             ]
-            guard data.count <= 2 * 1_024,
+            guard byteCount <= 2 * 1_024,
                   let object,
                   Set(object.keys) == exactKeys,
                   let receiptID = boundedNonblankString(
@@ -489,7 +510,7 @@ public enum AIEvent: Equatable, Sendable {
                 "policy_version", "registry_version", "schema_version",
                 "thread_id",
             ]
-            guard data.count <= 4 * 1_024,
+            guard byteCount <= 4 * 1_024,
                   let object,
                   Set(object.keys) == exactKeys,
                   let callID = boundedNonblankString(
@@ -529,7 +550,7 @@ public enum AIEvent: Equatable, Sendable {
                 "edited", "policy_version", "schema_version",
                 "registry_version", "expires_at_unix", "thread_id",
             ]
-            guard data.count <= 8 * 1_024,
+            guard byteCount <= 8 * 1_024,
                   let object,
                   Set(object.keys) == exactKeys,
                   let callID = boundedNonblankString(
