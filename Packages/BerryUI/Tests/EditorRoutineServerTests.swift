@@ -68,11 +68,11 @@ private struct EditorOnServer {
     }
 }
 
-private func failures(_ results: [EditorResult]) async -> [String] {
-    await MainActor.run {
-        results.compactMap { result in
-            if case .failed(let message) = result.buffer.state { message } else { nil }
-        }
+@MainActor
+private func failures(_ results: [EditorResult]) -> [String] {
+    results.compactMap { result in
+        if case .failed(let message) = result.buffer.state { return message }
+        return nil
     }
 }
 
@@ -92,10 +92,10 @@ struct EditorRoutineMySQLTests {
                 DELIMITER ;
                 SELECT 1;
                 """)
-            #expect(await failures(created).isEmpty)
+            #expect(failures(created).isEmpty)
             #expect(created.count == 2)
             #expect(try await editor.count == 3)
-            #expect(await failures(try await editor.run("CALL \(editor.routine)()")).isEmpty)
+            #expect(try await failures(editor.run("CALL \(editor.routine)()")).isEmpty)
             #expect(try await editor.count == 1)
         }
     }
@@ -107,7 +107,7 @@ struct EditorRoutineMySQLTests {
                 DELETE FROM \(editor.table) WHERE id = 3;
                 CREATE PROCEDURE \(editor.routine)() BEGIN SELECT 1; DELETE FROM \(editor.table); END;
                 """)
-            #expect(await failures(results).count == 1)
+            #expect(failures(results).count == 1)
             #expect(try await editor.count == 3)
         }
     }
@@ -129,10 +129,10 @@ struct EditorRoutineSQLServerTests {
                 GO
                 SELECT 1;
                 """)
-            #expect(await failures(created).isEmpty)
+            #expect(failures(created).isEmpty)
             #expect(created.count == 3)
             #expect(try await editor.count == 3)
-            #expect(await failures(try await editor.run("EXEC \(editor.routine)\ngo")).isEmpty)
+            #expect(try await failures(editor.run("EXEC \(editor.routine)\ngo")).isEmpty)
             #expect(try await editor.count == 1)
         }
     }
@@ -148,7 +148,7 @@ struct EditorRoutineSQLServerTests {
                 IF 1 = 0 BEGIN DELETE FROM \(editor.table); DELETE FROM \(editor.table); END;
                 SELECT id FROM \(editor.table);
                 """)
-            #expect(await failures(results).isEmpty)
+            #expect(failures(results).isEmpty)
             #expect(results.count == 3)
             #expect(results.last?.buffer.rowCount == 2)
         }

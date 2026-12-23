@@ -1037,6 +1037,22 @@ struct QueryToolExecutorTests {
         #expect(outcome.status == "error")
     }
 
+    @Test(arguments: [("run_tab_statements", ["which": "all"]), ("explain_query", [:])])
+    func aTabThatCannotBeCutSaysWhy(tool: String, args: [String: String]) async throws {
+        struct Refusal: LocalizedError { var errorDescription: String? { "Line 2: put DELIMITER // before it" } }
+        let session = try await makeSession()
+        let executor = QueryToolExecutor(
+            session: session,
+            catalog: SchemaCatalog(session: session),
+            gate: ScriptedGate(true),
+            onPropose: { _, _ in },
+            activeTabStatements: { _ in throw Refusal() }
+        )
+        let outcome = await executor.execute(AIToolCall(id: "c", name: tool, args: args))
+        #expect(outcome.status == "error")
+        #expect("\(outcome)".contains("put DELIMITER // before it"))
+    }
+
     @Test func runTabStatementsStopsEarlyWhenDeadlineExpires() async throws {
         let session = try await makeSession()
         let executor = QueryToolExecutor(

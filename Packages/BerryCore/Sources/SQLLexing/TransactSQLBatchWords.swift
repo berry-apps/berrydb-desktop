@@ -8,9 +8,7 @@
 /// that share nothing but the session, so this is a list of what is known to
 /// be independent: a batch with anything else in it stays whole.
 struct TransactSQLBatchWords {
-    /// A name has up to 128 characters
-    /// (https://learn.microsoft.com/en-us/sql/relational-databases/databases/database-identifiers).
-    private var words = ScriptWordReader(longest: 128)
+    private var words: ScriptWordReader
     /// Followed for the text of an editor only.
     fileprivate var links: TransactSQLStatementLinks?
     private var isAtStatementStart = true
@@ -31,6 +29,9 @@ struct TransactSQLBatchWords {
 
     init(findsLinks: Bool = false) {
         links = findsLinks ? TransactSQLStatementLinks() : nil
+        // The links compare names, which have up to 128 characters
+        // (https://learn.microsoft.com/en-us/sql/relational-databases/databases/database-identifiers).
+        words = findsLinks ? ScriptWordReader(longest: 128) : ScriptWordReader()
     }
 
     /// Statements that work the same alone as in a batch. A statement needs no
