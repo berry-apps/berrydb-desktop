@@ -226,10 +226,10 @@ public struct WorkspaceView: View {
             )
         }
         .sheet(item: $ddlObject) { object in
-            DDLSheet(object: object, load: { await viewModel.ddl(of: object) })
+            DDLSheet(session: viewModel.session, object: object, load: { await viewModel.ddl(of: object) })
         }
         .sheet(item: $statsObject) { object in
-            TableStatsSheet(object: object, load: { await viewModel.tableStats(of: object) })
+            TableStatsSheet(session: viewModel.session, object: object, load: { await viewModel.tableStats(of: object) })
         }
         .sheet(isPresented: $showNewCollectionSheet) {
             NewCollectionSheet(
@@ -2761,6 +2761,7 @@ public struct WorkspaceView: View {
         case .users:
             if viewModel.session != nil, viewModel.userManagementSupported {
                 UserManagementView(
+                    session: viewModel.session,
                     buffer: usersBuffer,
                     driver: viewModel.session?.config.driver ?? .sqlite,
                     grantOptions: viewModel.userGrantOptions,

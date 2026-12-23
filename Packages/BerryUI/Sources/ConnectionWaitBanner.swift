@@ -94,8 +94,8 @@ func connectionWaitText(_ waiting: SessionGate.Waiting, bundle: Bundle = berryMo
 }
 
 extension View {
-    /// Shows what waits for `session`'s connection. One for each window and
-    /// sheet, since a sheet covers the window's own.
+    /// Shows what waits for `session`'s connection. One for each window, and
+    /// for each sheet that starts work there: it covers the window's own.
     func connectionWaitBanner(_ session: Session?) -> some View {
         modifier(ConnectionWaitBanner(session: session))
     }
