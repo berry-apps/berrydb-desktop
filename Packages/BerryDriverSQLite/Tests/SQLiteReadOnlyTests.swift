@@ -84,6 +84,24 @@ struct SQLiteReadOnlyTests {
         }
     }
 
+    /// The file cannot be read then, but a plan needs no read of it.
+    @Test func aPlanIsMadeWhileTheOtherConnectionLocksTheFile() async throws {
+        try await withOpened { main, readOnly in
+            let explain = "EXPLAIN QUERY PLAN SELECT * FROM t"
+            try await drain(readOnly.executeReadOnly(explain, timeout: .seconds(5)))
+            try await drain(readOnly.execute("PRAGMA busy_timeout = 0"))
+            try await drain(main.execute("BEGIN EXCLUSIVE"))
+            await #expect(throws: DriverError.self) {
+                try await drain(readOnly.executeReadOnly("SELECT id FROM t", timeout: .seconds(5)))
+            }
+
+            let rows = try await drain(readOnly.executeReadOnly(explain, timeout: .seconds(5)))
+
+            #expect(!rows.isEmpty)
+            try await drain(main.execute("ROLLBACK"))
+        }
+    }
+
     /// A WITH may lead an INSERT (https://www.sqlite.org/lang_with.html), so
     /// this write starts like a read and reaches the database.
     @Test func aWriteIsRefusedByTheDatabase() async throws {

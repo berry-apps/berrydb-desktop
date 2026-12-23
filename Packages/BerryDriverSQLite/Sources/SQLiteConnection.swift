@@ -368,15 +368,15 @@ extension SQLiteConnection: ReadOnlyExecuting {
     /// does not read the file, so after a CREATE INDEX on the session's
     /// connection this one would go on planning without the index. A read
     /// runs first then; the read of the pragma itself does not compare
-    /// (verified against SQLite 3.54.0).
+    /// (verified against SQLite 3.54.0). Where another connection locks the
+    /// file, the read fails and the plan follows the schema in memory.
     private static func compileWithCurrentSchema(
         _ sql: String, in db: OpaquePointer
     ) -> (stmt: OpaquePointer?, hasMore: Bool, rc: Int32) {
         let compiled = compile(sql, in: db)
         guard let stmt = compiled.stmt, sqlite3_stmt_isexplain(stmt) != 0 else { return compiled }
         sqlite3_finalize(stmt)
-        let rc = sqlite3_exec(db, "SELECT 1 FROM sqlite_master LIMIT 1", nil, nil, nil)
-        guard rc == SQLITE_OK else { return (nil, false, rc) }
+        sqlite3_exec(db, "SELECT 1 FROM sqlite_master LIMIT 1", nil, nil, nil)
         return compile(sql, in: db)
     }
 
