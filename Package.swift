@@ -420,6 +420,16 @@ let package = Package(
             path: "Packages/BerryGraph/Sources"
         ),
 
+        // MARK: Entity relationship diagram
+        // The model, layout and drawing of a diagram. Core Graphics and Core
+        // Text only, no AppKit and no store: a process without a user
+        // interface can use it, and its tests need no database.
+        .target(
+            name: "BerryDiagram",
+            dependencies: ["BerryDriverKit"],
+            path: "Packages/BerryDiagram/Sources"
+        ),
+
         // MARK: AI agent client
         // SSE consumer + tool executor. Tools run through BerryCore
         // (QueryService/SchemaCatalog); the Bearer token comes from
@@ -458,6 +468,7 @@ let package = Package(
             dependencies: [
                 "BerryCore", "BerryCredentials", "BerryStore", "BerryLicense", "BerryAI", "BerryGraph",
                 "BerryDataSourceKit", "BerryKeyValueKit", "BerryTunnel", "BerryMCP", "BerryAppGroup",
+                "BerryDiagram",
             ],
             path: "Packages/BerryUI/Sources",
             // Resources include mermaid-version.txt, the provenance record of
@@ -784,6 +795,11 @@ let package = Package(
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Packages/BerryGraph/Tests"
+        ),
+        .testTarget(
+            name: "BerryDiagramTests",
+            dependencies: ["TestBrokenPipeGuard", "BerryDiagram", "BerryDriverKit"],
+            path: "Packages/BerryDiagram/Tests"
         ),
         .testTarget(
             name: "BerryUITests",

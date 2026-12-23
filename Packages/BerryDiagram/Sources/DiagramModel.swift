@@ -1,0 +1,175 @@
+import BerryDriverKit
+
+/// Identifies a table on a diagram. The value has no meaning of its own, so
+/// a table being designed can carry an id that survives a rename.
+public struct DiagramNodeID: RawRepresentable, Hashable, Sendable, Codable {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    /// The id of a table read from a server. `catalog` is left out: a foreign
+    /// key names its tables without one. The parts are joined by U+001F and
+    /// not by a dot, which would give the table `c` of the schema `a.b` and
+    /// the table `b.c` of the schema `a` one id.
+    public init(_ table: TableRef) {
+        rawValue = (table.database ?? "").spelledOut + Self.separator + table.name.spelledOut
+    }
+
+    static let separator = "\u{1F}"
+}
+
+extension String {
+    /// The name in ASCII, distinct for every distinct sequence of Unicode
+    /// scalars. `String` compares two normalization forms of a word as equal,
+    /// and PostgreSQL and SQLite keep them as two names. The backslash is
+    /// written as a code too, or the name `\u{e9}` would read as `é`.
+    var spelledOut: String {
+        var result = ""
+        for scalar in unicodeScalars {
+            if scalar.isASCII, scalar.value >= 0x20, scalar != "\\" {
+                result.unicodeScalars.append(scalar)
+            } else {
+                result += "\\u{" + String(scalar.value, radix: 16) + "}"
+            }
+        }
+        return result
+    }
+}
+
+/// What a diagram shows, without any position.
+public struct DiagramModel: Sendable, Equatable {
+    public var tables: [DiagramTable]
+    public var relationships: [DiagramRelationship]
+
+    public init(tables: [DiagramTable], relationships: [DiagramRelationship]) {
+        self.tables = tables
+        self.relationships = relationships
+    }
+
+    /// The diagram of tables that were read. A key counts once however many
+    /// reads returned it. One whose own table is not among `details` is left
+    /// out, since there is no card it could start from; one that refers to a
+    /// table that is not stays, for the mark on its column.
+    public init(details: [TableDetail], constraints: [ForeignKeyConstraint]) {
+        var children: [DiagramNodeID: TableDetail] = [:]
+        for detail in details where children[DiagramNodeID(detail.ref)] == nil {
+            children[DiagramNodeID(detail.ref)] = detail
+        }
+
+        var keyColumns: [DiagramNodeID: Set<String>] = [:]
+        var known: Set<String> = []
+        relationships = constraints.compactMap { key in
+            let child = DiagramNodeID(key.source)
+            let id = DiagramRelationship.id(of: key)
+            guard let detail = children[child], known.insert(id).inserted else { return nil }
+            keyColumns[child, default: []].formUnion(key.pairs.map(\.column.spelledOut))
+            return DiagramRelationship(
+                id: id, child: child, parent: DiagramNodeID(key.target), constraint: key,
+                cardinality: DiagramCardinality(of: key, columns: detail.columns, uniqueKeys: detail.uniqueKeys)
+            )
+        }
+
+        var placed: Set<DiagramNodeID> = []
+        tables = details.compactMap { detail in
+            let id = DiagramNodeID(detail.ref)
+            guard placed.insert(id).inserted else { return nil }
+            return DiagramTable(
+                id: id, ref: detail.ref,
+                columns: detail.columns.map {
+                    DiagramColumn($0, isForeignKey: keyColumns[id]?.contains($0.name.spelledOut) ?? false)
+                },
+                uniqueKeys: detail.uniqueKeys, state: .loaded
+            )
+        }
+    }
+}
+
+public struct DiagramTable: Sendable, Equatable {
+    public let id: DiagramNodeID
+    public var ref: TableRef
+    public var columns: [DiagramColumn]
+    /// Nil when not known, as in `TableDetail`.
+    public var uniqueKeys: [UniqueKey]?
+    public var state: DiagramTableState
+
+    public init(
+        id: DiagramNodeID, ref: TableRef, columns: [DiagramColumn] = [], uniqueKeys: [UniqueKey]? = nil,
+        state: DiagramTableState
+    ) {
+        self.id = id
+        self.ref = ref
+        self.columns = columns
+        self.uniqueKeys = uniqueKeys
+        self.state = state
+    }
+}
+
+public struct DiagramColumn: Sendable, Equatable {
+    public var name: String
+    public var type: String
+    public var isNullable: Bool
+    public var isPrimaryKey: Bool
+    public var isForeignKey: Bool
+
+    public init(name: String, type: String, isNullable: Bool, isPrimaryKey: Bool, isForeignKey: Bool) {
+        self.name = name
+        self.type = type
+        self.isNullable = isNullable
+        self.isPrimaryKey = isPrimaryKey
+        self.isForeignKey = isForeignKey
+    }
+
+    init(_ column: ColumnInfo, isForeignKey: Bool) {
+        self.init(
+            name: column.name, type: column.declaredType, isNullable: column.isNullable,
+            isPrimaryKey: column.isPrimaryKey, isForeignKey: isForeignKey
+        )
+    }
+}
+
+public enum DiagramTableState: Sendable, Equatable {
+    case loading
+    case loaded
+    case failed(String)
+    case noAccess
+    /// The table was gone when its columns were read.
+    case missing
+}
+
+/// One foreign key, however many columns it has.
+public struct DiagramRelationship: Sendable, Equatable {
+    public let id: String
+    public let child: DiagramNodeID
+    /// May be a table that is not on the diagram.
+    public let parent: DiagramNodeID
+    public var constraint: ForeignKeyConstraint
+    public var cardinality: DiagramCardinality
+
+    public init(
+        id: String, child: DiagramNodeID, parent: DiagramNodeID, constraint: ForeignKeyConstraint,
+        cardinality: DiagramCardinality
+    ) {
+        self.id = id
+        self.child = child
+        self.parent = parent
+        self.constraint = constraint
+        self.cardinality = cardinality
+    }
+
+    /// The same for one key whichever read returned it. A key's name is
+    /// unique within its table on every engine that reports one.
+    public static func id(of key: ForeignKeyConstraint) -> String {
+        DiagramNodeID(key.source).rawValue + DiagramNodeID.separator + (key.name?.spelledOut ?? "#\(key.ordinal)")
+    }
+}
+
+/// How many columns a card lists.
+public enum DiagramDetail: String, Sendable, Codable {
+    /// The table's name only.
+    case names
+    /// The columns that take part in a key.
+    case keys
+    case all
+}

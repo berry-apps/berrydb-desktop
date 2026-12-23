@@ -1,0 +1,229 @@
+import BerryDriverKit
+import Foundation
+import Testing
+
+@testable import BerryDiagram
+
+@Suite("Breaking loops")
+struct CycleBreakingTests {
+    private typealias Arc = CycleBreaking.Arc
+
+    /// Whether taking away nodes without an arc in, one after another, takes
+    /// away all of them.
+    private func isAcyclic(_ nodeCount: Int, _ arcs: [(from: Int, to: Int)]) -> Bool {
+        var incoming = [Int](repeating: 0, count: nodeCount)
+        for arc in arcs { incoming[arc.to] += 1 }
+        var ready = (0..<nodeCount).filter { incoming[$0] == 0 }
+        var removed = 0
+        while let node = ready.popLast() {
+            removed += 1
+            for arc in arcs where arc.from == node {
+                incoming[arc.to] -= 1
+                if incoming[arc.to] == 0 { ready.append(arc.to) }
+            }
+        }
+        return removed == nodeCount
+    }
+
+    @Test func aGraphWithoutLoopsKeepsEveryArc() {
+        let arcs = [Arc(from: 2, to: 1, weight: 1), Arc(from: 2, to: 0, weight: 2), Arc(from: 1, to: 0, weight: 1)]
+        #expect(CycleBreaking.reversals(nodeCount: 3, arcs: arcs) == [false, false, false])
+    }
+
+    @Test func theOptionalKeyOfALoopIsTheOneReversed() {
+        for optional in 0..<3 {
+            let arcs = (0..<3).map { Arc(from: $0, to: ($0 + 1) % 3, weight: $0 == optional ? 1 : 2) }
+            #expect(CycleBreaking.reversals(nodeCount: 3, arcs: arcs) == (0..<3).map { $0 == optional })
+        }
+    }
+
+    @Test func aLongLoopNeedsOneReversal() {
+        let arcs = (0..<5000).map { Arc(from: $0, to: ($0 + 1) % 5000, weight: 2) }
+        #expect(CycleBreaking.reversals(nodeCount: 5000, arcs: arcs).count { $0 } == 1)
+    }
+
+    @Test func randomGraphsHaveNoLoopLeft() {
+        var random = SeededRandom(seed: 3)
+        for _ in 0..<300 {
+            let nodeCount = Int.random(in: 2...12, using: &random)
+            let arcs = (0..<Int.random(in: 1...30, using: &random)).compactMap { _ -> Arc? in
+                let from = Int.random(in: 0..<nodeCount, using: &random), to = Int.random(in: 0..<nodeCount, using: &random)
+                return from == to ? nil : Arc(from: from, to: to, weight: Int.random(in: 1...2, using: &random))
+            }
+            let reversals = CycleBreaking.reversals(nodeCount: nodeCount, arcs: arcs)
+            let kept = zip(arcs, reversals).map { $1 ? (from: $0.to, to: $0.from) : (from: $0.from, to: $0.to) }
+            #expect(isAcyclic(nodeCount, kept))
+        }
+    }
+}
+
+@Suite("Layers")
+struct RankingTests {
+    /// Every layer has a card, and every key but the reversed ones of a loop
+    /// runs from a layer to one further right.
+    @Test(arguments: DiagramSample.all)
+    func parentsAreLeftOfTheirChildren(sample: DiagramSample) {
+        for (graph, layered, _) in OrderedSample(sample.model).parts {
+            let ranks = Ranking.ranks(of: graph)
+            #expect(Set(ranks) == Set(0..<layered.layers.count))
+            let arcs = graph.edges.map {
+                CycleBreaking.Arc(from: $0.parent, to: $0.child, weight: $0.parentEnd == .zeroOrOne ? 1 : 2)
+            }
+            let reversals = CycleBreaking.reversals(nodeCount: graph.cards.count, arcs: arcs)
+            for (edge, isReversed) in zip(graph.edges, reversals) {
+                #expect(isReversed ? ranks[edge.child] < ranks[edge.parent] : ranks[edge.parent] < ranks[edge.child])
+            }
+        }
+    }
+
+    /// `customers` and `addresses` refer to each other, one way optionally.
+    @Test func anOptionalKeyRunsBackwardsInALoop() throws {
+        let graph = LayoutGraph(DiagramSample.shop.model, measuring: FixedWidthText())
+        let ranks = Ranking.ranks(of: graph)
+        func rank(_ name: String) throws -> Int {
+            ranks[try #require(graph.ids.firstIndex(of: DiagramNodeID(TableRef(name: name))))]
+        }
+        #expect(try rank("customers") < rank("addresses"))
+    }
+
+    @Test(arguments: [(DiagramSample.hub(children: 20), 4), (.hub(children: 40), 5), (.hub(parents: 20), 4)])
+    func theLeavesOfAHubFillSeveralLayers(sample: DiagramSample, layerCount: Int) throws {
+        let (graph, layered, crossings) = try #require(OrderedSample(sample.model).parts.first)
+        let limit = Ranking.heightLimit(of: graph.cards)
+        let cards = layered.layers.map { layer in layer.filter { !layered.isBend($0) } }
+        #expect(cards.count == layerCount)
+        #expect(cards.allSatisfy { Ranking.height(of: $0, cards: graph.cards) <= limit || $0.count == 1 })
+        #expect(crossings == 0)
+    }
+
+    /// The bend points of the lines to the further layers are shared.
+    @Test func aTrunkPassesALayerOnce() throws {
+        let (_, layered, _) = try #require(OrderedSample(DiagramSample.hub(children: 20).model).parts.first)
+        #expect(layered.trunks.count == 1)
+        #expect(layered.layers.map { layer in layer.count { layered.isBend($0) } } == [0, 1, 1, 0])
+    }
+
+    /// The line to the second layer of children passes between those of the
+    /// first, about level with the hub, and not around all of them.
+    @Test func aTrunkPassesThroughTheMiddleOfALayer() throws {
+        let (_, layered, _) = try #require(OrderedSample(DiagramSample.hub(children: 20).model).parts.first)
+        let place = try #require(layered.layers[1].firstIndex { layered.isBend($0) })
+        #expect((2...5).contains(place))
+    }
+
+    /// The two ends of a line have to be told apart by their marks, so an
+    /// optional key does not share the line of one that every row has.
+    @Test func keysWithDifferentParentEndsHaveTheirOwnTrunks() throws {
+        let (_, layered, _) = try #require(OrderedSample(DiagramSample.twoKeysToOneTable.model).parts.first)
+        #expect(layered.trunks.map(\.parentEnd) == [.exactlyOne, .zeroOrOne])
+    }
+}
+
+@Suite("Crossings")
+struct CrossingReductionTests {
+    /// Counts by comparing every pair of segments, for the fast count to
+    /// agree with.
+    private func crossingsPairByPair(_ segments: [LayeredGraph.Segment], tops: [Int]) -> Int {
+        var count = 0
+        for (index, first) in segments.enumerated() {
+            for second in segments[(index + 1)...] {
+                let left = tops[first.left] + first.leftPort - tops[second.left] - second.leftPort
+                let right = tops[first.right] + first.rightPort - tops[second.right] - second.rightPort
+                if left.signum() * right.signum() < 0 { count += 1 }
+            }
+        }
+        return count
+    }
+
+    @Test func theFastCountAgreesWithComparingEveryPair() {
+        var random = SeededRandom(seed: 5)
+        var total = 0
+        for _ in 0..<1000 {
+            let lefts = Int.random(in: 1...6, using: &random), rights = Int.random(in: 1...6, using: &random)
+            let tops = (0..<lefts).map { $0 * 100 } + (0..<rights).map { $0 * 100 }
+            let segments = (0..<Int.random(in: 0...16, using: &random)).map { index in
+                LayeredGraph.Segment(
+                    left: Int.random(in: 0..<lefts, using: &random), leftPort: 11 + 22 * Int.random(in: 0...2, using: &random),
+                    right: lefts + Int.random(in: 0..<rights, using: &random),
+                    rightPort: 11 + 22 * Int.random(in: 0...2, using: &random), trunk: index
+                )
+            }
+            let expected = crossingsPairByPair(segments, tops: tops)
+            #expect(CrossingReduction.crossings(in: segments, tops: tops) == expected)
+            total += expected
+        }
+        #expect(total > 1000)
+    }
+
+    /// Whatever the order of the cards, two pairs of lines cross here, and a
+    /// count by cards would see only one.
+    @Test func linesIntoOneCardCrossByTheOrderOfItsRows() throws {
+        let (_, layered, crossings) = try #require(OrderedSample(DiagramSample.crossedPorts.model).parts.first)
+        #expect(layered.trunks.count == 2)
+        #expect(crossings == 2)
+    }
+
+    /// The most crossings each sample may have. Lower a number when the
+    /// layout gets better, and never raise one.
+    private static let limits = [
+        "crossed ports": 2, "ring of 3": 1, "ring of 200": 1, "sample database": 1, "shop of 30 tables": 21,
+        "generated 60 tables": 70, "generated 200 tables": 1398,
+    ]
+
+    @Test(arguments: DiagramSample.all)
+    func samplesKeepTheirCrossingsLow(sample: DiagramSample) {
+        let ordered = OrderedSample(sample.model)
+        let counted = ordered.parts.reduce(0) { $0 + CrossingReduction.crossings(in: $1.layered) }
+        #expect(counted == ordered.crossings)
+        #expect(ordered.crossings <= Self.limits[sample.name] ?? 0, "\(sample.name): \(ordered.crossings)")
+    }
+
+    /// The order of a server's answer is no part of the schema.
+    @Test(arguments: DiagramSample.all)
+    func theOrderOfTheInputHasNoEffect(sample: DiagramSample) {
+        let expected = OrderedSample(sample.model)
+        var random = SeededRandom(seed: 9)
+        for _ in 0..<3 {
+            let shuffled = OrderedSample(DiagramModel(
+                tables: sample.model.tables.shuffled(using: &random),
+                relationships: sample.model.relationships.shuffled(using: &random)
+            ))
+            #expect(shuffled.parts.map(\.graph) == expected.parts.map(\.graph))
+            #expect(shuffled.parts.map(\.layered) == expected.parts.map(\.layered))
+        }
+    }
+
+    @Test func theFirstSweepRunsEvenWithoutTimeLeft() {
+        let graph = LayoutGraph(DiagramSample.shop.model, measuring: FixedWidthText())
+        let start = LayeredGraph(graph, ranks: Ranking.ranks(of: graph))
+        var sweeps = 0
+        let stopped = CrossingReduction.reduce(start) {
+            sweeps += 1
+            return true
+        }
+        #expect(sweeps == 1)
+        #expect(stopped.crossings < CrossingReduction.crossings(in: start))
+    }
+
+    @Test func aCancelledTaskStopsTheSweeps() {
+        let graph = LayoutGraph(DiagramSample.shop.model, measuring: FixedWidthText())
+        let start = LayeredGraph(graph, ranks: Ranking.ranks(of: graph))
+        #expect(throws: CancellationError.self) {
+            try CrossingReduction.reduce(start) { throw CancellationError() }
+        }
+    }
+}
+
+@Suite("Rough pictures")
+struct RoughPictureTests {
+    /// Draws each sample. With BERRYDB_DIAGRAM_PICTURES set to a directory,
+    /// the pictures are written there to be looked at.
+    @Test(arguments: DiagramSample.all)
+    func everySampleCanBeDrawn(sample: DiagramSample) throws {
+        let png = try RoughPicture(OrderedSample(sample.model), of: sample.model).png()
+        #expect(png.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+        guard let directory = ProcessInfo.processInfo.environment["BERRYDB_DIAGRAM_PICTURES"] else { return }
+        let name = sample.name.replacingOccurrences(of: " ", with: "-") + ".png"
+        try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name))
+    }
+}
