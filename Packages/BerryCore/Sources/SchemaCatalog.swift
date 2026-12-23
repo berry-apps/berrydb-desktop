@@ -108,6 +108,27 @@ public actor SchemaCatalog {
         try await read(object.catalog) { try await $0.ddl(of: object) }
     }
 
+    /// What a backup of `objects` writes besides their rows, or nil on an
+    /// engine whose introspector does not describe it.
+    func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool, in database: String?) async throws -> SchemaDump? {
+        try await read(database) {
+            try await ($0 as? any SchemaDumping)?.schemaDump(of: objects, wholeDatabase: wholeDatabase)
+        }
+    }
+
+    func positions(of dump: SchemaDump, emptyTables: Set<TableRef>, in database: String?) async throws -> [SchemaDump.Entry] {
+        try await read(database) {
+            try await ($0 as? any SchemaDumping)?.positions(of: dump, emptyTables: emptyTables) ?? []
+        }
+    }
+
+    /// How INSERT statements for `table` must be written.
+    public func insertRules(for table: TableRef) async throws -> TableInsertRules {
+        try await read(table.catalog) {
+            try await ($0 as? any SchemaDumping)?.insertRules(for: table) ?? TableInsertRules()
+        }
+    }
+
     private func read<Value: Sendable>(
         _ database: String?, quietly: Bool = false, _ body: @Sendable (any Introspector) async throws -> Value
     ) async throws -> Value {

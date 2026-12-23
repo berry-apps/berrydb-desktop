@@ -69,24 +69,31 @@ struct TableTabView: View {
         .sheet(isPresented: $showSQLExport) {
             SQLExportSheet(
                 source: state.exportSource(session: session),
-                // Without an emitter there is no CREATE TABLE to include.
-                canIncludeDDL: state.detail != nil && session?.config.driver.schemaChangeEmitter != nil,
-                chooseDestination: { batchSize, includeDDL in
+                load: { await sqlExportDefinition() },
+                chooseDestination: { batchSize, definition in
                     guard let session else { return nil }
-                    let ddlHeader: String? = includeDDL ? state.detail.flatMap { detail in
-                        try? TableDesign(detail: detail)
-                            .statements(driver: session.config.driver, dialect: session.dialect)
-                            .joined(separator: ";\n") + ";"
-                    } : nil
                     return ExportPanel.chooseSQLDestination(
                         table: state.object.ref,
                         dialect: session.dialect,
                         batchSize: batchSize,
-                        ddlHeader: ddlHeader
+                        ddlHeader: definition.ddl,
+                        rules: definition.rules
                     )
                 }
             )
         }
+    }
+
+    private func sqlExportDefinition() async -> SQLExportSheet.Definition {
+        guard let session else { return .init() }
+        let catalog = SchemaCatalog(session: session)
+        var definition = SQLExportSheet.Definition()
+        // Without an emitter there is no CREATE TABLE to include.
+        if session.config.driver.schemaChangeEmitter != nil, let ddl = try? await catalog.ddl(of: state.object) {
+            definition.ddl = ddl.hasSuffix(";") ? ddl : ddl + ";"
+        }
+        if let rules = try? await catalog.insertRules(for: state.object.ref) { definition.rules = rules }
+        return definition
     }
 
     private var headerBar: some View {

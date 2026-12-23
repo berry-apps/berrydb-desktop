@@ -308,3 +308,19 @@ public struct SQLiteIntrospector: Introspector {
         String(decoding: name.utf8.map { (0x41...0x5A).contains($0) ? $0 + 0x20 : $0 }, as: UTF8.self)
     }
 }
+
+extension SQLiteIntrospector: SchemaDumping {
+    private var dump: SQLiteSchemaDump {
+        SQLiteSchemaDump(dialect: dialect) { [connection] in try await connection.queryAll($0) }
+    }
+
+    public func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool) async throws -> SchemaDump {
+        try await dump.dump(of: objects)
+    }
+
+    public func insertRules(for table: TableRef) async throws -> TableInsertRules { try await dump.insertRules(for: table) }
+
+    public func positions(of dump: SchemaDump, emptyTables: Set<TableRef>) async throws -> [SchemaDump.Entry] {
+        try await self.dump.positions(of: dump)
+    }
+}

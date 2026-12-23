@@ -831,6 +831,13 @@
 
 // Backup manager
 "New Backup" = "Tạo backup";
+"The backup is saved, but it is not complete" = "Backup đã lưu nhưng không đầy đủ";
+"The backup file names these, too." = "File backup cũng ghi tên các mục này.";
+"This app cannot write it to a backup." = "Ứng dụng không ghi được mục này vào backup.";
+"Its definition can hold a password or a key." = "Định nghĩa của mục này có thể chứa mật khẩu hoặc khoá.";
+"It was not found, or its definition cannot be read." = "Không tìm thấy mục này, hoặc không đọc được định nghĩa.";
+"It was not chosen, and %@ needs it." = "Mục này không được chọn, nhưng %@ cần đến.";
+"A row security policy may hide rows of it from this user." = "Chính sách bảo mật theo dòng có thể ẩn một số dòng với người dùng này.";
 "Objects" = "Đối tượng";
 "Show in Finder" = "Hiện trong Finder";
 "No backups yet" = "Chưa có backup nào";

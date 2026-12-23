@@ -19,6 +19,8 @@ struct BackupSheet: View {
     @State private var isRunning = false
     @State private var status: String?
     @State private var progress = BackupProgress()
+    /// What the finished backup does not hold; empty until there is one.
+    @State private var leftOut: [SchemaDump.LeftOut] = []
 
     init(session: Session, objects: [SchemaObject], directory: URL, onCreated: @escaping () -> Void, onCancel: @escaping () -> Void) {
         self.session = session
@@ -31,6 +33,49 @@ struct BackupSheet: View {
     }
 
     var body: some View {
+        if leftOut.isEmpty { form } else { report }
+    }
+
+    /// Shown instead of closing, so that a backup with a hole in it does not
+    /// look like a whole one.
+    private var report: some View {
+        VStack(spacing: 0) {
+            Label(L("The backup is saved, but it is not complete"), systemImage: "exclamationmark.triangle")
+                .font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+            Divider()
+            List(leftOut, id: \.self) { item in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: "\(item.kind) \(item.name)").textSelection(.enabled)
+                    Text(Self.reason(item)).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxHeight: .infinity)
+            Divider()
+            HStack {
+                Text(L("The backup file names these, too.")).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(L("Done"), action: onCreated)
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+            }
+            .padding(12)
+        }
+        .frame(width: 500, height: 480)
+    }
+
+    static func reason(_ item: SchemaDump.LeftOut) -> String {
+        switch item.reason {
+        case .notSupported: L("This app cannot write it to a backup.")
+        case .mayHoldSecret: L("Its definition can hold a password or a key.")
+        case .notFound: L("It was not found, or its definition cannot be read.")
+        case .needs(let object): L("It was not chosen, and \(object) needs it.")
+        case .hiddenRows: L("A row security policy may hide rows of it from this user.")
+        }
+    }
+
+    private var form: some View {
         VStack(spacing: 0) {
             HStack {
                 Label(L("New Backup"), systemImage: "plus.rectangle.on.folder").font(.headline)
@@ -119,7 +164,9 @@ struct BackupSheet: View {
     }
 
     private func create() {
-        let chosen = objects.filter { selected.contains($0.id) }
+        // All of them stand for the whole database, with what the list does
+        // not show, such as types and other schemas.
+        let chosen = objects.allSatisfy { selected.contains($0.id) } ? nil : objects.filter { selected.contains($0.id) }
         // The Name field is free text, prefilled with the connection name;
         // a `/` in it would otherwise point outside the backups folder.
         let url = directory.appendingPathComponent("\(safeFileComponent(name.trimmingCharacters(in: .whitespaces))).sql")
@@ -129,7 +176,7 @@ struct BackupSheet: View {
         let progress = progress
         Task {
             do {
-                try await BackupService.backupSQL(
+                let result = try await BackupService.backupSQL(
                     session: session,
                     objects: chosen,
                     options: .init(includeStructure: includeStructure, includeData: includeData),
@@ -138,7 +185,7 @@ struct BackupSheet: View {
                         Task { @MainActor in progress.update(done: done, total: total, label: label) }
                     }
                 )
-                onCreated()
+                if result.leftOut.isEmpty { onCreated() } else { leftOut = result.leftOut }
             } catch {
                 status = error.localizedDescription
             }

@@ -65,6 +65,7 @@ struct BackupRoundTripServerTests {
                 "SELECT * FROM customers ORDER BY id",
                 "SELECT * FROM a_orders ORDER BY id",
                 "SELECT * FROM a_report ORDER BY id",
+                "SELECT id, CAST(at AS CHAR), HEX(bits), made, CAST(doc AS CHAR), HEX(raw), CAST(moment AS CHAR), state, hidden, CAST(stamp AS CHAR), CAST(day AS CHAR), ratio, small, ST_AsText(shape), flags, HEX(bin) FROM kinds",
             ])
             try await trip.target("INSERT INTO a_orders (customer_id, code) VALUES (1, 'new')")
             #expect(try await trip.target("SELECT id FROM a_orders WHERE code = 'new'") == [[.int(8)]])
@@ -93,7 +94,8 @@ struct SQLServerBackupRoundTripTests {
                 """
                 SELECT id, customer_id, code, qty, doubled, CONVERT(varchar(40), at, 126), CONVERT(varchar(40), at_offset, 126),
                        CONVERT(varchar(20), day, 126), CONVERT(varchar(20), clock, 126), CONVERT(varchar(40), price, 2),
-                       CONVERT(varchar(36), token), CONVERT(varchar(100), raw, 1)
+                       CONVERT(varchar(36), token), CONVERT(varchar(100), raw, 1), path.ToString(), place.STAsText(),
+                       CONVERT(nvarchar(100), doc), CONVERT(varchar(40), moment, 126)
                 FROM a_orders ORDER BY id
                 """,
                 "SELECT COUNT(*) FROM never_filled",
@@ -421,6 +423,18 @@ private enum MySQLBackupFixture {
             CONSTRAINT order_customer FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE
         ) ENGINE = InnoDB
         """,
+        """
+        CREATE TABLE kinds (
+            id INT PRIMARY KEY, at TIME(3), bits BIT(4), made YEAR, doc JSON, raw BLOB, moment DATETIME(6), state ENUM('a', 'b;'), hidden INT INVISIBLE,
+            stamp TIMESTAMP(3) NULL, day DATE, nothing DATETIME, ratio DOUBLE, small FLOAT, shape GEOMETRY, flags SET('x', 'y'), bin BINARY(3)
+        )
+        """,
+        """
+        INSERT INTO kinds (id, at, bits, made, doc, raw, moment, state, hidden, stamp, day, ratio, small, shape, flags, bin) VALUES
+            (0, '-25:01:02.345', b'1010', 2024, '{"k": [1, "v"]}', X'00FF', '2024-03-04 05:06:07.123456', 'b;', 9,
+             '2024-03-04 05:06:07.123', '2024-02-29', 0.1, 0.1, ST_GeomFromText('POINT(1 2)'), 'x,y', X'0001')
+        """,
+        "INSERT IGNORE INTO kinds (id, day, nothing) VALUES (1, '0000-00-00', '0000-00-00')",
         "INSERT INTO customers (id, email, note) VALUES (1, 'a@example.com', 'It''s; fine'), (2, 'b@example.com', NULL)",
         "INSERT INTO a_orders (id, customer_id, code, qty) VALUES (1, 1, 'a', 3), (7, 2, 'b', 1)",
         "CREATE FUNCTION z_twice (n INT) RETURNS INT DETERMINISTIC RETURN n * 2",
@@ -481,6 +495,7 @@ private enum SQLServerBackupFixture {
             label AS (CONVERT(varchar(20), qty) + ';'),
             at datetime2 NULL, at_offset datetimeoffset(2) NULL, day date NULL, clock time(3) NULL, price money NULL,
             token uniqueidentifier NULL, raw varbinary(8) NULL, ratio float NULL, small real NULL, name nvarchar(50) NULL,
+            path hierarchyid NULL, place geography NULL, doc xml NULL, moment datetime NULL,
             version rowversion,
             CONSTRAINT pk_orders PRIMARY KEY NONCLUSTERED (id DESC),
             CONSTRAINT order_customer FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE ON UPDATE CASCADE
@@ -506,11 +521,12 @@ private enum SQLServerBackupFixture {
             ('a@example.com', N'It''s; Việt', '2024-03-04T05:06:07.123'), ('b@example.com', NULL, NULL), ('c@example.com', NULL, NULL)
         """,
         """
-        INSERT INTO a_orders (customer_id, code, qty, at, at_offset, day, clock, price, token, raw, ratio, small, name) VALUES
+        INSERT INTO a_orders (customer_id, code, qty, at, at_offset, day, clock, price, token, raw, ratio, small, name, path, place, doc, moment) VALUES
             (1, 'a', 3, '2024-03-04T05:06:07.1234567', '2024-03-04T05:06:07.12+07:00', '2024-02-29', '05:06:07.123', 1234.5678,
-             '6F9619FF-8B86-D011-B42D-00C04FC964FF', 0x00FF, 0.1, 0.1, N'Tên'),
-            (1, 'b', 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
-            (2, 'c', 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
+             '6F9619FF-8B86-D011-B42D-00C04FC964FF', 0x00FF, 0.1, 0.1, N'Tên',
+             '/1/2/', geography::Point(10.5, 106.7, 4326), N'<a b="1">Việt</a>', '2024-03-04T05:06:07.123'),
+            (1, 'b', 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+            (2, 'c', 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
         """,
         "DELETE FROM customers WHERE id = 3",
         "DELETE FROM a_orders WHERE id = 120",
@@ -549,6 +565,9 @@ private enum SQLServerBackupFixture {
         "CASE WHEN \(alias).is_system_named = 1 THEN '(made up)' ELSE \(alias).name END"
     }
 
+    /// The last value of an identity column is compared where there are rows:
+    /// the server keeps none for a table that was only reseeded, and the next
+    /// key of that one is tested by adding a row.
     static let catalog: [(part: String, sql: String)] = [
         ("objects", """
             SELECT SCHEMA_NAME(o.schema_id), o.name, o.type FROM sys.objects o
@@ -556,7 +575,9 @@ private enum SQLServerBackupFixture {
             """),
         ("columns", """
             SELECT OBJECT_NAME(c.object_id), c.column_id, c.name, TYPE_NAME(c.user_type_id), c.max_length, c.precision, c.scale, c.is_nullable,
-                   c.collation_name, CONVERT(varchar(40), i.seed_value), CONVERT(varchar(40), i.increment_value), CONVERT(varchar(40), i.last_value),
+                   c.collation_name, CONVERT(varchar(40), i.seed_value), CONVERT(varchar(40), i.increment_value),
+                   CASE WHEN EXISTS (SELECT 1 FROM sys.partitions p WHERE p.object_id = c.object_id AND p.index_id IN (0, 1) AND p.rows > 0)
+                        THEN CONVERT(varchar(40), i.last_value) END,
                    CONVERT(nvarchar(1000), k.definition), k.is_persisted, CONVERT(nvarchar(1000), d.definition), \(named("d"))
             FROM sys.columns c JOIN sys.objects o ON o.object_id = c.object_id AND o.is_ms_shipped = 0
             LEFT JOIN sys.identity_columns i ON i.object_id = c.object_id AND i.column_id = c.column_id

@@ -218,6 +218,10 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// expensive path (one catalog.ddl(of:) round trip per table), so a
     /// single call must stay bounded even if the model asks for "everything".
     private static let ddlTableLimit = 50
+    /// Max characters of DDL per get_schema mode="ddl" call. A table's text
+    /// holds every constraint, index and comment, and one with hundreds of
+    /// columns would otherwise fill the model's context by itself.
+    static let ddlCharacterLimit = 60_000
 
     private let session: Session?
     private let catalog: SchemaCatalog?
@@ -576,7 +580,8 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// mode="ddl": full DDL, but only for the explicit `tables` list (bounded
     /// by `ddlTableLimit`) — never the whole catalog in one call. A name that
     /// matches no known table/view is skipped silently (same "no entry, no
-    /// error" convention the old unfiltered path already used).
+    /// error" convention the old unfiltered path already used). DDL past
+    /// `ddlCharacterLimit` is cut, and what is missing is named.
     private func getSchemaDDL(tables filter: String?, catalog: SchemaCatalog, lease: AIExecutionLease) async throws -> ToolOutcome {
         let wanted = Self.parseTableFilter(filter)
         guard !wanted.isEmpty else {
@@ -595,14 +600,35 @@ public final class QueryToolExecutor: AIToolExecutor {
             }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         var entries: [[String: Any]] = []
+        var omitted: [String] = []
+        var remaining = Self.ddlCharacterLimit
         for object in matches {
+            guard remaining > 0 else {
+                omitted.append(object.qualifiedName)
+                continue
+            }
             guard lease.isValid else { return .denied }
             let ddl = (try? await catalog.ddl(of: object)) ?? ""
             guard lease.isValid else { return .denied }
-            entries.append(["name": object.name, "kind": object.kind.rawValue, "ddl": ddl])
+            entries.append(["name": object.name, "kind": object.kind.rawValue, "ddl": Self.bounded(ddl, to: remaining)])
+            remaining -= ddl.count
         }
         guard lease.isValid else { return .denied }
-        return .ok(Self.json(["objects": entries]))
+        var payload: [String: Any] = ["objects": entries]
+        if !omitted.isEmpty {
+            payload["omitted"] = omitted
+            payload["note"] = "The DDL of the tables in 'omitted' did not fit. Ask for fewer tables per call."
+        }
+        return .ok(Self.json(payload))
+    }
+
+    /// `ddl` up to the last whole line within `limit` characters, followed by
+    /// a comment that says how much is missing.
+    static func bounded(_ ddl: String, to limit: Int) -> String {
+        guard ddl.count > limit else { return ddl }
+        let head = ddl.prefix(limit)
+        let kept = head.lastIndex(of: "\n").map { head[..<$0] } ?? head
+        return "\(kept)\n-- Cut here: \(ddl.count - kept.count) more characters of DDL are not shown."
     }
 
     /// Array-shaped tool args arrive as a comma-joined string in this file's
