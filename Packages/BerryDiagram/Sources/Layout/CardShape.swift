@@ -1,4 +1,5 @@
 import BerryDriverKit
+import CoreGraphics
 
 /// What the cards of a diagram list besides the columns that take part in a
 /// key.
@@ -65,11 +66,11 @@ struct CardShape: Sendable, Equatable {
             let column = table.columns[index]
             let name = measuring.width(of: column.name, as: column.isPrimaryKey ? .primaryKeyName : .columnName)
             let type = measuring.width(of: column.type + (column.isNullable ? "?" : ""), as: .columnType)
-            widest = max(widest, Double(Self.symbolWidth) + name + Double(Self.typeGap) + type)
+            widest = max(widest, CGFloat(Self.symbolWidth + Self.typeGap) + name + type)
         }
         // Cut to the limit before the conversion: a type can be thousands of
         // characters long.
-        let needed = Int(min(widest.rounded(.up), Double(Self.widths.upperBound))) + 2 * Self.margin
+        let needed = Int(min(widest.rounded(.up), CGFloat(Self.widths.upperBound))) + 2 * Self.margin
         width = min(max((needed + 7) / 8 * 8, Self.widths.lowerBound), Self.widths.upperBound)
     }
 
