@@ -50,7 +50,7 @@ struct EditorPlanTests {
             return
         }
         #expect(summary.finding == everyCustomer)
-        #expect(outline.items.map(\.spokenText) == ["SCAN, customers, Every row"])
+        #expect(outline.items.map(\.spokenText) == ["Reads every row, customers, SCAN c"])
         #expect(result.plan?.statement == "SELECT * FROM customers c")
         // The rows of the server stay for Original.
         #expect(result.buffer.rows.count == 1)
@@ -182,7 +182,7 @@ struct EditorPlanTests {
             return
         }
         #expect(Set(outline.roots.map(\.text.target)).isSuperset(of: ["orders", "customers", "order_items", "products"]))
-        #expect(outline.items.allSatisfy { !$0.text.reading.isEmpty })
+        #expect(outline.items.allSatisfy { !$0.text.action.isEmpty })
         await manager.close(session.id)
     }
 }

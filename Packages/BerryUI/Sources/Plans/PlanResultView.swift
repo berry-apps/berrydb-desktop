@@ -23,7 +23,7 @@ struct PlanResultView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     header(PlanSummaryText(summary, engine: plan.engineName))
                     Divider()
-                    if showsOriginal { original } else { PlanOutlineView(outline: outline) }
+                    if showsOriginal { original } else { PlanOutlineView(outline: outline, engineName: plan.engineName) }
                 }
             case .noSteps: noSteps
             case .unreadable:
@@ -44,6 +44,11 @@ struct PlanResultView: View {
             if !text.notes.isEmpty {
                 Text(verbatim: text.notes.joined(separator: " "))
                     .font(.callout)
+            }
+            if let advice = text.advice {
+                Text(verbatim: advice)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
             source(mark: .estimated, L("Estimated, not run"))
         }
@@ -67,6 +72,10 @@ struct PlanResultView: View {
         HStack(spacing: 0) {
             EvidenceLabel(mark: mark, text: kind)
             Text(verbatim: " · \(plan.engineName) · \(plan.connectionName)").lineLimit(1).truncationMode(.middle)
+            // The plan is for every row, and Run asks for fewer.
+            if let missingRowLimit = plan.missingRowLimit {
+                Text(verbatim: " · " + L("Run adds LIMIT \(String(missingRowLimit))")).lineLimit(1).layoutPriority(1)
+            }
         }
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -130,13 +139,10 @@ private struct PlanWaitingView: View {
 }
 
 extension PlanResult {
-    /// The statement, when its plan was asked for, and how it differs from
-    /// the statement that Run sends.
+    /// The statement and when its plan was asked for.
     var help: String {
         let limit = 600
-        var lines = [statement.count > limit ? statement.prefix(limit) + "…" : statement]
-        lines.append(L("Requested at \(requestedAt.formatted(date: .omitted, time: .standard))"))
-        if let missingRowLimit { lines.append(L("Planned without the automatic \(missingRowLimit)-row limit")) }
-        return lines.joined(separator: "\n")
+        let shown = statement.count > limit ? statement.prefix(limit) + "…" : statement
+        return "\(shown)\n" + L("Requested at \(requestedAt.formatted(date: .omitted, time: .standard))")
     }
 }

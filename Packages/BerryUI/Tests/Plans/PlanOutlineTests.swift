@@ -34,7 +34,7 @@ struct PlanOutlineTests {
             contentRect: NSRect(x: 0, y: 0, width: 700, height: 400), styleMask: [.titled], backing: .buffered, defer: false
         )
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: PlanOutlineView(outline: outline).frame(width: 700, height: 400))
+        let host = NSHostingView(rootView: PlanOutlineView(outline: outline, engineName: "SQLite").frame(width: 700, height: 400))
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         func find(_ view: NSView) -> NSOutlineView? {
@@ -44,26 +44,46 @@ struct PlanOutlineTests {
     }
 
     @Test(arguments: [
-        ("SCAN c", "SCAN, customers, Every row"),
-        ("SCAN c EXISTS", "SCAN, customers, Every row, or fewer if it stops early"),
-        ("SCAN c USING INDEX i", "SCAN, customers, Every entry of index i"),
-        ("SEARCH c USING INDEX i (city=?)", "SEARCH, customers, By index i (city=?)"),
-        ("SEARCH c USING INTEGER PRIMARY KEY (rowid>?)", "SEARCH, customers, By primary key (rowid>?)"),
-        ("SEARCH c", "SEARCH, customers, For the smallest or largest value"),
-        ("SEARCH c USING AUTOMATIC COVERING INDEX (city=?)", "SEARCH, customers, Temporary index, built on every run (city=?)"),
-        ("BLOOM FILTER ON c (city=?)", "BLOOM FILTER, customers, Every row once, to build a filter"),
-        ("USING ROWID SEARCH ON TABLE c FOR IN-OPERATOR", "USING ROWID SEARCH ON TABLE c FOR IN-OPERATOR, customers, By primary key"),
-        ("USING INDEX i FOR IN-OPERATOR", "USING INDEX i FOR IN-OPERATOR, By index"),
-        ("USE TEMP B-TREE FOR ORDER BY", "USE TEMP B-TREE FOR ORDER BY, Sorts the rows"),
-        ("USE TEMP B-TREE FOR GROUP BY", "USE TEMP B-TREE FOR GROUP BY, Sorts rows to group them"),
-        ("USE TEMP B-TREE FOR DISTINCT", "USE TEMP B-TREE FOR DISTINCT, Removes duplicates"),
-        ("SCAN CONSTANT ROW", "SCAN CONSTANT ROW, Values written in the statement"),
-        ("MULTI-INDEX OR", "MULTI-INDEX OR"),
-        ("JUGGLE c", "JUGGLE c, BerryDB does not know this step"),
+        ("SCAN c", "Reads every row, customers"),
+        ("SCAN c EXISTS", "Can read every row, customers"),
+        ("SCAN c USING INDEX i", "Reads every entry of index i, customers"),
+        ("SEARCH c USING INDEX i (city=?)", "Finds rows by index i, customers"),
+        ("SEARCH c USING INTEGER PRIMARY KEY (rowid>?)", "Finds rows by primary key, customers"),
+        ("SEARCH c", "Reads rows, how many is not stated, customers"),
+        ("SEARCH c USING AUTOMATIC COVERING INDEX (city=?)", "Builds a temporary index on every run, customers"),
+        ("BLOOM FILTER ON c (city=?)", "Reads every row once to build a filter, customers"),
+        ("USING ROWID SEARCH ON TABLE c FOR IN-OPERATOR", "Finds rows by primary key, customers"),
+        ("USING INDEX i FOR IN-OPERATOR", "Finds rows by index"),
+        ("USE TEMP B-TREE FOR ORDER BY", "Sorts the rows"),
+        ("USE TEMP B-TREE FOR GROUP BY", "Sorts rows to group them"),
+        ("USE TEMP B-TREE FOR DISTINCT", "Removes duplicates"),
+        ("USE TEMP B-TREE FOR count(DISTINCT)", "Removes duplicates"),
+        ("SCAN CONSTANT ROW", "Takes values written in the statement"),
+        ("MATERIALIZE q", "Builds the result q"),
+        ("CO-ROUTINE (subquery-2)", "Builds a result that other steps read"),
+        ("JUGGLE c", "BerryDB does not know this step"),
     ])
     func eachStepIsOneSentence(detail: String, spoken: String) throws {
         let outline = try outline("SELECT * FROM customers c", [(0, detail)])
-        #expect(outline.items.map(\.spokenText) == [spoken])
+        // The engine's own words come last.
+        #expect(outline.items.map(\.spokenText) == ["\(spoken), \(detail)"])
+    }
+
+    /// A step without words would leave its first column empty.
+    @Test(arguments: [
+        "LEFT", "RIGHT", "SETUP", "RECURSIVE STEP", "COMPOUND QUERY", "LEFT-MOST SUBQUERY", "UNION ALL",
+        "UNION USING TEMP B-TREE", "INTERSECT USING TEMP B-TREE", "EXCEPT USING TEMP B-TREE", "MULTI-INDEX OR",
+        "CREATE BLOOM FILTER", "MERGE (UNION)", "INDEX 1", "RIGHT-JOIN orders", "LIST SUBQUERY 2", "SCALAR SUBQUERY 1",
+        "REUSE LIST SUBQUERY 2", "CORRELATED LIST SUBQUERY 1", "CORRELATED SCALAR SUBQUERY 1",
+    ])
+    func everyGroupOfStepsHasWords(detail: String) throws {
+        let step = try #require(try outline("SELECT * FROM customers c", [(0, detail)]).items.first)
+        #expect(!step.text.action.isEmpty)
+    }
+
+    @Test func aRepeatedReadSaysForWhichRows() throws {
+        let steps = try outline("SELECT * FROM customers c JOIN orders o ON o.id < c.id", [(0, "SCAN c"), (0, "SCAN o")]).items
+        #expect(steps.map(\.text.action) == ["Reads every row", "Reads every row for each row of customers"])
     }
 
     @Test func aTableReadTwiceIsShownWithItsAliases() throws {
@@ -87,26 +107,28 @@ struct PlanOutlineTests {
             (0, "COMPOUND QUERY"), (1, "LEFT-MOST SUBQUERY"), (2, "SCAN customers"), (1, "UNION ALL"), (2, "SCAN orders"),
             (0, "USE TEMP B-TREE FOR ORDER BY"),
         ])
-        #expect(plan.roots.map(\.nativeName) == ["COMPOUND QUERY", "USE TEMP B-TREE FOR ORDER BY"])
+        #expect(plan.roots.map(\.text.native) == ["COMPOUND QUERY", "USE TEMP B-TREE FOR ORDER BY"])
         let (table, window) = try table(showing: plan)
         defer { window.contentView = nil }
 
         let shown = (0..<table.numberOfRows).compactMap { table.item(atRow: $0) as? PlanOutline.Item }
-        #expect(shown.map(\.nativeName) == plan.items.map(\.nativeName))
+        #expect(shown.map(\.text.native) == plan.items.map(\.text.native))
         #expect((0..<table.numberOfRows).map(table.level(forRow:)) == [0, 1, 2, 1, 2, 0])
-        #expect(table.tableColumns.map(\.title) == ["Step", "On", "How it reads"])
-        #expect(table.rowView(atRow: 2, makeIfNecessary: true)?.accessibilityLabel() == "SCAN, customers, Every row")
+        #expect(table.tableColumns.map(\.title) == ["What it does", "On", "SQLite step"])
+        #expect(table.rowView(atRow: 2, makeIfNecessary: true)?.accessibilityLabel() == "Reads every row, customers, SCAN customers")
     }
 
-    /// The last word tells an ORDER BY from a GROUP BY.
+    /// Of the engine's own words the first ones are enough; the rest stands
+    /// in the tooltip.
     @Test func usualStepsAreNotCutOffInANarrowWindow() throws {
         let (table, window) = try table(showing: outline("SELECT * FROM customers c", [
             (0, "USE TEMP B-TREE FOR ORDER BY"), (0, "SEARCH c USING AUTOMATIC COVERING INDEX (city=?)"),
+            (0, "SCAN c"), (0, "CORRELATED LIST SUBQUERY 1"), (1, "SCAN c"), (0, "UNION USING TEMP B-TREE"),
         ]))
         defer { window.contentView = nil }
         window.contentView?.layoutSubtreeIfNeeded()
         for row in 0..<table.numberOfRows {
-            for column in 0..<table.numberOfColumns {
+            for column in 0..<2 {
                 let cell = table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTableCellView
                 cell?.layoutSubtreeIfNeeded()
                 let label = try #require(cell?.textField)

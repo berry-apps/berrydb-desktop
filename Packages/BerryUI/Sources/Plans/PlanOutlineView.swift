@@ -2,13 +2,15 @@ import AppKit
 import BerryCore
 import SwiftUI
 
-/// The steps of a plan as a tree with columns.
+/// The steps of a plan as a tree with columns: first what a step does, in
+/// plain words, and last the step as the engine wrote it.
 ///
 /// `NSOutlineView`, like the `NSTableView` behind the result grid, makes
 /// views only for the rows in sight, and brings the keys, the selection and
 /// the VoiceOver roles of a Mac outline with it.
 struct PlanOutlineView: NSViewRepresentable {
     let outline: PlanOutline
+    let engineName: String
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -22,14 +24,15 @@ struct PlanOutlineView: NSViewRepresentable {
         view.rowHeight = 22
         view.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         for (column, title, width, minimum) in [
-            (Column.step, L("Step"), 265.0, 160.0), (.target, L("On"), 115, 80), (.reading, L("How it reads"), 260, 160),
+            (Column.action, L("What it does"), 325.0, 160.0), (.target, L("On"), 110, 80),
+            (.native, L("\(engineName) step"), 195, 100),
         ] {
             let tableColumn = NSTableColumn(identifier: column.identifier)
             tableColumn.title = title
             tableColumn.width = width
             tableColumn.minWidth = minimum
             view.addTableColumn(tableColumn)
-            if column == .step { view.outlineTableColumn = tableColumn }
+            if column == .action { view.outlineTableColumn = tableColumn }
         }
         view.dataSource = context.coordinator
         view.delegate = context.coordinator
@@ -52,7 +55,7 @@ struct PlanOutlineView: NSViewRepresentable {
     }
 
     enum Column: String {
-        case step, target, reading
+        case action, target, native
 
         var identifier: NSUserInterfaceItemIdentifier { .init(rawValue) }
     }
@@ -80,7 +83,7 @@ struct PlanOutlineView: NSViewRepresentable {
         func text(ofRows rows: IndexSet) -> String? {
             let items = rows.compactMap { view?.item(atRow: $0) as? PlanOutline.Item }
             guard !items.isEmpty else { return nil }
-            return items.map(\.nativeName).joined(separator: "\n")
+            return items.map(\.text.native).joined(separator: "\n")
         }
 
         // MARK: NSOutlineViewDataSource
@@ -110,8 +113,9 @@ struct PlanOutlineView: NSViewRepresentable {
             let cell = outlineView.makeView(withIdentifier: tableColumn.identifier, owner: nil) as? PlanCell
                 ?? PlanCell(column: column)
             cell.show(item.text, column: column)
-            // The server's own line, whole and unchanged.
-            cell.toolTip = item.nativeName
+            // The words can be cut off, and the server's own line is shown
+            // whole and unchanged.
+            cell.toolTip = column == .action ? "\(item.text.action)\n\(item.text.native)" : item.text.native
             return cell
         }
 
@@ -138,7 +142,8 @@ final class CopyingOutlineView: NSOutlineView, NSMenuItemValidation {
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        menuItem.action != #selector(copy(_:)) || !rowsToCopy.isEmpty
+        guard menuItem.action == #selector(copy(_:)) else { return true }
+        return !rowsToCopy.isEmpty
     }
 }
 
@@ -149,18 +154,23 @@ private final class PlanCell: NSTableCellView {
         let label = NSTextField(labelWithString: "")
         label.lineBreakMode = .byTruncatingTail
         label.maximumNumberOfLines = 1
-        label.font = column == .step ? .monospacedSystemFont(ofSize: 12, weight: .regular) : .systemFont(ofSize: 12)
+        if column == .native {
+            label.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+            label.textColor = .secondaryLabelColor
+        } else {
+            label.font = .systemFont(ofSize: 12)
+        }
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         textField = label
         var leading = label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2)
-        if column == .step {
+        if column == .action {
             let image = NSImageView()
             image.contentTintColor = .secondaryLabelColor
             image.symbolConfiguration = .init(pointSize: 11, weight: .regular)
             image.translatesAutoresizingMaskIntoConstraints = false
-            // The words of the third column say the same.
+            // The words beside it say the same.
             image.setAccessibilityElement(false)
             addSubview(image)
             imageView = image
@@ -183,11 +193,11 @@ private final class PlanCell: NSTableCellView {
 
     func show(_ text: PlanStepText, column: PlanOutlineView.Column) {
         switch column {
-        case .step:
-            textField?.stringValue = text.step
+        case .action:
+            textField?.stringValue = text.action
             imageView?.image = NSImage(systemSymbolName: text.symbolName, accessibilityDescription: nil)
         case .target: textField?.stringValue = text.target
-        case .reading: textField?.stringValue = text.reading
+        case .native: textField?.stringValue = text.native
         }
     }
 }

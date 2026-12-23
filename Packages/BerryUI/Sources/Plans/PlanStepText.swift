@@ -1,28 +1,25 @@
 import BerryCore
 import Foundation
 
-/// One step of a plan in the words of the table: the step as the engine calls
-/// it, what it reads, and how.
+/// One step of a plan in the words of the table: what it does, what with,
+/// and the step as the engine wrote it.
 struct PlanStepText: Equatable {
-    var step: String
+    var action: String
     var target: String
-    var reading: String
+    var native: String
     /// Tells a read from start to end and a search apart without colour.
     var symbolName: String
 
     /// `showsAlias` adds the plan's own name for a table that the plan reads
     /// more than once.
     init(_ step: PlanStep, showsAlias: Bool = false, bundle: Bundle = berryModuleBundle) {
-        func text(_ key: String.LocalizationValue) -> String { String(localized: key, bundle: bundle) }
-        // What these steps read stands in the second column.
-        let verb = ["SCAN", "SEARCH", "BLOOM FILTER"].first { step.nativeName.hasPrefix($0 + " ") }
-        self.step = step.object == nil ? step.nativeName : verb ?? step.nativeName
+        native = step.nativeName
         target = step.object.map { object in
             showsAlias && object.kind == .table && object.name.lowercased() != object.planName.lowercased()
                 ? "\(object.name) (\(object.planName))" : object.name
         } ?? ""
         symbolName = Self.symbolName(of: step.operation)
-        reading = Self.reading(of: step, text)
+        action = Self.action(of: step) { String(localized: $0, bundle: bundle) }
     }
 
     private static func symbolName(of operation: PlanOperation) -> String {
@@ -41,39 +38,86 @@ struct PlanStepText: Equatable {
         }
     }
 
-    private static func reading(of step: PlanStep, _ text: (String.LocalizationValue) -> String) -> String {
-        let isDerived = step.object?.kind == .derived
+    private typealias Lookup = (String.LocalizationValue) -> String
+
+    private static func action(of step: PlanStep, _ text: Lookup) -> String {
         switch step.operation {
-        case .fullScan:
-            if isDerived { return text("Every row of this result") }
-            return step.mayStopEarly ? text("Every row, or fewer if it stops early") : text("Every row")
-        case .fullIndexScan:
-            guard case .named(let index, _) = step.object?.index else { return text("By index") }
-            return step.mayStopEarly
-                ? text("Every entry of index \(index), or fewer if it stops early") : text("Every entry of index \(index)")
-        case .filterBuild: return text("Every row once, to build a filter")
-        case .searchWithoutCondition: return text("For the smallest or largest value")
-        case .temporaryIndexSeek:
-            guard let condition = step.condition else { return text("Temporary index, built on every run") }
-            return text("Temporary index, built on every run (\(condition))")
+        case .fullScan: return fullRead(step, text)
+        case .fullIndexScan: return fullIndexRead(step, text)
+        case .filterBuild: return text("Reads every row once to build a filter")
+        case .searchWithoutCondition: return text("Reads rows, how many is not stated")
+        case .temporaryIndexSeek: return text("Builds a temporary index on every run")
         case .indexSeek:
-            switch (step.object?.index, step.condition) {
-            case (.named(let index, _), let condition?): return text("By index \(index) (\(condition))")
-            case (.named(let index, _), nil): return text("By index \(index)")
-            case (.primaryKey, let condition?): return text("By primary key (\(condition))")
-            case (.primaryKey, nil): return text("By primary key")
-            default: return text("By index")
+            switch step.object?.index {
+            case .named(let index, _): return text("Finds rows by index \(index)")
+            case .primaryKey: return text("Finds rows by primary key")
+            default: return text("Finds rows by index")
             }
-        case .virtualTable: return text("As the virtual table decides")
-        case .constant: return text("Values written in the statement")
+        case .virtualTable: return text("Reads what the virtual table gives")
+        case .constant: return text("Takes values written in the statement")
         case .sort:
-            if step.nativeName.hasSuffix(" DISTINCT") { return text("Removes duplicates") }
+            if step.nativeName.contains("DISTINCT") { return text("Removes duplicates") }
             return step.nativeName.hasSuffix(" GROUP BY") ? text("Sorts rows to group them") : text("Sorts the rows")
-        case .subquery: return text("Builds a result that other steps read")
-        case .group, .notedRows, .remote, .nestedLoop, .hashJoin, .mergeJoin, .hash, .aggregate, .window, .limit,
-            .keep, .append, .gather, .modify:
+        case .subquery:
+            let name = step.nativeName.split(separator: " ", maxSplits: 1).last.map(String.init) ?? ""
+            return name.hasPrefix("(") ? text("Builds a result that other steps read") : text("Builds the result \(name)")
+        case .group: return group(step.nativeName, text)
+        case .notedRows, .remote, .nestedLoop, .hashJoin, .mergeJoin, .hash, .aggregate, .window, .limit, .keep,
+            .append, .gather, .modify:
             return ""
         case .unknown: return text("BerryDB does not know this step")
         }
+    }
+
+    private static func fullRead(_ step: PlanStep, _ text: Lookup) -> String {
+        if step.object?.kind == .derived { return text("Reads every row of this result") }
+        switch (step.repetition, step.mayStopEarly) {
+        case (nil, false): return text("Reads every row")
+        case (nil, true): return text("Can read every row")
+        case (.forEachRow(let table), false): return text("Reads every row for each row of \(table)")
+        case (.forEachRow(let table), true): return text("Can read every row for each row of \(table)")
+        case (.manyTimes, false): return text("Reads every row again and again")
+        case (.manyTimes, true): return text("Can read every row again and again")
+        }
+    }
+
+    private static func fullIndexRead(_ step: PlanStep, _ text: Lookup) -> String {
+        guard case .named(let index, _) = step.object?.index else { return text("Finds rows by index") }
+        switch (step.repetition != nil, step.mayStopEarly) {
+        case (false, false): return text("Reads every entry of index \(index)")
+        case (false, true): return text("Can read every entry of index \(index)")
+        case (true, false): return text("Reads index \(index) again and again")
+        case (true, true): return text("Can read index \(index) again and again")
+        }
+    }
+
+    /// The steps of SQLite that hold others together. Compared with SQLite
+    /// 3.54.0.
+    private static func group(_ native: String, _ text: Lookup) -> String {
+        switch native {
+        case "LEFT", "LEFT-MOST SUBQUERY": return text("First part")
+        case "RIGHT": return text("Second part")
+        case "SETUP": return text("Rows to start with")
+        case "RECURSIVE STEP": return text("Repeats until no new rows come")
+        case "COMPOUND QUERY": return text("Combines several queries")
+        case "UNION ALL": return text("Adds the rows of another query")
+        case "UNION USING TEMP B-TREE": return text("Adds the new rows of another query")
+        case "INTERSECT USING TEMP B-TREE": return text("Keeps rows that another query has too")
+        case "EXCEPT USING TEMP B-TREE": return text("Removes rows that another query has")
+        case "MULTI-INDEX OR": return text("Combines several index searches")
+        case "CREATE BLOOM FILTER": return text("Builds a filter that skips lookups")
+        default: break
+        }
+        let isAgain = native.hasPrefix("CORRELATED ")
+        if native.contains("SCALAR SUBQUERY ") {
+            return isAgain ? text("Works out a value again for each row") : text("Works out a value once")
+        }
+        if native.hasPrefix("REUSE ") { return text("Uses a result again") }
+        if native.contains("LIST SUBQUERY ") {
+            return isAgain ? text("Builds a list again for each row") : text("Builds a list once")
+        }
+        if native.hasPrefix("MERGE (") { return text("Merges two sorted results") }
+        if native.hasPrefix("RIGHT-JOIN ") { return text("Adds the rows without a match") }
+        return native.hasPrefix("INDEX ") ? text("One of the searches") : ""
     }
 }

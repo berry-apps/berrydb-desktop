@@ -7,18 +7,16 @@ import Foundation
 final class PlanOutline: Sendable {
     final class Item: Sendable {
         let text: PlanStepText
-        let nativeName: String
         let children: [Item]
 
-        init(text: PlanStepText, nativeName: String, children: [Item]) {
+        init(text: PlanStepText, children: [Item]) {
             self.text = text
-            self.nativeName = nativeName
             self.children = children
         }
 
         /// The row as one sentence for VoiceOver.
         var spokenText: String {
-            [text.step, text.target, text.reading].filter { !$0.isEmpty }.joined(separator: ", ")
+            [text.action, text.target, text.native].filter { !$0.isEmpty }.joined(separator: ", ")
         }
     }
 
@@ -41,8 +39,7 @@ final class PlanOutline: Sendable {
         for step in steps.reversed() {
             let isReadTwice = step.object.map { (names[$0.name.lowercased()]?.count ?? 0) > 1 } ?? false
             let item = Item(
-                text: PlanStepText(step, showsAlias: isReadTwice), nativeName: step.nativeName,
-                children: children[step.id].reversed()
+                text: PlanStepText(step, showsAlias: isReadTwice), children: children[step.id].reversed()
             )
             children[step.id] = []
             items.append(item)
