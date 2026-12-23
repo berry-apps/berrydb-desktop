@@ -134,11 +134,10 @@ private struct AcknowledgementDetail: View {
                     .accessibilityAddTraits(.isHeader)
                 facts
                 Divider()
+                // No spinner until they are read: that takes a few
+                // milliseconds, and it would flash at every row.
                 if let texts {
                     ForEach(texts.indices, id: \.self) { text(texts[$0]) }
-                } else {
-                    ProgressView(L("Loading…"))
-                        .frame(maxWidth: .infinity)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
