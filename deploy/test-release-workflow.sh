@@ -174,7 +174,7 @@ check("ci.yml checks the notices in the App Store bundle it builds",
       app_store_build && bundle_notices && app_store_build < bundle_notices, [app_store_build, bundle_notices].inspect)
 check("check-size.sh runs the same notices gate",
       File.read(File.join(root, "scripts/check-size.sh")).include?('sh "$(dirname "$0")/check-bundle-notices.sh" "$APP"'), "")
-%w[THIRD-PARTY-NOTICES.md deploy/third-party-notices/** scripts/check-third-party-notices.sh scripts/check-bundle-notices.sh scripts/make_app.sh].each do |path|
+%w[THIRD-PARTY-NOTICES.md deploy/third-party-notices/** deploy/third-party/** scripts/third-party/** scripts/check-third-party-notices.sh scripts/check-bundle-notices.sh scripts/make_app.sh].each do |path|
   check("ci.yml pull_request paths include #{path}", ci_triggers.fetch("pull_request").fetch("paths").include?(path), "")
 end
 pins_checked = ci_steps.index { |s| s["run"].to_s.strip == "scripts/check-resolved-pins.sh" }
@@ -184,11 +184,20 @@ check("ci.yml compares the license texts with the packages after resolving them,
         license_texts["run"].to_s.include?("git show HEAD:Package.resolved") &&
         license_texts["run"].to_s.include?("--checkouts .build/checkouts"),
       license_texts.inspect)
+check("ci.yml compares the generator's records with the same packages",
+      license_texts && license_texts["run"].to_s.include?("scripts/third-party/generate-notices.py --check"), license_texts.inspect)
+["deploy/release.sh", "deploy/app-store.sh"].each do |path|
+  lines = File.readlines(File.join(root, path)).map(&:strip)
+  notices = lines.index { |l| l.start_with?("python3 -I scripts/third-party/generate-notices.py --check") }
+  built = lines.index { |l| l.start_with?("swift build") }
+  check("#{path} checks the notices before it builds, and so before it signs", notices && built && notices < built, [notices, built].inspect)
+end
 sources = YAML.load_file(File.join(root, ".github/workflows/dependency-sources.yml"))
 sources_triggers = sources["on"] || sources[true]
 sources_lines = sources.fetch("jobs").values.flat_map { |j| j.fetch("steps", []) }.flat_map { |s| s["run"].to_s.lines.map(&:strip) }
 check("dependency-sources.yml runs the notices check and its tests",
-      sources_lines.include?("scripts/check-third-party-notices.sh") && sources_lines.include?("scripts/test-check-third-party-notices.sh"),
+      ["scripts/check-third-party-notices.sh", "scripts/test-check-third-party-notices.sh", "python3 -I scripts/third-party/generate-notices.py --check",
+       "python3 -I scripts/third-party/test_generate_notices.py"].all? { |line| sources_lines.include?(line) },
       sources_lines.inspect)
 check("dependency-sources.yml has no path filter",
       %w[push pull_request].none? { |event| sources_triggers.fetch(event, {}).to_h.key?("paths") }, sources_triggers.inspect)

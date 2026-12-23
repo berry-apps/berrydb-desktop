@@ -1,0 +1,1236 @@
+{
+  "description": "What has to be known about each third-party component and cannot be read from it. scripts/third-party/generate-notices.py reads it; the header of that script explains the workflow.",
+  "terms": [
+    {
+      "spdx": "MIT",
+      "sha256": "56959050891f7b737ac4e803051170c7197f02df73d80bd9a78d968e305bf558",
+      "seenIn": "eventsource LICENSE.md"
+    },
+    {
+      "spdx": "MIT AND BSD-2-Clause AND Zlib",
+      "sha256": "bacd21b3114c9caacda63fc961913d10bd9154454b10c55df34f6a876ac907c8",
+      "seenIn": "sparkle LICENSE"
+    },
+    {
+      "spdx": "Apache-2.0 WITH Swift-exception",
+      "sha256": "9411895e56094f4e592c4316a62c34f3c5f189aa8580b1b49dc572168eec8b8c",
+      "seenIn": "swift-algorithms LICENSE.txt"
+    },
+    {
+      "spdx": "Apache-2.0",
+      "sha256": "948703bcf1cb4a2dafd21676dd01e40a58fe21bd9b425c000b9070eccb441092",
+      "seenIn": "swift-asn1 LICENSE.txt"
+    },
+    {
+      "spdx": "Apache-2.0 AND MIT",
+      "sha256": "5434e0a29eddbf9ddcebe4791539c95f2f22e1552dba26cab2abf8a60a97c745",
+      "seenIn": "swift-sdk LICENSE"
+    },
+    {
+      "spdx": "Apache-2.0",
+      "sha256": "8ae9c9fff45cdba06ee29a5d6345209eef707a4d8fd08194c51fd2a66a8a1315",
+      "seenIn": "BoringSSL LICENSE; its last part is for test code that is not in the library"
+    },
+    {
+      "spdx": "Apache-2.0",
+      "sha256": "92b03aa73fe722e35ef5c42f29f50b4b59d29c1155679142ac31708c29530802",
+      "seenIn": "fiat-crypto"
+    },
+    {
+      "spdx": "MIT",
+      "sha256": "83a2e579dd12b4973c2d1b83729c632713a70ead438cd17f0b69836c527604dc",
+      "seenIn": "llhttp"
+    },
+    {
+      "spdx": "BSD-3-Clause",
+      "sha256": "7741c900c470c639dbe9128ea5d3c6ae2eae153edcdaa11003e5faa81e98d8c6",
+      "seenIn": "FreeBSD sha1.c"
+    },
+    {
+      "spdx": "OpenSSL AND ISC",
+      "sha256": "dee0a7a8af44bde97172aa732cb8761ed491cfa527fd80623de4d43cb1394ab3",
+      "seenIn": "BoringSSL LICENSE before its move to Apache-2.0; the SPDX OpenSSL license includes the SSLeay one"
+    },
+    {
+      "spdx": "MIT",
+      "sha256": "3f09d02484f113b2c62e50a18f8a187380d0d786969418e3ef37fb9240dd9b30",
+      "seenIn": "fiat-crypto before its move to Apache-2.0"
+    },
+    {
+      "spdx": "BSD-3-Clause",
+      "sha256": "9309f8ac35668b4eb01aa1ad0313ceab242959c972922a63aae9be7fde30522d",
+      "seenIn": "crc16"
+    }
+  ],
+  "packages": {
+    "eventsource": {
+      "name": "EventSource",
+      "location": "https://github.com/mattt/eventsource",
+      "reviewed": []
+    },
+    "grdb.swift": {
+      "name": "GRDB.swift",
+      "location": "https://github.com/groue/GRDB.swift",
+      "ignored": {
+        "SQLiteCustom": {
+          "reason": "Sources of a custom SQLite build, which no target of the package compiles; BerryDB links the SQLite of macOS.",
+          "packageManifest": {
+            "mentions": "SQLiteCustom",
+            "lines": []
+          }
+        }
+      },
+      "contains": [
+        {
+          "id": "rails-inflections",
+          "name": "Inflection rules of Rails Active Support",
+          "url": "https://github.com/rails/rails",
+          "paths": [
+            "GRDB/Utils/Inflections+English.swift"
+          ],
+          "revision": {
+            "file": "GRDB/Utils/Inflections+English.swift",
+            "pattern": "github\\.com/rails/rails/blob/([0-9a-f]{40})/"
+          },
+          "texts": [
+            {
+              "file": "GRDB/Utils/Inflections+English.swift",
+              "excerpt": {
+                "from": "David Heinemeier Hansson",
+                "to": "WITH THE SOFTWARE OR THE USE"
+              }
+            }
+          ]
+        },
+        {
+          "id": "swift-stdlib",
+          "name": "Parts of the Swift standard library",
+          "url": "https://github.com/swiftlang/swift",
+          "paths": [
+            "GRDB/Core/Cursor.swift"
+          ],
+          "evidence": [
+            {
+              "file": "GRDB/Core/Cursor.swift",
+              "text": "Parts of this file are derived from the Swift.org open source project"
+            }
+          ],
+          "copyright": [
+            {
+              "headers": "Apple Inc. and the Swift project authors"
+            }
+          ],
+          "textsOf": "swift-algorithms"
+        },
+        {
+          "id": "corelibs-foundation",
+          "name": "Snake case key conversion of swift-corelibs-foundation",
+          "url": "https://github.com/apple/swift-corelibs-foundation",
+          "paths": [
+            "GRDB/Record/EncodableRecord.swift",
+            "GRDB/Record/FetchableRecord.swift"
+          ],
+          "revision": {
+            "file": "GRDB/Record/EncodableRecord.swift",
+            "pattern": "github\\.com/apple/swift-corelibs-foundation/blob/([0-9a-f]{40})/"
+          },
+          "evidence": [
+            {
+              "file": "GRDB/Record/FetchableRecord.swift",
+              "text": "This function is part of the Swift.org open source project"
+            }
+          ],
+          "copyright": [
+            {
+              "headers": "Apple Inc. and the Swift project authors"
+            }
+          ],
+          "textsOf": "swift-algorithms"
+        }
+      ],
+      "reviewed": [
+        "Apple Inc. and the Swift project authors",
+        "David Heinemeier Hansson",
+        "Gwendal Roué",
+        "github.com/apple/swift-corelibs-foundation",
+        "github.com/groue/GRDB.swift",
+        "github.com/rails/rails"
+      ]
+    },
+    "mysql-nio": {
+      "name": "MySQLNIO",
+      "location": "https://github.com/vapor/mysql-nio",
+      "reviewed": []
+    },
+    "postgres-nio": {
+      "name": "PostgresNIO",
+      "location": "https://github.com/vapor/postgres-nio",
+      "contains": [
+        {
+          "id": "nio-lock",
+          "name": "NIOLock.swift and NIOLockedValueBox.swift from SwiftNIO",
+          "url": "https://github.com/apple/swift-nio",
+          "paths": [
+            "Sources/ConnectionPoolModule/NIOLock.swift",
+            "Sources/ConnectionPoolModule/NIOLockedValueBox.swift"
+          ],
+          "evidence": [
+            {
+              "file": "Sources/ConnectionPoolModule/NIOLock.swift",
+              "text": "This source file is part of the SwiftNIO open source project"
+            },
+            {
+              "file": "Sources/ConnectionPoolModule/NIOLockedValueBox.swift",
+              "text": "This source file is part of the SwiftNIO open source project"
+            }
+          ],
+          "copyright": [
+            {
+              "headers": "Apple Inc. and the SwiftNIO project authors"
+            }
+          ],
+          "textsOf": "swift-nio"
+        }
+      ],
+      "reviewed": [
+        "Apple Inc. and the SwiftNIO project authors",
+        "github.com/postgres/postgres"
+      ]
+    },
+    "sparkle": {
+      "name": "Sparkle",
+      "location": "https://github.com/sparkle-project/Sparkle",
+      "variants": [
+        "developer-id"
+      ],
+      "linkage": "dynamic",
+      "repeatedInLicense": [
+        "Vendor/ed25519-sparkle/license.txt"
+      ],
+      "copyrightNotes": {
+        "Colin Percival": "bsdiff",
+        "Yuta Mori": "sais-lite",
+        "Orson Peters": "portable Ed25519",
+        "Mark Hamlin": "SUSignatureVerifier.m"
+      },
+      "licenseNote": "its LICENSE includes the licenses of the bsdiff, sais-lite, Ed25519 and SUSignatureVerifier.m code it bundles",
+      "reviewed": [
+        "Andy Matuschak",
+        "Big Nerd Ranch. Licensed under MIT",
+        "Colin Percival",
+        "Dragon Systems Software Limited",
+        "Elgato Systems GmbH",
+        "Mark Hamlin. Licensed under BSD",
+        "Mark Rowe",
+        "Sparkle Project",
+        "Yuta Mori",
+        "zgcoder"
+      ]
+    },
+    "swift-algorithms": {
+      "name": "Swift Algorithms",
+      "location": "https://github.com/apple/swift-algorithms",
+      "copyright": [
+        {
+          "headers": "Apple Inc. and the Swift project authors"
+        }
+      ],
+      "reviewed": [
+        "Apple Inc. and the Swift project authors"
+      ]
+    },
+    "swift-asn1": {
+      "name": "SwiftASN1",
+      "location": "https://github.com/apple/swift-asn1",
+      "reviewed": [
+        "Apple Inc. and the SwiftASN1 project authors",
+        "github.com/apple/swift",
+        "github.com/apple/swift-algorithms"
+      ]
+    },
+    "swift-async-algorithms": {
+      "name": "Swift Async Algorithms",
+      "location": "https://github.com/apple/swift-async-algorithms",
+      "copyright": [
+        {
+          "headers": "Apple Inc. and the Swift project authors"
+        }
+      ],
+      "contains": [
+        {
+          "id": "tiny-array",
+          "name": "_TinyArray.swift derived from SwiftCertificates",
+          "url": "https://github.com/apple/swift-certificates",
+          "paths": [
+            "Sources/AsyncAlgorithms/Internal/_TinyArray.swift"
+          ],
+          "evidence": [
+            {
+              "file": "Sources/AsyncAlgorithms/Internal/_TinyArray.swift",
+              "text": "This source file is part of the SwiftCertificates open source project"
+            }
+          ],
+          "copyright": [
+            {
+              "headers": "Apple Inc. and the SwiftCertificates project authors"
+            }
+          ],
+          "textsOf": "swift-nio",
+          "textRoles": [
+            "license"
+          ]
+        }
+      ],
+      "reviewed": [
+        "Apple Inc. and the Swift project authors",
+        "Apple Inc. and the SwiftCertificates project authors",
+        "github.com/apple/swift"
+      ]
+    },
+    "swift-atomics": {
+      "name": "Swift Atomics",
+      "location": "https://github.com/apple/swift-atomics",
+      "copyright": [
+        {
+          "headers": "Apple Inc. and the Swift project authors"
+        }
+      ],
+      "reviewed": [
+        "Apple Inc. and the Swift project authors"
+      ]
+    },
+    "swift-collections": {
+      "name": "Swift Collections",
+      "location": "https://github.com/apple/swift-collections",
+      "copyright": [
+        {
+          "headers": "Apple Inc. and the Swift project authors"
+        }
+      ],
+      "reviewed": [
+        "Apple Inc. and the Swift project authors"
+      ]
+    },
+    "swift-configuration": {
+      "name": "Swift Configuration",
+      "location": "https://github.com/apple/swift-configuration",
+      "contains": [
+        {
+          "id": "combine-latest",
+          "name": "Combine-latest sequence derived from Swift Async Algorithms",
+          "url": "https://github.com/apple/swift-async-algorithms",
+          "paths": [
+            "Sources/Configuration/Utilities/AsyncAlgos"
+          ],
+          "evidence": [
+            {
+              "file": "Sources/Configuration/Utilities/AsyncAlgos/AsyncCombineLatestManySequence.swift",
+              "text": "This source file is part of the Swift Async Algorithms open source project"
+            }
+          ],
+          "copyright": [
+            {
+              "headers": "Apple Inc. and the Swift project authors"
+            }
+          ],
+          "textsOf": "swift-async-algorithms"
+        }
+      ],
+      "reviewed": [
+        "Apple Inc. and the Swift project authors",
+        "Apple Inc. and the SwiftConfiguration project authors"
+      ]
+    },
+    "swift-crypto": {
+      "name": "Swift Crypto",
+      "location": "https://github.com/apple/swift-crypto",
+      "ignored": {
+        "Sources/CXKCP": {
+          "reason": "XKCP, read at swift-crypto 5.2.0. Only the Crypto target depends on it, under a condition that names Linux, Android, Windows, WASI, OpenBSD and FreeBSD, and imports it only where CryptoKit is missing. The README of swift-crypto says CryptoExtras brings it to every platform; Package.swift does not.",
+          "packageManifest": {
+            "mentions": "CXKCP",
+            "lines": [
+              "name: \"CXKCP\",",
+              "name: \"CXKCPShims\",",
+              "dependencies: [\"CXKCP\"],",
+              ".target(name: \"CXKCP\", condition: .when(platforms: nonDarwinPlatforms)),",
+              ".target(name: \"CXKCPShims\", condition: .when(platforms: nonDarwinPlatforms)),",
+              ".testTarget(name: \"CXKCPTests\", dependencies: [\"CXKCP\"]),"
+            ]
+          }
+        },
+        "Sources/Crypto/vendored-sources.txt": {
+          "reason": "Read at swift-crypto 5.2.0: a list of paths in the package itself. Every listed source file present carries swift-crypto's own Apache-2.0 header."
+        }
+      },
+      "contains": [
+        {
+          "id": "boringssl",
+          "name": "BoringSSL",
+          "url": "https://boringssl.googlesource.com/boringssl",
+          "paths": [
+            "Sources/CCryptoBoringSSL"
+          ],
+          "headersNotRead": true,
+          "revision": {
+            "file": "Sources/CCryptoBoringSSL/hash.txt",
+            "pattern": "at revision ([0-9a-f]{40})"
+          },
+          "copyright": [
+            {
+              "oneOf": [
+                {
+                  "line": "Copyright The OpenSSL Project Authors",
+                  "pattern": "Copyright [\\d-]+ The OpenSSL Project Authors"
+                },
+                {
+                  "line": "Copyright The BoringSSL Authors",
+                  "pattern": "Copyright \\d+ The BoringSSL Authors"
+                },
+                "Copyright (c) 1998-2011 The OpenSSL Project",
+                "Copyright (C) 1995-1998 Eric Young (eay@cryptsoft.com)",
+                "Copyright 2015-2020 the fiat-crypto authors",
+                "Copyright (c) 2015-2020 the fiat-crypto authors"
+              ]
+            }
+          ],
+          "texts": [
+            {
+              "file": "LICENSE",
+              "url": "https://boringssl.googlesource.com/boringssl/+/{revision}/LICENSE?format=TEXT",
+              "base64": true
+            },
+            {
+              "file": "third_party/fiat/LICENSE",
+              "url": "https://boringssl.googlesource.com/boringssl/+/{revision}/third_party/fiat/LICENSE?format=TEXT",
+              "base64": true
+            }
+          ]
+        }
+      ],
+      "reviewed": [
+        "Apple Inc. and the SwiftCrypto project authors",
+        "Apple Inc. and the SwiftNIO project authors"
+      ]
+    },
+    "swift-distributed-tracing": {
+      "name": "Swift Distributed Tracing",
+      "location": "https://github.com/apple/swift-distributed-tracing",
+      "copyright": [
+        {
+          "headers": "Apple Inc. and the Swift Distributed Tracing project authors"
+        }
+      ],
+      "contains": [
+        {
+          "id": "locks",
+          "name": "Lock implementation derived from SwiftNIO",
+          "url": "https://github.com/apple/swift-nio",
+          "paths": [
+            "Sources/Instrumentation/Locks.swift"
+          ],
+          "evidence": [
+            {
+              "file": "Sources/Instrumentation/Locks.swift",
+              "text": "This source file is part of the SwiftNIO open source project"
+            }
+          ],
+          "copyright": [
+            {
+              "headers": "Apple Inc. and the SwiftNIO project authors"
+            }
+          ],
+          "textsOf": "swift-nio"
+        }
+      ],
+      "reviewed": [
+        "Apple Inc. and the Swift Distributed Tracing project authors",
+        "Apple Inc. and the SwiftNIO project authors",
+        "github.com/open-telemetry/opentelemetry-specification"
+      ]
+    },
+    "swift-log": {
+      "name": "Swift Log",
+      "location": "https://github.com/apple/swift-log",
+      "reviewed": [
+        "Apple Inc. and the Swift Logging API project authors",
+        "Apple Inc. and the SwiftNIO project authors"
+      ]
+    },
+    "swift-metrics": {
+      "name": "Swift Metrics",
+      "location": "https://github.com/apple/swift-metrics",
+      "reviewed": [
+        "Apple Inc. and the Swift Cluster Membership project authors",
+        "Apple Inc. and the Swift Metrics API project authors",
+        "Apple Inc. and the SwiftNIO project authors"
+      ]
+    },
+    "swift-nio": {
+      "name": "SwiftNIO",
+      "location": "https://github.com/apple/swift-nio",
+      "contains": [
+        {
+          "id": "llhttp",
+          "name": "llhttp",
+          "url": "https://github.com/nodejs/llhttp",
+          "paths": [
+            "Sources/CNIOLLHTTP"
+          ],
+          "version": {
+            "file": "Sources/CNIOLLHTTP/include/c_nio_llhttp.h",
+            "pattern": "LLHTTP_VERSION_MAJOR (\\d+)\\s.*?LLHTTP_VERSION_MINOR (\\d+)\\s.*?LLHTTP_VERSION_PATCH (\\d+)\\s"
+          },
+          "texts": [
+            {
+              "file": "Sources/CNIOLLHTTP/LICENSE"
+            }
+          ]
+        },
+        {
+          "id": "freebsd-sha1",
+          "name": "sha1.c and sha1.h from FreeBSD",
+          "url": "https://github.com/freebsd/freebsd-src",
+          "paths": [
+            "Sources/CNIOSHA1"
+          ],
+          "evidence": [
+            {
+              "file": "Sources/CNIOSHA1/c_nio_sha1.c",
+              "text": "$KAME: sha1.c"
+            }
+          ],
+          "texts": [
+            {
+              "file": "Sources/CNIOSHA1/c_nio_sha1.c",
+              "excerpt": {
+                "from": "SPDX-License-Identifier",
+                "to": "SUCH DAMAGE"
+              }
+            }
+          ]
+        },
+        {
+          "id": "ushet",
+          "name": "cpp_magic.h from uSHET",
+          "url": "https://github.com/18sg/uSHET",
+          "paths": [
+            "Sources/CNIOAtomics/src/cpp_magic.h"
+          ],
+          "revision": {
+            "file": "Sources/CNIOAtomics/src/cpp_magic.h",
+            "pattern": "github\\.com/18sg/uSHET/blob/([0-9a-f]{40})/"
+          },
+          "texts": [
+            {
+              "file": "LICENSE, the section for the uSHET Library",
+              "url": "https://raw.githubusercontent.com/18sg/uSHET/{revision}/LICENSE",
+              "excerpt": {
+                "from": "Thomas Nixon",
+                "to": "THE SOFTWARE."
+              }
+            }
+          ]
+        }
+      ],
+      "reviewed": [
+        "Apple Inc. and the AsyncHTTPClient project authors",
+        "Apple Inc. and the Swift System project authors",
+        "Apple Inc. and the Swift project authors",
+        "Apple Inc. and the SwiftCertificates project authors",
+        "Apple Inc. and the SwiftNIO project authors",
+        "and WIDE Project",
+        "github.com/18sg/uSHET",
+        "github.com/apple/swift"
+      ]
+    },
+    "swift-nio-ssh": {
+      "name": "SwiftNIO SSH",
+      "location": "https://github.com/quangtaned/swift-nio-ssh",
+      "upstream": "https://github.com/apple/swift-nio-ssh",
+      "copyright": [
+        {
+          "headers": "Apple Inc. and the SwiftNIO project authors"
+        }
+      ],
+      "reviewed": [
+        "Apple Inc. and the SwiftNIO project authors"
+      ]
+    },
+    "swift-nio-ssl": {
+      "name": "SwiftNIO SSL",
+      "location": "https://github.com/apple/swift-nio-ssl",
+      "contains": [
+        {
+          "id": "boringssl",
+          "name": "BoringSSL",
+          "url": "https://boringssl.googlesource.com/boringssl",
+          "paths": [
+            "Sources/CNIOBoringSSL"
+          ],
+          "headersNotRead": true,
+          "revision": {
+            "file": "Sources/CNIOBoringSSL/hash.txt",
+            "pattern": "at revision ([0-9a-f]{40})"
+          },
+          "copyright": [
+            {
+              "oneOf": [
+                {
+                  "line": "Copyright The OpenSSL Project Authors",
+                  "pattern": "Copyright [\\d-]+ The OpenSSL Project Authors"
+                },
+                {
+                  "line": "Copyright The BoringSSL Authors",
+                  "pattern": "Copyright \\d+ The BoringSSL Authors"
+                },
+                "Copyright (c) 1998-2011 The OpenSSL Project",
+                "Copyright (C) 1995-1998 Eric Young (eay@cryptsoft.com)",
+                "Copyright 2015-2020 the fiat-crypto authors",
+                "Copyright (c) 2015-2020 the fiat-crypto authors"
+              ]
+            }
+          ],
+          "texts": [
+            {
+              "file": "LICENSE",
+              "url": "https://boringssl.googlesource.com/boringssl/+/{revision}/LICENSE?format=TEXT",
+              "base64": true
+            },
+            {
+              "file": "third_party/fiat/LICENSE",
+              "url": "https://boringssl.googlesource.com/boringssl/+/{revision}/third_party/fiat/LICENSE?format=TEXT",
+              "base64": true
+            }
+          ]
+        }
+      ],
+      "reviewed": [
+        "Apple Inc. and the SwiftNIO project authors"
+      ]
+    },
+    "swift-nio-transport-services": {
+      "name": "SwiftNIO Transport Services",
+      "location": "https://github.com/apple/swift-nio-transport-services",
+      "copyright": [
+        {
+          "headers": "Apple Inc. and the SwiftNIO project authors"
+        }
+      ],
+      "reviewed": [
+        "Apple Inc. and the SwiftNIO project authors"
+      ]
+    },
+    "swift-numerics": {
+      "name": "Swift Numerics",
+      "location": "https://github.com/apple/swift-numerics",
+      "copyright": [
+        {
+          "headers": "Apple Inc. and the Swift Numerics project authors"
+        }
+      ],
+      "reviewed": [
+        "Apple Inc. and the Swift Numerics project authors"
+      ]
+    },
+    "swift-sdk": {
+      "name": "Model Context Protocol Swift SDK",
+      "location": "https://github.com/modelcontextprotocol/swift-sdk",
+      "licenseNote": "in transition from MIT, as its LICENSE says; its documentation is CC-BY-4.0",
+      "reviewed": []
+    },
+    "swift-service-context": {
+      "name": "Swift Service Context",
+      "location": "https://github.com/apple/swift-service-context",
+      "reviewed": [
+        "Apple Inc. and the Swift Service Context project authors"
+      ]
+    },
+    "swift-service-lifecycle": {
+      "name": "Swift Service Lifecycle",
+      "location": "https://github.com/swift-server/swift-service-lifecycle",
+      "reviewed": [
+        "Apple Inc. and the SwiftNIO project authors",
+        "Apple Inc. and the SwiftServiceLifecycle project authors"
+      ]
+    },
+    "swift-system": {
+      "name": "Swift System",
+      "location": "https://github.com/apple/swift-system",
+      "copyright": [
+        {
+          "headers": "Apple Inc. and the Swift System project authors"
+        }
+      ],
+      "reviewed": [
+        "Apple Inc. and the Swift System project authors"
+      ]
+    },
+    "valkey-swift": {
+      "name": "Valkey-Swift",
+      "location": "https://github.com/valkey-io/valkey-swift",
+      "copyright": [
+        "Copyright 2025 The valkey-swift Project"
+      ],
+      "contains": [
+        {
+          "id": "crc16",
+          "name": "crc16 by Georges Menie, in the Redis coding style",
+          "url": "https://redis.io/docs/reference/cluster-spec/#appendix-a-crc16-reference-implementation-in-ansi-c",
+          "paths": [
+            "Sources/Valkey/Cluster/HashSlot.swift"
+          ],
+          "texts": [
+            {
+              "file": "Sources/Valkey/Cluster/HashSlot.swift",
+              "excerpt": {
+                "from": "Copyright 2001-2010 Georges Menie",
+                "to": "SUCH DAMAGE"
+              }
+            }
+          ]
+        },
+        {
+          "id": "redistack",
+          "name": "Hash slot and RESP3 code derived from RediStack",
+          "url": "https://github.com/swift-server/RediStack",
+          "paths": [
+            "Sources/Valkey"
+          ],
+          "revision": {
+            "file": "Sources/Valkey/Cluster/HashSlot.swift",
+            "pattern": "github\\.com/swift-server/RediStack/blob/([0-9a-f]{40})/"
+          },
+          "evidence": [
+            {
+              "file": "Notice.txt",
+              "text": "It contains a derivation of RediStack's 'RedisHashSlot.swift' and RESP3 implementation."
+            }
+          ],
+          "copyright": [
+            {
+              "headers": "the RediStack project authors"
+            },
+            "Copyright 2019 The RediStack Project"
+          ],
+          "spdx": "Apache-2.0",
+          "spdxReason": "The SPDX-License-Identifier in the header of HashSlot.swift and the Notice.txt of valkey-swift both state it.",
+          "texts": [
+            {
+              "file": "NOTICE.txt",
+              "role": "notice",
+              "url": "https://raw.githubusercontent.com/swift-server/RediStack/{revision}/NOTICE.txt"
+            }
+          ],
+          "textsOf": "swift-nio",
+          "textRoles": [
+            "license"
+          ]
+        },
+        {
+          "id": "hummingbird",
+          "name": "SplitStringSequences.swift adapted from Hummingbird",
+          "url": "https://github.com/hummingbird-project/hummingbird",
+          "paths": [
+            "Sources/Valkey/Utils/SplitStringSequences.swift"
+          ],
+          "revision": "814c496c25132e2f0a892c404ed90740f45cc154",
+          "revisionReason": "valkey-swift names no commit; this is the last change to the adapted file before valkey-swift adapted it.",
+          "evidence": [
+            {
+              "file": "Sources/Valkey/Utils/SplitStringSequences.swift",
+              "text": "This implementation is adapted from Hummingbird"
+            }
+          ],
+          "spdx": "Apache-2.0",
+          "copyright": [
+            {
+              "line": "Copyright (c) the Hummingbird authors",
+              "reason": "The header of the adapted file in Hummingbird; the copy in valkey-swift does not repeat it."
+            },
+            "texts"
+          ],
+          "spdxReason": "The LICENSE file of Hummingbird is the Apache License 2.0, and its NOTICE.txt states it.",
+          "texts": [
+            {
+              "file": "NOTICE.txt",
+              "role": "notice",
+              "url": "https://raw.githubusercontent.com/hummingbird-project/hummingbird/{revision}/NOTICE.txt"
+            }
+          ],
+          "textsOf": "swift-nio",
+          "textRoles": [
+            "license"
+          ]
+        },
+        {
+          "id": "valkey-glide",
+          "name": "Retry timing and hash slot update logic adopted from valkey-glide",
+          "url": "https://github.com/valkey-io/valkey-glide",
+          "paths": [
+            "Sources/Valkey/ValkeyClientConfiguration.swift",
+            "Sources/Valkey/Cluster/HashSlotShardMap.swift"
+          ],
+          "evidence": [
+            {
+              "file": "Sources/Valkey/ValkeyClientConfiguration.swift",
+              "text": "cluster_clients.rs of valkey-glide"
+            },
+            {
+              "file": "Notice.txt",
+              "text": "This product was influenced by valkey-glide."
+            }
+          ],
+          "spdx": "Apache-2.0",
+          "copyright": [
+            "Copyright 2023 Amazon.com, Inc. or its affiliates"
+          ],
+          "spdxReason": "The Notice.txt of valkey-swift states it for this code.",
+          "texts": [
+            {
+              "file": "NOTICE",
+              "role": "notice",
+              "revision": "38f0093c6484bfe14b06bf68f83d587633de542c",
+              "url": "https://raw.githubusercontent.com/valkey-io/valkey-glide/{revision}/NOTICE",
+              "revisionReason": "valkey-swift names no commit; this is the one that last changed the NOTICE of valkey-glide."
+            }
+          ],
+          "textsOf": "swift-nio",
+          "textRoles": [
+            "license"
+          ]
+        },
+        {
+          "id": "connection-pool",
+          "name": "ConnectionPoolModule of postgres-nio",
+          "url": "https://github.com/vapor/postgres-nio",
+          "paths": [
+            "Sources/ValkeyConnectionPool"
+          ],
+          "evidence": [
+            {
+              "file": "Notice.txt",
+              "text": "This product contains a version of the ConnectionPoolModule from postgres-nio"
+            }
+          ],
+          "textsOf": "postgres-nio",
+          "textRoles": [
+            "license"
+          ],
+          "copyright": []
+        },
+        {
+          "id": "nio-lock",
+          "name": "NIOLock.swift and NIOLockedValueBox.swift from SwiftNIO",
+          "url": "https://github.com/apple/swift-nio",
+          "paths": [
+            "Sources/ValkeyConnectionPool/NIOLock.swift",
+            "Sources/ValkeyConnectionPool/NIOLockedValueBox.swift"
+          ],
+          "evidence": [
+            {
+              "file": "Sources/ValkeyConnectionPool/NIOLock.swift",
+              "text": "This source file is part of the SwiftNIO open source project"
+            },
+            {
+              "file": "Sources/ValkeyConnectionPool/NIOLockedValueBox.swift",
+              "text": "This source file is part of the SwiftNIO open source project"
+            }
+          ],
+          "copyright": [
+            {
+              "headers": "Apple Inc. and the SwiftNIO project authors"
+            }
+          ],
+          "textsOf": "swift-nio"
+        }
+      ],
+      "reviewed": [
+        "Apple Inc. and the SwiftNIO project authors",
+        "Georges Menie (www.menie.org)",
+        "Salvatore Sanfilippo (adapted to Redis coding style)",
+        "github.com/hummingbird-project/hummingbird",
+        "github.com/swift-server/RediStack",
+        "github.com/swiftlang/swift",
+        "the RediStack project authors",
+        "the valkey-swift project authors"
+      ]
+    }
+  },
+  "native": {
+    "freetds": {
+      "name": "FreeTDS (libsybdb)",
+      "kind": "c-library",
+      "linkage": "dynamic",
+      "embeddedAs": "freetds",
+      "version": {
+        "file": "deploy/freetds-version.txt",
+        "pattern": "^(\\d+(?:\\.\\d+)+)\\b"
+      },
+      "reviewed": "1.6.5",
+      "spdx": "LGPL-2.0-or-later AND MIT",
+      "url": "https://www.freetds.org/",
+      "copyright": [
+        "Copyright (C) 1998-2005 Brian Bruns",
+        "Copyright (C) 2006-2015 Frediano Ziglio",
+        "Copyright (c) 2008-2010 Bjoern Hoehrmann (the UTF-8 decoder)"
+      ],
+      "texts": [
+        {
+          "role": "license",
+          "file": "deploy/third-party-notices/LGPL-2.1.txt",
+          "resourceName": "LGPL-2.1.txt"
+        },
+        {
+          "role": "notice",
+          "file": "deploy/third-party-notices/NOTICE-FreeTDS.txt",
+          "resourceName": "NOTICE-FreeTDS.txt"
+        }
+      ],
+      "sourceOffer": "https://www.freetds.org/files/stable/freetds-{version}.tar.bz2"
+    },
+    "openssl": {
+      "name": "OpenSSL (libssl, libcrypto)",
+      "kind": "c-library",
+      "linkage": "dynamic",
+      "embeddedAs": "openssl",
+      "version": {
+        "file": "deploy/openssl-version.txt",
+        "pattern": "^(\\d+(?:\\.\\d+)+)\\b"
+      },
+      "reviewed": "4.1.1",
+      "spdx": "Apache-2.0 AND BSD-3-Clause",
+      "url": "https://www.openssl.org/",
+      "copyright": [
+        "Copyright (c) 1998-2026 The OpenSSL Project Authors",
+        "Copyright (c) 1995-1998 Eric A. Young, Tim J. Hudson",
+        "Copyright (c) 2025 Iakov Polyak and Copyright (c) 2006 CRYPTOGAMS (poly1305-armv9-sve2.pl)"
+      ],
+      "texts": [
+        {
+          "role": "license",
+          "file": "deploy/third-party-notices/LICENSE-OpenSSL.txt",
+          "resourceName": "NOTICE-OpenSSL.txt"
+        },
+        {
+          "role": "notice",
+          "file": "deploy/third-party-notices/NOTICE-OpenSSL-CRYPTOGAMS.txt"
+        }
+      ]
+    },
+    "postgresql": {
+      "name": "PostgreSQL client tools (libpq, psql, pg_restore)",
+      "kind": "c-library",
+      "linkage": "dynamic",
+      "version": {
+        "file": "deploy/postgresql-version.txt",
+        "pattern": "^(\\d+(?:\\.\\d+)+)\\b"
+      },
+      "reviewed": "19.0",
+      "spdx": "PostgreSQL AND BSD-3-Clause AND ISC",
+      "url": "https://www.postgresql.org/",
+      "copyright": [
+        "Copyright (c) 1996-2026 PostgreSQL Global Development Group",
+        "Copyright (c) 1994 The Regents of the University of California"
+      ],
+      "texts": [
+        {
+          "role": "license",
+          "file": "deploy/third-party-notices/LICENSE-PostgreSQL.txt",
+          "resourceName": "LICENSE-PostgreSQL.txt"
+        },
+        {
+          "role": "notice",
+          "file": "deploy/third-party-notices/NOTICE-PostgreSQL.txt"
+        }
+      ]
+    },
+    "lz4": {
+      "name": "LZ4 (liblz4)",
+      "kind": "c-library",
+      "linkage": "dynamic",
+      "version": {
+        "file": "deploy/lz4-version.txt",
+        "pattern": "^(\\d+(?:\\.\\d+)+)\\b"
+      },
+      "reviewed": "1.11.1",
+      "spdx": "BSD-2-Clause",
+      "url": "https://github.com/lz4/lz4",
+      "copyright": [
+        "Copyright (c) 2011-2020 Yann Collet"
+      ],
+      "texts": [
+        {
+          "role": "license",
+          "file": "deploy/third-party-notices/LICENSE-lz4.txt",
+          "resourceName": "LICENSE-lz4.txt"
+        }
+      ]
+    },
+    "zstd": {
+      "name": "Zstandard (libzstd)",
+      "kind": "c-library",
+      "linkage": "dynamic",
+      "version": {
+        "file": "deploy/zstd-version.txt",
+        "pattern": "^(\\d+(?:\\.\\d+)+)\\b"
+      },
+      "reviewed": "1.6.0",
+      "spdx": "BSD-3-Clause AND MIT",
+      "url": "https://github.com/meta/zstd",
+      "copyright": [
+        "Copyright (c) Meta Platforms, Inc. and affiliates",
+        "Copyright (c) 2003-2008 Yuta Mori (the suffix array sorter)"
+      ],
+      "texts": [
+        {
+          "role": "license",
+          "file": "deploy/third-party-notices/LICENSE-zstd.txt",
+          "resourceName": "LICENSE-zstd.txt"
+        },
+        {
+          "role": "notice",
+          "file": "deploy/third-party-notices/NOTICE-zstd.txt"
+        }
+      ]
+    },
+    "sqlite-vec": {
+      "name": "sqlite-vec",
+      "kind": "c-library",
+      "linkage": "static",
+      "version": {
+        "file": "deploy/upstreams.json",
+        "pattern": "of release (v\\d+(?:\\.\\d+)+) \\(SHA-256"
+      },
+      "reviewed": "v0.1.9",
+      "spdx": "MIT",
+      "url": "https://github.com/asg017/sqlite-vec",
+      "copyright": [
+        "Copyright (c) 2024 Alex Garcia"
+      ],
+      "texts": [
+        {
+          "role": "license",
+          "file": "Packages/BerryStore/Sources/CSQLiteVec/LICENSE",
+          "bundleName": "LICENSE-sqlite-vec.txt"
+        }
+      ]
+    },
+    "openssh-bcrypt": {
+      "name": "OpenSSH bcrypt_pbkdf and Blowfish",
+      "kind": "c-library",
+      "linkage": "static",
+      "version": {
+        "file": "Packages/BerryTunnel/Sources/CBcryptPBKDF/README.md",
+        "pattern": "^- Tag: `([A-Za-z0-9_.-]+)`"
+      },
+      "revision": {
+        "file": "Packages/BerryTunnel/Sources/CBcryptPBKDF/README.md",
+        "pattern": "^- Tag: .*commit `([0-9a-f]{40})`"
+      },
+      "reviewed": "V_10_6_P2",
+      "spdx": "ISC AND BSD-3-Clause",
+      "url": "https://github.com/openssh/openssh-portable",
+      "copyright": [
+        "Copyright (c) 2013 Ted Unangst (bcrypt_pbkdf.c)",
+        "Copyright (c) 1997 Niels Provos (blowfish.c, blf.h)"
+      ],
+      "texts": [
+        {
+          "role": "license",
+          "file": "deploy/third-party-notices/LICENSE-OpenSSH-bcrypt.txt",
+          "resourceName": "LICENSE-OpenSSH-bcrypt.txt"
+        }
+      ]
+    },
+    "mermaid": {
+      "name": "Mermaid",
+      "kind": "asset",
+      "linkage": "asset",
+      "version": {
+        "file": "Packages/BerryUI/Sources/Resources/mermaid-version.txt",
+        "pattern": "^version (\\S+)$"
+      },
+      "spdx": "MIT",
+      "url": "https://github.com/mermaid-js/mermaid",
+      "copyright": [
+        "Copyright (c) 2014 - 2022 Knut Sveidqvist"
+      ],
+      "texts": [
+        {
+          "role": "license",
+          "file": "deploy/third-party-notices/NOTICE-Mermaid.txt",
+          "resourceName": "NOTICE-Mermaid.txt"
+        }
+      ]
+    }
+  },
+  "mermaid": {
+    "parserVersion": "1.2.1",
+    "packages": {
+      "fastdom": {
+        "licenseIn": {
+          "file": "README.md",
+          "excerpt": {
+            "from": "(The MIT License)",
+            "to": "SOFTWARE OR THE USE OR OTHER DEALINGS"
+          }
+        },
+        "reason": "Its tarball has no license file; the License section of its README holds the text."
+      },
+      "dompurify": {
+        "files": [
+          "LICENSE"
+        ],
+        "copyright": [
+          "(c) Cure53 and other contributors"
+        ],
+        "reason": "Offered under MPL-2.0 or Apache-2.0 and used under Apache-2.0, whose text LICENSE is. The copyright line is the one of its license comment in the bundle."
+      }
+    },
+    "inlined": [
+      {
+        "inside": "roughjs",
+        "readAt": "4.6.6",
+        "packages": [
+          "hachure-fill@0.5.2",
+          "path-data-parser@0.1.0",
+          "points-on-curve@0.2.0",
+          "points-on-path@0.2.1"
+        ],
+        "source": "roughjs ships bundled/rough.esm.js; the versions are the ones Mermaid's lockfile resolves."
+      },
+      {
+        "inside": "@mermaid-js/parser",
+        "packages": [
+          "vscode-uri@3.1.0"
+        ],
+        "source": "The parser chunks hold it through langium, in the webpacked form it ships, so their source maps name no version; the lockfile resolves this one."
+      },
+      {
+        "inside": "vscode-uri",
+        "readAt": "3.1.0",
+        "packages": [
+          "path-browserify@1.0.1"
+        ],
+        "source": "Webpacked into lib/esm/index.mjs; the version is from the lockfile of vscode-uri."
+      },
+      {
+        "inside": "cytoscape",
+        "readAt": "3.34.0",
+        "packages": [
+          "heap@0.2.7",
+          "lodash@4.18.1"
+        ],
+        "source": "Bundled into dist/cytoscape.esm.mjs; the versions are from cytoscape's package-lock.json at v3.34.0."
+      },
+      {
+        "inside": "@upsetjs/venn.js",
+        "readAt": "2.0.0",
+        "packages": [
+          "fmin@0.0.4"
+        ],
+        "source": "Bundled into build/venn.esm.js, with a patch by venn.js."
+      }
+    ],
+    "excluded": [
+      {
+        "packages": [
+          "@types/*",
+          "@chevrotain/types",
+          "@iconify/types"
+        ],
+        "importIsNoCode": true,
+        "reason": "Type declarations only; TypeScript removes the import, and the package has no code to bundle."
+      },
+      {
+        "packages": [
+          "@antfu/install-pkg",
+          "@antfu/utils",
+          "debug",
+          "globals",
+          "kolorist",
+          "local-pkg",
+          "mlly",
+          "pathe",
+          "pkg-types",
+          "confbox",
+          "exsolve",
+          "quansync",
+          "acorn",
+          "ufo",
+          "ms",
+          "package-manager-detector",
+          "tinyexec"
+        ],
+        "reason": "Reached only through the Node loader of @iconify/utils, which reads icon sets from disk; no bundled source imports it."
+      },
+      {
+        "packages": [
+          "@chevrotain/cst-dts-gen"
+        ],
+        "reason": "Writes TypeScript declarations for a grammar at build time; the bundle holds none of its files."
+      },
+      {
+        "packages": [
+          "vscode-languageserver"
+        ],
+        "reason": "The Node server of langium's language tooling, which Mermaid does not use; no bundled source imports it."
+      },
+      {
+        "packages": [
+          "commander",
+          "argparse"
+        ],
+        "reason": "Used only by the command line program of the package that depends on it (d3-dsv, js-yaml, katex); no bundled source imports it."
+      },
+      {
+        "packages": [
+          "iconv-lite",
+          "safer-buffer",
+          "rw"
+        ],
+        "reason": "Used only by d3-dsv's command line programs; no bundled source imports it."
+      },
+      {
+        "packages": [
+          "delaunator",
+          "robust-predicates"
+        ],
+        "reason": "Used by d3-delaunay, of which the bundle holds only the index file, because Mermaid does not use it."
+      },
+      {
+        "packages": [
+          "internmap@1.0.1"
+        ],
+        "importIsNoCode": true,
+        "reason": "Re-exported by d3-array 2.12.1, which only d3-sankey uses, and not for that; the bundle holds internmap 2.0.3 alone."
+      },
+      {
+        "packages": [
+          "strictdom"
+        ],
+        "reason": "Used only by fastdom's optional strict mode (fastdom-strict.js), which the bundle does not include."
+      }
+    ],
+    "credits": [
+      {
+        "inside": "cytoscape",
+        "lines": [
+          "Embeddable Minimum Strictly-Compliant Promises/A+ 1.1.1 Thenable",
+          "Copyright (c) 2013-2014 Ralf S. Engelschall (http://engelschall.com)",
+          "Licensed under The MIT License (http://opensource.org/licenses/MIT)",
+          "",
+          "Event object based on jQuery events, MIT license",
+          "https://jquery.org/license/",
+          "https://tldrlegal.com/license/mit-license",
+          "https://github.com/jquery/jquery/blob/master/src/event.js",
+          "",
+          "Bezier curve function generator. Copyright Gaetan Renaudeau. MIT License: http://en.wikipedia.org/wiki/MIT_License",
+          "",
+          "Runge-Kutta spring physics function generator. Adapted from Framer.js, copyright Koen Bok. MIT License: http://en.wikipedia.org/wiki/MIT_License"
+        ]
+      }
+    ]
+  }
+}

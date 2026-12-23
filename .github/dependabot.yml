@@ -8,7 +8,9 @@
 #
 # A version update can bring in a transitive package that deploy/upstreams.json
 # does not list yet; scripts/check-dependency-sources.sh then fails that pull
-# request until the package and its canonical upstream are added.
+# request until the package and its canonical upstream are added. Every update
+# of a Swift package also needs its third-party notices: run `make notices` on
+# the pull request's branch and commit what it changes.
 version: 2
 updates:
   - package-ecosystem: swift

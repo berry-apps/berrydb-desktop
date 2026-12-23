@@ -45,6 +45,11 @@ need SU_PUBLIC_ED_KEY
 BERRYDB_HELPER_INFO_PLIST="$(scripts/stamp-helper-info-plist.sh "$VERSION" "$BUILD" "$ROOT/.build/helper-info")"
 export BERRYDB_HELPER_INFO_PLIST
 
+echo "▸ Checking the third-party notices…"
+# Fails unless the notices this build packages are complete and are those of
+# the committed pins. scripts/check-size.sh checks the packaged copies.
+python3 -I scripts/third-party/generate-notices.py --check
+
 echo "▸ Checking the package pins…"
 # Fails unless resolving keeps every pin committed in Package.resolved, so the
 # build compiles only the versions the repository pins.

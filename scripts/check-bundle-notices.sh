@@ -2,11 +2,13 @@
 # Fails when a packaged bundle does not carry the third-party notices of the
 # repository it was built from.
 #
-# scripts/make_app.sh copies THIRD-PARTY-NOTICES.md into
-# Contents/Resources/Acknowledgements/ and every licence text it names into
-# licenses/ beside it. MIT, BSD and Apache-2.0 require those notices in every
-# copy of the software, so a bundle without them, or with the notices of an
-# earlier state of the repository, must not ship. Checked here:
+# scripts/make_app.sh has scripts/third-party/generate-notices.py write
+# THIRD-PARTY-NOTICES.md into Contents/Resources/Acknowledgements/, every
+# licence text it names into licenses/ beside it, and an index of the
+# components of the bundle, Acknowledgements.json. MIT, BSD and Apache-2.0
+# require those notices in every copy of the software, so a bundle without
+# them, or with the notices of an earlier state of the repository, must not
+# ship. Checked here:
 #
 #   THIRD-PARTY-NOTICES.md   present and identical to the repository's file.
 #   licenses/<name>          for every deploy/third-party-notices/*.txt,
@@ -21,6 +23,13 @@
 #                            copy in Contents/Resources, which
 #                            scripts/check-size.sh requires; the copy here
 #                            must then be that file.
+#   Acknowledgements.json    lists every component of this variant and no
+#                            other, each with its licence texts in the
+#                            folder: generate-notices.py --check-bundle. An
+#                            app that links Sparkle is the direct download;
+#                            the framework itself is embedded later, by
+#                            deploy/release.sh. FreeTDS and OpenSSL are
+#                            expected when Contents/Frameworks holds them.
 #
 # scripts/check-size.sh runs it on the release and App Store bundles, and CI
 # runs it on the App Store bundle it builds for every pull request. It reads
@@ -90,10 +99,28 @@ else
     problem "missing in the repository: $SQLITE_VEC_LICENSE"
 fi
 
+VARIANT=appstore
+if otool -L "$APP/Contents/MacOS/BerryDB" 2>/dev/null | grep -q 'Sparkle\.framework/'; then
+    VARIANT=developer-id
+fi
+EMBEDDED=""
+for library in "$APP"/Contents/Frameworks/*.dylib; do
+    case "$(basename "$library")" in
+        libsybdb*) EMBEDDED="$EMBEDDED,freetds" ;;
+        libcrypto*) EMBEDDED="$EMBEDDED,openssl" ;;
+    esac
+done
+INDEX_FAIL=0
+python3 -I scripts/third-party/generate-notices.py --check-bundle "$ACK" \
+    --variant "$VARIANT" --embedded "$EMBEDDED" || INDEX_FAIL=1
+
+if [ "$INDEX_FAIL" -ne 0 ] && [ -z "$PROBLEMS" ]; then
+    problem "$IN_BUNDLE/Acknowledgements.json or a file it names, as listed above"
+fi
 if [ -n "$PROBLEMS" ]; then
     echo "FAIL: the bundle does not carry the repository's third-party notices:" >&2
     printf '%s\n' "$PROBLEMS" | sed '/^$/d' >&2
-    echo "  scripts/make_app.sh copies them; package the bundle again from this checkout." >&2
+    echo "  scripts/make_app.sh writes them; package the bundle again from this checkout." >&2
     exit 1
 fi
 echo "OK: third-party notices and licence texts in $IN_BUNDLE"
