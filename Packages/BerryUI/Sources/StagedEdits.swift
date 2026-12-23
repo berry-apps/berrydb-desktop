@@ -140,15 +140,17 @@ enum StagedEdits {
         return notes
     }
 
-    /// What the review says about the rows it saves. The read that looks at a
-    /// row again is described and not listed among the statements: it runs
-    /// only when a statement did not change exactly its one row, and it
+    /// What the review says about the rows it saves. It speaks of edited cells
+    /// alone: a row to delete is found by its key, whatever else it holds now,
+    /// and a change to a cell that was not edited is kept. The read that looks
+    /// at a row again is described and not listed among the statements: it
+    /// runs only when a statement did not change exactly its one row, and it
     /// changes nothing. Nil where the edits are saved one by one, since there
     /// is nothing to look at a row in.
     static func checkExplanation(savesTogether: Bool, bundle: Bundle = berryModuleBundle) -> String? {
         guard savesTogether else { return nil }
         return String(
-            localized: "Nothing is saved if a row was changed or deleted since it was read. To tell, BerryDB may read that row again before it commits.",
+            localized: "Nothing is saved if an edited cell was changed or its row deleted since it was read. To tell, BerryDB may read that row again before it commits.",
             bundle: bundle
         )
     }

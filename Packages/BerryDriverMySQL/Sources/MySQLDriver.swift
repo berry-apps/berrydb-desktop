@@ -145,7 +145,7 @@ public struct MySQLDialect: SQLDialect {
         let isComparable = switch value {
         case .int: ["tinyint", "smallint", "mediumint", "int", "bigint"].contains(type)
         case .decimal: type == "decimal"
-        case .date(let day): type == "date" && ![day.year, day.month, day.day].contains { ($0 ?? 0) == 0 }
+        case .date(let day): type == "date" && Self.hasNoZeroPart(day)
         case .timestamp(let date, _): ["datetime", "timestamp"].contains(type) && ReadValueExactness.isExact(date)
         case .text(let text): Self.comparedTextTypes.contains(type) && ReadValueExactness.isExact(text)
         default: false
@@ -155,6 +155,11 @@ public struct MySQLDialect: SQLDialect {
         guard case .text = value else { return "\(name) = \(rendered)" }
         let introduced = rendered.hasPrefix("_utf8mb4") ? rendered : "_utf8mb4 " + rendered
         return "\(name) = \(introduced) COLLATE utf8mb4_bin"
+    }
+
+    private static func hasNoZeroPart(_ day: DateComponents) -> Bool {
+        let parts: [Int] = [day.year ?? 0, day.month ?? 0, day.day ?? 0]
+        return !parts.contains(0)
     }
 
     private static let comparedTextTypes: Set<String> = [

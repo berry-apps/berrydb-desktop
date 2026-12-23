@@ -1283,7 +1283,7 @@
 "Notices" = "Lưu ý";
 "No notices for these edits." = "Không có lưu ý nào cho các chỉnh sửa này.";
 "Overwritten even if changed since: %@" = "Ghi đè dù đã bị thay đổi: %@";
-"Nothing is saved if a row was changed or deleted since it was read. To tell, BerryDB may read that row again before it commits." = "Không lưu gì nếu có dòng đã bị sửa hoặc xoá từ lúc đọc. Để biết điều đó, BerryDB có thể đọc lại dòng ấy trước khi commit.";
+"Nothing is saved if an edited cell was changed or its row deleted since it was read. To tell, BerryDB may read that row again before it commits." = "Không lưu gì nếu ô được chỉnh sửa đã bị thay đổi hoặc dòng của ô đó đã bị xoá từ lúc đọc. Để biết điều đó, BerryDB có thể đọc lại dòng ấy trước khi commit.";
 "Rows to delete that were already gone: %lld." = "Số dòng cần xoá nhưng đã không còn từ trước: %lld.";
 "new row" = "dòng mới";
 "Not saved: the row \"%@\" in \"%@\" was changed since it was read. %@. It now shows the current values. Review your changes again to save over them." = "Chưa lưu: dòng \"%1$@\" trong \"%2$@\" đã bị sửa từ lúc đọc. %3$@. Dòng này nay hiện giá trị hiện tại. Xem lại thay đổi lần nữa để lưu đè lên.";
