@@ -151,6 +151,7 @@ MySQL large result on servers
 MySQL login with a password longer than the nonce
 MySQL password with a backslash
 MySQL read-only connection
+MySQL rows and statements above 16 MB
 MySQL rows read by position
 MySQL statements bounded one by one
 MySQL timestamps in a non-UTC session
