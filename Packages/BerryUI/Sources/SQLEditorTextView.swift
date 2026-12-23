@@ -20,6 +20,8 @@ struct SQLEditorTextView: NSViewRepresentable {
     /// The engine whose rules Format reads the text by; nil while no
     /// connection is open.
     var driver: DriverID?
+    /// Reports after each Format why the text was left alone, or nil.
+    var onFormat: ((SQLFormatter.Refusal?) -> Void)?
  /// One-shot ⌘/ trigger — toggles line comments on the selection.
     var commentToggleRequestID: Int = 0
  /// Completion source: (script, utf16Cursor) → popup rows, already
@@ -163,7 +165,15 @@ struct SQLEditorTextView: NSViewRepresentable {
             let outcome = SQLFormatter.format(
                 textView.string, driver: parent.driver, selection: hasSelection ? selection : nil
             )
-            guard case .formatted(let formatted) = outcome else { return }
+            let formatted: String
+            switch outcome {
+            case .formatted(let text):
+                formatted = text
+                parent.onFormat?(nil)
+            case .unchanged(let refusal):
+                parent.onFormat?(refusal)
+                return
+            }
             let target = hasSelection ? selection : NSRange(location: 0, length: (textView.string as NSString).length)
             let length = (formatted as NSString).length
             if textView.shouldChangeText(in: target, replacementString: formatted) {

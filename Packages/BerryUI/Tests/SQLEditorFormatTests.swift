@@ -13,6 +13,7 @@ struct SQLEditorFormatTests {
     @MainActor
     private final class Editor {
         var text: String
+        private(set) var reports: [SQLFormatter.Refusal?] = []
         let textView = NSTextView()
         private var coordinator: SQLEditorTextView.Coordinator?
 
@@ -23,7 +24,7 @@ struct SQLEditorFormatTests {
             let view = SQLEditorTextView(
                 text: Binding(get: { self.text }, set: { self.text = $0 }),
                 onCursorMove: { _ in }, onRunCurrent: { _ in }, onRunAll: {},
-                driver: driver
+                driver: driver, onFormat: { self.reports.append($0) }
             )
             coordinator = view.makeCoordinator()
             coordinator?.textView = textView
@@ -55,5 +56,27 @@ struct SQLEditorFormatTests {
         editor.format()
         #expect(editor.text == sql)
         #expect(editor.textView.string == sql)
+    }
+
+    @Test func reportsWhyTheTextWasLeftAloneAndThatALaterFormatWorked() {
+        let editor = Editor("select 'a from t", driver: .postgres)
+        editor.format()
+        editor.textView.string = "select 'a' from t"
+        editor.format()
+        #expect(editor.reports == [.unterminated, nil])
+    }
+
+    @Test func everyReasonIsTranslated() throws {
+        func texts(_ language: String) throws -> [String] {
+            let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+            let bundle = try #require(Bundle(path: path))
+            return [.unterminated, .backslash, .meaningWouldChange].map {
+                formatRefusalText($0, driver: .postgres, bundle: bundle)
+            } + [formatRefusalText(.meaningWouldChange, driver: nil, bundle: bundle)]
+        }
+        let english = try texts("en"), vietnamese = try texts("vi")
+        #expect(Set(english).count == 4)
+        #expect(Set(vietnamese).count == 4)
+        #expect(Set(english).isDisjoint(with: vietnamese))
     }
 }

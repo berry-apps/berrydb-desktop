@@ -78,9 +78,11 @@ struct EditorTabView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: document.text) {
+            document.formatRefusal = nil
             warmReferencedColumns()
             schedulePersist()
         }
+        .onChange(of: session?.config.driver) { document.formatRefusal = nil }
         .onDisappear {
             warmTask?.cancel()
             persistTask?.cancel()
@@ -195,6 +197,10 @@ struct EditorTabView: View {
                 }
             )
             Divider()
+            if let refusal = document.formatRefusal {
+                FormatRefusalNotice(refusal: refusal, driver: session?.config.driver) { document.formatRefusal = nil }
+                Divider()
+            }
 
             SQLEditorTextView(
                 text: $document.text,
@@ -206,6 +212,9 @@ struct EditorTabView: View {
                 onRunAll: { runAll() },
                 formatRequestID: document.formatRequestID,
                 driver: session?.config.driver,
+                // The editor formats while SwiftUI updates it, when state
+                // must not change.
+                onFormat: { refusal in DispatchQueue.main.async { document.formatRefusal = refusal } },
                 commentToggleRequestID: document.commentToggleRequestID,
                 completionItems: { script, cursor in
                     let dialect = session?.dialect

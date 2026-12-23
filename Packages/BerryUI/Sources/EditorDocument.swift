@@ -89,6 +89,9 @@ public final class EditorDocument: Identifiable {
     /// pretty-print in place — the view owns the caret/selection, so formatting
     /// there keeps the cursor where it was instead of resetting it.
     public var formatRequestID: Int = 0
+    /// Why the last Format left the text as it was. Shown above the editor
+    /// until the text changes, another Format works or it is closed.
+    var formatRefusal: SQLFormatter.Refusal?
  /// One-shot ⌘/ trigger: the editor view toggles line comments on
     /// the current selection when this changes.
     public var commentToggleRequestID: Int = 0
