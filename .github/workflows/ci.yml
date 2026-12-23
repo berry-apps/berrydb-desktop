@@ -301,10 +301,10 @@ jobs:
         # be compared with the packages' own files; an update that changes
         # one fails here until `make notices` has brought the text up to date.
         # The generator also reads the packages' sources again for code of
-        # other projects. Both take about a second and use no network. The pins come
-        # from the committed Package.resolved: the step above leaves in place
-        # the file SwiftPM wrote, which on this runner's Swift 6.1 adds
-        # packages that are not compiled and does not fetch
+        # other projects. Both take about a second and use no network. The
+        # pins come from the committed Package.resolved: the step above leaves
+        # in place the file SwiftPM wrote, which on this runner's Swift 6.1
+        # adds packages that are not compiled and does not fetch
         # swift-configuration (scripts/check-resolved-pins.sh says why).
         # Whether every component is listed is checked in
         # dependency-sources.yml, which has no path filter.
