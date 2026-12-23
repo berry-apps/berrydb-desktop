@@ -437,6 +437,7 @@
 "BerryDB (metadata)" = "BerryDB (metadata)";
 "BerryDB (monitor)" = "BerryDB (theo dõi tiến trình)";
 "BerryDB (query plans)" = "BerryDB (kế hoạch truy vấn)";
+"BerryDB (diagram)" = "BerryDB (sơ đồ)";
 "BerryDB (AI, read-only)" = "BerryDB (AI, chỉ đọc)";
 "BerryDB (privilege check)" = "BerryDB (kiểm tra quyền)";
 "BerryDB (MCP)" = "BerryDB (MCP)";
@@ -1377,3 +1378,7 @@
 "Not formatted: a backslash outside quotes belongs to a psql command or to COPY data, where line breaks matter. Remove it first." = "Chưa định dạng: dấu gạch chéo ngược ngoài dấu nháy thuộc về lệnh psql hoặc dữ liệu COPY, nơi vị trí xuống dòng có ý nghĩa. Hãy xoá phần đó trước.";
 "Not formatted: the new layout could change what this text does, so it was left as it is." = "Chưa định dạng: bố cục mới có thể làm thay đổi kết quả khi chạy, nên văn bản được giữ nguyên.";
 "Not formatted: database engines read this text in different ways. Connect to a database first." = "Chưa định dạng: các hệ cơ sở dữ liệu đọc văn bản này theo cách khác nhau. Hãy kết nối tới cơ sở dữ liệu trước.";
+"The server did not answer within %lld seconds." = "Server không trả lời trong %lld giây.";
+"The server did not allow reading the database %@: %@" = "Server không cho đọc database %1$@: %2$@";
+"The connection was closed." = "Kết nối đã đóng.";
+"Columns not read" = "Chưa đọc được cột";

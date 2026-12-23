@@ -437,6 +437,7 @@
 "BerryDB (metadata)" = "BerryDB (metadata)";
 "BerryDB (monitor)" = "BerryDB (monitor)";
 "BerryDB (query plans)" = "BerryDB (query plans)";
+"BerryDB (diagram)" = "BerryDB (diagram)";
 "BerryDB (AI, read-only)" = "BerryDB (AI, read-only)";
 "BerryDB (privilege check)" = "BerryDB (privilege check)";
 "BerryDB (MCP)" = "BerryDB (MCP)";
@@ -1377,3 +1378,7 @@
 "Not formatted: a backslash outside quotes belongs to a psql command or to COPY data, where line breaks matter. Remove it first." = "Not formatted: a backslash outside quotes belongs to a psql command or to COPY data, where line breaks matter. Remove it first.";
 "Not formatted: the new layout could change what this text does, so it was left as it is." = "Not formatted: the new layout could change what this text does, so it was left as it is.";
 "Not formatted: database engines read this text in different ways. Connect to a database first." = "Not formatted: database engines read this text in different ways. Connect to a database first.";
+"The server did not answer within %lld seconds." = "The server did not answer within %lld seconds.";
+"The server did not allow reading the database %@: %@" = "The server did not allow reading the database %@: %@";
+"The connection was closed." = "The connection was closed.";
+"Columns not read" = "Columns not read";

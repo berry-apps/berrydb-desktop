@@ -439,6 +439,15 @@ public final class WorkspaceViewModel {
     /// of the transaction's first read
     /// (https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-STATS-VIEWS).
     let monitorConnections = MetadataConnections(purpose: .monitor)
+    /// One connection per open session for its diagrams, apart from the
+    /// catalog connection: a pass holds that one from its first statement to
+    /// its last, and a diagram would open only after it. Replaced by tests.
+    @ObservationIgnored var diagramConnections = MetadataConnections(purpose: .diagram)
+    @ObservationIgnored private(set) lazy var diagramReader = DiagramReader(connections: diagramConnections)
+    /// The readings of the open diagrams.
+    @ObservationIgnored var diagramLoaders: [DiagramLoader] = []
+    /// The last close of the connection that the diagrams share.
+    @ObservationIgnored var diagramRelease: Task<Void, Never>?
     /// Shared with every window on the same store; see `sharedGraphWork`.
     let embeddingDrains: SchemaEmbeddingDrains
     /// Shared with every window on the same store; see `sharedGraphWork`.
@@ -621,6 +630,8 @@ public final class WorkspaceViewModel {
         let coordinator = harvestCoordinator
         let connections = metadataConnections
         let monitor = monitorConnections
+        closeDiagramLoaders()
+        let diagrams = diagramConnections
         let readOnly = readOnlyConnections
         let plans = planRouter
         let sessionID = session?.id
@@ -631,6 +642,7 @@ public final class WorkspaceViewModel {
             await hold?()
             await connections.closeAll()
             await monitor.closeAll()
+            await diagrams.closeAll()
             await readOnly.closeAll()
             await plans.closeAll()
             if let sessionID { SessionStateTracker.shared.forget(sessionID: sessionID) }
@@ -659,6 +671,7 @@ public final class WorkspaceViewModel {
             await workspace.harvestCoordinator?.cancelAll()
             await workspace.metadataConnections.closeAll()
             await workspace.monitorConnections.closeAll()
+            await workspace.diagramConnections.closeAll()
         }
     }
 
@@ -2011,6 +2024,8 @@ public final class WorkspaceViewModel {
         let coordinator = harvestCoordinator
         let connections = metadataConnections
         let monitor = monitorConnections
+        closeDiagramLoaders()
+        let diagrams = diagramConnections
         let readOnly = readOnlyConnections
         let plans = planRouter
         closingGraphWork = Task.detached {
@@ -2022,6 +2037,7 @@ public final class WorkspaceViewModel {
             if let profileID { await coordinator?.cancel(profileID: profileID) }
             await connections.close(sessionID: sessionID)
             await monitor.close(sessionID: sessionID)
+            await diagrams.close(sessionID: sessionID)
             await readOnlyClosed
             await plansClosed
         }
