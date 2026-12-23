@@ -50,6 +50,12 @@ struct ReviewChangesSheetModelTests {
             level: .typedConfirm(objectName: "shop", reason: .batchOnProduction(count: 2)), typedName: "shop"
         )
         #expect(await ProtectionGate.authorize(batch, policy: policy, presenter: asked) != nil)
+
+        // Without this a warning nobody saw would count as accepted.
+        let nothingAsked = ReviewAnswer(level: .safe, typedName: "")
+        let delete = WriteRequest.sqlStatements(["DELETE FROM t WHERE id = 1"], target: target)
+        let soft = ProtectionPolicy(isProduction: false, softDeletionConfirms: true)
+        #expect(await ProtectionGate.authorize(delete, policy: soft, presenter: nothingAsked) == nil)
     }
 
     @Test func cancelLeavesStagingIntact() async throws {
