@@ -353,7 +353,7 @@ let package = Package(
         // failed test and not a test run without a summary.
         .executableTarget(
             name: "SQLServerProbe",
-            dependencies: ["BerryDriverSQLServer", "BerryDriverKit", "CFreeTDS"],
+            dependencies: ["TestBrokenPipeGuard", "BerryDriverSQLServer", "BerryDriverKit", "CFreeTDS"],
             path: "Tests/sqlserver-probe"
         ),
 

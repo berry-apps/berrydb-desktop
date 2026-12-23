@@ -9,14 +9,33 @@ import Foundation
 /// - `open=<port>` connects to 127.0.0.1;
 /// - `run=<sql>` runs a statement on the connection opened last;
 /// - `login-seconds=<n>` bounds the logins after it, which the driver does
-///   itself, with a longer time, at the first one.
+///   itself, with a longer time, at the first one;
+/// - `handler=default` puts DB-Library's own error handler back, after a
+///   login, so that the next one that fails ends the process;
+/// - `signal=<number>` sends the process a signal.
 ///
 /// A line is the step, `ok` or the case of the `DriverError`, and its text.
 /// The last line is `end`: without it, something ended the process.
+///
+/// Without any step the program returns from `main`, as the helper of
+/// `swift test` does. With steps it calls exit() itself.
 @main
 enum SQLServerProbe {
-    static func main() async {
+    static func main() {
         setvbuf(stdout, nil, _IOLBF, 0)
+        guard CommandLine.arguments.count > 1 else {
+            print("end")
+            return
+        }
+        Task {
+            await runSteps()
+            print("end")
+            exit(0)
+        }
+        dispatchMain()
+    }
+
+    private static func runSteps() async {
         var connection: SQLServerConnection?
         for argument in CommandLine.arguments.dropFirst() {
             let parts = argument.split(separator: "=", maxSplits: 1).map(String.init)
@@ -35,6 +54,12 @@ enum SQLServerProbe {
                     for try await _ in connection.execute(value) {}
                 case "login-seconds":
                     dbsetlogintime(Int32(value) ?? 1)
+                case "handler":
+                    dberrhandle(nil)
+                case "signal":
+                    kill(getpid(), Int32(value) ?? SIGTERM)
+                    // Another thread may be the one that gets it.
+                    while true { pause() }
                 default:
                     fatalError("not a step: \(argument)")
                 }
@@ -43,7 +68,6 @@ enum SQLServerProbe {
                 print("\(step)|\(describe(error))")
             }
         }
-        print("end")
     }
 
     private static func describe(_ error: any Error) -> String {
