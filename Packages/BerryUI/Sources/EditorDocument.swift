@@ -170,8 +170,9 @@ public final class EditorDocument: Identifiable {
 
     /// `run(_:on:presenter:onCompleted:)` inside `transaction`, which opens
     /// one first when it is in manual mode. A text that sends nothing opens
-    /// none: its locks and its snapshot would stay until a Commit or Rollback
-    /// for a run that did not happen.
+    /// none, and neither does a run that is not approved: its locks and its
+    /// snapshot would stay until a Commit or Rollback for a run that did not
+    /// happen.
     func run(
         _ mode: RunMode, on session: Session, within transaction: TransactionController,
         presenter: (any WritePrompter)? = QueryService.writePrompter, onCompleted: (() -> Void)? = nil
@@ -179,8 +180,16 @@ public final class EditorDocument: Identifiable {
         guard !isRunning else { return }
         do {
             let statements = try statements(for: mode, driver: session.config.driver)
-            guard !statements.isEmpty, await transaction.beginIfNeeded(session: session), !Task.isCancelled else { return }
-            runStatements(statements, on: session, autoLimit: autoLimit, presenter: presenter, onCompleted: onCompleted)
+            guard !statements.isEmpty else { return }
+            // Asked here, so that a declined run has sent nothing yet.
+            guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else { return }
+            guard await transaction.beginIfNeeded(session: session), !Task.isCancelled, !isRunning else {
+                return authorization.finish()
+            }
+            runStatements(
+                statements, on: session, autoLimit: autoLimit, presenter: presenter,
+                authorization: authorization, onCompleted: onCompleted
+            )
         } catch {
             show(error, on: session, origin: .run)
         }
@@ -327,7 +336,8 @@ public final class EditorDocument: Identifiable {
 
     private func runStatements(
         _ statements: [String], on session: Session, autoLimit: Int? = QueryService.defaultAutoLimit,
-        presenter: (any WritePrompter)? = QueryService.writePrompter, onCompleted: (() -> Void)? = nil
+        presenter: (any WritePrompter)? = QueryService.writePrompter,
+        authorization given: WriteAuthorization? = nil, onCompleted: (() -> Void)? = nil
     ) {
         guard !isRunning, !statements.isEmpty else { return }
 
@@ -340,7 +350,10 @@ public final class EditorDocument: Identifiable {
             // DELETEs ask once, and on production a batch asks once for the
             // database name. A statement the approval did not name, such as
             // one the run never listed, still asks on its own.
-            guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else {
+            let approved = if let given { given } else {
+                await QueryService.authorize(statements, on: session, presenter: presenter)
+            }
+            guard let authorization = approved else {
                 self.isRunning = false
                 return
             }
