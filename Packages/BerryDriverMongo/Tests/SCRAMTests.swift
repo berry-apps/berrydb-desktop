@@ -8,7 +8,7 @@ import Testing
 /// from memory) — username 'user', password 'pencil'. Same "verify against a
 /// real, independently-fetched vector" discipline `SigV4SignerTests` used for
 /// AWS SigV4.
-@Suite("SCRAM-SHA-256 — RFC 7677 section 3 worked example")
+@Suite("SCRAM, against published conversations")
 struct SCRAMTests {
     // The server appends its own random suffix to the client nonce to form
  // the combined nonce — RFC 7677's example combined nonce is:
@@ -38,7 +38,7 @@ struct SCRAMTests {
     @Test func clientFinalMessageAndServerSignatureMatchRFC() throws {
         let clientFirst = SCRAM.clientFirst(username: "user", nonce: clientNonce)
         let serverFirst = try SCRAM.parseServerFirst(serverFirstMessage)
-        let clientFinal = try SCRAM.clientFinal(password: "pencil", clientFirst: clientFirst, serverFirst: serverFirst)
+        let clientFinal = try SCRAM.clientFinal(password: "pencil", clientFirst: clientFirst, serverFirst: serverFirst, mechanism: .scramSHA256)
 
         #expect(clientFinal.message == expectedClientFinalMessage)
         #expect(clientFinal.serverSignatureExpected.base64EncodedString() == "6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=")
@@ -51,7 +51,7 @@ struct SCRAMTests {
     @Test func verifyServerFinalRejectsATamperedSignature() throws {
         let clientFirst = SCRAM.clientFirst(username: "user", nonce: clientNonce)
         let serverFirst = try SCRAM.parseServerFirst(serverFirstMessage)
-        let clientFinal = try SCRAM.clientFinal(password: "pencil", clientFirst: clientFirst, serverFirst: serverFirst)
+        let clientFinal = try SCRAM.clientFinal(password: "pencil", clientFirst: clientFirst, serverFirst: serverFirst, mechanism: .scramSHA256)
 
         #expect(throws: SCRAM.SCRAMError.self) {
             try SCRAM.verifyServerFinal("v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", expected: clientFinal.serverSignatureExpected)
@@ -62,7 +62,7 @@ struct SCRAMTests {
         let clientFirst = SCRAM.clientFirst(username: "user", nonce: clientNonce)
         let tamperedServerFirst = try SCRAM.parseServerFirst("r=totally-different-nonce,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096")
         #expect(throws: SCRAM.SCRAMError.self) {
-            _ = try SCRAM.clientFinal(password: "pencil", clientFirst: clientFirst, serverFirst: tamperedServerFirst)
+            _ = try SCRAM.clientFinal(password: "pencil", clientFirst: clientFirst, serverFirst: tamperedServerFirst, mechanism: .scramSHA256)
         }
     }
 
@@ -71,5 +71,45 @@ struct SCRAMTests {
         let b = SCRAM.generateNonce()
         #expect(a != b)
         #expect(Data(base64Encoded: a) != nil)
+    }
+
+    /// The specification sets 4096 as the least a client may accept, so a
+    /// server in the middle cannot ask for a proof that is cheap to attack:
+    /// https://github.com/mongodb/specifications/blob/master/source/auth/auth.md#scram-sha-256.
+    @Test(arguments: [-1, 0, 1, 4095])
+    func anIterationCountBelowTheMinimumIsRefused(iterations: Int) {
+        #expect(throws: SCRAM.SCRAMError.self) {
+            try SCRAM.parseServerFirst("r=nonce,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=\(iterations)")
+        }
+    }
+
+    @Test func theMinimumIterationCountIsAccepted() throws {
+        #expect(try SCRAM.parseServerFirst("r=nonce,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096").iterations == 4096)
+    }
+
+    /// The conversation of RFC 5802 section 5
+    /// (https://www.rfc-editor.org/rfc/rfc5802#section-5), user "user" and
+    /// password "pencil". It keys PBKDF2 with the password itself, where
+    /// MongoDB uses a digest of it, so it checks the hash without the digest.
+    @Test func scramSha1MatchesTheRFC5802Conversation() throws {
+        let clientFirst = SCRAM.clientFirst(username: "user", nonce: "fyko+d2lbbFgONRv9qkxdawL")
+        #expect(clientFirst.message == "n,,n=user,r=fyko+d2lbbFgONRv9qkxdawL")
+        let serverFirst = try SCRAM.parseServerFirst(
+            "r=fyko+d2lbbFgONRv9qkxdawL3rfcNHYJY1ZVvWVs7j,s=QSXCR+Q6sek8bf92,i=4096"
+        )
+        let clientFinal = try SCRAM.clientFinal(
+            password: "pencil", clientFirst: clientFirst, serverFirst: serverFirst, mechanism: .scramSHA1
+        )
+        #expect(clientFinal.message == "c=biws,r=fyko+d2lbbFgONRv9qkxdawL3rfcNHYJY1ZVvWVs7j,p=v0X8v3Bz2T0CJGbJQyF0X+HI4Ts=")
+        try SCRAM.verifyServerFinal("v=rmF9pqV8S7suAoZWja4dJRkFsKQ=", expected: clientFinal.serverSignatureExpected)
+    }
+
+    /// U+2163 is "IV" after SASLprep. SCRAM-SHA-256 prepares it so, and
+    /// SCRAM-SHA-1 hashes the bytes typed.
+    @Test func onlyScramSha256PreparesThePassword() throws {
+        #expect(try SCRAM.preparedPassword("\u{2163}", username: "u", mechanism: .scramSHA256) == "IV")
+        let raw = try SCRAM.preparedPassword("\u{2163}", username: "u", mechanism: .scramSHA1)
+        let prepared = try SCRAM.preparedPassword("IV", username: "u", mechanism: .scramSHA1)
+        #expect(raw != prepared)
     }
 }

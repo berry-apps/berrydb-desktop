@@ -97,4 +97,17 @@ struct MongoReplicaSetConformanceTests {
         defer { Task { await connection.close() } }
         #expect(await connection.ping())
     }
+
+    /// A server without authentication takes a connection with no user. The
+    /// reply to `isMaster` names the role in the older field only.
+    @Test func aServerWithoutAuthenticationNeedsNoSignIn() async throws {
+        let client = try MongoWireClient(config: makeConfig())
+        try await client.connect()
+        let reply = try await client.runCommand(.object([("isMaster", .int(1)), ("helloOk", .bool(true))]), database: "admin")
+        #expect(reply["isWritablePrimary"] == nil)
+        #expect(reply["ismaster"] == .bool(true))
+        #expect(MongoHelloResponse(reply).helloOk)
+        #expect(try await client.listCollections(database: "berry_rs_test").allSatisfy { !$0.name.isEmpty })
+        await client.close()
+    }
 }

@@ -57,6 +57,9 @@ public struct ConnectionSheet: View {
  /// v1) — comma-separated "host:port" entries.
     @State private var mongoAdditionalHosts: String
     @State private var mongoReplicaSetName: String
+    /// A `MongoAuthMechanism` name, or empty to negotiate one.
+    @State private var mongoAuthMechanism: String
+    @State private var mongoAppName: String
     @State private var elasticsearchAuthMode: ElasticsearchAuthMode
     @State private var elasticsearchAPIKey: String
     @State private var sshEnabled: Bool
@@ -128,6 +131,8 @@ public struct ConnectionSheet: View {
         _tlsClientKeyPath = State(initialValue: profile?.tlsClientKeyPath ?? "")
         _mongoAdditionalHosts = State(initialValue: profile?.mongoAdditionalHosts ?? "")
         _mongoReplicaSetName = State(initialValue: profile?.mongoReplicaSet ?? "")
+        _mongoAuthMechanism = State(initialValue: profile?.mongoAuthMechanism ?? "")
+        _mongoAppName = State(initialValue: profile?.mongoAppName ?? "")
         // Never pre-filled (like `password` above) — "empty means keep
         // stored". The MODE, unlike the secret, is a real persisted profile
         // field (`elasticsearchAPIKeyEnabled`, same pattern as `sshEnabled`),
@@ -456,12 +461,19 @@ public struct ConnectionSheet: View {
                                 // 2+. All reads/writes still go to the primary the
                                 // driver finds at connect time — no secondary routing.
                                 if driverID == .mongodb {
+                                    Picker(L("Authentication mechanism"), selection: $mongoAuthMechanism) {
+                                        Text(L("Automatic")).tag("")
+                                        ForEach(Self.mongoAuthMechanismNames(including: mongoAuthMechanism), id: \.self) { name in
+                                            Text(verbatim: name).tag(name)
+                                        }
+                                    }
                                     TextField(
                                         L("Additional hosts (comma-separated host:port, optional)"),
                                         text: $mongoAdditionalHosts,
                                         prompt: Text(verbatim: "host2:27017, host3:27017")
                                     )
                                     TextField(L("Replica Set name (optional)"), text: $mongoReplicaSetName)
+                                    TextField(L("Application name (optional)"), text: $mongoAppName)
                                 }
                             }
                         }
@@ -886,10 +898,20 @@ public struct ConnectionSheet: View {
             if let parsedTLSMode = fields.tlsMode { tlsMode = parsedTLSMode }
             if !fields.additionalHosts.isEmpty { mongoAdditionalHosts = fields.additionalHosts.joined(separator: ", ") }
             if let parsedReplicaSet = fields.replicaSet { mongoReplicaSetName = parsedReplicaSet }
+            if let parsedMechanism = fields.authMechanism { mongoAuthMechanism = parsedMechanism.rawValue }
+            if let parsedAppName = fields.appName { mongoAppName = parsedAppName }
             mongoURIError = nil
         case .failure(let error):
             mongoURIError = error.message
         }
+    }
+
+    /// The mechanisms to offer. A stored name this build does not know stays
+    /// in the list: without a matching option the picker would show nothing
+    /// selected, and the driver refuses the name with a clear message.
+    nonisolated static func mongoAuthMechanismNames(including current: String) -> [String] {
+        let known = MongoAuthMechanism.allCases.map(\.rawValue)
+        return current.isEmpty || known.contains(current) ? known : known + [current]
     }
 
     private func builtProfile() -> ConnectionProfile {
@@ -946,6 +968,9 @@ public struct ConnectionSheet: View {
         let trimmedReplicaSet = mongoReplicaSetName.trimmingCharacters(in: .whitespaces)
         profile.mongoAdditionalHosts = (driverID == .mongodb && !trimmedAdditionalHosts.isEmpty) ? trimmedAdditionalHosts : nil
         profile.mongoReplicaSet = (driverID == .mongodb && !trimmedReplicaSet.isEmpty) ? trimmedReplicaSet : nil
+        let trimmedAppName = mongoAppName.trimmingCharacters(in: .whitespaces)
+        profile.mongoAuthMechanism = (driverID == .mongodb && !mongoAuthMechanism.isEmpty) ? mongoAuthMechanism : nil
+        profile.mongoAppName = (driverID == .mongodb && !trimmedAppName.isEmpty) ? trimmedAppName : nil
         profile.elasticsearchAPIKeyEnabled = driverID == .elasticsearch && elasticsearchAuthMode == .apiKey
         let allowsSSH = !isFileBased && driverID != .libsql && sshEnabled
         profile.sshEnabled = allowsSSH
