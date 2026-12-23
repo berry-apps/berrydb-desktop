@@ -64,7 +64,14 @@ struct PlanSummaryText: Equatable {
             let names = summary.unmatched.joined(separator: ", ")
             notes.append(text("BerryDB could not tell which tables these names stand for: \(names)."))
         }
-        if summary.hidesTriggers { notes.append(text("Triggers are not part of this plan.")) }
+        if summary.hidesTriggers {
+            // PostgreSQL adds nothing for the rows it writes.
+            if case .standsOut = summary.finding {
+                notes.append(text("The estimate leaves out the work of writing the rows and of triggers."))
+            } else {
+                notes.append(text("Triggers are not part of this plan."))
+            }
+        }
         switch summary.advice {
         case .indexForCondition:
             advice = text("Fine for a small table. For a large one, an index on a column in WHERE can avoid it.")

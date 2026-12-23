@@ -76,6 +76,10 @@ public enum PlanReader {
             guard columns.map(\.name) == ["QUERY PLAN"], case .json? = rows.first?.first else { return false }
         default: return false
         }
+        return isExplain(statement, driver: driver)
+    }
+
+    public static func isExplain(_ statement: String, driver: DriverID) -> Bool {
         guard let first = SQLLexer.lex(statement, driver: driver).statements.first?.tokens.first else { return false }
         return first.text(in: statement).uppercased() == "EXPLAIN"
     }

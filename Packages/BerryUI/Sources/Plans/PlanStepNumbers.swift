@@ -63,6 +63,10 @@ enum PlanNumberText {
         number.formatted(.number.precision(.fractionLength(0)).locale(locale))
     }
 
+    static func times(_ repeats: PlanRepeats, locale: Locale = .current) -> String {
+        (repeats.isAtMost ? "≤ " : "") + count(repeats.times, locale: locale)
+    }
+
     /// Small costs differ in their decimals, large ones do not.
     static func cost(_ cost: Double, locale: Locale = .current) -> String {
         cost.formatted(.number.precision(.fractionLength(0...(cost < 10 ? 2 : 0))).locale(locale))

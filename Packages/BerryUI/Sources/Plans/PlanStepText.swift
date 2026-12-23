@@ -14,7 +14,9 @@ struct PlanStepText: Equatable {
 
     /// `showsAlias` adds the plan's own name for a table that the plan reads
     /// more than once.
-    init(_ step: PlanStep, showsAlias: Bool = false, bundle: Bundle = berryModuleBundle) {
+    init(
+        _ step: PlanStep, repeats: PlanRepeats? = nil, showsAlias: Bool = false, bundle: Bundle = berryModuleBundle
+    ) {
         native = step.nativeName
         target = step.object.map { object in
             showsAlias && object.kind == .table && object.name.lowercased() != object.planName.lowercased()
@@ -24,8 +26,7 @@ struct PlanStepText: Equatable {
         let words = Self.action(of: step) { String(localized: $0, bundle: bundle) }
         // A step that starts over is cheap once and can still take most of
         // the plan. SQLite's words say it themselves.
-        let times = step.timesStarted ?? 1
-        action = times > 1 ? "\(PlanNumberText.count(times)) × \(words)" : words
+        action = repeats.map { "\(PlanNumberText.times($0)) × \(words)" } ?? words
         explanation = [action] + Self.explanations(of: step) { String(localized: $0, bundle: bundle) }
     }
 
@@ -39,6 +40,12 @@ struct PlanStepText: Equatable {
         case .expression: sentences.append(text("Works out part of an expression of the step above."))
         }
         if step.measured?.runs == 0 { sentences.append(text("Never ran.")) }
+        if step.mayStopEarly, step.measured == nil, step.estimate != nil, step.nativeName != "Sample Scan" {
+            sentences.append(text("A step above can end this one early. Its cost is for going on to the end."))
+        }
+        if step.isTurnedOff {
+            sentences.append(text("This kind of step is turned off in the settings of the server, and is used all the same."))
+        }
         return sentences
     }
 

@@ -28,15 +28,9 @@ struct PlanResultView: View {
     var body: some View {
         switch buffer.state {
         case .running: PlanWaitingView(since: plan.requestedAt, onStop: onStop)
-        case .cancelled:
-            ContentUnavailableView(L("Stopped before the plan was ready."), systemImage: "stop.circle")
+        case .cancelled: stopped
         case .failed(let message):
-            QueryErrorView(
-                message: message,
-                title: plan.parameter.map {
-                    L("This statement has parameters such as \($0). Replace them with values to see its plan.")
-                } ?? L("No plan")
-            )
+            QueryErrorView(message: message, title: plan.failureTitle(for: message))
         case .complete:
             switch plan.reading {
             case nil: PlanWaitingView(since: plan.requestedAt, onStop: onStop)
@@ -58,6 +52,7 @@ struct PlanResultView: View {
                     }
                 }
             case .noSteps: noSteps
+            case .stopped: stopped
             case .unreadable:
                 VStack(alignment: .leading, spacing: 0) {
                     unreadableNotice
@@ -72,14 +67,14 @@ struct PlanResultView: View {
     private func steps(_ outline: PlanOutline, showsDetails: Bool, width: CGFloat) -> some View {
         if let basis = outline.basis {
             let isNarrow = RowInspectorState.usesOverlay(width: width)
-            let details = PlanStepDetails(item: selected, basis: basis) { self.showsDetails = false }
+            let details = PlanStepDetails(item: selected, basis: basis, planAttributes: outline.attributes) { self.showsDetails = false }
             HSplitView {
                 PlanOutlineView(outline: outline, engineName: plan.engineName) { selected = $0 }
                     .frame(minWidth: 160, maxWidth: .infinity, maxHeight: .infinity)
                 if showsDetails && !isNarrow {
                     // A split view gives a new pane as much as it takes, so
                     // half of the room without this limit.
-                    details.frame(minWidth: 240, maxWidth: max(240, width * 0.36))
+                    details.frame(minWidth: 240, maxWidth: max(240, width * 0.32))
                 }
             }
             .overlay(alignment: .trailing) {
@@ -153,12 +148,19 @@ struct PlanResultView: View {
         .help(plan.help)
     }
 
+    private var stopped: some View {
+        ContentUnavailableView(L("Stopped before the plan was ready."), systemImage: "stop.circle")
+    }
+
     private var noSteps: some View {
         ContentUnavailableView(
             L("\(plan.engineName) reports no steps for this statement."), systemImage: "list.bullet.indent",
-            // `DELETE FROM t` without a condition gives no step and empties
-            // the table.
-            description: Text(L("That does not mean the statement does little: it can still write or delete rows."))
+            // `DELETE FROM t` without a condition gives no step on SQLite and
+            // empties the table. PostgreSQL answers with an empty list for a
+            // statement that a rule takes away.
+            description: Text(document.map(PlanResult.isEmptyList) == true
+                ? L("A rule of the table replaces it with nothing, so running it does nothing.")
+                : L("That does not mean the statement does little: it can still write or delete rows."))
         )
     }
 
@@ -221,6 +223,8 @@ private struct PlanWaitingView: View {
 }
 
 extension PlanResult {
+    static func isEmptyList(_ document: String) -> Bool { document.filter { !$0.isWhitespace } == "[]" }
+
     /// The statement and when its plan was asked for.
     var help: String {
         let limit = 600

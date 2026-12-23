@@ -88,8 +88,15 @@ struct PostgresPlanViewTests {
         let works: [(PlanWork, String)] = [
             (.readingAll(of: "a"), "Reading all of a"), (.reading("a"), "Reading a"), (.readingIndex("i", table: "a"), "Reading all of index i"),
             (.searching("a", index: "i"), "Looking up a by index i"),
-            (.searchingAgain("a", index: "i", times: 40), "Looking up a by index i about 40 times"),
-            (.readingAgain("a", times: 40), "Reading a about 40 times"), (.joining("a", "b"), "Joining a and b"),
+            (.searchingAgain("a", index: "i", times: PlanRepeats(times: 40)), "Looking up a by index i about 40 times"),
+            (.readingAgain("a", times: PlanRepeats(times: 40)), "Reading a about 40 times"),
+            (.readingAgain("a", times: PlanRepeats(times: 40, isAtMost: true)), "Reading a up to 40 times"),
+            (.fetchingAgain("a", times: PlanRepeats(times: 40)), "Fetching rows of a about 40 times"),
+            (.fetchingManyTimes("a"), "Fetching rows of a again and again"),
+            (.searchingManyTimes("a", index: "i"), "Looking up a by index i again and again"),
+            (.readingThrough("a", index: "i"), "Reading a through index i"),
+            (.readingAll(of: "a", finding: 40), "Reading all of a to find about 40 rows"),
+            (.readingAll(of: "a", finding: 1), "Reading all of a to find one row"), (.joining("a", "b"), "Joining a and b"),
             (.joiningMany(3), "Joining the results of 3 tables"), (.sorting(rows: 40), "Sorting about 40 rows"),
             (.grouping(rows: 40), "Grouping about 40 rows"), (.writing(to: "a"), "Writing to a"), (.other("Gather"), "The step Gather"),
             (.readingManyTimes("a"), "Reading a again and again"), (.fetching("a"), "Fetching rows of a"),
@@ -163,7 +170,7 @@ struct PostgresPlanViewTests {
     @Test func aNarrowTableDropsWhatTheDetailsHave() async throws {
         let outline = try await read(Self.document("join-of-three-tables")).outline
         for (width, shown) in [
-            (900.0, ["action", "target", "rows", "amount", "share", "native"]), (700, ["action", "target", "rows", "share", "native"]),
+            (900.0, ["action", "target", "rows", "amount", "share", "native"]), (620, ["action", "target", "rows", "share", "native"]),
             (440, ["action", "target", "share"]),
         ] {
             let (table, window) = try table(outline, width: width)
@@ -182,7 +189,7 @@ struct PostgresPlanViewTests {
         "Plan Rows": 98765432101, "Parent Relationship": "Outer"}]}}]
         """#
         let outline = try await read(document).outline
-        for (width, shown) in [(900.0, ["rows", "amount"]), (700, ["rows"])] {
+        for (width, shown) in [(900.0, ["rows", "amount"]), (620, ["rows"])] {
             let (table, window) = try table(outline, width: width)
             defer { window.contentView = nil }
             let numbers = table.tableColumns.enumerated().filter { ["rows", "amount"].contains($1.identifier.rawValue) && !$1.isHidden }
@@ -284,6 +291,59 @@ struct PostgresPlanViewTests {
         #expect(outline.isMeasured)
     }
 
+    /// Closing the tab does the same.
+    @Test func stoppingEndsTheReadingOfAPlan() async throws {
+        let raw = RawPlan(
+            format: .postgresJSON, columns: [ColumnMeta(name: "QUERY PLAN", declaredType: "json")],
+            rows: [[.json(try Self.document("one-step"))]]
+        )
+        let reading = Task { await PlanResult.read(raw, statement: "", objects: [], driver: .postgres) }
+        reading.cancel()
+        guard case .stopped = await reading.value else {
+            Issue.record("read all the same")
+            return
+        }
+    }
+
+    @Test func aFailureSaysWhatCanBeDone() {
+        func title(_ statement: String, _ message: String) -> String {
+            PlanResult(statement: statement, session: session()).failureTitle(for: message)
+        }
+        let unbound = "bind message supplies 0 parameters, but prepared statement \"\" requires 1"
+        #expect(title("SELECT $1", unbound).hasPrefix("This statement has parameters such as $1."))
+        #expect(title("SELECT $1", "Connection lost: reset by peer") == "No plan")
+        #expect(title("SELECT 1", unbound) == "No plan")
+        #expect(title("explain SELECT 1", "syntax error at or near \"explain\"").hasPrefix("This text already starts with EXPLAIN."))
+    }
+
+    /// A document as PostgreSQL 16 and 19 send it for `DO INSTEAD NOTHING`.
+    @Test func anEmptyListIsAStatementThatARuleTookAway() {
+        #expect(PlanResult.isEmptyList("[\n]"))
+        #expect(!PlanResult.isEmptyList("[\n  \"Utility Statement\"\n]"))
+    }
+
+    /// The largest plan the reader takes, and one with a long list of values.
+    @Test func largePlansOpenQuickly() async throws {
+        func measure(_ document: String) async throws -> (read: Duration, shown: Duration) {
+            let clock = ContinuousClock()
+            let start = clock.now
+            let outline = try await read(document).outline
+            let ready = clock.now
+            let (table, window) = try table(outline, width: 900)
+            defer { window.contentView = nil }
+            #expect(table.numberOfRows > 0)
+            return (ready - start, clock.now - ready)
+        }
+        let scans = (0..<4_999).map { index in
+            #"{"Node Type": "Seq Scan", "Relation Name": "events_\#(index)", "Startup Cost": 0, "Total Cost": 20, "Plan Rows": 100, "Parent Relationship": "Member"}"#
+        }
+        let wide = try await measure(
+            #"[{"Plan": {"Node Type": "Append", "Startup Cost": 0, "Total Cost": 104000, "Plan Rows": 499900, "Plans": [\#(scans.joined(separator: ","))]}}]"#
+        )
+        print("plan of 5,000 steps: read in \(wide.read), shown in \(wide.shown)")
+        #expect(wide.shown < .seconds(2))
+    }
+
     // MARK: Pictures
 
     private func view(
@@ -335,12 +395,47 @@ struct PostgresPlanViewTests {
             "SELECT 1",
             #"[{"Plan": {"Node Type": "Append", "Startup Cost": 0, "Total Cost": 24000, "Plan Rows": 99900, "Plans": [\#(scans.joined(separator: ","))]}}]"#
         ))
-        let failed = ResultBuffer()
-        failed.consume(AsyncThrowingStream { $0.finish(throwing: DriverError.queryFailed(message: "there is no parameter $1", code: nil)) })
-        await failed.waitUntilFinished()
-        try await write("error", PlanResultView(
-            plan: PlanResult(statement: "SELECT * FROM orders WHERE id = $1", session: session()), buffer: failed, showsOriginal: false
-        ))
+        try await write("write", width: 1_100, view("UPDATE orders SET total = 0", """
+            [{"Plan": {"Node Type": "ModifyTable", "Operation": "Update", "Relation Name": "orders", "Startup Cost": 0,
+            "Total Cost": 2924, "Plan Rows": 0, "Plans": [{"Node Type": "Seq Scan", "Relation Name": "orders",
+            "Startup Cost": 0, "Total Cost": 2924, "Plan Rows": 100000, "Parent Relationship": "Outer"}]}}]
+            """, missingRowLimit: nil))
+        try await write("trigger", width: 1_100, view("UPDATE orders SET total = 0 WHERE customer_id = 7", """
+            [{"Plan": {"Node Type": "ModifyTable", "Operation": "Update", "Relation Name": "orders", "Startup Cost": 0,
+            "Total Cost": 7, "Plan Rows": 0, "Actual Rows": 0, "Actual Loops": 1, "Actual Total Time": 0.42, "Plans": [
+            {"Node Type": "Seq Scan", "Relation Name": "orders", "Startup Cost": 0, "Total Cost": 7, "Plan Rows": 200,
+            "Actual Rows": 200, "Actual Loops": 1, "Actual Total Time": 0.03, "Parent Relationship": "Outer"}]},
+            "Planning Time": 0.1, "Triggers": [{"Trigger Name": "touch", "Relation": "orders", "Time": 505.8, "Calls": 200}],
+            "Execution Time": 506.3}]
+            """, missingRowLimit: nil))
+        for (name, statement, message) in [
+            ("error-parameter", "SELECT * FROM orders WHERE id = $1",
+             "bind message supplies 0 parameters, but prepared statement \"\" requires 1"),
+            ("error", "SELECT * FROM nope", "relation \"nope\" does not exist"),
+            ("error-explain", "EXPLAIN SELECT 1", "syntax error at or near \"EXPLAIN\""),
+        ] {
+            let failed = ResultBuffer()
+            failed.consume(AsyncThrowingStream { $0.finish(throwing: DriverError.queryFailed(message: message, code: nil)) })
+            await failed.waitUntilFinished()
+            try await write(name, PlanResultView(
+                plan: PlanResult(statement: statement, session: session()), buffer: failed, showsOriginal: false
+            ))
+        }
+        for (name, reading, document) in [
+            ("no-steps", PlanResult.Reading.noSteps, "[\n]"), ("unreadable", .unreadable, "[{\"Plan\": 1}]"),
+            ("stopped", .stopped, "[]"),
+        ] {
+            var plan = PlanResult(statement: "INSERT INTO blocked VALUES (1)", session: session(), missingRowLimit: 1_000)
+            plan.reading = reading
+            let buffer = ResultBuffer()
+            buffer.consume(AsyncThrowingStream { continuation in
+                continuation.yield(.columns([ColumnMeta(name: "QUERY PLAN", declaredType: "json")]))
+                continuation.yield(.rows([[.json(document)]]))
+                continuation.finish()
+            })
+            await buffer.waitUntilFinished()
+            try await write(name, PlanResultView(plan: plan, buffer: buffer, showsOriginal: false))
+        }
         try await write("waiting", PlanResultView(
             plan: PlanResult(statement: "SELECT 1", session: session(), requestedAt: Date(timeIntervalSinceNow: -12)),
             buffer: ResultBuffer(), showsOriginal: false

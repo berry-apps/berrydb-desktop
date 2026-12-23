@@ -35,8 +35,10 @@ struct PlanStandoutTests {
             }
             let table = graph.steps[heaviest].object?.name
             switch work {
-            case .readingAll(let name), .reading(let name), .readingIndex(_, let name), .searching(let name, _),
-                .searchingAgain(let name, _, _), .readingAgain(let name, _), .readingManyTimes(let name), .fetching(let name), .writing(let name):
+            case .readingAll(let name, _), .reading(let name), .readingIndex(_, let name), .readingThrough(let name, _),
+                .searching(let name, _), .searchingAgain(let name, _, _), .readingAgain(let name, _),
+                .readingManyTimes(let name), .fetching(let name), .fetchingAgain(let name, _), .searchingManyTimes(let name, _),
+                .fetchingManyTimes(let name), .writing(let name):
                 #expect(name == table)
             case .joining, .joiningMany, .sorting, .grouping: #expect(table == nil)
             case .other(let name): #expect(name == graph.steps[heaviest].nativeName)
@@ -47,7 +49,7 @@ struct PlanStandoutTests {
     @Test(arguments: PostgresPlanFixture.servers)
     func aPlanOfOneStepHasNoShare(server: String) throws {
         let scan = try standout("one-step", server)
-        guard case .onlyStep(.readingAll("orders"), let rows?) = scan.finding else {
+        guard case .onlyStep(.readingAll("orders", _), let rows?) = scan.finding else {
             Issue.record("\(scan)")
             return
         }
@@ -107,7 +109,7 @@ struct PlanStandoutTests {
         #expect(!cheap.marksHeaviest)
         let dear = PlanStandout.make(of: try graph(join("Hash Join", cost: 101, scan("a", cost: 80, outer), scan("b", cost: 5, inner))))
         #expect(dear.marksHeaviest)
-        guard case .heaviest(.readingAll(of: "a"), let share, false) = dear.finding else {
+        guard case .heaviest(.readingAll(of: "a", finding: nil), let share, false) = dear.finding else {
             Issue.record("\(dear)")
             return
         }
@@ -119,7 +121,7 @@ struct PlanStandoutTests {
         let standout = PlanStandout.make(of: try graph(
             #"{"Node Type": "Append", "Startup Cost": 0, "Total Cost": 850, "Plan Rows": 80, "Plans": [\#(parts.joined(separator: ","))]}"#
         ))
-        guard case .spread(.readingAll(of: "part3"), let share, false) = standout.finding else {
+        guard case .spread(.readingAll(of: "part3", finding: nil), let share, false) = standout.finding else {
             Issue.record("\(standout)")
             return
         }
@@ -154,7 +156,7 @@ struct PlanStandoutTests {
     /// through the table once.
     @Test func aParallelScanIsNoRepeatedOne() throws {
         let loops = #", "Actual Rows": 5, "Actual Loops": 3, "Actual Total Time": 4"#
-        #expect(try work(scan("a", cost: 1, loops)) == .readingAgain("a", times: 3))
+        #expect(try work(scan("a", cost: 1, loops)) == .readingAgain("a", times: PlanRepeats(times: 3)))
         #expect(try work(scan("a", cost: 1, loops + #", "Parallel Aware": true"#)) == .readingAll(of: "a"))
     }
 

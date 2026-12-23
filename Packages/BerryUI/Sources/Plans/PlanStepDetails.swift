@@ -7,6 +7,8 @@ import SwiftUI
 struct PlanStepDetails: View {
     let item: PlanOutline.Item?
     let basis: PlanWeights.Basis
+    /// Of the plan as a whole, shown with its first step.
+    let planAttributes: [PlanAttribute]
     let onClose: () -> Void
 
     var body: some View {
@@ -22,7 +24,7 @@ struct PlanStepDetails: View {
             .padding(.vertical, BerryTheme.Space.sm + 2)
             Divider()
             if let item {
-                PlanStepFacts(item: item, basis: basis)
+                PlanStepFacts(item: item, basis: basis, planAttributes: item.step.parent == nil ? planAttributes : [])
                     // The list of output columns closes again for another
                     // step.
                     .id(ObjectIdentifier(item))
@@ -39,7 +41,12 @@ struct PlanStepDetails: View {
 private struct PlanStepFacts: View {
     let item: PlanOutline.Item
     let basis: PlanWeights.Basis
+    let planAttributes: [PlanAttribute]
     @State private var showsWholeOutput = false
+    @State private var showsWholeConditions = false
+
+    /// A list of values in a condition can hold many thousands.
+    private static let shownCharacters = 1_000
 
     /// A table can have hundreds of columns, and each of them is a line.
     private static let shownColumns = 20
@@ -61,7 +68,7 @@ private struct PlanStepFacts: View {
                     }
                 }
                 ForEach(parts.conditions, id: \.name) { attribute in
-                    value(attribute.name, attribute.values.joined(separator: ", "))
+                    condition(attribute.name, attribute.values.joined(separator: ", "))
                 }
                 if !parts.others.isEmpty {
                     Divider()
@@ -77,6 +84,14 @@ private struct PlanStepFacts: View {
                     .font(.callout)
                 }
                 if !parts.output.isEmpty { output(parts.output) }
+                let ofPlan = PlanStepParts.worthShowing(planAttributes)
+                if !ofPlan.isEmpty {
+                    Divider()
+                    Text(L("About the whole plan")).font(.callout.weight(.medium))
+                    ForEach(Array(ofPlan.enumerated()), id: \.offset) { _, attribute in
+                        value(attribute.name, attribute.values.joined(separator: ", "))
+                    }
+                }
             }
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -91,6 +106,16 @@ private struct PlanStepFacts: View {
         }
     }
 
+    @ViewBuilder
+    private func condition(_ name: String, _ text: String) -> some View {
+        if showsWholeConditions || text.count <= Self.shownCharacters {
+            value(name, text)
+        } else {
+            value(name, text.prefix(Self.shownCharacters) + "…")
+            Button(L("Show the whole condition")) { showsWholeConditions = true }.buttonStyle(.link)
+        }
+    }
+
     private func output(_ columns: [String]) -> some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
             let shown = showsWholeOutput ? columns : Array(columns.prefix(Self.shownColumns))
@@ -102,7 +127,8 @@ private struct PlanStepFacts: View {
     }
 }
 
-/// The attributes of a step in the order of the details.
+/// The attributes of a step in the order of the details, without what says
+/// nothing: `Original` has every one of them.
 struct PlanStepParts {
     var object: String?
     /// What rows are compared, sorted or grouped by.
@@ -122,9 +148,29 @@ struct PlanStepParts {
                 output = attribute.values
             } else if Self.conditionNames.contains(attribute.name) {
                 conditions.append(attribute)
-            } else if !attribute.values.isEmpty {
+            } else if !isShownAbove(attribute, of: step) {
                 others.append(attribute)
             }
+        }
+        others = Self.worthShowing(others)
+    }
+
+    private func isShownAbove(_ attribute: PlanAttribute, of step: PlanStep) -> Bool {
+        switch attribute.name {
+        case "Node Type", "Parent Relationship", "Relation Name", "Schema": true
+        case "Alias": step.object?.name == attribute.values.first
+        default: false
+        }
+    }
+
+    /// Without flags that are off and counters of pages at zero, which the
+    /// text form of a plan leaves out too.
+    static func worthShowing(_ attributes: [PlanAttribute]) -> [PlanAttribute] {
+        attributes.filter { attribute in
+            guard let value = attribute.values.first else { return false }
+            if attribute.name == "Planning" { return value.contains { ("1"..."9").contains($0) } }
+            if attribute.name.hasSuffix(" Blocks") { return value != "0" }
+            return value != "false" && value != "[]" && !value.allSatisfy { "[] \n".contains($0) }
         }
     }
 }
@@ -149,9 +195,10 @@ struct PlanStepFact: Identifiable, Equatable {
             add(isLeaf ? L("Time") : L("Time with the steps below"), measured.time.map { PlanNumberText.time($0) })
         }
         if let estimate = step.estimate {
-            let isRepeated = step.measured == nil && ((step.timesStarted ?? 1) > 1 || step.repetition != nil)
+            let startsOver = item.repeats != nil || step.repetition != nil
+            let isRepeated = step.measured == nil && startsOver
             add(isRepeated ? L("Estimated rows, each run") : L("Estimated rows"), PlanNumberText.count(estimate.rows))
-            if isRepeated { add(L("Estimated runs"), step.timesStarted.map { PlanNumberText.count($0) }) }
+            if isRepeated { add(L("Estimated runs"), item.repeats.map { PlanNumberText.times($0) }) }
             let cost = switch (isLeaf, isRepeated) {
             case (true, false): L("Cost")
             case (true, true): L("Cost, each run")

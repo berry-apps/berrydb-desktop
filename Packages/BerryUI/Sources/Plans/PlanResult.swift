@@ -16,6 +16,9 @@ struct PlanResult {
     let missingRowLimit: Int?
     /// A `$1` in the statement, for which PostgreSQL needs a value to plan it.
     let parameter: String?
+    /// Whether the statement asks for a plan by itself, which cannot be
+    /// planned again.
+    let isExplain: Bool
     /// Nil until the plan has arrived and was read.
     var reading: Reading?
 
@@ -25,6 +28,8 @@ struct PlanResult {
         case plan(PlanSummary, PlanOutline)
         case noSteps
         case unreadable
+        /// The user stopped it or closed the tab.
+        case stopped
     }
 
     init(statement: String, session: Session, missingRowLimit: Int? = nil, requestedAt: Date = Date()) {
@@ -33,24 +38,41 @@ struct PlanResult {
         connectionName = session.displayName
         self.missingRowLimit = missingRowLimit
         self.requestedAt = requestedAt
+        isExplain = PlanReader.isExplain(statement, driver: session.config.driver)
         parameter = session.config.driver == .postgres ? PlanReader.parameter(in: statement) : nil
     }
 
+    /// What stands above the reason why there is no plan.
+    func failureTitle(for message: String) -> String {
+        // A connection that was lost says nothing about the parameter. The
+        // word is much the same in most languages a server answers in.
+        let folded = message.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        if let parameter, folded.contains("param") {
+            return L("This statement has parameters such as \(parameter). Replace them with values to see its plan.")
+        }
+        return isExplain
+            ? L("This text already starts with EXPLAIN. Run it as it is, or take that part out.") : L("No plan")
+    }
+
     /// Reads `raw` away from the main thread: a plan can have thousands of
-    /// steps and the list of tables many thousands of names.
+    /// steps and the list of tables many thousands of names. Cancelled with
+    /// the task that asks.
     static func read(
         _ raw: RawPlan, statement: String, objects: [SchemaObject], viewDefinitions: [String: String] = [:],
         driver: DriverID
     ) async -> Reading {
-        await Task.detached(priority: .userInitiated) {
+        let work = Task.detached(priority: .userInitiated) { () -> Reading in
+            if Task.isCancelled { return .stopped }
             switch PlanReader.read(
                 raw, statement: statement, objects: objects, viewDefinitions: viewDefinitions, driver: driver
             ) {
             case .plan(let graph, let summary):
-                .plan(summary, PlanOutline(graph, marksHeaviest: summary.marksHeaviest))
-            case .noSteps: .noSteps
-            case .unreadable, nil: .unreadable
+                return Task.isCancelled
+                    ? .stopped : .plan(summary, PlanOutline(graph, marksHeaviest: summary.marksHeaviest))
+            case .noSteps: return .noSteps
+            case .unreadable, nil: return .unreadable
             }
-        }.value
+        }
+        return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
     }
 }

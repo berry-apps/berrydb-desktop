@@ -83,6 +83,9 @@ public final class EditorDocument: Identifiable {
     /// Counts the plans asked for with Explain that are shown as plans. The
     /// view brings the plan in sight when it changes.
     private(set) var planRequests = 0
+    /// Ended when the user stops the run or closes the tab: a large plan
+    /// takes a while to read.
+    @ObservationIgnored private var planReading: Task<PlanResult.Reading, Never>?
     /// Whether there is nothing but plans, so no run to report on.
     var hasOnlyPlans: Bool {
         !results.isEmpty && results.allSatisfy { $0.plan != nil && $0.origin == .plan }
@@ -270,11 +273,16 @@ public final class EditorDocument: Identifiable {
               result.buffer.state == .complete, let format = PlanReader.format(of: session.config.driver)
         else { return }
         let raw = RawPlan(format: format, columns: result.buffer.columns, rows: result.buffer.rows)
-        let definitions = await PlanReader.viewDefinitions(for: plan.statement, objects: objects, on: session)
-        let reading = await PlanResult.read(
-            raw, statement: plan.statement, objects: objects, viewDefinitions: definitions,
-            driver: session.config.driver
-        )
+        let task = Task {
+            let definitions = await PlanReader.viewDefinitions(for: plan.statement, objects: objects, on: session)
+            return await PlanResult.read(
+                raw, statement: plan.statement, objects: objects, viewDefinitions: definitions,
+                driver: session.config.driver
+            )
+        }
+        planReading = task
+        let reading = await task.value
+        planReading = nil
         guard let index = results.firstIndex(where: { $0.id == id }) else { return }
         results[index].plan?.reading = reading
     }
@@ -375,6 +383,7 @@ public final class EditorDocument: Identifiable {
         // on the session's may be another tab's statement.
         if isRunning, !isExplaining, let session, session.gate.running == nil { session.connection.cancelCurrentQuery() }
         for result in results { result.buffer.cancel() }
+        planReading?.cancel()
     }
 
  /// Populates this tab with previously-captured result snapshots

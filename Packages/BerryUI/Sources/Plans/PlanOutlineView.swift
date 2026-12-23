@@ -25,6 +25,8 @@ struct PlanOutlineView: NSViewRepresentable {
         view.allowsColumnReordering = false
         view.autosaveExpandedItems = false
         view.rowHeight = 22
+        // The usual 17 points between columns are missing in the words.
+        view.intercellSpacing.width = 10
         view.columnAutoresizingStyle = .noColumnAutoresizing
         for column in Column.shown(for: outline) {
             let tableColumn = NSTableColumn(identifier: column.identifier)
@@ -47,8 +49,9 @@ struct PlanOutlineView: NSViewRepresentable {
 
         let scrollView = PlanScrollView()
         scrollView.documentView = view
+        let wanted = Column.widthOfHeaviest(in: outline)
         scrollView.onWidth = { [weak view] width in
-            if let view { Column.fit(view, in: width) }
+            if let view { Column.fit(view, in: width, heaviest: wanted) }
         }
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
@@ -70,7 +73,7 @@ struct PlanOutlineView: NSViewRepresentable {
         case .rows: outline.isMeasured ? L("Rows") : L("Est. rows")
         case .amount: hasTimes ? L("Time") : L("Cost")
         case .share: hasTimes ? L("% of time") : L("% of cost")
-        case .native: L("\(engineName) step")
+        case .native: outline.basis == nil ? L("\(engineName) step") : engineName
         }
     }
 
@@ -85,8 +88,9 @@ struct PlanOutlineView: NSViewRepresentable {
             hasTimes ? L("Of all runs of the step, with the steps below it.")
                 : L("For one run of the step, with the steps below it. Cost is the server's own unit, not time.")
         case .share:
-            hasTimes ? L("This step only, without the steps below it.")
-                : L("This step only, without the steps below it. Cost is the server's own unit, not time.")
+            (hasTimes ? L("This step only, without the steps below it.")
+                : L("This step only, without the steps below it. Cost is the server's own unit, not time."))
+                + "\n" + L("≈ marks a share that the plan does not state exactly.")
         }
     }
 
@@ -118,23 +122,33 @@ struct PlanOutlineView: NSViewRepresentable {
         }
 
         /// Wider for numbers that the usual width would cut off: a digit less
-        /// is another number.
+        /// is another number. Names get what they need within limits, and
+        /// leave the rest to the words.
         @MainActor
         func width(for outline: PlanOutline) -> CGFloat {
-            guard self == .rows || self == .amount else { return width }
-            let texts = outline.items.compactMap { self == .rows ? $0.numbers?.rows : $0.numbers?.amount }
-            guard let longest = texts.max(by: { $0.utf16.count < $1.utf16.count }) else { return width }
-            let text = longest as NSString
-            return max(width, text.size(withAttributes: [.font: PlanCell.numberFont]).width.rounded(.up) + 10)
+            func needed(_ texts: [String], _ font: NSFont) -> CGFloat {
+                let longest = texts.max { $0.utf16.count < $1.utf16.count } ?? ""
+                return (longest as NSString).size(withAttributes: [.font: font]).width.rounded(.up) + 10
+            }
+            switch self {
+            case .action, .share: return width
+            case .rows: return max(width, needed(outline.items.compactMap(\.numbers?.rows), PlanCell.numberFont))
+            case .amount: return max(width, needed(outline.items.compactMap(\.numbers?.amount), PlanCell.numberFont))
+            case .target:
+                guard outline.basis != nil else { return width }
+                return min(max(minimumWidth, needed(outline.items.map(\.text.target), .systemFont(ofSize: 12))), 120)
+            case .native:
+                return min(max(minimumWidth, needed(outline.items.map(\.text.native), PlanCell.nativeFont)), 125)
+            }
         }
 
         var minimumWidth: CGFloat {
             switch self {
             case .action: 160
-            case .target: 80
+            case .target: 60
             case .rows, .amount: 60
             case .share: 90
-            case .native: 100
+            case .native: 90
             }
         }
 
@@ -144,11 +158,21 @@ struct PlanOutlineView: NSViewRepresentable {
         /// With less the words of most steps are cut off.
         private static let wordsWidth: CGFloat = 215
 
+        /// What the words of the step to look at first take.
+        @MainActor
+        static func widthOfHeaviest(in outline: PlanOutline) -> CGFloat {
+            guard let item = outline.start, item.numbers?.isHeaviest == true else { return 0 }
+            let text = (item.text.action as NSString).size(withAttributes: [.font: PlanCell.heaviestFont]).width
+            // The triangle and the symbol stand before the words.
+            return text.rounded(.up) + CGFloat(item.step.depth) * outline.indentation + 45
+        }
+
         /// Gives the words what the other columns leave, and hides columns
-        /// before the words become too narrow. Without numbers there is
+        /// before the words become too narrow. The cost goes already when the
+        /// words of the heaviest step need its room. Without numbers there is
         /// nothing to hide.
         @MainActor
-        static func fit(_ view: NSOutlineView, in width: CGFloat) {
+        static func fit(_ view: NSOutlineView, in width: CGFloat, heaviest: CGFloat) {
             func column(_ column: Column) -> NSTableColumn? { view.tableColumn(withIdentifier: column.identifier) }
             let hasNumbers = column(.rows) != nil
             for spare in spare where hasNumbers { column(spare)?.isHidden = false }
@@ -161,6 +185,7 @@ struct PlanOutlineView: NSViewRepresentable {
             func usualWidth(_ column: NSTableColumn) -> CGFloat {
                 Column(rawValue: column.identifier.rawValue).map { min(column.width, $0.width) } ?? column.width
             }
+            if hasNumbers, column(.share) != nil, left(\.width) < heaviest { column(.amount)?.isHidden = true }
             for spare in spare where hasNumbers && left(usualWidth) < wordsWidth { column(spare)?.isHidden = true }
             column(.action)?.width = max(left(\.width), Column.action.minimumWidth)
         }
@@ -199,7 +224,7 @@ struct PlanOutlineView: NSViewRepresentable {
         func text(ofRows rows: IndexSet) -> String? {
             let items = rows.compactMap { view?.item(atRow: $0) as? PlanOutline.Item }
             guard !items.isEmpty else { return nil }
-            return items.map(\.text.native).joined(separator: "\n")
+            return PlanOutline.copiedText(of: items)
         }
 
         // MARK: NSOutlineViewDataSource
@@ -299,6 +324,8 @@ private final class PlanShareBar: NSView {
 
 private final class PlanCell: NSTableCellView {
     static let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+    static let heaviestFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+    static let nativeFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
 
     private var bar: PlanShareBar?
 
@@ -309,7 +336,7 @@ private final class PlanCell: NSTableCellView {
         label.lineBreakMode = .byTruncatingTail
         label.maximumNumberOfLines = 1
         if column == .native {
-            label.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+            label.font = Self.nativeFont
             label.textColor = .secondaryLabelColor
         } else {
             label.font = .systemFont(ofSize: 12)
@@ -369,7 +396,7 @@ private final class PlanCell: NSTableCellView {
         switch column {
         case .action:
             textField?.stringValue = text.action
-            textField?.font = .systemFont(ofSize: 12, weight: isHeaviest ? .semibold : .regular)
+            textField?.font = isHeaviest ? Self.heaviestFont : .systemFont(ofSize: 12)
             imageView?.image = NSImage(systemSymbolName: text.symbolName, accessibilityDescription: nil)
         case .target: textField?.stringValue = text.target
         case .native: textField?.stringValue = text.native

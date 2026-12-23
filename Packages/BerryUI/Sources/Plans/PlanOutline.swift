@@ -10,10 +10,13 @@ final class PlanOutline: Sendable {
         let text: PlanStepText
         /// Nil for a plan without costs and times.
         let numbers: PlanStepNumbers?
+        /// Nil for a step that runs once.
+        let repeats: PlanRepeats?
         let children: [Item]
 
-        init(step: PlanStep, text: PlanStepText, numbers: PlanStepNumbers?, children: [Item]) {
+        init(step: PlanStep, text: PlanStepText, numbers: PlanStepNumbers?, repeats: PlanRepeats?, children: [Item]) {
             self.step = step
+            self.repeats = repeats
             self.text = text
             self.numbers = numbers
             self.children = children
@@ -29,6 +32,30 @@ final class PlanOutline: Sendable {
             }
             return parts.filter { !$0.isEmpty }.joined(separator: ", ")
         }
+
+        /// The step for somebody who does not see the table: PostgreSQL's
+        /// line with its numbers as the server wrote them, the share, and
+        /// the conditions below.
+        var copiedLines: [String] {
+            guard let numbers else { return [text.native] }
+            var line = text.native
+            if case .named(let index, _) = step.object?.index { line += " using \(index)" }
+            if let object = step.object {
+                line += " on \(object.name)" + (object.planName == object.name ? "" : " \(object.planName)")
+            }
+            func value(_ name: String) -> String? { step.attributes.first { $0.name == name }?.values.first }
+            if let start = value("Startup Cost"), let total = value("Total Cost"), let rows = value("Plan Rows") {
+                line += "  (cost=\(start)..\(total) rows=\(rows))"
+            }
+            if let rows = value("Actual Rows"), let loops = value("Actual Loops") {
+                let time = value("Actual Startup Time").flatMap { start in
+                    value("Actual Total Time").map { "time=\(start)..\($0) " }
+                }
+                line += " (actual \(time ?? "")rows=\(rows) loops=\(loops))"
+            }
+            if numbers.share != nil { line += "  " + numbers.shareText }
+            return [line] + PlanStepParts(step).conditions.map { "\($0.name): \($0.values.joined(separator: ", "))" }
+        }
     }
 
     let roots: [Item]
@@ -42,6 +69,8 @@ final class PlanOutline: Sendable {
     /// The cost of the whole plan; nil where the server gave none that can
     /// be compared.
     let totalCost: Double?
+    /// What the server told about the plan as a whole.
+    let attributes: [PlanAttribute]
     /// The step to look at first.
     let start: Item?
 
@@ -52,7 +81,8 @@ final class PlanOutline: Sendable {
         hasShares = weights != nil && graph.steps.count > 1
         isMeasured = graph.kind == .actual
         totalCost = weights.flatMap { $0.basis == .cost ? $0.total : nil }
-        let steps = graph.steps
+        attributes = graph.attributes
+        let steps = graph.steps, repeats = graph.repeats
         var names: [String: Set<String>] = [:]
         for object in steps.compactMap(\.object) where object.kind == .table {
             names[object.name.lowercased(), default: []].insert(object.planName.lowercased())
@@ -75,7 +105,8 @@ final class PlanOutline: Sendable {
                 }
             }
             let item = Item(
-                step: step, text: PlanStepText(step, showsAlias: isReadTwice), numbers: numbers, children: below
+                step: step, text: PlanStepText(step, repeats: repeats[step.id], showsAlias: isReadTwice),
+                numbers: numbers, repeats: repeats[step.id], children: below
             )
             children[step.id] = []
             items.append(item)
@@ -85,6 +116,19 @@ final class PlanOutline: Sendable {
         self.items = items.reversed()
         deepestLevel = steps.map(\.depth).max() ?? 0
         start = self.items.first { $0.numbers?.isHeaviest == true } ?? self.items.first
+    }
+
+    /// `items` as text, each step below the one it belongs to.
+    static func copiedText(of items: [Item]) -> String {
+        let top = items.map(\.step.depth).min() ?? 0
+        return items.flatMap { item in
+            let level = item.step.depth - top
+            return item.copiedLines.enumerated().map { index, line in
+                let isBelow = level > 0 && item.numbers != nil
+                let indentation = String(repeating: " ", count: item.numbers == nil ? 0 : 6 * level)
+                return indentation + (index > 0 ? "  " : isBelow ? "->  " : "") + line
+            }
+        }.joined(separator: "\n")
     }
 
     /// Whether the steps below `item` are shown at first. In a large plan the

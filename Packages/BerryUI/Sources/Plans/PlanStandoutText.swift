@@ -11,7 +11,7 @@ struct PlanStandoutText: Equatable {
 
     init(_ standout: PlanStandout, _ text: PlanSummaryText.Lookup) {
         let isMeasured = standout.basis == .time
-        let took = text("Took \(PlanNumberText.time(standout.total)).")
+        let took = Self.took(standout, text)
         func amount(_ share: Double, _ isApproximate: Bool) -> String {
             PlanNumberText.share(share, isApproximate: isApproximate, text)
         }
@@ -25,7 +25,8 @@ struct PlanStandoutText: Equatable {
         case .heaviest(let work, let share, let isApproximate):
             let step = Self.subject(work, isMeasured: isMeasured, text), amount = amount(share, isApproximate)
             headline = isMeasured
-                ? "\(took) " + text("\(step) took \(amount) of it.")
+                ? "\(took) " + (standout.outside == nil
+                    ? text("\(step) took \(amount) of it.") : text("\(step) took \(amount) of the time of the steps."))
                 : text("\(step) takes \(amount) of the estimated cost.")
         case .spread(let work, let share, let isApproximate):
             let sentence = text("No single step dominates.")
@@ -34,17 +35,28 @@ struct PlanStandoutText: Equatable {
             notes = [text("\(step) has the largest part, \(amount(share, isApproximate)).")]
         case .stepTurnedOff:
             headline = text("The costs of this plan cannot be compared.")
-            notes = [text("It uses a kind of step that is turned off in the settings of the server.")]
+            notes = [text("The plan uses a kind of step that is turned off in the settings of the server.")]
         case .noNumbers:
             headline = text("The server gave no cost for this plan.")
         }
+        if standout.usesStepTurnedOff {
+            notes.append(text("The plan uses a kind of step that is turned off in the settings of the server."))
+        }
+    }
+
+    private static func took(_ standout: PlanStandout, _ text: PlanSummaryText.Lookup) -> String {
+        let total = PlanNumberText.time(standout.total)
+        guard let outside = standout.outside else { return text("Took \(total).") }
+        let part = PlanNumberText.time(outside.time)
+        return outside.isTriggers
+            ? text("Took \(total), \(part) of it in triggers.") : text("Took \(total), \(part) of it outside the steps.")
     }
 
     private static func onlyStep(_ work: PlanWork, rows: Double?, _ text: PlanSummaryText.Lookup) -> String {
         let count = rows.map { PlanNumberText.count($0) }
         switch (work, count) {
-        case (.readingAll(let table), let count?): return text("Reads every row of \(table) to return about \(count).")
-        case (.readingAll(let table), nil): return text("Reads every row of \(table).")
+        case (.readingAll(let table, _), let count?): return text("Reads every row of \(table) to return about \(count).")
+        case (.readingAll(let table, _), nil): return text("Reads every row of \(table).")
         case (.searching(let table, let index), let count?):
             return text("Looks up \(table) by index \(index) to return about \(count).")
         case (.searching(let table, let index), nil): return text("Looks up \(table) by index \(index).")
@@ -61,16 +73,28 @@ struct PlanStandoutText: Equatable {
         func amount(_ number: Double) -> String {
             isMeasured ? PlanNumberText.count(number) : text("about \(PlanNumberText.count(number))")
         }
+        func times(_ repeats: PlanRepeats) -> String {
+            repeats.isAtMost ? text("up to \(PlanNumberText.count(repeats.times))") : amount(repeats.times)
+        }
         switch work {
-        case .readingAll(let table): return text("Reading all of \(table)")
+        case .readingAll(let table, let rows?):
+            return rows.rounded() == 1
+                ? text("Reading all of \(table) to find one row")
+                : text("Reading all of \(table) to find \(amount(rows)) rows")
+        case .readingAll(let table, nil): return text("Reading all of \(table)")
         case .reading(let table): return text("Reading \(table)")
         case .readingIndex(let index, _): return text("Reading all of index \(index)")
+        case .readingThrough(let table, let index): return text("Reading \(table) through index \(index)")
         case .searching(let table, let index): return text("Looking up \(table) by index \(index)")
-        case .searchingAgain(let table, let index, let times):
-            return text("Looking up \(table) by index \(index) \(amount(times)) times")
-        case .readingAgain(let table, let times): return text("Reading \(table) \(amount(times)) times")
+        case .searchingAgain(let table, let index, let repeats):
+            return text("Looking up \(table) by index \(index) \(times(repeats)) times")
+        case .readingAgain(let table, let repeats): return text("Reading \(table) \(times(repeats)) times")
         case .readingManyTimes(let table): return text("Reading \(table) again and again")
+        case .searchingManyTimes(let table, let index):
+            return text("Looking up \(table) by index \(index) again and again")
+        case .fetchingManyTimes(let table): return text("Fetching rows of \(table) again and again")
         case .fetching(let table): return text("Fetching rows of \(table)")
+        case .fetchingAgain(let table, let repeats): return text("Fetching rows of \(table) \(times(repeats)) times")
         case .joining(let first, let second): return text("Joining \(first) and \(second)")
         case .joiningMany(let count): return text("Joining the results of \(count) tables")
         case .sorting(let rows): return text("Sorting \(amount(rows)) rows")
