@@ -26,7 +26,8 @@ enum PostgresPlanReader {
         let weights = tree.weigh()
         return PlanGraph(
             kind: tree.steps.contains { $0.measured != nil } ? .actual : .estimated, steps: tree.steps,
-            weights: weights, attributes: tree.attributes, executionTime: tree.executionTime
+            weights: weights, attributes: tree.attributes, executionTime: tree.executionTime,
+            triggers: tree.triggers
         )
     }
 }
@@ -45,6 +46,7 @@ struct PostgresPlanTree {
     private(set) var nodes: [Node] = []
     private(set) var attributes: [PlanAttribute] = []
     private(set) var executionTime: Double?
+    private(set) var triggers: [PlanTrigger] = []
     /// By step.
     private(set) var mentions: [PostgresPlanMentions] = []
     /// By step, the position after the last one below it.
@@ -63,6 +65,7 @@ struct PostgresPlanTree {
                     continue
                 }
                 attributes.append(Self.attribute(member, of: json))
+                if name == "Triggers" { readTriggers(member, of: json) }
                 if name == "Execution Time", let time = Double(json.text(of: member)) {
                     executionTime = (executionTime ?? 0) + time
                 }
@@ -76,6 +79,18 @@ struct PostgresPlanTree {
         ends = steps.map { $0.id + 1 }
         for step in steps.reversed() {
             if let parent = step.parent { ends[parent] = max(ends[parent], ends[step.id]) }
+        }
+    }
+
+    private mutating func readTriggers(_ list: Int, of json: OrderedJSON) {
+        for trigger in json.children(of: list) where json.parts[trigger].kind == .object {
+            var values: [String: String] = [:]
+            for member in json.children(of: trigger) { values[json.parts[member].name ?? ""] = json.text(of: member) }
+            guard let name = values["Trigger Name"] ?? values["Constraint Name"] else { continue }
+            triggers.append(PlanTrigger(
+                name: name, constraint: values["Constraint Name"], table: values["Relation"],
+                calls: values["Calls"].flatMap(Double.init) ?? 0, time: values["Time"].flatMap(Double.init)
+            ))
         }
     }
 

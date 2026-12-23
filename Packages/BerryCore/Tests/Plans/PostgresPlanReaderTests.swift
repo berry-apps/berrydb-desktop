@@ -284,6 +284,23 @@ struct PostgresPlanReaderTests {
         #expect(try recorded.graph(measured: false).steps.filter(\.isTurnedOff).map(\.testName) == ["Seq Scan orders"])
     }
 
+    @Test func triggersAreToldWithTheirTime() throws {
+        let document = """
+            [{"Plan": {"Node Type": "ModifyTable", "Actual Total Time": 0.082, "Actual Loops": 1, "Actual Rows": 0},
+              "Triggers": [
+                {"Trigger Name": "RI_ConstraintTrigger_a_1", "Constraint Name": "lines_order_id_fkey", "Relation": "orders",
+                 "Time": 61.5, "Calls": 2},
+                {"Trigger Name": "audit", "Relation": "orders", "Calls": 1}],
+              "Execution Time": 62.5}]
+            """
+        let graph = try PostgresPlanReader.graph(of: PostgresPlanFixture.raw(document))
+        #expect(graph.executionTime == 62.5)
+        #expect(graph.triggers == [
+            PlanTrigger(name: "RI_ConstraintTrigger_a_1", constraint: "lines_order_id_fkey", table: "orders", calls: 2, time: 61.5),
+            PlanTrigger(name: "audit", constraint: nil, table: "orders", calls: 1, time: nil),
+        ])
+    }
+
     // MARK: Steps
 
     @Test(arguments: [

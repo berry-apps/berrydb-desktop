@@ -15,17 +15,32 @@ public struct PlanGraph: Sendable, Equatable {
     /// How long the statement ran, in milliseconds; nil for a plan that was
     /// not measured.
     public var executionTime: Double?
+    /// The triggers that ran. Their time is part of `executionTime` and of no
+    /// step.
+    public var triggers: [PlanTrigger]
 
     public init(
         kind: PlanKind, steps: [PlanStep], weights: PlanWeighing = .noNumbers, attributes: [PlanAttribute] = [],
-        executionTime: Double? = nil
+        executionTime: Double? = nil, triggers: [PlanTrigger] = []
     ) {
         self.kind = kind
         self.steps = steps
         self.weights = weights
         self.attributes = attributes
         self.executionTime = executionTime
+        self.triggers = triggers
     }
+}
+
+/// All runs of one trigger, also of one that checks a foreign key.
+public struct PlanTrigger: Sendable, Equatable {
+    public var name: String
+    /// The constraint it checks.
+    public var constraint: String?
+    public var table: String?
+    public var calls: Double
+    /// In milliseconds; nil when the server was told not to look at the clock.
+    public var time: Double?
 }
 
 /// One thing the server told, under the name it uses.
