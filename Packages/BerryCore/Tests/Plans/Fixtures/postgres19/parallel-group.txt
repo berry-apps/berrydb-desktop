@@ -1,0 +1,215 @@
+PostgreSQL 19.0
+SELECT product_id, count(*) FROM orders WHERE note LIKE '%7f7%' GROUP BY product_id
+== estimated ==
+[
+  {
+    "Plan": {
+      "Node Type": "Aggregate",
+      "Strategy": "Hashed",
+      "Partial Mode": "Simple",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 2454.93,
+      "Total Cost": 2459.85,
+      "Plan Rows": 492,
+      "Plan Width": 12,
+      "Disabled": false,
+      "Output": ["product_id", "count(*)"],
+      "Group Key": ["orders.product_id"],
+      "Planned Partitions": 0,
+      "Plans": [
+        {
+          "Node Type": "Gather",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 0.00,
+          "Total Cost": 2444.83,
+          "Plan Rows": 2020,
+          "Plan Width": 4,
+          "Disabled": false,
+          "Output": ["product_id"],
+          "Workers Planned": 2,
+          "Single Copy": false,
+          "Plans": [
+            {
+              "Node Type": "Seq Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": true,
+              "Async Capable": false,
+              "Relation Name": "orders",
+              "Schema": "shop",
+              "Alias": "orders",
+              "Startup Cost": 0.00,
+              "Total Cost": 2444.83,
+              "Plan Rows": 842,
+              "Plan Width": 4,
+              "Disabled": false,
+              "Output": ["product_id"],
+              "Filter": "(orders.note ~~ '%7f7%'::text)"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]
+== measured ==
+[
+  {
+    "Plan": {
+      "Node Type": "Aggregate",
+      "Strategy": "Hashed",
+      "Partial Mode": "Simple",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 2454.93,
+      "Total Cost": 2459.85,
+      "Plan Rows": 492,
+      "Plan Width": 12,
+      "Actual Startup Time": 10.134,
+      "Actual Total Time": 12.013,
+      "Actual Rows": 498.00,
+      "Actual Loops": 1,
+      "Disabled": false,
+      "Output": ["product_id", "count(*)"],
+      "Group Key": ["orders.product_id"],
+      "Planned Partitions": 0,
+      "HashAgg Batches": 1,
+      "Peak Memory Usage": 73,
+      "Disk Usage": 0,
+      "Shared Hit Blocks": 1924,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "Plans": [
+        {
+          "Node Type": "Gather",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 0.00,
+          "Total Cost": 2444.83,
+          "Plan Rows": 2020,
+          "Plan Width": 4,
+          "Actual Startup Time": 0.228,
+          "Actual Total Time": 11.668,
+          "Actual Rows": 2298.00,
+          "Actual Loops": 1,
+          "Disabled": false,
+          "Output": ["product_id"],
+          "Workers Planned": 2,
+          "Workers Launched": 2,
+          "Single Copy": false,
+          "Shared Hit Blocks": 1924,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0,
+          "Plans": [
+            {
+              "Node Type": "Seq Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": true,
+              "Async Capable": false,
+              "Relation Name": "orders",
+              "Schema": "shop",
+              "Alias": "orders",
+              "Startup Cost": 0.00,
+              "Total Cost": 2444.83,
+              "Plan Rows": 842,
+              "Plan Width": 4,
+              "Actual Startup Time": 0.034,
+              "Actual Total Time": 7.600,
+              "Actual Rows": 766.00,
+              "Actual Loops": 3,
+              "Disabled": false,
+              "Output": ["product_id"],
+              "Filter": "(orders.note ~~ '%7f7%'::text)",
+              "Rows Removed by Filter": 32567,
+              "Shared Hit Blocks": 1924,
+              "Shared Read Blocks": 0,
+              "Shared Dirtied Blocks": 0,
+              "Shared Written Blocks": 0,
+              "Local Hit Blocks": 0,
+              "Local Read Blocks": 0,
+              "Local Dirtied Blocks": 0,
+              "Local Written Blocks": 0,
+              "Temp Read Blocks": 0,
+              "Temp Written Blocks": 0,
+              "Workers": [
+                {
+                  "Worker Number": 0,
+                  "Actual Startup Time": 0.032,
+                  "Actual Total Time": 6.666,
+                  "Actual Rows": 633.00,
+                  "Actual Loops": 1,
+                  "Shared Hit Blocks": 551,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                {
+                  "Worker Number": 1,
+                  "Actual Startup Time": 0.026,
+                  "Actual Total Time": 6.672,
+                  "Actual Rows": 688.00,
+                  "Actual Loops": 1,
+                  "Shared Hit Blocks": 563,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "Settings": {
+      "search_path": "shop",
+      "parallel_setup_cost": "0",
+      "parallel_tuple_cost": "0",
+      "min_parallel_table_scan_size": "0"
+    },
+    "Planning": {
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.088,
+    "Triggers": [
+    ],
+    "Execution Time": 12.055
+  }
+]

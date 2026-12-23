@@ -746,7 +746,11 @@ let package = Package(
                 "BerryDriverPostgres", "BerryDriverMySQL", "BerryDriverRedis", "BerryDriverTestKit", "BerryTunnel",
                 "BerryDriverSQLServer", "BerryDriverDynamoDB", "BerryDriverLibSQL",
             ],
-            path: "Packages/BerryCore/Tests"
+            path: "Packages/BerryCore/Tests",
+            // Plans recorded from PostgreSQL, read from the source tree
+            // through #filePath. Not a resource: make_app.sh copies every
+            // resource bundle in the build directory into the app.
+            exclude: ["Plans/Fixtures"]
         ),
         .testTarget(
             name: "BerryStoreTests",

@@ -1,0 +1,182 @@
+PostgreSQL 19.0
+SELECT p.id, (SELECT count(*) FROM orders o WHERE o.product_id = p.id) FROM products p WHERE p.id <= 20
+== estimated ==
+[
+  {
+    "Plan": {
+      "Node Type": "Index Only Scan",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Scan Direction": "Forward",
+      "Index Name": "products_pkey",
+      "Relation Name": "products",
+      "Schema": "shop",
+      "Alias": "p",
+      "Startup Cost": 0.27,
+      "Total Cost": 63494.82,
+      "Plan Rows": 20,
+      "Plan Width": 12,
+      "Disabled": false,
+      "Output": ["p.id", "(SubPlan expr_1)"],
+      "Index Cond": "(p.id <= 20)",
+      "Plans": [
+        {
+          "Node Type": "Aggregate",
+          "Strategy": "Plain",
+          "Partial Mode": "Simple",
+          "Parent Relationship": "SubPlan",
+          "Subplan Name": "SubPlan expr_1",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 3174.50,
+          "Total Cost": 3174.51,
+          "Plan Rows": 1,
+          "Plan Width": 8,
+          "Disabled": false,
+          "Output": ["count(*)"],
+          "Plans": [
+            {
+              "Node Type": "Seq Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Relation Name": "orders",
+              "Schema": "shop",
+              "Alias": "o",
+              "Startup Cost": 0.00,
+              "Total Cost": 3174.00,
+              "Plan Rows": 200,
+              "Plan Width": 0,
+              "Disabled": false,
+              "Output": ["o.id", "o.customer_id", "o.product_id", "o.status", "o.total", "o.note"],
+              "Filter": "(o.product_id = p.id)"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]
+== measured ==
+[
+  {
+    "Plan": {
+      "Node Type": "Index Only Scan",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Scan Direction": "Forward",
+      "Index Name": "products_pkey",
+      "Relation Name": "products",
+      "Schema": "shop",
+      "Alias": "p",
+      "Startup Cost": 0.27,
+      "Total Cost": 63494.82,
+      "Plan Rows": 20,
+      "Plan Width": 12,
+      "Actual Startup Time": 3.723,
+      "Actual Total Time": 71.783,
+      "Actual Rows": 20.00,
+      "Actual Loops": 1,
+      "Disabled": false,
+      "Output": ["p.id", "(SubPlan expr_1)"],
+      "Index Cond": "(p.id <= 20)",
+      "Rows Removed by Index Recheck": 0,
+      "Heap Fetches": 0,
+      "Index Searches": 1,
+      "Shared Hit Blocks": 38483,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "Plans": [
+        {
+          "Node Type": "Aggregate",
+          "Strategy": "Plain",
+          "Partial Mode": "Simple",
+          "Parent Relationship": "SubPlan",
+          "Subplan Name": "SubPlan expr_1",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 3174.50,
+          "Total Cost": 3174.51,
+          "Plan Rows": 1,
+          "Plan Width": 8,
+          "Actual Startup Time": 3.580,
+          "Actual Total Time": 3.580,
+          "Actual Rows": 1.00,
+          "Actual Loops": 20,
+          "Disabled": false,
+          "Output": ["count(*)"],
+          "Shared Hit Blocks": 38480,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0,
+          "Plans": [
+            {
+              "Node Type": "Seq Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Relation Name": "orders",
+              "Schema": "shop",
+              "Alias": "o",
+              "Startup Cost": 0.00,
+              "Total Cost": 3174.00,
+              "Plan Rows": 200,
+              "Plan Width": 0,
+              "Actual Startup Time": 0.013,
+              "Actual Total Time": 3.563,
+              "Actual Rows": 200.00,
+              "Actual Loops": 20,
+              "Disabled": false,
+              "Output": ["o.id", "o.customer_id", "o.product_id", "o.status", "o.total", "o.note"],
+              "Filter": "(o.product_id = p.id)",
+              "Rows Removed by Filter": 99800,
+              "Shared Hit Blocks": 38480,
+              "Shared Read Blocks": 0,
+              "Shared Dirtied Blocks": 0,
+              "Shared Written Blocks": 0,
+              "Local Hit Blocks": 0,
+              "Local Read Blocks": 0,
+              "Local Dirtied Blocks": 0,
+              "Local Written Blocks": 0,
+              "Temp Read Blocks": 0,
+              "Temp Written Blocks": 0
+            }
+          ]
+        }
+      ]
+    },
+    "Settings": {
+      "search_path": "shop",
+      "max_parallel_workers_per_gather": "0"
+    },
+    "Planning": {
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.051,
+    "Triggers": [
+    ],
+    "Execution Time": 71.826
+  }
+]

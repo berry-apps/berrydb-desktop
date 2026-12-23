@@ -1,0 +1,121 @@
+PostgreSQL 16.16
+UPDATE orders SET status = 'done' WHERE product_id = 7
+== estimated ==
+[
+  {
+    "Plan": {
+      "Node Type": "ModifyTable",
+      "Operation": "Update",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Relation Name": "orders",
+      "Schema": "shop",
+      "Alias": "orders",
+      "Startup Cost": 0.00,
+      "Total Cost": 3174.00,
+      "Plan Rows": 0,
+      "Plan Width": 0,
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "orders",
+          "Schema": "shop",
+          "Alias": "orders",
+          "Startup Cost": 0.00,
+          "Total Cost": 3174.00,
+          "Plan Rows": 199,
+          "Plan Width": 38,
+          "Output": ["'done'::text", "ctid"],
+          "Filter": "(orders.product_id = 7)"
+        }
+      ]
+    }
+  }
+]
+== measured ==
+[
+  {
+    "Plan": {
+      "Node Type": "ModifyTable",
+      "Operation": "Update",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Relation Name": "orders",
+      "Schema": "shop",
+      "Alias": "orders",
+      "Startup Cost": 0.00,
+      "Total Cost": 3174.00,
+      "Plan Rows": 0,
+      "Plan Width": 0,
+      "Actual Startup Time": 6.300,
+      "Actual Total Time": 6.301,
+      "Actual Rows": 0,
+      "Actual Loops": 1,
+      "Shared Hit Blocks": 3745,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 7,
+      "Shared Written Blocks": 3,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "orders",
+          "Schema": "shop",
+          "Alias": "orders",
+          "Startup Cost": 0.00,
+          "Total Cost": 3174.00,
+          "Plan Rows": 199,
+          "Plan Width": 38,
+          "Actual Startup Time": 0.031,
+          "Actual Total Time": 5.087,
+          "Actual Rows": 200,
+          "Actual Loops": 1,
+          "Output": ["'done'::text", "ctid"],
+          "Filter": "(orders.product_id = 7)",
+          "Rows Removed by Filter": 99800,
+          "Shared Hit Blocks": 1924,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0
+        }
+      ]
+    },
+    "Settings": {
+      "search_path": "shop",
+      "max_parallel_workers_per_gather": "0"
+    },
+    "Planning": {
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.021,
+    "Triggers": [
+    ],
+    "Execution Time": 6.314
+  }
+]
