@@ -82,6 +82,8 @@ struct PlanCaptureServerTests {
                     let own = try await QueryService.capturePlan(steps, on: session)
                     #expect(!plan.rows.isEmpty, "\(sql)")
                     #expect(plan.columns.map(\.name) == own.columns.map(\.name), "\(sql)")
+                    let background = try await router.captureInBackground(steps, on: session)
+                    #expect(background.columns.map(\.name) == own.columns.map(\.name), "\(sql)")
                 }
                 let pools = await (router.readOnly.cachedSessionCount, router.plain.cachedSessionCount)
                 #expect(pools == (1, session.config.driver == .mysql ? 1 : 0))
