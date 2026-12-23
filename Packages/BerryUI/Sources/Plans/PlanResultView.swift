@@ -1,3 +1,4 @@
+import AppKit
 import BerryCore
 import SwiftUI
 
@@ -8,22 +9,53 @@ struct PlanResultView: View {
     let buffer: ResultBuffer
     /// Shows the rows as the server sent them instead of the steps.
     let showsOriginal: Bool
-    var onStop: () -> Void = {}
+    let onStop: () -> Void
+    /// What the user chose; nil leaves it to the width.
+    @State private var showsDetails: Bool?
+    @State private var selected: PlanOutline.Item?
+
+    init(
+        plan: PlanResult, buffer: ResultBuffer, showsOriginal: Bool, showsDetails: Bool? = nil,
+        onStop: @escaping () -> Void = {}
+    ) {
+        self.plan = plan
+        self.buffer = buffer
+        self.showsOriginal = showsOriginal
+        self.onStop = onStop
+        _showsDetails = State(initialValue: showsDetails)
+    }
 
     var body: some View {
         switch buffer.state {
         case .running: PlanWaitingView(since: plan.requestedAt, onStop: onStop)
         case .cancelled:
             ContentUnavailableView(L("Stopped before the plan was ready."), systemImage: "stop.circle")
-        case .failed(let message): QueryErrorView(message: message, title: L("No plan"))
+        case .failed(let message):
+            QueryErrorView(
+                message: message,
+                title: plan.parameter.map {
+                    L("This statement has parameters such as \($0). Replace them with values to see its plan.")
+                } ?? L("No plan")
+            )
         case .complete:
             switch plan.reading {
             case nil: PlanWaitingView(since: plan.requestedAt, onStop: onStop)
             case .plan(let summary, let outline):
-                VStack(alignment: .leading, spacing: 0) {
-                    header(PlanSummaryText(summary, engine: plan.engineName))
-                    Divider()
-                    if showsOriginal { original } else { PlanOutlineView(outline: outline, engineName: plan.engineName) }
+                GeometryReader { geometry in
+                    // The table comes first; with less room its words are cut.
+                    let showsDetails = self.showsDetails ?? (geometry.size.width >= 800)
+                    VStack(alignment: .leading, spacing: 0) {
+                        header(PlanSummaryText(summary, engine: plan.engineName), outline, showsDetails: showsDetails)
+                        Divider()
+                        if showsOriginal {
+                            original
+                        } else {
+                            // Another plan has other columns and selects a
+                            // step of its own.
+                            steps(outline, showsDetails: showsDetails, width: geometry.size.width)
+                                .id(ObjectIdentifier(outline))
+                        }
+                    }
                 }
             case .noSteps: noSteps
             case .unreadable:
@@ -36,11 +68,45 @@ struct PlanResultView: View {
         }
     }
 
-    private func header(_ text: PlanSummaryText) -> some View {
+    @ViewBuilder
+    private func steps(_ outline: PlanOutline, showsDetails: Bool, width: CGFloat) -> some View {
+        if let basis = outline.basis {
+            let isNarrow = RowInspectorState.usesOverlay(width: width)
+            let details = PlanStepDetails(item: selected, basis: basis) { self.showsDetails = false }
+            HSplitView {
+                PlanOutlineView(outline: outline, engineName: plan.engineName) { selected = $0 }
+                    .frame(minWidth: 160, maxWidth: .infinity, maxHeight: .infinity)
+                if showsDetails && !isNarrow {
+                    // A split view gives a new pane as much as it takes, so
+                    // half of the room without this limit.
+                    details.frame(minWidth: 240, maxWidth: max(240, width * 0.36))
+                }
+            }
+            .overlay(alignment: .trailing) {
+                if showsDetails && isNarrow {
+                    details
+                        .frame(width: min(300, width))
+                        .background(.background)
+                        .overlay(alignment: .leading) { Rectangle().fill(.separator).frame(width: 1) }
+                }
+            }
+        } else {
+            PlanOutlineView(outline: outline, engineName: plan.engineName)
+        }
+    }
+
+    private func header(_ text: PlanSummaryText, _ outline: PlanOutline, showsDetails: Bool) -> some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
-            Text(verbatim: text.headline)
-                .font(.title3.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: text.headline)
+                    .font(.title3.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: BerryTheme.Space.sm)
+                if outline.basis != nil, !showsOriginal, !showsDetails {
+                    Button(L("Show Details"), systemImage: "sidebar.trailing") { self.showsDetails = true }
+                        .controlSize(.small)
+                }
+            }
             if !text.notes.isEmpty {
                 Text(verbatim: text.notes.joined(separator: " "))
                     .font(.callout)
@@ -50,7 +116,11 @@ struct PlanResultView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
-            source(mark: .estimated, L("Estimated, not run"))
+            if outline.isMeasured {
+                source(mark: .measured, L("Measured"))
+            } else {
+                source(mark: .estimated, L("Estimated, not run"), cost: outline.totalCost)
+            }
         }
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
@@ -68,9 +138,10 @@ struct PlanResultView: View {
 
     /// Where the plan comes from. The statement and the time are in the help
     /// text, since they matter only once there is doubt.
-    private func source(mark: EvidenceMark, _ kind: String) -> some View {
+    private func source(mark: EvidenceMark, _ kind: String, cost: Double? = nil) -> some View {
         HStack(spacing: 0) {
             EvidenceLabel(mark: mark, text: kind)
+            if let cost { Text(verbatim: " · " + L("cost \(PlanNumberText.cost(cost))")) }
             Text(verbatim: " · \(plan.engineName) · \(plan.connectionName)").lineLimit(1).truncationMode(.middle)
             // The plan is for every row, and Run asks for fewer.
             if let missingRowLimit = plan.missingRowLimit {
@@ -91,13 +162,24 @@ struct PlanResultView: View {
         )
     }
 
+    @ViewBuilder
     private var original: some View {
-        DataGridView(
-            buffer: buffer, isEditable: false, copyFormats: [.csv, .json, .markdown],
-            onCopy: { rows, format in
-                GridCopy.copy(format: format, buffer: buffer, rowIndexes: rows, tableRef: nil, dialect: nil)
-            }
-        )
+        if let document {
+            PlanDocumentView(text: document)
+        } else {
+            DataGridView(
+                buffer: buffer, isEditable: false, copyFormats: [.csv, .json, .markdown],
+                onCopy: { rows, format in
+                    GridCopy.copy(format: format, buffer: buffer, rowIndexes: rows, tableRef: nil, dialect: nil)
+                }
+            )
+        }
+    }
+
+    /// The plan when the server sent it as one document.
+    private var document: String? {
+        guard buffer.columns.count == 1, case .json(let text)? = buffer.rows.first?.first else { return nil }
+        return text
     }
 }
 
@@ -144,5 +226,29 @@ extension PlanResult {
         let limit = 600
         let shown = statement.count > limit ? statement.prefix(limit) + "…" : statement
         return "\(shown)\n" + L("Requested at \(requestedAt.formatted(date: .omitted, time: .standard))")
+    }
+}
+
+/// A document of the server as it came, to read, search and copy.
+private struct PlanDocumentView: NSViewRepresentable {
+    let text: String
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSTextView.scrollableTextView()
+        guard let view = scrollView.documentView as? NSTextView else { return scrollView }
+        view.isEditable = false
+        view.isRichText = false
+        view.usesFindBar = true
+        view.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        view.textContainerInset = NSSize(width: 8, height: 8)
+        view.layoutManager?.allowsNonContiguousLayout = true
+        view.setAccessibilityLabel(L("Original"))
+        view.string = text
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        guard let view = scrollView.documentView as? NSTextView, view.string != text else { return }
+        view.string = text
     }
 }

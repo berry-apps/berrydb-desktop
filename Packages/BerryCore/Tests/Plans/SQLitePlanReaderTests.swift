@@ -74,10 +74,10 @@ struct SQLitePlanReaderTests {
 
     @Test func aTypedPlanIsToldFromARowThatLooksLikeOne() {
         let columns = SQLitePlan.columns
-        #expect(PlanReader.isPlan(columns, of: "-- why\nexplain query plan SELECT 1", driver: .libsql))
-        #expect(!PlanReader.isPlan(columns, of: "SELECT id, parent, notused, detail FROM explains", driver: .sqlite))
-        #expect(!PlanReader.isPlan(Array(columns.prefix(3)), of: "EXPLAIN SELECT 1", driver: .sqlite))
-        #expect(!PlanReader.isPlan(columns, of: "EXPLAIN SELECT 1", driver: .mysql))
+        #expect(PlanReader.isPlan(columns, [], of: "-- why\nexplain query plan SELECT 1", driver: .libsql))
+        #expect(!PlanReader.isPlan(columns, [], of: "SELECT id, parent, notused, detail FROM explains", driver: .sqlite))
+        #expect(!PlanReader.isPlan(Array(columns.prefix(3)), [], of: "EXPLAIN SELECT 1", driver: .sqlite))
+        #expect(!PlanReader.isPlan(columns, [], of: "EXPLAIN SELECT 1", driver: .mysql))
     }
 
     /// Longer than the depth at which a recursive reader ends the process.

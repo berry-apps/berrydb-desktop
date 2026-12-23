@@ -50,7 +50,7 @@ struct EditorPlanTests {
             return
         }
         #expect(summary.finding == everyCustomer)
-        #expect(outline.items.map(\.spokenText) == ["Reads every row, customers, SCAN c"])
+        #expect(outline.items.map { $0.spokenText(basis: .cost) } == ["Reads every row, customers, SCAN c"])
         #expect(result.plan?.statement == "SELECT * FROM customers c")
         // The rows of the server stay for Original.
         #expect(result.buffer.rows.count == 1)
@@ -118,7 +118,7 @@ struct EditorPlanTests {
     @Test func otherEnginesKeepTheirRows() async throws {
         let connection = answering([[.text("Seq Scan on customers")]], columns: ["QUERY PLAN"])
         let document = EditorDocument(title: "Plan", text: "SELECT * FROM customers")
-        document.explain(on: sqlite(on: connection, driver: .postgres), objects: objects)
+        document.explain(on: sqlite(on: connection, driver: .mysql), objects: objects)
         let result = try await finish(document)
         #expect(result.plan == nil)
         #expect(result.buffer.rows == [[.text("Seq Scan on customers")]])

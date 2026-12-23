@@ -15,6 +15,9 @@ public struct PlanSummary: Sendable, Equatable {
         case unknownStep(String)
         case readsNoTable
         case searchesEveryTable(SearchedTables)
+        /// Of a plan with numbers, which tell more than the kinds of its
+        /// steps.
+        case standsOut(PlanStandout)
     }
 
     /// A full read that starts over for each row of another one, which costs
@@ -90,6 +93,22 @@ public struct PlanSummary: Sendable, Equatable {
     /// Whether the statement can fire triggers, which no plan shows.
     public var hidesTriggers = false
     public var advice: Advice?
+
+    /// Whether the heaviest step is worth pointing at.
+    public var marksHeaviest: Bool {
+        if case .standsOut(let standout) = finding { standout.marksHeaviest } else { false }
+    }
+
+    /// Of a plan whose steps have a cost or a time.
+    static func make(ofNumbersIn graph: PlanGraph) -> PlanSummary {
+        // A measured plan lists the triggers it fired.
+        let writes = graph.kind == .estimated
+            && graph.steps.contains { $0.operation == .modify && $0.nativeName != "LockRows" }
+        if graph.steps.count == 1, graph.steps[0].operation == .constant, graph.steps[0].object == nil {
+            return PlanSummary(finding: .readsNoTable)
+        }
+        return PlanSummary(finding: .standsOut(PlanStandout.make(of: graph)), hidesTriggers: writes)
+    }
 
     static func make(of graph: PlanGraph, names: PlanNames) -> PlanSummary {
         // The result of a subquery is not a table, and the steps that build

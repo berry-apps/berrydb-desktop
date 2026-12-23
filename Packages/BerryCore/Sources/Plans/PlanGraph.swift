@@ -65,7 +65,7 @@ public struct PlanMeasurement: Sendable, Equatable {
 }
 
 /// How a step belongs to the one above it.
-public enum PlanStepRole: Sendable, Equatable {
+public enum PlanStepRole: Sendable, Hashable {
     case child
     /// The side of a join that is read first.
     case outer

@@ -201,7 +201,7 @@ public final class EditorDocument: Identifiable {
             }
             let steps: PlanSteps
             do {
-                steps = try QueryService.planSteps(for: statement, on: session)
+                steps = try QueryService.planSteps(for: statement, detail: .structured, on: session)
             } catch {
                 await self.showPlan(
                     plan, of: statement, on: session, objects: objects,
@@ -258,7 +258,7 @@ public final class EditorDocument: Identifiable {
     /// The plan of `statement` before it has arrived; nil on an engine whose
     /// plans are shown as rows.
     private func planResult(of statement: String, on session: Session) -> PlanResult? {
-        guard PlanReader.readsPlans(of: session.config.driver) else { return nil }
+        guard PlanReader.format(of: session.config.driver) != nil else { return nil }
         let limited = QueryService.applyAutoLimitIfNeeded(statement, dialect: session.dialect, limit: autoLimit)
         return PlanResult(statement: statement, session: session, missingRowLimit: limited == statement ? nil : autoLimit)
     }
@@ -267,8 +267,9 @@ public final class EditorDocument: Identifiable {
     /// again afterwards, since a new run can have replaced it meanwhile.
     private func readPlan(of id: EditorResult.ID, on session: Session, objects: [SchemaObject]) async {
         guard let result = results.first(where: { $0.id == id }), let plan = result.plan,
-              result.buffer.state == .complete else { return }
-        let raw = RawPlan(format: .sqliteQueryPlan, columns: result.buffer.columns, rows: result.buffer.rows)
+              result.buffer.state == .complete, let format = PlanReader.format(of: session.config.driver)
+        else { return }
+        let raw = RawPlan(format: format, columns: result.buffer.columns, rows: result.buffer.rows)
         let definitions = await PlanReader.viewDefinitions(for: plan.statement, objects: objects, on: session)
         let reading = await PlanResult.read(
             raw, statement: plan.statement, objects: objects, viewDefinitions: definitions,
@@ -353,7 +354,7 @@ public final class EditorDocument: Identifiable {
                 ))
                 await buffer.waitUntilFinished()
                 self.selectedResultID = result.id
-                if PlanReader.isPlan(buffer.columns, of: statement, driver: session.config.driver),
+                if PlanReader.isPlan(buffer.columns, buffer.rows, of: statement, driver: session.config.driver),
                    let index = self.results.firstIndex(where: { $0.id == result.id }) {
                     self.results[index].plan = PlanResult(statement: statement, session: session)
                     await self.readPlan(of: result.id, on: session, objects: objects)

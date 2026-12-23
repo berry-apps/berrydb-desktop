@@ -6,6 +6,15 @@ enum PostgresPlanReader {
     /// A longer document is shown as the server sent it.
     static let sizeLimit = 32 * 1_024 * 1_024
 
+    static func read(_ plan: RawPlan) -> PlanReading {
+        do {
+            let graph = try graph(of: plan)
+            return graph.steps.isEmpty ? .noSteps : .plan(graph, PlanSummary.make(ofNumbersIn: graph))
+        } catch {
+            return .unreadable(error)
+        }
+    }
+
     /// Without a step when the statement has no plan, such as a statement
     /// that a rule replaced by nothing.
     static func graph(of plan: RawPlan) throws(PlanReadFailure) -> PlanGraph {
@@ -24,6 +33,7 @@ enum PostgresPlanReader {
         var tree = try PostgresPlanTree(json)
         tree.markReadsThatMayStopEarly()
         let weights = tree.weigh()
+        if case .weighed(let weights) = weights { tree.markRepeatedReads(weights) }
         return PlanGraph(
             kind: tree.steps.contains { $0.measured != nil } ? .actual : .estimated, steps: tree.steps,
             weights: weights, attributes: tree.attributes, executionTime: tree.executionTime
@@ -244,6 +254,18 @@ private struct PostgresStepValues {
 }
 
 extension PostgresPlanTree {
+    /// Marks the reads of a subquery that must run several times for its part
+    /// of the cost, where the plan does not tell how often.
+    mutating func markRepeatedReads(_ weights: PlanWeights) {
+        guard weights.basis == .cost else { return }
+        for id in steps.indices {
+            guard let estimate = steps[id].estimate, estimate.runs == nil, steps[id].measured == nil,
+                  steps[id].object != nil, nodes[id].children.isEmpty,
+                  weights.shares[id] * weights.total > 1.5 * estimate.cost else { continue }
+            updateStep(id) { $0.repetition = .manyTimes }
+        }
+    }
+
     /// Marks the reads that a step above can end before they are through.
     mutating func markReadsThatMayStopEarly() {
         let hasLimit = nodes.contains { $0.type == "Limit" }

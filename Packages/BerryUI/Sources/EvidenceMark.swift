@@ -7,11 +7,14 @@ enum EvidenceMark {
     case estimated
     /// Not looked at, for a reason the words beside it give: a dashed circle.
     case notChecked
+    /// Taken from a run: a filled circle.
+    case measured
 
     var symbolName: String {
         switch self {
         case .estimated: "circle"
         case .notChecked: "circle.dashed"
+        case .measured: "circle.fill"
         }
     }
 }

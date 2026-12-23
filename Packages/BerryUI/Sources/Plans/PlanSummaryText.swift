@@ -47,6 +47,10 @@ struct PlanSummaryText: Equatable {
         case .searchesEveryTable(let read):
             headline = Self.searched(read, text)
             if read.hasRange { notes.append(text("A range can still cover many rows.")) }
+        case .standsOut(let standout):
+            let words = PlanStandoutText(standout, text)
+            headline = words.headline
+            notes = words.notes
         }
 
         switch summary.earlyEnd {
@@ -70,7 +74,7 @@ struct PlanSummaryText: Equatable {
         }
     }
 
-    private typealias Lookup = (String.LocalizationValue) -> String
+    typealias Lookup = (String.LocalizationValue) -> String
 
     private static func again(_ read: PlanSummary.ReadAgain, _ text: Lookup) -> String {
         let row = read.forEachRowOf, isCertain = !read.mayStopEarly

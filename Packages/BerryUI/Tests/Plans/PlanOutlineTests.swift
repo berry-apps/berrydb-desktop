@@ -66,7 +66,7 @@ struct PlanOutlineTests {
     func eachStepIsOneSentence(detail: String, spoken: String) throws {
         let outline = try outline("SELECT * FROM customers c", [(0, detail)])
         // The engine's own words come last.
-        #expect(outline.items.map(\.spokenText) == ["\(spoken), \(detail)"])
+        #expect(outline.items.map { $0.spokenText(basis: .cost) } == ["\(spoken), \(detail)"])
     }
 
     /// A step without words would leave its first column empty.

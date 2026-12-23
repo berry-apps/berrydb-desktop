@@ -14,6 +14,8 @@ struct PlanResult {
     /// The row limit that running the statement would add and the plan does
     /// not have.
     let missingRowLimit: Int?
+    /// A `$1` in the statement, for which PostgreSQL needs a value to plan it.
+    let parameter: String?
     /// Nil until the plan has arrived and was read.
     var reading: Reading?
 
@@ -31,6 +33,7 @@ struct PlanResult {
         connectionName = session.displayName
         self.missingRowLimit = missingRowLimit
         self.requestedAt = requestedAt
+        parameter = session.config.driver == .postgres ? PlanReader.parameter(in: statement) : nil
     }
 
     /// Reads `raw` away from the main thread: a plan can have thousands of
@@ -43,7 +46,8 @@ struct PlanResult {
             switch PlanReader.read(
                 raw, statement: statement, objects: objects, viewDefinitions: viewDefinitions, driver: driver
             ) {
-            case .plan(let graph, let summary): .plan(summary, PlanOutline(graph))
+            case .plan(let graph, let summary):
+                .plan(summary, PlanOutline(graph, marksHeaviest: summary.marksHeaviest))
             case .noSteps: .noSteps
             case .unreadable, nil: .unreadable
             }
