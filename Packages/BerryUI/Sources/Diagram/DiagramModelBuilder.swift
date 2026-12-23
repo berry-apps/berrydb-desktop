@@ -18,18 +18,49 @@ enum DiagramModelBuilder {
     /// the server does not name is none of them: the keys that lead to such
     /// tables look alike, and one card for all would join strangers.
     static func neighbours(of root: TableRef, in keys: [ForeignKeyConstraint]) -> [TableRef] {
-        var known: Set<DiagramNodeID> = [DiagramNodeID(root)]
-        func sorted(_ tables: [TableRef]) -> [TableRef] {
-            tables
-                .map { (id: DiagramNodeID($0), table: $0) }
-                .filter { known.insert($0.id).inserted }
-                .sorted { ($0.table.name, $0.id.rawValue) < ($1.table.name, $1.id.rawValue) }
-                .map(\.table)
-        }
         let rootID = DiagramNodeID(root)
-        let parents = sorted(keys.filter { $0.isTargetKnown && DiagramNodeID($0.source) == rootID }.map(\.target))
-        let children = sorted(keys.filter { DiagramNodeID($0.target) == rootID }.map(\.source))
+        let parents = tables(
+            keys.filter { $0.isTargetKnown && DiagramNodeID($0.source) == rootID }.map(\.target), besides: [root]
+        )
+        let children = tables(keys.filter { DiagramNodeID($0.target) == rootID }.map(\.source), besides: [root] + parents)
         return parents + children
+    }
+
+    /// Each of `tables` once and by name, without those in `others`.
+    static func tables(_ tables: some Sequence<TableRef>, besides others: [TableRef]) -> [TableRef] {
+        var known = Set(others.map { DiagramNodeID($0) })
+        return tables
+            .map { (id: DiagramNodeID($0), table: $0) }
+            .filter { known.insert($0.id).inserted }
+            .sorted { ($0.table.name, $0.id.rawValue) < ($1.table.name, $1.id.rawValue) }
+            .map(\.table)
+    }
+
+    /// The keys of both reads, each once, and the tables that turned out to be
+    /// partitions, with the parent of the key that shows it.
+    ///
+    /// PostgreSQL copies a key for every partition of its parent, under a name
+    /// of its own. Asked what refers to a partition, it answers with the copy;
+    /// asked what keys the child has, with the key as it was declared. Both
+    /// are one key, and the declared one is kept.
+    static func merge(
+        touching: [ForeignKeyConstraint], own: [ForeignKeyConstraint]
+    ) -> (keys: [ForeignKeyConstraint], partitionedParents: [DiagramNodeID: TableRef]) {
+        let known = Set(own.map(DiagramRelationship.id(of:)))
+        let ownOfTable = Dictionary(grouping: own) { DiagramNodeID($0.source) }
+        var keys = own
+        var parents: [DiagramNodeID: TableRef] = [:]
+        for key in touching where !known.contains(DiagramRelationship.id(of: key)) {
+            let declared = key.isTargetKnown ? ownOfTable[DiagramNodeID(key.source)]?.first {
+                $0.isTargetKnown && $0.target != key.target && $0.pairs == key.pairs
+            } : nil
+            if let declared {
+                parents[DiagramNodeID(key.target)] = declared.target
+            } else {
+                keys.append(key)
+            }
+        }
+        return (keys, parents)
     }
 
     /// The diagram of `tables`. One without an entry in `details` keeps its

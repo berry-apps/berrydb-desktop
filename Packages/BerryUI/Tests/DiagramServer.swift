@@ -28,6 +28,9 @@ final class DiagramServer: @unchecked Sendable {
     struct Content: Sendable {
         var tables: [TableDetail] = []
         var keys: [ForeignKeyConstraint] = []
+        /// What PostgreSQL lists for a partition in place of the key that was
+        /// declared for the whole table.
+        var copies: [ForeignKeyConstraint] = []
     }
 
     /// The connection the person works on. The others count from 1.
@@ -217,7 +220,9 @@ private struct DiagramServerIntrospector: Introspector {
         switch reach {
         case .touching(let tables):
             try await server.pass(.touching)
-            return try await content().keys.filter { tables.contains($0.source) || tables.contains($0.target) }
+            let content = try await content()
+            return content.keys.filter { tables.contains($0.source) || tables.contains($0.target) }
+                + content.copies.filter { tables.contains($0.target) }
         case .from(let tables):
             try await server.pass(.from)
             return try await content().keys.filter { tables.contains($0.source) }

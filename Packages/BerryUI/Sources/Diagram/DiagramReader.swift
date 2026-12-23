@@ -133,8 +133,7 @@ actor DiagramReader {
             // Task.sleep(nanoseconds:) and not Task.sleep(for:), which can
             // crash in a release build
             // (https://github.com/swiftlang/swift/issues/86204).
-            let (seconds, attoseconds) = limit.components
-            try await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000 + UInt64(attoseconds / 1_000_000_000))
+            try await Task.sleep(nanoseconds: limit.nanoseconds)
             answer.give(.failure(Failure.tookTooLong(limit)))
         }
         defer {
@@ -146,6 +145,13 @@ actor DiagramReader {
         } onCancel: {
             answer.give(.failure(CancellationError()))
         }
+    }
+}
+
+extension Duration {
+    var nanoseconds: UInt64 {
+        let (seconds, attoseconds) = components
+        return UInt64(seconds) * 1_000_000_000 + UInt64(attoseconds / 1_000_000_000)
     }
 }
 

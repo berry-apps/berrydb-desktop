@@ -20,6 +20,9 @@ struct DiagramReading: Sendable, Equatable {
     var omittedTableCount = 0
     /// The keys on the diagram whose parent the server does not name.
     var unnamedParentCount = 0
+    /// The table the root is a partition of, when the keys that lead to the
+    /// root were declared for that one.
+    var partitionedRoot: String?
     var readAt = Date()
     /// Why the reading ended early. Nil when it is complete.
     var interruption: Interruption?
@@ -140,44 +143,59 @@ final class DiagramLoader {
 
     /// Three reads. The keys around the table say which tables are shown.
     /// The keys those tables have come next, since the first read leaves out
-    /// a key between two neighbours; it is still needed in full, because a
-    /// key that refers to a partition is only found from there. The columns
-    /// come last, so a diagram without all of its lines never has columns on
-    /// its cards that make it look complete.
+    /// a key between two neighbours. The columns come last, so a diagram
+    /// without all of its lines never has columns on its cards that make it
+    /// look complete.
     private nonisolated static func read(
         _ table: SchemaObject, for session: Session, with reader: DiagramReader,
         report: @escaping @MainActor @Sendable (DiagramReading, Progress) -> Void
     ) async throws -> DiagramReading {
+        func keys(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
+            try await reader.read(for: session, database: table.catalog) { try await $0.foreignKeyConstraints(reach) }
+        }
         let root = DiagramModelBuilder.ref(of: table)
-        let touching = try await reader.read(for: session, database: table.catalog) {
-            try await $0.foreignKeyConstraints(.touching([root]))
-        }
+        let rootID = DiagramNodeID(root)
+        let touching = try await keys(.touching([root]))
         let neighbours = DiagramModelBuilder.neighbours(of: root, in: touching)
-        let shown = [root] + neighbours.prefix(DiagramModelBuilder.neighbourLimit)
+        let nearest = [root] + neighbours.prefix(DiagramModelBuilder.neighbourLimit)
+        let omitted = neighbours.count + 1 - nearest.count
+        await report(
+            reading(of: nearest, root: rootID, omitting: omitted, keys: touching, unread: .loading), .columns(tableCount: nearest.count)
+        )
 
-        func reading(_ keys: [ForeignKeyConstraint], _ details: [TableDetail], unread: DiagramTableState) -> DiagramReading {
-            let model = DiagramModelBuilder.model(of: shown, details: details, keys: keys, unread: unread)
-            return DiagramReading(
-                root: DiagramNodeID(root), model: model, omittedTableCount: neighbours.count + 1 - shown.count,
-                unnamedParentCount: model.relationships.count(where: { !$0.constraint.isTargetKnown })
-            )
-        }
-        let progress = Progress.columns(tableCount: shown.count)
-        await report(reading(touching, [], unread: .loading), progress)
-
-        let own = try await reader.read(for: session, database: table.catalog) {
-            try await $0.foreignKeyConstraints(.from(shown))
-        }
-        await report(reading(touching + own, [], unread: .loading), progress)
+        let own = try await keys(.from(nearest))
+        let merged = DiagramModelBuilder.merge(touching: touching, own: own)
+        // The parent of a key that led here through a copy on a partition.
+        let parents = DiagramModelBuilder.tables(merged.partitionedParents.values, besides: nearest)
+        let shown = nearest + parents
+        let ofParents = parents.isEmpty ? [] : try await keys(.from(parents))
+        var result = reading(of: shown, root: rootID, omitting: omitted, keys: merged.keys + ofParents, unread: .loading)
+        result.partitionedRoot = merged.partitionedParents[rootID]?.name
+        await report(result, .columns(tableCount: shown.count))
 
         let details = try await reader.read(for: session, database: table.catalog) { try await $0.tableDetails(shown) }
-        var complete = reading(touching + own, details, unread: absence(on: session.config.driver))
+        let partitionedRoot = result.partitionedRoot
+        result = reading(
+            of: shown, root: rootID, omitting: omitted, keys: merged.keys + ofParents, details: details,
+            unread: absence(on: session.config.driver)
+        )
+        result.partitionedRoot = partitionedRoot
         // The table was listed, so the account could see it a moment ago.
-        if let index = complete.model.tables.firstIndex(where: { $0.id == complete.root }),
-           complete.model.tables[index].state == .noAccess {
-            complete.model.tables[index].state = .missing
+        if let index = result.model.tables.firstIndex(where: { $0.id == rootID }), result.model.tables[index].state == .noAccess {
+            result.model.tables[index].state = .missing
         }
-        return complete
+        return result
+    }
+
+    private nonisolated static func reading(
+        of tables: [TableRef], root: DiagramNodeID, omitting omitted: Int, keys: [ForeignKeyConstraint],
+        details: [TableDetail] = [], unread: DiagramTableState
+    ) -> DiagramReading {
+        let model = DiagramModelBuilder.model(of: tables, details: details, keys: keys, unread: unread)
+        return DiagramReading(
+            root: root, model: model, omittedTableCount: omitted,
+            unnamedParentCount: model.relationships.count(where: { !$0.constraint.isTargetKnown })
+        )
     }
 
     /// Why a table that a key names has no columns. MySQL and MariaDB name

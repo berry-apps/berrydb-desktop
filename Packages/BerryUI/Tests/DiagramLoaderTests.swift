@@ -87,6 +87,34 @@ struct DiagramLoaderTests {
         #expect(neighbours.map(\.name) == ["z_parent", "a_child"])
     }
 
+    /// `events` is partitioned, and `event_notes` refers to it as a whole.
+    @Test func aKeyThatPostgresListsForAPartitionIsDrawnToItsDeclaredParentOnly() async throws {
+        let copy = ForeignKeyConstraint(
+            source: TableRef(database: "public", name: "event_notes"), target: TableRef(database: "public", name: "events_2026"),
+            name: "event_notes_event_id_fkey1", ordinal: 0, pairs: [.init(column: "event_id", referencedColumn: "id")],
+            isEnforced: true, isValidated: true
+        )
+        let declared = [Server.key("event_notes", "event_id", to: "events"), Server.key("events", "place_id", to: "event_notes")]
+        let server = DiagramServer(["shop": .init(
+            tables: [
+                Server.table("events", columns: ["id", "place_id"]), Server.table("events_2026"),
+                Server.table("event_notes", columns: ["id", "event_id"]),
+            ], keys: declared, copies: [copy]
+        )], home: "shop")
+
+        let reading = try await reading(loader(server, Server.object("events_2026")))
+
+        #expect(names(reading) == ["events_2026", "event_notes", "events"])
+        #expect(lines(reading) == ["event_notes > events", "events > event_notes"])
+        #expect(reading.model.tables.allSatisfy { $0.state == .loaded })
+        #expect(reading.partitionedRoot == "events")
+
+        // Two keys on the same column are two keys, whatever they refer to.
+        let both = DiagramModelBuilder.merge(touching: [copy], own: [copy, declared[0]])
+        #expect(both.keys == [copy, declared[0]])
+        #expect(both.partitionedParents.isEmpty)
+    }
+
     /// SQL Server lists the key and does not name the parent. All such keys
     /// have the same empty name in its place, and are not joined by a card.
     @Test func parentsThatTheServerDoesNotNameAreCountedAndGetNoCard() async throws {
