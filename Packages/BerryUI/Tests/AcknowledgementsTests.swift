@@ -264,6 +264,33 @@ struct LicenseTextViewTests {
         #expect(view.frame.height >= layout.usedRect(for: container).height)
         #expect(view.frame.width == 300)
     }
+
+    /// SwiftUI places what is below the text, and lets it be clicked, by the
+    /// height it was told, so that height has to follow the text's width.
+    @Test func takesTheHeightOfItsTextAtEveryWidth() throws {
+        let text = String(repeating: "word ", count: 200)
+        func content(width: CGFloat) -> some View {
+            LicenseTextView(text: text).frame(width: width).fixedSize(horizontal: false, vertical: true)
+        }
+        let hosting = NSHostingView(rootView: content(width: 300))
+        var heights: [CGFloat] = []
+        for width in [300, 200, 400] as [CGFloat] {
+            hosting.rootView = content(width: width)
+            let size = hosting.fittingSize
+            hosting.frame = NSRect(origin: .zero, size: size)
+            hosting.layoutSubtreeIfNeeded()
+            let view = try #require(textView(in: hosting))
+            let layout = try #require(view.layoutManager)
+            let used = layout.usedRect(for: try #require(view.textContainer)).height
+            #expect(used > 0)
+            #expect(size.height >= used, "width \(width)")
+            #expect(view.frame.height >= used, "width \(width)")
+            #expect(view.frame.origin == .zero, "width \(width)")
+            heights.append(size.height)
+        }
+        #expect(heights[1] > heights[0])
+        #expect(heights[2] < heights[0])
+    }
 }
 
 @MainActor
