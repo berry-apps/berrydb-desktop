@@ -280,7 +280,7 @@ struct AIChatTests {
         try store.saveAIThread(thread)
  // aiMessagesMissingEmbeddings now reads the ACTIVE path, so
         // this setup has to chain parentID + advance the thread's leaf the
-        // same way persistTurn does, not just insert flat rows.
+        // same way appendAITurnAsync does, not just insert flat rows.
         var previous: UUID?
         for seq in 0..<4 {
             let message = AIMessageRecord(

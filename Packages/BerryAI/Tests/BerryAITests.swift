@@ -9,9 +9,9 @@ private func makeStore() -> BerryStore {
 }
 
 /// this file's tests seed a thread's messages directly via
-/// `appendAIMessage`, bypassing the real send/persistTurn flow that
+/// `appendAIMessage`, bypassing the real send/appendAITurnAsync flow that
 /// maintains the message tree — this chains each message's `parentID` and
-/// advances the thread's `activeLeafMessageID` the same way `persistTurn`
+/// advances the thread's `activeLeafMessageID` the same way `appendAITurnAsync`
 /// does, so `buildContext`/`openThread`/`recentReportContext` (which now
 /// read the ACTIVE path only) see them.
 @discardableResult
@@ -1223,7 +1223,7 @@ private final class PausableExecutor: AIToolExecutor {
 
 /// a tool result carrying artifact_id/artifact_version
 /// ('s create_debug_tab/run_sql/etc.) attaches an ArtifactRef to the live
-/// turn, and that ref survives persistTurn + a fresh openThread reload from the
+/// turn, and that ref survives appendAITurnAsync + a fresh openThread reload from the
 /// same BerryStore — the bubble's link must still resolve after a history
 /// reload/app restart, not just within the live session.
 @MainActor
@@ -2669,7 +2669,7 @@ private func sessionWithRejectedMCPTool() -> (AISession, MockTransport, AIReject
     #expect(session.transcript.last?.text == "Round one final answer.")
 }
 
-/// Persistence: `persistTurn` must have received only the committed
+/// Persistence: `appendAITurnAsync` must have received only the committed
 /// answer, not the discarded provisional narration — reload the thread
 /// from local storage and confirm the same.
 @MainActor
@@ -3581,7 +3581,7 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
     let now = Date()
     try store.saveAIThread(AIThreadRecord(id: threadID, dialect: "postgres", title: "Test", createdAt: now, updatedAt: now))
  // openThread reads the ACTIVE path — chain parentID + advance the
-    // thread's leaf the same way persistTurn does, not just flat inserts.
+    // thread's leaf the same way appendAITurnAsync does, not just flat inserts.
     var previous: UUID?
     for message in [
         AIMessageRecord(threadID: threadID, seq: 0, role: "user", content: "What tables exist?", createdAt: now),

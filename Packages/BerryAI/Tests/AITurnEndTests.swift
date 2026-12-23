@@ -1,5 +1,6 @@
 import BerryCore
 import Foundation
+import Observation
 import Testing
 
 @testable import BerryAI
@@ -206,8 +207,15 @@ struct AITurnEndTests {
         #expect(await eventually { session?.isFinishingTurn == true })
 
         session = nil
+        let asked = Flag()
+        let quit = Task {
+            asked.isSet = true
+            await AISession.waitForTurnSaves()
+            return hold.isEnded
+        }
+        #expect(await eventually { asked.isSet })
         hold.end()
-        await AISession.waitForTurnSaves()
+        #expect(await quit.value, "quitting went on before the store could write")
 
         #expect(try store.activeAIMessages(threadID: thread).map(\.content) == ["keep this", "Kept."])
     }
@@ -368,9 +376,9 @@ struct AITurnEndTests {
     }
 
     /// The question shows as soon as the turn is over, while the turn is
-    /// still being saved. An answer given that fast waits for the save
-    /// instead of being refused.
-    @Test func anAnswerGivenWhileTheQuestionIsBeingSavedIsNotRefused() async throws {
+    /// still being saved. An answer given that fast is not refused, and waits
+    /// for the save, since its context is read from the store.
+    @Test func anAnswerGivenWhileTheQuestionIsBeingSavedWaitsForTheSave() async throws {
         let store = try makeStore()
         let transport = OpenStreamTransport([
             [.delta("Checking.")], [.delta("On staging."), .complete(totalTokens: 1)],
@@ -378,11 +386,23 @@ struct AITurnEndTests {
         let session = makeSession(transport, store: store)
         let send = Task { await session.send("go") }
         #expect(await eventually { session.transcript.last?.text == "Checking." })
-        // The interaction itself is saved before the turn is suspended.
+        // The question is stored just before it shows and the turn just
+        // after, so the store can only be held at the moment it shows.
+        let hold = StoreHold()
+        withObservationTracking { _ = session.pendingClarification } onChange: { hold.take(store) }
         transport.yield(.interactionRequired(question()))
         #expect(await eventually { session.pendingClarification != nil })
-        await session.resolveClarification(.answer("staging"))
+        #expect(session.isFinishingTurn)
+
+        let resolve = Task { await session.resolveClarification(.answer("staging")) }
+        #expect(await eventually { session.isInteractionResolving })
+        #expect(!session.isStreaming, "the resumed turn starts only once the question's turn is saved")
+        hold.end()
+        await resolve.value
         await send.value
+
+        #expect(transport.requests.map(\.text) == ["go", "staging"])
+        #expect(transport.requests.last?.context?.recentMessages.map(\.content) == ["go"])
 
         #expect(session.lastError == nil)
         #expect(session.controlDeliveryErrorLocalizationKey == nil)
@@ -470,6 +490,11 @@ private final class CompletionLog {
     }
 }
 
+@MainActor
+private final class Flag {
+    var isSet = false
+}
+
 private struct NoToolExecutor: AIToolExecutor {
     var toolSpecs: [AIToolSpec] { [] }
     func execute(_ call: AIToolCall) async -> ToolOutcome { .ok("{}") }
@@ -479,6 +504,10 @@ private struct NoToolExecutor: AIToolExecutor {
 /// waits until `end`.
 private final class StoreHold: @unchecked Sendable {
     private let release = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var ended = false
+
+    var isEnded: Bool { lock.withLock { ended } }
 
     static func begin(_ store: BerryStore) async throws -> StoreHold {
         let hold = StoreHold()
@@ -493,7 +522,23 @@ private final class StoreHold: @unchecked Sendable {
         return hold
     }
 
-    func end() { release.signal() }
+    /// Holds the store from a place that cannot suspend: blocks the caller
+    /// until the store is held.
+    func take(_ store: BerryStore) {
+        let entered = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { [release] in
+            try? store.write { _ in
+                entered.signal()
+                release.wait()
+            }
+        }
+        entered.wait()
+    }
+
+    func end() {
+        lock.withLock { ended = true }
+        release.signal()
+    }
 }
 
 /// A gateway whose streams stay open until the test closes them. Request N
