@@ -10,14 +10,12 @@ import Testing
 ///
 /// `.serialized`: FreeTDS DB-Library's error/message handlers are
 /// process-global C function pointers (see `SQLServerRuntime`'s doc
-/// comment) — Swift Testing runs `@Test`s within a suite CONCURRENTLY by
-/// default, and a first attempt at that here produced an unexplained abrupt
-/// process exit partway through the run (no final summary line, no crash
-/// report captured), consistent with DB-Library not tolerating truly
-/// concurrent multi-connection use despite being documented as safe for
-/// "one thread per DBPROCESS." Same shared-global-state reasoning this
-/// project already applies elsewhere (`WorkspaceKeyValueTests`,
-/// `WorkspaceGraphTests`).
+/// comment), and Swift Testing runs the tests of a suite concurrently by
+/// default. A first run that way ended the test process without a summary or
+/// a crash report. That is what DB-Library's default error handler does when a
+/// login fails or a connection is lost, and it was the one in effect until the
+/// driver installed its own after `dbinit()`; which login or connection it was
+/// is not known. Running these tests concurrently has not been tried since.
 @Suite("SQL Server driver conformance", .enabled(if: TestServer.sqlServer != nil), .serialized)
 struct SQLServerConformanceTests {
     private var harness: DriverConformance {

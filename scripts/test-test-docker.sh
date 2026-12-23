@@ -59,7 +59,16 @@ if [ "$1" = compose ]; then
                 printf '%s\n' "${names[@]}" > "$state/started"
             fi ;;
         ps)
-            [ -f "$state/started" ] && sed 's/^/id-/' "$state/started" ;;
+            [ -f "$state/started" ] || exit 0
+            case "$*" in
+                *--format*)
+                    while read -r name; do
+                        [ "$name" = "${FAKE_DEAD_SERVICE:-}" ] && echo "$name id-$name exited 139" || echo "$name id-$name running 0"
+                    done < "$state/started" ;;
+                *) sed 's/^/id-/' "$state/started" ;;
+            esac ;;
+        logs)
+            echo "last words of ${!#}" ;;
         down)
             if [ -f "$state/started" ] && [ "${FAKE_SLOW_DOWN:-0}" = 1 ]; then
                 : > "$state/down.started"
@@ -77,6 +86,7 @@ case "$1" in
     stats) [ -n "${FAKE_STATS:-}" ] && printf '%s\n' "$FAKE_STATS" ;;
     inspect)
         id="${!#}"; service="${id#id-}"
+        case "$*" in *OOMKilled*) echo "out of memory: false, at 2026-01-01"; exit 0 ;; esac
         if [ "$service" = "${FAKE_MISSING_TMPFS:-}" ]; then
             echo "$service img-$service "
         else
@@ -119,6 +129,7 @@ state="$FAKE_STATE"
     env | grep -E '^BERRYDB_TEST_' | LC_ALL=C sort | sed 's/^/ENV /'
 } >> "$state/cmd.calls"
 [ -n "${FAKE_CMD_LOG:-}" ] && cat "$FAKE_CMD_LOG"
+[ -n "${FAKE_EXIT_TRACE:-}" ] && echo "$FAKE_EXIT_TRACE" >> "$BERRYDB_EXIT_TRACE"
 if [ "${FAKE_SWIFT_HANG:-0}" = 1 ]; then
     sleep 30 &
     echo $! > "$state/grandchild.pid"
@@ -551,6 +562,32 @@ check "--service ssh-old-openssh builds its image before it starts it" \
 seen="$(grep -E '^ENV BERRYDB_TEST_' "$STATE/cmd.calls" | sed 's/^ENV //' | tr '\n' ' ' | sed 's/ $//')"
 check "--service ssh-old-openssh exports only its variable" \
     "$([ "$seen" = "BERRYDB_TEST_SSH_OLD_OPENSSH=127.0.0.1:22289:berry:" ]; echo $?)" "saw: $seen"
+
+# Ends that the output of the tests does not mention.
+setup
+echo "left by an earlier run" > "$SANDBOX/test-docker.log.exit-trace"
+printf '◇ Test run started.\n✔ Test run with 1 test in 1 suite passed after 0.1 seconds.\n' > "$TMP/whole.log"
+FAKE_CMD_LOG="$TMP/whole.log" run --service mssql --service mssql2025 -- fake-cmd
+check "a run in which nothing ended early reports nothing" \
+    "$([ "$STATUS" -eq 0 ] && ! grep -qE 'is not running|without a summary|something else ended|left by an earlier run' "$OUT"; echo $?)" "exit $STATUS"
+
+setup
+printf '◇ Test run started.\n◇ Test run started.\n✔ Test run with 2 tests in 1 suite passed after 0.1 seconds.\n' > "$TMP/cut.log"
+FAKE_CMD_LOG="$TMP/cut.log" FAKE_DEAD_SERVICE=mssql2025 FAKE_EXIT_TRACE="Test process 7 ended early" \
+    run --service mssql --service mssql2025 -- fake-cmd
+check "a server that ended is named with its exit code and its last log lines" \
+    "$(grep -q 'server mssql2025 is not running: exited, exit code 139, out of memory: false' "$OUT" &&
+        grep -qx 'last words of mssql2025' "$OUT" && ! grep -q 'server mssql is not running' "$OUT"; echo $?)" "$(cat "$OUT")"
+check "a test process without a summary is counted" \
+    "$(grep -q '1 test process(es) without a summary' "$OUT"; echo $?)" "$(cat "$OUT")"
+check "what the test processes said of their own end is in the log" \
+    "$(grep -qx 'Test process 7 ended early' "$SANDBOX/test-docker.log"; echo $?)" "$(cat "$OUT")"
+check "the report does not change the result" "$([ "$STATUS" -eq 0 ]; echo $?)" "exit $STATUS"
+
+setup
+FAKE_SWIFT_LOG="$GOOD_LOG" FAKE_DEAD_SERVICE=mssql2025 run
+check "a full run names a server that ended" \
+    "$(grep -q 'server mssql2025 is not running: exited, exit code 139' "$OUT"; echo $?)" "exit $STATUS"
 
 setup
 run --service nosuch -- fake-cmd
