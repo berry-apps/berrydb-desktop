@@ -8,10 +8,6 @@ import Observation
 @MainActor
 @Observable
 public final class DiagramTabState {
-    /// How long the canvas stays empty before it shows that something is
-    /// being read. Most diagrams are there sooner, and a card that comes and
-    /// goes before them would only flicker.
-    static let patience = Duration.milliseconds(300)
     /// How long before the tab offers to stop.
     static let longPatience = Duration.seconds(1)
     static let messageDuration = Duration.seconds(2)
@@ -38,6 +34,10 @@ public final class DiagramTabState {
     /// Set to give the keyboard to a canvas that is on the screen already.
     var wantsFocus = false
 
+    /// How long the canvas stays empty before it shows that something is
+    /// being read. Most diagrams are there sooner, and a card that comes and
+    /// goes before them would only flicker.
+    private let patience: Duration
     private let pasteboard: NSPasteboard
     /// Nil for a diagram too large for a picture.
     private let picture: @Sendable (DiagramDrawing) -> Data?
@@ -46,7 +46,8 @@ public final class DiagramTabState {
     @ObservationIgnored private var copying: Task<Void, Never>?
 
     init(
-        loader: DiagramLoader, database: String, driver: DriverID, pasteboard: NSPasteboard = .general,
+        loader: DiagramLoader, database: String, driver: DriverID, patience: Duration = .milliseconds(300),
+        pasteboard: NSPasteboard = .general,
         picture: @escaping @Sendable (DiagramDrawing) -> Data? = {
             DiagramPicture($0.scene, painter: DiagramDrawing.painter).png()
         }
@@ -54,6 +55,7 @@ public final class DiagramTabState {
         self.loader = loader
         self.database = database
         self.driver = driver
+        self.patience = patience
         self.pasteboard = pasteboard
         self.picture = picture
         loader.onEnd = { [weak self] in self?.arrange($0) }
@@ -74,7 +76,7 @@ public final class DiagramTabState {
     }
 
     private func showProgress() async {
-        try? await Task.sleep(nanoseconds: Self.patience.nanoseconds)
+        try? await Task.sleep(nanoseconds: patience.nanoseconds)
         guard !Task.isCancelled else { return }
         if drawing == nil {
             let known = loader.placeholder
@@ -82,7 +84,7 @@ public final class DiagramTabState {
             guard !Task.isCancelled, drawing == nil else { return }
             drawing = card
         }
-        try? await Task.sleep(nanoseconds: (Self.longPatience - Self.patience).nanoseconds)
+        try? await Task.sleep(nanoseconds: max(Self.longPatience - patience, .zero).nanoseconds)
         guard !Task.isCancelled else { return }
         showsProgress = true
     }

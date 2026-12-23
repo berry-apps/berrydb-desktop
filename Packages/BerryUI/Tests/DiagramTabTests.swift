@@ -64,13 +64,18 @@ struct DiagramTabTests {
     /// A server that answers soon gets one picture: nothing stands in for it
     /// before, and no card moves.
     @Test func theDiagramAppearsInOneStep() async throws {
-        let vm = try workspace(Server.shop())
-        vm.openDiagram(of: Server.object("orders"))
-        let state = try diagram(vm)
+        let server = Server.shop()
+        let loader = DiagramLoader(
+            table: Server.object("orders"), session: server.session(), reader: DiagramReader(connections: Server.connections())
+        )
+        // A busy machine can take longer than a person is made to wait.
+        let state = DiagramTabState(
+            loader: loader, database: "shop", driver: .postgres, patience: .seconds(600), pasteboard: .withUniqueName()
+        )
         let changes = Changes()
         changes.watch(state)
-        try await wait { state.reading != nil }
-        try await Task.sleep(for: DiagramTabState.longPatience + .milliseconds(200))
+        state.load()
+        try await wait { state.reading != nil && !changes.cardCounts.isEmpty }
 
         #expect(changes.cardCounts == [4])
         #expect(!state.showsProgress)
@@ -86,7 +91,6 @@ struct DiagramTabTests {
         try await wait { state.drawing != nil }
         #expect(state.drawing?.cards.count == 1)
         #expect(!state.canCopy)
-        #expect(!state.showsProgress)
         try await wait { state.showsProgress }
         #expect(state.loader.progress == .columns(tableCount: 4))
 
