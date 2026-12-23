@@ -171,7 +171,14 @@ public struct ChangeSet: Sendable {
     /// Nil for a key column, which the WHERE holds already.
     private func originalCondition(_ cell: Cell, dialect: any SQLDialect) -> String? {
         guard !isKey(cell.column), let original = cell.original else { return nil }
-        return dialect.nullSafeEquals(cell.column, original, catalogType: catalogTypes[cell.column])
+        return dialect.nullSafeEquals(cell.column, original, catalogType: catalogType(of: cell.column))
+    }
+
+    /// The column of an editor result can be spelled in another letter case
+    /// than in the catalog.
+    private func catalogType(of column: String) -> String? {
+        catalogTypes[column]
+            ?? catalogTypes.first { $0.key.caseInsensitiveCompare(column) == .orderedSame }?.value
     }
 
     private func isKey(_ column: String) -> Bool {

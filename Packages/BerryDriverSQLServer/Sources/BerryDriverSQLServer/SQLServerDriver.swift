@@ -186,6 +186,10 @@ public struct SQLServerDialect: SQLDialect {
     /// column's collation is, as in `literal(_:catalogType:)`, so that a
     /// change of letter case counts as one. Trailing spaces never do
     /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/string-comparison-assignment).
+    /// The literal is Unicode for ASCII text too: compared with a plain one,
+    /// a `varchar` column is converted to code page 1252, that of the binary
+    /// collation, and on SQL Server 2022 `cơ` in a column of another code
+    /// page then equalled `co`.
     public func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String? {
         let name = quoteIdentifier(column)
         if value.isNull { return "\(name) IS NULL" }
@@ -199,9 +203,8 @@ public struct SQLServerDialect: SQLDialect {
         default: false
         }
         guard isComparable else { return nil }
-        let equals = "\(name) = \(literal(value))"
-        if case .text = value { return equals + " COLLATE Latin1_General_100_BIN2" }
-        return equals
+        guard case .text(let text) = value else { return "\(name) = \(literal(value))" }
+        return "\(name) = N\(SQLQuoting.quoted(text, open: "'", close: "'")) COLLATE Latin1_General_100_BIN2"
     }
 
     /// Whether `text` is all the server holds in a column of one of the

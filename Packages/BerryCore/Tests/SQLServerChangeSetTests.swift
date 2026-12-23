@@ -232,6 +232,29 @@ struct SQLServerChangeSetTests {
         }
     }
 
+    /// Another client wrote letters that code page 1252 lacks over the ASCII
+    /// text that was read. A comparison in that code page turns them into
+    /// "?" or the nearest letter and finds nothing changed.
+    @Test(arguments: [
+        ("Latin1_General_100_CI_AS_SC_UTF8", "Nguy?n Van ?n", SQLServerChangeSetTests.sample),
+        ("Latin1_General_100_CI_AS_SC_UTF8", "co", "cơ"),
+        ("Vietnamese_CI_AS", "co", "cơ"),
+    ])
+    func aChangeToLettersOfAnotherCodePageIsAConflict(collation: String, read: String, theirs: String) async throws {
+        try await withTable(columns: "id INT PRIMARY KEY, v VARCHAR(100) COLLATE \(collation) NULL") { session, table in
+            _ = try await rows("INSERT INTO \(table) VALUES (1, '\(read)')", on: session)
+            var update = ChangeSet(table: TableRef(name: table), pkColumns: ["id"], catalogTypes: ["v": "varchar"])
+            update.stageUpdate(pk: ["id": .int(1)], column: "v", value: .text("mine"), original: .text(read))
+            _ = try await rows("UPDATE \(table) SET v = N'\(theirs)'", on: session)
+            await #expect(throws: RowConflictError.self) { try await update.apply(on: session) }
+            #expect(try await rows("SELECT v FROM \(table)", on: session) == [[.text(theirs)]])
+
+            _ = try await rows("UPDATE \(table) SET v = '\(read)'", on: session)
+            try await update.apply(on: session)
+            #expect(try await rows("SELECT v FROM \(table)", on: session) == [[.text("mine")]])
+        }
+    }
+
     /// CSV import writes every field through the same literal.
     @Test func csvImportStoresVietnameseAsWritten() async throws {
         try await withTable { session, table in

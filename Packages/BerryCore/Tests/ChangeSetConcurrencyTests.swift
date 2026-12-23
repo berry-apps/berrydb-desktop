@@ -53,7 +53,7 @@ extension ChangeSetTests {
         ("enum('a)','b')", .text("b"), MySQLDriver.dialect, "`c` = _utf8mb4 'b' COLLATE utf8mb4_bin"),
         ("date", .date(DateComponents(year: 2024, month: 2, day: 29)), MySQLDriver.dialect, "`c` = '2024-02-29'"),
         ("bit", .bool(true), SQLServerDriver.dialect, "[c] = 1"),
-        ("varchar", .text("one"), SQLServerDriver.dialect, "[c] = 'one' COLLATE Latin1_General_100_BIN2"),
+        ("varchar", .text("one"), SQLServerDriver.dialect, "[c] = N'one' COLLATE Latin1_General_100_BIN2"),
         ("nvarchar", .text("Ấn"), SQLServerDriver.dialect, "[c] = N'Ấn' COLLATE Latin1_General_100_BIN2"),
         ("", .int(5), SQLiteDriver.dialect, #""c" = 5"#),
         ("", .text("one"), SQLiteDriver.dialect, #""c" = 'one'"#),
@@ -106,6 +106,21 @@ extension ChangeSetTests {
         #expect(changeSet.statements(dialect: SQLiteDriver.dialect) == [
             #"UPDATE "t" SET "ID" = 2, "c" = 'd' WHERE "id" = 1 AND "c" = 'a'"#
         ])
+    }
+
+    /// MySQL and SQL Server name a result's column as the query spelled it,
+    /// `SELECT NAME`, and the catalog as it was created. Where both spellings
+    /// are columns, as PostgreSQL allows, each has its own type.
+    @Test func theTypeIsFoundWhateverTheLetterCase() {
+        var changeSet = ChangeSet(table: TableRef(name: "t"), pkColumns: ["id"], catalogTypes: ["name": "varchar(9)"])
+        changeSet.stageUpdate(pk: ["id": .int(1)], column: "NAME", value: .text("b"), original: .text("a"))
+        #expect(changeSet.uncomparedColumns(dialect: MySQLDriver.dialect).isEmpty)
+
+        var twoSpellings = ChangeSet(
+            table: TableRef(name: "t"), pkColumns: ["id"], catalogTypes: ["name": "text", "NAME": "json"]
+        )
+        twoSpellings.stageUpdate(pk: ["id": .int(1)], column: "NAME", value: .text("b"), original: .text("a"))
+        #expect(twoSpellings.uncomparedColumns(dialect: PostgresDriver.dialect) == [0: ["NAME"]])
     }
 
     // MARK: How many rows a statement changed
