@@ -368,9 +368,9 @@ struct WorkspaceAfterUseOnMySQLTests {
             #expect(result.buffer.rows == [[.int(1), .text("second")]])
 
             result.editing.stageEdit(row: 0, column: 1, text: "edited")
-            await result.editing.save(on: databases.session)
-
-            #expect(try await names(in: databases.first, databases) == [.text("first")])
+            #expect(result.editing.pendingCount == 0)
+            result.editing.openReview(session: databases.session, rowLimit: QueryService.defaultAutoLimit)
+            #expect(result.editing.staging.review == nil)
         }
     }
 
