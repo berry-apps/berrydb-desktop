@@ -19,12 +19,16 @@ final class ReadGate: ChannelDuplexHandler, @unchecked Sendable {
     typealias OutboundIn = Never
 
     /// What a server may still send however far its reader is behind: this
-    /// many bytes in every `interval`. MySQL and MariaDB close a connection
+    /// many bytes in every `interval`. MySQL and MariaDB end a connection
     /// that takes nothing for `net_write_timeout`, 60 seconds by default
     /// (https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_net_write_timeout),
-    /// and a reader can be that slow, on a stalled network volume for
-    /// example. The amount has to be more than the socket buffers on the way
-    /// hold, because the server sees room only once they drain.
+    /// and a reader can stand still that long, on a stalled network volume
+    /// for example. The server sees room only once the socket buffers on the
+    /// way drain. Within the 60 seconds this lets 6 MB through, more than the
+    /// 4 MB a send buffer on Linux grows to by default
+    /// (`tcp_wmem`, https://docs.kernel.org/networking/ip-sysctl.html).
+    /// Setting the variable for the session instead would cost every connect
+    /// a round trip and leave a changed session behind a pooling proxy.
     struct Allowance {
         var bytes = 2 << 20
         var interval = TimeAmount.seconds(20)

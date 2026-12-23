@@ -29,6 +29,20 @@ struct MySQLLargeResultTests {
                 on: loop
             )
         }
+
+        /// Runs `body` with a second connection on the loop and closes it
+        /// however `body` goes: MySQLNIO stops a debug build when a
+        /// connection goes away open.
+        func withAnother(_ body: (MySQLDriverConnection) async throws -> Void) async throws {
+            let other = try await within { try await connect() }
+            do {
+                try await body(other)
+            } catch {
+                await other.close()
+                throw error
+            }
+            await other.close()
+        }
     }
 
     private func withFixture(
@@ -38,6 +52,8 @@ struct MySQLLargeResultTests {
         let stub = try await MySQLStatementStubServer(manyRows: rows)
         let fixture = Fixture(stub: stub, loop: group.next())
         let connection = try await fixture.connect()
+        // What a stalled reader lets through would only delay a failure.
+        await connection.allowForTesting(.init(bytes: 0, interval: .hours(1)))
         var failure: (any Error)?
         do { try await body(fixture, connection) } catch { failure = error }
         try await stub.stop()
@@ -120,9 +136,12 @@ struct MySQLLargeResultTests {
         try await withFixture(rows: 200_000) { fixture, connection in
             let reader = try await stall(connection)
 
-            let other = try await within { try await fixture.connect() }
-            for _ in 0..<20 { #expect(try await within { try await other.currentDatabase() } == "berry") }
-            await other.close()
+            try await fixture.withAnother { other in
+                for _ in 0..<20 {
+                    let name = try await within { try await other.currentDatabase() }
+                    #expect(name == "berry")
+                }
+            }
 
             #expect(await connection.isReadGateShutForTesting)
             let seen = try await fixture.stub.observed()
@@ -169,25 +188,24 @@ struct MySQLLargeResultTests {
         }
     }
 
-    /// What the driver sends after a statement is answered even when the
+    /// The COMMIT of a read-only statement is answered even when the
     /// statement's last rows are what made the reader fall behind.
-    @Test func theConnectionAnswersOnceAnUnreadResultHasEnded() async throws {
+    /// Otherwise the connection's turn would wait for the reader.
+    @Test func aReadOnlyStatementCommitsBeforeItsRowsAreRead() async throws {
         // The column names and seven batches make eight items.
         let rows = 7 * MySQLDriverConnection.batchSize
         try await withFixture(rows: rows) { fixture, connection in
-            let reader = SlowReader(connection.execute(Self.many))
-            // The end of the result may come in a later read than its last
-            // row, and the driver then has to be let to it.
-            try await waitUntil {
-                if await connection.isReadGateShutForTesting { return true }
-                return ((try? await fixture.stub.observed().statementsClosed) ?? 0) == 1
-            }
-            while try await fixture.stub.observed().statementsClosed == 0 {
+            let reader = SlowReader(connection.executeReadOnly(Self.many, timeout: .seconds(600)))
+            // The end of the result comes in the same read as its last row,
+            // or rarely in the next one, which the reader has to let in.
+            while try await !fixture.stub.closesAStatement(within: .seconds(2)) {
                 _ = try await within { try await reader.takeNext() }
             }
-            #expect(try await within { try await connection.currentDatabase() } == "berry")
+            let next = Task { for try await _ in connection.execute("SELECT short_statement") {} }
+            try await within { try await next.value }
             try await within { try await reader.takeRest() }
             #expect(reader.ids.count == rows)
+            #expect(reader.isComplete)
         }
     }
 
@@ -221,5 +239,16 @@ private final class ReadsPerTurn: ChannelInboundHandler, @unchecked Sendable {
         inThisTurn += 1
         most = max(most, inThisTurn)
         context.fireChannelRead(data)
+    }
+}
+
+extension MySQLStatementStubServer {
+    fileprivate func closesAStatement(within limit: Duration) async throws -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while ContinuousClock.now < deadline {
+            if try await observed().statementsClosed > 0 { return true }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        return false
     }
 }

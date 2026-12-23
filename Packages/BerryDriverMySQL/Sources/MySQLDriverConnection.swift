@@ -737,8 +737,8 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                     state.affectedRows = Int64(bitPattern: metadata.affectedRows)
                 }
             )
-            // On the loop, before anything else is read: what the driver
-            // sends next must be answered however far the reader is.
+            // What the driver sends next, such as the COMMIT of a read-only
+            // statement, must be answered however far the reader is.
             .always { _ in readGate.reset() }
             .get()
         } catch {
