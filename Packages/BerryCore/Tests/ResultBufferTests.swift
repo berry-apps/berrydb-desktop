@@ -241,11 +241,33 @@ struct ResultBufferTests {
         buffer.consume(QueryService.selectAll(table: TableRef(name: "t"), on: session))
         await buffer.waitUntilFinished()
         #expect(buffer.canLoadMore)
-        buffer.merge(changed: [:], removed: [], added: [[.int(1200)]])
+        buffer.merge(changed: [:], removed: [], added: [[.int(1200)]], keyedBy: [0])
         buffer.loadMore(on: session)
         await buffer.waitUntilFinished()
         #expect(buffer.rowCount == 1500)
         #expect(Set(buffer.rows).count == 1500)
+    }
+
+    /// The server returns a saved row in other values than were sent, `1.5`
+    /// as a decimal for example, or the row was changed again since. Its key
+    /// tells that it is the same row.
+    @Test func aSavedRowIsKnownByItsKey() async {
+        let connection = PagedConnection(
+            columns: ["v", "n"], rows: (0..<1500).map { [.decimal("1.5"), .int(Int64($0))] }
+        )
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .dynamodb, name: "key"),
+            connection: connection, capabilities: DynamoDBDriver.capabilities, dialect: DynamoDBDriver.dialect,
+            driverDisplayName: "Key", tunnel: nil, recordHistory: false
+        )
+        let buffer = ResultBuffer()
+        buffer.consume(QueryService.selectAll(table: TableRef(name: "t"), on: session))
+        await buffer.waitUntilFinished()
+        buffer.merge(changed: [:], removed: [], added: [[.double(1.5), .int(1200)]], keyedBy: [1])
+        buffer.loadMore(on: session)
+        await buffer.waitUntilFinished()
+        #expect(buffer.rowCount == 1500)
+        #expect(Set(buffer.rows.map { $0[1] }).count == 1500)
     }
 
     @Test func loadMoreReadsOnceWhileALoadIsRunning() async throws {

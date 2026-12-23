@@ -29,9 +29,11 @@ public final class ResultBuffer {
     public private(set) var appendError: String?
 
     private var task: Task<Void, Never>?
-    /// Rows a save added below the ones that were read. A read that goes on
-    /// from its cursor can come across them again.
-    @ObservationIgnored private var savedRows: [[BerryValue]] = []
+    /// The keys of rows a save added below the ones that were read. A read
+    /// that goes on from its cursor can come across those rows again.
+    @ObservationIgnored private var savedKeys: Set<[BerryValue]> = []
+    /// The positions of the key in `columns`.
+    @ObservationIgnored private var keyPositions: [Int] = []
 
     public init() {}
 
@@ -53,7 +55,7 @@ public final class ResultBuffer {
         task?.cancel()
         columns = []
         rows = []
-        savedRows = []
+        savedKeys = []
         stats = nil
         isAppending = false
         appendError = nil
@@ -181,7 +183,7 @@ public final class ResultBuffer {
                 guard let self, !Task.isCancelled else { return }
                 if let newColumns { self.columns = newColumns }
                 self.rows = newRows
-                self.savedRows = []
+                self.savedKeys = []
                 self.stats = newStats
                 self.state = .complete
                 self.isAppending = false
@@ -201,9 +203,14 @@ public final class ResultBuffer {
     /// one step, so nothing is drawn with some of the changes. Does nothing
     /// while the rows are still arriving, since their positions are not final
     /// then.
+    ///
+    /// `key` holds the positions of the columns that tell rows apart. Loading
+    /// more leaves out a row whose key was added here: its other values can
+    /// come back in another form than they were sent in, or have changed
+    /// since. Without a key nothing is left out.
     @discardableResult
     public func merge(
-        changed: [Int: [BerryValue]], removed: Set<Int>, added: [[BerryValue]]
+        changed: [Int: [BerryValue]], removed: Set<Int>, added: [[BerryValue]], keyedBy key: [Int] = []
     ) -> Bool {
         guard state != .running else { return false }
         var merged: [[BerryValue]] = []
@@ -212,18 +219,17 @@ public final class ResultBuffer {
             merged.append(changed[index] ?? row)
         }
         rows = merged + added
-        if canLoadMore { savedRows += added }
+        if canLoadMore, !key.isEmpty {
+            keyPositions = key
+            savedKeys.formUnion(added.map { row in key.map { row[$0] } })
+        }
         return true
     }
 
     /// Leaves out each row a save already added.
     private func withoutSavedRows(_ newRows: [[BerryValue]]) -> [[BerryValue]] {
-        guard !savedRows.isEmpty else { return newRows }
-        return newRows.filter { row in
-            guard let known = savedRows.firstIndex(of: row) else { return true }
-            savedRows.remove(at: known)
-            return false
-        }
+        guard !savedKeys.isEmpty else { return newRows }
+        return newRows.filter { row in savedKeys.remove(keyPositions.map { row[$0] }) == nil }
     }
 
     private func add(_ newRows: [[BerryValue]], columns newColumns: [ColumnMeta]?, stats newStats: QueryStats?) throws {

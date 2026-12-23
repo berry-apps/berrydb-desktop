@@ -410,7 +410,9 @@ final class GridEditStaging {
         let everyRow = saved.hasRowWithUnknownKey ? readAgain() : nil
         let read = everyRow == nil ? await saved.readBack(on: session) : .nothing
         let rows = saved.rows(with: read)
-        buffer.merge(changed: rows.changed, removed: rows.removed, added: rows.added)
+        buffer.merge(
+            changed: rows.changed, removed: rows.removed, added: rows.added, keyedBy: StagedEdits.keyPositions(pkColumns, in: buffer)
+        )
         if count == edits.count { discard() } else { settle(savedFirst: count) }
         savedRowsNote = StagedEdits.note(notRead: rows.notRead, notFound: rows.notFound)
         guard let everyRow else { return }

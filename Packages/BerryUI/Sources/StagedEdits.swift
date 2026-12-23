@@ -27,6 +27,15 @@ enum StagedEdits {
         }
     }
 
+    /// Where `buffer` shows the key columns; empty when it lacks one of them.
+    @MainActor
+    static func keyPositions(_ keyColumns: [String], in buffer: ResultBuffer) -> [Int] {
+        let positions = keyColumns.compactMap { name in
+            buffer.columns.firstIndex { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        }
+        return positions.count == keyColumns.count ? positions : []
+    }
+
     /// The row of `buffer` each key of `changeSet`'s table names.
     @MainActor
     static func rowsByKey(of changeSet: ChangeSet, in buffer: ResultBuffer) -> [ChangeSet.RowKey: Int] {
