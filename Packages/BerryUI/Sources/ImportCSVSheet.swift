@@ -17,44 +17,30 @@ struct ImportCSVSheet: View {
  /// Close this tool tab.
     let onClose: () -> Void
 
-    @State private var fileURL: URL?
-    @State private var records: [CSVParser.Record] = []
-    /// The file `records` came from. A file just picked is still being read
-    /// while `fileURL` already names it, and the confirmation must name the
-    /// one whose rows it approves.
-    @State private var recordsFile: URL?
-    @State private var delimiter: DelimiterOption = .comma
-    @State private var hasHeader = true
+    @State private var model: ImportCSVModel
     @State private var batchSize = 100
     @State private var selectedTable: SchemaObject?
     @State private var mappings: [MappingRow] = []
     @State private var result: String?
     @State private var isRunning = false
 
-    enum DelimiterOption: String, CaseIterable, Identifiable {
-        case comma, semicolon, tab
-        var id: String { rawValue }
-        var character: Character {
-            switch self {
-            case .comma: ","
-            case .semicolon: ";"
-            case .tab: "\t"
-            }
-        }
-        var label: String {
-            switch self {
-            case .comma: "Comma ( , )"
-            case .semicolon: "Semicolon ( ; )"
-            case .tab: "Tab"
-            }
-        }
-    }
-
     struct MappingRow: Identifiable {
         let id = UUID()
         let tableColumn: String
         let catalogType: String
         var sourceIndex: Int?
+    }
+
+    init(
+        tables: [SchemaObject], loadColumns: @escaping (SchemaObject) async -> [ColumnInfo],
+        onImport: @escaping ([CSVParser.Record], URL, SchemaObject, [CSVImporter.ColumnMapping], Int) async -> String,
+        onClose: @escaping () -> Void, model: ImportCSVModel? = nil
+    ) {
+        self.tables = tables
+        self.loadColumns = loadColumns
+        self.onImport = onImport
+        self.onClose = onClose
+        _model = State(initialValue: model ?? ImportCSVModel())
     }
 
     var body: some View {
@@ -69,14 +55,16 @@ struct ImportCSVSheet: View {
 
             HStack(alignment: .top, spacing: 0) {
                 optionsColumn
-                    .frame(width: 320)
+                    .frame(width: 320, alignment: .leading)
                 Divider()
                 mappingColumn
             }
             Divider()
+            notes
             footer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: model.sourceColumns) { rebuildMappings() }
     }
 
     // MARK: - Options
@@ -86,19 +74,31 @@ struct ImportCSVSheet: View {
             Button {
                 pickFile()
             } label: {
-                Label(fileURL?.lastPathComponent ?? L("Choose File…"), systemImage: "doc")
+                Label(model.url?.lastPathComponent ?? L("Choose File…"), systemImage: "doc")
                     .lineLimit(1)
             }
 
-            Picker(L("Delimiter"), selection: $delimiter) {
-                ForEach(DelimiterOption.allCases) { option in
-                    Text(option.label).tag(option)
+            // Only when it is needed: nearly every file is UTF-8 or says what
+            // it is.
+            if model.asksForEncoding {
+                Picker(L("Encoding"), selection: Binding(
+                    get: { model.encoding }, set: { model.choose(encoding: $0) }
+                )) {
+                    ForEach(CSVFile.Encoding.allCases, id: \.self) { encoding in
+                        Text(Self.label(of: encoding)).tag(encoding)
+                    }
                 }
             }
-            .onChange(of: delimiter) { reparse() }
 
-            Toggle(L("First row is header"), isOn: $hasHeader)
-                .onChange(of: hasHeader) { rebuildMappings() }
+            Picker(L("Delimiter"), selection: Binding(
+                get: { model.delimiter }, set: { model.choose(delimiter: $0) }
+            )) {
+                ForEach(CSVFile.delimiters, id: \.self) { delimiter in
+                    Text(Self.label(of: delimiter)).tag(delimiter)
+                }
+            }
+
+            Toggle(L("First row is header"), isOn: $model.hasHeader)
 
             HStack {
                 Text(L("Rows per INSERT"))
@@ -119,12 +119,30 @@ struct ImportCSVSheet: View {
                 }
             }
 
-            if !records.isEmpty {
-                Text(L("\(dataRecordCount) data rows")).font(.caption).foregroundStyle(.secondary)
+            if model.isReading {
+                ProgressView().controlSize(.small)
+            } else if model.file != nil {
+                Text(L("\(model.rows.count) data rows")).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
         }
         .padding(12)
+    }
+
+    private static func label(of delimiter: Character) -> String {
+        switch delimiter {
+        case ",": L("Comma ( , )")
+        case ";": L("Semicolon ( ; )")
+        default: L("Tab")
+        }
+    }
+
+    private static func label(of encoding: CSVFile.Encoding) -> String {
+        switch encoding {
+        case .utf8: "UTF-8"
+        case .windows1252: L("Western (Windows Latin 1)")
+        case .macRoman: L("Western (Mac OS Roman)")
+        }
     }
 
     // MARK: - Mapping + preview
@@ -158,7 +176,10 @@ struct ImportCSVSheet: View {
                     .padding(.trailing, 6)
                 }
                 .frame(maxHeight: 220)
-
+            }
+            // Shown before a table is picked: it tells whether the delimiter
+            // and the encoding are right.
+            if !model.rows.isEmpty {
                 Divider()
                 previewTable
             }
@@ -171,22 +192,46 @@ struct ImportCSVSheet: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(L("Preview")).font(.caption).foregroundStyle(.secondary)
             ScrollView([.horizontal, .vertical]) {
-                VStack(alignment: .leading, spacing: 2) {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 2) {
+                    previewRow(sourceColumns).fontWeight(.semibold)
                     ForEach(Array(previewRows.enumerated()), id: \.offset) { _, record in
-                        HStack(spacing: 8) {
-                            ForEach(record.fields.indices, id: \.self) { i in
-                                Text(record.fields[i])
-                                    .font(.system(.caption, design: .monospaced))
-                                    .lineLimit(1)
-                                    .frame(minWidth: 60, alignment: .leading)
-                            }
-                        }
+                        previewRow(record.fields)
                     }
                 }
+                .font(.system(.caption, design: .monospaced))
                 .padding(6)
             }
             .frame(maxHeight: 140)
             .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 6))
+        }
+    }
+
+    private func previewRow(_ fields: [String]) -> some View {
+        GridRow {
+            ForEach(fields.indices, id: \.self) { index in
+                // A field can hold a whole file.
+                Text(String(fields[index].prefix(200))).lineLimit(1)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var notes: some View {
+        let notes = model.notes()
+        if !notes.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(notes, id: \.self) { note in
+                    Label {
+                        Text(note.text).textSelection(.enabled)
+                    } icon: {
+                        Image(systemName: note.isBlocking ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(note.isBlocking ? .red : .orange)
+                    }
+                }
+            }
+            .font(.callout)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding([.horizontal, .top], 10)
         }
     }
 
@@ -217,26 +262,12 @@ struct ImportCSVSheet: View {
 
     // MARK: - Derived
 
-    private var sourceColumns: [String] {
-        guard let first = records.first else { return [] }
-        if hasHeader {
-            return first.fields
-        }
-        return (0..<first.fields.count).map { String(localized: "Column \($0 + 1)", bundle: berryModuleBundle) }
-    }
+    private var sourceColumns: [String] { model.sourceColumns }
 
-    private var dataRecords: [CSVParser.Record] {
-        hasHeader ? Array(records.dropFirst()) : records
-    }
-
-    private var dataRecordCount: Int { dataRecords.count }
-
-    private var previewRows: [CSVParser.Record] {
-        Array(dataRecords.prefix(8))
-    }
+    private var previewRows: ArraySlice<CSVParser.Record> { model.rows.prefix(8) }
 
     private var canImport: Bool {
-        selectedTable != nil && !dataRecords.isEmpty && mappings.contains { $0.sourceIndex != nil }
+        selectedTable != nil && model.canImport && mappings.contains { $0.sourceIndex != nil }
     }
 
     // MARK: - Actions
@@ -245,31 +276,10 @@ struct ImportCSVSheet: View {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [UTType.commaSeparatedText, UTType.plainText].compactMap { $0 }
+        panel.allowedContentTypes = [.commaSeparatedText, .tabSeparatedText, .plainText]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        fileURL = url
-        reparse()
-    }
-
-    private func reparse() {
-        guard let fileURL else {
-            records = []
-            recordsFile = nil
-            return
-        }
-        // Read + parse off the main actor — a large CSV would otherwise block the
-        // UI (and re-parse on every delimiter change). `CSVParser.Record` is
-        // Sendable, so the result crosses back safely.
-        let delim = delimiter.character
-        Task {
-            let parsed: [CSVParser.Record] = await Task.detached {
-                guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return [] }
-                return CSVParser.parse(text, delimiter: delim)
-            }.value
-            records = parsed
-            recordsFile = fileURL
-            rebuildMappings()
-        }
+        result = nil
+        model.open(url)
     }
 
     private func loadTable() {
@@ -304,7 +314,7 @@ struct ImportCSVSheet: View {
     }
 
     private func runImport() {
-        guard let selectedTable, let recordsFile, !isRunning else { return }
+        guard canImport, let selectedTable, let file = model.url, !isRunning else { return }
         let mapping = mappings.compactMap { row -> CSVImporter.ColumnMapping? in
             guard let index = row.sourceIndex else { return nil }
             return CSVImporter.ColumnMapping(
@@ -313,11 +323,11 @@ struct ImportCSVSheet: View {
         }
         // Taken now, with the file and the mapping: a newly picked file can
         // finish loading before the task starts.
-        let rows = dataRecords
+        let rows = Array(model.rows)
         let batchSize = batchSize
         isRunning = true
         Task {
-            result = await onImport(rows, recordsFile, selectedTable, mapping, batchSize)
+            result = await onImport(rows, file, selectedTable, mapping, batchSize)
             isRunning = false
         }
     }
