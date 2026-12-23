@@ -2625,31 +2625,7 @@ public struct WorkspaceView: View {
         case .tool(let kind):
             toolTabView(kind, groupID: groupID)
         case .alterTable(let original):
- // ALTER designer as a tab: prefilled from the live
-            // table; the review sheet shows the diff's statements and runs them.
-            TableDesignerSheet(
-                review: { edited, onApplied in
-                    viewModel.reviewAlteration(original: original, edited: edited, onApplied: onApplied)
-                },
-                hasStatements: { edited in
-                    !viewModel.plannedAlteration(original: original, edited: edited).isEmpty
-                },
-                onClose: {
-                    viewModel.closeTab(id: WorkspaceTab.alterTable(original).id, inGroup: groupID)
-                },
-                editingExisting: original,
-                alterReview: { edited in
-                    viewModel.alterReview(original: original, edited: edited)
-                },
-                migrationPreview: { edited in
-                    await viewModel.migrationPreview(editing: edited)
-                },
-                referenceableTables: viewModel.referenceableTables,
-                columnsProvider: { await viewModel.columns(ofReferenced: $0) },
-                driver: viewModel.session?.config.driver ?? .sqlite,
-                availableSchemas: viewModel.availableSchemas
-            )
-            .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
+            AlterTableTabView(viewModel: viewModel, original: original, groupID: groupID)
         case .collection(let state):
             CollectionTabView(
                 state: state,
