@@ -3,6 +3,7 @@ import SwiftUI
 
 public struct AboutSheetView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openWindow) private var openWindow
     /// `nil` hides the update row: a build that has no in-app updater (the
     /// App Store variant) has nothing for the button to call.
     private let checkForUpdates: (() -> Void)?
@@ -137,6 +138,21 @@ public struct AboutSheetView: View {
 
                         HStack(spacing: 6) {
                             Text("•").foregroundStyle(.secondary)
+                            Text(L("Licenses:"))
+                                .fontWeight(.medium)
+                            Button {
+                                openWindow(id: AcknowledgementsView.windowID)
+                            } label: {
+                                Text(L("Acknowledgements"))
+                                    .foregroundStyle(BerryTheme.accent)
+                            }
+                            .buttonStyle(.plain)
+                            .focusable(false)
+                            .focusEffectDisabled()
+                        }
+
+                        HStack(spacing: 6) {
+                            Text("•").foregroundStyle(.secondary)
                             Text(L("Support:"))
                                 .fontWeight(.medium)
                             Button {
@@ -190,7 +206,7 @@ public struct AboutSheetView: View {
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 24)
-        .frame(width: 450, height: 472)
+        .frame(width: 450, height: 492)
         .focusable(false)
         .focusEffectDisabled()
     }

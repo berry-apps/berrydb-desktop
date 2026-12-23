@@ -66,6 +66,17 @@ struct BerryDBApp: App {
             }
         }
 
+        // Opens from the Help menu, the Window menu and the About sheet, never
+        // by itself: not in place of the workspace window that a launch for
+        // an agent leaves out, and not because it was open at the last quit.
+        Window(L("Acknowledgements"), id: AcknowledgementsView.windowID) {
+            AcknowledgementsView()
+        }
+        // Wide enough for the 80 columns license texts are set in.
+        .defaultSize(width: 900, height: 600)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+
  // A tab moved into its own window (D1) — same document and
         // session as the main workspace.
         WindowGroup(id: "detached-tab", for: String.self) { $tabID in

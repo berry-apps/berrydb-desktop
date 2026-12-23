@@ -1,0 +1,172 @@
+{
+  "schemaVersion": 1,
+  "variant": "developer-id",
+  "components": [
+    {
+      "id": "freetds",
+      "name": "FreeTDS",
+      "kind": "c-library",
+      "version": "1.6.5",
+      "spdx": "LGPL-2.0-or-later",
+      "url": "https://www.freetds.org/",
+      "linkage": "dynamic",
+      "copyright": [
+        "Copyright (C) 1998 Brian Bruns"
+      ],
+      "sourceOffer": "https://www.freetds.org/files/stable/freetds-1.6.5.tar.bz2",
+      "texts": [
+        {
+          "role": "license",
+          "path": "licenses/LGPL-2.1.txt",
+          "sha256": "d0fe6460388af3b203b1087cf9df77af18dd08ca58e836b16b040a73cb735368"
+        },
+        {
+          "role": "notice",
+          "path": "licenses/NOTICE-FreeTDS.txt",
+          "sha256": "12f8ae5be5e7b6697b741c6546e7d8f93deb6519205216dfbe49518e4e9303ff"
+        }
+      ]
+    },
+    {
+      "id": "mermaid",
+      "name": "Mermaid",
+      "kind": "asset",
+      "version": "11.0.0",
+      "spdx": "ISC",
+      "url": "https://github.com/mermaid-js/mermaid",
+      "copyright": [
+        "Copyright 2015 Mermaid Maker"
+      ],
+      "texts": [
+        {
+          "role": "license",
+          "path": "licenses/mermaid-LICENSE.txt",
+          "sha256": "931bd41550ad6dc1694a0e4d01e517d06b719e234f791aafa789a4f34ac90df2"
+        }
+      ]
+    },
+    {
+      "id": "npm/dompurify@3.4.12",
+      "name": "dompurify",
+      "kind": "npm",
+      "version": "3.4.12",
+      "spdx": "ISC",
+      "url": "https://www.npmjs.com/package/dompurify/v/3.4.12",
+      "parent": "mermaid",
+      "copyright": [
+        "Copyright 2015 DOMPurify Maker",
+        "(c) Cure and other contributors"
+      ],
+      "texts": [
+        {
+          "role": "license",
+          "path": "licenses/npm-dompurify-3.4.12-LICENSE.txt",
+          "sha256": "c748c055d4ff7a16b552becfe063b04cab62d9f3cbd120028b781927d6183edc"
+        }
+      ]
+    },
+    {
+      "id": "npm/lodash-es@4.18.1",
+      "name": "lodash-es",
+      "kind": "npm",
+      "version": "4.18.1",
+      "spdx": "ISC",
+      "url": "https://www.npmjs.com/package/lodash-es/v/4.18.1",
+      "parent": "mermaid",
+      "copyright": [
+        "Copyright 2015 Lodash Maker",
+        "Copyright OpenJS Foundation and other contributors"
+      ],
+      "texts": [
+        {
+          "role": "license",
+          "path": "licenses/npm-lodash-es-4.18.1-LICENSE.txt",
+          "sha256": "2fb9a39ce7cf5cd50abbaafcf67a531a7d9c845318a5a8f4c477b5b591f5a994"
+        }
+      ]
+    },
+    {
+      "id": "alpha",
+      "name": "Alpha",
+      "kind": "swiftpm",
+      "version": "1.0.0",
+      "revision": "77cdb36bb0356f2e42b46fd8ef91c248de83e244",
+      "spdx": "MIT",
+      "url": "https://github.com/example/alpha",
+      "linkage": "static",
+      "upstream": "https://github.com/original/alpha",
+      "copyright": [
+        "Copyright (c) 2020 Alpha Authors"
+      ],
+      "texts": [
+        {
+          "role": "license",
+          "path": "licenses/alpha-LICENSE.txt",
+          "sha256": "5307847e7d46dccdf6baf390b7e34381319928f83b271fd57e9001ee76e8e64f"
+        },
+        {
+          "role": "notice",
+          "path": "licenses/alpha-NOTICE.txt",
+          "sha256": "39f2858714c3e841cb5dfa73c22d280aff3d8fb545c1ddd1bab27cedb79a8948"
+        }
+      ]
+    },
+    {
+      "id": "alpha/widget",
+      "name": "widget",
+      "kind": "embedded-source",
+      "version": "2.5",
+      "spdx": "ISC",
+      "url": "https://github.com/example/widget",
+      "parent": "alpha",
+      "copyright": [
+        "Copyright 2015 Widget Maker"
+      ],
+      "texts": [
+        {
+          "role": "license",
+          "path": "licenses/alpha-widget-Sources-CWidget-LICENSE.txt",
+          "sha256": "3b5e6f9c649b4837e1dcf4686de691239dee68cc080ed68636ff396cf25cfc30"
+        }
+      ]
+    },
+    {
+      "id": "alpha/part",
+      "name": "part",
+      "kind": "embedded-source",
+      "spdx": "MIT",
+      "url": "https://github.com/example/Sparkle",
+      "parent": "alpha",
+      "copyright": [
+        "Copyright (c) 2006 Sparkle Maker"
+      ],
+      "texts": [
+        {
+          "role": "license",
+          "path": "licenses/sparkle-LICENSE.txt",
+          "sha256": "2420b1c843b8fc0b2f5e385ecca4bd5ca945f2aa3574c7a4e95838851ab2dcbf"
+        }
+      ]
+    },
+    {
+      "id": "sparkle",
+      "name": "Sparkle",
+      "kind": "swiftpm",
+      "version": "2.0.0",
+      "revision": "7f06d53524c167266684695d61732405472951c9",
+      "spdx": "MIT",
+      "url": "https://github.com/example/Sparkle",
+      "linkage": "dynamic",
+      "copyright": [
+        "Copyright (c) 2006 Sparkle Maker"
+      ],
+      "texts": [
+        {
+          "role": "license",
+          "path": "licenses/sparkle-LICENSE.txt",
+          "sha256": "2420b1c843b8fc0b2f5e385ecca4bd5ca945f2aa3574c7a4e95838851ab2dcbf"
+        }
+      ]
+    }
+  ]
+}

@@ -221,6 +221,7 @@ public extension FocusedValues {
 /// The BerryDB menu bar. Add to the scene with `.commands { WorkspaceCommands() }`.
 public struct WorkspaceCommands: Commands {
     @FocusedValue(\.workspaceMenu) private var actions
+    @Environment(\.openWindow) private var openWindow
     /// Bumped by ShortcutStore on every remap so the menu rebuilds with the
  /// user's combos (shortcut editor).
     @AppStorage("berry.shortcutsRev") private var shortcutsRev = 0
@@ -260,6 +261,8 @@ public struct WorkspaceCommands: Commands {
         CommandGroup(replacing: .help) {
             Button(L("BerryDB Documentation")) { NSWorkspace.shared.open(BerryLinks.documentation) }
             Button(L("Privacy Policy")) { NSWorkspace.shared.open(BerryLinks.privacyPolicy) }
+            // Not one of `actions`, so it works without a workspace window.
+            Button(L("Acknowledgements")) { openWindow(id: AcknowledgementsView.windowID) }
         }
         // File → connection / tab / open, next to the system "New" group.
         CommandGroup(after: .newItem) {
