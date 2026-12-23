@@ -284,9 +284,11 @@ struct ImportCSVSheet: View {
     private var sourceColumns: [String] { model.sourceColumns }
 
     private var canImport: Bool {
+        guard selectedTable != nil, model.canImport else { return false }
         // Imported again, the rows would be in the table twice. Another file
         // or table clears the result.
-        selectedTable != nil && result?.kind != .done && model.canImport && mappings.contains { $0.sourceIndex != nil }
+        if let result, result.kind == .done { return false }
+        return mappings.contains { $0.sourceIndex != nil }
     }
 
     // MARK: - Actions
