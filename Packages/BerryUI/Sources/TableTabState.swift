@@ -3,9 +3,9 @@ import BerryDriverKit
 import Foundation
 import Observation
 
-/// State of one table tab: streamed rows + staged edits
-/// Edits stay local (ChangeSet + display overlay)
-/// until the user reviews the SQL preview and applies.
+/// State of one table tab: streamed rows + staged edits.
+/// Edits stay local (`GridEditStaging`) until the user commits them in the
+/// sheet that shows their SQL.
 @MainActor
 @Observable
 public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
@@ -41,7 +41,6 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     public var canInsert: Bool {
         detailLoaded && !buffer.columns.isEmpty && (canEdit || buffer.rowCount == 0)
     }
-    public var pendingCount: Int { (staging.changeSet?.count ?? 0) + staging.filledRowCount }
 
     public init(object: SchemaObject) {
         self.object = object
@@ -112,7 +111,7 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     }
 
     /// Ignored while edits are applied: it would drop those not saved yet, and
-    /// `finishApply` reads the rows again itself.
+    /// the save reads the rows it touched itself.
     public func reload(session: Session) {
         guard !isApplying else { return }
         discard()
@@ -128,10 +127,8 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     }
 
     /// True when the read stopped at its row limit and nothing is staged.
-    /// New rows sit below the loaded ones and are addressed by row number,
-    /// so rows arriving in between would shift them under an open edit.
     public var canLoadMore: Bool {
-        buffer.canLoadMore && pendingCount == 0 && insertedRows.isEmpty
+        buffer.canLoadMore && !holdsBackLoadingMore
     }
 
     /// Adds the next rows below the loaded ones, for the filter and sort
@@ -176,7 +173,7 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
 
     public func discard() { staging.discard() }
 
- // MARK: - Apply (06)
+    // MARK: - Review and save
 
     /// Edits applied here joined a transaction that was still open then.
     private var awaitsCommit = false
@@ -189,32 +186,28 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
         if pendingCount == 0, !isApplying { reload(session: session) }
     }
 
-    /// Must be called directly from the tap handler, before any `Task` is
-    /// created — this is what makes `isApplying` (and the spinner/disabled
-    /// state it drives, `BufferStatusBar`) flip instantly on tap instead of
-    /// waiting for a `Task`'s turn on a possibly-busy MainActor, which
-    /// otherwise reads as "the Apply button needs multiple clicks." Returns
-    /// false (caller should not proceed) if there's nothing staged or a
-    /// previous apply is still in flight.
-    public func beginApply() -> Bool { staging.beginApply() }
+    /// Whether there is anything to review and no review or save going on.
+    var canReview: Bool { pendingCount > 0 && !isApplying && staging.review == nil }
 
-    /// The async continuation of `beginApply()` — call only after it
-    /// returns true, from inside a `Task`.
-    public func finishApply(session: Session) async {
-        let result = await staging.save(on: session)
-        if case .savedInPart(let partial) = result { await keepUnapplied(partial, session: session) }
-        staging.endApply()
-        guard case .saved = result else { return }
-        awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
-        reload(session: session)
+    /// Opens the SQL of the staged edits for review. Nothing runs before the
+    /// sheet's Commit.
+    func openReview(session: Session) {
+        staging.openReview(on: session, readAgain: { [weak self] in self?.everyRow(session: session) }, onSaved: { [weak self] in
+            self?.awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
+        })
     }
 
-    /// Reads at least as many rows as were shown.
-    private func keepUnapplied(_ partial: PartialApplyError, session: Session) async {
-        await staging.keepUnapplied(partial, reading: QueryService.selectAll(
-            table: object.ref, on: session,
-            whereClause: loadedFilter, orderBy: loadedSort,
-            limit: max(QueryService.defaultAutoLimit, buffer.rowCount)
-        ))
+    /// The table read again as it was loaded, at least as many rows as are
+    /// shown; nil when the user's filter is not proven to do nothing but read.
+    /// Not recorded in the history, since the user did not ask for it.
+    private func everyRow(session: Session) -> AsyncThrowingStream<ResultEvent, Error>? {
+        if let loadedFilter {
+            let sql = session.dialect.select(from: object.ref, whereClause: loadedFilter, orderBy: nil, limit: nil)
+            guard EditableSelect.editableTable(for: sql, driver: session.config.driver) != nil else { return nil }
+        }
+        return QueryService.selectAll(
+            table: object.ref, on: session, whereClause: loadedFilter, orderBy: loadedSort,
+            limit: max(QueryService.defaultAutoLimit, buffer.rowCount), recordHistory: false
+        )
     }
 }

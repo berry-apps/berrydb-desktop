@@ -302,8 +302,7 @@ struct DynamoDBLoadMoreLiveTests {
         tab.pasteRows("fresh\tfirst\nitem-3\trepeated\nlater\tlast")
         #expect(tab.pendingCount == 5)
 
-        #expect(tab.beginApply())
-        await tab.finishApply(session: session)
+        await tab.save(on: session)
 
         let stored = Dictionary(uniqueKeysWithValues: tab.buffer.rows.map { ($0[0], $0[1]) })
         #expect(stored == [
@@ -318,9 +317,7 @@ struct DynamoDBLoadMoreLiveTests {
 
         // Without the refused row the rest is saved, and nothing twice.
         tab.stageDeleteRows([tab.buffer.rowCount])
-        #expect(tab.beginApply())
-        await tab.finishApply(session: session)
-        await tab.buffer.waitUntilFinished()
+        await tab.save(on: session)
         #expect(tab.applyError == nil)
         #expect(tab.pendingCount == 0)
         #expect(tab.buffer.rowCount == 6)

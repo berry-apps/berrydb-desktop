@@ -185,8 +185,7 @@ struct WorkspaceAfterUseOnSQLServerTests {
             try await databases.runInEditor("USE \(databases.second)")
 
             grid.stageEdit(row: 0, column: 1, text: "edited")
-            #expect(grid.beginApply())
-            await grid.finishApply(session: databases.session)
+            await grid.save(on: databases.session)
 
             #expect(databases.isRefusal(grid.applyError), "\(grid.applyError ?? "saved")")
             #expect(grid.pendingCount == 1)
@@ -235,8 +234,7 @@ struct WorkspaceAfterUseOnSQLServerTests {
             #expect(second.buffer.rows == [[.int(1), .text("second")]])
             #expect(workspace.tabs.count == 2)
             second.stageEdit(row: 0, column: 1, text: "edited")
-            #expect(second.beginApply())
-            await second.finishApply(session: databases.session)
+            await second.save(on: databases.session)
             #expect(second.applyError == nil)
             #expect(try await names(in: databases.second, databases) == [.text("edited")])
             #expect(try await names(in: databases.first, databases) == [.text("first")])
@@ -370,9 +368,7 @@ struct WorkspaceAfterUseOnMySQLTests {
             #expect(result.buffer.rows == [[.int(1), .text("second")]])
 
             result.editing.stageEdit(row: 0, column: 1, text: "edited")
-            _ = await result.editing.apply(session: databases.session, reread: { _ in
-                QueryService.execute(result.sql, on: databases.session)
-            })
+            await result.editing.save(on: databases.session)
 
             #expect(try await names(in: databases.first, databases) == [.text("first")])
         }
@@ -391,8 +387,7 @@ struct WorkspaceAfterUseOnMySQLTests {
             await first.buffer.waitUntilFinished()
             #expect(first.buffer.rows == [[.int(1), .text("first")]])
             first.stageEdit(row: 0, column: 1, text: "edited")
-            #expect(first.beginApply())
-            await first.finishApply(session: databases.session)
+            await first.save(on: databases.session)
             #expect(first.applyError == nil)
             #expect(try await names(in: databases.first, databases) == [.text("edited")])
             #expect(try await names(in: databases.second, databases) == [.text("second")])

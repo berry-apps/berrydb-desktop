@@ -814,7 +814,7 @@ public struct WorkspaceView: View {
             processListSupported: viewModel.processListSupported,
             userManagementSupported: viewModel.userManagementSupported,
             focusedTabIsEditor: viewModel.focusedTabIsEditor,
-            // Run/Save SQL also work on `.mongoShell` tabs; Format/Toggle
+            // Run also works on `.mongoShell` tabs; Format/Toggle
             // Comment stay editor-only above — Mongo shell has no formatter or
             // comment-toggler.
             focusedTabIsQueryable: {
@@ -823,6 +823,7 @@ public struct WorkspaceView: View {
                 default: return false
                 }
             }(),
+            saveCommand: SaveCommand(activeTab: viewModel.activeTab, hasSession: viewModel.session != nil),
             newConnection: { connectionSheetTarget = .new },
             openSampleDatabase: { openSampleDatabase() },
             openFile: { openFilePanel() },
@@ -856,7 +857,13 @@ public struct WorkspaceView: View {
             },
             format: { viewModel.formatFocusedEditor() },
             toggleComment: { viewModel.toggleCommentFocusedEditor() },
-            saveCurrentSQL: { beginSaveSQL() },
+            save: {
+                if case .table(let state) = viewModel.activeTab {
+                    if let session = viewModel.session { state.openReview(session: session) }
+                } else {
+                    beginSaveSQL()
+                }
+            },
             splitEditor: { viewModel.splitFocusedGroup() },
             warnsOnDataDeletion: warnDataDeletion,
             toggleDeleteWarnings: {

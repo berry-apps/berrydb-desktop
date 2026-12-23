@@ -1,6 +1,7 @@
 import BerryDriverKit
 import Testing
 
+@testable import BerryCore
 @testable import BerryUI
 
 @MainActor
@@ -32,5 +33,54 @@ struct TableTabStateTests {
         }
         #expect(GridEditStaging.parse(text: "7", like: .null) == .int(7))
         #expect(GridEditStaging.parse(text: "7.5", like: .null) == .double(7.5))
+    }
+
+    // MARK: Review
+
+    @Test func applyOpensReviewInsteadOfRunning() async throws {
+        try await SQLiteGridFixture.with([
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)", "INSERT INTO t VALUES (1, 'one')",
+        ]) { fixture in
+            let state = try await fixture.openTable()
+            state.openReview(session: fixture.session)
+            #expect(state.staging.review == nil, "nothing is staged")
+            state.stageEdit(row: 0, column: 1, text: "changed")
+
+            state.openReview(session: fixture.session)
+
+            let review = try #require(state.staging.review)
+            #expect(review.statements.map(\.sql) == [#"UPDATE "t" SET "name" = 'changed' WHERE "id" = 1"#])
+            #expect(!state.isApplying)
+            #expect(state.pendingCount == 1)
+            #expect(try await fixture.behindTheGrid("SELECT name FROM t") == [[.text("one")]])
+
+            await review.commit()?.value
+            #expect(state.staging.review == nil)
+            #expect(try await fixture.behindTheGrid("SELECT name FROM t") == [[.text("changed")]])
+        }
+    }
+
+    /// A row whose key came from the server is found by reading the table
+    /// again, unless that would run a function in the user's filter.
+    @Test(arguments: [("id > 0", true), ("abs(id) > 0", false)])
+    func theFilterIsRunAgainOnlyWhenItIsKnownToRead(filter: String, isRead: Bool) async throws {
+        try await SQLiteGridFixture.with([
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)", "INSERT INTO t VALUES (1, 'one')",
+        ]) { fixture in
+            let state = try await fixture.openTable()
+            state.filterClause = filter
+            state.applyFilter(session: fixture.session)
+            await state.buffer.waitUntilFinished()
+            state.pasteRows("\tadded")
+
+            await state.save(on: fixture.session)
+
+            #expect(state.buffer.rows == [[.int(1), .text("one")], [isRead ? .int(2) : .null, .text("added")]])
+            #expect((state.staging.savedRowsNote == nil) == isRead)
+            // Without its key the new row cannot be named in a WHERE clause.
+            state.stageEdit(row: 1, column: 1, text: "edited")
+            #expect((state.pendingCount == 1) == isRead)
+            #expect((state.editError == nil) == isRead)
+        }
     }
 }

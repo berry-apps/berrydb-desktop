@@ -3,14 +3,18 @@ import BerryCore
 import BerryDriverKit
 import SwiftUI
 
-/// One table tab: editable grid + pending-changes bar + SQL preview sheet
-///.
+/// One table tab: editable grid + pending-changes bar. The bar's button opens
+/// the staged edits as SQL (`ReviewChangesSheet`), and only that sheet runs
+/// them.
 struct TableTabView: View {
     @Bindable var state: TableTabState
     let session: Session?
     let isProduction: Bool
  /// FK jump: open the referenced row in another table tab.
     var onOpenReference: ((ForeignKeyInfo, BerryValue) -> Void)?
+    /// The window has no menu item for the review shortcut, so the button of
+    /// the pending-changes bar has it.
+    var reviewsWithShortcut = false
 
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = true
     @State private var showSQLExport = false
@@ -36,18 +40,19 @@ struct TableTabView: View {
                     state.discard()
                     if let session { state.reload(session: session) }
                 },
-                onApply: {
-                    if let session, state.beginApply() {
-                        Task { await state.finishApply(session: session) }
-                    }
+                onReview: {
+                    if let session { state.openReview(session: session) }
                 },
+                reviewShortcut: reviewsWithShortcut ? ShortcutStore.shared.keyboardShortcut(for: .saveSQL) : nil,
                 rowInspectorOpen: $isRowInspectorOpen,
                 onLoadMore: session.map { session in { state.loadMore(session: session) } },
                 canLoadMore: state.canLoadMore,
                 savesOneByOne: session?.supportsTransactions == false,
-                applyProgress: state.applyProgress
+                applyProgress: state.applyProgress,
+                savedRowsNote: state.staging.savedRowsNote
             )
         }
+        .reviewSheet(for: state.staging)
         .sheet(item: $viewerTarget) { target in
             CellViewerSheet(
                 value: target.value,
@@ -224,9 +229,4 @@ struct TableTabView: View {
         )
         .inspectingRows(isOpen: $isRowInspectorOpen)
     }
-
- /// Staged-changes bar: review before anything is written (06).
-    // Apply runs immediately, errors show inline without preview modal.
-    // Buttons use the app's compact styles.
-
 }

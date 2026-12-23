@@ -6,15 +6,12 @@ import Observation
 /// Editing state for one editor query result:
 /// when the statement is a plain single-table SELECT whose primary key is in
 /// the result, the grid stages edits/inserts/deletes exactly like a table tab —
-/// local until the SQL preview is applied.
+/// local until they are committed in the sheet that shows their SQL.
 @MainActor
 @Observable
 final class ResultEditState: EditableGrid {
     /// The edits staged on the rows and how they are saved.
     let staging = GridEditStaging()
-    /// Some edits were saved and the rows could not be read again, so the
-    /// buffer still holds the values from before the save.
-    private(set) var showsOldRows = false
     /// Set once the statement's table is found or the statement can have
     /// none; it then never changes. A table that is not in the object list
     /// may be in the next one, after a `USE` for example.
@@ -26,6 +23,9 @@ final class ResultEditState: EditableGrid {
     /// nil when its text names the database or the connection cannot change
     /// it.
     private(set) var requiredDatabase: String?
+    /// The statement whose rows are edited.
+    private var sql: String?
+
     /// The resolved base table, set for any single-table SELECT that maps to a
     /// known table — even without a PK (needed for INSERT).
     private(set) var resolvedTable: TableRef?
@@ -37,7 +37,6 @@ final class ResultEditState: EditableGrid {
     /// Inserting needs no PK — allowed for any single-table result (like the
     /// table grid). Existing PK-less rows stay read-only.
     var canInsert: Bool { resolvedTable != nil }
-    var pendingCount: Int { (staging.changeSet?.count ?? 0) + insertedRows.count }
 
     /// Decide whether this result maps to editable rows: a single-table SELECT
     /// (EditableSelect) over a known relational object. Full edit needs the PK
@@ -45,6 +44,7 @@ final class ResultEditState: EditableGrid {
     /// `readOnlyReason` on every rejection so the UI can explain why.
     func resolve(sql: String, buffer: ResultBuffer, objects: [SchemaObject], catalog: SchemaCatalog?) async {
         guard !resolved else { return }
+        self.sql = sql
         resolveCall += 1
         let call = resolveCall
         await buffer.waitUntilFinished()
@@ -148,42 +148,24 @@ final class ResultEditState: EditableGrid {
         }
     }
 
-    func discard() {
-        staging.discard()
-        showsOldRows = false
+    func discard() { staging.discard() }
+
+    /// Opens the SQL of the staged edits for review. Nothing runs before the
+    /// sheet's Commit. `rowLimit` is the automatic limit the statement ran
+    /// with.
+    func openReview(session: Session, rowLimit: Int?) {
+        // A bare name in the statement means another table in another
+        // database. The edits are bound as well: saving them and then
+        // refusing to read the rows would look like a failed save.
+        let session = session.requiring(database: requiredDatabase)
+        staging.openReview(on: session, readAgain: { [weak self] in self?.everyRow(session: session, rowLimit: rowLimit) })
     }
 
-    /// Discards the edits. The saved ones are drawn over old rows when the
-    /// read after a partial save failed; without them the grid would look as
-    /// if they had been undone, so `reread` then runs the SELECT again.
-    func discard(reread: () -> AsyncThrowingStream<ResultEvent, Error>) {
-        let isStale = showsOldRows
-        discard()
-        if isStale { staging.buffer?.consume(reread()) }
-    }
-
-    /// Applies the edits, in a transaction where the engine has them; on
-    /// success clears the staging so the caller can re-run the SELECT for
-    /// fresh rows. Returns whether it succeeded. When some edits were saved
-    /// before one failed, only the others stay staged, and `reread` runs the
-    /// SELECT again for at least the given number of rows.
-    func apply(
-        session: Session, reread: (Int) -> AsyncThrowingStream<ResultEvent, Error>
-    ) async -> Bool {
-        guard staging.beginApply() else { return false }
-        defer { staging.endApply() }
-        switch await staging.save(on: session) {
-        case .saved:
-            discard()
-            return true
-        case .refused:
-            return false
-        case .savedInPart(let partial):
-            showsOldRows = true
-            await staging.keepUnapplied(partial, reading: reread(staging.buffer?.rowCount ?? 0)) { [self] in
-                showsOldRows = false
-            }
-            return false
-        }
+    /// The statement run again, only when it is proven to read and nothing
+    /// else. Not recorded in the history, since the user did not run it.
+    private func everyRow(session: Session, rowLimit: Int?) -> AsyncThrowingStream<ResultEvent, Error>? {
+        guard let sql, SQLReadProof.isPortablyReadOnly(sql, driver: session.config.driver) else { return nil }
+        let shown = staging.buffer?.rowCount ?? 0
+        return QueryService.execute(sql, on: session, autoLimit: rowLimit.map { max($0, shown) }, recordHistory: false)
     }
 }

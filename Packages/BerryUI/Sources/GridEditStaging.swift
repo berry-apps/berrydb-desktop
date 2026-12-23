@@ -49,13 +49,22 @@ extension EditableGrid {
     }
 
     func previewStatements(session: Session) -> [String] { staging.statements(dialect: session.dialect) }
+
+    /// Changed cells, deleted rows and the new rows that hold something to
+    /// save. A blank new row sends no statement.
+    var pendingCount: Int { staging.pendingCount }
+
+    /// New rows sit below the loaded ones and are addressed by row number, so
+    /// rows arriving in between would shift them under an open edit.
+    var holdsBackLoadingMore: Bool { pendingCount > 0 || !insertedRows.isEmpty }
 }
 
 /// The edits staged on one grid until they are saved: changed cells, new
 /// rows and deleted rows of `buffer`, which belong to one table. A table tab
 /// and an editor result each hold one, so both stage, write and save alike.
-/// The holder decides whether its grid takes edits at all; nothing here
-/// reaches the server before a save.
+/// The holder decides whether its grid takes edits at all. Nothing reaches
+/// the server before the review sheet, which shows every statement, is
+/// committed.
 @MainActor
 @Observable
 final class GridEditStaging {
@@ -80,6 +89,11 @@ final class GridEditStaging {
     /// Set when typed text does not fit the cell's type and was not staged;
     /// cleared by the next accepted edit or by a discard.
     private(set) var editError: String?
+    /// Says which rows show the values that were sent rather than those the
+    /// server holds; nil when none do.
+    private(set) var savedRowsNote: String?
+    /// The staged edits as SQL, while the sheet that shows them is open.
+    var review: ReviewChangesSheetModel?
 
     /// Edits are now those of `changeSet`'s table on the rows of `buffer`.
     func open(_ changeSet: ChangeSet, pkColumns: [String], buffer: ResultBuffer) {
@@ -88,9 +102,8 @@ final class GridEditStaging {
         self.buffer = buffer
     }
 
-    /// New rows holding a value. A blank one sends no statement.
-    var filledRowCount: Int {
-        insertedRows.filter { row in row.contains { !$0.isNull } }.count
+    var pendingCount: Int {
+        (changeSet?.count ?? 0) + insertedRows.filter { row in row.contains { !$0.isNull } }.count
     }
 
     // MARK: - Rows
@@ -114,7 +127,10 @@ final class GridEditStaging {
 
     /// Primary-key values of a row, read from the ORIGINAL buffer content —
     /// never from the overlay, so a staged edit cannot corrupt its own WHERE.
-    /// Nil without key columns: the WHERE would be empty.
+    /// Nil when they do not tell the row apart: without key columns the WHERE
+    /// would be empty, and a NULL in the key is a value only the server knows
+    /// or, on SQLite, one several rows can share
+    /// (https://www.sqlite.org/lang_createtable.html#the_primary_key).
     private func pkValues(forRow row: Int) -> ChangeSet.RowKey? {
         guard !pkColumns.isEmpty, let buffer, row < buffer.rowCount else { return nil }
         var key: ChangeSet.RowKey = [:]
@@ -122,7 +138,12 @@ final class GridEditStaging {
             guard let index = buffer.columns.firstIndex(where: {
                 $0.name.caseInsensitiveCompare(pkColumn) == .orderedSame
             }) else { return nil }
-            key[pkColumn] = buffer.rows[row][index]
+            let value = buffer.rows[row][index]
+            guard !value.isNull else {
+                editError = L("This row has no key value to find it by. If it was just added, reload the rows to edit it.")
+                return nil
+            }
+            key[pkColumn] = value
         }
         return key
     }
@@ -249,6 +270,7 @@ final class GridEditStaging {
         insertedRows = []
         applyError = nil
         editError = nil
+        savedRowsNote = nil
     }
 
     // MARK: - Statements
@@ -275,82 +297,108 @@ final class GridEditStaging {
         combinedChangeSet()?.statements(dialect: dialect) ?? []
     }
 
-    // MARK: - Apply
+    // MARK: - Review and save
 
-    enum SaveResult {
-        case saved
-        /// Nothing was saved and every edit is still staged.
-        case refused
-        /// Some edits were saved before one failed, on an engine without
-        /// transactions. Every edit is still staged.
-        case savedInPart(PartialApplyError)
-    }
-
-    /// False when nothing is staged or a save is still running.
-    func beginApply() -> Bool {
-        guard combinedChangeSet()?.isEmpty == false, !isApplying else { return false }
-        isApplying = true
+    /// Opens the review of the staged edits, which runs nothing. The sheet
+    /// and its Commit hold the same change set, so what was shown is what
+    /// runs.
+    ///
+    /// `readAgain` reads all rows of the grid again, or is nil when that is
+    /// not known to do nothing but read. It is asked only when a new row got
+    /// its key from the server. `onSaved` runs once the edits are saved.
+    func openReview(
+        on session: Session, readAgain: @escaping @MainActor () -> AsyncThrowingStream<ResultEvent, Error>?,
+        onSaved: @escaping @MainActor () -> Void = {}
+    ) {
+        guard review == nil, !isApplying, let edits = combinedChangeSet(), !edits.isEmpty else { return }
         applyError = nil
         editError = nil
-        return true
-    }
-
-    /// Saves the edits after `beginApply` returned true, in a transaction
-    /// where the engine has them. The caller then brings the rows up to date
-    /// and calls `endApply`.
-    func save(on session: Session) async -> SaveResult {
-        guard let edits = combinedChangeSet() else { return .refused }
-        let total = edits.count
-        if !session.supportsTransactions { applyProgress = ApplyProgress(saved: 0, total: total) }
-        do {
-            try await edits.apply(on: session, onSaved: { [weak self] count in
-                await self?.recordSaved(count, of: total)
-            })
-            return .saved
-        } catch DriverError.cancelled {
-            // Declined in the confirmation dialog: the staged edits stay, and
-            // there is no error to show.
-            return .refused
-        } catch let partial as PartialApplyError {
-            applyError = gridWriteFailureMessage(partial, on: session)
-            return .savedInPart(partial)
-        } catch {
-            applyError = gridWriteFailureMessage(error, on: session)
-            return .refused
+        review = ReviewChangesSheetModel(
+            statements: edits.statements(dialect: session.dialect).map { PlannedStatement(sql: $0) },
+            summary: StagedEdits.summary(of: edits),
+            session: session.requiring(database: edits.table.catalog),
+            progress: { [weak self] in self?.applyProgress }
+        ) { [weak self] authorization in
+            await self?.save(edits, on: session, authorization: authorization, readAgain: readAgain, onSaved: onSaved)
         }
     }
 
-    func endApply() {
-        applyProgress = nil
-        isApplying = false
+    /// Saves `edits`, in a transaction where the engine has them, and brings
+    /// the grid up to date with what was saved. Returns why nothing was
+    /// saved, for the sheet, which then stays open.
+    private func save(
+        _ edits: ChangeSet, on session: Session, authorization: WriteAuthorization,
+        readAgain: @MainActor () -> AsyncThrowingStream<ResultEvent, Error>?, onSaved: @MainActor () -> Void
+    ) async -> String? {
+        guard !isApplying else { return nil }
+        isApplying = true
+        applyError = nil
+        savedRowsNote = nil
+        let total = edits.count
+        if !session.supportsTransactions { applyProgress = ApplyProgress(saved: 0, total: total) }
+        defer {
+            applyProgress = nil
+            isApplying = false
+        }
+        do {
+            try await edits.apply(on: session, authorization: authorization, onSaved: { [weak self] count in
+                await self?.recordSaved(count, of: total)
+            })
+        } catch DriverError.cancelled {
+            // The wait for the connection was given up: nothing ran, and
+            // there is no error to show.
+            return nil
+        } catch let partial as PartialApplyError {
+            // The statements in the sheet are no longer the ones left to run.
+            review = nil
+            applyError = gridWriteFailureMessage(partial, on: session)
+            await show(savedFirst: partial.applied.count, of: edits, on: session, readAgain: { nil })
+            return nil
+        } catch {
+            let message = gridWriteFailureMessage(error, on: session)
+            applyError = message
+            return message
+        }
+        review = nil
+        onSaved()
+        await show(savedFirst: total, of: edits, on: session, readAgain: readAgain)
+        return nil
     }
 
     private func recordSaved(_ count: Int, of total: Int) {
         applyProgress = ApplyProgress(saved: count, total: total)
     }
 
-    /// Leaves only the edits that were not saved staged, so the next Apply
-    /// does not send the saved ones again, and replaces the rows with those
-    /// of `rows`, so the grid shows what the table holds now. When that read
-    /// fails the old rows stay with the saved values drawn over them, and the
-    /// status bar shows why. `onReplaced` runs as the rows are replaced.
-    func keepUnapplied(
-        _ partial: PartialApplyError, reading rows: AsyncThrowingStream<ResultEvent, Error>,
-        onReplaced: @escaping @MainActor () -> Void = {}
+    /// Shows the first `count` of `edits`, which were saved, as rows of the
+    /// buffer and leaves the others staged. Only the rows they touched are
+    /// read. Until then nothing of the grid changes, and whatever could not
+    /// be read is shown as it was sent, with a note saying so.
+    private func show(
+        savedFirst count: Int, of edits: ChangeSet, on session: Session,
+        readAgain: @MainActor () -> AsyncThrowingStream<ResultEvent, Error>?
     ) async {
-        guard var remaining = changeSet, let buffer else { return }
-        StagedEdits.remove(applied: partial.applied.count, changeSet: &remaining, insertedRows: &insertedRows)
-        changeSet = remaining
-        let shown = buffer.columns
-        buffer.refresh(
-            rows, keeping: StagedEdits.columns(of: remaining, insertedRows: insertedRows, in: shown)
-        ) { [self] in
-            onReplaced()
-            guard let changeSet else { return }
-            insertedRows = StagedEdits.align(insertedRows, from: shown, to: buffer.columns)
-            (pendingDisplay, deletedRowIndexes) = StagedEdits.overlay(of: changeSet, in: buffer)
-        }
+        guard let buffer else { return }
+        let saved = SavedEdits(edits.changes.prefix(count), of: edits, in: buffer, driver: session.config.driver)
+        // The rows cannot be found by a key the server made up, so all are
+        // read again where that is safe.
+        let everyRow = saved.hasRowWithUnknownKey ? readAgain() : nil
+        let read = everyRow == nil ? await saved.readBack(on: session) : .nothing
+        let rows = saved.rows(with: read)
+        buffer.merge(changed: rows.changed, removed: rows.removed, added: rows.added)
+        if count == edits.count { discard() } else { settle(savedFirst: count) }
+        savedRowsNote = StagedEdits.note(notRead: rows.notRead, notFound: rows.notFound)
+        guard let everyRow else { return }
+        buffer.refresh(everyRow) { [weak self] in self?.savedRowsNote = nil }
         await buffer.waitUntilFinished()
+    }
+
+    /// Drops the edits that were saved and puts the others where their rows
+    /// are now.
+    private func settle(savedFirst count: Int) {
+        guard var remaining = changeSet, let buffer else { return }
+        StagedEdits.remove(applied: count, changeSet: &remaining, insertedRows: &insertedRows)
+        changeSet = remaining
+        (pendingDisplay, deletedRowIndexes) = StagedEdits.overlay(of: remaining, in: buffer)
     }
 
     // MARK: - Text → BerryValue

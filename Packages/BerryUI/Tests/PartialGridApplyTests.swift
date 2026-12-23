@@ -10,8 +10,8 @@ import Testing
 
 /// Grid edits saved one at a time, as DynamoDB takes them, when one of them
 /// is refused. A SQLite file stands in for the server: the session declares
-/// what the DynamoDB driver declares, so nothing opens a transaction, and the
-/// rows the grid shows afterwards are read from a real table.
+/// the capabilities of the DynamoDB driver, so nothing opens a transaction,
+/// and a dialect whose statements SQLite can run.
 @MainActor
 @Suite("Grid edits without a transaction")
 struct PartialGridApplyTests {
@@ -36,7 +36,7 @@ struct PartialGridApplyTests {
     private static func session(on connection: any DriverConnection) -> Session {
         Session(
             id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .dynamodb, name: "partial"),
-            connection: connection, capabilities: DynamoDBDriver.capabilities, dialect: DynamoDBDriver.dialect,
+            connection: connection, capabilities: DynamoDBDriver.capabilities, dialect: TestSQLDialect(transactions: .none),
             driverDisplayName: DynamoDBDriver.displayName, tunnel: nil, recordHistory: false
         )
     }
@@ -69,8 +69,7 @@ struct PartialGridApplyTests {
             state.pasteRows("e\tadded")
             #expect(state.pendingCount == 5)
 
-            #expect(state.beginApply())
-            await state.finishApply(session: session)
+            await state.save(on: session)
 
             #expect(!state.isApplying)
             #expect(state.applyProgress == nil)
@@ -87,9 +86,7 @@ struct PartialGridApplyTests {
             // The rest applies once the refused edit is corrected, and what
             // was saved before is not sent again.
             state.stageEdit(row: 1, column: 1, text: "fixed")
-            #expect(state.beginApply())
-            await state.finishApply(session: session)
-            await state.buffer.waitUntilFinished()
+            await state.save(on: session)
             #expect(state.applyError == nil)
             #expect(state.pendingCount == 0)
             let rows = try await stored(in: session)
@@ -104,8 +101,7 @@ struct PartialGridApplyTests {
             state.addInsertRow()
             state.pasteRows("e\tfirst\na\trepeated\nf\tlast")
 
-            #expect(state.beginApply())
-            await state.finishApply(session: session)
+            await state.save(on: session)
 
             #expect(state.buffer.rowCount == 5)
             #expect(state.insertedRows == [[.null, .null]] + texts([["a", "repeated"], ["f", "last"]]))
@@ -115,22 +111,24 @@ struct PartialGridApplyTests {
         }
     }
 
-    /// Another client deleted the row in the meantime. The edit was not
-    /// saved, so it stays counted and in the statements of the next save.
-    @Test func anEditOfARowThatIsGoneStaysPending() async throws {
+    /// Another client changed a row and deleted another in the meantime. Only
+    /// what was saved is brought up to date, so the edit of the row that is
+    /// gone stays where it was typed and in the statements of the next save.
+    @Test func rowsThatWereNotSavedStayAsTheyAre() async throws {
         try await withTable { session in
             let state = await openTable(on: session)
             state.stageEdit(row: 0, column: 1, text: "new")
             state.stageEdit(row: 1, column: 1, text: "bad")
             state.stageEdit(row: 3, column: 1, text: "later")
             for try await _ in session.connection.execute("DELETE FROM t WHERE id = 'd'") {}
+            for try await _ in session.connection.execute("UPDATE t SET name = 'other' WHERE id = 'c'") {}
             // Typed into the filter field and never submitted.
             state.filterClause = "id = 'a'"
 
-            #expect(state.beginApply())
-            await state.finishApply(session: session)
+            await state.save(on: session)
 
-            #expect(state.pendingDisplay == [1: [1: .text("bad")]])
+            #expect(state.buffer.rows == texts([["a", "new"], ["b", "old"], ["c", "old"], ["d", "old"]]))
+            #expect(state.pendingDisplay == [1: [1: .text("bad")], 3: [1: .text("later")]])
             #expect(state.pendingCount == 2)
             #expect(state.previewStatements(session: session).last == #"UPDATE "t" SET "name" = 'later' WHERE "id" = 'd'"#)
         }
@@ -152,9 +150,9 @@ struct PartialGridApplyTests {
             editing.stageDeleteRows([3])
             editing.pasteRows("e\tadded")
 
-            let succeeded = await editing.apply(session: session, reread: { _ in QueryService.execute(sql, on: session) })
+            await editing.save(on: session)
 
-            #expect(!succeeded)
+            #expect(editing.staging.review == nil)
             #expect(!editing.isApplying)
             #expect(buffer.rows == texts([["b", "old"], ["c", "old"], ["d", "old"]]))
             #expect(editing.pendingDisplay == [0: [1: .text("bad")]])
@@ -165,49 +163,28 @@ struct PartialGridApplyTests {
         }
     }
 
-    /// The connection drops after the first edit is saved, so the rows cannot
-    /// be read again. Discarding must not show the old value of that edit as
-    /// if it had been undone.
-    @Test func discardAfterAFailedReadShowsWhatWasSaved() async throws {
+    /// Discarding the rest must not show the old value of an edit that was
+    /// saved, as if it had been undone.
+    @Test func discardingTheRestKeepsWhatWasSaved() async throws {
         try await withTable { session in
-            let sql = #"SELECT * FROM "t""#
-            let buffer = ResultBuffer()
-            buffer.consume(QueryService.execute(sql, on: session))
-            let editing = ResultEditState()
-            await editing.resolve(
-                sql: sql, buffer: buffer, objects: [SchemaObject(kind: .table, name: "t")],
-                catalog: SchemaCatalog(session: session)
-            )
-            editing.stageEdit(row: 0, column: 1, text: "new")
-            editing.stageEdit(row: 1, column: 1, text: "bad")
+            let state = await openTable(on: session)
+            state.stageEdit(row: 0, column: 1, text: "new")
+            state.stageEdit(row: 1, column: 1, text: "bad")
+            await state.save(on: session)
+            #expect(state.pendingCount == 1)
 
-            _ = await editing.apply(session: session, reread: { _ in
-                AsyncThrowingStream { $0.finish(throwing: DriverError.connectionFailed("offline")) }
-            })
+            state.discard()
 
-            #expect(editing.pendingCount == 1)
-            #expect(buffer.rows.first == [.text("a"), .text("old")])
-            #expect(editing.displayValue(row: 0, column: 1) == .text("new"))
-
-            editing.discard(reread: { QueryService.execute(sql, on: session) })
-            await buffer.waitUntilFinished()
-            #expect(editing.pendingCount == 0)
-            #expect(buffer.rows.first == [.text("a"), .text("new")])
-
-            // Rows that are up to date are not read again.
-            editing.stageEdit(row: 1, column: 1, text: "later")
-            editing.discard(reread: {
-                Issue.record("read again")
-                return QueryService.execute(sql, on: session)
-            })
-            #expect(editing.pendingCount == 0)
+            #expect(state.pendingCount == 0)
+            #expect(state.applyError == nil)
+            #expect(state.buffer.rows.prefix(2) == texts([["a", "new"], ["b", "old"]])[...])
         }
     }
 
     // MARK: While the edits are saved
 
     /// The second statement is held, so the first one is saved and the rest
-    /// is not. An edit typed now would be lost with the reload that follows.
+    /// is not. An edit typed now would be dropped with those that were saved.
     @Test func progressCountsSavedEditsAndNoneIsStagedMeanwhile() async throws {
         let (released, release) = AsyncStream.makeStream(of: Void.self)
         let (reached, reach) = AsyncStream.makeStream(of: Void.self)
@@ -232,8 +209,7 @@ struct PartialGridApplyTests {
         state.stageEdit(row: 0, column: 1, text: "first")
         state.stageEdit(row: 1, column: 1, text: "second")
 
-        #expect(state.beginApply())
-        let apply = Task { await state.finishApply(session: session) }
+        let apply = Task { await state.save(on: session) }
         for await _ in reached { break }
 
         #expect(state.applyProgress == ApplyProgress(saved: 1, total: 2))
@@ -253,15 +229,6 @@ struct PartialGridApplyTests {
         await apply.value
         #expect(state.applyProgress == nil)
         #expect(state.pendingCount == 0)
-    }
-
-    // MARK: New rows and changed columns
-
-    @Test func newRowsFollowTheirColumnsByName() {
-        let old = ["a", "b", "c"].map { ColumnMeta(name: $0, declaredType: "") }
-        let new = ["c", "x", "a"].map { ColumnMeta(name: $0, declaredType: "") }
-        #expect(StagedEdits.align([[.int(1), .null, .int(3)]], from: old, to: new) == [[.int(3), .null, .int(1)]])
-        #expect(StagedEdits.align([[.int(1), .null, .int(3)]], from: old, to: old) == [[.int(1), .null, .int(3)]])
     }
 
     // MARK: Status bar

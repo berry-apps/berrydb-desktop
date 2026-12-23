@@ -1,6 +1,41 @@
 import AppKit
 import SwiftUI
 
+/// What the save shortcut (⌘S unless remapped) does in the active tab. One
+/// menu item carries it, because two with the same key equivalent would leave
+/// it to AppKit which of them answers.
+public enum SaveCommand: Equatable {
+    /// Saves the text of a query tab.
+    case saveSQL(isEnabled: Bool)
+    /// Shows the SQL of the edits staged in a table tab.
+    case reviewChanges(isEnabled: Bool)
+
+    @MainActor
+    init(activeTab: WorkspaceTab?, hasSession: Bool) {
+        self = switch activeTab {
+        case .table(let state): .reviewChanges(isEnabled: hasSession && state.canReview)
+        // The key reaches this item when the Commit button of an open review
+        // does not take it, for example while a name still has to be typed.
+        case .editor(let document): .saveSQL(isEnabled: !document.results.contains { $0.editing.staging.review != nil })
+        case .mongoShell: .saveSQL(isEnabled: true)
+        default: .saveSQL(isEnabled: false)
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .saveSQL: L("Save SQL")
+        case .reviewChanges: L("Review Changes…")
+        }
+    }
+
+    var isEnabled: Bool {
+        switch self {
+        case .saveSQL(let isEnabled), .reviewChanges(let isEnabled): isEnabled
+        }
+    }
+}
+
 /// Actions the workspace publishes to the macOS menu bar. The window fills this
 /// in and exposes it via `.focusedSceneValue`; `WorkspaceCommands` reads it so
 /// every feature has a real menu-bar home with a keyboard shortcut, instead of
@@ -23,10 +58,11 @@ public struct WorkspaceMenuActions {
  /// User & permission management.
     public var userManagementSupported: Bool
     public var focusedTabIsEditor: Bool
-    /// True for `.editor` OR `.mongoShell` tabs — gates Run/Save SQL, which
-    /// work on both. `focusedTabIsEditor` above stays editor-only and
+    /// True for `.editor` OR `.mongoShell` tabs — gates Run, which works on
+    /// both. `focusedTabIsEditor` above stays editor-only and
     /// keeps gating Format/Toggle Comment, which Mongo shell doesn't have.
     public var focusedTabIsQueryable: Bool
+    public var saveCommand: SaveCommand
 
     // Commands.
     public var newConnection: () -> Void
@@ -38,7 +74,8 @@ public struct WorkspaceMenuActions {
     public var runAll: () -> Void
     public var format: () -> Void
     public var toggleComment: () -> Void
-    public var saveCurrentSQL: () -> Void
+    /// Carries out `saveCommand`.
+    public var save: () -> Void
     public var splitEditor: () -> Void
  /// Soft data-deletion warnings switch — production rules stay on.
     public var warnsOnDataDeletion: Bool
@@ -87,6 +124,7 @@ public struct WorkspaceMenuActions {
         userManagementSupported: Bool,
         focusedTabIsEditor: Bool,
         focusedTabIsQueryable: Bool,
+        saveCommand: SaveCommand,
         newConnection: @escaping () -> Void,
         openSampleDatabase: @escaping () -> Void,
         openFile: @escaping () -> Void,
@@ -95,7 +133,7 @@ public struct WorkspaceMenuActions {
         runAll: @escaping () -> Void,
         format: @escaping () -> Void,
         toggleComment: @escaping () -> Void,
-        saveCurrentSQL: @escaping () -> Void,
+        save: @escaping () -> Void,
         splitEditor: @escaping () -> Void,
         warnsOnDataDeletion: Bool,
         toggleDeleteWarnings: @escaping () -> Void,
@@ -131,6 +169,7 @@ public struct WorkspaceMenuActions {
         self.userManagementSupported = userManagementSupported
         self.focusedTabIsEditor = focusedTabIsEditor
         self.focusedTabIsQueryable = focusedTabIsQueryable
+        self.saveCommand = saveCommand
         self.newConnection = newConnection
         self.openSampleDatabase = openSampleDatabase
         self.openFile = openFile
@@ -139,7 +178,7 @@ public struct WorkspaceMenuActions {
         self.runAll = runAll
         self.format = format
         self.toggleComment = toggleComment
-        self.saveCurrentSQL = saveCurrentSQL
+        self.save = save
         self.splitEditor = splitEditor
         self.warnsOnDataDeletion = warnsOnDataDeletion
         self.toggleDeleteWarnings = toggleDeleteWarnings
@@ -207,8 +246,7 @@ public struct WorkspaceCommands: Commands {
 
     private func combo(_ action: ShortcutAction) -> KeyboardShortcut {
         _ = shortcutsRev // menu re-evaluates when a shortcut changes
-        return ShortcutStore.shared.shortcut(for: action).keyboardShortcut
-            ?? action.defaultShortcut.keyboardShortcut!
+        return ShortcutStore.shared.keyboardShortcut(for: action)
     }
 
     public var body: some Commands {
@@ -253,9 +291,9 @@ public struct WorkspaceCommands: Commands {
             Button(L("Toggle Comment")) { actions?.toggleComment() }
                 .keyboardShortcut(combo(.toggleComment))
                 .disabled(actions?.focusedTabIsEditor != true)
-            Button(L("Save SQL")) { actions?.saveCurrentSQL() }
+            Button((actions?.saveCommand ?? .saveSQL(isEnabled: false)).title) { actions?.save() }
                 .keyboardShortcut(combo(.saveSQL))
-                .disabled(actions?.focusedTabIsQueryable != true)
+                .disabled(actions?.saveCommand.isEnabled != true)
             Divider()
             Toggle(L("Warn Before Deleting Data"), isOn: Binding(
                 get: { actions?.warnsOnDataDeletion ?? true },

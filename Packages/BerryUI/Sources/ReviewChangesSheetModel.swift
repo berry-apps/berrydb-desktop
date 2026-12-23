@@ -1,0 +1,133 @@
+import BerryCore
+import BerryDriverKit
+import Foundation
+import Observation
+
+/// What `ReviewChangesSheet` shows and does: the statements a grid or a
+/// designer is about to run, what `ProtectionGate` asks before they may, and
+/// the run itself. The sheet puts the gate's question itself, so that one
+/// screen holds the statements and their confirmation; the gate still decides
+/// what is asked and whether the answer is enough.
+@MainActor
+@Observable
+final class ReviewChangesSheetModel: Identifiable {
+    /// Runs the statements with the approval given in the sheet. Returns why
+    /// nothing was saved, or nil. The owner closes the sheet when it is done
+    /// with it; until then the statements can be committed again.
+    typealias Run = @MainActor (WriteAuthorization) async -> String?
+
+    /// Exactly what runs, in this order.
+    let statements: [PlannedStatement]
+    /// How many rows are changed, added and deleted; nil for a schema change.
+    let summary: String?
+    /// What the statements cost beyond what they say.
+    let warnings: [String]
+    let session: Session
+    let target: WriteTarget
+
+    /// What the gate asks for these statements.
+    private(set) var level: DangerLevel
+    /// The name typed to confirm, when the gate asks for one.
+    var typedName = ""
+    private(set) var isCommitting = false
+    /// Why the last Commit saved nothing.
+    private(set) var error: String?
+
+    @ObservationIgnored private let savedSoFar: @MainActor () -> ApplyProgress?
+    @ObservationIgnored private let run: Run
+
+    init(
+        statements: [PlannedStatement], summary: String? = nil, changesSchema: Bool = false, session: Session,
+        progress: @escaping @MainActor () -> ApplyProgress? = { nil }, run: @escaping Run
+    ) {
+        self.statements = statements
+        self.summary = summary
+        self.session = session
+        target = WriteTarget(session: session)
+        level = QueryService.level(of: statements.map(\.sql), on: session)
+        savedSoFar = progress
+        self.run = run
+
+        var warnings = alterationWarnings(for: statements)
+        if SessionStateTracker.shared.state(for: session.id).hasOpenTransaction {
+            let transactions = session.dialect.transactions
+            // The banner's words for a transaction that stays open would read
+            // as if this sheet's own Commit ended it.
+            warnings.append(changesSchema && transactions.ddl == .implicitCommit
+                ? openTransactionNote(transactions, changesSchema: true)
+                : L("A transaction is open. The statements run inside it and become permanent only when that transaction is committed."))
+        }
+        if let note = BufferStatusBar.oneByOneNote(
+            pendingCount: statements.count, savesOneByOne: !session.supportsTransactions && !changesSchema
+        ) {
+            warnings.append(note.explanation)
+        }
+        self.warnings = warnings
+    }
+
+    /// The question of the gate, in the words its own dialog uses.
+    var question: String? {
+        switch level {
+        case .safe: nil
+        case .confirm(let reason), .typedConfirm(_, let reason): AlertWritePrompter.message(for: reason)
+        }
+    }
+
+    /// What has to be typed, when a click is not enough.
+    var expectedName: String? {
+        if case .typedConfirm(let name, _) = level { return name }
+        return nil
+    }
+
+    /// How far a save without a transaction got.
+    var progress: ApplyProgress? { isCommitting ? savedSoFar() : nil }
+
+    var canCommit: Bool {
+        !isCommitting && !statements.isEmpty && (expectedName == nil || typedName == expectedName)
+    }
+
+    /// The statements as a script.
+    var script: String {
+        statements.map { $0.sql.hasSuffix(";") ? $0.sql : $0.sql + ";" }.joined(separator: "\n")
+    }
+
+    /// Asks the gate and runs the statements it approved. `isCommitting` is
+    /// set before this returns, so that a second press does nothing.
+    @discardableResult
+    func commit() -> Task<Void, Never>? {
+        guard canCommit else { return nil }
+        isCommitting = true
+        error = nil
+        return Task {
+            if let authorization = await authorize() {
+                error = await run(authorization)
+                authorization.finish()
+            } else {
+                error = L("Not approved. Check what is asked and commit again.")
+            }
+            isCommitting = false
+        }
+    }
+
+    private func authorize() async -> WriteAuthorization? {
+        let sql = statements.map(\.sql)
+        let authorization = await QueryService.authorize(
+            sql, on: session, presenter: ReviewAnswer(level: level, typedName: typedName)
+        )
+        // The gate asks for more than was shown, for example because the
+        // warning before deletions was switched on meanwhile.
+        if authorization == nil { level = QueryService.level(of: sql, on: session) }
+        return authorization
+    }
+}
+
+/// What Commit answers the gate: yes to the question the sheet showed, and to
+/// no other.
+struct ReviewAnswer: WritePrompter {
+    let level: DangerLevel
+    let typedName: String
+
+    func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+        prompt.level == level ? .approved(typed: typedName) : .declined
+    }
+}

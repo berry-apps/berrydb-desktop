@@ -612,22 +612,18 @@ struct EditorTabView: View {
                     applyError: result.editing.editError ?? result.editing.applyError,
                     readOnlyReason: result.editing.readOnlyReason,
                     canEdit: result.editing.canEdit,
-                    onDiscard: {
-                        guard let session else { return result.editing.discard() }
-                        result.editing.discard(reread: {
-                            QueryService.execute(
-                                result.sql, on: session.requiring(database: result.editing.requiredDatabase),
-                                autoLimit: document.autoLimit
-                            )
-                        })
+                    onDiscard: { result.editing.discard() },
+                    onReview: {
+                        if let session { result.editing.openReview(session: session, rowLimit: result.rowLimit) }
                     },
-                    onApply: { applyResultEdits(result) },
                     rowInspectorOpen: $isRowInspectorOpen,
                     onLoadMore: session.map { session in { result.loadMore(on: session) } },
                     canLoadMore: result.canLoadMore,
                     savesOneByOne: session?.supportsTransactions == false,
-                    applyProgress: result.editing.applyProgress
+                    applyProgress: result.editing.applyProgress,
+                    savedRowsNote: result.editing.staging.savedRowsNote
                 )
+                .reviewSheet(for: result.editing.staging)
             }
         }
     }
@@ -752,26 +748,6 @@ struct EditorTabView: View {
                   .lowercased().hasPrefix("explain")
         else { return nil }
         return ExplainTreeParser.parse(columns: result.buffer.columns, rows: result.buffer.rows)
-    }
-
-
- /// Apply staged edits directly. On success re-run the SELECT for
-    /// fresh rows, with the row limit it first ran with; on failure
-    /// `editing.applyError` shows inline under the grid.
-    private func applyResultEdits(_ result: EditorResult) {
-        // A bare name in the statement means another table in another
-        // database. The edits are bound as well: saving them and then
-        // refusing to read the rows would look like a failed save.
-        guard let session = session?.requiring(database: result.editing.requiredDatabase) else { return }
-        Task {
-            if await result.editing.apply(session: session, reread: { shown in
-                QueryService.execute(result.sql, on: session, autoLimit: document.autoLimit.map { max($0, shown) })
-            }) {
-                result.buffer.consume(QueryService.execute(
-                    result.sql, on: session, autoLimit: result.rowLimit
-                ))
-            }
-        }
     }
 
     private func statusDot(_ buffer: ResultBuffer) -> some View {

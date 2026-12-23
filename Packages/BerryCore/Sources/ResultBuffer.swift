@@ -29,6 +29,9 @@ public final class ResultBuffer {
     public private(set) var appendError: String?
 
     private var task: Task<Void, Never>?
+    /// Rows a save added below the ones that were read. A read that goes on
+    /// from its cursor can come across them again.
+    @ObservationIgnored private var savedRows: [[BerryValue]] = []
 
     public init() {}
 
@@ -50,6 +53,7 @@ public final class ResultBuffer {
         task?.cancel()
         columns = []
         rows = []
+        savedRows = []
         stats = nil
         isAppending = false
         appendError = nil
@@ -152,11 +156,9 @@ public final class ResultBuffer {
     /// fails or is cancelled, the rows stay as they are, and so do edits
     /// staged on them. `onReplaced` runs in the same step as the
     /// replacement, so nothing is drawn with the new rows and state that
-    /// still counts the old ones. A column of this result named in `keeping`
-    /// stays, empty, when the new rows do not have it.
+    /// still counts the old ones.
     public func refresh(
-        _ stream: AsyncThrowingStream<ResultEvent, Error>, keeping kept: Set<String> = [],
-        onReplaced: @escaping @MainActor () -> Void
+        _ stream: AsyncThrowingStream<ResultEvent, Error>, onReplaced: @escaping @MainActor () -> Void
     ) {
         guard state != .running, !isAppending else { return }
         isAppending = true
@@ -177,13 +179,9 @@ public final class ResultBuffer {
                     }
                 }
                 guard let self, !Task.isCancelled else { return }
-                let found = newColumns ?? self.columns
-                let missing = self.columns.filter { column in
-                    kept.contains(column.name) && !found.contains { $0.name == column.name }
-                }
-                self.columns = found + missing
-                self.rows = missing.isEmpty
-                    ? newRows : newRows.map { $0 + Array(repeating: .null, count: missing.count) }
+                if let newColumns { self.columns = newColumns }
+                self.rows = newRows
+                self.savedRows = []
                 self.stats = newStats
                 self.state = .complete
                 self.isAppending = false
@@ -197,6 +195,37 @@ public final class ResultBuffer {
         }
     }
 
+    /// Shows what a save changed without reading the result again: `changed`
+    /// replaces rows by position, `removed` leaves rows out and `added` comes
+    /// after the last row. Every row has a value for each of `columns`. In
+    /// one step, so nothing is drawn with some of the changes. Does nothing
+    /// while the rows are still arriving, since their positions are not final
+    /// then.
+    @discardableResult
+    public func merge(
+        changed: [Int: [BerryValue]], removed: Set<Int>, added: [[BerryValue]]
+    ) -> Bool {
+        guard state != .running else { return false }
+        var merged: [[BerryValue]] = []
+        merged.reserveCapacity(rows.count + added.count)
+        for (index, row) in rows.enumerated() where !removed.contains(index) {
+            merged.append(changed[index] ?? row)
+        }
+        rows = merged + added
+        if canLoadMore { savedRows += added }
+        return true
+    }
+
+    /// Leaves out each row a save already added.
+    private func withoutSavedRows(_ newRows: [[BerryValue]]) -> [[BerryValue]] {
+        guard !savedRows.isEmpty else { return newRows }
+        return newRows.filter { row in
+            guard let known = savedRows.firstIndex(of: row) else { return true }
+            savedRows.remove(at: known)
+            return false
+        }
+    }
+
     private func add(_ newRows: [[BerryValue]], columns newColumns: [ColumnMeta]?, stats newStats: QueryStats?) throws {
         if let newColumns, newColumns != columns {
             // Columns without rows were seeded from the schema catalog. Rows
@@ -207,7 +236,7 @@ public final class ResultBuffer {
             }
             columns = newColumns
         }
-        rows.append(contentsOf: newRows)
+        rows.append(contentsOf: withoutSavedRows(newRows))
         // Totals of every row shown, since the status line describes those.
         let capacities = [stats?.consumedCapacity, newStats?.consumedCapacity].compactMap { $0 }
         stats = QueryStats(

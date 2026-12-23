@@ -1255,3 +1255,23 @@
 "Waiting until the transaction on this connection has begun or ended." = "Waiting until the transaction on this connection has begun or ended.";
 "Actions waiting: %lld" = "Actions waiting: %lld";
 "Changes are still being applied in this transaction. Commit or roll back once that is done." = "Changes are still being applied in this transaction. Commit or roll back once that is done.";
+
+/* Review of changes before they run */
+"Review Changes" = "Review Changes";
+"Review Changes…" = "Review Changes…";
+"Shows the SQL before anything is saved." = "Shows the SQL before anything is saved.";
+"Copy SQL" = "Copy SQL";
+"Copies every statement shown here." = "Copies every statement shown here.";
+"Runs nothing and keeps the changes." = "Runs nothing and keeps the changes.";
+"Runs the statements shown here." = "Runs the statements shown here.";
+"Statement %lld of %lld" = "Statement %1$lld of %2$lld";
+"Show the whole statement" = "Show the whole statement";
+"Not approved. Check what is asked and commit again." = "Not approved. Check what is asked and commit again.";
+"A transaction is open. The statements run inside it and become permanent only when that transaction is committed." = "A transaction is open. The statements run inside it and become permanent only when that transaction is committed.";
+"This row has no key value to find it by. If it was just added, reload the rows to edit it." = "This row has no key value to find it by. If it was just added, reload the rows to edit it.";
+"Rows changed: %lld" = "Rows changed: %lld";
+"Rows added: %lld" = "Rows added: %lld";
+"Rows deleted: %lld" = "Rows deleted: %lld";
+"Saved rows shown as they were sent, not re-read from the server: %lld." = "Saved rows shown as they were sent, not re-read from the server: %lld.";
+"Saved rows not found when they were read again: %lld. Reload to see the table's rows." = "Saved rows not found when they were read again: %lld. Reload to see the table's rows.";
+"Discard pending changes" = "Discard pending changes";

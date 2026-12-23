@@ -66,7 +66,8 @@ public struct DetachedTabWindow: View {
                 state: state,
                 session: viewModel.session,
                 isProduction: viewModel.isProductionSession,
-                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) }
+                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) },
+                reviewsWithShortcut: true
             )
             .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .alterTable(let original):
