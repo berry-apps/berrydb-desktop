@@ -423,6 +423,13 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
     /// index on what is depended upon
     /// (https://www.postgresql.org/docs/current/catalog-pg-depend.html);
     /// `pg_constraint` has none on `confrelid` and would be read whole.
+    ///
+    /// A key works through triggers on both tables, and `ALTER TABLE ...
+    /// DISABLE TRIGGER ALL` on either one stops them while `convalidated`
+    /// stays true. `tgenabled` is then `D`, or `R` for a trigger that fires
+    /// only while a replica applies changes
+    /// (https://www.postgresql.org/docs/current/catalog-pg-trigger.html).
+    /// Whether the rows still match is not known from then on.
     public func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
         let ownCopy = "(up.oid IS NULL OR up.conrelid <> con.conrelid)"
         let ownKeys = "SELECT c.oid FROM pg_constraint c WHERE c.contype = 'f' AND c.conrelid IN (SELECT oid FROM asked)"
@@ -467,7 +474,8 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                        FROM jsonb_array_elements_text(all_columns.value -> 'confdelsetcols') WITH ORDINALITY s(attnum, ord)
                        JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = s.attnum::int2
                    ) END,
-                   COALESCE((all_columns.value ->> 'conenforced')::boolean, TRUE), con.convalidated,
+                   COALESCE((all_columns.value ->> 'conenforced')::boolean, TRUE) AND NOT switched_off.value,
+                   CASE WHEN con.convalidated AND switched_off.value THEN NULL ELSE con.convalidated END,
                    COALESCE((all_columns.value ->> 'conperiod')::boolean, FALSE)
             FROM pg_constraint con
             LEFT JOIN pg_constraint up ON up.oid = con.conparentid
@@ -476,6 +484,11 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
             JOIN pg_class tc ON tc.oid = con.confrelid
             JOIN pg_namespace tn ON tn.oid = tc.relnamespace
             CROSS JOIN LATERAL (SELECT to_jsonb(con) AS value OFFSET 0) all_columns
+            CROSS JOIN LATERAL (
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_trigger t WHERE t.tgconstraint = con.oid AND t.tgenabled IN ('D', 'R')
+                ) AS value OFFSET 0
+            ) switched_off
             WHERE con.contype = 'f' AND \(condition)
             ORDER BY sn.nspname, sc.relname, con.conname
             """
@@ -490,7 +503,7 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                 pairs: zip(columns, referenced).map { .init(column: $0, referencedColumn: $1) },
                 onDelete: Self.foreignKeyAction(row[7]), onDeleteColumns: try Self.names(row[9]),
                 onUpdate: Self.foreignKeyAction(row[8]),
-                isEnforced: row.flag(10), isValidated: row.flag(11), matchesPeriod: row.flag(12)
+                isEnforced: row.flag(10), isValidated: row[11].isNull ? nil : row.flag(11), matchesPeriod: row.flag(12)
             )
         }
     }
