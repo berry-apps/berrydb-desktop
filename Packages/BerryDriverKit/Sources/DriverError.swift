@@ -121,7 +121,7 @@ extension DriverError {
     /// server accepts. It was not sent.
     public static func statementTooLong(bytes: Int, limit: Int) -> DriverError {
         .queryFailed(message: String(
-            localized: "This statement needs \(bytes.formatted()) bytes, and the server accepts at most \(limit.formatted()) (max_allowed_packet), so it was not sent. Raise max_allowed_packet on the server and connect again, or write less in one statement.",
+            localized: "This statement needs \(bytes.formatted()) bytes, and the server only accepts fewer than \(limit.formatted()) (max_allowed_packet), so it was not sent. Raise max_allowed_packet on the server and connect again, or write less in one statement.",
             bundle: driverKitModuleBundle
         ), code: nil)
     }

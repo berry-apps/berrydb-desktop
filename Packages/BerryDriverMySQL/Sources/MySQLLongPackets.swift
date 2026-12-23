@@ -8,27 +8,25 @@ import NIOCore
 /// A payload of 0xFFFFFF bytes or more travels as packets of that length and
 /// a shorter last one, empty when nothing is left
 /// (https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_basic_packets.html).
-/// `MySQLPacketDecoder` hands over each packet as a whole message: a row with
-/// a value that long fails, and what is left of it answers the next
-/// statement. `MySQLPacketEncoder` writes the low three bytes of any length:
-/// the server then reads the middle of a long statement as packets of their
-/// own, commands included.
+/// `MySQLPacketDecoder` hands over each packet as a whole message, and
+/// `MySQLPacketEncoder` writes the low three bytes of any length. Observed in
+/// a release build with MySQL 8.4.13 and MariaDB 11.8.10: a prepared
+/// statement with such a row fails with "Unknown protocol error", a text
+/// result loses the row without an error when its first value is that long,
+/// and the next statement gets what is left of the row as its answer. Of a
+/// statement of 17 MB the server ran the first part and took the rest for
+/// further packets.
 ///
-/// The handler sits between those two and MySQLNIO's connection handler,
-/// where every message is a `MySQLPacket`. The decoder has set the sequence
-/// number by then and the encoder numbers each packet it writes, so the
-/// numbers stay right.
+/// Every message is a `MySQLPacket` between those two and MySQLNIO's
+/// connection handler, so that is where payloads are joined and split. The
+/// decoder has set the sequence number by then and the encoder numbers each
+/// packet it writes, so the numbers stay right.
 ///
 /// https://github.com/vapor/mysql-nio/pull/136 joined received packets in
 /// the decoder and was closed without a merge. Remove this file once a
 /// mysql-nio release joins the packets it receives and splits those it
 /// sends; `MySQLLongPacketTests` tells.
-final class MySQLLongPackets: ChannelDuplexHandler {
-    typealias InboundIn = MySQLPacket
-    typealias InboundOut = MySQLPacket
-    typealias OutboundIn = MySQLPacket
-    typealias OutboundOut = MySQLPacket
-
+enum MySQLLongPackets {
     /// A packet this long is continued by the next one.
     static let longestPacket = 0xFF_FFFF
 
@@ -44,11 +42,130 @@ final class MySQLLongPackets: ChannelDuplexHandler {
     /// (https://dev.mysql.com/doc/mysql-errors/8.4/en/client-error-reference.html).
     static let payloadTooLong: MySQLProtocol.ErrorCode = 2020
 
+    /// Sets up a connection that has logged in, or closes it when that
+    /// fails: a long value could read wrong. One the server has closed
+    /// already has no pipeline left, and says so at its first statement. The
+    /// limit is a parameter so a test needs no payload of a gigabyte.
+    static func install(
+        on connection: MySQLConnection, longestPayload limit: Int = longestPayload
+    ) -> EventLoopFuture<MySQLConnection> {
+        connection.eventLoop.submit {
+            guard connection.channel.isActive else { return connection }
+            let pipeline = connection.channel.pipeline.syncOperations
+            let decoder = try pipeline.handler(type: ByteToMessageHandler<MySQLPacketDecoder>.self)
+            let encoder = try pipeline.handler(type: MessageToByteHandler<MySQLPacketEncoder>.self)
+            try pipeline.addHandler(MySQLPacketSplitter(), position: .after(encoder))
+            try pipeline.addHandler(MySQLLongPacketWatch(decoder: decoder, limit: limit), position: .before(decoder))
+            return connection
+        }.flatMapError { error in
+            // MySQLConnection asserts on deinit that its channel is closed.
+            connection.close().recover { _ in }.flatMapThrowing { _ -> MySQLConnection in throw error }
+        }
+    }
+
+    /// Refuses a payload the server does not accept. The server would answer
+    /// it by closing the connection, and with it an open transaction
+    /// (https://dev.mysql.com/doc/refman/8.4/en/packet-too-large.html). It
+    /// has to be shorter than `max_allowed_packet`: MySQL 8.4.13 and MariaDB
+    /// 11.8.10 refuse one of exactly that length and take one a byte
+    /// shorter. Only a payload of several packets costs the question; when
+    /// it is not answered the payload is sent.
+    static func requireAccepted(
+        _ sql: String, binds: [MySQLData] = [], on connection: MySQLConnection
+    ) async throws {
+        // A bound value has its type, 2 bytes, and at most 9 bytes for its
+        // length around it, and COM_STMT_EXECUTE begins with 11 bytes and
+        // one bit for each value.
+        let bound = binds.reduce(11 + binds.count) { $0 + 11 + ($1.buffer?.readableBytes ?? 0) }
+        let length = max(1 + sql.utf8.count, bound)
+        guard length >= longestPacket else { return }
+        let rows = try? await connection.simpleQuery("SELECT @@max_allowed_packet").get()
+        guard let answer = rows?.first?.values.first ?? nil,
+              let accepted = Int(String(buffer: answer)), length >= accepted else { return }
+        throw DriverError.statementTooLong(bytes: length, limit: accepted)
+    }
+}
+
+/// Follows the packets of a connection by their headers.
+struct MySQLPacketHeaders {
+    /// Bytes of the current packet still to come.
+    private var rest = 0
+    /// The first bytes of a header that the end of a read cut, and how many.
+    private var header: UInt32 = 0
+    private var headerBytes: UInt32 = 0
+
+    /// Whether a packet of `MySQLLongPackets.longestPacket` bytes begins in
+    /// `bytes`, which go on where those of the last call ended. After true
+    /// the headers are not followed any further.
+    mutating func beginsLongPacket(in bytes: UnsafeRawBufferPointer) -> Bool {
+        var index = 0
+        while index < bytes.count {
+            if rest > 0 {
+                let step = min(rest, bytes.count - index)
+                rest -= step
+                index += step
+                continue
+            }
+            if headerBytes == 0, bytes.count - index >= 4 {
+                header = UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: index, as: UInt32.self))
+                index += 4
+            } else {
+                header |= UInt32(bytes[index]) << (8 * headerBytes)
+                headerBytes += 1
+                index += 1
+                guard headerBytes == 4 else { continue }
+            }
+            rest = Int(header & 0xFF_FFFF)
+            header = 0
+            headerBytes = 0
+            if rest == MySQLLongPackets.longestPacket { return true }
+        }
+        return false
+    }
+}
+
+/// Adds the joining handler when the first long packet begins, before
+/// MySQLNIO's decoder can have the whole of it. A handler for `MySQLPacket`
+/// costs every row one more step through the pipeline, 3 % of the time to
+/// read a million rows of four short columns; this one costs a look at each
+/// header.
+private final class MySQLLongPacketWatch: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+
+    private let decoder: ByteToMessageHandler<MySQLPacketDecoder>
+    private let limit: Int
+    private var headers = MySQLPacketHeaders()
+    private var joins = false
+
+    init(decoder: ByteToMessageHandler<MySQLPacketDecoder>, limit: Int) {
+        self.decoder = decoder
+        self.limit = limit
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        if !joins, unwrapInboundIn(data).withUnsafeReadableBytes({ headers.beginsLongPacket(in: $0) }) {
+            joins = true
+            do {
+                try context.pipeline.syncOperations.addHandler(MySQLPacketJoiner(limit: limit), position: .after(decoder))
+            } catch {
+                context.fireErrorCaught(error)
+                context.close(promise: nil)
+                return
+            }
+        }
+        context.fireChannelRead(data)
+    }
+}
+
+private final class MySQLPacketJoiner: ChannelInboundHandler {
+    typealias InboundIn = MySQLPacket
+    typealias InboundOut = MySQLPacket
+
     private enum State {
         /// The next packet begins a payload.
         case between
-        /// The packets of a payload so far.
-        case joining(ByteBuffer)
+        /// The next packet continues the payload in `joined`.
+        case joining
         /// A payload passed the limit. Everything up to the end of the
         /// result is dropped; `midPayload` when the next packet continues
         /// one.
@@ -57,46 +174,23 @@ final class MySQLLongPackets: ChannelDuplexHandler {
 
     private let limit: Int
     private var state = State.between
+    /// The packets of a payload so far. Beside the state, not in it, so that
+    /// each packet is appended in place: a copy of the buffer for every
+    /// 16 MB would make a long value take time by the square of its length.
+    private var joined = ByteBuffer()
 
-    private init(limit: Int) {
+    init(limit: Int) {
         self.limit = limit
     }
 
-    /// Adds the handler to a connection that has logged in, or closes the
-    /// connection when it cannot: without the handler a long value could
-    /// read wrong. One the server has closed already has no pipeline left,
-    /// and says so at its first statement. The limit is a parameter so a
-    /// test needs no payload of a gigabyte.
-    static func install(
-        on connection: MySQLConnection, longestPayload limit: Int = longestPayload
-    ) -> EventLoopFuture<MySQLConnection> {
-        connection.eventLoop.submit {
-            guard connection.channel.isActive else { return connection }
-            let pipeline = connection.channel.pipeline.syncOperations
-            let encoder = try pipeline.handler(type: MessageToByteHandler<MySQLPacketEncoder>.self)
-            try pipeline.addHandler(MySQLLongPackets(limit: limit), position: .after(encoder))
-            return connection
-        }.flatMapError { error in
-            // MySQLConnection asserts on deinit that its channel is closed.
-            connection.close().recover { _ in }.flatMapThrowing { throw error }
-        }
-    }
-
-    // MARK: - Received
-
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let packet = unwrapInboundIn(data)
-        let isLast = packet.payload.readableBytes < Self.longestPacket
+        let isLast = packet.payload.readableBytes < MySQLLongPackets.longestPacket
         switch state {
         case .between where isLast:
             context.fireChannelRead(data)
-        case .between:
-            join(packet, isLast: isLast, to: context.channel.allocator.buffer(capacity: 2 * Self.longestPacket), context: context)
-        case .joining(let payload):
-            // Lets go of the state's own reference, so that appending does
-            // not copy what is joined already.
-            state = .between
-            join(packet, isLast: isLast, to: payload, context: context)
+        case .between, .joining:
+            join(packet, isLast: isLast, context: context)
         case .dropping(midPayload: true):
             state = .dropping(midPayload: !isLast)
         case .dropping(midPayload: false):
@@ -104,18 +198,21 @@ final class MySQLLongPackets: ChannelDuplexHandler {
         }
     }
 
-    private func join(_ packet: MySQLPacket, isLast: Bool, to joined: ByteBuffer, context: ChannelHandlerContext) {
+    private func join(_ packet: MySQLPacket, isLast: Bool, context: ChannelHandlerContext) {
         guard joined.readableBytes + packet.payload.readableBytes <= limit else {
+            joined = ByteBuffer()
             state = .dropping(midPayload: !isLast)
             return
         }
-        var joined = joined
         joined.writeImmutableBuffer(packet.payload)
-        if isLast {
-            context.fireChannelRead(wrapInboundOut(MySQLPacket(payload: joined)))
-        } else {
-            state = .joining(joined)
+        guard isLast else {
+            state = .joining
+            return
         }
+        state = .between
+        let whole = MySQLPacket(payload: joined)
+        joined = ByteBuffer()
+        context.fireChannelRead(wrapInboundOut(whole))
     }
 
     /// Drops a packet that begins a payload, unless it ends the result. The
@@ -139,43 +236,26 @@ final class MySQLLongPackets: ChannelDuplexHandler {
     private func refusal(_ allocator: ByteBufferAllocator) -> MySQLPacket {
         var payload = allocator.buffer(capacity: 64)
         payload.writeInteger(0xFF, as: UInt8.self)
-        payload.writeInteger(Self.payloadTooLong.rawValue, endianness: .little)
+        payload.writeInteger(MySQLLongPackets.payloadTooLong.rawValue, endianness: .little)
         payload.writeString("#HY000A row is longer than \(limit) bytes")
         return MySQLPacket(payload: payload)
     }
+}
 
-    // MARK: - Sent
+private final class MySQLPacketSplitter: ChannelOutboundHandler {
+    typealias OutboundIn = MySQLPacket
+    typealias OutboundOut = MySQLPacket
 
     func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
         var rest = unwrapOutboundIn(data).payload
-        guard rest.readableBytes >= Self.longestPacket else {
+        guard rest.readableBytes >= MySQLLongPackets.longestPacket else {
             context.write(data, promise: promise)
             return
         }
-        while let part = rest.readSlice(length: Self.longestPacket) {
+        while let part = rest.readSlice(length: MySQLLongPackets.longestPacket) {
             context.write(wrapOutboundOut(MySQLPacket(payload: part)), promise: nil)
         }
         context.write(wrapOutboundOut(MySQLPacket(payload: rest)), promise: promise)
-    }
-
-    /// Refuses a payload longer than the server accepts. The server would
-    /// answer it by closing the connection, and with it an open transaction
-    /// (https://dev.mysql.com/doc/refman/8.4/en/packet-too-large.html). Only
-    /// a payload of several packets costs the question; when it is not
-    /// answered the payload is sent.
-    static func requireAccepted(
-        _ sql: String, binds: [MySQLData] = [], on connection: MySQLConnection
-    ) async throws {
-        // A bound value has its type, 2 bytes, and at most 9 bytes for its
-        // length around it, and COM_STMT_EXECUTE begins with 11 bytes and
-        // one bit for each value.
-        let bound = binds.reduce(11 + binds.count) { $0 + 11 + ($1.buffer?.readableBytes ?? 0) }
-        let length = max(1 + sql.utf8.count, bound)
-        guard length >= longestPacket else { return }
-        let rows = try? await connection.simpleQuery("SELECT @@max_allowed_packet").get()
-        guard let answer = rows?.first?.values.first ?? nil,
-              let accepted = Int(String(buffer: answer)), length > accepted else { return }
-        throw DriverError.statementTooLong(bytes: length, limit: accepted)
     }
 }
 

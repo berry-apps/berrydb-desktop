@@ -95,6 +95,28 @@ struct MySQLLongPacketTests {
 
     // MARK: - Received
 
+    /// Reads end anywhere, also inside a header.
+    @Test(arguments: [1, 2, 3, 4, 5, 7, 64, 1_000])
+    func aLongPacketIsSeenHoweverItsHeaderIsCut(readLength: Int) {
+        func packet(_ length: Int, sending sent: Int? = nil) -> [UInt8] {
+            // The bytes of a payload are all 0xFF, so that one taken for a
+            // header reads as a long packet.
+            [UInt8(length & 0xFF), UInt8(length >> 8 & 0xFF), UInt8(length >> 16), 0]
+                + Array(repeating: 0xFF, count: sent ?? length)
+        }
+        func isSeen(in bytes: [UInt8]) -> Bool {
+            var headers = MySQLPacketHeaders()
+            return stride(from: 0, to: bytes.count, by: readLength).contains { start in
+                bytes[start..<min(start + readLength, bytes.count)].withUnsafeBytes { headers.beginsLongPacket(in: $0) }
+            }
+        }
+        let before = packet(0) + packet(1) + packet(6) + packet(300) + packet(70_000) + packet(5)
+
+        #expect(!isSeen(in: before + packet(Self.longest - 1, sending: 100)))
+        #expect(isSeen(in: before + packet(Self.longest, sending: 0)))
+        #expect(isSeen(in: packet(Self.longest, sending: 0)))
+    }
+
     /// A statement the server will not prepare is sent again as text, and
     /// its rows then come in the text protocol's form.
     @Test(arguments: payloads, [false, true])
@@ -217,7 +239,7 @@ struct MySQLLongPacketTests {
         let accepted = 1 << 24
         let stub = try await MySQLStatementStubServer(maxAllowedPacket: accepted)
         try await withConnection(to: stub) { connection in
-            let tooLong = Self.statement(payload: accepted + 1)
+            let tooLong = Self.statement(payload: accepted)
             let executed = try await Self.read(connection.execute(tooLong))
             let bound = try await Self.read(connection.executeReadOnly(
                 "SELECT 'short', ?", parameters: [.text(MySQLStatementStubServer.longValue(length: accepted))],
@@ -234,6 +256,8 @@ struct MySQLLongPacketTests {
             }
             let observed = try await stub.observed()
             #expect(observed.prepared.isEmpty && observed.executed.isEmpty)
+            let longest = try await Self.read(connection.execute(Self.statement(payload: accepted - 1)))
+            #expect(longest.completed)
             try await expectNextStatementRuns(on: connection)
         }
     }
@@ -374,7 +398,7 @@ struct MySQLLongPacketLiveTests {
 
             let longest = try await drain(connection.execute(statement(payload: Self.accepted - 1)))
             let error = await #expect(throws: DriverError.self) {
-                try await drain(connection.execute(statement(payload: Self.accepted + 1)))
+                try await drain(connection.execute(statement(payload: Self.accepted)))
             }
 
             let state = await connection.probeTransactionState()
