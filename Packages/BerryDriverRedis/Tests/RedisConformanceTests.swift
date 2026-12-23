@@ -46,22 +46,25 @@ struct RedisConformanceTests {
     /// failure is rethrown naming the command, so a missing fixture fails the
     /// test at the seed instead of surfacing later as a confusing read.
     @available(macOS 15, *)
-    private func seed(_ commands: [String]...) async throws {
+    @discardableResult
+    private func seed(_ commands: [String]...) async throws -> [RESPToken] {
         let server = RedisTestServer.redis!
         let address = "\(server.host):\(server.port)"
         let logger = Logger(label: "berrydb.test.redis-seed", factory: { _ in SwiftLogNoOpLogHandler() })
         do {
-            try await ValkeyConnection.withConnection(
+            return try await ValkeyConnection.withConnection(
                 address: .hostname(server.host, port: server.port),
                 logger: logger
             ) { connection in
+                var replies: [RESPToken] = []
                 for arguments in commands {
                     do {
-                        _ = try await connection.execute(RawSeedCommand(arguments: arguments))
+                        replies.append(try await connection.execute(RawSeedCommand(arguments: arguments)))
                     } catch {
                         throw SeedFailure(step: arguments.first ?? "(empty command)", server: address, underlying: error)
                     }
                 }
+                return replies
             }
         } catch let failure as SeedFailure {
             throw failure
@@ -320,7 +323,8 @@ struct RedisConformanceTests {
         try await seed(["SELECT", "6"], ["SET", key, "six"], ["SELECT", "0"], ["SET", key, "zero"])
         try await conn.selectDatabase(6)
         #expect(try await conn.get(key) == .string("six"))
-        try await seed(["CLIENT", "KILL", "DB", "6", "SKIPME", "yes"])
+        let killed = try await seed(["CLIENT", "KILL", "DB", "6", "SKIPME", "yes"])
+        #expect(try #require(killed.first).decode(as: Int.self) > 0)
         var answers: [KeyValueValue] = []
         for _ in 0..<40 {
             // A read on a connection the server has just closed fails.
