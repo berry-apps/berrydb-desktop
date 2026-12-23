@@ -293,9 +293,9 @@ public final class EditorDocument: Identifiable {
     public func cancel(session: Session?) {
         // An idle tab has nothing on the connection to stop. While a scope
         // has it, what runs is another tab's import or edits, for which this
-        // tab's statement waits. This tab's own EXPLAIN ends with its result,
-        // and on another connection, so that a cancel here would end
-        // someone else's statement.
+        // tab's statement waits. This tab's own EXPLAIN ends when its result
+        // is cancelled below, on whichever connection it is made; what runs
+        // on the session's may be another tab's statement.
         if isRunning, !isExplaining, let session, session.gate.running == nil { session.connection.cancelCurrentQuery() }
         for result in results { result.buffer.cancel() }
     }
