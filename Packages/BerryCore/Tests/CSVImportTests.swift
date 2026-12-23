@@ -174,6 +174,22 @@ struct CSVImportTests {
         #expect(connection.statements.isEmpty)
     }
 
+    /// Rows with files in them are sent in smaller batches than asked for: a
+    /// server refuses a statement above its limit, and no line would be to
+    /// blame. A row that is larger on its own is sent alone.
+    @Test func rowsWithLargeValuesAreSentInSmallerBatches() async throws {
+        let half = "0x" + String(repeating: "ab", count: 40), whole = "0x" + String(repeating: "cd", count: 200)
+        let connection = RecordedConnection(matching: .contains, replies: [])
+        let fields = [half, half, half, whole, "0x01", "0x02"]
+        let result = try await CSVImporter.import(
+            records: fields.enumerated().map { CSVParser.Record(line: $0.offset + 2, fields: ["\($0.offset)", $0.element]) },
+            into: TableRef(name: "copy"), mapping: Self.binaryMapping, batchByteLimit: 200,
+            on: session(on: connection, transactions: .none)
+        )
+        #expect(result == CSVImporter.Result(insertedRows: 6, failure: nil))
+        #expect(connection.statements.map { $0.components(separatedBy: "\n  (").count - 1 } == [2, 1, 1, 2])
+    }
+
     // MARK: - Importer on an engine without transactions
 
     private func session(on connection: RecordedConnection, transactions: TransactionDialect) -> Session {
