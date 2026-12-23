@@ -183,6 +183,7 @@ final class DiagramLoader {
             unread: absence(on: session.config.driver)
         )
         result.partitionedRoot = partitionedRoot
+        if [.sqlite, .libsql].contains(session.config.driver) { DiagramModelBuilder.markRowIDs(in: &result.model) }
         // The table was listed, so the account could see it a moment ago.
         if let index = result.model.tables.firstIndex(where: { $0.id == rootID }), result.model.tables[index].state == .noAccess {
             result.model.tables[index].state = .missing

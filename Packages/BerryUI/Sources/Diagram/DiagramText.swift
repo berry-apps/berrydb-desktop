@@ -44,12 +44,12 @@ enum DiagramText {
     }
 
     /// The title above a card that no line leads to. On the diagram of a
-    /// table there is one at most: the table itself when it has no keys or is
-    /// a partition, or the card that counts the tables left out.
+    /// table there is one at most: the table itself when it is a partition,
+    /// or the card that counts the tables left out. For a table without keys,
+    /// `notice` says so.
     private static func titleOfUnconnectedCard(in reading: DiagramReading, bundle: Bundle) -> String {
         if let whole = reading.partitionedRoot { return localized("Partition of \(whole)", bundle) }
-        if reading.omittedTableCount > 0 { return localized("Also related", bundle) }
-        return hasNoKeys(reading) ? localized("No foreign keys", bundle) : ""
+        return reading.omittedTableCount > 0 ? localized("Also related", bundle) : ""
     }
 
     private static func hasNoKeys(_ reading: DiagramReading) -> Bool {

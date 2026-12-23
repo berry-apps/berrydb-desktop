@@ -173,6 +173,7 @@ struct DiagramLoaderTests {
         #expect(names(reading) == ["customers", "orders"])
         #expect(lines(reading) == ["orders > customers"])
         #expect(reading.model.relationships.first?.constraint.pairs == [.init(column: "customer_id", referencedColumn: "ID")])
+        #expect(reading.model.tables.map { $0.columns.map(\.isNullable) } == [[false, true], [false, true]])
         await connections.closeAll()
         await connection.close()
     }

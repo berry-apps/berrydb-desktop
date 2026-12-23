@@ -1,5 +1,6 @@
 import BerryDiagram
 import BerryDriverKit
+import Foundation
 
 /// Chooses the tables of a diagram that is opened from one table, and puts
 /// what was read of them together.
@@ -80,5 +81,20 @@ enum DiagramModelBuilder {
             model.tables[index].state = unread
         }
         return model
+    }
+
+    /// Marks the integer primary keys of SQLite as never NULL. Its catalog
+    /// says they may be, as they were not declared NOT NULL, but such a
+    /// column is the row's ID, which always has a value
+    /// (https://www.sqlite.org/lang_createtable.html#rowid). A primary key of
+    /// another type can hold NULL there.
+    static func markRowIDs(in model: inout DiagramModel) {
+        for table in model.tables.indices {
+            let keys = model.tables[table].columns.indices.filter { model.tables[table].columns[$0].isPrimaryKey }
+            guard keys.count == 1, let key = keys.first else { continue }
+            if model.tables[table].columns[key].type.caseInsensitiveCompare("INTEGER") == .orderedSame {
+                model.tables[table].columns[key].isNullable = false
+            }
+        }
     }
 }

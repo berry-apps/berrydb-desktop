@@ -276,8 +276,8 @@ struct DiagramTabTests {
         )
         reading.omittedTableCount = 260
         #expect(DiagramText.tableCount(of: reading, bundle: vi) == "6 trên 266 bảng")
-        #expect(DiagramText.moreTables(260, bundle: vi) == "Thêm 260 bảng")
-        #expect(DiagramText.labels(for: reading, bundle: vi).moreColumns(3) == "Thêm 3 cột")
+        #expect(DiagramText.moreTables(260, bundle: vi) == "Còn 260 bảng nữa")
+        #expect(DiagramText.labels(for: reading, bundle: vi).moreColumns(3) == "Còn 3 cột nữa")
         #expect(DiagramText.summary(of: "orders", neighbourCount: 5, bundle: vi) == "Sơ đồ của orders và 5 bảng liên quan")
         let time = Date(timeIntervalSince1970: 1_800_000_000)
         #expect(DiagramText.readAt(time, isConnectionLost: true, locale: Locale(identifier: "vi"), bundle: vi).hasPrefix("Có thể đã cũ. Đọc lúc"))

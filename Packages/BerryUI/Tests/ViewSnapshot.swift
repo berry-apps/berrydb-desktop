@@ -38,6 +38,7 @@ enum ViewSnapshot {
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: settling)
         try await prepare(host)
+        try await Task.sleep(for: .milliseconds(50))
         host.layoutSubtreeIfNeeded()
 
         let picture = try #require(NSBitmapImageRep(
