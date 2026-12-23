@@ -262,7 +262,10 @@ public final class SessionStateTracker: @unchecked Sendable {
     /// Whether the session holds a transaction of the user's that no scope
     /// runs in now.
     func holdsUsersTransaction(sessionID: UUID) -> Bool {
-        lock.withLock { currentOrigin(sessionID) != nil && !isScopeRunningLocked(sessionID) }
+        lock.withLock {
+            guard currentOrigin(sessionID) != nil else { return false }
+            return !isScopeRunningLocked(sessionID)
+        }
     }
 
     /// Whether the statements sent now are a scope's. What such a scope
@@ -273,7 +276,8 @@ public final class SessionStateTracker: @unchecked Sendable {
 
     /// Called with the lock held.
     private func isScopeRunningLocked(_ sessionID: UUID) -> Bool {
-        joined.contains(sessionID) || currentOrigin(sessionID) == .scope
+        if joined.contains(sessionID) { return true }
+        return currentOrigin(sessionID) == .scope
     }
 
     /// Names who opens the session's transaction: the one it holds, or the
