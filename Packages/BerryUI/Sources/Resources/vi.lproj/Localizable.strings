@@ -1225,3 +1225,11 @@
 "High privilege: %@. It reaches the whole server, not only one database." = "Quyền cao: %@. Quyền này tác động cả server, không chỉ một database.";
 "Grant %@ on a PRODUCTION connection? It reaches the whole server, not only one database." = "Cấp %@ trên kết nối PRODUCTION? Quyền này tác động cả server, không chỉ một database.";
 "Grants %@ on a production server" = "Cấp %@ trên server production";
+
+/* Drop from the sidebar */
+"Not dropped:" = "Không xóa:";
+"%@ and %lld more" = "%@ và %lld đối tượng khác";
+"Needs the exact argument types, which the sidebar does not have" = "Cần kiểu tham số chính xác, sidebar không có thông tin này";
+"Needs the name of the trigger's table, which the sidebar does not have" = "Cần tên bảng của trigger, sidebar không có thông tin này";
+"Needs the name of the index's table, which the sidebar does not have" = "Cần tên bảng của index, sidebar không có thông tin này";
+"No statement drops exactly this object on this connection" = "Kết nối này không có câu lệnh nào xóa đúng đối tượng này";

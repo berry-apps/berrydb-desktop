@@ -104,6 +104,10 @@ Elasticsearch family smoke|ElasticsearchFamilySmokeTests GET /|BERRYDB_TEST_ELAS
 REQUIRED_SUITES="Client tools sign in with a password read from a file
 DynamoDB driver conformance
 DynamoDB partition query conformance
+Drop object on libSQL
+Drop object on MySQL
+Drop object on Postgres
+Drop object on SQL Server
 Elasticsearch driver conformance
 Elasticsearch family smoke
 Harvest on Postgres

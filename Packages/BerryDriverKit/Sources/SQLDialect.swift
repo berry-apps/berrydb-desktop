@@ -138,6 +138,17 @@ public protocol SQLDialect: Sendable {
     /// so its dialect overrides this to `DELETE FROM` instead.
     func truncateSQL(_ table: TableRef) -> String
 
+    /// Statement that drops the object `ref` names and no other, or nil when
+    /// a kind and a name do not identify one object on this engine: the
+    /// caller then leaves the object alone and says so. `ref.database` is
+    /// the object's schema, as in `SchemaObject`. The statement quotes the
+    /// name and writes the schema, since a server resolves a bare name by
+    /// its own search order and can find another object, and it has no
+    /// `IF EXISTS`, which would report an object that is no longer there as
+    /// dropped. The default is nil, so a new engine drops nothing until its
+    /// dialect states how it names an object.
+    func dropObjectSQL(kind: SchemaObjectKind, ref: TableRef) -> String?
+
     /// The statements that open, end and nest a transaction on this engine,
     /// and what it does with schema changes inside one. No default: an
     /// engine that inherited another's statements would fail, or run without
@@ -198,6 +209,8 @@ extension SQLDialect {
     public func truncateSQL(_ table: TableRef) -> String {
         "TRUNCATE TABLE \(qualifiedName(of: table));"
     }
+
+    public func dropObjectSQL(kind: SchemaObjectKind, ref: TableRef) -> String? { nil }
 
     /// True when `id` is a bare server session id, safe to write unquoted
     /// into `KILL` or `pg_terminate_backend`. Only the digits 0-9 count, and
@@ -340,6 +353,13 @@ public enum SQLTimestampText {
 }
 
 extension SQLDialect {
+    /// `DROP <kind> <schema>.<name>;`, for the kinds whose drop a dialect
+    /// spells this way. Not a default of `dropObjectSQL(kind:ref:)`: whether
+    /// this text names one object is each engine's own rule.
+    public func dropStatement(kind: SchemaObjectKind, ref: TableRef) -> String {
+        "DROP \(kind.rawValue.uppercased()) \(qualifiedName(of: ref));"
+    }
+
     /// SELECT an entire table — the single SQL generation path for the grid.
     public func selectAll(from table: TableRef, limit: Int?) -> String {
         select(from: table, whereClause: nil, orderBy: nil, limit: limit)
@@ -416,5 +436,18 @@ public struct SQLiteDialect: SQLDialect {
     /// takes the fast "truncate optimization" path for this exact shape).
     public func truncateSQL(_ table: TableRef) -> String {
         "DELETE FROM \(quoteIdentifier(table.name));"
+    }
+
+    /// Written with the schema `main` when `ref` names none: SQLite looks
+    /// for a bare name in the `temp` schema first, and an attached database
+    /// can hold one too (https://www.sqlite.org/lang_naming.html), while the
+    /// sidebar lists `main`. Table, view, index and trigger names each
+    /// identify one object in a schema, and SQLite stores no routines.
+    public func dropObjectSQL(kind: SchemaObjectKind, ref: TableRef) -> String? {
+        switch kind {
+        case .table, .view, .index, .trigger:
+            dropStatement(kind: kind, ref: TableRef(database: ref.database ?? "main", name: ref.name))
+        case .function, .procedure: nil
+        }
     }
 }

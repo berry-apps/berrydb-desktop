@@ -149,6 +149,20 @@ public struct MySQLDialect: SQLDialect {
         return "KILL \(id)"
     }
 
+    /// Nil without a schema, which the server would then take from the
+    /// session's current database. Trigger names are unique in a schema, so
+    /// `DROP TRIGGER` takes no table
+    /// (https://dev.mysql.com/doc/refman/8.4/en/drop-trigger.html). Nil for
+    /// an index, which `DROP INDEX` finds only with its table
+    /// (https://dev.mysql.com/doc/refman/8.4/en/drop-index.html).
+    public func dropObjectSQL(kind: SchemaObjectKind, ref: TableRef) -> String? {
+        guard ref.database != nil else { return nil }
+        switch kind {
+        case .table, .view, .function, .procedure, .trigger: return dropStatement(kind: kind, ref: ref)
+        case .index: return nil
+        }
+    }
+
     // MARK: User management
     //
     // An account is `user`@`host`, see `quotedUserAt`. `host` defaults to

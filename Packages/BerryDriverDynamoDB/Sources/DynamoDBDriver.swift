@@ -108,6 +108,10 @@ public struct PartiQLDialect: SQLDialect {
     // boolLiteral: inherited default (TRUE/FALSE) already matches PartiQL's
     // documented Boolean literal exactly ("TRUE | FALSE, not case sensitive") —
     // no override needed.
+    // dropObjectSQL: inherited default (nil). PartiQL for DynamoDB has only
+    // SELECT, INSERT, UPDATE and DELETE; a table is deleted with the
+    // DeleteTable operation
+    // (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.statements.html).
     // explainPrefix/processListSQL/killSessionSQL: inherited defaults (nil for
     // the latter two) already match capabilities.explain/.processList == false
  // unreachable from the UI, no override needed.
