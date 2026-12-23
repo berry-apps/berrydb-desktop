@@ -39,7 +39,7 @@ public enum BackupService {
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
     ) async throws -> Int {
         let all: [SchemaObject]
-        if let objects { all = objects } else { all = try await session.connection.introspector.objects(in: nil) }
+        if let objects { all = objects } else { all = try await SchemaCatalog(session: session).objects() }
         // Structure order: tables → views → routines → triggers, so a replayed
         // dump creates dependencies before things that reference them.
         let ordered = all.sorted { orderRank($0.kind) < orderRank($1.kind) }
@@ -50,17 +50,19 @@ public enum BackupService {
         defer { try? handle.close() }
 
         try write(handle, "-- BerryDB backup — \(session.displayName)\n")
+        let catalog = SchemaCatalog(session: session)
 
         var dumped = 0
         for object in ordered {
             progress?(dumped, total, object.name)
+            let session = session.requiring(database: object.catalog)
             if options.includeStructure {
-                let ddl = try await session.connection.introspector.ddl(of: object)
+                let ddl = try await catalog.ddl(of: object)
                 try write(handle, "\n-- \(object.kind.rawValue.uppercased()): \(object.name)\n")
                 try write(handle, terminated(ddl))
             }
             if options.includeData, object.kind == .table {
-                let table = TableRef(database: object.database, name: object.name)
+                let table = object.ref
                 let sql = "SELECT * FROM \(qualified(table, session.dialect))"
                 let stream = QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false)
                 try write(handle, "\n-- Data: \(object.name)\n")
@@ -81,7 +83,8 @@ public enum BackupService {
     /// only an UPDATE or DELETE without WHERE still asks. Throws
     /// `DriverError.cancelled` when refused. Failures are collected (not fatal
     /// unless `stopOnError`) so one bad statement doesn't abort the whole
-    /// restore.
+    /// restore. A statement the user gave up ends it, as it does an import:
+    /// the ones after it may need what it was to create.
     @discardableResult
     public static func restoreSQL(
         session: Session,
@@ -112,7 +115,7 @@ public enum BackupService {
                 executed += 1
             } catch {
                 failures.append(RestoreFailure(statement: statement.sql, message: error.localizedDescription))
-                if stopOnError { break }
+                if stopOnError || error.isCancellation { break }
             }
             if (index + 1) % step == 0 || index + 1 == total {
                 progress?(index + 1, total, "")

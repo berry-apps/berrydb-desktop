@@ -33,6 +33,34 @@ struct SQLServerFilterTests {
         }
     }
 
+    /// What a table tab sends when it opens, reloads, filters and sorts. The
+    /// server refuses `OFFSET ... FETCH` without an ORDER BY.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func theGridReadsWithAndWithoutASort(server: TestServer) async throws {
+        DriverRegistry.register(SQLServerDriver.self)
+        try await GridFilterCheck.withTable(
+            GridFilterCheck.config(.sqlserver, server), type: "NVARCHAR(50)"
+        ) { session, table in
+            func count(_ filter: String?, sortedBy column: String? = nil, limit: Int = 1000) async throws -> Int {
+                var count = 0
+                for try await event in QueryService.selectAll(
+                    table: table, on: session, whereClause: filter,
+                    orderBy: column.map { ($0, true) }, limit: limit
+                ) {
+                    if case .rows(let rows) = event { count += rows.count }
+                }
+                return count
+            }
+            let all = try await count(nil)
+            #expect(all > 1)
+            #expect(try await count(nil, limit: 1) == 1)
+            #expect(try await count("1 = 1") == all)
+            #expect(try await count("1 = 0") == 0)
+            #expect(try await count(nil, sortedBy: "v") == all)
+            #expect(try await count("1 = 1 ORDER BY v") == all)
+        }
+    }
+
     @Test(arguments: TestServer.sqlServerFamily)
     func likeFiltersMatchTheTypedText(server: TestServer) async throws {
         DriverRegistry.register(SQLServerDriver.self)

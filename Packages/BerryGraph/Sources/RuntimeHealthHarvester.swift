@@ -95,7 +95,7 @@ public enum RuntimeHealthHarvester {
             var columns: [String] = []
             var result: [[String: String]] = []
             for try await event in QueryService.execute(
-                sql, on: session, autoLimit: nil, recordHistory: false
+                sql, on: session, autoLimit: nil, recordHistory: false, isBackground: true
             ) {
                 switch event {
                 case let .columns(metas):

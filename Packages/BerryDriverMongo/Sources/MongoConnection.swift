@@ -38,7 +38,7 @@ public actor MongoConnection: DataSourceConnection {
         self.database = (config.database?.isEmpty == false) ? config.database! : "test"
     }
 
-    /// Performs the TCP connect + `hello` handshake + SCRAM auth — the
+    /// Performs the TCP connect + handshake + SCRAM auth — the
  /// "Test connection" fail-fast point `MongoDriver.connect` calls
     /// before returning.
     func open() async throws {

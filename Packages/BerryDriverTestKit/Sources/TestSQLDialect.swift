@@ -7,15 +7,16 @@ import BerryDriverKit
 /// Escaping belongs to each real dialect. `limitClause` renders `LIMIT n`.
 /// `stringLiteral` and `plainQuotedString` write the standard `'…'` with
 /// `'` doubled, and `likePattern` escapes with an `ESCAPE` clause, as SQLite
-/// does. `transactions`, `createUserSQL` and `grantSQL` can be set
-/// through `init`, `transactions` being SQLite's plain statements otherwise;
-/// every other requirement keeps the protocol's default, so a requirement
-/// added to `SQLDialect` is added here once instead of in every suite that
-/// needs a dialect.
+/// does. `transactions`, `createUserSQL`, `dropUserSQL`, `grantSQL` and
+/// `grantOptions` can be set through `init`, `transactions` being SQLite's
+/// plain statements otherwise; every other requirement keeps the protocol's
+/// default, so a requirement added to `SQLDialect` is added here once instead
+/// of in every suite that needs a dialect.
 public struct TestSQLDialect: SQLDialect {
     public typealias CreateUser = @Sendable (
         _ username: String, _ password: String, _ host: String?
     ) -> String?
+    public typealias DropUser = @Sendable (_ username: String, _ host: String?) -> String?
     public typealias Grant = @Sendable (
         _ privilege: String, _ target: String, _ username: String, _ host: String?
     ) -> String?
@@ -23,15 +24,25 @@ public struct TestSQLDialect: SQLDialect {
     /// Renders `createUserSQL`. Nil keeps the protocol default, which means
     /// the dialect has no user management.
     public let createUser: CreateUser?
+    /// Renders `dropUserSQL`. Nil keeps the protocol default.
+    public let dropUser: DropUser?
     /// Renders `grantSQL`. Nil keeps the protocol default.
     public let grant: Grant?
+    private let options: [GrantOption]
     public let transactions: TransactionDialect
 
-    public init(transactions: TransactionDialect = .sqlite, createUser: CreateUser? = nil, grant: Grant? = nil) {
+    public init(
+        transactions: TransactionDialect = .sqlite, createUser: CreateUser? = nil, dropUser: DropUser? = nil,
+        grant: Grant? = nil, grantOptions: [GrantOption] = []
+    ) {
         self.transactions = transactions
         self.createUser = createUser
+        self.dropUser = dropUser
         self.grant = grant
+        options = grantOptions
     }
+
+    public func grantOptions() -> [GrantOption] { options }
 
     public func quoteIdentifier(_ identifier: String) -> String { "\"\(identifier)\"" }
 
@@ -49,6 +60,8 @@ public struct TestSQLDialect: SQLDialect {
     public func createUserSQL(username: String, password: String, host: String?) -> String? {
         createUser?(username, password, host)
     }
+
+    public func dropUserSQL(username: String, host: String?) -> String? { dropUser?(username, host) }
 
     public func grantSQL(privilege: String, on target: String, to username: String, host: String?) -> String? {
         grant?(privilege, target, username, host)

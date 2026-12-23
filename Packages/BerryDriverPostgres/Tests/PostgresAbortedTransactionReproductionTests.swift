@@ -17,7 +17,9 @@ struct PostgresAbortedTransactionReproductionTests {
     /// (https://www.postgresql.org/docs/current/errcodes-appendix.html) until
     /// the transaction block ends, and a `COMMIT` of an aborted transaction
     /// rolls it back (https://www.postgresql.org/docs/current/sql-commit.html).
-    /// Expected: `SELECT 1` fails, and after `COMMIT` the table holds no row.
+    /// The server gives no error for that COMMIT, so the driver has to.
+    /// Expected: `SELECT 1` fails, `COMMIT` fails with `commitRolledBack`,
+    /// and after it the table holds no row.
     /// The driver keeps the server's message, not its SQLSTATE, so the test
     /// matches the message PostgreSQL is expected to give for 25P02, "current
     /// transaction is aborted, commands ignored until end of transaction
@@ -66,6 +68,7 @@ struct PostgresAbortedTransactionReproductionTests {
             print("PostgresAbortedTransactionReproductionTests: COMMIT error \(commitError.map { "\($0)" } ?? "none"), rows after COMMIT \(count)")
             #expect(explainError != nil)
             #expect(selectError.map { "\($0)".contains("current transaction is aborted") } == true)
+            #expect(commitError.map { if case DriverError.commitRolledBack = $0 { true } else { false } } == true)
             #expect(count == [[.int(0)]])
         } catch {
             failure = error

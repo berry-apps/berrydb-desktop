@@ -124,6 +124,19 @@ public struct TransactionDialect: Sendable, Equatable {
         autocommitQuery: nil, grammar: .transactSQL
     )
 
+    /// Answers 1 when the current database holds objects the engine refuses
+    /// to drop inside a transaction, and 0 when it holds none. Nil where every
+    /// object can be dropped in one. On SQL Server these are memory-optimized
+    /// tables and natively compiled modules
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/in-memory-oltp/transact-sql-constructs-not-supported-by-in-memory-oltp).
+    public var objectsDroppedOnlyAloneQuery: String? {
+        guard grammar == .transactSQL else { return nil }
+        return """
+            SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.tables WHERE is_memory_optimized = 1) \
+            OR EXISTS (SELECT 1 FROM sys.sql_modules WHERE uses_native_compilation = 1) THEN 1 ELSE 0 END
+            """
+    }
+
     /// Sets the savepoint `name`, a plain identifier of at most 32
     /// characters, the limit of T-SQL.
     public func savepoint(_ name: String) -> String? {
@@ -220,6 +233,22 @@ public struct TransactionDialect: Sendable, Equatable {
             return !modifiers.starts(with: ["TEMPORARY"]) && !modifiers.starts(with: ["OR", "REPLACE", "TEMPORARY"])
         default:
             return true
+        }
+    }
+
+    /// Whether the server can answer `statement`, which asks to commit, with
+    /// a rollback and no error, so that only the command tag of the answer
+    /// says what happened. PostgreSQL does so for a transaction in which a
+    /// statement failed (https://www.postgresql.org/docs/current/sql-commit.html);
+    /// COMMIT, END and PREPARE TRANSACTION were checked on its servers by
+    /// `PostgresTransactionScopeTests`. Always false on the other engines.
+    public func mayRollBackInsteadOfCommitting(_ statement: String) -> Bool {
+        guard grammar == .postgres else { return false }
+        let words = leadingTokens(of: statement, limit: 2)
+        return switch words.first {
+        case "COMMIT", "END": true
+        case "PREPARE": words.last == "TRANSACTION"
+        default: false
         }
     }
 

@@ -24,6 +24,13 @@ public struct SchemaObject: Sendable, Hashable, Identifiable {
     public let name: String
     /// Database/schema containing the object — nil for SQLite (one file = one db).
     public let database: String?
+    /// The database the object was listed in, on a server where `database` is
+    /// a schema of the connection's current database and a statement can
+    /// change which one that is. Nil elsewhere. A saved artifact refers to
+    /// the object by `id`, so the value is not part of it.
+    public let catalog: String?
+
+    public var ref: TableRef { TableRef(database: database, name: name, catalog: catalog) }
 
     public var id: String { "\(database ?? "").\(kind.rawValue).\(name)" }
 
@@ -33,19 +40,24 @@ public struct SchemaObject: Sendable, Hashable, Identifiable {
         database.map { "\($0).\(name)" } ?? name
     }
 
-    public init(kind: SchemaObjectKind, name: String, database: String? = nil) {
+    public init(kind: SchemaObjectKind, name: String, database: String? = nil, catalog: String? = nil) {
         self.kind = kind
         self.name = name
         self.database = database
+        self.catalog = catalog
     }
 }
 
 public struct TableRef: Sendable, Hashable {
     public let database: String?
     public let name: String
-    public init(database: String? = nil, name: String) {
+    /// Same meaning as `SchemaObject.catalog`. No statement text holds it:
+    /// whoever runs one on the table binds the session to it.
+    public let catalog: String?
+    public init(database: String? = nil, name: String, catalog: String? = nil) {
         self.database = database
         self.name = name
+        self.catalog = catalog
     }
 }
 

@@ -7,8 +7,10 @@ import SwiftUI
 /// normalized by the dialect to user/host/superuser/can_login. Every
 /// statement still goes through the single SQL path.
 struct UserManagementView: View {
+    let session: Session?
     let buffer: ResultBuffer
     let driver: DriverID
+    let grantOptions: [GrantOption]
     let onReload: () -> Void
     let onDrop: (_ username: String, _ host: String?) async -> String?
     let designPreview: (UserDesign) -> [String]
@@ -39,7 +41,9 @@ struct UserManagementView: View {
         .onAppear(perform: onReload)
         .sheet(isPresented: $showCreateSheet) {
             UserDesignerSheet(
+                session: session,
                 driver: driver,
+                grantOptions: grantOptions,
                 preview: designPreview,
                 rejection: designRejection,
                 onApply: { design in

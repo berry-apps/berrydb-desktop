@@ -1042,8 +1042,8 @@ struct NIOSSHJumpHostTests {
 
     /// Keepalives run on every hop: a jump host that stops answering ends
     /// the tunnel even while the servers behind it are still there.
-    /// Twenty-five keepalives 200 ms apart may go unanswered, so a hop
-    /// survives its server pausing for about five seconds.
+    /// Keepalives may go unanswered for five seconds on every hop, so a hop
+    /// survives its server pausing for about that long.
     ///
     /// The servers run on an event loop of their own. On the shared loops,
     /// a 3-vCPU CI runner reported `NIOSSHError.tcpShutdown` for jump host
@@ -1069,21 +1069,24 @@ struct NIOSSHJumpHostTests {
             }
         }
         let knownHosts = makeIsolatedKnownHosts()
-        let keepAlive = SSHKeepAlive(interval: .milliseconds(200), maxMissed: 25)
+        // A hop asks only after an interval in which nothing arrived on its
+        // connection, and the edge's connection carries the inner hops'
+        // keepalives and replies too. With 200 ms on every hop that traffic
+        // kept the edge from asking in its first two intervals on each of
+        // twelve measured runs, and one full run saw no ask from it within
+        // the 60 s wait. The inner hops ask less often than the edge, so the
+        // edge's connection has quiet intervals.
+        let edgeKeepAlive = SSHKeepAlive(interval: .milliseconds(200), maxMissed: 25)
+        let innerKeepAlive = SSHKeepAlive(interval: .seconds(1), maxMissed: 5)
         let transport = try await NIOSSHEngine().connect(
             through: [
-                hop(port: chain.edge.port, knownHosts: knownHosts, keepAlive: keepAlive),
-                hop(host: "middle.internal", port: 22, knownHosts: knownHosts, keepAlive: keepAlive),
+                hop(port: chain.edge.port, knownHosts: knownHosts, keepAlive: edgeKeepAlive),
+                hop(host: "middle.internal", port: 22, knownHosts: knownHosts, keepAlive: innerKeepAlive),
             ],
-            to: hop(host: "final.internal", port: 22, knownHosts: knownHosts, keepAlive: keepAlive),
+            to: hop(host: "final.internal", port: 22, knownHosts: knownHosts, keepAlive: innerKeepAlive),
             forwardingTo: target)
         let ended = NIOLockedValueBox(0)
         transport.onDisconnect { ended.withLockedValue { $0 += 1 } }
-        // A hop asks only after an interval in which nothing arrived on its
-        // connection, and the edge's connection carries the inner hops'
-        // keepalives and replies too. When the three timers drift so that
-        // inner traffic lands in every interval of the edge, the edge asks
-        // later, so the wait is for the asks rather than a fixed time.
         try await waitUntil {
             chain.edge.cancelForwardRequests >= 1 && chain.final.cancelForwardRequests >= 1
         }

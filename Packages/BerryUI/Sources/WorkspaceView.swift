@@ -226,10 +226,10 @@ public struct WorkspaceView: View {
             )
         }
         .sheet(item: $ddlObject) { object in
-            DDLSheet(object: object, load: { await viewModel.ddl(of: object) })
+            DDLSheet(session: viewModel.session, object: object, load: { await viewModel.ddl(of: object) })
         }
         .sheet(item: $statsObject) { object in
-            TableStatsSheet(object: object, load: { await viewModel.tableStats(of: object) })
+            TableStatsSheet(session: viewModel.session, object: object, load: { await viewModel.tableStats(of: object) })
         }
         .sheet(isPresented: $showNewCollectionSheet) {
             NewCollectionSheet(
@@ -1779,33 +1779,21 @@ public struct WorkspaceView: View {
             Divider()
             if object.kind == .table {
                 Button(L("Truncate Table…"), role: .destructive) {
-                    guard let session = viewModel.session else { return }
-                    let sql = session.dialect.truncateSQL(TableRef(database: object.database, name: object.name))
-                    viewModel.runDestructiveStatements([sql])
+                    viewModel.truncate(object)
                 }
-                Button(L("Drop Table…"), role: .destructive) {
-                    viewModel.runDestructiveStatements(["DROP TABLE IF EXISTS \(object.name);"])
-                }
+                dropButton(L("Drop Table…"), object)
             }
             if object.kind == .view {
-                Button(L("Drop View…"), role: .destructive) {
-                    viewModel.runDestructiveStatements(["DROP VIEW IF EXISTS \(object.name);"])
-                }
+                dropButton(L("Drop View…"), object)
             }
             if object.kind == .function {
-                Button(L("Drop Function…"), role: .destructive) {
-                    viewModel.runDestructiveStatements(["DROP FUNCTION IF EXISTS \(object.name);"])
-                }
+                dropButton(L("Drop Function…"), object)
             }
             if object.kind == .procedure {
-                Button(L("Drop Procedure…"), role: .destructive) {
-                    viewModel.runDestructiveStatements(["DROP PROCEDURE IF EXISTS \(object.name);"])
-                }
+                dropButton(L("Drop Procedure…"), object)
             }
             if object.kind == .trigger {
-                Button(L("Drop Trigger…"), role: .destructive) {
-                    viewModel.runDestructiveStatements(["DROP TRIGGER IF EXISTS \(object.name);"])
-                }
+                dropButton(L("Drop Trigger…"), object)
             }
             if viewModel.selectedObjectIDs.count > 1 {
                 Divider()
@@ -1813,6 +1801,20 @@ public struct WorkspaceView: View {
                     viewModel.dropSelectedObjects()
                 }
             }
+        }
+    }
+
+    /// The drop item of an object's context menu. An object no statement
+    /// names exactly has it disabled, with the reason as the line below: a
+    /// menu line is always visible, where a tooltip needs a pause over an
+    /// item that looks inactive.
+    @ViewBuilder
+    private func dropButton(_ title: String, _ object: SchemaObject) -> some View {
+        let isAvailable = viewModel.canDrop(object)
+        Button(title, role: .destructive) { viewModel.dropObjects([object]) }
+            .disabled(!isAvailable)
+        if !isAvailable {
+            Text(DropPlan.unavailableReason(for: object.kind))
         }
     }
 
@@ -2095,6 +2097,7 @@ public struct WorkspaceView: View {
         detailContent
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .top, spacing: 0) { tunnelEndNotice }
+            .connectionWaitBanner(viewModel.session)
     }
 
     /// Keeps a connection whose SSH tunnel ended visibly dead after its
@@ -2583,7 +2586,7 @@ public struct WorkspaceView: View {
                 state: state,
                 session: viewModel.session,
                 isProduction: viewModel.isProductionSession,
-                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value) }
+                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) }
             )
             .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .editor(let document):
@@ -2597,6 +2600,8 @@ public struct WorkspaceView: View {
                 onFocus: { viewModel.focusedGroupID = groupID },
                 onPersist: { viewModel.persistEditor(document) },
                 onRefreshSchema: { viewModel.refreshSchema(harvestReason: .ownDDL) },
+                listedDatabase: viewModel.listedDatabase,
+                onDatabaseMayHaveChanged: { viewModel.refreshAfterDatabaseChange() },
                 availableProfiles: viewModel.profiles,
                 onAttachProfile: { profile in Task { await viewModel.connect(profile: profile) } },
                 onSaveQueryReplay: { sql, durationMS, origin in
@@ -2616,7 +2621,7 @@ public struct WorkspaceView: View {
                     await viewModel.applyAlteration(original: original, edited: edited)
                 },
                 onClose: {
-                    viewModel.closeTab(id: "alter:\(original.database ?? "").\(original.name)", inGroup: groupID)
+                    viewModel.closeTab(id: WorkspaceTab.alterTable(original).id, inGroup: groupID)
                 },
                 editingExisting: original,
                 alterReview: { edited in
@@ -2728,16 +2733,18 @@ public struct WorkspaceView: View {
                 tableNames: viewModel.relationalTableNames,
                 columnsProvider: { await viewModel.columns(ofTableNamed: $0) },
                 driver: viewModel.session?.config.driver ?? .sqlite,
-                availableSchemas: viewModel.availableSchemas
+                availableSchemas: viewModel.availableSchemas,
+                listedDatabase: viewModel.listedDatabase
             )
             .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
         case .importCSV:
             ImportCSVSheet(
                 tables: viewModel.importableTables(),
                 loadColumns: { object in await viewModel.columns(of: object) },
-                onImport: { records, table, mapping, batchSize in
+                onImport: { records, file, table, mapping, batchSize in
                     await viewModel.runImport(
-                        records: records, into: table, mapping: mapping, batchSize: batchSize
+                        records: records, from: CSVImporter.SourceFile(url: file), into: table, mapping: mapping,
+                        batchSize: batchSize
                     )
                 },
                 onClose: close
@@ -2754,8 +2761,10 @@ public struct WorkspaceView: View {
         case .users:
             if viewModel.session != nil, viewModel.userManagementSupported {
                 UserManagementView(
+                    session: viewModel.session,
                     buffer: usersBuffer,
                     driver: viewModel.session?.config.driver ?? .sqlite,
+                    grantOptions: viewModel.userGrantOptions,
                     onReload: { viewModel.loadUsers(into: usersBuffer) },
                     onDrop: { username, host in await viewModel.dropUser(username: username, host: host) },
                     designPreview: { design in viewModel.userDesignPreview(design) },

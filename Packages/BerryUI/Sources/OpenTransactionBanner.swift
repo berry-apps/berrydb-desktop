@@ -35,10 +35,10 @@ private struct OpenTransactionBanner: ViewModifier {
             Spacer()
             if transaction.isActive {
                 Button(L("Commit")) { end(transaction) { await transaction.commit(session: session) } }
-                    .help(Text(verbatim: session.dialect.transactions.commit ?? ""))
+                    .help(Text(verbatim: transactionControlHelp(session.dialect.transactions.commit, for: transaction)))
                     .disabled(transaction.isInUse)
                 Button(L("Rollback")) { end(transaction) { await transaction.rollback(session: session) } }
-                    .help(Text(verbatim: session.dialect.transactions.rollback ?? ""))
+                    .help(Text(verbatim: transactionControlHelp(session.dialect.transactions.rollback, for: transaction)))
                     .disabled(transaction.isInUse)
             } else {
                 Button(L("Close")) { failure = nil }
@@ -53,6 +53,14 @@ private struct OpenTransactionBanner: ViewModifier {
     private func end(_ transaction: TransactionController, _ statement: @escaping @MainActor () async -> Bool) {
         Task { failure = await statement() ? nil : transaction.lastError }
     }
+}
+
+/// The statement that Commit or Rollback sends, or why they are off now.
+@MainActor
+func transactionControlHelp(_ statement: String?, for transaction: TransactionController) -> String {
+    transaction.isInUse
+        ? L("Changes are still being applied in this transaction. Commit or roll back once that is done.")
+        : statement ?? ""
 }
 
 /// What the banner says about changes applied while a transaction is open.

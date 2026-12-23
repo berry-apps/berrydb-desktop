@@ -47,6 +47,11 @@ public enum QueryService {
     /// `authorization` covers it, compared on the text before auto-LIMIT;
     /// any other statement is classified and asked about on its own.
     ///
+    /// On an engine with transactions, a statement on the session's own
+    /// connection waits while a `TransactionScope` runs there, once it is
+    /// approved (`Session.enter`). `isBackground` marks a read the user did
+    /// not ask for, whose wait is not shown.
+    ///
     /// Without a runner, `autoLimit` also bounds a SELECT on an engine whose
     /// dialect has no LIMIT clause; `boundedRead` says how. An `autoLimit` of
     /// nil reads every row.
@@ -56,12 +61,13 @@ public enum QueryService {
         autoLimit: Int? = defaultAutoLimit,
         recordHistory: Bool = true,
         authorization: WriteAuthorization? = nil,
+        isBackground: Bool = false,
         via runner: StatementRunner? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let effectiveSQL = applyAutoLimitIfNeeded(sql, dialect: session.dialect, limit: autoLimit)
         return instrumented(
             sql: effectiveSQL, approvalSQL: sql, session: session, recordHistory: recordHistory,
-            authorization: authorization, tracksSessionState: runner == nil
+            authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil
         ) {
             runner?(effectiveSQL) ?? boundedRead(effectiveSQL, on: session, limit: autoLimit)
         }
@@ -80,6 +86,17 @@ public enum QueryService {
     ) async -> WriteAuthorization? {
         await ProtectionGate.authorize(
             .sqlStatements(statements, target: WriteTarget(session: session)),
+            policy: policy(for: session), presenter: presenter
+        )
+    }
+
+    /// One approval for creating an account with its grants. See
+    /// `WriteRequest.accountCreation`.
+    static func authorizeAccountCreation(
+        _ statements: [String], highPrivileges: [String], on session: Session, presenter: (any WritePrompter)?
+    ) async -> WriteAuthorization? {
+        await ProtectionGate.authorize(
+            .accountCreation(statements, highPrivileges: highPrivileges, target: WriteTarget(session: session)),
             policy: policy(for: session), presenter: presenter
         )
     }
@@ -103,14 +120,68 @@ public enum QueryService {
         presenter: (any WritePrompter)? = writePrompter
     ) async -> WriteAuthorization? {
         let policy = policy(for: session)
-        var estimate: ScriptEstimate?
+        var estimate: WriteEstimate?
         if let file, policy.isProduction {
-            estimate = await SQLScriptPrescan.estimate(of: file, driver: session.config.driver)
+            estimate = .script(await SQLScriptPrescan.estimate(of: file, driver: session.config.driver))
         }
         return await ProtectionGate.authorize(
             .sqlStream(name: name, byteCount: byteCount, estimate: estimate, target: WriteTarget(session: session)),
             policy: policy, presenter: presenter
         )
+    }
+
+    /// One approval for the inserts that bring `rowCount` rows of a data
+    /// file into `table`, however many statements they take. The caller calls
+    /// `finish()` on it once the import ends. The table is looked at only
+    /// when the session's policy asks before such an import. Throws when that
+    /// shows the import cannot run, as a lost connection does.
+    static func authorizeRowImport(
+        from file: CSVImporter.SourceFile?, rowCount: Int, into table: TableRef, on session: Session,
+        presenter: (any WritePrompter)?
+    ) async throws -> WriteAuthorization? {
+        let session = session.requiring(database: table.catalog)
+        let policy = policy(for: session)
+        let tableName = [table.database, table.name].compactMap { $0 }.joined(separator: ".")
+        var estimate: WriteEstimate?
+        if policy.isProduction {
+            estimate = .rowImport(RowImportEstimate(
+                table: tableName, rowCount: rowCount, tableContents: try await contents(of: table, on: session)
+            ))
+        }
+        return await ProtectionGate.authorize(
+            .sqlStream(
+                name: file?.name ?? tableName, byteCount: file?.byteCount, estimate: estimate,
+                target: WriteTarget(session: session)
+            ),
+            policy: policy, presenter: presenter
+        )
+    }
+
+    /// Whether `table` holds a row, from a read of at most one. The read runs
+    /// on the session's own connection, which sees what its open transaction
+    /// wrote, and behind a savepoint there: on PostgreSQL a refused read
+    /// would otherwise end that transaction (checked on a server by
+    /// `PostgresTransactionScopeTests`).
+    static func contents(of table: TableRef, on session: Session) async throws -> RowImportEstimate.TableContents {
+        let session = session.requiring(database: table.catalog)
+        let sql = session.dialect.selectAll(from: table, limit: nil)
+        // A table name can keep the limit from being added, and the read
+        // would then return the whole table.
+        guard applyAutoLimitIfNeeded(sql, dialect: session.dialect, limit: 1) != sql else { return .unknown }
+        var options = TransactionScope.Options(recordHistory: false, work: .csvImport)
+        options.joinsOnly = true
+        do {
+            let holdsRows = try await TransactionScope.run(on: session, options: options) { _ -> (Bool, TransactionScope.End) in
+                var found = false
+                for try await event in execute(sql, on: session, autoLimit: 1, recordHistory: false) {
+                    if case .rows(let rows) = event, !rows.isEmpty { found = true }
+                }
+                return (found, .commit)
+            }.value
+            return holdsRows ? .holdsRows : .empty
+        } catch DriverError.queryFailed {
+            return .unknown
+        }
     }
 
  /// SELECT an entire table for the grid with optional filter/sort
@@ -122,6 +193,7 @@ public enum QueryService {
         orderBy: (column: String, ascending: Bool)? = nil,
         limit: Int = defaultAutoLimit
     ) -> AsyncThrowingStream<ResultEvent, Error> {
+        let session = session.requiring(database: table.catalog)
         let sql = session.dialect.select(
             from: table, whereClause: whereClause, orderBy: orderBy, limit: limit
         )
@@ -137,6 +209,9 @@ public enum QueryService {
     private static func boundedRead(
         _ sql: String, on session: Session, limit: Int?
     ) -> AsyncThrowingStream<ResultEvent, Error> {
+        if let database = session.requiredDatabase, let switching = session.connection as? any DatabaseSwitching {
+            return switching.execute(sql, in: database)
+        }
         guard let limit, session.dialect.limitClause(limit).isEmpty,
               let paged = session.connection as? any PagedReading
         else { return session.connection.execute(sql) }
@@ -174,6 +249,7 @@ public enum QueryService {
         session: Session,
         recordHistory: Bool = true,
         authorization: WriteAuthorization? = nil,
+        isBackground: Bool = false,
         tracksSessionState: Bool = true,
         makeInner: @escaping @Sendable () -> AsyncThrowingStream<ResultEvent, Error>
     ) -> AsyncThrowingStream<ResultEvent, Error> {
@@ -192,9 +268,9 @@ public enum QueryService {
         let stateReporter = tracksSessionState ? session.connection as? any TransactionStateReporting : nil
         return AsyncThrowingStream { continuation in
             let task = Task {
-                let startedAt = Date()
+                var startedAt = Date()
                 let clock = ContinuousClock()
-                let began = clock.now
+                var began = clock.now
                 var rowCount = 0
                 var sawRows = false
 
@@ -214,10 +290,12 @@ public enum QueryService {
                     ))
                 }
 
-                func recordServerTransactionState() async {
+                func recordServerTransactionState(afterFailure: Bool) async {
                     guard let stateReporter else { return }
                     let serverState = await stateReporter.serverTransactionState()
-                    SessionStateTracker.shared.recordServerTransactionState(serverState, sessionID: sessionID)
+                    SessionStateTracker.shared.recordServerTransactionState(
+                        serverState, sessionID: sessionID, afterFailure: afterFailure
+                    )
                 }
 
                 // A statement copied from history holds the mask instead of
@@ -233,6 +311,29 @@ public enum QueryService {
                     return
                 }
 
+                let hold: SessionGate.Hold?
+                do {
+                    hold = tracksSessionState
+                        ? try await session.enter(.statement, alone: false, quietly: isBackground) : nil
+                } catch {
+                    if error.isCancellation {
+                        report(.cancelled)
+                    } else {
+                        report(.failed, error: error.localizedDescription)
+                    }
+                    continuation.finish(throwing: error)
+                    return
+                }
+                // The next in line must find what this statement recorded,
+                // and whoever reads the end of the stream that it has left.
+                func finish(throwing error: (any Error)? = nil) {
+                    hold?.leave()
+                    continuation.finish(throwing: error)
+                }
+                // The history ranks statements by how long the server took.
+                startedAt = Date()
+                began = clock.now
+
                 do {
                     for try await event in makeInner() {
                         if case .rows(let batch) = event {
@@ -244,21 +345,28 @@ public enum QueryService {
                     report(.success)
                     if tracksSessionState,
                        SessionStateTracker.shared.recordSucceeded(sql, sessionID: sessionID, driver: driver) {
-                        await recordServerTransactionState()
+                        await recordServerTransactionState(afterFailure: false)
                     }
-                    continuation.finish()
+                    finish()
                 } catch let error as DriverError {
                     if case .cancelled = error {
                         report(.cancelled)
                     } else {
                         report(.failed, error: error.localizedDescription)
                     }
-                    await recordServerTransactionState()
-                    continuation.finish(throwing: error)
+                    if tracksSessionState, case .commitRolledBack = error {
+                        SessionStateTracker.shared.recordRolledBackCommit(sql, sessionID: sessionID)
+                    }
+                    await recordServerTransactionState(afterFailure: true)
+                    if case .databaseChanged = error {
+                        // Reads that follow are not part of this statement's scope.
+                        SessionGate.$held.withValue([]) { session.onDatabaseChanged?() }
+                    }
+                    finish(throwing: error)
                 } catch {
                     report(.failed, error: error.localizedDescription)
-                    await recordServerTransactionState()
-                    continuation.finish(throwing: error)
+                    await recordServerTransactionState(afterFailure: true)
+                    finish(throwing: error)
                 }
             }
             continuation.onTermination = { termination in

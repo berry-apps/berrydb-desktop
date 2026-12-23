@@ -52,6 +52,7 @@ struct ExportSheet<Options: View>: View {
         }
         .padding(16)
         .frame(width: 400)
+        .connectionWaitBanner(source.query?.session)
         .interactiveDismissDisabled(run.isRunning)
         // Closing the window ends the export with it.
         .onDisappear { run.cancel() }

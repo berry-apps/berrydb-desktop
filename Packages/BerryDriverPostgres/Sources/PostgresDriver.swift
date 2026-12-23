@@ -110,6 +110,24 @@ public struct PostgresDialect: SQLDialect {
         return "SELECT pg_terminate_backend(\(id))"
     }
 
+    /// Nil without a schema, which PostgreSQL would then take from the
+    /// session's `search_path`
+    /// (https://www.postgresql.org/docs/current/ddl-schemas.html#DDL-SCHEMAS-PATH).
+    /// Nil for a trigger, whose name is unique only within its table
+    /// (https://www.postgresql.org/docs/current/sql-droptrigger.html). Nil
+    /// for a routine, which its argument types identify
+    /// (https://www.postgresql.org/docs/current/sql-dropfunction.html): `ref`
+    /// holds the routine's name and arguments as one unquoted text, and a
+    /// type in it carries its schema only when the search path of the
+    /// session that listed it did not reach the type.
+    public func dropObjectSQL(kind: SchemaObjectKind, ref: TableRef) -> String? {
+        guard ref.database != nil else { return nil }
+        switch kind {
+        case .table, .view, .index: return dropStatement(kind: kind, ref: ref)
+        case .trigger, .function, .procedure: return nil
+        }
+    }
+
  // MARK: User management — roles are global (not per-database);
     // a login-capable role is what this app calls a "user". `host` is
     // ignored: Postgres roles have no host-scoping concept.
@@ -133,6 +151,13 @@ public struct PostgresDialect: SQLDialect {
 
     public func dropUserSQL(username: String, host: String?) -> String? {
         "DROP ROLE \(quoteIdentifier(username))"
+    }
+
+    /// The privileges `GRANT ... ON DATABASE` accepts
+    /// (https://www.postgresql.org/docs/current/sql-grant.html). SELECT,
+    /// INSERT, UPDATE and DELETE belong to tables and are refused there.
+    public func grantOptions() -> [GrantOption] {
+        ["CONNECT", "CREATE", "TEMPORARY", "ALL PRIVILEGES"].map { GrantOption($0, scope: .database) }
     }
 
     public func grantSQL(privilege: String, on target: String, to username: String, host: String?) -> String? {

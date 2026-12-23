@@ -7,10 +7,16 @@ import Foundation
 /// `PostgresIntrospector` uses for Postgres schemas.
 public struct SQLServerIntrospector: Introspector {
     let connection: SQLServerConnection
+    /// The database to read; nil reads the current one, whichever it is.
+    var database: String?
     private let dialect = SQLServerDialect()
 
+    private func queryAll(_ sql: String) async throws -> [[BerryValue]] {
+        try await connection.queryAll(sql, in: database)
+    }
+
     public func databases() async throws -> [DatabaseInfo] {
-        let rows = try await connection.queryAll(
+        let rows = try await queryAll(
             "SELECT name FROM sys.databases WHERE database_id > 4 ORDER BY name"
         )
         return rows.compactMap {
@@ -21,7 +27,7 @@ public struct SQLServerIntrospector: Introspector {
     public func objects(in database: String?) async throws -> [SchemaObject] {
         let schema = database ?? "dbo"
 
-        let objRows = try await connection.queryAll(
+        let objRows = try await queryAll(
             """
             SELECT s.name, o.name, o.type
             FROM sys.objects o
@@ -39,7 +45,7 @@ public struct SQLServerIntrospector: Introspector {
         }
 
  // Functions & procedures. type: 'P' = procedure, 'FN'/'TF'/'IF' = functions.
-        let routineRows = try await connection.queryAll(
+        let routineRows = try await queryAll(
             """
             SELECT s.name, o.name, o.type
             FROM sys.objects o
@@ -57,7 +63,7 @@ public struct SQLServerIntrospector: Introspector {
         }
 
  // Triggers.
-        let triggerRows = try await connection.queryAll(
+        let triggerRows = try await queryAll(
             """
             SELECT s.name, tr.name
             FROM sys.triggers tr
@@ -87,7 +93,7 @@ public struct SQLServerIntrospector: Introspector {
         let schema = ref.database ?? "dbo"
         let qualifiedLiteral = objectName(schema: schema, name: ref.name)
 
-        let columnRows = try await connection.queryAll(
+        let columnRows = try await queryAll(
             """
             SELECT c.name, TYPE_NAME(c.user_type_id), c.is_nullable,
                    OBJECT_DEFINITION(c.default_object_id),
@@ -114,7 +120,7 @@ public struct SQLServerIntrospector: Introspector {
             )
         }
 
-        let indexRows = try await connection.queryAll(
+        let indexRows = try await queryAll(
             """
             SELECT i.name, i.is_unique,
                    STUFF((
@@ -139,7 +145,7 @@ public struct SQLServerIntrospector: Introspector {
             return IndexInfo(name: name, isUnique: unique, columns: cols)
         }
 
-        let fkRows = try await connection.queryAll(
+        let fkRows = try await queryAll(
             """
             SELECT pc.name, rs.name, rt.name, rc.name
             FROM sys.foreign_key_columns fkc
@@ -175,7 +181,7 @@ public struct SQLServerIntrospector: Introspector {
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
         let schema = ref.database ?? "dbo"
         let qualifiedLiteral = objectName(schema: schema, name: ref.name)
-        let rows = try await connection.queryAll(
+        let rows = try await queryAll(
             """
             SELECT
                 (SELECT SUM(row_count) FROM sys.dm_db_partition_stats
@@ -202,7 +208,7 @@ public struct SQLServerIntrospector: Introspector {
             // sp_helptext returns the CREATE statement's text, one row per
             // line of the original source — SQL Server has no single-string
             // "SHOW CREATE" the way Postgres/MySQL do for these object kinds.
-            let rows = try await connection.queryAll(
+            let rows = try await queryAll(
                 "EXEC sp_helptext \(dialect.stringLiteral("\(schema).\(object.name)"))"
             )
             let lines = rows.compactMap { row -> String? in
@@ -267,7 +273,7 @@ public struct SQLServerIntrospector: Introspector {
     /// with any single object's date, up to a hash collision, and the count
     /// covers drops.
     public func schemaVersionToken(scope: SchemaScope) async throws -> String? {
-        let rows = try await connection.queryAll(
+        let rows = try await queryAll(
             """
             SELECT ISNULL(CONVERT(varchar(30), MAX(o.modify_date), 126), ''), COUNT(*),
                    ISNULL(CHECKSUM_AGG(CHECKSUM(o.object_id, o.modify_date)), 0)
@@ -291,7 +297,7 @@ public struct SQLServerIntrospector: Introspector {
     /// view after `ALTER VIEW` or `sp_refreshview`; a change not on that list
     /// has not been measured.
     public func objectSummaries(scope: SchemaScope) async throws -> [SchemaObjectSummary] {
-        let rows = try await connection.queryAll(
+        let rows = try await queryAll(
             """
             SELECT s.name, o.name, o.type, CONVERT(varchar(30), o.modify_date, 126)
             FROM sys.objects o
@@ -316,7 +322,7 @@ public struct SQLServerIntrospector: Introspector {
     /// One element per column pair, in the key's own column order, for keys
     /// whose own table is in scope; the referenced table may lie in any schema.
     public func foreignKeys(scope: SchemaScope) async throws -> [ForeignKeyRelation] {
-        let rows = try await connection.queryAll(
+        let rows = try await queryAll(
             """
             SELECT ss.name, so.name, sc.name, rs.name, ro.name, rc.name, fk.name
             FROM sys.foreign_key_columns fkc
@@ -375,7 +381,7 @@ public struct SQLServerIntrospector: Introspector {
         let predicates = refs.map {
             "(s.name = \(dialect.stringLiteral(schemaName(of: $0))) AND o.name = \(dialect.stringLiteral($0.name)))"
         }
-        let idRows = try await connection.queryAll(
+        let idRows = try await queryAll(
             """
             SELECT s.name, o.name, o.object_id
             FROM sys.objects o
@@ -394,7 +400,7 @@ public struct SQLServerIntrospector: Introspector {
         // Integers the server returned, so nothing here needs escaping.
         let ids = idsByRef.values.map(String.init).joined(separator: ", ")
 
-        let columnRows = try await connection.queryAll(
+        let columnRows = try await queryAll(
             """
             SELECT c.object_id, c.name, t.name, c.is_nullable, OBJECT_DEFINITION(c.default_object_id),
                    CASE WHEN EXISTS (
@@ -421,7 +427,7 @@ public struct SQLServerIntrospector: Introspector {
             ))
         }
 
-        let indexRows = try await connection.queryAll(
+        let indexRows = try await queryAll(
             """
             SELECT i.object_id, i.name, i.is_unique, c.name
             FROM sys.indexes i

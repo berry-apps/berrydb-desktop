@@ -11,6 +11,10 @@ import Foundation
 /// the exact failing line before returning. An engine without transactions
 /// keeps the batches that succeeded, and would keep the replayed rows too, so
 /// there the failure names the lines of the whole batch instead.
+///
+/// One approval covers every statement of an import, the replay included,
+/// and none of them reaches the query history: they hold the file's rows, and
+/// the assistant can read the history.
 public enum CSVImporter {
     public struct ColumnMapping: Sendable, Equatable {
         public let csvIndex: Int
@@ -18,6 +22,22 @@ public enum CSVImporter {
         public init(csvIndex: Int, tableColumn: String) {
             self.csvIndex = csvIndex
             self.tableColumn = tableColumn
+        }
+    }
+
+    /// The file the rows were read from, as the confirmation names it.
+    public struct SourceFile: Sendable, Equatable {
+        public let name: String
+        public let byteCount: Int64?
+
+        public init(name: String, byteCount: Int64? = nil) {
+            self.name = name
+            self.byteCount = byteCount
+        }
+
+        public init(url: URL) {
+            let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            self.init(name: url.lastPathComponent, byteCount: size.map(Int64.init))
         }
     }
 
@@ -70,17 +90,45 @@ public enum CSVImporter {
     /// server refuses are in the result. An error that no line caused, such
     /// as a refused COMMIT, is thrown, and so is a cancelled import that left
     /// nothing behind.
+    ///
+    /// Asks through `presenter` once, before anything is written, when the
+    /// session's policy asks for it, and throws `DriverError.cancelled` when
+    /// refused. `file` is what that question names; without one it names the
+    /// table.
     public static func `import`(
         records: [CSVParser.Record],
         into table: TableRef,
         mapping: [ColumnMapping],
         treatEmptyAsNull: Bool = true,
         batchSize: Int = 100,
-        on session: Session
+        from file: SourceFile? = nil,
+        on session: Session,
+        presenter: (any WritePrompter)? = QueryService.writePrompter
     ) async throws -> Result {
         guard !records.isEmpty, !mapping.isEmpty else {
             return Result(insertedRows: 0, failure: nil)
         }
+        guard let authorization = try await QueryService.authorizeRowImport(
+            from: file, rowCount: records.count, into: table, on: session, presenter: presenter
+        ) else { throw DriverError.cancelled }
+        return try await importRows(
+            records, into: table, mapping: mapping, treatEmptyAsNull: treatEmptyAsNull, batchSize: batchSize,
+            on: session, authorization: authorization
+        )
+    }
+
+    /// Imports `records` under `authorization`, which ends with the import.
+    static func importRows(
+        _ records: [CSVParser.Record],
+        into table: TableRef,
+        mapping: [ColumnMapping],
+        treatEmptyAsNull: Bool,
+        batchSize: Int,
+        on session: Session,
+        authorization: WriteAuthorization
+    ) async throws -> Result {
+        defer { authorization.finish() }
+        let session = session.requiring(database: table.catalog)
 
         @Sendable func insertSQL(_ batch: ArraySlice<CSVParser.Record>) -> String {
             Self.insertSQL(
@@ -89,7 +137,8 @@ public enum CSVImporter {
         }
 
         let size = max(1, batchSize)
-        let outcome = try await TransactionScope.run(on: session) { runner -> (FailedBatch?, TransactionScope.End) in
+        let options = TransactionScope.Options(recordHistory: false, authorization: authorization, work: .csvImport)
+        let outcome = try await TransactionScope.run(on: session, options: options) { runner -> (FailedBatch?, TransactionScope.End) in
             var index = 0
             while index < records.count {
                 let batch = records[index..<min(index + size, records.count)]
@@ -106,8 +155,10 @@ public enum CSVImporter {
         guard outcome.isAtomic else {
             return Result(insertedRows: failed.records.startIndex, failure: Failure(failed.records, failed.error))
         }
+        // A replay finds the line the server refuses; no line caused this.
+        if case .databaseChanged? = failed.error as? DriverError { throw failed.error }
         if failed.error.isCancellation { throw failed.error }
-        let failure = try await pinpoint(failed, insertSQL: insertSQL, on: session)
+        let failure = try await pinpoint(failed, insertSQL: insertSQL, on: session, options: options)
         return Result(insertedRows: 0, failure: failure)
     }
 
@@ -122,11 +173,12 @@ public enum CSVImporter {
     /// Throws only `OpenTransactionLost`, since the replay can then have cost
     /// the user more than the import.
     private static func pinpoint(
-        _ batch: FailedBatch, insertSQL: @Sendable (ArraySlice<CSVParser.Record>) -> String, on session: Session
+        _ batch: FailedBatch, insertSQL: @Sendable (ArraySlice<CSVParser.Record>) -> String, on session: Session,
+        options: TransactionScope.Options
     ) async throws -> Failure {
         var found: Failure?
         do {
-            found = try await TransactionScope.run(on: session) { runner -> (Failure?, TransactionScope.End) in
+            found = try await TransactionScope.run(on: session, options: options) { runner -> (Failure?, TransactionScope.End) in
                 for record in batch.records {
                     do {
                         try await runner.run(insertSQL([record]))

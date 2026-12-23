@@ -26,6 +26,7 @@ public struct DetachedTabWindow: View {
         if let viewModel = DetachedWorkspace.shared.viewModel,
            let tab = viewModel.tab(for: tabID) {
             content(tab, viewModel: viewModel)
+                .connectionWaitBanner(viewModel.session)
                 .navigationTitle(tab.title)
                 .frame(minWidth: 640, minHeight: 420)
                 .onDisappear {
@@ -52,6 +53,8 @@ public struct DetachedTabWindow: View {
                 catalog: viewModel.catalog,
                 transaction: viewModel.transaction,
                 onPersist: { viewModel.persistEditor(document) },
+                listedDatabase: viewModel.listedDatabase,
+                onDatabaseMayHaveChanged: { viewModel.refreshAfterDatabaseChange() },
                 availableProfiles: viewModel.profiles,
                 onAttachProfile: { profile in Task { await viewModel.connect(profile: profile) } },
                 onSaveQueryReplay: { sql, durationMS, origin in
@@ -63,7 +66,7 @@ public struct DetachedTabWindow: View {
                 state: state,
                 session: viewModel.session,
                 isProduction: viewModel.isProductionSession,
-                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value) }
+                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) }
             )
             .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .alterTable(let original):
@@ -75,7 +78,7 @@ public struct DetachedTabWindow: View {
                     await viewModel.applyAlteration(original: original, edited: edited)
                 },
                 onClose: {
-                    viewModel.closeDetachedTab("alter:\(original.database ?? "").\(original.name)")
+                    viewModel.closeDetachedTab(WorkspaceTab.alterTable(original).id)
                 },
                 editingExisting: original,
                 alterReview: { edited in

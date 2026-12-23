@@ -138,6 +138,7 @@ public struct ImportSQLSheet: View {
         }
         // A command-line client connects on its own, outside the transaction.
         .openTransactionBanner(options.useCLIIfAvailable && cliClient != nil ? nil : transaction, session: session)
+        .connectionWaitBanner(session)
         .frame(width: 520, height: 400)
         .task {
             let driver = session.config.driver
@@ -315,12 +316,15 @@ public struct ImportSQLSheet: View {
 
         let scope = TransactionScope.Options(
             opensTransaction: options.wrapInTransaction, continueOnError: !options.stopOnError,
-            recordHistory: false, authorization: authorization
+            recordHistory: false, authorization: authorization, work: .script
         )
         // Whether the script ran to its end with everything still in the
         // scope's transaction. A scope that throws after that has rolled the
         // transaction back.
         var endedInTransaction = false
+        // The first COMMIT of the script's own that saved nothing. It follows
+        // the failure that caused it, which is the one the result keeps.
+        var reportedRolledBackCommit = false
         do {
             let outcome = try await TransactionScope.run(on: session, options: scope) { runner -> (Void, TransactionScope.End) in
                 do {
@@ -328,8 +332,14 @@ public struct ImportSQLSheet: View {
                         do {
                             if let failure = try await runner.run(stmt.sql, line: stmt.lineNumber) {
                                 result.failed += 1
-                                if result.errorMessage == nil {
-                                    result.errorMessage = failureMessage(writeFailureMessage(failure.error), line: stmt.lineNumber)
+                                let message = failureMessage(writeFailureMessage(failure.error), line: stmt.lineNumber)
+                                if let first = result.errorMessage {
+                                    if case DriverError.commitRolledBack = failure.error, !reportedRolledBackCommit {
+                                        reportedRolledBackCommit = true
+                                        result.errorMessage = first + "\n" + message
+                                    }
+                                } else {
+                                    result.errorMessage = message
                                 }
                                 report(result)
                             } else {

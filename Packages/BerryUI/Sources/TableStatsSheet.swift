@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDriverKit
 import SwiftUI
 
@@ -5,6 +6,7 @@ import SwiftUI
 /// object, best-effort per driver (any field the DBMS doesn't expose shows
 /// "—", never a fake value — see each Introspector.tableStats).
 struct TableStatsSheet: View {
+    let session: Session?
     let object: SchemaObject
     let load: () async -> TableStats?
 
@@ -26,6 +28,7 @@ struct TableStatsSheet: View {
             Divider()
             content
         }
+        .connectionWaitBanner(session)
         // Generous fixed frame, not sized to intrinsic content: .formStyle(.grouped)
         // is backed by a scrollable List on macOS, so a tight frame made it clip
         // and scroll instead of showing all 4 rows at once (window and layout rules).

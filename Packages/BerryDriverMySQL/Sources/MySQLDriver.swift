@@ -149,6 +149,20 @@ public struct MySQLDialect: SQLDialect {
         return "KILL \(id)"
     }
 
+    /// Nil without a schema, which the server would then take from the
+    /// session's current database. Trigger names are unique in a schema, so
+    /// `DROP TRIGGER` takes no table
+    /// (https://dev.mysql.com/doc/refman/8.4/en/drop-trigger.html). Nil for
+    /// an index, which `DROP INDEX` finds only with its table
+    /// (https://dev.mysql.com/doc/refman/8.4/en/drop-index.html).
+    public func dropObjectSQL(kind: SchemaObjectKind, ref: TableRef) -> String? {
+        guard ref.database != nil else { return nil }
+        switch kind {
+        case .table, .view, .function, .procedure, .trigger: return dropStatement(kind: kind, ref: ref)
+        case .index: return nil
+        }
+    }
+
     // MARK: User management
     //
     // An account is `user`@`host`, see `quotedUserAt`. `host` defaults to
@@ -189,6 +203,14 @@ public struct MySQLDialect: SQLDialect {
 
     public func dropUserSQL(username: String, host: String?) -> String? {
         "DROP USER \(quotedUserAt(username, host))"
+    }
+
+    /// Privileges both servers of this dialect accept in `GRANT ... ON db.*`:
+    /// MySQL (https://dev.mysql.com/doc/refman/8.4/en/grant.html#grant-privileges)
+    /// and MariaDB (https://mariadb.com/kb/en/grant/). Neither has CONNECT.
+    public func grantOptions() -> [GrantOption] {
+        ["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER", "INDEX", "ALL PRIVILEGES"]
+            .map { GrantOption($0, scope: .database) }
     }
 
     public func grantSQL(privilege: String, on target: String, to username: String, host: String?) -> String? {

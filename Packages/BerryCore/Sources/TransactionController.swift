@@ -34,8 +34,12 @@ public final class TransactionController {
     /// When false, the editor opens a transaction before the next run and
     /// holds it until the user commits or rolls back.
     public var autoCommit = true
-    /// Last BEGIN/COMMIT/ROLLBACK failure, surfaced by the editor toolbar.
+    /// Last BEGIN/COMMIT/ROLLBACK failure, surfaced by the editor toolbar. It
+    /// goes once a statement typed in the editor opens or ends a transaction
+    /// after it, since it would read as being about that one.
     public private(set) var lastError: String?
+    /// `isActive` as the failure in `lastError` left it.
+    @ObservationIgnored private var wasActiveAtFailure = false
 
     /// A grid apply, a designer or an import runs inside the open transaction
     /// now, so it must not be ended until that is done.
@@ -44,8 +48,10 @@ public final class TransactionController {
         return sessionID.map(tracker.isTransactionJoined(for:)) ?? false
     }
 
-    /// Called after `rollback` undid what the transaction had changed, for
-    /// what still shows it.
+    /// Called once what the user's transaction had changed is undone, for what
+    /// still shows it: after `rollback`, and after the server undid it on its
+    /// own, whichever statement it answered that way. It can be called more
+    /// than once for one transaction.
     @ObservationIgnored public var onRollback: (() -> Void)?
 
     private var sessionID: UUID?
@@ -62,19 +68,41 @@ public final class TransactionController {
     private func follow(_ session: Session) {
         guard sessionID != session.id else { return }
         sessionID = session.id
-        observation = tracker.observe(sessionID: session.id) { [weak self] in
-            Task { @MainActor in self?.changes += 1 }
+        observation = tracker.observe(sessionID: session.id) { [weak self] change in
+            Task { @MainActor in
+                switch change {
+                case .transaction: self?.transactionChanged()
+                case .undone: self?.onRollback?()
+                }
+            }
         }
+    }
+
+    /// The change that a failed statement made itself can arrive after its
+    /// failure is in `lastError`, so only a state other than the one it left
+    /// takes the failure away.
+    private func transactionChanged() {
+        changes += 1
+        if lastError != nil, isActive != wasActiveAtFailure { lastError = nil }
     }
 
     /// Opens a transaction if manual mode is on and none is open yet.
     /// Returns true when it is safe to proceed with the run.
+    ///
+    /// Two editors can wait here for the same scope, so whether a transaction
+    /// is open is read once this has the connection: a second BEGIN would
+    /// commit the first editor's work on MySQL
+    /// (https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html).
     @discardableResult
     public func beginIfNeeded(session: Session) async -> Bool {
         // Without transactions each statement stands on its own whatever the
         // mode, so there is nothing to open before the run.
         guard !autoCommit, session.supportsTransactions else { return true }
         follow(session)
+        return await alone(on: session) { await self.beginUnlessOpen(session: session) }
+    }
+
+    private func beginUnlessOpen(session: Session) async -> Bool {
         if isActive {
             // An earlier run can have ended the transaction on the server,
             // through an error or a COMMIT typed in the editor; without a
@@ -95,14 +123,23 @@ public final class TransactionController {
     @discardableResult
     public func begin(session: Session) async -> Bool {
         follow(session)
-        guard await run(\.begin, session: session) else { return false }
-        if isActive { tracker.setTransactionOrigin(.manual, sessionID: session.id) }
-        return true
+        // A scope must not start before the transaction is marked as the
+        // user's.
+        return await alone(on: session) {
+            guard await self.run(\.begin, session: session) else { return false }
+            if self.isActive { self.tracker.setTransactionOrigin(.manual, sessionID: session.id) }
+            return true
+        }
     }
 
-    /// Returns false when COMMIT failed. `lastError` keeps the failure even
-    /// when the server reports that the transaction already ended, since its
-    /// work may have been rolled back rather than committed.
+    /// Refused while a scope runs or waits: a user who presses Commit cannot
+    /// know yet what it will have changed, and COMMIT would take away the
+    /// savepoint it runs behind.
+    ///
+    /// Returns false when COMMIT failed or the server rolled the transaction
+    /// back instead (`DriverError.commitRolledBack`). `lastError` keeps the
+    /// failure even when the server reports that the transaction already
+    /// ended, since its work may have been rolled back rather than committed.
     @discardableResult
     public func commit(session: Session) async -> Bool {
         follow(session)
@@ -112,15 +149,25 @@ public final class TransactionController {
         // it open to be retried, as SQLite's does with SQLITE_BUSY
         // (https://www.sqlite.org/lang_transaction.html). Rollback then ends
         // one the server dropped.
-        return await run(\.commit, session: session)
+        return await alone(on: session, refusingBehindChanges: true) { await self.run(\.commit, session: session) }
     }
 
+    /// Refused while a scope runs or waits, as `commit` is.
+    ///
     /// Returns false when ROLLBACK failed, with the failure in `lastError`,
     /// even when the transaction is taken as ended.
     @discardableResult
     public func rollback(session: Session) async -> Bool {
         follow(session)
         guard isActive else { return true }
+        let rolledBack = await alone(on: session, refusingBehindChanges: true) {
+            await self.rollBackOpenTransaction(session: session)
+        }
+        if rolledBack { onRollback?() }
+        return rolledBack
+    }
+
+    private func rollBackOpenTransaction(session: Session) async -> Bool {
         guard await run(\.rollback, session: session) else {
             // A server that reports its state has already corrected the
             // tracker. SQL Server reaches this once an error aborted the
@@ -135,11 +182,25 @@ public final class TransactionController {
             // read on another connection held back for it.
             if await session.serverTransactionState() == .unknown {
                 tracker.recordServerTransactionState(.none, sessionID: session.id)
+                wasActiveAtFailure = false
             }
             return false
         }
-        onRollback?()
         return true
+    }
+
+    /// Runs `body` with the connection to itself. False, with the reason in
+    /// `lastError`, when it did not get it.
+    private func alone(
+        on session: Session, refusingBehindChanges: Bool = false, _ body: () async -> Bool
+    ) async -> Bool {
+        do {
+            return try await session.alone(for: .transactionControl, refusingBehindChanges: refusingBehindChanges, body)
+        } catch {
+            lastError = error.localizedDescription
+            wasActiveAtFailure = isActive
+            return false
+        }
     }
 
     /// Turning auto-commit back ON while a transaction is open commits it,
@@ -158,6 +219,7 @@ public final class TransactionController {
     private func run(_ statement: KeyPath<TransactionDialect, String?>, session: Session) async -> Bool {
         guard session.supportsTransactions, let sql = session.dialect.transactions[keyPath: statement] else {
             lastError = DriverError.unsupported("\(session.driverDisplayName) has no transactions").localizedDescription
+            wasActiveAtFailure = isActive
             return false
         }
         let buffer = ResultBuffer()
@@ -165,6 +227,7 @@ public final class TransactionController {
         await buffer.waitUntilFinished()
         if case .failed(let message) = buffer.state {
             lastError = message
+            wasActiveAtFailure = isActive
             return false
         }
         lastError = nil

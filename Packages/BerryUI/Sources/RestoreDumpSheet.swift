@@ -140,6 +140,7 @@ public struct RestoreDumpSheet: View {
             }
             .padding(12)
         }
+        .connectionWaitBanner(session)
         .frame(width: 540, height: restoreLog == nil ? 380 : 520)
     }
 

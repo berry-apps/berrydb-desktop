@@ -26,6 +26,10 @@ extension Session {
 /// runs inside it behind a savepoint, sends no COMMIT and no ROLLBACK of its
 /// own, and what it ran becomes permanent only when the user commits.
 ///
+/// Such a scope has the session's connection to itself from its first
+/// statement to its last (`SessionGate`). It waits for what runs there now,
+/// and everything that comes later waits for it.
+///
 /// A scope promises no more than the engine keeps. On an engine without
 /// transactions, or for schema changes on one that commits each of them, it
 /// opens none and `Outcome.isAtomic` is false.
@@ -39,7 +43,8 @@ public enum TransactionScope {
         /// Opens a transaction around the run where the engine has them, or
         /// joins the one that is open.
         /// Off, each statement stands on its own and may itself control
-        /// transactions, as in a script imported without wrapping.
+        /// transactions, as in a script imported without wrapping. Other work
+        /// can then run between two of them.
         public var opensTransaction: Bool
         /// The statements are schema changes. On an engine where those
         /// commit the open transaction none is opened, since its rollback
@@ -51,20 +56,28 @@ public enum TransactionScope {
         public var continueOnError: Bool
         public var recordHistory: Bool
         /// Covers the statements that need approval; nil asks for each one.
+        ///
+        /// A statement of a script that this does not cover is asked about
+        /// while the transaction is open, and the connection stays taken
+        /// until the answer: what ran meanwhile would be part of the script's
+        /// transaction.
         public var authorization: WriteAuthorization?
+        /// What others are told they wait for.
+        public var work: SessionWork
         /// Joins an open transaction and opens none, for a statement that
         /// needs no transaction but must not break the user's.
         var joinsOnly = false
 
         public init(
             opensTransaction: Bool = true, changesSchema: Bool = false, continueOnError: Bool = false,
-            recordHistory: Bool = true, authorization: WriteAuthorization? = nil
+            recordHistory: Bool = true, authorization: WriteAuthorization? = nil, work: SessionWork = .edits
         ) {
             self.opensTransaction = opensTransaction
             self.changesSchema = changesSchema
             self.continueOnError = continueOnError
             self.recordHistory = recordHistory
             self.authorization = authorization
+            self.work = work
         }
     }
 
@@ -93,10 +106,15 @@ public enum TransactionScope {
     /// releasing the scope's savepoint and rolling back to it. Throws
     /// `OpenTransactionRefusal` before anything runs when that transaction
     /// cannot be joined, and `OpenTransactionLost` when an error ended it.
+    /// Throws what `Session.enter` does when the scope's turn never comes;
+    /// then nothing was sent either.
+    ///
+    /// A scope started inside `body` on the same session runs inside this
+    /// one. Two of them must not run at the same time.
     ///
     /// Throws `TransactionRolledBackOnCommit` when `body` asks to commit
-    /// after a statement failed without being undone. PostgreSQL answers
-    /// such a COMMIT with a rollback and no error (checked on a server by
+    /// after a statement failed without being undone. PostgreSQL rolls back
+    /// at such a COMMIT (checked on a server by
     /// `PostgresScriptImportTests`), and the other engines would save the
     /// run without the failed statement, so every engine is rolled back
     /// alike. Inside a transaction that was already open the failure itself is
@@ -105,12 +123,18 @@ public enum TransactionScope {
         on session: Session, options: Options = Options(), isolation: isolated (any Actor)? = #isolation,
         _ body: (TransactionScopeRunner) async throws -> (Value, End)
     ) async throws -> Outcome<Value> {
-        let runner = TransactionScopeRunner(session: session, options: options)
+        let hold = options.opensTransaction ? try await session.enter(options.work, alone: true) : nil
+        defer { hold?.leave() }
+        let held = SessionGate.held + [hold].compactMap(\.self)
+        let runner = TransactionScopeRunner(session: session, options: options, held: held)
         try await runner.open()
         let value: Value
         let end: End
         do {
-            (value, end) = try await body(runner)
+            (value, end) = try await SessionGate.$held.withValue(held) {
+                _ = isolation
+                return try await body(runner)
+            }
             // A cancelled caller's stream ends early without an error, so the
             // body can take half a script for the whole of it.
             if end == .commit { try Task.checkCancellation() }
@@ -133,13 +157,24 @@ public enum TransactionScope {
     /// It runs inside the scope because it may read from the same connection:
     /// on PostgreSQL a read that fails leaves an open transaction only able
     /// to roll back, unless a savepoint is there to return to.
+    ///
+    /// With `joinsOnly` the statements run inside a transaction that is
+    /// already open, and otherwise each on its own.
+    ///
+    /// Without an `authorization` they are asked about as one request, before
+    /// the run waits for its turn.
     @discardableResult
     public static func run(
-        _ statements: [String], on session: Session, changesSchema: Bool = false,
+        _ statements: [String], on session: Session, changesSchema: Bool = false, joinsOnly: Bool = false,
         authorization: WriteAuthorization? = nil, check: (@Sendable () async throws -> Void)? = nil,
         onSaved: (@Sendable (Int) async -> Void)? = nil
     ) async throws -> Int {
-        let options = Options(changesSchema: changesSchema, authorization: authorization)
+        let approval = try await QueryService.authorization(for: statements, on: session, given: authorization)
+        defer { if authorization == nil { approval.finish() } }
+        var options = Options(
+            changesSchema: changesSchema, authorization: approval, work: changesSchema ? .schemaChange : .edits
+        )
+        options.joinsOnly = joinsOnly
         let outcome = try await run(on: session, options: options) { runner -> ((any Error)?, End) in
             try await check?()
             for (index, sql) in statements.enumerated() {
@@ -176,7 +211,7 @@ public enum TransactionScope {
         _ sql: String, on session: Session, authorization: WriteAuthorization? = nil
     ) -> (events: AsyncThrowingStream<ResultEvent, Error>, run: Task<Void, Never>) {
         let (events, continuation) = AsyncThrowingStream<ResultEvent, Error>.makeStream()
-        var options = Options(authorization: authorization)
+        var options = Options(authorization: authorization, work: .explain)
         options.joinsOnly = true
         let work = Task { [options] in
             do {
@@ -216,11 +251,19 @@ public actor TransactionScopeRunner {
     private static let savepoint = "berrydb_stmt"
 
     private let session: Session
+    /// For the scope's own statements. They must run wherever a statement of
+    /// the body has left the connection, or its transaction would stay open.
+    private let ownSession: Session
     private let options: TransactionScope.Options
+    /// The turns on a connection the scope works in, its own included. Its
+    /// statements must not wait for the turn it has.
+    private let held: [SessionGate.Hold]
     private var phase = Phase.alone
     /// The savepoint the scope runs behind when a transaction was already
     /// open. That transaction is not the scope's to end.
     private var joinedAt: String?
+    /// A scope around this one had joined that transaction before.
+    private var wasJoined = false
     private var given = 0
     private var succeeded = 0
     private var failureCount = 0
@@ -229,9 +272,11 @@ public actor TransactionScopeRunner {
     private var transactions: TransactionDialect { session.dialect.transactions }
     private var tracker: SessionStateTracker { .shared }
 
-    init(session: Session, options: TransactionScope.Options) {
+    init(session: Session, options: TransactionScope.Options, held: [SessionGate.Hold]) {
         self.session = session
+        self.ownSession = session.unbound
         self.options = options
+        self.held = held
     }
 
     /// Whether what ran so far can still be undone together.
@@ -287,6 +332,7 @@ public actor TransactionScopeRunner {
             guard try await joinsOpenTransaction() else { return }
             if found == .open, let set = transactions.savepoint(savepoint) { try await sendOwn(set) }
             joinedAt = savepoint
+            wasJoined = tracker.isTransactionJoined(for: session.id)
             tracker.setTransactionJoined(true, sessionID: session.id)
             phase = .open
             return
@@ -367,14 +413,17 @@ public actor TransactionScopeRunner {
         let commitsAtSchemaChange = options.changesSchema && transactions.ddl == .implicitCommit
         // MySQL answers the probe with whether a transaction is open, not
         // with whose it is, and says nothing when a later statement ends it.
-        // Only the app's own is known to be one the user is deciding on. With
-        // autocommit off every statement waits for a COMMIT anyway.
-        let isKnown = transactions.savepointOutsideTransaction != .forgotten
-            || tracker.openTransactionOrigin(for: session.id) == .manual
+        // Only the app's own is known to be one the user is deciding on, or
+        // that of the scope around this one. With autocommit off every
+        // statement waits for a COMMIT anyway.
+        let isKnown = switch tracker.openTransactionOrigin(for: session.id) {
+        case .manual, .scope: true
+        case .statement, nil: transactions.savepointOutsideTransaction != .forgotten
+        }
         guard !isKnown || commitsAtSchemaChange else { return true }
         let isAutocommitOff = await isAutocommitOff()
         if !isKnown, !isAutocommitOff {
-            if options.joinsOnly { return false }
+            if options.joinsOnly, !commitsAtSchemaChange { return false }
             throw OpenTransactionRefusal.openedElsewhere
         }
         if commitsAtSchemaChange {
@@ -391,9 +440,12 @@ public actor TransactionScopeRunner {
 
     func finish(_ end: TransactionScope.End) async throws {
         if let joinedAt {
-            defer { tracker.setTransactionJoined(false, sessionID: session.id) }
+            defer { tracker.setTransactionJoined(wasJoined, sessionID: session.id) }
             return try await leaveOpenTransaction(end, savepoint: joinedAt)
         }
+        // Without a transaction of its own, one that is open now is another
+        // scope's.
+        if case .alone = phase { return }
         defer { tracker.endScopeOrigin(sessionID: session.id) }
         switch (phase, end) {
         case (.alone, _), (.committedByServer, .rollback), (.ended, _):
@@ -421,6 +473,9 @@ public actor TransactionScopeRunner {
             guard let commit = transactions.commit else { return }
             do {
                 try await sendOwn(commit, recordHistory: options.recordHistory)
+            } catch DriverError.commitRolledBack {
+                phase = .ended(committed: false)
+                throw DriverError.commitRolledBack
             } catch {
                 // A refused COMMIT leaves SQLite's transaction open
                 // (https://www.sqlite.org/lang_transaction.html).
@@ -435,7 +490,7 @@ public actor TransactionScopeRunner {
     /// what the caller is told.
     func abandon(after error: any Error) async -> any Error {
         if let joinedAt {
-            defer { tracker.setTransactionJoined(false, sessionID: session.id) }
+            defer { tracker.setTransactionJoined(wasJoined, sessionID: session.id) }
             do {
                 try await undoInOpenTransaction(savepoint: joinedAt, after: error)
                 return error
@@ -443,6 +498,7 @@ public actor TransactionScopeRunner {
                 return error
             }
         }
+        if case .alone = phase { return error }
         defer { tracker.endScopeOrigin(sessionID: session.id) }
         switch phase {
         case .alone, .committedByServer, .ended: break
@@ -496,6 +552,7 @@ public actor TransactionScopeRunner {
                 try await sendOwn(rollback, recordHistory: options.recordHistory)
             }
             await recordLostTransaction()
+            tracker.announceUndone(sessionID: session.id)
             throw OpenTransactionLost(cause: reported)
         }
         guard let undo = transactions.rollbackToSavepoint(savepoint) else { return }
@@ -504,6 +561,7 @@ public actor TransactionScopeRunner {
             if let release = transactions.releaseSavepoint(savepoint) { try await sendOwn(release) }
         } catch {
             guard await recordLostTransaction(), !error.isLostConnection else { throw error }
+            tracker.announceUndone(sessionID: session.id)
             throw OpenTransactionLost(cause: reported ?? error)
         }
     }
@@ -689,9 +747,7 @@ public actor TransactionScopeRunner {
     // MARK: Sending
 
     private func send(_ sql: String, onEvent: @Sendable (ResultEvent) -> Void) async throws {
-        let events = QueryService.execute(
-            sql, on: session, autoLimit: nil, recordHistory: options.recordHistory, authorization: options.authorization
-        )
+        let events = execute(sql, on: session, recordHistory: options.recordHistory, authorization: options.authorization)
         for try await event in events { onEvent(event) }
         // The stream of a cancelled task ends without an error, whether or
         // not the statement ran.
@@ -713,21 +769,31 @@ public actor TransactionScopeRunner {
     /// open on the session's connection. Only the statements that open and
     /// end the transaction go to history; savepoints are not the user's.
     private func sendOwn(_ sql: String, recordHistory: Bool = false) async throws {
-        let session = session
-        try await Task {
-            for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: recordHistory) {}
-        }.value
+        let events = execute(sql, on: ownSession, recordHistory: recordHistory)
+        try await Task { for try await _ in events {} }.value
+    }
+
+    /// `QueryService.execute` within the scope's turn. The runner's methods
+    /// are not called from tasks that have it, unlike its body.
+    private func execute(
+        _ sql: String, on session: Session, recordHistory: Bool, authorization: WriteAuthorization? = nil
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        SessionGate.$held.withValue(held) {
+            QueryService.execute(
+                sql, on: session, autoLimit: nil, recordHistory: recordHistory, authorization: authorization
+            )
+        }
     }
 
     /// The number a query of the dialect answers, or nil when the engine has
     /// no such query or it gave none.
     private func number(_ query: String?) async -> Int64? {
         guard let query else { return nil }
-        let session = session
+        let events = execute(query, on: ownSession, recordHistory: false)
         return await Task { () -> Int64? in
             var number: Int64?
             do {
-                for try await event in QueryService.execute(query, on: session, autoLimit: nil, recordHistory: false) {
+                for try await event in events {
                     if case .rows(let rows) = event, case .int(let value)? = rows.first?.first { number = value }
                 }
             } catch {

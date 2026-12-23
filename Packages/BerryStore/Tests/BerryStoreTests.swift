@@ -77,6 +77,17 @@ struct BerryStoreTests {
         #expect(config.mongoReplicaSet == "berryrs")
     }
 
+    @Test func persistsMongoSignInFields() throws {
+        let store = try makeStore()
+        try store.save(ConnectionProfile(
+            driverID: "mongodb", name: "Named", host: "seed0", port: 27017,
+            mongoAuthMechanism: "SCRAM-SHA-1", mongoAppName: "@account@"
+        ))
+        let config = try #require(try store.allProfiles().first).makeConfig(password: nil)
+        #expect(config.mongoAuthMechanism == "SCRAM-SHA-1")
+        #expect(config.mongoAppName == "@account@")
+    }
+
     @Test func mongoReplicaSetFieldsAreNilForOtherDrivers() throws {
         // Only Mongo reads additionalHosts/mongoReplicaSet into the runtime
         // config — every other driver must stay unaffected even if the
@@ -87,12 +98,16 @@ struct BerryStoreTests {
             driverID: "postgres", name: "PG",
             host: "localhost", port: 5432,
             mongoAdditionalHosts: "seed1:27017",
-            mongoReplicaSet: "berryrs"
+            mongoReplicaSet: "berryrs",
+            mongoAuthMechanism: "SCRAM-SHA-1",
+            mongoAppName: "shop"
         )
         try store.save(profile)
         let config = try #require(try store.allProfiles().first).makeConfig(password: nil)
         #expect(config.additionalHosts == nil)
         #expect(config.mongoReplicaSet == nil)
+        #expect(config.mongoAuthMechanism == nil)
+        #expect(config.mongoAppName == nil)
     }
 
     @Test func blankMongoAdditionalHostsBecomesNilInConfig() throws {
