@@ -1,12 +1,15 @@
 import CoreGraphics
 
 /// What a text on a card is, which decides its font.
-public enum DiagramTextRole: Sendable, Hashable {
+public enum DiagramTextRole: Sendable, Hashable, CaseIterable {
     case tableName
     case schemaName
     case columnName
     case primaryKeyName
     case columnType
+    /// The line below the columns of a card, and the title of the tables
+    /// without a relationship.
+    case footnote
 }
 
 /// Measures text for the layout. The app measures with the fonts it draws

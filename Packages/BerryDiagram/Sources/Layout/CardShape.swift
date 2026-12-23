@@ -27,9 +27,9 @@ struct CardShape: Sendable, Equatable {
     /// that takes part in a key.
     static let columnLimit = 40
     private static let widths = 160...320
-    private static let margin = 12
-    private static let symbolWidth = 18
-    private static let typeGap = 12
+    static let margin = 12
+    static let symbolWidth = 18
+    static let typeGap = 12
 
     /// Indexes into the table's columns, in the table's order.
     let columns: [Int]

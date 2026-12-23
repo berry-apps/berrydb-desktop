@@ -18,6 +18,10 @@ struct DiagramSample: Sendable, CustomTestStringConvertible {
         details = tables.map(\.detail)
         constraints = tables.flatMap(\.constraints)
     }
+
+    init(_ name: String, details: [TableDetail], constraints: [ForeignKeyConstraint]) {
+        (self.name, self.details, self.constraints) = (name, details, constraints)
+    }
 }
 
 /// A table in short: `id*` is a column of the primary key, `x!` a unique
@@ -33,11 +37,18 @@ struct SampleTable: Sendable {
     let detail: TableDetail
     let constraints: [ForeignKeyConstraint]
 
+    /// As in the sample database of the app.
+    private static func type(of column: String) -> String {
+        if ["quantity", "rating", "lead_time_days"].contains(column) { return "INTEGER" }
+        if ["price", "unit_price", "unit_cost", "amount"].contains(column) { return "REAL" }
+        return column == "id" || column.hasSuffix("_id") ? "INTEGER" : "TEXT"
+    }
+
     init(_ name: String, _ columns: [String], unique: [[String]] = [], keys: [Key] = []) {
         let infos = columns.map { text in
             let column = String(text.prefix { !"*!?".contains($0) })
             return ColumnInfo(
-                name: column, declaredType: column == "id" || column.hasSuffix("_id") ? "INTEGER" : "TEXT",
+                name: column, declaredType: Self.type(of: column),
                 isNullable: text.contains("?"), defaultValue: nil, isPrimaryKey: text.contains("*")
             )
         }
