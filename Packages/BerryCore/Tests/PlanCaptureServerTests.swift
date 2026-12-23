@@ -63,6 +63,36 @@ struct PlanCaptureServerTests {
         }
     }
 
+    /// The same plans, on a connection apart from the user's. MySQL and
+    /// MariaDB plan a write on another one than a read.
+    @Test(arguments: explainServers)
+    func aPlanOnItsOwnConnectionRunsNothing(server: TestServer) async throws {
+        try await withSession(on: server) { session, table in
+            let router = PlanRouter()
+            var failure: (any Error)?
+            do {
+                for sql in [
+                    "SELECT * FROM \(table)", "DELETE FROM \(table) WHERE id = 1", "UPDATE \(table) SET id = 2",
+                    "INSERT INTO \(table) VALUES (3)", "SELECT * FROM \(table) FOR UPDATE",
+                ] {
+                    let steps = try QueryService.planSteps(for: sql, on: session)
+                    #expect(try router.place(for: steps, on: session) != .ownConnection, "\(sql)")
+                    let plan = try await router.capture(steps, on: session)
+                    let own = try await QueryService.capturePlan(steps, on: session)
+                    #expect(!plan.rows.isEmpty, "\(sql)")
+                    #expect(plan.columns.map(\.name) == own.columns.map(\.name), "\(sql)")
+                }
+                let pools = await (router.readOnly.cachedSessionCount, router.plain.cachedSessionCount)
+                #expect(pools == (1, session.config.driver == .mysql ? 1 : 0))
+                #expect(try await rows("SELECT id FROM \(table)", on: session) == [[.int(1)]])
+            } catch {
+                failure = error
+            }
+            await router.closeAll()
+            if let failure { throw failure }
+        }
+    }
+
     /// The failed plan takes nothing of the user's transaction with it.
     @Test(arguments: explainServers)
     func aPlanThatFailsLeavesTheOpenTransaction(server: TestServer) async throws {
