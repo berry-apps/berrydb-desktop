@@ -75,7 +75,7 @@ struct EditorExplainWriteTests {
         let document = EditorDocument(title: "Plan", text: text)
         document.explain(on: session, presenter: prompter)
         let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(20)
+        let deadline = clock.now + hangLimit
         while document.isRunning, clock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
         #expect(!document.isRunning)
         return (connection.statements.filter { $0.contains("EXPLAIN") }, prompter.asked)
