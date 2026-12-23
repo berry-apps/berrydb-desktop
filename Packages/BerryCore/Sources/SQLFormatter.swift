@@ -40,8 +40,11 @@ public enum SQLFormatter {
             part = selected
         }
         let source = SQLFormatterText(sql, driver: driver)
-        if source.isUnterminated { return .unchanged(.unterminated) }
-        if source.pieces.contains(where: { $0.kind == .punctuation("\\") }) { return .unchanged(.backslash) }
+        if let refusal = source.refusal {
+            // What one engine takes for an open string, another may not.
+            let isShared = engines(for: driver).allSatisfy { SQLFormatterText(sql, driver: $0).refusal == refusal }
+            return .unchanged(isShared ? refusal : .meaningWouldChange)
+        }
 
         let edits = SQLFormatterLayout(source, driver: driver).edits(within: part)
         let whole = apply(edits, to: sql, within: sql.startIndex..<sql.endIndex)
@@ -63,20 +66,42 @@ public enum SQLFormatter {
         return output
     }
 
+    /// The engines to read a text as. A disconnected editor can hold SQL for
+    /// any of them.
+    private static func engines(for driver: DriverID?) -> [DriverID?] {
+        if let driver { return [driver] }
+        return [nil, .postgres, .mysql, .sqlserver, .sqlite]
+    }
+
     /// Whether every server `driver` may stand for reads `after` as it reads
-    /// `before`. A disconnected editor can hold SQL for any engine.
+    /// `before`.
     static func readsTheSame(_ before: String, _ after: String, driver: DriverID?) -> Bool {
-        var engines: [DriverID?] = [nil, .postgres, .mysql, .sqlserver, .sqlite]
-        if let driver { engines = [driver] }
-        return engines.allSatisfy { engine in
-            let old = SQLFormatterText.readings(before, driver: engine)
-            let new = SQLFormatterText.readings(after, driver: engine)
-            guard let old, let new, old.count == new.count else { return false }
-            // The first reading takes every executable comment as code, the
-            // others are of servers that skip some, whatever these hold.
-            return zip(old, new).allSatisfy { $0.readsTheSame(as: $1, driver: engine) }
-                && zip(old[0].gaps, new[0].gaps).allSatisfy { $0.core.elementsEqual($1.core) }
+        engines(for: driver).allSatisfy { engine in
+            guard readsTheSame(before, after, engine: engine, noBackslashEscapes: false) else { return false }
+            guard engine == .mysql, isWholeWithoutBackslashEscapes(before) else { return true }
+            return readsTheSame(before, after, engine: engine, noBackslashEscapes: true)
         }
+    }
+
+    private static func readsTheSame(_ before: String, _ after: String, engine: DriverID?, noBackslashEscapes: Bool) -> Bool {
+        let old = SQLFormatterText.readings(before, driver: engine, noBackslashEscapes: noBackslashEscapes)
+        let new = SQLFormatterText.readings(after, driver: engine, noBackslashEscapes: noBackslashEscapes)
+        guard let old, let new, old.count == new.count else { return false }
+        // The first reading takes every executable comment as code, the
+        // others are of servers that skip some, whatever these hold.
+        return zip(old, new).allSatisfy { $0.readsTheSame(as: $1, driver: engine) }
+            && zip(old[0].gaps, new[0].gaps).allSatisfy { $0.core.elementsEqual($1.core) }
+    }
+
+    /// Whether a MySQL session under `NO_BACKSLASH_ESCAPES`, where `'C:\'` is
+    /// a whole string, may take `sql`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html#sqlmode_no_backslash_escapes).
+    /// The mode of the session is not known here. A string left open or a
+    /// backslash outside one says the text was not written for that mode:
+    /// `'it\'s'` is not.
+    private static func isWholeWithoutBackslashEscapes(_ sql: String) -> Bool {
+        guard sql.utf8.contains(UInt8(ascii: "\\")) else { return false }
+        return SQLFormatterText(SQLLexer.readings(sql, driver: .mysql, noBackslashEscapes: true).readings[0]).refusal == nil
     }
 }
 
@@ -137,7 +162,8 @@ struct SQLFormatterText {
     let pieces: [Piece]
     /// `gaps[i]` stands before `pieces[i]`; the last one ends the text.
     let gaps: [Gap]
-    let isUnterminated: Bool
+    /// What rules out any layout of the text.
+    let refusal: SQLFormatter.Refusal?
 
     init(_ sql: String, driver: DriverID?) {
         self.init(SQLLexer.lex(sql, driver: driver))
@@ -145,12 +171,12 @@ struct SQLFormatterText {
 
     /// `sql` as each kind of server of an engine reads it; nil when one of
     /// them may read it in a way that is not known.
-    static func readings(_ sql: String, driver: DriverID?) -> [SQLFormatterText]? {
-        let (readings, areProven) = SQLLexer.readings(sql, driver: driver)
+    static func readings(_ sql: String, driver: DriverID?, noBackslashEscapes: Bool) -> [SQLFormatterText]? {
+        let (readings, areProven) = SQLLexer.readings(sql, driver: driver, noBackslashEscapes: noBackslashEscapes)
         return areProven ? readings.map(SQLFormatterText.init) : nil
     }
 
-    private init(_ lexed: SQLLexResult) {
+    init(_ lexed: SQLLexResult) {
         let scalars = lexed.text.unicodeScalars
         var pieces: [Piece] = []
         var gaps: [Gap] = []
@@ -167,7 +193,13 @@ struct SQLFormatterText {
         gaps.append(Gap(scalars[position...]))
         self.pieces = pieces
         self.gaps = gaps
-        isUnterminated = lexed.hazards.contains(.unterminated)
+        if lexed.hazards.contains(.unterminated) {
+            refusal = .unterminated
+        } else if pieces.contains(where: { $0.kind == .punctuation("\\") }) {
+            refusal = .backslash
+        } else {
+            refusal = nil
+        }
     }
 
     /// Only ASCII letters are compared without case: `uppercased()` also makes

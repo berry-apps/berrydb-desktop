@@ -167,9 +167,17 @@ struct SQLFormatterMeaningTests {
         #expect(SQLFormatter.format(paths, driver: .mysql) == .unchanged(.unterminated))
     }
 
-    /// Each engine ends a comment or a name elsewhere, so without a
-    /// connection no layout of these is safe.
-    @Test(arguments: ["select 1 # note\n+ 2", "select [order  by] from t"])
+    /// Here the quote in the comment closes what is left over, so both
+    /// readings are whole, and `  a  b` is a string only in one of them.
+    @Test func leavesStringsAloneThatLookWholeEitherWay() {
+        let path = "select 'C:\\', '  a  b' -- it's"
+        #expect(SQLFormatter.format(path, driver: .mysql) == .unchanged(.meaningWouldChange))
+        #expect(formatted("select 'it\\'s',  a  from t -- its", driver: .mysql) == "SELECT 'it\\'s',\n    a\nFROM t -- its")
+    }
+
+    /// Each engine ends a string, a comment or a name elsewhere, so without
+    /// a connection no layout of these is safe.
+    @Test(arguments: ["select 1 # note\n+ 2", "select [order  by] from t", "select 'it\\'s'  from t", "select [a\\b]  from t"])
     func asksForAnEngineWhereTheyDisagree(_ sql: String) {
         #expect(SQLFormatter.format(sql, driver: nil) == .unchanged(.meaningWouldChange))
     }

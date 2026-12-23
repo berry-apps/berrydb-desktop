@@ -163,11 +163,16 @@ package enum SQLLexer {
     /// sees no strings in it. It ends the comment at the first `*/`, or at a
     /// later one after a `/*`, both inside a string too (checked on servers
     /// by `MySQLSkippedCommentServerTests`).
-    static func readings(_ text: String, driver: DriverID?) -> (readings: [SQLLexResult], areProven: Bool) {
-        let whole = lex(text, driver: driver)
+    ///
+    /// With `noBackslashEscapes`, as a MySQL session under the `sql_mode` of
+    /// that name reads it; the other engines have no such setting.
+    static func readings(
+        _ text: String, driver: DriverID?, noBackslashEscapes: Bool = false
+    ) -> (readings: [SQLLexResult], areProven: Bool) {
+        let whole = lex(text, driver: driver, skipping: [], noBackslashEscapes: noBackslashEscapes)
         guard driver == .mysql else { return ([whole], true) }
         let (skipped, isComplete) = ExecutableComment.skippedSets(of: Set(whole.skippableComments.map(\.opener)))
-        let others = skipped.map { lex(text, driver: driver, skipping: $0) }
+        let others = skipped.map { lex(text, driver: driver, skipping: $0, noBackslashEscapes: noBackslashEscapes) }
         let endsAgree = others.allSatisfy { $0.skippableComments == whole.skippableComments }
         let all = [whole] + others
         let isAmbiguous = all.contains { $0.hazards.contains(.ambiguousExecutableComment) }
@@ -181,8 +186,12 @@ package enum SQLLexer {
         lex(text, driver: driver).reads
     }
 
-    private static func lex(_ text: String, driver: DriverID?, skipping skipped: Set<ExecutableComment>) -> SQLLexResult {
-        var scanner = Scanner(text, rules: LexRules(driver: driver), skipping: skipped)
+    private static func lex(
+        _ text: String, driver: DriverID?, skipping skipped: Set<ExecutableComment>, noBackslashEscapes: Bool = false
+    ) -> SQLLexResult {
+        var rules = LexRules(driver: driver)
+        if noBackslashEscapes { rules.backslashEscapesInStrings = false }
+        var scanner = Scanner(text, rules: rules, skipping: skipped)
         let raw = scanner.scan()
         let statements = assemble(raw, in: text, driver: driver)
         return SQLLexResult(
