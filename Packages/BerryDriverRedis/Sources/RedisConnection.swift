@@ -194,10 +194,9 @@ public actor RedisConnection: KeyValueConnection {
             // HSCAN, not HGETALL (see maxCollectionMembers) — bounded to
             // one page instead of the whole hash.
             let response = try await client.hscan(ValkeyKey(key), cursor: 0, count: Self.maxCollectionMembers)
-            let decoded = Dictionary(uniqueKeysWithValues: try response.members.withValues().map {
-                (String(decoding: $0.field, as: UTF8.self), String(decoding: $0.value, as: UTF8.self))
+            return .hash(try response.members.withValues().map {
+                KeyValueField(name: String(decoding: $0.field, as: UTF8.self), value: String(decoding: $0.value, as: UTF8.self))
             })
-            return .hash(decoded)
         case .list:
             // Bounded range, not `0 -1` — a list can hold millions of
             // entries (e.g. an event log).
@@ -226,9 +225,9 @@ public actor RedisConnection: KeyValueConnection {
             let entries = messages.map { message in
                 KeyValueStreamEntry(
                     id: message.id,
-                    fields: Dictionary(
-                        uniqueKeysWithValues: message.fields.map { ($0.key, String(decoding: $0.value, as: UTF8.self)) }
-                    )
+                    fields: message.fields.map {
+                        KeyValueField(name: $0.key, value: String(decoding: $0.value, as: UTF8.self))
+                    }
                 )
             }
             return .stream(entries)
@@ -245,9 +244,11 @@ public actor RedisConnection: KeyValueConnection {
 
     public func write(_ change: KeyValueChangeSet) async throws {
         switch change {
-        case .set(let key, let value, let ttl):
+        case .create(let key, let value, let ttl):
             let expiration: SET<String>.Expiration? = ttl.map { .seconds(Int($0)) }
-            try await client.set(ValkeyKey(key), value: value, expiration: expiration)
+            let reply = try await client.set(ValkeyKey(key), value: value, condition: .nx, expiration: expiration)
+            // SET with NX answers nil when it did nothing.
+            guard reply != nil else { throw KeyValueWriteError.keyExists(key) }
         case .delete(let key):
             _ = try await client.del(keys: [ValkeyKey(key)])
         case .expire(let key, let ttl):
@@ -261,8 +262,8 @@ public actor RedisConnection: KeyValueConnection {
             case .head: _ = try await client.lpush(ValkeyKey(key), elements: [value])
             case .tail: _ = try await client.rpush(ValkeyKey(key), elements: [value])
             }
-        case .listRemove(let key, let value):
-            _ = try await client.lrem(ValkeyKey(key), count: 0, element: value)
+        case .listRemove(let key, let index, let value):
+            try await removeListElement(at: index, holding: value, from: ValkeyKey(key))
         case .setAdd(let key, let member):
             _ = try await client.sadd(ValkeyKey(key), members: [member])
         case .setRemove(let key, let member):
@@ -273,6 +274,43 @@ public actor RedisConnection: KeyValueConnection {
             _ = try await client.zrem(ValkeyKey(key), members: [member])
         case .streamAdd(let key, let field, let value):
             _ = try await client.xadd(ValkeyKey(key), idSelector: .autoId, data: [.init(field: field, value: value)])
+        }
+    }
+
+    /// No command removes the element at an index, LREM takes a value, and
+    /// equal elements are common. So the element is first set to a mark no
+    /// other element has and the mark is then removed, in one transaction.
+    /// WATCH makes the server drop that transaction when the list changed
+    /// after the element was compared
+    /// (https://redis.io/docs/latest/develop/using-commands/transactions/).
+    private func removeListElement(at index: Int, holding value: String, from key: ValkeyKey) async throws {
+        let mark = "berrydb-removed-\(UUID().uuidString)"
+        try await client.withConnection { connection in
+            try await connection.watch(keys: [key])
+            do {
+                let element = try await connection.lindex(key, index: index)
+                guard element.map({ String(decoding: $0, as: UTF8.self) }) == value else {
+                    throw KeyValueWriteError.listChanged
+                }
+            } catch {
+                // The connection goes back to the pool.
+                try? await connection.unwatch()
+                throw error
+            }
+            do {
+                let (marked, removed) = try await connection.transaction(
+                    LSET(key, index: index, element: mark), LREM(key, count: 1, element: mark)
+                )
+                _ = try marked.get()
+                _ = try removed.get()
+            } catch ValkeyTransactionError.transactionAborted {
+                throw KeyValueWriteError.listChanged
+            } catch ValkeyTransactionError.transactionErrors(let queued, let failure) {
+                // The refused command says more than EXEC, which only answers
+                // that an earlier one failed.
+                for case .failure(let refused) in queued { throw refused }
+                throw failure
+            }
         }
     }
 

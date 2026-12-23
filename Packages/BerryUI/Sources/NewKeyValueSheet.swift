@@ -20,8 +20,16 @@ struct NewKeyValueSheet: View {
     private var change: KeyValueChangeSet? {
         let trimmedKey = key.trimmingCharacters(in: .whitespaces)
         guard !trimmedKey.isEmpty else { return nil }
-        let ttl = ttlText.trimmingCharacters(in: .whitespaces).isEmpty ? nil : TimeInterval(ttlText)
-        return .set(key: trimmedKey, value: value, ttl: ttl)
+        return .create(key: trimmedKey, value: value, ttl: Self.seconds(ttlText))
+    }
+
+    /// Nil for a text that is no number of seconds. `TimeInterval(_:)` also
+    /// reads "nan", "inf" and numbers beyond `Int`, and converting one of
+    /// those with `Int(_:)` stops the app.
+    nonisolated static func seconds(_ text: String) -> TimeInterval? {
+        guard let seconds = TimeInterval(text.trimmingCharacters(in: .whitespaces)),
+              Int(exactly: seconds.rounded(.towardZero)) != nil else { return nil }
+        return seconds
     }
 
     var body: some View {
@@ -72,7 +80,7 @@ struct NewKeyValueSheet: View {
             errorMessage = L("Key cannot be empty")
             return
         }
-        if !ttlText.trimmingCharacters(in: .whitespaces).isEmpty && TimeInterval(ttlText) == nil {
+        if !ttlText.trimmingCharacters(in: .whitespaces).isEmpty && Self.seconds(ttlText) == nil {
             errorMessage = L("TTL must be a number")
             return
         }

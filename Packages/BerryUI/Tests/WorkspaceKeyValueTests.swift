@@ -170,7 +170,7 @@ struct WorkspaceKeyValueTests {
         #expect(session.driverDisplayName == "Redis")
 
         let key = "berry_ui_conf_\(UUID().uuidString.prefix(8))"
-        let writeError = await vm.writeKeyValue(.set(key: key, value: "hello", ttl: nil))
+        let writeError = await vm.writeKeyValue(.create(key: key, value: "hello", ttl: nil))
         #expect(writeError == nil)
 
         var found = false
@@ -213,7 +213,7 @@ struct WorkspaceKeyValueTests {
         #expect(session.isProduction)
 
         let key = "berry_ui_gate_\(UUID().uuidString.prefix(8))"
-        let set = KeyValueChangeSet.set(key: key, value: "hello", ttl: nil)
+        let set = KeyValueChangeSet.create(key: key, value: "hello", ttl: nil)
 
         let declinedSet = GateTestPrompter(.decline)
         #expect(await vm.writeKeyValue(set, presenter: declinedSet) != nil)
@@ -257,7 +257,7 @@ struct WorkspaceKeyValueTests {
         #expect(session.database == 3)
 
         let key = "berry_ui_db_switch_\(UUID().uuidString.prefix(8))"
-        let writeError = await vm.writeKeyValue(.set(key: key, value: "on-db-3", ttl: nil))
+        let writeError = await vm.writeKeyValue(.create(key: key, value: "on-db-3", ttl: nil))
         #expect(writeError == nil)
 
         let switchError = await vm.selectKeyValueDatabase(4)

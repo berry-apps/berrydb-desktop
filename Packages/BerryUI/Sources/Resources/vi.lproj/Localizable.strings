@@ -1398,3 +1398,5 @@
 "The earlier backup stays until the new one is complete, and is then gone." = "Bản backup cũ được giữ cho đến khi bản mới hoàn tất, sau đó sẽ mất.";
 "Replace" = "Thay thế";
 "This backup was made from %@ and cannot be restored into %@." = "Bản backup này được tạo từ %@ nên không khôi phục được vào %@.";
+"A key named “%@” already exists. Choose another name." = "Đã có key tên “%@”. Hãy chọn tên khác.";
+"The list had changed, so nothing was removed. This is how it is now." = "Danh sách đã thay đổi nên chưa xóa gì. Đây là nội dung hiện tại.";

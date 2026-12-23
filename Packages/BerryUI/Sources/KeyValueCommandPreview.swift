@@ -6,8 +6,8 @@ import BerryKeyValueKit
 enum KeyValueCommandPreview {
     static func render(_ change: KeyValueChangeSet) -> String {
         switch change {
-        case .set(let key, let value, let ttl):
-            var command = "SET \(key) \(value)"
+        case .create(let key, let value, let ttl):
+            var command = "SET \(key) \(value) NX"
             if let ttl { command += " EX \(Int(ttl))" }
             return command
         case .delete(let key):
@@ -20,8 +20,15 @@ enum KeyValueCommandPreview {
             return "HDEL \(key) \(field)"
         case .listPush(let key, let value, let end):
             return "\(end == .head ? "LPUSH" : "RPUSH") \(key) \(value)"
-        case .listRemove(let key, let value):
-            return "LREM \(key) 0 \(value)"
+        case .listRemove(let key, let index, let value):
+            // The mark is made up when the commands are sent.
+            return """
+            # \(key)[\(index)] = \(value)
+            MULTI
+            LSET \(key) \(index) <mark>
+            LREM \(key) 1 <mark>
+            EXEC
+            """
         case .setAdd(let key, let member):
             return "SADD \(key) \(member)"
         case .setRemove(let key, let member):

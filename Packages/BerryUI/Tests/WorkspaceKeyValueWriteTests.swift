@@ -10,7 +10,7 @@ import Testing
 /// browser.
 @Suite("Workspace key-value write")
 struct WorkspaceKeyValueWriteTests {
-    private let set = KeyValueChangeSet.set(key: "session:1", value: "ann", ttl: nil)
+    private let set = KeyValueChangeSet.create(key: "session:1", value: "ann", ttl: nil)
 
     @Test func writeGoesThroughGate() async {
         let connection = GateTestKeyValueConnection()
@@ -28,6 +28,27 @@ struct WorkspaceKeyValueWriteTests {
         #expect(error == nil)
         #expect(approved.prompts.count == 1)
         #expect(await connection.writes == [set])
+    }
+
+    /// The reason is a sentence, not the name of a Swift case.
+    @Test func aRefusedWriteSaysWhy() async {
+        let taken = GateTestSessions.keyValue(GateTestKeyValueConnection(failure: .keyExists("session:1")), isProduction: false)
+        #expect(await KeyValueWriteGate.apply(set, on: taken, presenter: nil)
+            == L("A key named “\("session:1")” already exists. Choose another name."))
+        let changed = GateTestSessions.keyValue(GateTestKeyValueConnection(failure: .listChanged), isProduction: false)
+        let remove = KeyValueChangeSet.listRemove(key: "l", index: 0, value: "a")
+        #expect(await KeyValueWriteGate.apply(remove, on: changed, presenter: nil)
+            == L("The list had changed, so nothing was removed. This is how it is now."))
+    }
+
+    /// `Int(_:)` stops the app on the first four.
+    @Test(arguments: ["nan", "inf", "-inf", "1e30", "soon", ""])
+    func aTimeToLiveThatIsNoNumberOfSecondsIsNone(_ text: String) {
+        #expect(NewKeyValueSheet.seconds(text) == nil)
+    }
+
+    @Test func aTimeToLiveIsReadWithoutTheSpacesAroundIt() {
+        #expect(NewKeyValueSheet.seconds(" 60 ") == 60)
     }
 
     /// Deleting a key on production is confirmed by typing the key.

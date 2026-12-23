@@ -1398,3 +1398,5 @@
 "The earlier backup stays until the new one is complete, and is then gone." = "The earlier backup stays until the new one is complete, and is then gone.";
 "Replace" = "Replace";
 "This backup was made from %@ and cannot be restored into %@." = "This backup was made from %@ and cannot be restored into %@.";
+"A key named “%@” already exists. Choose another name." = "A key named “%@” already exists. Choose another name.";
+"The list had changed, so nothing was removed. This is how it is now." = "The list had changed, so nothing was removed. This is how it is now.";

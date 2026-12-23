@@ -318,6 +318,10 @@ enum KeyValueWriteGate {
         do {
             try await write(change, on: session, authorization: authorization)
             return nil
+        } catch KeyValueWriteError.keyExists(let key) {
+            return L("A key named “\(key)” already exists. Choose another name.")
+        } catch KeyValueWriteError.listChanged {
+            return L("The list had changed, so nothing was removed. This is how it is now.")
         } catch {
             return error.localizedDescription
         }
