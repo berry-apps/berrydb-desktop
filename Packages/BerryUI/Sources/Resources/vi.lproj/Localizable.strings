@@ -165,6 +165,7 @@
 "%lld pending change(s)" = "%lld thay đổi chưa áp dụng";
 "Discard" = "Hủy thay đổi";
 "Review & Apply…" = "Xem SQL & Áp dụng…";
+"Read-only: the rows are not from the database the sidebar lists" = "Chỉ đọc: các dòng này không thuộc database mà thanh bên đang liệt kê";
 "Read-only: table has no primary key" = "Chỉ đọc: bảng không có primary key";
 "“%@” is not a valid number for this column" = "“%@” không phải là số hợp lệ cho cột này";
 "SQL Preview" = "Xem trước SQL";

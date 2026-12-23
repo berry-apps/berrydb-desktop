@@ -72,7 +72,7 @@ final class MySQLCancelBox: @unchecked Sendable {
     func countCancel() { lock.withLock { _cancelsSent += 1 } }
 }
 
-public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionIdentifying {
+public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionIdentifying, DatabaseSwitching {
     public nonisolated let id = UUID()
 
     private var connection: MySQLConnection
@@ -96,8 +96,8 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// statement that holds the turn (`StatementTurn`): MySQLNIO queues a
     /// connection's statements of its own accord (`MySQLConnectionHandler`,
     /// 1.10.0), and `KILL QUERY` would end whichever one runs.
-    /// `prepareReadOnly()` takes it too; `ping()`, `queryAll(_:)`,
-    /// `setDatabase(_:)` and the introspector do not. A
+    /// `prepareReadOnly()` and `setDatabase(_:)` take it too; `ping()`,
+    /// `queryAll(_:)` and the introspector do not. A
     /// holder never awaits `execute(_:)` or `executeReadOnly`, because the
     /// turn is not reentrant: the read-only path sends its statement through
     /// `stream`, not `run`.
@@ -115,6 +115,18 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// the first attempt's, so this is how a test tells the two apart.
     private(set) var textProtocolRetries = 0
 
+    private enum CurrentDatabase {
+        case known(String?)
+        /// A statement that may have changed it ran since it was read.
+        case unknown
+    }
+
+    /// The current database, so that a result can say where it was read
+    /// without a round trip for each statement.
+    private var current: CurrentDatabase
+    /// Whether names that differ in case are one database, once read.
+    private var ignoresDatabaseCase: Bool?
+
     static let batchSize = 500
     private static let logger: Logger = {
         var logger = Logger(label: "berrydb.driver.mysql")
@@ -130,6 +142,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// silent server in milliseconds.
     init(config: ConnectionConfig, connectTimeout: Duration) async throws {
         self.config = config
+        self.current = .known(config.database.flatMap { $0.isEmpty ? nil : $0 })
         self.cancelBox = MySQLCancelBox(config: config)
         self.connection = try await Self.makeRawConnection(config, within: connectTimeout)
         await refreshConnectionID()
@@ -419,10 +432,18 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
  // MARK: - Execute
 
     public nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
+        stream(sql, in: nil)
+    }
+
+    public nonisolated func execute(_ sql: String, in database: String) -> AsyncThrowingStream<ResultEvent, Error> {
+        stream(sql, in: database)
+    }
+
+    private nonisolated func stream(_ sql: String, in database: String?) -> AsyncThrowingStream<ResultEvent, Error> {
         AsyncThrowingStream { continuation in
             let statementTurn = StatementTurn()
             let task = Task {
-                await self.run(sql: sql, statementTurn: statementTurn, continuation: continuation)
+                await self.run(sql: sql, in: database, statementTurn: statementTurn, continuation: continuation)
             }
             continuation.onTermination = { termination in
                 guard case .cancelled = termination else { return }
@@ -441,7 +462,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     }
 
     private func run(
-        sql statement: String, statementTurn: StatementTurn,
+        sql statement: String, in database: String?, statementTurn: StatementTurn,
         continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async {
         guard !isClosed else {
@@ -458,9 +479,13 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         }
         defer { statementTurn.end() }
         do {
-            let stats = try await stream(
+            if let database { try await requireDatabase(database) }
+            let lead = Self.leadingWord(of: statement)
+            if !Self.keepsDatabase.contains(lead) { current = .unknown }
+            var stats = try await stream(
                 bounded(statement), owner: statementTurn, clock: clock, started: started, into: continuation
             )
+            if Self.reads.contains(lead) { stats.database = await databaseOfLastStatement() }
             continuation.yield(.complete(stats))
             continuation.finish()
         } catch {
@@ -814,7 +839,11 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// MySQL switches databases with USE — text protocol (statement cannot be prepared).
     public func setDatabase(_ name: String) async throws {
         let quoted = MySQLDialect().quoteIdentifier(name)
+        // Not between a bound statement and the check before it.
+        await turn.take()
+        defer { turn.give() }
         do {
+            current = .unknown
             _ = try await connection.simpleQuery("USE \(quoted)").get()
         } catch {
             throw Self.mapError(error)
@@ -823,6 +852,64 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
 
     public nonisolated var introspector: any Introspector {
         MySQLIntrospector(connection: self)
+    }
+
+    // MARK: - DatabaseSwitching
+
+    public nonisolated var objectNamesCarryDatabase: Bool { true }
+
+    public func currentDatabase() async throws -> String? {
+        guard case .text(let name)? = try await queryAll("SELECT DATABASE()").first?.first else { return nil }
+        return name
+    }
+
+    /// Every read names its database, so none depends on the current one.
+    public nonisolated func introspector(in database: String) -> any Introspector {
+        MySQLIntrospector(connection: self, defaultDatabase: database)
+    }
+
+    /// Database names are compared without case when
+    /// `lower_case_table_names` is not 0
+    /// (https://dev.mysql.com/doc/refman/8.4/en/identifier-case-sensitivity.html),
+    /// and `DATABASE()` can then differ in case from the catalog's name.
+    public func isSameDatabase(_ name: String, _ other: String) async -> Bool {
+        if name == other { return true }
+        guard name.caseInsensitiveCompare(other) == .orderedSame else { return false }
+        if let ignoresDatabaseCase { return ignoresDatabaseCase }
+        guard case .int(let setting)? = try? await queryAll("SELECT @@lower_case_table_names").first?.first else {
+            return false
+        }
+        ignoresDatabaseCase = setting != 0
+        return setting != 0
+    }
+
+    private func requireDatabase(_ database: String) async throws {
+        let name = try await currentDatabase()
+        if let name, await isSameDatabase(name, database) { return }
+        throw DriverError.databaseChanged(expected: database, current: name)
+    }
+
+    /// First words of statements that leave the current database as it is.
+    /// After any other one, USE and DROP DATABASE among them, it is read
+    /// again when a result needs it.
+    private static let keepsDatabase: Set<String> = [
+        "SELECT", "WITH", "TABLE", "SHOW", "EXPLAIN", "INSERT", "UPDATE", "DELETE", "REPLACE",
+        "START", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "CREATE", "ALTER",
+    ]
+    /// First words of statements whose rows can be edited, and the empty
+    /// word of a text that starts with something else, such as a comment.
+    private static let reads: Set<String> = ["SELECT", "WITH", "TABLE", ""]
+
+    private static func leadingWord(of sql: String) -> String {
+        sql.drop(while: \.isWhitespace).prefix(while: \.isLetter).uppercased()
+    }
+
+    /// For a statement that did not change it. Nil when it cannot be read.
+    private func databaseOfLastStatement() async -> String? {
+        if case .known(let name) = current { return name }
+        guard let name = try? await currentDatabase() else { return nil }
+        current = .known(name)
+        return name
     }
 
     public func ping() async -> Bool {
@@ -990,8 +1077,8 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
 /// classifier sends any statement with INTO to the card; what stops the file
 /// is a database account without the FILE privilege.
 ///
-/// `ping()`, `queryAll(_:)`, `setDatabase(_:)` and the introspector do not
-/// take the connection's turn, so a connection prepared with
+/// `ping()`, `queryAll(_:)` and the introspector do not take the
+/// connection's turn, so a connection prepared with
 /// `prepareReadOnly()` runs its statements through
 /// `executeReadOnly(_:timeout:)` or `executeReadOnly(_:parameters:timeout:)`
 /// only: a statement sent another way while a read-only transaction is open

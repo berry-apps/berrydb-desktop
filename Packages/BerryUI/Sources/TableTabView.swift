@@ -73,7 +73,7 @@ struct TableTabView: View {
                             .joined(separator: ";\n") + ";"
                     } : nil
                     return ExportPanel.chooseSQLDestination(
-                        table: TableRef(database: state.object.database, name: state.object.name),
+                        table: state.object.ref,
                         dialect: session.dialect,
                         batchSize: batchSize,
                         ddlHeader: ddlHeader
@@ -191,7 +191,7 @@ struct TableTabView: View {
                     format: format,
                     buffer: state.buffer,
                     rowIndexes: rows,
-                    tableRef: TableRef(database: state.object.database, name: state.object.name),
+                    tableRef: state.object.ref,
                     dialect: session?.dialect
                 )
             },

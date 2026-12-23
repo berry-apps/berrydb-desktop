@@ -5,6 +5,8 @@ import Foundation
 /// In MySQL, database and schema are the same thing.
 public struct MySQLIntrospector: Introspector {
     let connection: MySQLDriverConnection
+    /// Read when a call names none; nil reads the current database.
+    var defaultDatabase: String?
     private let dialect = MySQLDialect()
 
     private static let systemSchemas = ["mysql", "information_schema", "performance_schema", "sys"]
@@ -19,7 +21,7 @@ public struct MySQLIntrospector: Introspector {
     }
 
     public func objects(in database: String?) async throws -> [SchemaObject] {
-        let schemaFilter = database.map { "= \(MySQLStringLiteral.render($0))" } ?? "= DATABASE()"
+        let schemaFilter = (database ?? defaultDatabase).map { "= \(MySQLStringLiteral.render($0))" } ?? "= DATABASE()"
         let tableRows = try await connection.queryAll(
             """
             SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE
@@ -71,7 +73,7 @@ public struct MySQLIntrospector: Introspector {
     }
 
     public func tableDetail(_ ref: TableRef) async throws -> TableDetail {
-        let schemaExpr = ref.database.map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
+        let schemaExpr = (ref.database ?? defaultDatabase).map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
         let table = MySQLStringLiteral.render(ref.name)
 
         let columnRows = try await connection.queryAll(
@@ -139,7 +141,7 @@ public struct MySQLIntrospector: Introspector {
     /// `DATA_LENGTH + INDEX_LENGTH` is on-disk size, `ENGINE` and
     /// `TABLE_COMMENT` are exact.
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
-        let schemaExpr = ref.database.map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
+        let schemaExpr = (ref.database ?? defaultDatabase).map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
         let table = MySQLStringLiteral.render(ref.name)
         let rows = try await connection.queryAll(
             """
@@ -300,8 +302,8 @@ public struct MySQLIntrospector: Introspector {
     public func tableDetails(_ refs: [TableRef]) async throws -> [TableDetail] {
         guard !refs.isEmpty else { return [] }
 
-        var currentSchema: String?
-        if refs.contains(where: { $0.database == nil }),
+        var currentSchema = defaultDatabase
+        if currentSchema == nil, refs.contains(where: { $0.database == nil }),
            case .text(let name)? = try await connection.queryAll("SELECT DATABASE()").first?.first {
             currentSchema = name
         }
@@ -392,6 +394,7 @@ public struct MySQLIntrospector: Introspector {
     private func scopeFilter(_ scope: SchemaScope, schemaColumn column: String) async throws -> String {
         switch scope {
         case .allUserSchemas:
+            if let defaultDatabase { return "\(column) = \(MySQLStringLiteral.render(defaultDatabase))" }
             return try Self.defaultScopeFilter(answer: try await connection.queryAll("SELECT DATABASE()"), schemaColumn: column)
         case .schemas(let names):
             guard !names.isEmpty else { return "FALSE" }

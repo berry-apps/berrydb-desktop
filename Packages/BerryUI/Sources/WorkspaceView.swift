@@ -1779,9 +1779,7 @@ public struct WorkspaceView: View {
             Divider()
             if object.kind == .table {
                 Button(L("Truncate Table…"), role: .destructive) {
-                    guard let session = viewModel.session else { return }
-                    let sql = session.dialect.truncateSQL(TableRef(database: object.database, name: object.name))
-                    viewModel.runDestructiveStatements([sql])
+                    viewModel.truncate(object)
                 }
                 dropButton(L("Drop Table…"), object)
             }
@@ -2587,7 +2585,7 @@ public struct WorkspaceView: View {
                 state: state,
                 session: viewModel.session,
                 isProduction: viewModel.isProductionSession,
-                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value) }
+                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) }
             )
             .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .editor(let document):
@@ -2601,6 +2599,8 @@ public struct WorkspaceView: View {
                 onFocus: { viewModel.focusedGroupID = groupID },
                 onPersist: { viewModel.persistEditor(document) },
                 onRefreshSchema: { viewModel.refreshSchema(harvestReason: .ownDDL) },
+                listedDatabase: viewModel.listedDatabase,
+                onDatabaseMayHaveChanged: { viewModel.refreshAfterDatabaseChange() },
                 availableProfiles: viewModel.profiles,
                 onAttachProfile: { profile in Task { await viewModel.connect(profile: profile) } },
                 onSaveQueryReplay: { sql, durationMS, origin in
@@ -2620,7 +2620,7 @@ public struct WorkspaceView: View {
                     await viewModel.applyAlteration(original: original, edited: edited)
                 },
                 onClose: {
-                    viewModel.closeTab(id: "alter:\(original.database ?? "").\(original.name)", inGroup: groupID)
+                    viewModel.closeTab(id: WorkspaceTab.alterTable(original).id, inGroup: groupID)
                 },
                 editingExisting: original,
                 alterReview: { edited in
@@ -2732,7 +2732,8 @@ public struct WorkspaceView: View {
                 tableNames: viewModel.relationalTableNames,
                 columnsProvider: { await viewModel.columns(ofTableNamed: $0) },
                 driver: viewModel.session?.config.driver ?? .sqlite,
-                availableSchemas: viewModel.availableSchemas
+                availableSchemas: viewModel.availableSchemas,
+                listedDatabase: viewModel.listedDatabase
             )
             .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
         case .importCSV:

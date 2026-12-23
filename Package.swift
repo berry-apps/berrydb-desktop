@@ -789,12 +789,15 @@ let package = Package(
             // BerryDriverDynamoDB: a table tab and an editor result load
             // more rows after the row limit, the dialect without a LIMIT
             // clause being DynamoDB's.
+            // BerryDriverMySQL, BerryDriverSQLServer: what the sidebar, the table
+            // tabs and the designers do after a USE in the editor.
             dependencies: [
                 "TestBrokenPipeGuard",
                 "BerryUI", "BerryCore", "BerryCredentials", "BerryStore", "BerryGraph", "BerryAI", "BerryLicense",
                 "BerryDriverKit", "BerryDriverSQLite", "BerryAppGroup",
                 "BerryDataSourceKit", "BerryDriverMongo", "BerryDriverQdrant", "BerryDriverTestKit",
                 "BerryKeyValueKit", "BerryDriverRedis", "BerryDriverPostgres", "BerryDriverDynamoDB",
+                "BerryDriverMySQL", "BerryDriverSQLServer",
             ],
             path: "Packages/BerryUI/Tests",
             // Fixtures/Mermaid: the diagram sources `MermaidCorpusTests`

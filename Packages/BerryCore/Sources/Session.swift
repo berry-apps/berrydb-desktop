@@ -22,6 +22,35 @@ public struct Session: Sendable, Identifiable {
  /// Whether statements run in this session are logged to history
     /// off when the profile disables it.
     public let recordHistory: Bool
+    /// The database statements and catalog reads of this value are for; nil
+    /// takes the current one. On a mismatch they fail with
+    /// `DriverError.databaseChanged` and are not sent.
+    public private(set) var requiredDatabase: String?
+    /// Called, from any thread, after such a refusal.
+    public var onDatabaseChanged: (@Sendable () -> Void)?
+
+    /// This session bound to `database`, or as it is when nil.
+    public func requiring(database: String?) -> Session {
+        guard let database else { return self }
+        var bound = self
+        bound.requiredDatabase = database
+        return bound
+    }
+
+    /// This session taking any current database, for statements that name no
+    /// object, such as those that end a transaction.
+    var unbound: Session {
+        var session = self
+        session.requiredDatabase = nil
+        return session
+    }
+
+    var introspector: any Introspector {
+        guard let requiredDatabase, let switching = connection as? any DatabaseSwitching else {
+            return connection.introspector
+        }
+        return switching.introspector(in: requiredDatabase)
+    }
 
     public var displayName: String { config.name }
 

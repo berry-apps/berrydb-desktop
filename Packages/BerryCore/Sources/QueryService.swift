@@ -133,6 +133,7 @@ public enum QueryService {
         from file: CSVImporter.SourceFile?, rowCount: Int, into table: TableRef, on session: Session,
         presenter: (any WritePrompter)?
     ) async throws -> WriteAuthorization? {
+        let session = session.requiring(database: table.catalog)
         let policy = policy(for: session)
         let tableName = [table.database, table.name].compactMap { $0 }.joined(separator: ".")
         var estimate: WriteEstimate?
@@ -156,6 +157,7 @@ public enum QueryService {
     /// would otherwise end that transaction (checked on a server by
     /// `PostgresTransactionScopeTests`).
     static func contents(of table: TableRef, on session: Session) async throws -> RowImportEstimate.TableContents {
+        let session = session.requiring(database: table.catalog)
         let sql = session.dialect.selectAll(from: table, limit: nil)
         // A table name can keep the limit from being added, and the read
         // would then return the whole table.
@@ -185,6 +187,7 @@ public enum QueryService {
         orderBy: (column: String, ascending: Bool)? = nil,
         limit: Int = defaultAutoLimit
     ) -> AsyncThrowingStream<ResultEvent, Error> {
+        let session = session.requiring(database: table.catalog)
         let sql = session.dialect.select(
             from: table, whereClause: whereClause, orderBy: orderBy, limit: limit
         )
@@ -200,6 +203,9 @@ public enum QueryService {
     private static func boundedRead(
         _ sql: String, on session: Session, limit: Int?
     ) -> AsyncThrowingStream<ResultEvent, Error> {
+        if let database = session.requiredDatabase, let switching = session.connection as? any DatabaseSwitching {
+            return switching.execute(sql, in: database)
+        }
         guard let limit, session.dialect.limitClause(limit).isEmpty,
               let paged = session.connection as? any PagedReading
         else { return session.connection.execute(sql) }
@@ -322,6 +328,7 @@ public enum QueryService {
                         SessionStateTracker.shared.recordRolledBackCommit(sql, sessionID: sessionID)
                     }
                     await recordServerTransactionState(afterFailure: true)
+                    if case .databaseChanged = error { session.onDatabaseChanged?() }
                     continuation.finish(throwing: error)
                 } catch {
                     report(.failed, error: error.localizedDescription)
