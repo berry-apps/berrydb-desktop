@@ -87,8 +87,8 @@ extension BerryValue {
     /// them. `Date.ISO8601FormatStyle` cuts the fraction off after three
     /// digits instead of rounding it, and most decimal fractions are a little
     /// less as a `Double`: on macOS 27.3 it wrote 0.123 s of a time in 2024
-    /// as `.122`. A `Date` past the year 2106 cannot tell microseconds apart,
-    /// so its fraction is rounded to milliseconds.
+    /// as `.122`. A `Date` after the year 2106 or before 1834 cannot tell
+    /// microseconds apart, so its fraction is rounded to milliseconds.
     private static func timestampText(_ date: Date) -> String {
         let instant = date.timeIntervalSince1970
         guard instant.isFinite else { return date.formatted(wholeSecondFormat) }
