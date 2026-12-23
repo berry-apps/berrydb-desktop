@@ -60,7 +60,8 @@ struct PostgresSaveForReplayTests {
             let stored = try Self.snapshots(of: read, session: session, store: store)
             #expect(stored.map(\.planKind) == [.actual])
             let plan = try #require(stored.first?.planJSON)
-            #expect(plan.contains("Limit") && plan.contains("actual"))
+            #expect(plan.contains("Limit"))
+            #expect(plan.contains("actual"))
 
             let function = "\(table)_hit"
             try await Self.exec(

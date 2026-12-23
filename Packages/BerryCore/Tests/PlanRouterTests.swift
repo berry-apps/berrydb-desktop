@@ -579,15 +579,15 @@ struct PlanAsideTests {
     }
 
     private func isUntouched(_ connection: RecordedConnection) -> Bool {
-        connection.calls.isEmpty && connection.serverTransactionStateReads == 0
-            && connection.transactionStateProbes == 0
+        guard connection.calls.isEmpty else { return false }
+        return connection.serverTransactionStateReads + connection.transactionStateProbes == 0
     }
 
     private func run(_ sql: String, on session: Session) async throws {
         for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {}
     }
 
-    @Test(arguments: [(DriverID.postgres, Self.analyze), (.mysql, "EXPLAIN ANALYZE")])
+    @Test(arguments: [(DriverID.postgres, "EXPLAIN (ANALYZE, BUFFERS)"), (.mysql, "EXPLAIN ANALYZE")])
     func asideMeasuresAReadOnTheReadOnlyConnection(driver: DriverID, prefix: String) async throws {
         let main = recorded(), side = recorded()
         let script = PlanScript(connections: [side])
@@ -659,6 +659,7 @@ struct PlanAsideTests {
     @Test(arguments: [
         ("SELECT 1", false), ("SELECT nextval('s')", true), ("SELECT * FROM t FOR SHARE", true),
         ("WITH d AS (DELETE FROM t RETURNING a) SELECT * FROM d", true), ("SELECT 1 INTO u", true),
+        ("TABLE t", true), ("SELECT f(a := 1)", true),
     ])
     func asideEstimatesWhatIsNotToRunAgain(statement: String, mayMeasure: Bool) async throws {
         let main = recorded(), side = recorded()
