@@ -54,6 +54,25 @@ struct MongoDocumentEditTests {
             == #"{"$set":{"n":{"$numberLong":"5"}}}"#)
     }
 
+    /// Swift compares strings by their meaning and zeros by their value; the
+    /// server stores the difference. Taking these for no change would close
+    /// the sheet as if the document had been saved.
+    @Test(arguments: [
+        ("\"e\u{301}\"", "\"\u{E9}\""), ("0.0", "-0.0"), ("[\"e\u{301}\"]", "[\"\u{E9}\"]"),
+        (#"{"$symbol":"e\u0301"}"#, #"{"$symbol":"\u00e9"}"#),
+    ]) func aChangeOnlyTheStoredBytesShowIsSet(old: String, new: String) throws {
+        let change = try #require(try edit(#"{"_id":1,"v":\#(old)}"#, #"{"_id":1,"v":\#(new)}"#))
+        let value = try ExtendedJSON.text(ExtendedJSON.parse(new))
+        #expect(Array(change.update.utf8) == Array(#"{"$set":{"v":\#(value)}}"#.utf8))
+    }
+
+    @Test func aNameInAnotherUnicodeFormIsAnotherField() throws {
+        let change = try #require(try edit("{\"_id\":1,\"e\u{301}\":1}", "{\"_id\":1,\"\u{E9}\":1}"))
+        #expect(Array(change.update.utf8)
+            == Array("{\"$set\":{\"\u{E9}\":1},\"$unset\":{\"e\u{301}\":\"\"}}".utf8))
+        #expect(change.filter.contains("$exists"))
+    }
+
     /// `$set: {"a.b": 1}` would write into the field `a` instead.
     @Test(arguments: [
         (#"{"_id":1,"a.b":1}"#, #"{"_id":1,"a.b":2}"#),

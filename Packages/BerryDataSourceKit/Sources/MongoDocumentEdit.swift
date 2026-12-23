@@ -28,8 +28,8 @@ public enum MongoDocumentEdit {
         collection: String, opened: BerryDocument, edited: BerryDocument
     ) throws -> DataSourceChangeSet? {
         guard case .object(let before) = opened, case .object(let after) = edited else { return nil }
-        guard edited["_id"] == opened["_id"] else { throw Problem.changedID }
-        guard opened != edited else { return nil }
+        guard isStoredAlike(opened["_id"] ?? .null, edited["_id"] ?? .null) else { throw Problem.changedID }
+        guard !isStoredAlike(opened, edited) else { return nil }
 
         let id = ("_id", opened["_id"] ?? .null)
         guard let changes = Changes(from: before, to: after) else {
@@ -45,8 +45,8 @@ public enum MongoDocumentEdit {
 
         var filter = [id]
         var expected: [BerryDocument] = []
-        for name in changes.topLevelNames {
-            if let value = opened[name] {
+        for (name, value) in changes.topLevel {
+            if let value {
                 expected.append(equal("$" + name, value))
             } else {
                 filter.append((name, .object([("$exists", .bool(false))])))
@@ -69,10 +69,36 @@ public enum MongoDocumentEdit {
         .object([("$eq", .array([.string(expression), literal(value)]))])
     }
 
+    /// Whether the server stores the same for both. `==` says so of more:
+    /// it compares strings by Unicode equivalence, so that an accent typed
+    /// as its own character changes nothing, and `-0.0` with `0.0` by value.
+    private static func isStoredAlike(_ one: BerryDocument, _ other: BerryDocument) -> Bool {
+        switch (one, other) {
+        case let (.string(a), .string(b)):
+            return a.utf8.elementsEqual(b.utf8)
+        case let (.double(a), .double(b)):
+            return a.bitPattern == b.bitPattern || (a.isNaN && b.isNaN)
+        case let (.vector(a), .vector(b)):
+            return a.map(\.bitPattern) == b.map(\.bitPattern)
+        case let (.array(a), .array(b)):
+            return a.count == b.count && zip(a, b).allSatisfy { isStoredAlike($0, $1) }
+        case let (.object(a), .object(b)):
+            return a.count == b.count && zip(a, b).allSatisfy { old, new in
+                old.0.utf8.elementsEqual(new.0.utf8) && isStoredAlike(old.1, new.1)
+            }
+        case (.bson, .bson):
+            return one == other && ExtendedJSON.text(one).utf8.elementsEqual(ExtendedJSON.text(other).utf8)
+        default:
+            return one == other
+        }
+    }
+
     private struct Changes {
         var set: [(String, BerryDocument)] = []
         var unset: [(String, BerryDocument)] = []
-        var topLevelNames: [String] = []
+        /// The changed fields of the document itself, with the value each
+        /// had; nil for one that was added.
+        var topLevel: [(name: String, opened: BerryDocument?)] = []
 
         /// Nil when paths cannot express the change.
         init?(from before: [(String, BerryDocument)], to after: [(String, BerryDocument)]) {
@@ -82,24 +108,29 @@ public enum MongoDocumentEdit {
         private mutating func collect(
             from before: [(String, BerryDocument)], to after: [(String, BerryDocument)], prefix: String
         ) -> Bool {
-            let old = Dictionary(before, uniquingKeysWith: { first, _ in first })
-            let new = Dictionary(after, uniquingKeysWith: { first, _ in first })
+            // Names by their bytes, as the server tells fields apart.
+            let oldNames = before.map { Array($0.0.utf8) }
+            let newNames = after.map { Array($0.0.utf8) }
+            let old = Dictionary(zip(oldNames, before.map(\.1)), uniquingKeysWith: { first, _ in first })
+            let new = Dictionary(zip(newNames, after.map(\.1)), uniquingKeysWith: { first, _ in first })
             guard old.count == before.count, new.count == after.count,
-                  before.map(\.0).filter({ new[$0] != nil }) == after.map(\.0).filter({ old[$0] != nil })
+                  oldNames.filter({ new[$0] != nil }) == newNames.filter({ old[$0] != nil })
             else { return false }
 
-            for (name, value) in after where old[name] != value {
+            for (key, (name, value)) in zip(newNames, after) {
+                let opened = old[key]
+                if let opened, isStoredAlike(opened, value) { continue }
                 guard Self.isPathName(name) else { return false }
-                if prefix.isEmpty { topLevelNames.append(name) }
-                if case .object(let inner)? = old[name], case .object(let edited) = value {
+                if prefix.isEmpty { topLevel.append((name, opened)) }
+                if case .object(let inner)? = opened, case .object(let edited) = value {
                     guard collect(from: inner, to: edited, prefix: prefix + name + ".") else { return false }
                 } else {
                     set.append((prefix + name, value))
                 }
             }
-            for (name, _) in before where new[name] == nil {
+            for (key, (name, value)) in zip(oldNames, before) where new[key] == nil {
                 guard Self.isPathName(name) else { return false }
-                if prefix.isEmpty { topLevelNames.append(name) }
+                if prefix.isEmpty { topLevel.append((name, value)) }
                 unset.append((prefix + name, .string("")))
             }
             return true
