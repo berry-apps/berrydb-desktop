@@ -17,15 +17,16 @@ private struct OpenTransactionBanner: ViewModifier {
 
     func body(content: Content) -> some View {
         VStack(spacing: 0) {
-            if let transaction, let session, transaction.isActive || failure != nil {
-                banner(transaction, session: session)
+            let shown = openTransactionFailure(failure, lastError: transaction?.lastError)
+            if let transaction, let session, transaction.isActive || shown != nil {
+                banner(transaction, session: session, failure: shown)
                 Divider()
             }
             content
         }
     }
 
-    private func banner(_ transaction: TransactionController, session: Session) -> some View {
+    private func banner(_ transaction: TransactionController, session: Session, failure: String?) -> some View {
         HStack(spacing: 8) {
             Image(systemName: failure == nil ? "circle.fill" : "exclamationmark.triangle.fill")
                 .foregroundStyle(failure == nil ? .orange : .red)
@@ -41,7 +42,7 @@ private struct OpenTransactionBanner: ViewModifier {
                     .help(Text(verbatim: session.dialect.transactions.rollback ?? ""))
                     .disabled(transaction.isInUse)
             } else {
-                Button(L("Close")) { failure = nil }
+                Button(L("Close")) { self.failure = nil }
             }
         }
         .font(.caption)
@@ -53,6 +54,14 @@ private struct OpenTransactionBanner: ViewModifier {
     private func end(_ transaction: TransactionController, _ statement: @escaping @MainActor () async -> Bool) {
         Task { failure = await statement() ? nil : transaction.lastError }
     }
+}
+
+/// What the banner shows of `failure`, the reason a Commit or Rollback pressed
+/// in it was refused. The controller drops its own once another transaction
+/// opens or ends, and the banner has to follow: the text would read as being
+/// about that one.
+func openTransactionFailure(_ failure: String?, lastError: String?) -> String? {
+    failure == lastError ? failure : nil
 }
 
 /// What the banner says about changes applied while a transaction is open.

@@ -73,6 +73,10 @@ struct TransactSQLSessionReader {
                 } else {
                     effects.append(.endsTransaction)
                 }
+                // Kept below when it stands in a branch: reading a grid's
+                // table once too often is harmless, and a grid that goes on
+                // showing what was undone is not.
+                effects.append(.undoesChanges)
                 mayChangeTransaction = true
             case "SAVE":
                 // Opens and ends no transaction, so nothing is asked: an

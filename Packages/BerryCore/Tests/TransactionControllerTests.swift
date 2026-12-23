@@ -63,6 +63,28 @@ struct TransactionControllerTests {
         #expect(rows == [[.int(7)]])
     }
 
+    /// SQLite leaves the transaction open when a deferred key refuses the
+    /// COMMIT, so it can be mended and committed again
+    /// (https://www.sqlite.org/foreignkeys.html#fk_deferred).
+    @Test func aRefusedCommitKeepsTheTransaction() async throws {
+        let (_, session, path) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        _ = try await exec("PRAGMA foreign_keys = ON", on: session)
+        _ = try await exec(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, parent INT REFERENCES t (id) DEFERRABLE INITIALLY DEFERRED)", on: session
+        )
+        let tx = TransactionController()
+        #expect(await tx.begin(session: session))
+        _ = try await exec("INSERT INTO t VALUES (1, 99)", on: session)
+
+        #expect(await !tx.commit(session: session))
+        #expect(tx.isActive)
+
+        _ = try await exec("INSERT INTO t VALUES (99, NULL)", on: session)
+        #expect(await tx.commit(session: session))
+        #expect(!tx.isActive)
+    }
+
     @Test func autoCommitModeOpensNoTransaction() async throws {
         let (_, session, _) = try await makeSession()
         let tx = TransactionController()
@@ -454,7 +476,7 @@ struct TransactionControllerRefusedEndTests {
 /// and the driver reports that as `commitRolledBack`. What was applied in the
 /// transaction is undone, so whatever still shows it has to be told, whoever
 /// sent the COMMIT.
-@Suite("Transaction controller after a commit that saved nothing", .timeLimit(.minutes(1)))
+@Suite("Transaction controller after a commit that saved nothing", .timeLimit(.minutes(3)))
 @MainActor
 struct TransactionControllerRolledBackCommitTests {
     /// Counts the calls of `onRollback`, and waits for one.

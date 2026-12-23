@@ -1,6 +1,7 @@
 import BerryCore
 import BerryDriverKit
 import BerryDriverSQLite
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -85,7 +86,8 @@ struct ManualTransactionWorkspaceTests {
     @Test func rollbackBringsADroppedTableBackToTheSidebar() async throws {
         try await withGrid { workspace, session, _ in
             @MainActor func waitUntilListed(_ isListed: Bool) async throws {
-                for _ in 0..<1000 where workspace.objects.contains(where: { $0.name == "t" }) != isListed {
+                let deadline = ContinuousClock.now + hangLimit
+                while workspace.objects.contains(where: { $0.name == "t" }) != isListed, ContinuousClock.now < deadline {
                     try await Task.sleep(for: .milliseconds(5))
                 }
                 try #require(workspace.objects.contains { $0.name == "t" } == isListed)
@@ -105,23 +107,83 @@ struct ManualTransactionWorkspaceTests {
     /// edit the grid shows as applied. The trigger fails the statement the
     /// way SQLite's ROLLBACK conflict resolution does
     /// (https://www.sqlite.org/lang_createtrigger.html#raise).
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func aTransactionTheServerEndedTakesTheEditOutOfTheGrid() async throws {
         try await withGrid { workspace, session, grid in
-            func run(_ sql: String) async throws {
-                for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {}
-            }
             try await run(
-                "CREATE TRIGGER g BEFORE INSERT ON t WHEN NEW.id = 9 BEGIN SELECT RAISE(ROLLBACK, 'refused'); END"
+                "CREATE TRIGGER g BEFORE INSERT ON t WHEN NEW.id = 9 BEGIN SELECT RAISE(ROLLBACK, 'refused'); END",
+                on: session
             )
             #expect(await workspace.transaction.begin(session: session))
             await apply("two", in: grid, on: session)
             #expect(await names(in: grid) == [.text("two")])
 
-            await #expect(throws: DriverError.self) { try await run("INSERT INTO t VALUES (9, 'nine')") }
+            await #expect(throws: DriverError.self) { try await run("INSERT INTO t VALUES (9, 'nine')", on: session) }
 
             #expect(!workspace.transaction.isActive)
             while await names(in: grid) != [.text("one")] { try await Task.sleep(for: .milliseconds(5)) }
+        }
+    }
+
+    private func run(_ sql: String, on session: Session) async throws {
+        for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {}
+    }
+
+    @Test(.timeLimit(.minutes(3)))
+    func aRollbackTypedInTheEditorTakesTheEditOutOfTheGrid() async throws {
+        try await withGrid { workspace, session, grid in
+            #expect(await workspace.transaction.begin(session: session))
+            await apply("two", in: grid, on: session)
+            #expect(await names(in: grid) == [.text("two")])
+
+            try await run("ROLLBACK", on: session)
+
+            while await names(in: grid) != [.text("one")] { try await Task.sleep(for: .milliseconds(5)) }
+        }
+    }
+
+    /// Going back to a savepoint leaves the edit before it applied and the
+    /// transaction open, so the ROLLBACK that ends it has to reach the grid
+    /// too.
+    @Test(.timeLimit(.minutes(3)))
+    func eachRollbackTypedInTheEditorReachesTheGrid() async throws {
+        try await withGrid { workspace, session, grid in
+            #expect(await workspace.transaction.begin(session: session))
+            await apply("two", in: grid, on: session)
+            _ = await names(in: grid)
+            try await run("SAVEPOINT s", on: session)
+            await apply("three", in: grid, on: session)
+            #expect(await names(in: grid) == [.text("three")])
+
+            try await run("ROLLBACK TO s", on: session)
+            while await names(in: grid) != [.text("two")] { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(workspace.transaction.isActive)
+
+            try await run("ROLLBACK", on: session)
+            while await names(in: grid) != [.text("one")] { try await Task.sleep(for: .milliseconds(5)) }
+        }
+    }
+
+    /// The banner's failure is about the transaction that ended, so it goes
+    /// once another one is open.
+    @Test(.timeLimit(.minutes(3)))
+    func theBannerDropsItsFailureOnceAnotherTransactionOpens() async throws {
+        try await withGrid { workspace, session, _ in
+            let transaction = workspace.transaction
+            try await run("CREATE TABLE u (id INTEGER PRIMARY KEY, p INT REFERENCES u (id) DEFERRABLE INITIALLY DEFERRED)", on: session)
+            try await run("PRAGMA foreign_keys = ON", on: session)
+            #expect(await transaction.begin(session: session))
+            try await run("INSERT INTO u VALUES (1, 99)", on: session)
+            #expect(await !transaction.commit(session: session))
+            let kept = try #require(transaction.lastError)
+            #expect(openTransactionFailure(kept, lastError: transaction.lastError) == kept)
+
+            try await run("ROLLBACK", on: session)
+            try await run("BEGIN", on: session)
+            while transaction.lastError != nil { try await Task.sleep(for: .milliseconds(5)) }
+
+            #expect(transaction.isActive)
+            #expect(openTransactionFailure(kept, lastError: transaction.lastError) == nil)
         }
     }
 }

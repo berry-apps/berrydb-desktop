@@ -258,6 +258,10 @@ public enum QueryService {
         // saying so. A run on another connection leaves nothing on this one,
         // so it asks nothing. The driver is asked directly, not through
         // `execute`, so the question never enters the history.
+        //
+        // A connection that has to send statements to find out is asked only
+        // when the statement can have ended the user's transaction without
+        // saying so.
         let stateReporter = tracksSessionState ? session.connection as? any TransactionStateReporting : nil
         return AsyncThrowingStream { continuation in
             let task = Task {
@@ -283,12 +287,18 @@ public enum QueryService {
                     ))
                 }
 
-                func recordServerTransactionState(afterFailure: Bool) async {
-                    guard let stateReporter else { return }
-                    let serverState = await stateReporter.serverTransactionState()
-                    SessionStateTracker.shared.recordServerTransactionState(
-                        serverState, sessionID: sessionID, afterFailure: afterFailure
-                    )
+                func recordServerTransactionState(afterFailure: Bool, asksReporter: Bool = true) async {
+                    guard tracksSessionState else { return }
+                    let tracker = SessionStateTracker.shared
+                    var serverState = ServerTransactionState.unknown
+                    if asksReporter, let stateReporter {
+                        serverState = await stateReporter.serverTransactionState()
+                    }
+                    if serverState == .unknown, tracker.holdsUsersTransaction(sessionID: sessionID),
+                       session.dialect.transactions.mayEndTransactionUnannounced(sql, failed: afterFailure) {
+                        serverState = await session.probedTransactionState()
+                    }
+                    tracker.recordServerTransactionState(serverState, sessionID: sessionID, afterFailure: afterFailure)
                 }
 
                 // A statement copied from history holds the mask instead of
@@ -313,9 +323,11 @@ public enum QueryService {
                         continuation.yield(event)
                     }
                     report(.success)
-                    if tracksSessionState,
-                       SessionStateTracker.shared.recordSucceeded(sql, sessionID: sessionID, driver: driver) {
-                        await recordServerTransactionState(afterFailure: false)
+                    if tracksSessionState {
+                        let asksReporter = SessionStateTracker.shared.recordSucceeded(
+                            sql, sessionID: sessionID, driver: driver
+                        )
+                        await recordServerTransactionState(afterFailure: false, asksReporter: asksReporter)
                     }
                     continuation.finish()
                 } catch let error as DriverError {
@@ -325,9 +337,12 @@ public enum QueryService {
                         report(.failed, error: error.localizedDescription)
                     }
                     if tracksSessionState, case .commitRolledBack = error {
+                        // The answer itself says what became of the
+                        // transaction.
                         SessionStateTracker.shared.recordRolledBackCommit(sql, sessionID: sessionID)
+                    } else {
+                        await recordServerTransactionState(afterFailure: true)
                     }
-                    await recordServerTransactionState(afterFailure: true)
                     if case .databaseChanged = error { session.onDatabaseChanged?() }
                     continuation.finish(throwing: error)
                 } catch {

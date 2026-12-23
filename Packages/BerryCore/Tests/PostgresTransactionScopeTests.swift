@@ -381,6 +381,213 @@ struct PostgresTransactionScopeTests {
         }
     }
 
+    // MARK: A COMMIT the server refuses
+
+    /// Gives the table a key that is only checked at the COMMIT, and a row
+    /// that breaks it.
+    private func breakDeferredKey(_ fixture: Fixture) async throws {
+        try await fixture.rows(
+            "INSERT INTO \(fixture.table) (id, parent) VALUES (1, 99)", on: fixture.session
+        )
+    }
+
+    private func addDeferredKey(_ fixture: Fixture) async throws {
+        let table = fixture.table
+        try await fixture.rows(
+            "ALTER TABLE \(table) ADD COLUMN parent INT REFERENCES \(table) (id) DEFERRABLE INITIALLY DEFERRED",
+            on: fixture.session
+        )
+    }
+
+    /// Whether the server holds a transaction that can go on: a savepoint is
+    /// refused outside one.
+    private func isOpenOnServer(_ fixture: Fixture) async throws -> Bool {
+        do {
+            try await fixture.rows("SAVEPOINT berry_probe", on: fixture.session)
+            return true
+        } catch DriverError.queryFailed {
+            return false
+        }
+    }
+
+    private func isTrackedAsOpen(_ fixture: Fixture) -> Bool {
+        SessionStateTracker.shared.state(for: fixture.session.id).hasOpenTransaction
+    }
+
+    /// With auto-commit off the next run has to open a transaction again, or
+    /// its row would be saved at once while Rollback is offered.
+    @MainActor
+    @Test(.timeLimit(.minutes(1)), arguments: TestServer.postgresFamily)
+    func aRefusedCommitEndsTheManualTransaction(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            try await addDeferredKey(fixture)
+            let (undone, continuation) = AsyncStream<Void>.makeStream()
+            let transaction = TransactionController(session: fixture.session)
+            transaction.onRollback = { continuation.yield() }
+            transaction.autoCommit = false
+            #expect(await transaction.beginIfNeeded(session: fixture.session))
+            try await breakDeferredKey(fixture)
+
+            #expect(await !transaction.commit(session: fixture.session))
+
+            #expect(transaction.lastError?.contains("violates foreign key constraint") == true)
+            #expect(!transaction.isActive)
+            var iterator = undone.makeAsyncIterator()
+            await iterator.next()
+
+            #expect(await transaction.beginIfNeeded(session: fixture.session))
+            try await fixture.rows("INSERT INTO \(fixture.table) VALUES (2)", on: fixture.session)
+            #expect(try await fixture.savedIDs() == [])
+            #expect(transaction.isActive)
+            #expect(await transaction.rollback(session: fixture.session))
+            #expect(try await fixture.savedIDs() == [])
+        }
+    }
+
+    /// Unlike the COMMIT of a failed transaction, a refused one opens no next
+    /// transaction for AND CHAIN.
+    @Test(arguments: TestServer.postgresFamily, [
+        "COMMIT", "END", "COMMIT AND CHAIN", "PREPARE TRANSACTION 'berry_refused'",
+    ])
+    func aRefusedTypedCommitIsFollowed(server: TestServer, statement: String) async throws {
+        try await withTable(on: server) { fixture in
+            try await addDeferredKey(fixture)
+            try await fixture.rows("BEGIN", on: fixture.session)
+            try await breakDeferredKey(fixture)
+
+            let error = try await #require(throws: DriverError.self) {
+                try await fixture.rows(statement, on: fixture.session)
+            }
+
+            #expect(!isRolledBackOnCommit(error))
+            #expect(!isTrackedAsOpen(fixture))
+            #expect(try await !isOpenOnServer(fixture))
+            #expect(try await fixture.savedIDs() == [])
+        }
+    }
+
+    /// The server never ran this COMMIT, so the transaction is still there to
+    /// be rolled back, and a savepoint refused in it must not be taken for
+    /// one refused outside a transaction.
+    @Test(arguments: TestServer.postgresFamily)
+    func aCommitThatDoesNotParseKeepsTheTransaction(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            try await fixture.rows("BEGIN", on: fixture.session)
+            await #expect(throws: DriverError.self) {
+                try await fixture.rows("COMMIT berry_nonsense", on: fixture.session)
+            }
+
+            #expect(isTrackedAsOpen(fixture))
+            let error = try await #require(throws: DriverError.self) {
+                try await fixture.rows("COMMIT", on: fixture.session)
+            }
+            #expect(isRolledBackOnCommit(error))
+        }
+    }
+
+    /// Each transaction reads what the other writes, so only the first to
+    /// commit can be saved
+    /// (https://www.postgresql.org/docs/current/transaction-iso.html#XACT-SERIALIZABLE).
+    @Test(arguments: TestServer.postgresFamily)
+    func aSerializationFailureAtTheCommitIsFollowed(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let sessions = [fixture.session, fixture.observer]
+            for session in sessions {
+                try await fixture.rows("BEGIN ISOLATION LEVEL SERIALIZABLE", on: session)
+                try await fixture.rows("SELECT count(*) FROM \(fixture.table)", on: session)
+            }
+            for (id, session) in sessions.enumerated() {
+                try await fixture.rows("INSERT INTO \(fixture.table) VALUES (\(id))", on: session)
+            }
+            try await fixture.rows("COMMIT", on: fixture.observer)
+
+            let error = try await #require(throws: DriverError.self) {
+                try await fixture.rows("COMMIT", on: fixture.session)
+            }
+
+            #expect(error.localizedDescription.contains("could not serialize access"))
+            #expect(!isTrackedAsOpen(fixture))
+            #expect(try await !isOpenOnServer(fixture))
+            #expect(try await fixture.savedIDs() == [[.int(1)]])
+        }
+    }
+
+    /// The question leaves the transaction as it was, failed or not.
+    @Test(arguments: TestServer.postgresFamily)
+    func askingForTheStateChangesNothing(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let connection = try #require(fixture.session.connection as? any TransactionStateProbing)
+            #expect(await connection.probeTransactionState() == .none)
+            try await fixture.rows("BEGIN", on: fixture.session)
+            #expect(await connection.probeTransactionState() == .open)
+            try await failTransaction(fixture)
+            #expect(await connection.probeTransactionState() == .open)
+            try await fixture.rows("ROLLBACK", on: fixture.session)
+            #expect(await connection.probeTransactionState() == .none)
+
+            try await fixture.rows("BEGIN", on: fixture.session)
+            try await fixture.rows("INSERT INTO \(fixture.table) VALUES (1)", on: fixture.session)
+            #expect(await connection.probeTransactionState() == .open)
+            try await fixture.rows("COMMIT", on: fixture.session)
+            #expect(try await fixture.savedIDs() == [[.int(1)]])
+        }
+    }
+
+    // MARK: Statements typed in the editor that undo what grids show
+
+    @MainActor
+    @Test(.timeLimit(.minutes(1)), arguments: TestServer.postgresFamily, [true, false])
+    func aTypedRollbackTellsTheGrids(server: TestServer, toSavepoint: Bool) async throws {
+        try await withTable(on: server) { fixture in
+            let (undone, continuation) = AsyncStream<Void>.makeStream()
+            let transaction = TransactionController(session: fixture.session)
+            transaction.onRollback = { continuation.yield() }
+            #expect(await transaction.begin(session: fixture.session))
+            try await fixture.insert(1)
+            try await fixture.rows("SAVEPOINT berry_user", on: fixture.session)
+            try await fixture.insert(2)
+
+            try await fixture.rows(toSavepoint ? "ROLLBACK TO SAVEPOINT berry_user" : "ROLLBACK", on: fixture.session)
+
+            var iterator = undone.makeAsyncIterator()
+            await iterator.next()
+            #expect(transaction.isActive == toSavepoint)
+            #expect(await transaction.commit(session: fixture.session))
+            let saved: [[BerryValue]] = toSavepoint ? [[.int(1)]] : []
+            #expect(try await fixture.savedIDs() == saved)
+        }
+    }
+
+    /// A prepared transaction belongs to no session and keeps its locks, so
+    /// it is ended before the table is dropped. The server refuses the
+    /// statement unless `max_prepared_transactions` is above zero
+    /// (https://www.postgresql.org/docs/current/runtime-config-resource.html#GUC-MAX-PREPARED-TRANSACTIONS),
+    /// which `Tests/docker/compose.yml` sets.
+    @MainActor
+    @Test(.timeLimit(.minutes(1)), arguments: TestServer.postgresFamily, ["COMMIT", "ROLLBACK"])
+    func aPreparedTransactionLeavesTheSession(server: TestServer, end: String) async throws {
+        try await withTable(on: server) { fixture in
+            let (undone, continuation) = AsyncStream<Void>.makeStream()
+            let transaction = TransactionController(session: fixture.session)
+            transaction.onRollback = { continuation.yield() }
+            #expect(await transaction.begin(session: fixture.session))
+            try await fixture.insert(1)
+
+            try await fixture.rows("PREPARE TRANSACTION '\(fixture.table)'", on: fixture.session)
+            let isActive = transaction.isActive
+            let isOpenOnServer = try? await isOpenOnServer(fixture)
+            // Sent before anything can throw.
+            try await fixture.rows("\(end) PREPARED '\(fixture.table)'", on: fixture.observer)
+
+            #expect(!isActive)
+            #expect(isOpenOnServer == false)
+            var iterator = undone.makeAsyncIterator()
+            await iterator.next()
+            let saved: [[BerryValue]] = end == "COMMIT" ? [[.int(1)]] : []
+            #expect(try await fixture.savedIDs() == saved)
+        }
+    }
+
     /// A script that brings its own transaction, imported without the app's.
     @Test(arguments: TestServer.postgresFamily)
     func anUnwrappedScriptReportsItsRolledBackCommit(server: TestServer) async throws {

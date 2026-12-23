@@ -115,6 +115,7 @@ Elasticsearch family smoke
 Explain side effects on MySQL
 Explain side effects on Postgres
 Harvest on Postgres
+Grid after a rollback on Postgres
 Grid filter on DynamoDB
 Grid filter on libSQL
 Grid filter on MySQL
@@ -122,6 +123,7 @@ Grid filter on Postgres
 KnownHosts over a real SSH connection
 libSQL driver conformance
 Load more rows from DynamoDB
+Manual transaction on libSQL
 MCP live reads on MySQL and MariaDB
 MCP live reads on PostgreSQL
 MCP partition queries on dynamodb-local

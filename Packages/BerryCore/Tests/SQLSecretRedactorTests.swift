@@ -2,6 +2,7 @@ import BerryDriverKit
 import BerryDriverMySQL
 import BerryDriverPostgres
 import BerryDriverSQLServer
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -278,5 +279,29 @@ struct SQLSecretRedactorTests {
         #expect(SQLSecretRedactor.setsMask("CREATE LOGIN a WITH PASSWORD = N'\(mask)'", driver: .sqlserver))
         #expect(!SQLSecretRedactor.setsMask("SELECT '\(mask)' AS password", driver: .postgres))
         #expect(!SQLSecretRedactor.setsMask("ALTER ROLE a PASSWORD 'x'", driver: .postgres))
+    }
+
+    /// A statement copied from history would set the mask as the password, so
+    /// it is refused before anything is sent.
+    @Test func aStatementThatSetsTheMaskIsNotSent() async throws {
+        let connection = RecordedConnection()
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .postgres, name: "recorded"),
+            connection: connection, capabilities: Capabilities(), dialect: PostgresDialect(),
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let error = await #expect(throws: DriverError.self) {
+            for try await _ in QueryService.execute(
+                "ALTER ROLE a PASSWORD '\(mask)'", on: session, autoLimit: nil, recordHistory: false
+            ) {}
+        }
+
+        guard case .passwordMasked = error else {
+            Issue.record("refused with \(String(describing: error))")
+            return
+        }
+        #expect(connection.statements == [])
     }
 }
