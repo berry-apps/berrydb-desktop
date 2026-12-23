@@ -1283,9 +1283,9 @@ public final class AISession {
     ///
     /// A turn whose answer is complete is over and is left alone. Messages
     /// queued behind the turn are handed back through `onTurnStopped` instead
-    /// of being sent: each would start another paid turn right after the user
-    /// asked for an end. That includes messages queued while a finished turn
-    /// is still being saved.
+    /// of being sent: each would start another paid turn right after the stop.
+    /// That includes messages queued while a finished turn is still being
+    /// saved.
     ///
     /// Returns a task that ends when the turn's stream is closed, or nil when
     /// there is none.
