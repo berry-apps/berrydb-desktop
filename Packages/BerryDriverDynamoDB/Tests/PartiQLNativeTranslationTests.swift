@@ -60,7 +60,7 @@ struct PartiQLNativeTranslationTests {
     func updateLiteralRendersBackToTheSameScalar(value: BerryValue, expected: DynamoDBScalar) {
         let sql = #"UPDATE "Music" SET "Awards" = \#(PartiQLDialect().literal(value)) WHERE "Artist" = 'Acme'"#
         #expect(PartiQLNativeTranslation.write(sql) == .update(
-            table: "Music", key: ["Artist": .string("Acme")], column: "Awards", value: expected
+            table: "Music", key: ["Artist": .string("Acme")], values: ["Awards": expected]
         ))
     }
 
@@ -71,8 +71,23 @@ struct PartiQLNativeTranslationTests {
         #expect(PartiQLNativeTranslation.write(sql) == .update(
             table: "Music",
             key: ["Artist": .string("Acme"), "SongTitle": .string("Hit")],
-            column: "Awards", value: .number("1")
+            values: ["Awards": .number("1")]
         ))
+    }
+
+    /// Two edited attributes of one item, as `PartiQLDialect.setClause`
+    /// writes them. One named twice is not the app's and stays PartiQL.
+    @Test func updateOfSeveralAttributes() {
+        let clause = PartiQLDialect().setClause([("Status", .text("live")), ("Awards", .int(2))])
+        #expect(clause == #"SET "Status" = 'live' SET "Awards" = 2"#)
+        let write = PartiQLNativeTranslation.write(#"UPDATE "Music" \#(clause) WHERE "Artist" = 'Acme'"#)
+        #expect(write == .update(
+            table: "Music", key: ["Artist": .string("Acme")],
+            values: ["Status": .string("live"), "Awards": .number("2")]
+        ))
+        #expect(PartiQLNativeTranslation.write(
+            #"UPDATE "Music" SET "a" = 1 SET "a" = 2 WHERE "Artist" = 'Acme'"#
+        ) == nil)
     }
 
     @Test func insertInChangeSetShape() {
@@ -169,7 +184,7 @@ struct PartiQLNativeTranslationTests {
 
     @Test func eachWriteNamesTheIAMActionThatGuardsIt() {
         #expect(NativeWrite.insert(table: "t", item: [:]).partiQLAction == .insert)
-        #expect(NativeWrite.update(table: "t", key: [:], column: "c", value: .null).partiQLAction == .update)
+        #expect(NativeWrite.update(table: "t", key: [:], values: ["c": .null]).partiQLAction == .update)
         #expect(NativeWrite.delete(table: "t", key: [:]).partiQLAction == .delete)
     }
 }
@@ -212,7 +227,7 @@ struct NativeWriteRequestTests {
             for: .update(
                 table: "Music",
                 key: ["SongTitle": .string("Hit"), "Artist": .string("Acme")],
-                column: "Status", value: .string("live")
+                values: ["Status": .string("live")]
             ),
             partitionKey: nil
         )
@@ -220,10 +235,28 @@ struct NativeWriteRequestTests {
         #expect(body(request, equals: [
             "TableName": "Music",
             "Key": ["Artist": ["S": "Acme"], "SongTitle": ["S": "Hit"]],
-            "UpdateExpression": "SET #c = :v",
+            "UpdateExpression": "SET #c0 = :v0",
             "ConditionExpression": "attribute_exists(#k)",
-            "ExpressionAttributeNames": ["#c": "Status", "#k": "Artist"],
-            "ExpressionAttributeValues": [":v": ["S": "live"]],
+            "ExpressionAttributeNames": ["#c0": "Status", "#k": "Artist"],
+            "ExpressionAttributeValues": [":v0": ["S": "live"]],
+        ]))
+    }
+
+    @Test func updateOfSeveralAttributesSetsThemInOneRequest() throws {
+        let request = try NativeWriteRequest.make(
+            for: .update(
+                table: "Music", key: ["Artist": .string("Acme")],
+                values: ["Status": .string("live"), "Awards": .number("2")]
+            ),
+            partitionKey: nil
+        )
+        #expect(body(request, equals: [
+            "TableName": "Music",
+            "Key": ["Artist": ["S": "Acme"]],
+            "UpdateExpression": "SET #c0 = :v0, #c1 = :v1",
+            "ConditionExpression": "attribute_exists(#k)",
+            "ExpressionAttributeNames": ["#c0": "Awards", "#c1": "Status", "#k": "Artist"],
+            "ExpressionAttributeValues": [":v0": ["N": "2"], ":v1": ["S": "live"]],
         ]))
     }
 

@@ -36,6 +36,12 @@ struct ReviewChangesSheet: View {
             Text(verbatim: AlertWritePrompter.location(of: model.target))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if let explanation = model.explanation {
+                Text(verbatim: explanation)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ForEach(model.warnings, id: \.self) { warning in
                 Label(warning, systemImage: "exclamationmark.triangle")
                     .font(.caption)

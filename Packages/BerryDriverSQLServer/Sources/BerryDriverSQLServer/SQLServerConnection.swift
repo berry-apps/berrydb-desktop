@@ -27,7 +27,8 @@ private final class SQLServerSessionBox: @unchecked Sendable {
     }
 }
 
-public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdentifying, DatabaseSwitching {
+public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdentifying, DatabaseSwitching,
+    AffectedRowCounting {
     public nonisolated let id = UUID()
     nonisolated let handle: SQLServerHandle
     private nonisolated let sessionBox = SQLServerSessionBox()
@@ -114,10 +115,25 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         stream(sql, in: database)
     }
 
-    private nonisolated func stream(_ sql: String, in database: String?) -> AsyncThrowingStream<ResultEvent, Error> {
+    /// The count is read with `ROWCOUNT_BIG()` in the same batch, which gives
+    /// the rows of the statement before it. The counts DB-Library reports are
+    /// those the server announces, also for the statements of a trigger, and
+    /// none at all under `SET NOCOUNT ON`, which `ROWCOUNT_BIG()` ignores
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-nocount-transact-sql).
+    public nonisolated func executeCountingRows(
+        _ sql: String, in database: String?
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        stream(sql + "\n;SELECT ROWCOUNT_BIG() AS \(Self.countColumn)", in: database, readsCount: true)
+    }
+
+    private static let countColumn = "berrydb_affected_rows"
+
+    private nonisolated func stream(
+        _ sql: String, in database: String?, readsCount: Bool = false
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
-                await self.run(sql: sql, in: database, continuation: continuation)
+                await self.run(sql: sql, in: database, readsCount: readsCount, continuation: continuation)
             }
             continuation.onTermination = { termination in
                 if case .cancelled = termination {
@@ -132,7 +148,8 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// on error and when the stream's consumer has gone away, so the next
     /// command never starts behind leftovers of this one.
     private func run(
-        sql: String, in database: String?, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+        sql: String, in database: String?, readsCount: Bool,
+        continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async {
         await turn.take()
         defer { turn.give() }
@@ -162,7 +179,8 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
             return
         }
 
-        var totalAffected: Int64 = 0
+        // Stays nil when no statement reported a count, as for DDL.
+        var totalAffected: Int64?
         var resultSetIndex: Int32 = 0
         while true {
             resultSetIndex = dbresults(dbproc)
@@ -183,7 +201,8 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
                     let typeCode = dbcoltype(dbproc, Int32(i))
                     metas.append(ColumnMeta(name: name, declaredType: Self.typeName(typeCode)))
                 }
-                continuation.yield(.columns(metas))
+                let isCount = readsCount && metas.map(\.name) == [Self.countColumn]
+                if !isCount { continuation.yield(.columns(metas)) }
 
                 var batch: [[BerryValue]] = []
                 batch.reserveCapacity(Self.batchSize)
@@ -229,15 +248,19 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
                         continue rowLoop
                     }
                 }
-                if !batch.isEmpty { continuation.yield(.rows(batch)) }
+                if isCount {
+                    if case .int(let count)? = batch.first?.first { totalAffected = count }
+                } else if !batch.isEmpty {
+                    continuation.yield(.rows(batch))
+                }
             } else {
                 let affected = dbcount(dbproc)
-                if affected >= 0 { totalAffected += Int64(affected) }
+                if affected >= 0 { totalAffected = (totalAffected ?? 0) + Int64(affected) }
             }
         }
 
         continuation.yield(.complete(QueryStats(
-            rowsAffected: totalAffected > 0 ? totalAffected : nil,
+            rowsAffected: totalAffected,
             duration: clock.now - started,
             database: databaseRead(on: dbproc, startedIn: startedIn)
         )))
@@ -255,8 +278,16 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     static func berryValue(_ dbproc: OpaquePointer, column: Int32) -> BerryValue {
         guard let data = dbdata(dbproc, column) else { return .null }
         let len = dbdatlen(dbproc, column)
-        guard len > 0 else { return .null }
         let type = dbcoltype(dbproc, column)
+        // `dbdata` is nil for NULL alone, so a length of 0 is an empty value
+        // (`dbdata` in FreeTDS 1.6.5 `src/dblib/dblib.c`).
+        guard len > 0 else {
+            switch Int(type) {
+            case SYBCHAR, SYBVARCHAR, SYBTEXT: return .text("")
+            case SYBBINARY, SYBVARBINARY, SYBIMAGE: return .bytes(Data())
+            default: return .null
+            }
+        }
 
         // FreeTDS's SYB* type constants (sybdb.h) import as plain `Int`
         // (unnamed C enum), not `Int32` — `dbcoltype` itself returns `int`

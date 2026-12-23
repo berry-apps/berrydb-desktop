@@ -10,13 +10,35 @@ import Foundation
 /// where the engine has them and one by one where it has none. The grid shows
 /// `statements(dialect:)` for review first and applies the same change set,
 /// so what was read is what runs.
+///
+/// Another client can change a row between the read and the save. Where a
+/// transaction can undo the save, an UPDATE therefore finds its row by the key
+/// and by the values the edited columns were read with, and `apply` looks at
+/// how many rows each statement changed.
 public struct ChangeSet: Sendable {
     public typealias RowKey = [String: BerryValue]
 
     public enum Change: Equatable, Sendable {
-        case update(pk: RowKey, column: String, value: BerryValue)
+        /// All edits of one row, so that it is saved by one statement. Apart,
+        /// a change of the key would hide the row from the edits after it.
+        case update(pk: RowKey, cells: [Cell])
         case insert(values: RowKey)
         case delete(pk: RowKey)
+    }
+
+    /// One edited column of a stored row.
+    public struct Cell: Equatable, Sendable {
+        public let column: String
+        public var value: BerryValue
+        /// What the column held when it was read, or nil when the save is not
+        /// to depend on it.
+        public var original: BerryValue?
+
+        public init(column: String, value: BerryValue, original: BerryValue? = nil) {
+            self.column = column
+            self.value = value
+            self.original = original
+        }
     }
 
     public let table: TableRef
@@ -51,15 +73,34 @@ public struct ChangeSet: Sendable {
 
     // MARK: - Staging
 
-    /// Coalesces repeated edits of the same cell — the last value wins.
-    public mutating func stageUpdate(pk: RowKey, column: String, value: BerryValue) {
-        changes.removeAll {
-            if case .update(let existingPK, let existingColumn, _) = $0 {
-                return existingPK == pk && existingColumn == column
-            }
-            return false
+    /// Joins the edits of a row, the last value of a cell winning. The row
+    /// moves behind the changes staged before. `original` is the value the
+    /// cell was read with; for a cell staged before, the one given then stays.
+    public mutating func stageUpdate(pk: RowKey, column: String, value: BerryValue, original: BerryValue? = nil) {
+        var cells: [Cell] = []
+        if let index = changes.firstIndex(where: { $0.updates(pk) }), case .update(_, let staged) = changes.remove(at: index) {
+            cells = staged
         }
-        changes.append(.update(pk: pk, column: column, value: value))
+        if let index = cells.firstIndex(where: { $0.column == column }) {
+            cells[index].value = value
+        } else {
+            cells.append(Cell(column: column, value: value, original: original))
+        }
+        changes.append(.update(pk: pk, cells: cells))
+    }
+
+    /// Takes `row`, read again under the key `pk`, as what the row's edits
+    /// were made on, so that they can be reviewed and saved over it.
+    /// `uncompared` names the columns to leave out of the comparison from now
+    /// on.
+    public mutating func rebase(pk: RowKey, on row: SavedRowReader.Row, uncompared: [String] = []) {
+        guard let index = changes.firstIndex(where: { $0.updates(pk) }), case .update(_, var cells) = changes[index]
+        else { return }
+        for position in cells.indices where cells[position].original != nil {
+            let column = cells[position].column
+            cells[position].original = uncompared.contains(column) ? nil : row.value(of: column)
+        }
+        changes[index] = .update(pk: pk, cells: cells)
     }
 
     public mutating func stageInsert(values: RowKey) {
@@ -69,12 +110,7 @@ public struct ChangeSet: Sendable {
     /// Deleting a row drops any pending updates for it — they would target a
     /// row that no longer exists.
     public mutating func stageDelete(pk: RowKey) {
-        changes.removeAll {
-            if case .update(let existingPK, _, _) = $0 {
-                return existingPK == pk
-            }
-            return false
-        }
+        changes.removeAll { $0.updates(pk) }
         // Idempotent: a second delete of the same row is a no-op.
         guard !changes.contains(.delete(pk: pk)) else { return }
         changes.append(.delete(pk: pk))
@@ -97,10 +133,10 @@ public struct ChangeSet: Sendable {
     public func statements(dialect: any SQLDialect) -> [String] {
         changes.map { change in
             switch change {
-            case .update(let pk, let column, let value):
-                return "UPDATE \(dialect.qualifiedName(of: table)) SET "
-                    + "\(dialect.quoteIdentifier(column)) = \(dialect.literal(value))"
-                    + " WHERE " + whereClause(pk: pk, dialect: dialect)
+            case .update(let pk, let cells):
+                let conditions = [whereClause(pk: pk, dialect: dialect)] + originalConditions(cells, dialect: dialect)
+                return "UPDATE \(dialect.qualifiedName(of: table)) \(setClause(cells, dialect: dialect))"
+                    + " WHERE " + conditions.joined(separator: " AND ")
             case .insert(let values):
                 let columns = values.keys.sorted()
                 if let writer = dialect as? any InsertStatementWriting {
@@ -114,6 +150,46 @@ public struct ChangeSet: Sendable {
                     + " WHERE " + whereClause(pk: pk, dialect: dialect)
             }
         }
+    }
+
+    private func setClause(_ cells: [Cell], dialect: any SQLDialect) -> String {
+        if let writer = dialect as? any UpdateStatementWriting {
+            return writer.setClause(cells.map { ($0.column, $0.value) })
+        }
+        return "SET " + cells.map { "\(dialect.quoteIdentifier($0.column)) = \(dialect.literal($0.value))" }
+            .joined(separator: ", ")
+    }
+
+    /// The conditions under which the edited columns still hold what was
+    /// read. None without a transaction: the edits before a refused one would
+    /// stay, and the row could not be looked at before the save ends.
+    func originalConditions(_ cells: [Cell], dialect: any SQLDialect) -> [String] {
+        guard dialect.transactions.support == .sql else { return [] }
+        return cells.compactMap { originalCondition($0, dialect: dialect) }
+    }
+
+    /// Nil for a key column, which the WHERE holds already.
+    private func originalCondition(_ cell: Cell, dialect: any SQLDialect) -> String? {
+        guard !isKey(cell.column), let original = cell.original else { return nil }
+        return dialect.nullSafeEquals(cell.column, original, catalogType: catalogTypes[cell.column])
+    }
+
+    private func isKey(_ column: String) -> Bool {
+        pkColumns.contains { $0.caseInsensitiveCompare(column) == .orderedSame }
+    }
+
+    /// The edited columns, by the position of their statement, whose change
+    /// by another client the statement does not notice. Empty where no
+    /// statement compares, on an engine without transactions.
+    public func uncomparedColumns(dialect: any SQLDialect) -> [Int: [String]] {
+        guard dialect.transactions.support == .sql else { return [:] }
+        var columns: [Int: [String]] = [:]
+        for (index, change) in changes.enumerated() {
+            guard case .update(_, let cells) = change else { continue }
+            let uncompared = cells.filter { !isKey($0.column) && originalCondition($0, dialect: dialect) == nil }
+            if !uncompared.isEmpty { columns[index] = uncompared.map(\.column) }
+        }
+        return columns
     }
 
     /// The condition that finds the row with the key `pk`, as the statements
@@ -132,22 +208,59 @@ public struct ChangeSet: Sendable {
 
  // MARK: - Apply
 
+    /// What `apply` did.
+    public struct Applied: Equatable, Sendable {
+        /// How many statements ran.
+        public let statements: Int
+        /// How many rows to delete another client had deleted already.
+        public let alreadyDeleted: Int
+    }
+
     /// Runs every statement in one `TransactionScope`; any failure rolls
-    /// back and rethrows. On an engine without transactions a failure after
-    /// the first statement is a `PartialApplyError`, which says which edits
-    /// stay, and `onSaved` counts them on the way (`TransactionScope.run`).
-    /// Returns the number of executed statements. `authorization` is the
-    /// approval of these statements by whoever showed them, the review sheet
-    /// for a grid. Without one they are approved here as one request; throws
-    /// `DriverError.cancelled` when refused.
+    /// back and rethrows. Each statement has to change the one row it is
+    /// for: `RowConflictError` says which one did not, and nothing is saved.
+    /// Inside a transaction that was already open only the statements of this
+    /// change set are undone, and it stays open.
+    ///
+    /// On an engine without transactions the rows are not counted, and a
+    /// failure after the first statement is a `PartialApplyError`, which says
+    /// which edits stay; `onSaved` counts them on the way
+    /// (`TransactionScope.run`).
+    ///
+    /// `authorization` is the approval of these statements by whoever showed
+    /// them, the review sheet for a grid. Without one they are approved here
+    /// as one request; throws `DriverError.cancelled` when refused.
     @discardableResult
     public func apply(
         on session: Session, authorization: WriteAuthorization? = nil, onSaved: (@Sendable (Int) async -> Void)? = nil
-    ) async throws -> Int {
-        guard !isEmpty else { return 0 }
+    ) async throws -> Applied {
+        guard !isEmpty else { return Applied(statements: 0, alreadyDeleted: 0) }
         let session = session.requiring(database: table.catalog)
         let sqls = statements(dialect: session.dialect)
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
-        return try await TransactionScope.run(sqls, on: session, authorization: approval, onSaved: onSaved)
+        defer { if authorization == nil { approval.finish() } }
+        guard session.supportsTransactions else {
+            let ran = try await TransactionScope.run(sqls, on: session, authorization: approval, onSaved: onSaved)
+            return Applied(statements: ran, alreadyDeleted: 0)
+        }
+        var options = TransactionScope.Options(authorization: approval)
+        options.countsRows = true
+        let check = RowCheck(changes: self, session: session, authorization: approval)
+        let alreadyDeleted = try await TransactionScope.run(on: session, options: options) { runner in
+            var alreadyDeleted = 0
+            for (change, sql) in zip(changes, sqls) {
+                let rows = try await runner.runCounting(sql)
+                if try await check.confirm(change, changedRows: rows) == .wasDeletedBefore { alreadyDeleted += 1 }
+            }
+            return (alreadyDeleted, .commit)
+        }.value
+        return Applied(statements: sqls.count, alreadyDeleted: alreadyDeleted)
+    }
+}
+
+extension ChangeSet.Change {
+    /// Whether this holds the edits of the row with the key `pk`.
+    func updates(_ pk: ChangeSet.RowKey) -> Bool {
+        if case .update(pk, _) = self { true } else { false }
     }
 }

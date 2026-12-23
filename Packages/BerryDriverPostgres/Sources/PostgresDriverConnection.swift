@@ -84,7 +84,8 @@ struct UntypedText: PostgresDynamicTypeEncodable {
     }
 }
 
-public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadScoping, ServerSessionIdentifying {
+public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadScoping, ServerSessionIdentifying,
+    AffectedRowCounting {
     public nonisolated let id = UUID()
 
     private var connection: PostgresConnection
@@ -275,6 +276,40 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         }
     }
 
+    /// `database` is not compared: a PostgreSQL connection stays in the
+    /// database it was opened on.
+    public nonisolated func executeCountingRows(
+        _ sql: String, in database: String?
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task { await self.runCounting(sql, continuation: continuation) }
+            continuation.onTermination = { termination in
+                if case .cancelled = termination {
+                    task.cancel()
+                    self.cancelCurrentQuery()
+                }
+            }
+        }
+    }
+
+    private func runCounting(
+        _ sql: String, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+    ) async {
+        guard !isClosed else {
+            continuation.finish(throwing: DriverError.notConnected)
+            return
+        }
+        let clock = ContinuousClock()
+        let started = clock.now
+        do {
+            let affected = try await inTurn { try await rowsAffected(by: sql) }
+            continuation.yield(.complete(QueryStats(rowsAffected: affected, duration: clock.now - started)))
+            continuation.finish()
+        } catch {
+            continuation.finish(throwing: Self.mapError(error))
+        }
+    }
+
     private func run(sql: String, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation) async {
         guard !isClosed else {
             continuation.finish(throwing: DriverError.notConnected)
@@ -328,6 +363,18 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             }
         }
         if !batch.isEmpty { continuation.yield(.rows(batch)) }
+    }
+
+    /// The command tag of a statement that returns no rows. PostgresNIO
+    /// 1.33.0 hands it on only through its future-based `query`; for the
+    /// async one see https://github.com/vapor/postgres-nio/issues/525.
+    private func rowsAffected(by sql: String) async throws -> Int64? {
+        try requireOpenConnection()
+        let running = cancelBox.started(sql)
+        defer { cancelBox.ended(running) }
+        return try await connection.query(PostgresQuery(unsafeSQL: sql), logger: Self.logger) { _ in }
+            .map { $0.rows.map(Int64.init) }
+            .get()
     }
 
     /// Runs a statement that asks to commit, and throws `commitRolledBack`
@@ -424,7 +471,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             case .float8:
                 return .double(try cell.decode(Double.self))
             case .numeric:
-                return .decimal(String(describing: try cell.decode(Decimal.self)))
+                return try numericValue(from: cell)
             case .text, .varchar, .bpchar, .name:
                 return .text(try cell.decode(String.self))
             case .bytea:
@@ -446,6 +493,27 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             // Decode failure → keep the raw bytes instead of crashing/losing data.
             return unknownValue(from: cell)
         }
+    }
+
+    /// A `numeric`, exact. PostgresNIO 1.33.0 decodes `NaN` and the infinities
+    /// as 0, because it does not read their sign word, and `Decimal` keeps 38
+    /// digits (https://developer.apple.com/documentation/foundation/decimal),
+    /// so those are taken from the wire. The sign words are `NUMERIC_NAN`,
+    /// `NUMERIC_PINF` and `NUMERIC_NINF` of PostgreSQL's
+    /// `src/backend/utils/adt/numeric.c`.
+    private static func numericValue(from cell: PostgresCell) throws -> BerryValue {
+        if cell.format == .binary, let bytes = cell.bytes, bytes.readableBytes >= 8 {
+            switch bytes.getInteger(at: bytes.readerIndex + 4, as: UInt16.self) {
+            case 0xC000: return .decimal("NaN")
+            case 0xD000: return .decimal("Infinity")
+            case 0xF000: return .decimal("-Infinity")
+            default: break
+            }
+            if bytes.readableBytes > 8 + 2 * 9, let exact = PostgresData(type: .numeric, value: bytes).numeric?.string {
+                return .decimal(exact)
+            }
+        }
+        return .decimal(String(describing: try cell.decode(Decimal.self)))
     }
 
     /// A `date` as its calendar day, not an instant: decoded as a `Date` at

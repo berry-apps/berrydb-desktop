@@ -1,5 +1,6 @@
 import BerryDriverKit
 import Foundation
+import os
 
 extension Session {
     /// Whether statements of this session can run as one transaction. The
@@ -75,6 +76,9 @@ public enum TransactionScope {
         /// Joins an open transaction and opens none, for a statement that
         /// needs no transaction but must not break the user's.
         var joinsOnly = false
+        /// Asks a driver for the rows each statement of the body changed,
+        /// where it does not say so by itself (`AffectedRowCounting`).
+        var countsRows = false
 
         public init(
             opensTransaction: Bool = true, changesSchema: Bool = false, continueOnError: Bool = false,
@@ -327,6 +331,16 @@ public actor TransactionScopeRunner {
         case .ended:
             preconditionFailure("A transaction scope's runner was used after the scope ended.")
         }
+    }
+
+    /// As `run(_:line:)`, and returns how many rows the statement changed,
+    /// nil when the server did not say.
+    func runCounting(_ sql: String) async throws -> Int64? {
+        let changed = OSAllocatedUnfairLock<Int64?>(initialState: nil)
+        try await run(sql, line: nil) { event in
+            if case .complete(let stats) = event { changed.withLock { $0 = stats.rowsAffected } }
+        }
+        return changed.withLock { $0 }
     }
 
     // MARK: Opening and ending
@@ -755,7 +769,10 @@ public actor TransactionScopeRunner {
     // MARK: Sending
 
     private func send(_ sql: String, onEvent: @Sendable (ResultEvent) -> Void) async throws {
-        let events = execute(sql, on: session, recordHistory: options.recordHistory, authorization: options.authorization)
+        let events = execute(
+            sql, on: session, recordHistory: options.recordHistory, authorization: options.authorization,
+            countingRows: options.countsRows
+        )
         for try await event in events { onEvent(event) }
         // The stream of a cancelled task ends without an error, whether or
         // not the statement ran.
@@ -784,11 +801,13 @@ public actor TransactionScopeRunner {
     /// `QueryService.execute` within the scope's turn. The runner's methods
     /// are not called from tasks that have it, unlike its body.
     private func execute(
-        _ sql: String, on session: Session, recordHistory: Bool, authorization: WriteAuthorization? = nil
+        _ sql: String, on session: Session, recordHistory: Bool, authorization: WriteAuthorization? = nil,
+        countingRows: Bool = false
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         SessionGate.$held.withValue(held) {
             QueryService.execute(
-                sql, on: session, autoLimit: nil, recordHistory: recordHistory, authorization: authorization
+                sql, on: session, autoLimit: nil, recordHistory: recordHistory, authorization: authorization,
+                countingRows: countingRows
             )
         }
     }

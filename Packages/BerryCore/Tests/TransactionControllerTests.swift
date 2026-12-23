@@ -126,7 +126,7 @@ struct TransactionControllerTests {
 
         #expect(await tx.beginIfNeeded(session: session))
         _ = try await exec("INSERT INTO t VALUES (1)", on: session)
-        #expect(try await edits.apply(on: session) == 1)
+        #expect(try await edits.apply(on: session).statements == 1)
         #expect(tx.isActive)
         #expect(await tx.rollback(session: session))
         #expect(try await exec("SELECT id FROM t", on: session).isEmpty)

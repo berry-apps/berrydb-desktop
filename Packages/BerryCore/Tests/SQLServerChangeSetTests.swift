@@ -67,7 +67,7 @@ struct SQLServerChangeSetTests {
 
             let applied = try await changes.apply(on: session)
 
-            #expect(applied == 1)
+            #expect(applied.statements == 1)
             #expect(try await rows("SELECT id, v FROM \(table)", on: session) == [[.int(1), .text("one")]])
             #expect(try await rows("SELECT @@TRANCOUNT", on: session) == [[.int(0)]])
         }

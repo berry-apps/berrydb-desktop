@@ -61,6 +61,8 @@ struct MySQLTemporalLiteralTests {
             #expect(compared.map(\.displayString) == ["1", "1", "1", "2024-03-10 23:30:00.123456", "2024-03-10 23:30:00.123456", "1"],
                     "\(server.label): \(compared)")
 
+            // The copy has the same values, and a key is to find one row.
+            _ = try await MySQLBackslash.rows("DELETE FROM `\(name)` WHERE id = 2", on: session)
             for (index, column) in ["at", "wall", "day"].enumerated() {
                 var update = ChangeSet(table: table, pkColumns: [column])
                 update.stageUpdate(pk: [column: row[index]], column: "note", value: .text("by \(column)"))

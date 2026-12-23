@@ -179,6 +179,159 @@ private struct GridOnServer {
     }
 }
 
+extension GridOnServer {
+    // MARK: Another client in between
+
+    /// The second of two sessions that edit the same row is told so. What the
+    /// first one saved stays, and nothing of the second save does, not even
+    /// the row that had no conflict.
+    func aRowChangedElsewhereIsNotOverwritten() async throws {
+        let grid = try await open(texts)
+        grid.stageEdit(row: try row(.text("b"), in: grid), column: 1, text: "no conflict")
+        grid.stageEdit(row: try row(.text("a"), in: grid), column: 1, text: "mine")
+        try await behindTheGrid("UPDATE \(texts) SET name = 'theirs' WHERE code = 'a'")
+
+        await grid.save(on: session)
+
+        let message = try #require(grid.applyError)
+        for part in ["code = a", "one", "theirs"] { #expect(message.contains(part), "\(message)") }
+        #expect(!SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+        #expect(Set(try await behindTheGrid("SELECT code, name FROM \(texts)")) == [
+            [.text("a"), .text("theirs")], [.text("b"), .text("two")], [.text("c"), .text("three")],
+        ])
+        #expect(grid.pendingCount == 2)
+        #expect(grid.buffer.rows[try row(.text("a"), in: grid)][1] == .text("theirs"))
+
+        // Reviewed again over what the grid shows now, it is saved.
+        await grid.save(on: session)
+        #expect(grid.applyError == nil)
+        #expect(try await behindTheGrid("SELECT name FROM \(texts) WHERE code = 'a'") == [[.text("mine")]])
+    }
+
+    /// `ONE` equals `one` for a column that ignores case, and is another
+    /// value all the same.
+    func aChangeOfLetterCaseIsAChange() async throws {
+        let grid = try await open(texts)
+        grid.stageEdit(row: try row(.text("a"), in: grid), column: 1, text: "mine")
+        try await behindTheGrid("UPDATE \(texts) SET name = 'ONE' WHERE code = 'a'")
+        await grid.save(on: session)
+        #expect(grid.applyError?.contains("ONE") == true)
+        #expect(try await behindTheGrid("SELECT name FROM \(texts) WHERE code = 'a'") == [[.text("ONE")]])
+    }
+
+    func aRowDeletedElsewhereIsReported() async throws {
+        let grid = try await open(texts)
+        grid.stageEdit(row: try row(.text("a"), in: grid), column: 1, text: "mine")
+        try await behindTheGrid("DELETE FROM \(texts) WHERE code IN ('a', 'b')")
+        await grid.save(on: session)
+        #expect(grid.staging.review?.error?.contains("code = a") == true)
+        #expect(grid.pendingCount == 1)
+
+        grid.staging.review = nil
+        grid.stageDeleteRows([try row(.text("a"), in: grid), try row(.text("b"), in: grid)])
+        await grid.save(on: session)
+        #expect(grid.applyError == nil)
+        #expect(grid.staging.savedRowsNote == L("Rows to delete that were already gone: \(2)."))
+        #expect(try await behindTheGrid("SELECT code FROM \(texts)") == [[.text("c")]])
+    }
+
+    /// The other client had the same idea. On MySQL the UPDATE then changes
+    /// nothing and the condition no longer holds.
+    func theSameChangeMadeElsewhereIsNoConflict() async throws {
+        let grid = try await open(texts)
+        grid.stageEdit(row: try row(.text("a"), in: grid), column: 1, text: "same")
+        try await behindTheGrid("UPDATE \(texts) SET name = 'same' WHERE code = 'a'")
+        await grid.save(on: session)
+        #expect(grid.applyError == nil)
+        #expect(grid.pendingCount == 0)
+    }
+
+    /// The transaction read the row before it was changed, so under MySQL's
+    /// REPEATABLE READ a plain read in it still finds the old value. The
+    /// conflict undoes the save alone.
+    func aConflictLeavesTheUsersTransactionOpen() async throws {
+        let transaction = TransactionController(session: session)
+        #expect(await transaction.begin(session: session))
+        let grid = try await open(texts)
+        for try await _ in QueryService.execute("UPDATE \(texts) SET name = 'earlier' WHERE code = 'c'", on: session) {}
+        grid.stageEdit(row: try row(.text("a"), in: grid), column: 1, text: "mine")
+        try await behindTheGrid("UPDATE \(texts) SET name = 'theirs' WHERE code = 'a'")
+
+        await grid.save(on: session)
+
+        #expect(grid.applyError?.contains("theirs") == true, "\(grid.applyError ?? "saved")")
+        #expect(SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+        #expect(await transaction.commit(session: session))
+        #expect(Set(try await behindTheGrid("SELECT code, name FROM \(texts)")) == [
+            [.text("a"), .text("theirs")], [.text("b"), .text("two")], [.text("c"), .text("earlier")],
+        ])
+    }
+
+    func theKeyChangesTogetherWithAnotherColumn() async throws {
+        let grid = try await open(texts)
+        let edited = try row(.text("a"), in: grid)
+        grid.stageEdit(row: edited, column: 0, text: "z")
+        grid.stageEdit(row: edited, column: 1, text: "last")
+        await grid.save(on: session)
+        #expect(grid.applyError == nil)
+        #expect(grid.buffer.rows[edited] == [.text("z"), .text("last"), .text("LAST"), .text("x")])
+        #expect(try await behindTheGrid("SELECT count(*) FROM \(texts) WHERE code = 'a'") == [[.int(0)]])
+    }
+
+    // MARK: Types
+
+    /// A column that is edited while nobody else touches it.
+    struct TypedColumn {
+        let type: String
+        /// The stored value, as SQL.
+        let stored: String
+        let typed: String
+        /// Whether the WHERE compares it with what was read.
+        let isCompared: Bool
+
+        init(_ type: String, _ stored: String, _ typed: String, compared: Bool = true) {
+            self.type = type
+            self.stored = stored
+            self.typed = typed
+            isCompared = compared
+        }
+    }
+
+    /// However the driver shows a value, rounded, shortened or padded, saving
+    /// over it is no conflict. Each column is edited twice, the second time
+    /// over the value that was read back.
+    func noTypeGivesAFalseConflict(_ columns: [TypedColumn]) async throws {
+        let table = texts + "_t"
+        let definitions = columns.enumerated().map { "c\($0.offset) \($0.element.type) NULL" }.joined(separator: ", ")
+        try await behindTheGrid("CREATE TABLE \(table) (id INT NOT NULL PRIMARY KEY, \(definitions))")
+        do {
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, \(columns.map(\.stored).joined(separator: ", ")))")
+            let grid = try await open(table)
+            for (index, column) in columns.enumerated() {
+                for pass in 1...2 {
+                    let shown = grid.buffer.rows[0][index + 1]
+                    if pass == 1 { grid.stageEdit(row: 0, column: index + 1, text: column.typed) }
+                    if pass == 2 { grid.stageNull(row: 0, column: index + 1) }
+                    #expect(grid.pendingCount == 1, "\(column.type): \(grid.editError ?? "")")
+                    if pass == 1 {
+                        let uncompared = grid.staging.combinedChangeSet()?.uncomparedColumns(dialect: session.dialect)
+                        #expect(uncompared == (column.isCompared ? [:] : [0: ["c\(index)"]]), "\(column.type): \(shown)")
+                    }
+                    await grid.save(on: session)
+                    #expect(grid.applyError == nil, "\(column.type), pass \(pass): \(shown)")
+                    grid.staging.review = nil
+                    grid.staging.discard()
+                }
+            }
+            #expect(grid.buffer.rows == [[.int(1)] + columns.map { _ in .null }])
+        } catch {
+            _ = try? await behindTheGrid("DROP TABLE \(table)")
+            throw error
+        }
+        try await behindTheGrid("DROP TABLE \(table)")
+    }
+}
+
 @MainActor
 @Suite("Grid save on Postgres", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty))
 struct GridSavePostgresTests {
@@ -205,6 +358,60 @@ struct GridSavePostgresTests {
     @Test(arguments: TestServer.postgresFamily)
     func anOpenTransactionStaysTheUsers(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.anOpenTransactionStaysTheUsers() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aRowChangedElsewhereIsNotOverwritten(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowChangedElsewhereIsNotOverwritten() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aChangeOfLetterCaseIsAChange(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aChangeOfLetterCaseIsAChange() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aRowDeletedElsewhereIsReported(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowDeletedElsewhereIsReported() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func theSameChangeMadeElsewhereIsNoConflict(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.theSameChangeMadeElsewhereIsNoConflict() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aConflictLeavesTheUsersTransactionOpen(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aConflictLeavesTheUsersTransactionOpen() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func theKeyChangesTogetherWithAnotherColumn(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.theKeyChangesTogetherWithAnotherColumn() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func noTypeGivesAFalseConflict(server: TestServer) async throws {
+        let columns: [GridOnServer.TypedColumn] = [
+            .init("integer", "5", "6"), .init("bigint", "9007199254740993", "1"),
+            .init("numeric(10,2)", "1.5", "1.504"), .init("numeric", "12345678901234567890123456789012345678901234567.125", "2"),
+            .init("numeric", "'NaN'", "1"), .init("numeric", "0.000012", "1"), .init("numeric", "1e20", "1"),
+            .init("real", "0.1", "0.2", compared: false), .init("double precision", "0.1", "0.2", compared: false),
+            .init("text", "'it''s Ấn'", "x"), .init("text", "''", "x"), .init("varchar(20)", "'a  '", "x"),
+            .init("char(5)", "'ab'", "cd"), .init("boolean", "true", "false"),
+            .init("uuid", "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12"),
+            .init("date", "'2024-02-29'", "2024-03-01"), .init("date", "'infinity'", "2024-03-01"),
+            .init("timestamp", "'2024-03-10 23:30:00.123457'", "2024-03-01"),
+            .init("timestamptz", "'1901-12-31 23:59:59.999999+00'", "2024-03-01", compared: false),
+            .init("timestamptz", "'2037-12-31 23:59:59.999999+00'", "2024-03-01"),
+            .init("timestamp", "'infinity'", "2024-03-01", compared: false),
+            .init("timestamp", "'9999-12-31 23:59:59.999999'", "2024-03-01", compared: false),
+            .init("json", #"'{"b": 1, "a":  2}'"#, "{}", compared: false),
+            .init("jsonb", #"'{"b": 1.50, "a":  2}'"#, "{}"),
+            .init("bytea", "'\\x00ff'", "x", compared: false), .init("time", "'10:00:00.5'", "11:00", compared: false),
+            .init("integer[]", "'{1,2}'", "{3}", compared: false),
+        ]
+        try await GridOnServer.with(spelling, server) { try await $0.noTypeGivesAFalseConflict(columns) }
     }
 }
 
@@ -235,6 +442,58 @@ struct GridSaveMySQLTests {
     func anOpenTransactionStaysTheUsers(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.anOpenTransactionStaysTheUsers() }
     }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aRowChangedElsewhereIsNotOverwritten(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowChangedElsewhereIsNotOverwritten() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aChangeOfLetterCaseIsAChange(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aChangeOfLetterCaseIsAChange() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aRowDeletedElsewhereIsReported(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowDeletedElsewhereIsReported() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func theSameChangeMadeElsewhereIsNoConflict(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.theSameChangeMadeElsewhereIsNoConflict() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aConflictLeavesTheUsersTransactionOpen(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aConflictLeavesTheUsersTransactionOpen() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func theKeyChangesTogetherWithAnotherColumn(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.theKeyChangesTogetherWithAnotherColumn() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func noTypeGivesAFalseConflict(server: TestServer) async throws {
+        let columns: [GridOnServer.TypedColumn] = [
+            .init("INT UNSIGNED", "5", "6"), .init("BIGINT", "9007199254740993", "1"),
+            .init("BIGINT UNSIGNED", "18446744073709551615", "1", compared: false),
+            .init("DECIMAL(10,2)", "1.5", "1.504"), .init("DECIMAL(65,30)", "1.123456789012345678901234567890", "2"),
+            .init("FLOAT", "0.1", "0.2", compared: false), .init("DOUBLE", "0.1", "0.2", compared: false),
+            .init("VARCHAR(20)", "'Abc Ấn'", "x"), .init("VARCHAR(20)", "'a  '", "x"), .init("VARCHAR(20)", "''", "x"),
+            .init("VARCHAR(20)", "X'615C62'", "x"), .init("CHAR(5)", "'ab'", "cd"),
+            .init("VARCHAR(20) CHARACTER SET latin1", "'é'", "x"), .init("TEXT", "'long'", "x"),
+            .init("VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin", "'Abc'", "x"),
+            .init("ENUM('a','b')", "'a'", "b"), .init("SET('a','b')", "'a,b'", "b"),
+            .init("DATE", "'2024-02-29'", "2024-03-01"), .init("DATETIME", "'2024-03-10 23:30:00'", "2024-03-01"),
+            .init("DATETIME(6)", "'2024-03-10 23:30:00.123457'", "2024-03-01"),
+            .init("DATETIME(6)", "'9999-12-31 23:59:59.999999'", "2024-03-01", compared: false),
+            .init("TIMESTAMP(6)", "'2024-03-10 23:30:00.123457'", "2024-03-01"),
+            .init("JSON", #"'{"b": 1, "a":  2}'"#, "{}", compared: false), .init("BLOB", "X'00FF'", "x", compared: false),
+            .init("YEAR", "2024", "2025", compared: false), .init("TIME(3)", "'10:00:00.5'", "11:00", compared: false),
+        ]
+        try await GridOnServer.with(spelling, server) { try await $0.noTypeGivesAFalseConflict(columns) }
+    }
 }
 
 /// `.serialized`: FreeTDS DB-Library's error and message handlers are
@@ -264,5 +523,60 @@ struct GridSaveSQLServerTests {
     @Test(arguments: TestServer.sqlServerFamily)
     func anOpenTransactionStaysTheUsers(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.anOpenTransactionStaysTheUsers() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aRowChangedElsewhereIsNotOverwritten(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowChangedElsewhereIsNotOverwritten() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aChangeOfLetterCaseIsAChange(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aChangeOfLetterCaseIsAChange() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aRowDeletedElsewhereIsReported(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aRowDeletedElsewhereIsReported() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func theSameChangeMadeElsewhereIsNoConflict(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.theSameChangeMadeElsewhereIsNoConflict() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aConflictLeavesTheUsersTransactionOpen(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aConflictLeavesTheUsersTransactionOpen() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func theKeyChangesTogetherWithAnotherColumn(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.theKeyChangesTogetherWithAnotherColumn() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func noTypeGivesAFalseConflict(server: TestServer) async throws {
+        let columns: [GridOnServer.TypedColumn] = [
+            .init("INT", "5", "6"), .init("BIGINT", "9007199254740993", "1"), .init("BIT", "1", "0"),
+            .init("DECIMAL(10,2)", "1.5", "1.504"), .init("NUMERIC(38,20)", "-123456789012345678.12345678901234567890", "2"),
+            .init("NUMERIC(10,4)", "0.0001", "2"),
+            .init("MONEY", "1.2345", "2", compared: false), .init("FLOAT", "0.1", "0.2", compared: false),
+            .init("REAL", "0.1", "0.2", compared: false),
+            .init("VARCHAR(20)", "'Abc'", "x"), .init("VARCHAR(20)", "'a  '", "x"), .init("VARCHAR(20)", "''", "x"),
+            .init("VARCHAR(20)", "'é'", "x"), .init("NVARCHAR(20)", "N'Ấn'", "x"), .init("NVARCHAR(20)", "N''", "x"),
+            .init("NVARCHAR(MAX)", "N''", "x"), .init("CHAR(5)", "'ab'", "cd"), .init("NCHAR(5)", "N'ab'", "cd"),
+            .init("VARCHAR(MAX)", "REPLICATE(CAST('a' AS VARCHAR(MAX)), 100000)", "x"),
+            .init("NVARCHAR(MAX)", "REPLICATE(CAST(N'ệ' AS NVARCHAR(MAX)), 100000)", "x"),
+            .init("TEXT", "'long'", "x", compared: false),
+            .init("DATETIME", "'2024-03-04T05:06:07.997'", "2024-03-01T00:00:00"),
+            .init("SMALLDATETIME", "'2024-03-04T05:06:00'", "2024-03-01T00:00:00"),
+            .init("DATETIME2(7)", "'2024-03-04T05:06:07.1234567'", "2024-03-01", compared: false),
+            .init("DATE", "'2024-03-04'", "2024-03-05", compared: false),
+            .init("UNIQUEIDENTIFIER", "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12",
+                  compared: false),
+            .init("XML", "'<a/>'", "<b/>", compared: false),
+        ]
+        try await GridOnServer.with(spelling, server) { try await $0.noTypeGivesAFalseConflict(columns) }
     }
 }

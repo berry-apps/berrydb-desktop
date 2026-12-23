@@ -23,7 +23,8 @@ enum PartiQLAction: Hashable, Sendable {
 /// One ChangeSet-generated write, decoded from its SQL text.
 enum NativeWrite: Equatable, Sendable {
     case insert(table: String, item: [String: DynamoDBScalar])
-    case update(table: String, key: [String: DynamoDBScalar], column: String, value: DynamoDBScalar)
+    /// `values` holds at least one attribute.
+    case update(table: String, key: [String: DynamoDBScalar], values: [String: DynamoDBScalar])
     case delete(table: String, key: [String: DynamoDBScalar])
 
     var partiQLAction: PartiQLAction {
@@ -36,7 +37,7 @@ enum NativeWrite: Equatable, Sendable {
 
     var table: String {
         switch self {
-        case .insert(let table, _), .update(let table, _, _, _), .delete(let table, _): return table
+        case .insert(let table, _), .update(let table, _, _), .delete(let table, _): return table
         }
     }
 }
@@ -64,12 +65,17 @@ enum PartiQLNativeTranslation {
     static func write(_ sql: String) -> NativeWrite? {
         guard var tokens = PartiQLTokens(sql) else { return nil }
         if tokens.keyword("UPDATE") {
-            guard let table = tokens.identifier(), tokens.keyword("SET"),
-                  let column = tokens.identifier(), tokens.punct("="),
-                  let value = tokens.literal(), tokens.keyword("WHERE"),
-                  let key = tokens.keyEqualities(), tokens.isAtEnd
+            guard let table = tokens.identifier() else { return nil }
+            var values: [String: DynamoDBScalar] = [:]
+            while tokens.keyword("SET") {
+                guard let column = tokens.identifier(), values[column] == nil, tokens.punct("="),
+                      let value = tokens.literal()
+                else { return nil }
+                values[column] = value
+            }
+            guard !values.isEmpty, tokens.keyword("WHERE"), let key = tokens.keyEqualities(), tokens.isAtEnd
             else { return nil }
-            return .update(table: table, key: key, column: column, value: value)
+            return .update(table: table, key: key, values: values)
         }
         if tokens.keyword("DELETE") {
             guard tokens.keyword("FROM"), let table = tokens.identifier(), tokens.keyword("WHERE"),
@@ -307,18 +313,26 @@ struct NativeWriteRequest: @unchecked Sendable {
                 "ConditionExpression": "attribute_not_exists(#pk)",
                 "ExpressionAttributeNames": ["#pk": partitionKey],
             ])
-        case .update(let table, let key, let column, let value):
+        case .update(let table, let key, let values):
             // PartiQL UPDATE fails on a missing item; a bare UpdateItem would
             // create it. Pinned by DynamoDBConformanceTests
             // .nativeUpdateOfAMissingItemFailsLikePartiQLUpdate. Any key attribute works for attribute_exists — every
             // stored item carries all of them.
+            var names = ["#k": key.keys.min() ?? ""]
+            var attributes: [String: Any] = [:]
+            var assignments: [String] = []
+            for (index, column) in values.keys.sorted().enumerated() {
+                names["#c\(index)"] = column
+                attributes[":v\(index)"] = values[column]?.attributeValue
+                assignments.append("#c\(index) = :v\(index)")
+            }
             return NativeWriteRequest(operation: .updateItem, body: [
                 "TableName": table,
                 "Key": key.mapValues(\.attributeValue),
-                "UpdateExpression": "SET #c = :v",
+                "UpdateExpression": "SET " + assignments.joined(separator: ", "),
                 "ConditionExpression": "attribute_exists(#k)",
-                "ExpressionAttributeNames": ["#c": column, "#k": key.keys.min() ?? ""],
-                "ExpressionAttributeValues": [":v": value.attributeValue],
+                "ExpressionAttributeNames": names,
+                "ExpressionAttributeValues": attributes,
             ])
         case .delete(let table, let key):
             // Unconditional: PartiQL DELETE of a missing item succeeds with

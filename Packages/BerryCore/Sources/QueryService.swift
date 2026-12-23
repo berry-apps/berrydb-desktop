@@ -55,6 +55,10 @@ public enum QueryService {
     /// Without a runner, `autoLimit` also bounds a SELECT on an engine whose
     /// dialect has no LIMIT clause; `boundedRead` says how. An `autoLimit` of
     /// nil reads every row.
+    ///
+    /// `countingRows` asks for the number of rows a write changed on a
+    /// connection that does not report it by itself. Not a runner: the write
+    /// runs on the session's own connection and is tracked there.
     public static func execute(
         _ sql: String,
         on session: Session,
@@ -62,6 +66,7 @@ public enum QueryService {
         recordHistory: Bool = true,
         authorization: WriteAuthorization? = nil,
         isBackground: Bool = false,
+        countingRows: Bool = false,
         via runner: StatementRunner? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let effectiveSQL = applyAutoLimitIfNeeded(sql, dialect: session.dialect, limit: autoLimit)
@@ -69,7 +74,10 @@ public enum QueryService {
             sql: effectiveSQL, approvalSQL: sql, session: session, recordHistory: recordHistory,
             authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil
         ) {
-            runner?(effectiveSQL) ?? boundedRead(effectiveSQL, on: session, limit: autoLimit)
+            if countingRows, let counting = session.connection as? any AffectedRowCounting {
+                return counting.executeCountingRows(effectiveSQL, in: session.requiredDatabase)
+            }
+            return runner?(effectiveSQL) ?? boundedRead(effectiveSQL, on: session, limit: autoLimit)
         }
     }
 

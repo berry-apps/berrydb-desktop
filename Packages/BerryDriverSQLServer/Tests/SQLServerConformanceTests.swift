@@ -35,6 +35,88 @@ struct SQLServerConformanceTests {
         }
     }
 
+    private func run(
+        _ events: AsyncThrowingStream<ResultEvent, Error>
+    ) async throws -> (rowsAffected: Int64?, rows: [[BerryValue]]) {
+        var affected: Int64?
+        var rows: [[BerryValue]] = []
+        for try await event in events {
+            switch event {
+            case .columns: break
+            case .rows(let batch): rows += batch
+            case .complete(let stats): affected = stats.rowsAffected
+            }
+        }
+        return (affected, rows)
+    }
+
+    @Test func zeroAffectedIsZeroNotNil() async throws {
+        let connection = try await harness.makeConnection()
+        _ = try await run(connection.execute("CREATE TABLE #berry_zero (id INT)"))
+        let update = try await run(connection.execute("UPDATE #berry_zero SET id = 1"))
+        #expect(update.rowsAffected == 0)
+        let insert = try await run(connection.execute("INSERT INTO #berry_zero VALUES (1), (2)"))
+        #expect(insert.rowsAffected == 2)
+        let ddl = try await run(connection.execute("ALTER TABLE #berry_zero ADD v INT NULL"))
+        #expect(ddl.rowsAffected == nil)
+        await connection.close()
+    }
+
+    /// The count is that of the statement alone, whatever a trigger changes,
+    /// announces or returns, and also when the session announces no counts.
+    @Test func triggerRowsDoNotInflateAffectedCount() async throws {
+        let connection = try await harness.makeConnection()
+        let counting = try #require(connection as? any AffectedRowCounting)
+        let table = "berry_trigger_\(UUID().uuidString.prefix(8).lowercased())"
+        _ = try await run(connection.execute("CREATE TABLE \(table) (id INT PRIMARY KEY, v INT NULL)"))
+        _ = try await run(connection.execute("CREATE TABLE \(table)_log (v INT NULL)"))
+        var failure: (any Error)?
+        do {
+            _ = try await run(connection.execute("INSERT INTO \(table) VALUES (1, 1), (2, 2), (3, 3)"))
+            for trigger in [
+                "INSERT INTO \(table)_log VALUES (1), (2), (3)", "DELETE FROM \(table)_log WHERE 1 = 0",
+                "SET NOCOUNT ON; INSERT INTO \(table)_log VALUES (1), (2), (3)", "SELECT v FROM \(table)",
+            ] {
+                _ = try await run(connection.execute(
+                    "CREATE OR ALTER TRIGGER \(table)_t ON \(table) AFTER UPDATE, DELETE AS BEGIN \(trigger) END"
+                ))
+                for nocount in ["OFF", "ON"] {
+                    _ = try await run(connection.execute("SET NOCOUNT \(nocount)"))
+                    for (id, expected) in [("1", 1), ("9", 0), ("1 OR id = 2", 2)] as [(String, Int64)] {
+                        let sql = "UPDATE \(table) SET v = v + 1 WHERE id = \(id) -- comment"
+                        let counted = try await run(counting.executeCountingRows(sql, in: nil))
+                        #expect(counted.rowsAffected == expected, "\(trigger), NOCOUNT \(nocount), id \(id)")
+                    }
+                }
+                _ = try await run(connection.execute("SET NOCOUNT OFF"))
+            }
+            // An error still ends the statement, and the connection goes on.
+            await #expect(throws: DriverError.self) {
+                _ = try await run(counting.executeCountingRows("UPDATE \(table) SET id = 1", in: nil))
+            }
+            let after = try await run(counting.executeCountingRows("DELETE FROM \(table) WHERE id = 3", in: nil))
+            #expect(after.rowsAffected == 1)
+        } catch {
+            failure = error
+        }
+        _ = try? await run(connection.execute("DROP TABLE \(table)"))
+        _ = try? await run(connection.execute("DROP TABLE \(table)_log"))
+        await connection.close()
+        if let failure { throw failure }
+    }
+
+    /// An empty string is a value. Read as NULL, it would be written back as
+    /// one, and a condition on it would never hold.
+    @Test func emptyValuesAreNotNull() async throws {
+        let connection = try await harness.makeConnection()
+        let read = try await run(connection.execute("""
+            SELECT CAST('' AS VARCHAR(5)), CAST(N'' AS NVARCHAR(5)), CAST('' AS VARCHAR(MAX)), CAST(N'' AS NVARCHAR(MAX)),
+                   CAST(0x AS VARBINARY(5)), CAST(NULL AS VARCHAR(5)), CAST(NULL AS VARCHAR(MAX)), CAST(NULL AS INT)
+            """))
+        #expect(read.rows == [[.text(""), .text(""), .text(""), .text(""), .bytes(Data()), .null, .null, .null]])
+        await connection.close()
+    }
+
     @Test func typeRoundTrip() async throws {
         try await harness.checkRoundTrip(
             setup: [

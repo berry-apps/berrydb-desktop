@@ -64,10 +64,12 @@ enum StagedEdits {
         var deleted: Set<Int> = []
         for change in changeSet.changes {
             switch change {
-            case .update(let key, let name, let value):
-                guard let row = rowOfKey[key], let column = buffer.columns.firstIndex(where: { $0.name == name })
-                else { continue }
-                display[row, default: [:]][column] = value
+            case .update(let key, let cells):
+                guard let row = rowOfKey[key] else { continue }
+                for cell in cells {
+                    guard let column = buffer.columns.firstIndex(where: { $0.name == cell.column }) else { continue }
+                    display[row, default: [:]][column] = cell.value
+                }
             case .delete(let key):
                 if let row = rowOfKey[key] { deleted.insert(row) }
             case .insert:
@@ -79,17 +81,16 @@ enum StagedEdits {
 
     /// How many rows the edits change, add and delete.
     static func summary(of edits: ChangeSet, bundle: Bundle = berryModuleBundle) -> String {
-        var changed: Set<ChangeSet.RowKey> = []
-        var added = 0, deleted = 0
+        var changed = 0, added = 0, deleted = 0
         for change in edits.changes {
             switch change {
-            case .update(let key, _, _): changed.insert(key)
+            case .update: changed += 1
             case .insert: added += 1
             case .delete: deleted += 1
             }
         }
         return [
-            String(localized: "Rows changed: \(changed.count)", bundle: bundle),
+            String(localized: "Rows changed: \(changed)", bundle: bundle),
             String(localized: "Rows added: \(added)", bundle: bundle),
             String(localized: "Rows deleted: \(deleted)", bundle: bundle),
         ].joined(separator: " · ")
@@ -97,9 +98,12 @@ enum StagedEdits {
 
     /// What each statement leaves to the server or sets to NULL, by its
     /// position. An INSERT does not name the columns it leaves out, and a
-    /// NULL is easily missed among other values.
+    /// NULL is easily missed among other values. `uncompared` holds the
+    /// columns of an UPDATE that its WHERE does not compare with what was
+    /// read (`ChangeSet.uncomparedColumns`).
     static func notes(
-        on edits: ChangeSet, columns: [String], driver: DriverID?, bundle: Bundle = berryModuleBundle
+        on edits: ChangeSet, columns: [String], driver: DriverID?, uncompared: [Int: [String]] = [:],
+        bundle: Bundle = berryModuleBundle
     ) -> [Int: String] {
         let shown = Set(columns.map { $0.lowercased() })
         let all = columns + edits.catalogTypes.keys.filter { !shown.contains($0.lowercased()) }.sorted()
@@ -108,8 +112,8 @@ enum StagedEdits {
             var nulls: [String] = []
             var unset: [String] = []
             switch change {
-            case .update(_, let column, let value):
-                if value.isNull { nulls = [column] }
+            case .update(_, let cells):
+                nulls = cells.filter { $0.value.isNull }.map(\.column)
             case .insert(let values):
                 nulls = all.filter { values[$0]?.isNull == true }
                 unset = all.filter { values[$0] == nil }
@@ -126,12 +130,30 @@ enum StagedEdits {
                     ? String(localized: "Not set: \(names)", bundle: bundle)
                     : String(localized: "DEFAULT: \(names)", bundle: bundle))
             }
+            if let columns = uncompared[index] {
+                parts.append(String(
+                    localized: "Overwritten even if changed since: \(columns.joined(separator: ", "))", bundle: bundle
+                ))
+            }
             if !parts.isEmpty { notes[index] = parts.joined(separator: " · ") }
         }
         return notes
     }
 
-    static func note(notRead: Int, notFound: Int, bundle: Bundle = berryModuleBundle) -> String? {
+    /// What the review says about the rows it saves. The read that looks at a
+    /// row again is described and not listed among the statements: it runs
+    /// only when a statement did not change exactly its one row, and it
+    /// changes nothing. Nil where the edits are saved one by one, since there
+    /// is nothing to look at a row in.
+    static func checkExplanation(savesTogether: Bool, bundle: Bundle = berryModuleBundle) -> String? {
+        guard savesTogether else { return nil }
+        return String(
+            localized: "Nothing is saved if a row was changed or deleted since it was read. To tell, BerryDB may read that row again before it commits.",
+            bundle: bundle
+        )
+    }
+
+    static func note(notRead: Int, notFound: Int, alreadyDeleted: Int = 0, bundle: Bundle = berryModuleBundle) -> String? {
         var notes: [String] = []
         if notRead > 0 {
             notes.append(String(
@@ -142,6 +164,11 @@ enum StagedEdits {
             notes.append(String(
                 localized: "Saved rows not found when they were read again: \(notFound). Reload to see the table's rows.",
                 bundle: bundle
+            ))
+        }
+        if alreadyDeleted > 0 {
+            notes.append(String(
+                localized: "Rows to delete that were already gone: \(alreadyDeleted).", bundle: bundle
             ))
         }
         return notes.isEmpty ? nil : notes.joined(separator: " ")
@@ -193,12 +220,14 @@ struct SavedEdits {
         var changedRows: [Int: ChangedRow] = [:]
         for change in saved {
             switch change {
-            case .update(let key, let name, let value):
-                guard let row = rowOfKey[key], let column = columns.firstIndex(where: { $0.name == name }) else { continue }
-                var changedRow = changedRows[row] ?? ChangedRow(row: row, key: key)
-                changedRow.sent[column] = value
-                if let keyColumn = edits.pkColumns.first(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
-                    changedRow.key[keyColumn] = value
+            case .update(let key, let cells):
+                guard let row = rowOfKey[key] else { continue }
+                var changedRow = ChangedRow(row: row, key: key)
+                for cell in cells {
+                    guard let column = columns.firstIndex(where: { $0.name == cell.column }) else { continue }
+                    changedRow.sent[column] = cell.value
+                    let keyColumn = edits.pkColumns.first { $0.caseInsensitiveCompare(cell.column) == .orderedSame }
+                    if let keyColumn { changedRow.key[keyColumn] = cell.value }
                 }
                 changedRows[row] = changedRow
             case .delete(let key):

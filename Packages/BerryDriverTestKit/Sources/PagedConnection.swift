@@ -80,7 +80,7 @@ public actor PagedConnection: PagedReading {
                     continuation.yield(.rows(Array(self.rows[offset..<end])))
                 }
                 continuation.yield(.complete(QueryStats(
-                    rowsAffected: nil, duration: .milliseconds(1),
+                    rowsAffected: RowCountStub.rowsAffected(by: sql), duration: .milliseconds(1),
                     resume: end < self.rows.count ? PageCursor(sql: sql, position: end) : nil,
                     consumedCapacity: self.capacityPerRead
                 )))

@@ -71,7 +71,7 @@ public actor SwitchingConnection: DatabaseSwitching, TransactionStateReporting {
         if sql.hasPrefix("BEGIN") { isInTransaction = true }
         if sql.hasPrefix("COMMIT") || sql.hasPrefix("ROLLBACK") { isInTransaction = false }
         let stats = ResultEvent.complete(QueryStats(
-            rowsAffected: nil, duration: .zero, database: startedIn == current ? current : nil
+            rowsAffected: RowCountStub.rowsAffected(by: sql), duration: .zero, database: startedIn == current ? current : nil
         ))
         guard sql.hasPrefix("SELECT") else { return [stats] }
         return [

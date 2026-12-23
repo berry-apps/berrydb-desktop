@@ -178,6 +178,33 @@ public struct SQLServerDialect: SQLDialect {
         }
     }
 
+    /// Only for types the server compares by the very value the driver read.
+    /// Left out: `text`, `ntext` and `xml`, which `=` does not take, `float`
+    /// and `real`, `money`, whose text DB-Library rounds, and the types the
+    /// driver hands on undecoded, such as `datetime2` and
+    /// `uniqueidentifier`. Text is compared by code point whatever the
+    /// column's collation is, as in `literal(_:catalogType:)`, so that a
+    /// change of letter case counts as one. Trailing spaces never do
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/string-comparison-assignment).
+    public func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String? {
+        let name = quoteIdentifier(column)
+        if value.isNull { return "\(name) IS NULL" }
+        guard let type = catalogType?.lowercased() else { return nil }
+        let isComparable = switch value {
+        case .int: ["tinyint", "smallint", "int", "bigint"].contains(type)
+        case .bool: type == "bit"
+        case .decimal: ["decimal", "numeric"].contains(type)
+        case .timestamp(let date, _): ["datetime", "smalldatetime"].contains(type) && ReadValueExactness.isExact(date)
+        case .text(let text):
+            ["char", "varchar", "nchar", "nvarchar", "sysname"].contains(type) && ReadValueExactness.isExact(text)
+        default: false
+        }
+        guard isComparable else { return nil }
+        let equals = "\(name) = \(literal(value))"
+        if case .text = value { return equals + " COLLATE Latin1_General_100_BIN2" }
+        return equals
+    }
+
     /// T-SQL has no `TRUE` and `FALSE` constants: `bit` takes 1 and 0
     /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/bit-transact-sql).
     /// SQL Server 2022 answered an unquoted `TRUE` with "Invalid column name".

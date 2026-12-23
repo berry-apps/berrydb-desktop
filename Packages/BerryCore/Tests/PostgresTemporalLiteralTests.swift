@@ -89,6 +89,8 @@ struct PostgresTemporalLiteralTests {
             )
             #expect(same.first?.prefix(3).map { $0 } == [.bool(true), .bool(true), .bool(true)], "\(server.label): \(same)")
 
+            // The copy has the same values, and a key is to find one row.
+            _ = try await PostgresTemporal.rows(#"DELETE FROM "\#(fixture.table)" WHERE id = 2"#, on: fixture.session)
             for (index, column) in ["at", "wall", "day"].enumerated() {
                 var update = ChangeSet(table: table, pkColumns: [column])
                 update.stageUpdate(pk: [column: row[index]], column: "note", value: .text("by \(column)"))

@@ -331,7 +331,7 @@ struct DynamoDBHTTPClientTests {
             return (dynamoStubResponse(request.url!, status: 400), dynamoStubJSON(error))
         }
         let request = try NativeWriteRequest.make(
-            for: .update(table: "Music", key: ["Artist": .string("Ghost")], column: "a", value: .number("1")),
+            for: .update(table: "Music", key: ["Artist": .string("Ghost")], values: ["a": .number("1")]),
             partitionKey: nil
         )
         do {
