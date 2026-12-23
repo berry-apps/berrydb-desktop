@@ -76,6 +76,9 @@ public final class EditorDocument: Identifiable {
     /// Whether what runs is a plan, which is usually made on another
     /// connection than the session's own.
     private(set) var isExplaining = false
+    /// The results whose Save for Replay has not ended. Kept here because
+    /// the view's own state is lost when its tab is left and shown again.
+    private(set) var savingForReplay: Set<EditorResult.ID> = []
     /// UTF-16 cursor location, kept in sync by the editor view (⌘↩ target).
     public var cursorLocation: Int = 0
     /// Current selection, kept in sync by the editor view. Drives the execution
@@ -195,6 +198,24 @@ public final class EditorDocument: Identifiable {
                 from: Self.events(of: steps, on: session, through: router, authorization: authorization)
             )
         }
+    }
+
+    /// Stores a run for replay, given its statement, the time it took in
+    /// milliseconds, where its rows came from and its automatic row limit.
+    typealias ReplaySave = @MainActor (
+        _ sql: String, _ durationMS: Double, _ origin: EditorResult.Origin, _ rowLimit: Int?
+    ) async -> ReplaySaveOutcome
+
+    /// Saves the finished run of `result` through `save`. Nil, and nothing is
+    /// saved, while an earlier save of it is running, which a second one
+    /// would duplicate, and for a result without a measured time.
+    func saveForReplay(_ result: EditorResult, through save: ReplaySave) async -> ReplaySaveOutcome? {
+        guard let duration = result.buffer.stats?.duration.components,
+              savingForReplay.insert(result.id).inserted
+        else { return nil }
+        defer { savingForReplay.remove(result.id) }
+        let milliseconds = Double(duration.seconds) * 1000 + Double(duration.attoseconds) / 1e15
+        return await save(result.sql, milliseconds, result.origin, result.rowLimit)
     }
 
     private func showPlan(
