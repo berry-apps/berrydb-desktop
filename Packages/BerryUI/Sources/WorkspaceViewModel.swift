@@ -2035,7 +2035,8 @@ public final class WorkspaceViewModel {
     /// When the plan probes were skipped for a reason that lasts (production,
     /// no EXPLAIN), the digest is stored with the offline findings and the
     /// reason. When they were skipped only because the session holds a
-    /// transaction or other session state, nothing is stored: a stored
+    /// transaction or other session state, or because no separate
+    /// connection could be had for the plans, nothing is stored: a stored
     /// digest is not due again for 20 hours, so the full one would be lost
     /// for the day, while storing nothing lets the next refresh try again.
     public func maybeGenerateDailyReview(now: Date = Date()) async {
@@ -2106,7 +2107,9 @@ public final class WorkspaceViewModel {
         } else {
             let workload = session.profileID.flatMap { try? store?.history(for: .profile($0)) }?
                 .filter { $0.status == "success" }.map(\.sql) ?? []
-            let harvest = await PlanHarvester.analyze(statements: workload, session: session) { [weak self] in
+            let harvest = await PlanHarvester.analyze(
+                statements: workload, session: session, through: planRouter
+            ) { [weak self] in
                 // A workspace that is gone cannot say what its connection
                 // holds; a transient reason stores no partial digest.
                 await self?.probeDecision(for: session) ?? .skip(.sessionHoldsHiddenState)

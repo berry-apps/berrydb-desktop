@@ -427,7 +427,7 @@ struct WorkspaceGraphTests {
         #expect(outcome == .notSaved(.noStore))
     }
 
-    // MARK: Plan probes and the session they run on
+    // MARK: Plan probes and the session they are for
 
     /// Runs `sql` through `QueryService`, the path that tells
     /// `SessionStateTracker` a transaction was opened or closed; `exec`
@@ -448,11 +448,15 @@ struct WorkspaceGraphTests {
         try await exec("CREATE TABLE logs (msg TEXT, note TEXT)", on: session)
         try await vm.refreshObjects()
         await vm.harvestGraphNow()
+        try recordLogsWorkload(in: vm, profileID: profile.id)
+        return (vm, session)
+    }
+
+    private func recordLogsWorkload(in vm: WorkspaceViewModel, profileID: UUID) throws {
         StoreHistorySink(store: try #require(vm.store)).record(ExecutedStatement(
-            profileID: profile.id, sql: "SELECT * FROM logs WHERE msg = 'a'", startedAt: Date(),
+            profileID: profileID, sql: "SELECT * FROM logs WHERE msg = 'a'", startedAt: Date(),
             duration: .milliseconds(1), status: .success, rowCount: 0, errorMessage: nil
         ))
-        return (vm, session)
     }
 
     /// A time at which a digest is due whatever the refresh at connect
@@ -477,6 +481,25 @@ struct WorkspaceGraphTests {
         let after = await vm.analyzeInsights()
         #expect(after.workloadSkipped == nil)
         #expect(after.insights.contains { $0.id == "query.full_scan.logs" })
+
+        vm.disconnect()
+    }
+
+    /// The plans are made on a connection of the workspace's plan router, so
+    /// they neither wait for the user's statements nor run in their
+    /// transaction.
+    @Test func insightsLeaveTheSessionsConnectionAlone() async throws {
+        let (vm, session, recorded) = try await recordedWorkspace()
+        try await exec("CREATE TABLE logs (msg TEXT, note TEXT)", on: session)
+        try await vm.refreshObjects()
+        await vm.harvestGraphNow()
+        try recordLogsWorkload(in: vm, profileID: try #require(session.profileID))
+
+        let report = await vm.analyzeInsights()
+
+        #expect(report.workloadSkipped == nil)
+        #expect(report.insights.contains { $0.id == "query.full_scan.logs" })
+        #expect(!recorded.statements.contains { $0.hasPrefix("EXPLAIN") })
 
         vm.disconnect()
     }

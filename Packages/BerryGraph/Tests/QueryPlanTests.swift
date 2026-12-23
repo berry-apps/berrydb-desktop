@@ -1,4 +1,6 @@
 import BerryDriverKit
+import BerryDriverPostgres
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -93,12 +95,24 @@ struct PlanHarvesterCandidateTests {
             "EXPLAIN SELECT * FROM t",         // already a plan probe
             "SELECT relname FROM pg_stat_user_tables", // harvester's own probe
             "  SELECT a FROM b  ",
-        ], limit: 30)
+        ], dialect: TestSQLDialect(), limit: 30)
         #expect(result == ["SELECT * FROM t WHERE x = 1", "SELECT a FROM b"])
+    }
+
+    /// Written as older versions stored it, and in the user's own spelling.
+    /// Another statement that ends sessions, or one with more numbers, is
+    /// the user's.
+    @Test func leavesOutTheAppsOwnKillStatement() {
+        let candidates = { PlanHarvester.candidates($0, dialect: PostgresDialect(), limit: 1) }
+        #expect(candidates(["SELECT pg_terminate_backend(42)", "SELECT 1"]) == ["SELECT 1"])
+        #expect(candidates(["select  PG_TERMINATE_BACKEND(42)"]).isEmpty)
+        for own in ["SELECT pg_terminate_backend(pid) FROM jobs WHERE id = 42", "SELECT pg_cancel_backend(42)"] {
+            #expect(candidates([own]) == [own])
+        }
     }
 
     @Test func respectsLimit() {
         let many = (1...50).map { "SELECT * FROM t\($0)" }
-        #expect(PlanHarvester.candidates(many, limit: 5).count == 5)
+        #expect(PlanHarvester.candidates(many, dialect: TestSQLDialect(), limit: 5).count == 5)
     }
 }
