@@ -8,7 +8,7 @@ import Testing
 
 /// Bulk data through a tunnel to `ssh-rekey-echo`, behind the bastion
 /// `ssh-rekey` of Tests/docker/compose.yml (`BERRYDB_TEST_SSH_REKEY`), which
-/// starts a key exchange after every megabyte either way. Every connection
+/// starts a key exchange every few megabytes either way. Every connection
 /// writes random bytes, reads as many back from the echo server, and
 /// compares the byte count and SHA-256 of both directions. Each engine runs
 /// with an ed25519 key, which both can sign with, and is named explicitly
@@ -90,12 +90,15 @@ struct SSHRekeyDockerTests {
     /// more got a channel that never became writable (`SSHChannelOpenGate`),
     /// and sent nothing. Stops at the first that fails, which takes the 15
     /// seconds of `EchoTransfer.stallTimeout`.
-    @Test func connectionsOpenedDuringATransferEchoTheirBytesToo() async throws {
+    @Test(arguments: Engine.allCases)
+    func connectionsOpenedDuringATransferEchoTheirBytesToo(engine: Engine) async throws {
         let server = TestServer.sshRekey!
         let config = SSHKeyFixtures.config(server, key: .plain("OpenSSHKeys/ed25519/unencrypted"))
         let hop = try await SSHTunnel.hop(for: config, knownHosts: makeIsolatedKnownHosts())
+        let log = URL(fileURLWithPath: NSTemporaryDirectory() + "ssh-processes-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: log) }
         let tunnel = try await SSHTunnel.open(
-            hop: hop, targetHost: Self.echo.host, targetPort: Self.echo.port, engine: NIOSSHEngine())
+            hop: hop, targetHost: Self.echo.host, targetPort: Self.echo.port, engine: engine.make(log: log))
         let port = tunnel.localPort
 
         let started = ContinuousClock.now
@@ -116,12 +119,12 @@ struct SSHRekeyDockerTests {
         let (result, elapsed) = await transfer.value
         await tunnel.close()
 
-        print("SSHRekeyDockerTests during a transfer: \(late.count) x \(lateBytes) bytes each way in "
+        print("SSHRekeyDockerTests \(engine) during a transfer: \(late.count) x \(lateBytes) bytes each way in "
             + "\(lateElapsed), the slowest in \(slowest); the transfer in \(elapsed)")
-        #expect(result.isWholeEcho(of: Self.bytesPerConnection), "\(result)")
+        #expect(result.isWholeEcho(of: Self.bytesPerConnection), "\(engine): \(result)")
         #expect(late.count == 10)
         for transfer in late {
-            #expect(transfer.isWholeEcho(of: lateBytes), "\(transfer)")
+            #expect(transfer.isWholeEcho(of: lateBytes), "\(engine): \(transfer)")
         }
     }
 }
