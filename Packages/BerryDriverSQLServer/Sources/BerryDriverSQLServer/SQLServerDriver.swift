@@ -97,9 +97,9 @@ public struct SQLServerDialect: SQLDialect {
     /// `SQL_Latin1_General_CP1_CI_AS`), `[%]` followed by U+0301 matched
     /// `%` and not `%` followed by U+0301, while `[%` U+0301 `]` matched
     /// only the latter, as `ESCAPE` does.
-    public func likePattern(matching text: String) -> (pattern: String, escape: Unicode.Scalar?) {
+    public func likePattern(_ value: String, match: LikeMatch) -> String? {
         var pattern = ""
-        for character in text {
+        for character in value {
             if let first = character.unicodeScalars.first, first == "%" || first == "_" || first == "[" {
                 pattern.unicodeScalars.append("[")
                 pattern.unicodeScalars.append(contentsOf: character.unicodeScalars)
@@ -108,7 +108,7 @@ public struct SQLServerDialect: SQLDialect {
                 pattern.unicodeScalars.append(contentsOf: character.unicodeScalars)
             }
         }
-        return (pattern, nil)
+        return stringLiteral(match.pattern(around: pattern))
     }
 
     public func blobLiteral(_ data: Data) -> String {

@@ -63,6 +63,10 @@ public struct MySQLDialect: SQLDialect {
         MySQLStringLiteral.render(s)
     }
 
+    public func likePattern(_ value: String, match: LikeMatch) -> String? {
+        likePatternWithEscapeClause(value, match: match)
+    }
+
     /// `'…'` for a position whose grammar takes only a quoted string, such
     /// as the password of `IDENTIFIED BY`
     /// (https://dev.mysql.com/doc/refman/8.4/en/create-user.html), where

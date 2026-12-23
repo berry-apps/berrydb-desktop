@@ -6,7 +6,8 @@ import BerryDriverKit
 /// a quote inside it, so the SQL a test expects reads exactly as written.
 /// Escaping belongs to each real dialect. `limitClause` renders `LIMIT n`.
 /// `stringLiteral` and `plainQuotedString` write the standard `'…'` with
-/// `'` doubled. `transactions`, `createUserSQL` and `grantSQL` can be set
+/// `'` doubled, and `likePattern` escapes with an `ESCAPE` clause, as SQLite
+/// does. `transactions`, `createUserSQL` and `grantSQL` can be set
 /// through `init`, `transactions` being SQLite's plain statements otherwise;
 /// every other requirement keeps the protocol's default, so a requirement
 /// added to `SQLDialect` is added here once instead of in every suite that
@@ -40,6 +41,10 @@ public struct TestSQLDialect: SQLDialect {
     public func stringLiteral(_ s: String) -> String { SQLQuoting.quoted(s, open: "'", close: "'") }
 
     public func plainQuotedString(_ s: String) -> String { stringLiteral(s) }
+
+    public func likePattern(_ value: String, match: LikeMatch) -> String? {
+        likePatternWithEscapeClause(value, match: match)
+    }
 
     public func createUserSQL(username: String, password: String, host: String?) -> String? {
         createUser?(username, password, host)

@@ -68,6 +68,10 @@ public struct PostgresDialect: SQLDialect {
         stringLiteral(s)
     }
 
+    public func likePattern(_ value: String, match: LikeMatch) -> String? {
+        likePatternWithEscapeClause(value, match: match)
+    }
+
     /// A `timestamptz` value is an instant, and a literal without an offset
     /// is read in the session's `TimeZone`
     /// (https://www.postgresql.org/docs/current/datatype-datetime.html#DATATYPE-TIMEZONES),
