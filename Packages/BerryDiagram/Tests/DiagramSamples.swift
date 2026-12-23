@@ -142,14 +142,17 @@ extension DiagramSample {
         table("settings"),
     ])
 
-    /// A small store, with every kind of relationship a card can show.
+    /// The tables of the sample database that the app can create, with every
+    /// kind of relationship a card can show.
     static let sampleDatabase = DiagramSample("sample database", [
         SampleTable("customers", ["id*", "name", "email!", "city", "created_at"]),
-        SampleTable("addresses", ["id*", "customer_id", "street", "city"], keys: [key("customer_id", to: "customers", onDelete: .cascade)]),
+        SampleTable("addresses", ["id*", "customer_id", "street", "postal_code", "city", "country"], keys: [
+            key("customer_id", to: "customers", onDelete: .cascade),
+        ]),
         SampleTable("categories", ["id*", "parent_id?", "name!"], keys: [key("parent_id", to: "categories", onDelete: .setNull)]),
-        SampleTable("suppliers", ["id*", "name!"]),
+        SampleTable("suppliers", ["id*", "name!", "email", "country"]),
         SampleTable("products", ["id*", "name!", "category_id", "price"], keys: [key("category_id", to: "categories")]),
-        SampleTable("product_suppliers", ["product_id*", "supplier_id*"], keys: [
+        SampleTable("product_suppliers", ["product_id*", "supplier_id*", "unit_cost", "lead_time_days"], keys: [
             key("product_id", to: "products", onDelete: .cascade), key("supplier_id", to: "suppliers", onDelete: .cascade),
         ]),
         SampleTable(
@@ -165,13 +168,21 @@ extension DiagramSample {
             unique: [["order_id", "product_id"]],
             keys: [key("order_id", to: "orders", onDelete: .cascade), key("product_id", to: "products")]
         ),
-        SampleTable("shipments", ["id*", "order_id", "shipped_at"], keys: [key("order_id", to: "orders", onDelete: .cascade)]),
-        SampleTable("shipment_items", ["id*", "shipment_id", "order_id", "product_id", "quantity"], keys: [
-            key("shipment_id", to: "shipments", onDelete: .cascade),
-            key("order_id", "product_id", to: "order_items", ["order_id", "product_id"]),
+        SampleTable("shipments", ["id*", "order_id", "tracking_code!", "shipped_at", "delivered_at?"], keys: [
+            key("order_id", to: "orders", onDelete: .cascade),
         ]),
-        SampleTable("payments", ["id*", "order_id!", "amount", "paid_at"], keys: [key("order_id", to: "orders", onDelete: .cascade)]),
-        SampleTable("reviews", ["id*", "product_id", "customer_id?", "rating", "body"], keys: [
+        SampleTable(
+            "shipment_items", ["id*", "shipment_id", "order_id", "product_id", "quantity"],
+            unique: [["shipment_id", "product_id"]],
+            keys: [
+                key("shipment_id", to: "shipments", onDelete: .cascade),
+                key("order_id", "product_id", to: "order_items", ["order_id", "product_id"]),
+            ]
+        ),
+        SampleTable("payments", ["id*", "order_id!", "method", "amount", "paid_at", "refunded_at?"], keys: [
+            key("order_id", to: "orders", onDelete: .cascade),
+        ]),
+        SampleTable("reviews", ["id*", "product_id", "customer_id?", "rating", "body", "created_at"], keys: [
             key("product_id", to: "products", onDelete: .cascade),
             key("customer_id", to: "customers", onDelete: .setNull),
         ]),
