@@ -13,6 +13,13 @@ final class MySQLCancelBox: @unchecked Sendable {
     private let lock = NSLock()
     private var _connectionID: UInt64?
     private var running: StatementTurn?
+    /// Whether the running statement was asked to stop.
+    private var cancelAsked = false
+    /// The statement a cancel is being sent for.
+    private var cancelling: StatementTurn?
+    private var killOnItsWay = false
+    private var waitingForKill: CheckedContinuation<Void, Never>?
+    private var _cancelLimit = Duration.seconds(60)
     private var _cancelsSent = 0
     private var closed = false
     let config: ConnectionConfig
@@ -38,38 +45,102 @@ final class MySQLCancelBox: @unchecked Sendable {
     /// Records the statement of the stream whose turn is `owner` as running
     /// until `ended(by:)`.
     func started(by owner: StatementTurn) {
-        lock.withLock { running = owner }
-    }
-
-    func ended(by owner: StatementTurn) {
         lock.withLock {
-            if running === owner { running = nil }
+            running = owner
+            cancelAsked = false
         }
     }
 
-    /// The connection a cancel sent now goes to and the turn whose
-    /// statement it is for; nil when no statement runs, no connection ID is
-    /// known, or `owner` is given and the statement running is not its own.
-    /// The target holds the turn, so no later stream's turn can take its
-    /// address and pass for it in `isRunning(_:)`.
-    func cancelTarget(of owner: StatementTurn? = nil) -> (connectionID: UInt64, owner: StatementTurn)? {
+    /// Records the statement as ended and returns once no KILL for it is on
+    /// its way: one that reached the server later would end whatever the
+    /// connection runs by then, the COMMIT of a read-only statement or the
+    /// next statement. Such a KILL is answered, or given up
+    /// (`MySQLDriverConnection.ask(_:on:)`), in bounded time.
+    func ended(by owner: StatementTurn) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let mustWait = lock.withLock {
+                if running === owner { running = nil }
+                if killOnItsWay { waitingForKill = continuation }
+                return killOnItsWay
+            }
+            if !mustWait { continuation.resume() }
+        }
+    }
+
+    /// Asks the running statement to stop. Returns the connection to send
+    /// the cancel to and the turn whose statement it is for; nil when no
+    /// statement runs, `owner` is given and the statement running is not its
+    /// own, no connection ID is known, or a cancel for the statement is
+    /// already being sent. The caller calls `cancelFinished(for:)` once it
+    /// stops sending. The target holds the turn, so no later stream's turn
+    /// can take its address and pass for it in `isRunning(_:)`.
+    func startCancel(of owner: StatementTurn? = nil) -> (connectionID: UInt64, owner: StatementTurn)? {
         lock.withLock {
-            guard let connectionID = _connectionID, let running else { return nil }
+            guard let running else { return nil }
             if let owner, owner !== running { return nil }
+            cancelAsked = true
+            guard let connectionID = _connectionID, cancelling !== running else { return nil }
+            cancelling = running
+            _cancelsSent += 1
             return (connectionID, running)
         }
     }
 
-    /// Whether the statement of the stream whose turn is `owner` still runs.
+    func cancelFinished(for owner: StatementTurn) {
+        lock.withLock {
+            if cancelling === owner { cancelling = nil }
+        }
+    }
+
+    /// Whether the statement of the stream whose turn is `owner` still runs
+    /// on an open connection.
     func isRunning(_ owner: StatementTurn) -> Bool {
-        lock.withLock { running === owner }
+        lock.withLock { running === owner && !closed }
+    }
+
+    /// Whether the statement of the stream whose turn is `owner` was asked to
+    /// stop.
+    func isCancelAsked(of owner: StatementTurn) -> Bool {
+        lock.withLock { running === owner && cancelAsked }
+    }
+
+    /// False when the statement of the stream whose turn is `owner` no longer
+    /// runs, and the KILL must not be sent. After true, `ended(by:)` waits
+    /// until `killAnswered()`.
+    func startKill(for owner: StatementTurn) -> Bool {
+        lock.withLock {
+            guard running === owner, !closed else { return false }
+            killOnItsWay = true
+            return true
+        }
+    }
+
+    func killAnswered() {
+        let waiting: CheckedContinuation<Void, Never>? = lock.withLock {
+            killOnItsWay = false
+            defer { waitingForKill = nil }
+            return waitingForKill
+        }
+        waiting?.resume()
+    }
+
+    /// How long one cancel goes on asking the server. A KILL ends nothing
+    /// while the statement's text is still being sent or prepared, which
+    /// takes the time of a long text over a slow link, and a minute is ample
+    /// for that. A statement that runs on after a minute of KILLs is undoing
+    /// its changes or is where the server does not look for one, and more of
+    /// them would only keep a second connection open. Stop pressed after
+    /// that starts another cancel.
+    var cancelLimit: Duration {
+        get { lock.withLock { _cancelLimit } }
+        set { lock.withLock { _cancelLimit = newValue } }
     }
 
     /// How many cancels were started, counted before the second connection
-    /// is opened, so a test without a server can tell whether one was.
+    /// is opened, so a test without a server can tell whether one was. A
+    /// cancel asked for while one for the same statement is being sent, and
+    /// a KILL sent again, are not counted.
     var cancelsSent: Int { lock.withLock { _cancelsSent } }
-
-    func countCancel() { lock.withLock { _cancelsSent += 1 } }
 }
 
 public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionIdentifying, DatabaseSwitching,
@@ -412,6 +483,11 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
 
     nonisolated var cancelsSent: Int { cancelBox.cancelsSent }
 
+    /// Test hook: bounds each cancel started from now on by `limit`.
+    nonisolated func limitCancelsForTesting(to limit: Duration) {
+        cancelBox.cancelLimit = limit
+    }
+
     /// The `CONNECTION_ID()` read at connect, which is the `ID` the process
     /// list shows for this connection
     /// (https://dev.mysql.com/doc/refman/8.4/en/information-functions.html#function_connection-id).
@@ -480,12 +556,17 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         }
         defer { statementTurn.end() }
         do {
-            if let database { try await requireDatabase(database) }
             let lead = Self.leadingWord(of: statement)
-            if !Self.keepsDatabase.contains(lead) { current = .unknown }
-            var stats = try await stream(
-                bounded(statement), owner: statementTurn, clock: clock, started: started, into: continuation
-            )
+            // The check of the database is part of the statement for a
+            // cancel: Stop pressed during it must keep the statement from
+            // being sent.
+            var stats = try await running(as: statementTurn) {
+                if let database { try await requireDatabase(database) }
+                if !Self.keepsDatabase.contains(lead) { current = .unknown }
+                return try await stream(
+                    bounded(statement), owner: statementTurn, clock: clock, started: started, into: continuation
+                )
+            }
             if Self.reads.contains(lead) { stats.database = await databaseOfLastStatement() }
             continuation.yield(.complete(stats))
             continuation.finish()
@@ -494,10 +575,32 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         }
     }
 
+    /// Runs `body` with the statement of `owner`, which holds the
+    /// connection's turn, recorded as running, so a cancel for `owner` is
+    /// sent for it.
+    private func running<T: Sendable>(as owner: StatementTurn, _ body: () async throws -> T) async throws -> T {
+        cancelBox.started(by: owner)
+        do {
+            let result = try await body()
+            await cancelBox.ended(by: owner)
+            return result
+        } catch {
+            await cancelBox.ended(by: owner)
+            throw error
+        }
+    }
+
+    /// Throws when the statement of `owner` was cancelled. Called just before
+    /// a statement is sent, because no KILL ends a statement the server does
+    /// not have yet (verified against MySQL 8.4.11 and MariaDB 11.8.9 for a
+    /// cancel during the read-only preamble).
+    private func requireNotCancelled(_ owner: StatementTurn) throws {
+        guard !Task.isCancelled, !cancelBox.isCancelAsked(of: owner) else { throw DriverError.cancelled }
+    }
+
     /// Streams the rows of `sql` into `continuation` and returns the
     /// statement's statistics, leaving the stream open for the caller.
-    /// `owner` holds the connection's turn; while the statement runs, a
-    /// cancel for `owner` is sent for it.
+    /// Called within `running(as:_:)` for `owner`.
     private func stream(
         _ sql: String,
         binds: [MySQLData] = [],
@@ -506,16 +609,8 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         started: ContinuousClock.Instant,
         into continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async throws -> QueryStats {
-        cancelBox.started(by: owner)
-        defer { cancelBox.ended(by: owner) }
-        // A cancel that came before the statement was recorded, such as one
-        // during the read-only preamble, sent no KILL. A KILL then would have
-        // reached a connection with nothing running, or one between two
-        // preamble statements, and been lost there (verified against MySQL
-        // 8.4.11 and MariaDB 11.8.9). The task's cancellation is all that is
-        // left of it, and the statement must not run.
-        guard !Task.isCancelled else { throw DriverError.cancelled }
         await beforeStatement?(sql)
+        try requireNotCancelled(owner)
         // The onRow callback runs sequentially on the connection's event loop →
         // the box needs no lock; continuation.yield is thread-safe by design.
         let state = StreamState()
@@ -552,6 +647,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             // The text protocol cannot carry binds, so a statement with binds
             // is not retried there: the error is the answer.
             if untouched, binds.isEmpty, Self.isUnsupportedPreparedStatement(error) {
+                try requireNotCancelled(owner)
                 textProtocolRetries += 1
                 return try await streamViaTextProtocol(sql, state: state, clock: clock, started: started, into: continuation)
             }
@@ -762,50 +858,89 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// runs. A statement sent without the turn, by `queryAll(_:)`, `ping()`
     /// or the introspector, is not one the caller can mean.
     public nonisolated func cancelCurrentQuery() {
-        guard let target = cancelBox.cancelTarget() else { return }
+        guard let target = cancelBox.startCancel() else { return }
         sendCancel(to: target)
     }
 
     /// Cancels the statement of the stream whose turn is `owner`, if that
     /// statement is the one running.
     private nonisolated func cancelStatement(of owner: StatementTurn) {
-        guard let target = cancelBox.cancelTarget(of: owner) else { return }
+        guard let target = cancelBox.startCancel(of: owner) else { return }
         sendCancel(to: target)
     }
 
-    /// Sends `KILL QUERY` on a second connection while the statement still
-    /// runs. `KILL QUERY <connection id>` ends whatever the connection runs
+    /// How long a cancel waits before it asks the server again.
+    private static let cancelInterval: UInt64 = 200_000_000
+
+    /// Sends `KILL QUERY` on a second connection until the statement ends.
+    /// `KILL QUERY <connection id>` ends whatever the connection runs
     /// when the server reads it, and MySQL has no form that names the
     /// statement (https://dev.mysql.com/doc/refman/8.4/en/kill.html).
     /// MariaDB's `KILL QUERY ID <query id>` does
     /// (https://mariadb.com/kb/en/kill/), but the connection-ID form is the
     /// one both servers share. Opening the second connection takes
     /// several round trips, and in that time the statement can end and the
-    /// next one start. So after that connect the KILL goes out only when
-    /// the server does not list the connection as idle and this connection
-    /// still records the same statement as its own. The text the
+    /// next one start. So each KILL goes out only when the server does not
+    /// list the connection as idle and this connection still records the
+    /// same statement as its own. The text the
     /// server lists is not compared with the statement sent: for a CALL it
     /// is the innermost statement the procedure runs
     /// (https://dev.mysql.com/doc/refman/8.4/en/show-processlist.html), so
     /// Stop would never end a procedure. A read of the process list that
     /// fails, as on a server or proxy that hides it, sends the KILL anyway.
+    ///
+    /// One KILL is not enough. MySQLNIO 1.10.0 sends each statement as a
+    /// COM_STMT_PREPARE and, once that is answered, a COM_STMT_EXECUTE
+    /// (`MySQLQueryCommand`). Between the two the server runs nothing and
+    /// lists the connection as idle, and a KILL during the prepare can end
+    /// nothing. A cancel that asked once let a statement run for 27 minutes
+    /// on MySQL 8.4.13. So this one asks again until the statement ends, the
+    /// connection closes, the second connection is lost or `cancelLimit`
+    /// passes.
+    ///
+    /// A statement sent without the connection's turn, such as a catalog
+    /// read, may wait behind the cancelled one in MySQLNIO's queue. A KILL
+    /// that is on its way when the cancelled one ends can reach it instead.
     private nonisolated func sendCancel(to target: (connectionID: UInt64, owner: StatementTurn)) {
-        cancelBox.countCancel()
         let cancelBox = cancelBox
         Task {
-            guard let companion = try? await Self.makeRawConnection(cancelBox.config) else { return }
-            if await Self.runsAStatement(target.connectionID, on: companion), cancelBox.isRunning(target.owner) {
-                _ = try? await companion.simpleQuery(Self.killQuery(connectionID: target.connectionID)).get()
+            guard let companion = try? await Self.makeRawConnection(cancelBox.config) else {
+                cancelBox.cancelFinished(for: target.owner)
+                return
             }
+            let deadline = ContinuousClock.now + cancelBox.cancelLimit
+            while cancelBox.isRunning(target.owner), !companion.isClosed, ContinuousClock.now < deadline {
+                if await Self.runsAStatement(target.connectionID, on: companion), cancelBox.startKill(for: target.owner) {
+                    _ = try? await Self.ask(Self.killQuery(connectionID: target.connectionID), on: companion)
+                    cancelBox.killAnswered()
+                }
+                try? await Task.sleep(nanoseconds: Self.cancelInterval)
+            }
+            // Before the close, which can wait for the server, so that Stop
+            // pressed from here on starts another cancel.
+            cancelBox.cancelFinished(for: target.owner)
             try? await companion.close().get()
         }
+    }
+
+    /// The answer to `sql` on a cancel's second connection. A server silent
+    /// for as long as a connect may take counts as gone, and the connection
+    /// closes, which fails the statement: nothing else bounds the wait, and
+    /// `MySQLCancelBox.ended(by:)` waits for the answer to a KILL.
+    private static func ask(_ sql: String, on companion: MySQLConnection) async throws -> [MySQLRow] {
+        let channel = companion.channel
+        let silence = channel.eventLoop.scheduleTask(in: .seconds(connectTimeout.components.seconds)) {
+            channel.close(promise: nil)
+        }
+        defer { silence.cancel() }
+        return try await companion.simpleQuery(sql).get()
     }
 
     /// False only when the server lists `connectionID` as running nothing;
     /// true when the list cannot be read.
     private static func runsAStatement(_ connectionID: UInt64, on companion: MySQLConnection) async -> Bool {
         do {
-            let rows = try await companion.simpleQuery(runningStatementQuery(connectionID: connectionID)).get()
+            let rows = try await ask(runningStatementQuery(connectionID: connectionID), on: companion)
             return runsAStatement(listed: rows.first.map(berryValues(from:)))
         } catch {
             return true
@@ -1277,10 +1412,12 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
         await afterReadOnlyPreamble?()
         do {
             let sql = Self.statement(statement, form: form, timeout: timeout, groupConcatMaxLength: nil)
-            let stats = try await stream(
-                sql, binds: Self.binds(for: parameters), owner: statementTurn, clock: clock, started: started,
-                into: continuation
-            )
+            let stats = try await running(as: statementTurn) {
+                try await stream(
+                    sql, binds: Self.binds(for: parameters), owner: statementTurn, clock: clock, started: started,
+                    into: continuation
+                )
+            }
             _ = try? await connection.simpleQuery("COMMIT").get()
             continuation.yield(.complete(stats))
             continuation.finish()

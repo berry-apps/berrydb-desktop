@@ -136,6 +136,7 @@ Mongo sign-in mechanisms
 MySQL backslash literal reproduction
 MySQL backslash write paths
 MySQL bulk introspection
+MySQL cancel between prepare and execute
 MySQL connection lost during a statement
 MySQL current database
 MySQL driver conformance

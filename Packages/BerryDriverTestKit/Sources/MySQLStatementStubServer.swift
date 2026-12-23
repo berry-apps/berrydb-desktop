@@ -1,0 +1,344 @@
+import Foundation
+import NIOCore
+import NIOPosix
+
+/// A MySQL server that runs statements as far as a cancel can tell: it
+/// answers logins, prepares and executes statements that return nothing,
+/// lists what each session runs, and takes `KILL QUERY`. A stage can be
+/// held, so a test places a cancel at a point that lasts microseconds on a
+/// real server.
+///
+/// It follows what MySQL and MariaDB do with a cancel: a KILL ends only the
+/// statement being executed when it arrives, and one that arrives between
+/// the prepare and the execute, or that the prepare does not notice, ends
+/// nothing.
+///
+/// A statement runs until it is killed or `endStatements()` is called; one
+/// whose text holds the word `short` ends at once.
+public final class MySQLStatementStubServer: Sendable {
+    public enum Stage: Hashable, Sendable {
+        /// The server has the statement and prepares it. The session is
+        /// listed as running it.
+        case prepare
+        /// The statement is prepared, or was refused by the prepare and is
+        /// sent as text, and the command that runs it has not reached the
+        /// server. The session is listed as idle.
+        case execute
+        /// A KILL was sent and has not reached the server.
+        case kill
+        /// `SELECT DATABASE()` was sent and is not answered yet.
+        case currentDatabase
+    }
+
+    public struct Observed: Sendable {
+        /// Logins received, refused ones included.
+        public var logins = 0
+        public var openSessions = 0
+        /// The text of each statement received to prepare.
+        public var prepared: [String] = []
+        /// The text of each statement that began to run.
+        public var executed: [String] = []
+        public var processListReads = 0
+        /// Counted when received, before `Stage.kill` holds them.
+        public var kills = 0
+        /// Statements a KILL ended.
+        public var killed = 0
+        /// How many commands each stage has held so far.
+        public var held: [Stage: Int] = [:]
+    }
+
+    public let port: Int
+    private let channel: Channel
+    private let model: StubModel
+
+    /// With `refusesPrepare` every prepare fails with error 1295, as for a
+    /// statement the prepared-statement protocol does not support.
+    public init(refusesPrepare: Bool = false) async throws {
+        // One loop for every connection, so the model needs no lock.
+        let loop = MultiThreadedEventLoopGroup.singleton.next()
+        let model = StubModel(loop: loop, refusesPrepare: refusesPrepare)
+        self.model = model
+        channel = try await ServerBootstrap(group: loop)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(StubSession(model: model))
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        port = channel.localAddress?.port ?? 0
+    }
+
+    public func observed() async throws -> Observed {
+        let model = model
+        return try await model.loop.submit { model.observed }.get()
+    }
+
+    /// Polls within `hangLimit`, so a condition that never holds fails the
+    /// test instead of stalling it.
+    public func wait(until condition: @escaping @Sendable (Observed) -> Bool) async throws {
+        let deadline = ContinuousClock.now + hangLimit
+        while try await !condition(observed()) {
+            guard ContinuousClock.now < deadline else { throw DeadlinePassed(limit: hangLimit) }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    public func hold(_ stage: Stage) async throws {
+        let model = model
+        try await model.loop.submit { model.hold(stage) }.get()
+    }
+
+    public func release(_ stage: Stage) async throws {
+        let model = model
+        try await model.loop.submit { model.release(stage) }.get()
+    }
+
+    /// Refuses the next `count` logins with error 1040.
+    public func refuseLogins(_ count: Int) async throws {
+        let model = model
+        try await model.loop.submit { model.loginsToRefuse = count }.get()
+    }
+
+    /// Ends every running statement as if it had finished by itself.
+    public func endStatements() async throws {
+        let model = model
+        try await model.loop.submit { model.endStatements() }.get()
+    }
+
+    /// Lets every held command go, ends every statement and every later one
+    /// at once, and stops listening. MySQLNIO 1.10.0 stops a debug build
+    /// when a connection closes during a prepared statement ("Statement not
+    /// closed", `MySQLQueryCommand`), so a test calls this before it closes
+    /// its connection.
+    public func stop() async throws {
+        let model = model
+        try await model.loop.submit { model.drain() }.get()
+        try? await channel.close()
+    }
+}
+
+/// What the server knows. Used on `loop` only.
+private final class StubModel: @unchecked Sendable {
+    let loop: EventLoop
+    let refusesPrepare: Bool
+    var observed = MySQLStatementStubServer.Observed()
+    var loginsToRefuse = 0
+    private var draining = false
+    private var holding: [MySQLStatementStubServer.Stage: [() -> Void]] = [:]
+    private var sessions: [Int: StubSession] = [:]
+    private var lastID = 0
+
+    init(loop: EventLoop, refusesPrepare: Bool) {
+        self.loop = loop
+        self.refusesPrepare = refusesPrepare
+    }
+
+    func open(_ session: StubSession) -> Int {
+        lastID += 1
+        sessions[lastID] = session
+        observed.openSessions += 1
+        return lastID
+    }
+
+    func close(_ id: Int) {
+        if sessions.removeValue(forKey: id) != nil { observed.openSessions -= 1 }
+    }
+
+    func session(_ id: Int) -> StubSession? { sessions[id] }
+
+    func hold(_ stage: MySQLStatementStubServer.Stage) {
+        if holding[stage] == nil { holding[stage] = [] }
+    }
+
+    func release(_ stage: MySQLStatementStubServer.Stage) {
+        for step in holding.removeValue(forKey: stage) ?? [] { step() }
+    }
+
+    /// Runs `step` now, or once `stage` is released when it is held.
+    func reach(_ stage: MySQLStatementStubServer.Stage, _ step: @escaping () -> Void) {
+        guard holding[stage] != nil else { return step() }
+        holding[stage]?.append(step)
+        observed.held[stage, default: 0] += 1
+    }
+
+    func endsAtOnce(_ sql: String) -> Bool { draining || sql.contains("short") }
+
+    func endStatements() {
+        for session in sessions.values { session.endStatement() }
+    }
+
+    func drain() {
+        draining = true
+        for stage in Array(holding.keys) { release(stage) }
+        endStatements()
+    }
+}
+
+/// One client's connection.
+private final class StubSession: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+
+    private let model: StubModel
+    private var id = 0
+    private var channel: Channel?
+    private var buffered = ByteBuffer()
+    private var loggedIn = false
+    private var preparedText = ""
+    /// The text the process list shows; nil while the session is idle.
+    private(set) var listed: String?
+    private var executing = false
+
+    init(model: StubModel) { self.model = model }
+
+    func channelActive(context: ChannelHandlerContext) {
+        channel = context.channel
+        id = model.open(self)
+        context.writeAndFlush(
+            wrapOutboundOut(mysqlGreeting(allocator: context.channel.allocator, offersTLS: false)), promise: nil
+        )
+        context.fireChannelActive()
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        model.close(id)
+        channel = nil
+        context.fireChannelInactive()
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var bytes = unwrapInboundIn(data)
+        buffered.writeBuffer(&bytes)
+        // A packet is a 3-byte little-endian payload length, a sequence
+        // number, then the payload.
+        while let header = buffered.getInteger(at: buffered.readerIndex, endianness: .little, as: UInt32.self) {
+            let length = Int(header & 0xFF_FFFF)
+            guard buffered.readableBytes >= 4 + length else { return }
+            buffered.moveReaderIndex(forwardBy: 4)
+            var payload = buffered.readSlice(length: length)!
+            if loggedIn { command(&payload) } else { login() }
+        }
+    }
+
+    private func login() {
+        loggedIn = true
+        model.observed.logins += 1
+        guard model.loginsToRefuse == 0 else {
+            model.loginsToRefuse -= 1
+            send([Self.error(1040, "Too many connections")], from: 2)
+            channel?.close(promise: nil)
+            return
+        }
+        send([Self.ok], from: 2)
+    }
+
+    /// The command bytes are those of
+    /// https://dev.mysql.com/doc/dev/mysql-server/latest/my__command_8h.html.
+    private func command(_ payload: inout ByteBuffer) {
+        switch payload.readInteger(as: UInt8.self) {
+        case 0x01: channel?.close(promise: nil)
+        case 0x03: query(payload.readString(length: payload.readableBytes) ?? "")
+        case 0x16: prepare(payload.readString(length: payload.readableBytes) ?? "")
+        case 0x17: execute(preparedText)
+        default: break
+        }
+    }
+
+    private func prepare(_ sql: String) {
+        model.observed.prepared.append(sql)
+        listed = sql
+        model.reach(.prepare) { [self] in
+            listed = nil
+            guard !model.refusesPrepare else {
+                return send([Self.error(1295, "This command is not supported in the prepared statement protocol yet")])
+            }
+            preparedText = sql
+            // COM_STMT_PREPARE_OK: status 0, statement 1, no columns, no
+            // parameters, a filler and no warnings.
+            send([[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]])
+        }
+    }
+
+    private func execute(_ sql: String) {
+        model.reach(.execute) { [self] in
+            model.observed.executed.append(sql)
+            listed = sql
+            executing = true
+            if model.endsAtOnce(sql) { endStatement() }
+        }
+    }
+
+    func endStatement() { finish(with: Self.ok) }
+
+    private func finish(with answer: [UInt8]) {
+        guard executing else { return }
+        executing = false
+        listed = nil
+        send([answer])
+    }
+
+    /// The statements the driver sends as text on its own behalf, and any
+    /// other text as a statement to run.
+    private func query(_ sql: String) {
+        if sql.contains("CONNECTION_ID()") {
+            send(Self.row(String(id)))
+        } else if sql.contains("PROCESSLIST") {
+            model.observed.processListReads += 1
+            send(Self.row(target(of: sql)?.listed.map { String($0.prefix(1)) }))
+        } else if sql.hasPrefix("KILL QUERY") {
+            model.observed.kills += 1
+            model.reach(.kill) { [self] in
+                if let target = target(of: sql), target.executing {
+                    model.observed.killed += 1
+                    target.finish(with: Self.error(1317, "Query execution was interrupted"))
+                }
+                send([Self.ok])
+            }
+        } else if sql == "SELECT DATABASE()" {
+            model.reach(.currentDatabase) { [self] in send(Self.row("berry")) }
+        } else if sql == "SELECT VERSION()" {
+            send(Self.row("8.4.13"))
+        } else if ["SET ", "START ", "COMMIT", "ROLLBACK"].contains(where: sql.hasPrefix) {
+            send([Self.ok])
+        } else {
+            execute(sql)
+        }
+    }
+
+    /// The session whose connection ID ends `sql`.
+    private func target(of sql: String) -> StubSession? {
+        sql.split(separator: " ").last.flatMap { Int($0) }.flatMap { model.session($0) }
+    }
+
+    /// Writes `payloads` as packets numbered from `sequence`, which is 1 for
+    /// the answer to a command.
+    private func send(_ payloads: [[UInt8]], from sequence: UInt8 = 1) {
+        guard let channel else { return }
+        var buffer = channel.allocator.buffer(capacity: 256)
+        for (index, payload) in payloads.enumerated() {
+            let length = payload.count
+            buffer.writeBytes([UInt8(length & 0xFF), UInt8(length >> 8 & 0xFF), UInt8(length >> 16 & 0xFF)])
+            buffer.writeInteger(sequence + UInt8(index))
+            buffer.writeBytes(payload)
+        }
+        channel.writeAndFlush(buffer, promise: nil)
+    }
+
+    /// No affected rows, no insert id, SERVER_STATUS_AUTOCOMMIT, no
+    /// warnings.
+    private static let ok: [UInt8] = [0x00, 0, 0, 0x02, 0x00, 0x00, 0x00]
+
+    private static func error(_ code: UInt16, _ message: String) -> [UInt8] {
+        [0xFF, UInt8(code & 0xFF), UInt8(code >> 8)] + Array("#HY000".utf8) + Array(message.utf8)
+    }
+
+    /// A text result of one row with one VARCHAR column; NULL for nil. An
+    /// EOF packet follows the row only, as with CLIENT_DEPRECATE_EOF, which
+    /// is how MySQLNIO 1.10.0 reads every result.
+    private static func row(_ value: String?) -> [[UInt8]] {
+        let text = { (string: String) in [UInt8(string.utf8.count)] + Array(string.utf8) }
+        let column = text("def") + text("") + text("") + text("") + text("id") + text("")
+            + [0x0C, 0x21, 0, 0xFF, 0, 0, 0, 0xFD, 0, 0, 0, 0, 0]
+        return [[1], column, value.map(text) ?? [0xFB], [0xFE, 0, 0, 0x02, 0x00]]
+    }
+}
