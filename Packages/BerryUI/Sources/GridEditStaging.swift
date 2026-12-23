@@ -190,7 +190,10 @@ final class GridEditStaging {
     func pasteRows(_ text: String, removingFormulaProtection: Bool = false) {
         guard !isApplying, let buffer, !buffer.columns.isEmpty, !buffer.isAppending else { return }
         let delimiter: Character = text.contains("\t") ? "\t" : ","
-        let types = buffer.columns.map { changeSet?.catalogType(of: $0.name) }
+        let types = buffer.columns.map { column -> String? in
+            let type = changeSet?.catalogType(of: column.name)
+            return BinaryText.isBinary(type) ? type : nil
+        }
         var rows: [[NewCell]] = []
         for record in CSVParser.parse(text, delimiter: delimiter) {
             var row = Array(repeating: NewCell.unset, count: types.count)

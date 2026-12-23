@@ -117,7 +117,8 @@ public enum ExportEngine {
                 if shape == nil { try begin([]) }
                 var chunk = Data()
                 for row in batch {
-                    chunk.append(encoder.encode(row: row))
+                    let text = encoder.encode(row: row)
+                    if chunk.isEmpty { chunk = text } else { chunk.append(text) }
                     rowCount += 1
                     // Rows are batched by number, and a batch of rows with a
                     // file in each is larger still as text.
