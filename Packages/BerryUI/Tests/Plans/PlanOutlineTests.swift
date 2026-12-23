@@ -1,0 +1,153 @@
+import AppKit
+import BerryDriverKit
+import SwiftUI
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// The steps of a plan as a table.
+@MainActor
+@Suite("Plan steps in a table", .serialized)
+struct PlanOutlineTests {
+    private static let objects = ["customers", "orders"].map { SchemaObject(kind: .table, name: $0) }
+
+    /// The outline of `details`, each with the level it stands at.
+    private func outline(_ statement: String, _ details: [(Int, String)]) throws -> PlanOutline {
+        var open: [Int64] = [], rows: [[BerryValue]] = []
+        for (index, (depth, detail)) in details.enumerated() {
+            open = Array(open.prefix(depth))
+            // Numbers as SQLite gives them, with gaps.
+            let id = Int64(index * 3 + 5)
+            rows.append([.int(id), .int(open.last ?? 0), .int(0), .text(detail)])
+            open.append(id)
+        }
+        let columns = ["id", "parent", "notused", "detail"].map { ColumnMeta(name: $0, declaredType: "") }
+        let raw = RawPlan(format: .sqliteQueryPlan, columns: columns, rows: rows)
+        let reading = PlanReader.read(raw, statement: statement, objects: Self.objects, driver: .sqlite)
+        guard case .plan(let graph, _) = reading else { throw CancellationError() }
+        return PlanOutline(graph)
+    }
+
+    private func table(showing outline: PlanOutline) throws -> (NSOutlineView, NSWindow) {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 700, height: 400), styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: PlanOutlineView(outline: outline).frame(width: 700, height: 400))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func find(_ view: NSView) -> NSOutlineView? {
+            view as? NSOutlineView ?? view.subviews.lazy.compactMap(find).first
+        }
+        return (try #require(find(host)), window)
+    }
+
+    @Test(arguments: [
+        ("SCAN c", "SCAN, customers, Every row"),
+        ("SCAN c EXISTS", "SCAN, customers, Every row, or fewer if it stops early"),
+        ("SCAN c USING INDEX i", "SCAN, customers, Every entry of index i"),
+        ("SEARCH c USING INDEX i (city=?)", "SEARCH, customers, By index i (city=?)"),
+        ("SEARCH c USING INTEGER PRIMARY KEY (rowid>?)", "SEARCH, customers, By primary key (rowid>?)"),
+        ("SEARCH c", "SEARCH, customers, For the smallest or largest value"),
+        ("SEARCH c USING AUTOMATIC COVERING INDEX (city=?)", "SEARCH, customers, Temporary index, built on every run (city=?)"),
+        ("BLOOM FILTER ON c (city=?)", "BLOOM FILTER, customers, Every row once, to build a filter"),
+        ("USING ROWID SEARCH ON TABLE c FOR IN-OPERATOR", "USING ROWID SEARCH ON TABLE c FOR IN-OPERATOR, customers, By primary key"),
+        ("USING INDEX i FOR IN-OPERATOR", "USING INDEX i FOR IN-OPERATOR, By index"),
+        ("USE TEMP B-TREE FOR ORDER BY", "USE TEMP B-TREE FOR ORDER BY, Sorts the rows"),
+        ("USE TEMP B-TREE FOR GROUP BY", "USE TEMP B-TREE FOR GROUP BY, Sorts rows to group them"),
+        ("USE TEMP B-TREE FOR DISTINCT", "USE TEMP B-TREE FOR DISTINCT, Removes duplicates"),
+        ("SCAN CONSTANT ROW", "SCAN CONSTANT ROW, Values written in the statement"),
+        ("MULTI-INDEX OR", "MULTI-INDEX OR"),
+        ("JUGGLE c", "JUGGLE c, BerryDB does not know this step"),
+    ])
+    func eachStepIsOneSentence(detail: String, spoken: String) throws {
+        let outline = try outline("SELECT * FROM customers c", [(0, detail)])
+        #expect(outline.items.map(\.spokenText) == [spoken])
+    }
+
+    @Test func aTableReadTwiceIsShownWithItsAliases() throws {
+        let twice = try outline(
+            "SELECT * FROM customers a JOIN customers b ON b.id = a.id JOIN orders o",
+            [(0, "SCAN a"), (0, "SEARCH b USING INTEGER PRIMARY KEY (rowid=?)"), (0, "SCAN o")]
+        )
+        #expect(twice.items.map(\.text.target) == ["customers (a)", "customers (b)", "orders"])
+    }
+
+    @Test func aFullReadAndASearchHaveDifferentSymbols() throws {
+        let steps = try outline("SELECT * FROM customers c", [(0, "SCAN c"), (0, "SEARCH c USING INDEX i (city=?)")]).items
+        #expect(steps[0].text.symbolName != steps[1].text.symbolName)
+        for step in steps {
+            #expect(NSImage(systemSymbolName: step.text.symbolName, accessibilityDescription: nil) != nil)
+        }
+    }
+
+    @Test func everyRootAndEveryLevelIsOpen() throws {
+        let plan = try outline("SELECT 1", [
+            (0, "COMPOUND QUERY"), (1, "LEFT-MOST SUBQUERY"), (2, "SCAN customers"), (1, "UNION ALL"), (2, "SCAN orders"),
+            (0, "USE TEMP B-TREE FOR ORDER BY"),
+        ])
+        #expect(plan.roots.map(\.nativeName) == ["COMPOUND QUERY", "USE TEMP B-TREE FOR ORDER BY"])
+        let (table, window) = try table(showing: plan)
+        defer { window.contentView = nil }
+
+        let shown = (0..<table.numberOfRows).compactMap { table.item(atRow: $0) as? PlanOutline.Item }
+        #expect(shown.map(\.nativeName) == plan.items.map(\.nativeName))
+        #expect((0..<table.numberOfRows).map(table.level(forRow:)) == [0, 1, 2, 1, 2, 0])
+        #expect(table.tableColumns.map(\.title) == ["Step", "On", "How it reads"])
+        #expect(table.rowView(atRow: 2, makeIfNecessary: true)?.accessibilityLabel() == "SCAN, customers, Every row")
+    }
+
+    /// The last word tells an ORDER BY from a GROUP BY.
+    @Test func usualStepsAreNotCutOffInANarrowWindow() throws {
+        let (table, window) = try table(showing: outline("SELECT * FROM customers c", [
+            (0, "USE TEMP B-TREE FOR ORDER BY"), (0, "SEARCH c USING AUTOMATIC COVERING INDEX (city=?)"),
+        ]))
+        defer { window.contentView = nil }
+        window.contentView?.layoutSubtreeIfNeeded()
+        for row in 0..<table.numberOfRows {
+            for column in 0..<table.numberOfColumns {
+                let cell = table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTableCellView
+                cell?.layoutSubtreeIfNeeded()
+                let label = try #require(cell?.textField)
+                #expect(label.intrinsicContentSize.width <= label.frame.width + 1, "\(label.stringValue)")
+            }
+        }
+        #expect(table.frame.width <= 700)
+    }
+
+    @Test func copyTakesTheStepsAsTheServerWroteThem() throws {
+        let (table, window) = try table(showing: outline("SELECT * FROM customers c", [
+            (0, "SCAN c"), (0, "USE TEMP B-TREE FOR ORDER BY"),
+        ]))
+        defer { window.contentView = nil }
+        let copying = try #require(table as? CopyingOutlineView)
+        #expect(copying.copiedText?([0, 1]) == "SCAN c\nUSE TEMP B-TREE FOR ORDER BY")
+        #expect(copying.copiedText?([]) == nil)
+    }
+
+    /// Beside each other, and one below the other. The limit is several times
+    /// what a release build needs, for a busy machine.
+    @Test(arguments: [false, true])
+    func aThousandStepsOpenWithoutAStall(isNested: Bool) throws {
+        let plan = try outline("SELECT 1 FROM orders", (0..<1_000).map { index in
+            (isNested ? index : index % 10 == 0 ? 0 : 1, index % 10 == 0 ? "MULTI-INDEX OR" : "SCAN orders")
+        })
+        var opened: (NSOutlineView, NSWindow)?
+        let opening = try ContinuousClock().measure { opened = try table(showing: plan) }
+        let (table, window) = try #require(opened)
+        defer { window.contentView = nil }
+        #expect(table.numberOfRows == 1_000)
+
+        let scrolling = ContinuousClock().measure {
+            for row in stride(from: 0, to: 1_000, by: 10) {
+                table.scrollRowToVisible(row)
+                window.contentView?.layoutSubtreeIfNeeded()
+                window.contentView?.displayIfNeeded()
+            }
+        }
+        print("1,000 steps, nested \(isNested): opened in \(opening), 100 jumps in \(scrolling)")
+        #expect(opening < .seconds(1))
+        #expect(scrolling < .seconds(5))
+    }
+}

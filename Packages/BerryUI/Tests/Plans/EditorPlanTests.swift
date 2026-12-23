@@ -42,12 +42,12 @@ struct EditorPlanTests {
         document.explain(on: sqlite(on: connection, driver: driver), objects: objects)
         let result = try await finish(document)
 
-        guard case .plan(let summary, let tree) = result.plan?.reading else {
+        guard case .plan(let summary, let outline) = result.plan?.reading else {
             Issue.record("not read")
             return
         }
         #expect(summary == .readsEveryRow(.init(names: ["customers"], unmatched: [], mayStopEarly: false, othersSearched: 0)))
-        #expect(tree == [PlanNode(id: 0, text: "SCAN c")])
+        #expect(outline.items.map(\.spokenText) == ["SCAN, customers, Every row"])
         #expect(result.plan?.statement == "SELECT * FROM customers c")
         // The rows of the server stay for Original.
         #expect(result.buffer.rows.count == 1)
@@ -166,6 +166,19 @@ struct EditorPlanTests {
         for try await _ in session.connection.execute("CREATE INDEX customers_city ON customers (city)") {}
         #expect(try await summary("SELECT name FROM customers WHERE city = 'Oakmont'")
             == .searchesEveryTable(.init(hasRange: false, hasVirtualTable: false, hidesTriggers: false)))
+
+        let join = """
+            SELECT c.name, p.name FROM orders o JOIN customers c ON c.id = o.customer_id
+            JOIN order_items i ON i.order_id = o.id JOIN products p ON p.id = i.product_id
+            """
+        let document = EditorDocument(title: "Plan", text: join)
+        document.explain(on: session, objects: objects)
+        guard case .plan(_, let outline) = try await finish(document).plan?.reading else {
+            Issue.record("not read")
+            return
+        }
+        #expect(Set(outline.roots.map(\.text.target)).isSuperset(of: ["orders", "customers", "order_items", "products"]))
+        #expect(outline.items.allSatisfy { !$0.text.reading.isEmpty })
         await manager.close(session.id)
     }
 }
@@ -236,6 +249,22 @@ struct PlanResultViewTests {
         try await ViewSnapshot.write("plan-original", size: size, view(
             "SELECT * FROM customers", [(0, "SCAN customers")], original: true
         ))
+        try await ViewSnapshot.write("plan-sqlite-table", size: NSSize(width: 700, height: 420), view(
+            """
+            SELECT c.name, l.total FROM customers c JOIN (SELECT customer_id, sum(total) total FROM orders GROUP BY 1) l
+            ON l.customer_id = c.id WHERE c.id IN (SELECT customer_id FROM orders WHERE status = 'late') ORDER BY 2
+            """,
+            [
+                (0, "MATERIALIZE l"), (1, "SCAN orders USING INDEX orders_customer_id"), (0, "SCAN l"),
+                (0, "SEARCH c USING INTEGER PRIMARY KEY (rowid=?)"), (0, "LIST SUBQUERY 2"),
+                (1, "SEARCH orders USING INDEX orders_status (status=?)"), (1, "CREATE BLOOM FILTER"),
+                (0, "USE TEMP B-TREE FOR ORDER BY"),
+            ]
+        ))
+        let many = (0..<1_000).map { index in
+            index % 10 == 0 ? (0, "MATERIALIZE part\(index / 10)") : (1, "SCAN orders")
+        }
+        try await ViewSnapshot.write("plan-1000-steps", size: NSSize(width: 700, height: 420), view("SELECT 1 FROM orders", many))
     }
 
     /// The whole tab, where the plan has its own name and none of the actions

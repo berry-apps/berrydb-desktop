@@ -19,11 +19,11 @@ struct PlanResultView: View {
         case .complete:
             switch plan.reading {
             case nil: PlanWaitingView(since: plan.requestedAt, onStop: onStop)
-            case .plan(let summary, let tree):
+            case .plan(let summary, let outline):
                 VStack(alignment: .leading, spacing: 0) {
                     header(PlanSummaryText(summary, engine: plan.engineName))
                     Divider()
-                    if showsOriginal { original } else { ExplainTreeView(nodes: tree) }
+                    if showsOriginal { original } else { PlanOutlineView(outline: outline) }
                 }
             case .noSteps: noSteps
             case .unreadable:

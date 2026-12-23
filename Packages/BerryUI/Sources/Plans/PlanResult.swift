@@ -20,7 +20,7 @@ struct PlanResult {
     /// A plan that was read, with everything a view needs of it, so that
     /// drawing does not work anything out again.
     enum Reading: Sendable {
-        case plan(PlanSummary, tree: [PlanNode])
+        case plan(PlanSummary, PlanOutline)
         case noSteps
         case unreadable
     }
@@ -40,22 +40,10 @@ struct PlanResult {
     ) async -> Reading {
         await Task.detached(priority: .userInitiated) {
             switch PlanReader.read(raw, statement: statement, objects: objects, driver: driver) {
-            case .plan(let graph, let summary): .plan(summary, tree: tree(of: graph))
+            case .plan(let graph, let summary): .plan(summary, PlanOutline(graph))
             case .noSteps: .noSteps
             case .unreadable, nil: .unreadable
             }
         }.value
-    }
-
-    private static func tree(of graph: PlanGraph) -> [PlanNode] {
-        var children: [[PlanNode]] = Array(repeating: [], count: graph.steps.count)
-        var roots: [PlanNode] = []
-        // Every step comes after its parent, so from the end a step is
-        // complete when it is reached.
-        for step in graph.steps.reversed() {
-            let node = PlanNode(id: step.id, text: step.nativeName, children: children[step.id].reversed())
-            if let parent = step.parent { children[parent].append(node) } else { roots.append(node) }
-        }
-        return roots.reversed()
     }
 }

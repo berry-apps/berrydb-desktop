@@ -448,7 +448,7 @@ struct EditorTabView: View {
     /// The steps of a plan, or the rows it came in.
     private var planForm: some View {
         Picker(L("Show the plan as"), selection: $showPlanGrid) {
-            Text(L("Tree")).tag(false)
+            Text(L("Table")).tag(false)
             Text(L("Original")).tag(true)
         }
         .pickerStyle(.segmented)
