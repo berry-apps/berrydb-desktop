@@ -358,10 +358,12 @@ public final class TableTabState: @preconcurrency Identifiable {
     private var awaitsCommit = false
 
     /// Reads the table again when a rollback undid edits applied here. Staged
-    /// edits are kept instead, since a reload discards them.
+    /// edits are kept instead, since a reload discards them. Going back to a
+    /// savepoint leaves the transaction open, and with it the edits before
+    /// the savepoint, which the rollback that ends it undoes as well.
     func transactionRolledBack(session: Session) {
         guard awaitsCommit else { return }
-        awaitsCommit = false
+        awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
         if pendingCount == 0, !isApplying { reload(session: session) }
     }
 
