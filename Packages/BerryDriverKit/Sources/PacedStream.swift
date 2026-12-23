@@ -95,11 +95,42 @@ public struct PacedWriter<Element: Sendable>: Sendable {
     /// items. The call comes from the reader's thread.
     public func whenRoom(_ resume: @escaping @Sendable () -> Void) { pace.whenRoom(resume) }
 
-    /// Returns when `whenRoom(_:)` would call.
+    /// Returns when `whenRoom(_:)` would call, or when the writer's task is
+    /// cancelled, so that a writer passing on another stream can end it.
     public func room() async {
-        await withCheckedContinuation { (waiting: CheckedContinuation<Void, Never>) in
-            pace.whenRoom { waiting.resume() }
+        let wait = Wait()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                wait.start(continuation)
+                pace.whenRoom { wait.end() }
+            }
+        } onCancel: {
+            wait.end()
         }
+    }
+}
+
+/// A wait that several events can end, also before it starts.
+private final class Wait: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ended = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func start(_ continuation: CheckedContinuation<Void, Never>) {
+        let now = lock.withLock {
+            if !ended { self.continuation = continuation }
+            return ended
+        }
+        if now { continuation.resume() }
+    }
+
+    func end() {
+        let waiting = lock.withLock {
+            ended = true
+            defer { continuation = nil }
+            return continuation
+        }
+        waiting?.resume()
     }
 }
 

@@ -31,16 +31,18 @@ struct ResultPacingTests {
 
     private actor ReadOnlySource: ReadOnlyExecuting {
         nonisolated let id = UUID()
-        nonisolated let source: Source
-        init(_ source: Source) { self.source = source }
+        nonisolated let makeStream: @Sendable () -> AsyncThrowingStream<ResultEvent, any Error>
+        init(_ makeStream: @escaping @Sendable () -> AsyncThrowingStream<ResultEvent, any Error>) {
+            self.makeStream = makeStream
+        }
 
         nonisolated func executeReadOnly(
             _ sql: String, timeout: Duration
-        ) -> AsyncThrowingStream<ResultEvent, any Error> { source.stream }
+        ) -> AsyncThrowingStream<ResultEvent, any Error> { makeStream() }
         nonisolated func executeReadOnly(
             _ sql: String, parameters: [SQLParameter], timeout: Duration
-        ) -> AsyncThrowingStream<ResultEvent, any Error> { source.stream }
-        nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, any Error> { source.stream }
+        ) -> AsyncThrowingStream<ResultEvent, any Error> { makeStream() }
+        nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, any Error> { makeStream() }
         func prepareReadOnly() async throws {}
         nonisolated func cancelCurrentQuery() {}
         func setDatabase(_ name: String) async throws {}
@@ -82,7 +84,34 @@ struct ResultPacingTests {
 
     @Test func aStatementOnAReadOnlyConnection() async throws {
         let source = Source()
-        let connection = PooledReadOnlyConnection(ReadOnlySource(source))
+        let connection = PooledReadOnlyConnection(ReadOnlySource { source.stream })
         try await expectPaced(connection.executeReadOnly("SELECT 1", timeout: .seconds(60)), from: source)
+    }
+
+    /// Stop, and a pool that closes the connection, end the driver's stream
+    /// also while its rows wait for a reader that takes none. Otherwise the
+    /// statement would run on.
+    @Test(arguments: [false, true])
+    func aStalledReadOnlyStatementCanBeStopped(poolCloses: Bool) async throws {
+        let (ended, end) = AsyncStream<Void>.makeStream()
+        let (taken, take) = AsyncStream<Void>.makeStream()
+        let connection = PooledReadOnlyConnection(ReadOnlySource {
+            let rows = AsyncThrowingStream<ResultEvent, any Error> { continuation in
+                for row in Int64(0)..<20 { continuation.yield(.rows([[.int(row)]])) }
+                continuation.onTermination = { _ in end.finish() }
+            }
+            take.finish()
+            return rows
+        })
+        let stream = connection.executeReadOnly("SELECT 1", timeout: .seconds(60))
+        for await _ in taken {}
+        // Time for the pool to pass on as much as it does unread. A pass
+        // does not depend on it.
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        if poolCloses { connection.endStatements() } else { connection.cancelCurrentQuery() }
+
+        try await within { for await _ in ended {} }
+        withExtendedLifetime(stream) {}
     }
 }
