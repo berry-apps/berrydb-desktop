@@ -56,7 +56,7 @@ public enum PlanSummary: Sendable, Equatable {
             switch step.operation {
             case .fullScan, .fullIndexScan, .indexSeek, .searchWithoutCondition, .temporaryIndexSeek, .filterBuild:
                 step.object?.kind != .derived
-            case .virtualTable, .sort, .constant, .subquery, .group, .unknown: false
+            default: false
             }
         }
         if let step = reads.first(where: { $0.operation == .temporaryIndexSeek }), let object = step.object {

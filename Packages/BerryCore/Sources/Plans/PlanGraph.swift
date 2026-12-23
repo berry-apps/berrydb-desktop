@@ -7,11 +7,76 @@ public struct PlanGraph: Sendable, Equatable {
     /// them. A plan can have several steps without a parent: SQLite lists the
     /// tables of a join side by side.
     public var steps: [PlanStep]
+    /// How the cost or the time is shared out between the steps.
+    public var weights: PlanWeighing
+    /// What the server told about the plan as a whole, such as the settings
+    /// it was made under.
+    public var attributes: [PlanAttribute]
+    /// How long the statement ran, in milliseconds; nil for a plan that was
+    /// not measured.
+    public var executionTime: Double?
 
-    public init(kind: PlanKind, steps: [PlanStep]) {
+    public init(
+        kind: PlanKind, steps: [PlanStep], weights: PlanWeighing = .noNumbers, attributes: [PlanAttribute] = [],
+        executionTime: Double? = nil
+    ) {
         self.kind = kind
         self.steps = steps
+        self.weights = weights
+        self.attributes = attributes
+        self.executionTime = executionTime
     }
+}
+
+/// One thing the server told, under the name it uses.
+public struct PlanAttribute: Sendable, Equatable {
+    public var name: String
+    /// The elements of a list, or the one value. Numbers are the server's own
+    /// text, and what is neither a list of values nor a value is JSON.
+    public var values: [String]
+
+    public init(name: String, values: [String]) {
+        self.name = name
+        self.values = values
+    }
+}
+
+/// What the server expects of a step.
+public struct PlanEstimate: Sendable, Equatable {
+    /// Of one run.
+    public var rows: Double
+    /// Of one run with the steps below it, in the server's own unit.
+    public var cost: Double
+    public var startupCost: Double
+    /// How often the step runs; nil where the plan does not tell.
+    public var runs: Double?
+}
+
+/// What the server measured of a step.
+public struct PlanMeasurement: Sendable, Equatable {
+    /// Of all runs together.
+    public var rows: Double
+    /// 0 for a step that never ran.
+    public var runs: Double
+    /// Milliseconds of all runs with the steps below; nil when the server was
+    /// told not to look at the clock. Of several processes that ran the step
+    /// side by side it is the average.
+    public var time: Double?
+}
+
+/// How a step belongs to the one above it.
+public enum PlanStepRole: Sendable, Equatable {
+    case child
+    /// The side of a join that is read first.
+    case outer
+    /// The side of a join that is searched for the rows of the other one.
+    case inner
+    /// Works a value out once, before it is needed.
+    case valueBefore(name: String)
+    /// Builds a result that the steps which name it read.
+    case sharedResult(name: String)
+    /// Works out part of an expression of the step above.
+    case expression(name: String)
 }
 
 public struct PlanStep: Sendable, Equatable, Identifiable {
@@ -30,10 +95,17 @@ public struct PlanStep: Sendable, Equatable, Identifiable {
     /// Whether the read can end before it has seen everything, which a plan
     /// does not state.
     public var mayStopEarly: Bool
+    public var role: PlanStepRole
+    public var estimate: PlanEstimate?
+    public var measured: PlanMeasurement?
+    /// Everything the server told about the step, in its order.
+    public var attributes: [PlanAttribute]
 
     public init(
         id: Int, parent: Int?, depth: Int, operation: PlanOperation, nativeName: String,
-        object: PlanObject? = nil, condition: String? = nil, mayStopEarly: Bool = false
+        object: PlanObject? = nil, condition: String? = nil, mayStopEarly: Bool = false,
+        role: PlanStepRole = .child, estimate: PlanEstimate? = nil, measured: PlanMeasurement? = nil,
+        attributes: [PlanAttribute] = []
     ) {
         self.id = id
         self.parent = parent
@@ -43,6 +115,10 @@ public struct PlanStep: Sendable, Equatable, Identifiable {
         self.object = object
         self.condition = condition
         self.mayStopEarly = mayStopEarly
+        self.role = role
+        self.estimate = estimate
+        self.measured = measured
+        self.attributes = attributes
     }
 }
 
@@ -72,6 +148,26 @@ public enum PlanOperation: Sendable, Equatable {
     case subquery
     /// Holds steps together and reads nothing itself.
     case group
+    /// Fetches the rows that an index search below has noted.
+    case notedRows
+    /// Reads from another server or through an extension.
+    case remote
+    case nestedLoop
+    case hashJoin
+    case mergeJoin
+    /// Fills the table in memory that a hash join searches.
+    case hash
+    case aggregate
+    case window
+    case limit
+    /// Keeps the rows from below, to give them again without reading again.
+    case keep
+    /// Gives the rows of several steps one after the other.
+    case append
+    /// Takes the rows from processes that work side by side.
+    case gather
+    /// Inserts, updates or deletes.
+    case modify
     /// A step this version of the app does not know.
     case unknown
 }
@@ -84,17 +180,22 @@ public struct PlanObject: Sendable, Equatable {
         /// The plan's name for something that could not be matched to a
         /// table.
         case unmatched
+        /// An index that is searched apart from its table.
+        case index
     }
 
     public var kind: Kind
+    /// Nil where the plan does not name one.
+    public var schema: String?
     /// The table's own name, or the plan's where the table is not known.
     public var name: String
     /// The name the plan uses, usually the alias in the statement.
     public var planName: String
     public var index: PlanIndex?
 
-    public init(kind: Kind, name: String, planName: String, index: PlanIndex? = nil) {
+    public init(kind: Kind, schema: String? = nil, name: String, planName: String, index: PlanIndex? = nil) {
         self.kind = kind
+        self.schema = schema
         self.name = name
         self.planName = planName
         self.index = index
@@ -120,5 +221,9 @@ public enum PlanReadFailure: Error, Sendable, Equatable {
     case missing(String)
     /// A step names a parent that is not there, or steps form a circle.
     case brokenTree
+    /// Fewer steps were read than the document has.
+    case stepsLost
+    /// The text ends too early or is not in the format it should be in.
+    case notWellFormed
     case tooLarge
 }

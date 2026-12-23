@@ -35,7 +35,9 @@ struct PlanStepText: Equatable {
         case .constant: "number"
         case .subquery: "square.stack"
         case .group: "arrow.triangle.branch"
-        case .unknown: "questionmark"
+        case .notedRows, .remote, .nestedLoop, .hashJoin, .mergeJoin, .hash, .aggregate, .window, .limit, .keep,
+            .append, .gather, .modify, .unknown:
+            "questionmark"
         }
     }
 
@@ -68,7 +70,9 @@ struct PlanStepText: Equatable {
             if step.nativeName.hasSuffix(" DISTINCT") { return text("Removes duplicates") }
             return step.nativeName.hasSuffix(" GROUP BY") ? text("Sorts rows to group them") : text("Sorts the rows")
         case .subquery: return text("Builds a result that other steps read")
-        case .group: return ""
+        case .group, .notedRows, .remote, .nestedLoop, .hashJoin, .mergeJoin, .hash, .aggregate, .window, .limit,
+            .keep, .append, .gather, .modify:
+            return ""
         case .unknown: return text("BerryDB does not know this step")
         }
     }
