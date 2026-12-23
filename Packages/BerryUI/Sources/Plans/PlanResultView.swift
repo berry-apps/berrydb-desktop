@@ -13,8 +13,7 @@ struct PlanResultView: View {
     var body: some View {
         switch buffer.state {
         case .running: PlanWaitingView(since: plan.requestedAt, onStop: onStop)
-        case .cancelled:
-            ContentUnavailableView(L("Stopped before the plan was ready."), systemImage: "stop.circle")
+        case .cancelled: stopped
         case .failed(let message): QueryErrorView(message: message, title: L("No plan"))
         case .complete:
             switch plan.reading {
@@ -25,10 +24,11 @@ struct PlanResultView: View {
                     Divider()
                     if showsOriginal { original } else { PlanOutlineView(outline: outline, engineName: plan.engineName) }
                 }
+            case .stopped: stopped
             case .noSteps: noSteps
-            case .unreadable:
+            case .unreadable(let isTooLarge):
                 VStack(alignment: .leading, spacing: 0) {
-                    unreadableNotice
+                    unreadableNotice(isTooLarge: isTooLarge)
                     Divider()
                     original
                 }
@@ -57,9 +57,11 @@ struct PlanResultView: View {
         .modifier(PlanHeaderPadding())
     }
 
-    private var unreadableNotice: some View {
+    private func unreadableNotice(isTooLarge: Bool) -> some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
-            Text(L("BerryDB could not read this plan, so it is shown in its original form."))
+            Text(isTooLarge
+                ? L("This plan is too large to show as steps, so it is shown in its original form.")
+                : L("BerryDB could not read this plan, so it is shown in its original form."))
                 .fixedSize(horizontal: false, vertical: true)
             source(mark: .notChecked, L("Not checked"))
         }
@@ -80,6 +82,10 @@ struct PlanResultView: View {
         .font(.caption)
         .foregroundStyle(.secondary)
         .help(plan.help)
+    }
+
+    private var stopped: some View {
+        ContentUnavailableView(L("Stopped before the plan was ready."), systemImage: "stop.circle")
     }
 
     private var noSteps: some View {

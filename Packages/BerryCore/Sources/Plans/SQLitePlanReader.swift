@@ -20,6 +20,7 @@ enum SQLitePlanReader {
             var steps: [PlanStep] = []
             steps.reserveCapacity(rows.count)
             for (row, parent) in try treeOrder(of: rows) {
+                try PlanReadFailure.checkCancellation()
                 var step = step(from: rows[row].detail, names: names)
                 step.id = steps.count
                 step.parent = parent

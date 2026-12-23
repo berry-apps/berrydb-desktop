@@ -87,6 +87,22 @@ struct EditorPlanTests {
         #expect(result.buffer.rows == [[.int(2), .int(9), .int(0), .text("SCAN c")]])
     }
 
+    @Test func readingEndsWithTheTaskThatWaitsForIt() async {
+        let rows: [[BerryValue]] = (1...5_000).map { [.int($0), .int(0), .int(0), .text("SCAN customers")] }
+        let columns = ["id", "parent", "notused", "detail"].map { ColumnMeta(name: $0, declaredType: "") }
+        let work = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await PlanResult.read(
+                RawPlan(format: .sqliteQueryPlan, columns: columns, rows: rows), statement: "SELECT * FROM customers",
+                objects: [], driver: .sqlite
+            )
+        }
+        guard case .stopped = await work.value else {
+            Issue.record("read to the end")
+            return
+        }
+    }
+
     @Test func aPlanThatFailedIsStillAPlan() async throws {
         let failing = RecordedConnection(matching: .contains, replies: [.fails("EXPLAIN")])
         let document = EditorDocument(title: "Plan", text: "SELECT * FROM t")
@@ -319,6 +335,8 @@ struct PlanResultViewTests {
             "SELECT * FROM customers", rows: [[.int(2), .int(7), .int(0), .text("SCAN customers")]]
         ))
         try await ViewSnapshot.write("plan-no-steps", size: size, view("DELETE FROM customers", rows: []))
+        let many = (1...(PlanReader.stepLimit + 1)).map { [BerryValue.int(Int64($0)), .int(0), .int(0), .text("SCAN customers")] }
+        try await ViewSnapshot.write("plan-too-large", size: size, view("SELECT * FROM customers", rows: many))
 
         let waiting = ResultBuffer()
         try await ViewSnapshot.write("plan-waiting", size: size, PlanResultView(

@@ -22,7 +22,9 @@ struct PlanResult {
     enum Reading: Sendable {
         case plan(PlanSummary, PlanOutline)
         case noSteps
-        case unreadable
+        case unreadable(isTooLarge: Bool)
+        /// Given up, since the tab was told to stop.
+        case stopped
     }
 
     init(statement: String, session: Session, missingRowLimit: Int? = nil, requestedAt: Date = Date()) {
@@ -39,14 +41,18 @@ struct PlanResult {
         _ raw: RawPlan, statement: String, objects: [SchemaObject], schema: PlanSchema = PlanSchema(),
         driver: DriverID
     ) async -> Reading {
-        await Task.detached(priority: .userInitiated) {
+        // A detached task does not end with the one that waits for it.
+        let work = Task.detached(priority: .userInitiated) { () -> Reading in
             switch PlanReader.read(
                 raw, statement: statement, objects: objects, schema: schema, driver: driver
             ) {
             case .plan(let graph, let summary): .plan(summary, PlanOutline(graph))
             case .noSteps: .noSteps
-            case .unreadable, nil: .unreadable
+            case .unreadable(.cancelled): .stopped
+            case .unreadable(let failure): .unreadable(isTooLarge: failure == .tooLarge)
+            case nil: .unreadable(isTooLarge: false)
             }
-        }.value
+        }
+        return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
     }
 }

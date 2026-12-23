@@ -65,6 +65,15 @@ struct SQLitePlanReaderTests {
         #expect(read(rows) == .unreadable(.tooLarge))
     }
 
+    @Test func readingEndsWhenNobodyWaitsForIt() async {
+        let work = Task.detached {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return SQLitePlan.read("SCAN customers", of: "SELECT * FROM customers")
+        }
+        let reading = await work.value
+        #expect(reading == .unreadable(.cancelled))
+    }
+
     @Test func formatsOfOtherEnginesHaveNoReader() {
         for format in [PlanFormat.postgresText, .mysqlTable, .mysqlTree, .sqlServerShowplanXML] {
             let plan = RawPlan(format: format, columns: SQLitePlan.columns, rows: [])
