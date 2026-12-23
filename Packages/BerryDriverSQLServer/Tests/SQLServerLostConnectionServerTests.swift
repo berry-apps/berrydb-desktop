@@ -55,6 +55,49 @@ struct SQLServerLostConnectionServerTests {
         if let failure { throw failure }
     }
 
+    /// The server ends the answer with error 596, of severity 21, before it
+    /// ends the connection. The transaction ends with the session, so the
+    /// error must not look like that of a statement the server refused, and
+    /// the rows that arrived must not look like all of them.
+    @Test(arguments: TestServer.sqlServerFamily, [
+        "WAITFOR DELAY '00:01:00'",
+        "SELECT a.object_id FROM sys.all_objects a CROSS JOIN sys.all_objects b CROSS JOIN sys.all_objects c",
+    ])
+    func aSessionKilledDuringAStatementIsALostConnection(server: TestServer, statement: String) async throws {
+        let observer = try await Self.connect(to: server)
+        var failure: (any Error)?
+        do {
+            let victim = try await Self.connect(to: server)
+            let session = try #require(victim.serverSessionID)
+            _ = try await SQLServerRepro.run(victim, "BEGIN TRANSACTION")
+            let running = Task { for try await _ in victim.execute(statement) {} }
+            try await within(.seconds(60)) {
+                let sql = "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = \(session)"
+                while try await SQLServerRepro.run(observer, sql).rows != [[.int(1)]] {
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            _ = try await SQLServerRepro.run(observer, "KILL \(session)")
+            do {
+                _ = try await within(.seconds(60)) { try await running.value }
+                Issue.record("the statement of a killed session succeeded")
+            } catch DriverError.connectionLost(let reason) {
+                print("SQLServerLostConnectionServerTests KILL during \(statement.prefix(6)) on \(server.label): \(reason)")
+                #expect(!reason.isEmpty && !reason.hasPrefix("Unknown"))
+            }
+            await #expect {
+                _ = try await SQLServerRepro.run(victim, "SELECT 1")
+            } throws: { error in
+                if case DriverError.notConnected = error { true } else { false }
+            }
+            await victim.close()
+        } catch {
+            failure = error
+        }
+        await observer.close()
+        if let failure { throw failure }
+    }
+
     /// What an administrator does before a restore: it ends every session
     /// that uses the database.
     @Test(arguments: TestServer.sqlServerFamily)

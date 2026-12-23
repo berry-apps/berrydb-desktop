@@ -127,6 +127,8 @@ final class SQLServerErrorBox: @unchecked Sendable {
 
     private var login = Slot()
     private var perConnection: [UInt: Slot] = [:]
+    /// The registered connections whose session the server said it ends.
+    private var ended: Set<UInt> = []
     /// Messages known by their number, since the text depends on the login's
     /// language
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-0-to-999,
@@ -156,6 +158,7 @@ final class SQLServerErrorBox: @unchecked Sendable {
         lock.withLock {
             perConnection[UInt(bitPattern: dbproc)] = Slot()
             notes.removeValue(forKey: UInt(bitPattern: dbproc))
+            ended.remove(UInt(bitPattern: dbproc))
         }
     }
 
@@ -166,18 +169,29 @@ final class SQLServerErrorBox: @unchecked Sendable {
         lock.withLock {
             perConnection.removeValue(forKey: UInt(bitPattern: dbproc))
             notes.removeValue(forKey: UInt(bitPattern: dbproc))
+            ended.remove(UInt(bitPattern: dbproc))
         }
     }
 
     /// A message of the server. Above severity 10 it is an error
-    /// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-error-severities).
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-error-severities),
+    /// and from 20 on it ends the session. The server can finish its answer
+    /// first and close the connection after it, as SQL Server 2022 and 2025 do
+    /// with error 596 for a `KILL` during a statement, so DB-Library finds out
+    /// only with the next statement.
     func recordServer(dbproc: OpaquePointer?, message: String, severity: Int32, number: Int32) {
         record(dbproc) { slot in slot = Slot(message: message, isServerError: severity > 10) }
-        guard let dbproc, let note = Note(rawValue: number) else { return }
+        guard let dbproc else { return }
         lock.withLock {
             guard perConnection[UInt(bitPattern: dbproc)] != nil else { return }
-            _ = notes[UInt(bitPattern: dbproc), default: []].insert(note)
+            if severity >= 20 { ended.insert(UInt(bitPattern: dbproc)) }
+            if let note = Note(rawValue: number) { notes[UInt(bitPattern: dbproc), default: []].insert(note) }
         }
+    }
+
+    /// Whether the server has said that it ends the session.
+    func hasEnded(dbproc: OpaquePointer) -> Bool {
+        lock.withLock { ended.contains(UInt(bitPattern: dbproc)) }
     }
 
     /// An error of the library itself. It does not replace an error of the

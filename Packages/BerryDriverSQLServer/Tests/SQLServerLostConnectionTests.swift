@@ -153,10 +153,21 @@ struct SQLServerLostConnectionTests {
         #expect(steps.last == Step(name: "run", outcome: "notConnected", text: ""))
     }
 
-    /// What the server said before it hung up is why it did.
-    @Test func theServersLastWordsAreKept() async throws {
-        let steps = try await statements("SELECT \(TDSStubServer.Order.errorThenClose.rawValue)", "SELECT 1")
+    /// What the server said before it hung up is why it did. With `kill` and
+    /// `rowThenKill` the answer is complete, and only the severity of the
+    /// error tells that the session has ended.
+    @Test(arguments: [TDSStubServer.Order.errorThenClose, .kill, .rowThenKill])
+    func theServersLastWordsAreKept(order: TDSStubServer.Order) async throws {
+        let steps = try await statements("SELECT \(order.rawValue)", "SELECT 1")
         #expect(steps.first == Step(name: "run", outcome: "connectionLost", text: TDSStubServer.killed))
+        #expect(steps.last == Step(name: "run", outcome: "notConnected", text: ""))
+    }
+
+    /// The first failure is the one reported, and the end of the session after
+    /// it is not missed.
+    @Test func aSessionThatEndsAfterAFailedStatementIsLost() async throws {
+        let steps = try await statements("SELECT \(TDSStubServer.Order.failThenKill.rawValue)", "SELECT 1")
+        #expect(steps.first == Step(name: "run", outcome: "connectionLost", text: TDSStubServer.missingObject))
         #expect(steps.last == Step(name: "run", outcome: "notConnected", text: ""))
     }
 
@@ -222,6 +233,17 @@ struct SQLServerErrorBoxTests {
         #expect(box.take(dbproc: handle) == "Unexpected EOF")
     }
 
+    /// It holds for the connection, whatever has been read or cleared since.
+    @Test func aFatalErrorEndsTheSession() {
+        box.register(dbproc: handle)
+        server("refused", severity: 19, on: handle)
+        #expect(!box.hasEnded(dbproc: handle))
+        server("killed", severity: 20, on: handle)
+        #expect(box.take(dbproc: handle) == "killed")
+        box.clear(dbproc: handle)
+        #expect(box.hasEnded(dbproc: handle))
+    }
+
     @Test func aConsequenceDoesNotReplaceItsCause() {
         library("timed out", on: nil)
         library("connection failed", on: nil, isConsequence: true)
@@ -245,9 +267,12 @@ struct SQLServerErrorBoxTests {
     @Test func aClosedHandleLeavesNothingBehind() {
         box.register(dbproc: handle)
         server("denied", severity: 14, number: SQLServerErrorBox.Note.databasePermissionDenied.rawValue, on: handle)
+        server("killed", severity: 21, on: handle)
         box.forget(dbproc: handle)
+        #expect(!box.hasEnded(dbproc: handle))
         box.register(dbproc: handle)
         #expect(box.take(dbproc: handle) == nil)
+        #expect(!box.hasEnded(dbproc: handle))
         #expect(!box.takeNote(.databasePermissionDenied, dbproc: handle))
     }
 }
