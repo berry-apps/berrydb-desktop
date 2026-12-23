@@ -1,3 +1,4 @@
+import BerryCore
 import Foundation
 
 /// A `ChatBlock` with its inline markdown already converted to an
@@ -29,7 +30,9 @@ enum RenderedChatBlock: Equatable {
     }
 
     static func render(_ source: String) -> [RenderedChatBlock] {
-        ChatMarkdown.parse(source).map(RenderedChatBlock.init)
+        AIStreamSignposts.interval("parse markdown") {
+            ChatMarkdown.parse(source).map(RenderedChatBlock.init)
+        }
     }
 
     /// Inline-only markdown so a paragraph's **bold**/`code`/links render but

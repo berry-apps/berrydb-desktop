@@ -2,6 +2,7 @@ import BerryCore
 import CryptoKit
 import CoreFoundation
 import Foundation
+import os
 
 /// A `role`/`content` pair for stateless context sent to the backend: a
 /// minimal `Sendable` stand-in for the
@@ -858,25 +859,37 @@ public struct AIClient: AITransport {
                     // blank lines that delimit SSE events, so no event would ever
                     // dispatch (the empty-bubble bug). See sseEvents(from:).
                     DiagnosticLog.default.event("producer: SSE loop open", detail: "thread=\(threadID)")
+                    // Counts what was yielded, the capability mode above
+                    // included, so an event has the same number here and in
+                    // `AISession`, and a trace shows how far apart they are.
+                    var sequence = capabilities == nil ? 0 : 1
                     for try await raw in sseEvents(from: bytes) {
                         // Coalesced, not one line each: this fires per token
  // (681 times in one turn).
                         DiagnosticLog.default.tick("producer: \(raw.event)")
-                        let data = Data(raw.data.utf8)
-                        if let event = AIEvent.decode(event: raw.event, data: data) {
+                        let decoded = AIStreamSignposts.interval("decode event") { () -> AIStreamEvent? in
+                            let data = Data(raw.data.utf8)
+                            guard let event = AIEvent.decode(event: raw.event, data: data) else { return nil }
                             let threadID = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["thread_id"] as? String
-                            continuation.yield(AIStreamEvent(threadID: threadID, event: event))
+                            return AIStreamEvent(threadID: threadID, event: event)
+                        }
+                        if let decoded {
+                            sequence += 1
+                            AIStreamSignposts.signposter.emitEvent(
+                                "event produced", "\(sequence) \(decoded.event.diagnosticKind, privacy: .public)"
+                            )
+                            continuation.yield(decoded)
                         }
                     }
                     DiagnosticLog.default.event("producer: SSE loop EOF", detail: "thread=\(threadID)")
-                    DiagnosticLog.default.flush()
+                    DiagnosticLog.default.scheduleFlush()
                     continuation.finish()
                 } catch {
                     DiagnosticLog.default.event(
                         "producer: SSE loop threw",
                         detail: "thread=\(threadID) error=\(error)"
                     )
-                    DiagnosticLog.default.flush()
+                    DiagnosticLog.default.scheduleFlush()
                     continuation.finish(throwing: error)
                 }
             }

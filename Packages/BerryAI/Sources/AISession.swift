@@ -2,6 +2,7 @@ import BerryCore
 import BerryStore
 import Foundation
 import Network
+import os
 
 /// `Task.sleep(for:)` (generic over `Clock`) crashes in release builds when
 /// multiple modules in the same binary generate different specializations of
@@ -1391,6 +1392,8 @@ public final class AISession {
         userMetadata: String? = nil, assistantMetadata: String? = nil,
         assistantArtifactRefs: [ArtifactRef] = []
     ) async -> [AIMessageRecord] {
+        let interval = AIStreamSignposts.signposter.beginInterval("save turn")
+        defer { AIStreamSignposts.signposter.endInterval("save turn", interval) }
         guard let id = UUID(uuidString: threadID) else { return [] }
         guard var thread = try? await store.aiThreadAsync(id: id) else { return [] }
         var seq = (try? await store.aiMessagesAsync(threadID: id).count) ?? 0
@@ -1571,6 +1574,7 @@ public final class AISession {
             // expired by the time the client got back to it). `streamTurn`
             // only has 3 call sites total, all in this file, so this is
             // enough to tell them apart on the next repro without guessing.
+            var sequence = 0
             DiagnosticLog.default.startSection(
                 "turn start thread=\(threadID) resume=\(resume != nil) action=\(resume?.action.rawValue ?? "-")"
             )
@@ -1585,6 +1589,15 @@ public final class AISession {
             // falling behind visible — a burst with the same count taking
             // longer here than there is the signal.
             DiagnosticLog.default.tick("consumer: \(stream.event.diagnosticKind)")
+            sequence += 1
+            AIStreamSignposts.signposter.emitEvent(
+                "event consumed", "\(sequence) \(stream.event.diagnosticKind, privacy: .public)"
+            )
+            let handling = AIStreamSignposts.signposter.beginInterval(
+                "handle event", id: AIStreamSignposts.signposter.makeSignpostID(),
+                "\(stream.event.diagnosticKind, privacy: .public)"
+            )
+            defer { AIStreamSignposts.signposter.endInterval("handle event", handling) }
             let tid = stream.threadID ?? rootID
             let isRoot = tid == rootID
             if !validatedResumeReceipt {
@@ -1910,7 +1923,7 @@ public final class AISession {
             }
             }
             DiagnosticLog.default.event("turn end (stream EOF)", detail: "thread=\(threadID)")
-            DiagnosticLog.default.flush()
+            DiagnosticLog.default.scheduleFlush()
             if let suspended = pendingSuspendedInteraction {
                 publishInteraction(suspended.prepared, assistantIndex: suspended.assistantIndex)
                 return
@@ -1925,7 +1938,7 @@ public final class AISession {
             DiagnosticLog.default.event(
                 "turn end (threw)", detail: "thread=\(threadID) error=\(error)"
             )
-            DiagnosticLog.default.flush()
+            DiagnosticLog.default.scheduleFlush()
             capabilityHost?.abandonTurn()
             if resume != nil, validatedResumeReceipt {
                 // Once the authenticated receipt has arrived, any later
@@ -2110,6 +2123,8 @@ public final class AISession {
     /// started (same index and id — `runTurn`'s own `defer` can remove an
     /// errored empty turn).
     private func settleWork(assistantIndex: Int, assistantTurnID: UUID) {
+        let interval = AIStreamSignposts.signposter.beginInterval("settle work")
+        defer { AIStreamSignposts.signposter.endInterval("settle work", interval) }
         guard transcript.indices.contains(assistantIndex),
               transcript[assistantIndex].id == assistantTurnID else { return }
         guard transcript[assistantIndex].work.finish(now: Date()) else { return }
