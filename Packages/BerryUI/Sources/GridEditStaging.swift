@@ -183,43 +183,54 @@ final class GridEditStaging {
     /// `removingFormulaProtection` is true when this app wrote the text with
     /// `CSVFormulaProtection` (`GridCopy.pasteText`): each field loses the
     /// apostrophe the protection added, so a copied value pastes as stored.
+    ///
+    /// A field for a binary column is read as its bytes. One that holds only
+    /// part of them refuses the whole paste: its characters would be saved in
+    /// place of the value.
     func pasteRows(_ text: String, removingFormulaProtection: Bool = false) {
         guard !isApplying, let buffer, !buffer.columns.isEmpty, !buffer.isAppending else { return }
-        insertedRows.append(contentsOf: Self.pastedRows(
-            text, columnCount: buffer.columns.count, removingFormulaProtection: removingFormulaProtection
-        ))
-    }
-
-    private static func pastedRows(
-        _ text: String, columnCount: Int, removingFormulaProtection: Bool
-    ) -> [[NewCell]] {
         let delimiter: Character = text.contains("\t") ? "\t" : ","
-        return CSVParser.parse(text, delimiter: delimiter).map { record in
-            var row = record.fields.map { field in
-                field.isEmpty
-                    ? NewCell.unset
-                    : .value(.text(removingFormulaProtection ? CSVFormulaProtection.unprotect(field) : field))
+        let types = buffer.columns.map { changeSet?.catalogType(of: $0.name) }
+        var rows: [[NewCell]] = []
+        for record in CSVParser.parse(text, delimiter: delimiter) {
+            var row = Array(repeating: NewCell.unset, count: types.count)
+            for (column, field) in record.fields.prefix(types.count).enumerated() where !field.isEmpty {
+                let field = removingFormulaProtection ? CSVFormulaProtection.unprotect(field) : field
+                guard let value = BinaryText.value(of: field, forColumnOfType: types[column]) else {
+                    editError = L("Nothing was pasted: a value for the binary column “\(buffer.columns[column].name)” is not complete hexadecimal text such as 0x48656C6C6F.")
+                    return
+                }
+                row[column] = .value(value)
             }
-            if row.count > columnCount {
-                row = Array(row.prefix(columnCount))
-            } else if row.count < columnCount {
-                row.append(contentsOf: Array(repeating: .unset, count: columnCount - row.count))
-            }
-            return row
+            rows.append(row)
         }
+        editError = nil
+        insertedRows.append(contentsOf: rows)
     }
 
     /// Stages a cell edit typed as text; the new value is parsed against the
     /// ORIGINAL value's type so numbers stay numbers.
     /// Ignored while edits are applied, like every other staging call: the
     /// rows are read again afterwards, which drops what the save did not hold.
+    ///
+    /// The text the cell shows is not an edit. The cell viewer submits it when
+    /// nothing was typed, and it is not always the value: a long binary value
+    /// is shown shortened, and one of an undecoded type is only named.
     func stageEdit(row: Int, column: Int, text: String) {
         guard !isApplying, let buffer, column < buffer.columns.count else { return }
+        let stored = isInsertedRow(row) ? nil : buffer.rows[row][column]
+        let shown = displayValue(row: row, column: column) ?? stored
+        if let shownText = shown?.displayString, text == shownText { return }
+        let catalogType = changeSet?.catalogType(of: buffer.columns[column].name)
         if isInsertedRow(row) {
             let insertIndex = row - buffer.rowCount
             guard insertIndex < insertedRows.count else { return }
-            guard let value = Self.parse(text: text, like: .null) else {
-                editError = Self.rejectedEditMessage(text)
+            // The other kinds of value a new row holds were typed or pasted
+            // as text, and say nothing about the column.
+            var like = BerryValue.null
+            if let shown, case .bytes = shown { like = shown }
+            guard let value = Self.parse(text: text, like: like, catalogType: catalogType) else {
+                editError = Self.rejectedEditMessage(text, like: like, catalogType: catalogType)
                 return
             }
             editError = nil
@@ -228,12 +239,8 @@ final class GridEditStaging {
         }
         guard let pk = pkValues(forRow: row), row < buffer.rowCount else { return }
         let original = buffer.rows[row][column]
-        guard let newValue = Self.parse(text: text, like: original) else {
-            // Saving the cell viewer without typing submits the text it opened
-            // with, which can be a stored value parse refuses, such as a NaN
-            // float shown as `nan`; that is not an edit and gets no message.
-            let shown = (displayValue(row: row, column: column) ?? original).displayString ?? ""
-            if text != shown { editError = Self.rejectedEditMessage(text) }
+        guard let newValue = Self.parse(text: text, like: original, catalogType: catalogType) else {
+            editError = Self.rejectedEditMessage(text, like: original, catalogType: catalogType)
             return
         }
         editError = nil
@@ -471,9 +478,21 @@ final class GridEditStaging {
     /// the text is refused while editing instead of failing, or silently
     /// storing something else, at apply time: a decimal that is not a
     /// well-formed number, such as `1--`, or a float that parses only to
-    /// infinity or NaN, such as a mistyped `1e999`.
-    static func parse(text: String, like original: BerryValue) -> BerryValue? {
+    /// infinity or NaN, such as a mistyped `1e999`. Also refused is anything
+    /// but hexadecimal over a binary value, since what is left of a shortened
+    /// one looks like any other text, and an edited placeholder of a value
+    /// that cannot be shown. `catalogType` says what NULL does not: whether
+    /// the column holds binary values.
+    static func parse(text: String, like original: BerryValue, catalogType: String? = nil) -> BerryValue? {
         switch original {
+        case .bytes:
+            if text.isEmpty { return .bytes(Data()) }
+            guard case .bytes(let data) = BinaryText.read(text) else { return nil }
+            return .bytes(data)
+        case .unknown(_, let typeName):
+            return text.hasPrefix("<\(typeName): ") || text.hasSuffix(" bytes>") ? nil : .text(text)
+        case .null where BinaryText.isBinary(catalogType):
+            return BinaryText.value(of: text, forColumnOfType: catalogType)
         case .int:
             return Int64(text).map(BerryValue.int) ?? .text(text)
         case .double:
@@ -498,7 +517,16 @@ final class GridEditStaging {
         }
     }
 
-    static func rejectedEditMessage(_ text: String) -> String {
-        L("“\(text)” is not a valid number for this column")
+    static func rejectedEditMessage(_ text: String, like original: BerryValue, catalogType: String? = nil) -> String {
+        switch original {
+        case .bytes:
+            return L("A binary value is typed as complete hexadecimal text, such as 0x48656C6C6F. Nothing was changed.")
+        case .null where BinaryText.isBinary(catalogType):
+            return L("A binary value is typed as complete hexadecimal text, such as 0x48656C6C6F. Nothing was changed.")
+        case .unknown:
+            return L("The cell only names a value that cannot be shown here. Replace the whole text to set a new value. Nothing was changed.")
+        default:
+            return L("“\(text)” is not a valid number for this column")
+        }
     }
 }

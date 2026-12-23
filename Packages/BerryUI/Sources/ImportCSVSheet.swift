@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 /// except the (bounded) mapping list.
 struct ImportCSVSheet: View {
     let tables: [SchemaObject]
-    let loadColumns: (SchemaObject) async -> [String]
+    let loadColumns: (SchemaObject) async -> [ColumnInfo]
     let onImport: (_ records: [CSVParser.Record], _ file: URL, _ table: SchemaObject,
                    _ mapping: [CSVImporter.ColumnMapping], _ batchSize: Int) async -> String
 
@@ -53,6 +53,7 @@ struct ImportCSVSheet: View {
     struct MappingRow: Identifiable {
         let id = UUID()
         let tableColumn: String
+        let catalogType: String
         var sourceIndex: Int?
     }
 
@@ -277,7 +278,9 @@ struct ImportCSVSheet: View {
         Task {
             let columns = await loadColumns(selectedTable)
             await MainActor.run {
-                mappings = columns.map { MappingRow(tableColumn: $0, sourceIndex: nil) }
+                mappings = columns.map {
+                    MappingRow(tableColumn: $0.name, catalogType: $0.declaredType, sourceIndex: nil)
+                }
                 autoMatch()
             }
         }
@@ -304,7 +307,9 @@ struct ImportCSVSheet: View {
         guard let selectedTable, let recordsFile, !isRunning else { return }
         let mapping = mappings.compactMap { row -> CSVImporter.ColumnMapping? in
             guard let index = row.sourceIndex else { return nil }
-            return CSVImporter.ColumnMapping(csvIndex: index, tableColumn: row.tableColumn)
+            return CSVImporter.ColumnMapping(
+                csvIndex: index, tableColumn: row.tableColumn, catalogType: row.catalogType
+            )
         }
         // Taken now, with the file and the mapping: a newly picked file can
         // finish loading before the task starts.

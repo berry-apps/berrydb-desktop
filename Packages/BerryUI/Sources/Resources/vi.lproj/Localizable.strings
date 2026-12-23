@@ -169,6 +169,10 @@
 "Read-only: the rows are not from the database the sidebar lists" = "Chỉ đọc: các dòng này không thuộc database mà thanh bên đang liệt kê";
 "Read-only: table has no primary key" = "Chỉ đọc: bảng không có primary key";
 "“%@” is not a valid number for this column" = "“%@” không phải là số hợp lệ cho cột này";
+"Nothing was pasted: a value for the binary column “%@” is not complete hexadecimal text such as 0x48656C6C6F." = "Chưa dán gì: một giá trị cho cột nhị phân “%@” không phải là chuỗi thập lục phân đầy đủ như 0x48656C6C6F.";
+"A binary value is typed as complete hexadecimal text, such as 0x48656C6C6F. Nothing was changed." = "Giá trị nhị phân cần được nhập bằng chuỗi thập lục phân đầy đủ, ví dụ 0x48656C6C6F. Chưa có gì thay đổi.";
+"The cell only names a value that cannot be shown here. Replace the whole text to set a new value. Nothing was changed." = "Ô này chỉ ghi tên kiểu của một giá trị không hiển thị được. Thay toàn bộ nội dung để đặt giá trị mới. Chưa có gì thay đổi.";
+"Line %lld: the value for the binary column “%@” is not complete hexadecimal text such as 0x48656C6C6F. An export of an earlier version holds only the start of a long binary value; export the table again. Nothing was imported." = "Dòng %lld: giá trị cho cột nhị phân “%@” không phải là chuỗi thập lục phân đầy đủ như 0x48656C6C6F. File xuất từ phiên bản cũ chỉ giữ phần đầu của giá trị nhị phân dài; hãy xuất lại bảng. Chưa nhập gì.";
 "SQL Preview" = "Xem trước SQL";
 "Runs in a transaction — any failure rolls back" = "Chạy trong transaction — lỗi là rollback toàn bộ";
 "Apply" = "Áp dụng";

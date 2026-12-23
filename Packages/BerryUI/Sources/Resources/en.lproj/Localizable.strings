@@ -169,6 +169,10 @@
 "Read-only: the rows are not from the database the sidebar lists" = "Read-only: the rows are not from the database the sidebar lists";
 "Read-only: table has no primary key" = "Read-only: table has no primary key";
 "“%@” is not a valid number for this column" = "“%@” is not a valid number for this column";
+"Nothing was pasted: a value for the binary column “%@” is not complete hexadecimal text such as 0x48656C6C6F." = "Nothing was pasted: a value for the binary column “%@” is not complete hexadecimal text such as 0x48656C6C6F.";
+"A binary value is typed as complete hexadecimal text, such as 0x48656C6C6F. Nothing was changed." = "A binary value is typed as complete hexadecimal text, such as 0x48656C6C6F. Nothing was changed.";
+"The cell only names a value that cannot be shown here. Replace the whole text to set a new value. Nothing was changed." = "The cell only names a value that cannot be shown here. Replace the whole text to set a new value. Nothing was changed.";
+"Line %lld: the value for the binary column “%@” is not complete hexadecimal text such as 0x48656C6C6F. An export of an earlier version holds only the start of a long binary value; export the table again. Nothing was imported." = "Line %lld: the value for the binary column “%@” is not complete hexadecimal text such as 0x48656C6C6F. An export of an earlier version holds only the start of a long binary value; export the table again. Nothing was imported.";
 "SQL Preview" = "SQL Preview";
 "Runs in a transaction — any failure rolls back" = "Runs in a transaction — any failure rolls back";
 "Apply" = "Apply";

@@ -12,12 +12,15 @@ import Testing
 struct GridEditStagingTests {
     /// Rows `(1, 'one')` and `(2, 'two')` of a table whose key is `id`,
     /// unless `keys` says otherwise.
-    private func session(keys: Set<String> = ["id"], rows: [[BerryValue]]? = nil) -> Session {
+    private func session(
+        keys: Set<String> = ["id"], rows: [[BerryValue]]? = nil, nameType: String = ""
+    ) -> Session {
         let detail = TableDetail(
             ref: TableRef(name: "t"),
             columns: ["id", "name"].map {
                 ColumnInfo(
-                    name: $0, declaredType: "", isNullable: true, defaultValue: nil, isPrimaryKey: keys.contains($0)
+                    name: $0, declaredType: $0 == "name" ? nameType : "", isNullable: true, defaultValue: nil,
+                    isPrimaryKey: keys.contains($0)
                 )
             },
             indexes: [], foreignKeys: []
@@ -256,5 +259,100 @@ struct GridEditStagingTests {
         await table.buffer.waitUntilFinished()
         #expect(table.applyError == nil)
         #expect(table.staging.savedRowsNote == nil)
+    }
+
+    // MARK: - Values that are shown shortened
+
+    private nonisolated static let longBytes = Data((0...255).map { UInt8($0) })
+
+    /// The cell viewer hands back the text it opened with when nothing was
+    /// typed. For these values that is not the value, so it stages nothing.
+    @Test(arguments: [
+        BerryValue.bytes(longBytes), .bytes(Data([1])), .unknown(raw: longBytes, typeName: "geometry"),
+        .timestamp(Date(timeIntervalSince1970: 1_710_113_400.123456), hasTimezone: false),
+    ])
+    func savingTheShownTextStagesNothing(stored: BerryValue) async throws {
+        let session = session(rows: [[.int(1), stored]])
+        let table = await openTable(on: session)
+        table.stageEdit(row: 0, column: 1, text: try #require(stored.displayString))
+        #expect(table.pendingCount == 0)
+        #expect(table.displayValue(row: 0, column: 1) == nil)
+        #expect(table.editError == nil)
+    }
+
+    /// Text typed over a binary value is its bytes in hexadecimal, as the
+    /// grid shows it. What is left of a shortened value is not.
+    @Test func aBinaryCellTakesHexadecimalOnly() async throws {
+        let session = session(rows: [[.int(1), .bytes(Self.longBytes)]])
+        let table = await openTable(on: session)
+        let shown = try #require(BerryValue.bytes(Self.longBytes).displayString)
+        for text in [shown + "0", shown.replacingOccurrences(of: "0x00", with: "0x01"), "0x123", "0xzz", "\\x1", "hello"] {
+            table.stageEdit(row: 0, column: 1, text: text)
+            #expect(table.pendingCount == 0, "\(text)")
+            #expect(table.editError != nil, "\(text)")
+        }
+        for (text, bytes) in [("0x01aB", Data([0x01, 0xAB])), ("\\x01ab", Data([0x01, 0xAB])), ("", Data())] {
+            table.stageEdit(row: 0, column: 1, text: text)
+            #expect(table.displayValue(row: 0, column: 1) == .bytes(bytes), "\(text)")
+            #expect(table.editError == nil, "\(text)")
+        }
+    }
+
+    /// A type no driver decodes, such as a PostgreSQL enum, is shown as a
+    /// placeholder. A new value can be typed over it, not an edited
+    /// placeholder.
+    @Test func anEditedPlaceholderIsRefused() async {
+        let session = session(rows: [[.int(1), .unknown(raw: Data("sad".utf8), typeName: "mood")]])
+        let table = await openTable(on: session)
+        for text in ["<mood: 4 bytes>", "<mood: 3 bytes", "happy: 3 bytes>"] {
+            table.stageEdit(row: 0, column: 1, text: text)
+            #expect(table.pendingCount == 0, "\(text)")
+            #expect(table.editError != nil, "\(text)")
+        }
+        table.stageEdit(row: 0, column: 1, text: "happy")
+        #expect(table.displayValue(row: 0, column: 1) == .text("happy"))
+        #expect(table.editError == nil)
+    }
+
+    /// NULL and a new row say nothing about the kind of value, the column's
+    /// type does.
+    @Test func hexadecimalTypedIntoABinaryColumnIsBytes() async {
+        let bytes = BerryValue.bytes(Self.longBytes)
+        let hex = "0x" + Self.longBytes.map { String(format: "%02x", $0) }.joined()
+        for (type, value) in [("varbinary(300)", bytes), ("bytea", bytes), ("text", BerryValue.text(hex))] {
+            let session = session(rows: [[.int(1), .null]], nameType: type)
+            let table = await openTable(on: session)
+            table.stageEdit(row: 0, column: 1, text: hex)
+            table.addInsertRow()
+            table.stageEdit(row: 1, column: 1, text: hex)
+            table.pasteRows("2,\(hex)")
+            for row in 0...2 { #expect(table.displayValue(row: row, column: 1) == value, "\(type) \(row)") }
+        }
+    }
+
+    /// The bytes of a pasted cell are shown shortened too.
+    @Test func aPastedBinaryCellIsNotSavedAsItsShownText() async throws {
+        let table = await openTable(on: session(nameType: "blob"))
+        table.pasteRows("3,0x" + Self.longBytes.map { String(format: "%02x", $0) }.joined())
+        let shown = try #require(table.displayValue(row: 2, column: 1)?.displayString)
+        for text in [shown, shown + "0"] {
+            table.stageEdit(row: 2, column: 1, text: text)
+            #expect(table.displayValue(row: 2, column: 1) == .bytes(Self.longBytes))
+        }
+        #expect(table.editError != nil)
+    }
+
+    /// Rows with a shortened value are not pasted at all, which would lose
+    /// the rest of it.
+    @Test func pastingAShortenedBinaryValueIsRefused() async throws {
+        let shown = try #require(BerryValue.bytes(Self.longBytes).displayString)
+        let binary = await openTable(on: session(nameType: "blob"))
+        binary.pasteRows("3,0x01\n4,\(shown)")
+        #expect(binary.insertedRows.isEmpty)
+        #expect(binary.editError != nil)
+
+        binary.pasteRows("3,0x01")
+        #expect(binary.insertedRows == [[.value(.text("3")), .value(.bytes(Data([1])))]])
+        #expect(binary.editError == nil)
     }
 }
