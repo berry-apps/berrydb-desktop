@@ -620,7 +620,10 @@ struct EditorTabView: View {
                     canEdit: result.editing.canEdit,
                     onDiscard: { result.editing.discard() },
                     onReview: {
-                        if let session { result.editing.openReview(session: session, rowLimit: result.rowLimit) }
+                        guard let session else { return }
+                        result.editing.staging.endCellEditing(in: NSApp.keyWindow) {
+                            result.editing.openReview(session: session, rowLimit: result.rowLimit)
+                        }
                     },
                     rowInspectorOpen: $isRowInspectorOpen,
                     onLoadMore: session.map { session in { result.loadMore(on: session) } },

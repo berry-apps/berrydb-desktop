@@ -87,7 +87,9 @@ final class ReviewChangesSheetModel: Identifiable {
     var progress: ApplyProgress? { isCommitting ? savedSoFar() : nil }
 
     var canCommit: Bool {
-        !isCommitting && !statements.isEmpty && (expectedName == nil || typedName == expectedName)
+        guard !isCommitting, !statements.isEmpty else { return false }
+        guard let expectedName else { return true }
+        return typedName == expectedName
     }
 
     /// The statements as a script.

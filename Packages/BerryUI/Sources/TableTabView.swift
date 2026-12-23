@@ -41,7 +41,8 @@ struct TableTabView: View {
                     if let session { state.reload(session: session) }
                 },
                 onReview: {
-                    if let session { state.openReview(session: session) }
+                    guard let session else { return }
+                    state.staging.endCellEditing(in: NSApp.keyWindow) { state.openReview(session: session) }
                 },
                 reviewShortcut: reviewsWithShortcut ? ShortcutStore.shared.keyboardShortcut(for: .saveSQL) : nil,
                 rowInspectorOpen: $isRowInspectorOpen,

@@ -859,7 +859,8 @@ public struct WorkspaceView: View {
             toggleComment: { viewModel.toggleCommentFocusedEditor() },
             save: {
                 if case .table(let state) = viewModel.activeTab {
-                    if let session = viewModel.session { state.openReview(session: session) }
+                    guard let session = viewModel.session else { return }
+                    state.staging.endCellEditing(in: NSApp.keyWindow) { state.openReview(session: session) }
                 } else {
                     beginSaveSQL()
                 }
