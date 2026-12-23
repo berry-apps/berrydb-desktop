@@ -65,8 +65,9 @@ struct GridCellEditingTests {
     @Test func theReviewHoldsTheTextStillBeingTyped() async throws {
         try await reviewWhileTyping("typed", column: 1) { state in
             let review = try #require(state.staging.review)
-            #expect(review.statements.map(\.sql).contains(#"UPDATE "t" SET "name" = 'typed' WHERE "id" = 1"#))
-            #expect(review.statements.count == 2)
+            #expect(review.statements.map(\.sql) == [
+                #"UPDATE "t" SET "amount" = 2.0, "name" = 'typed' WHERE "id" = 1 AND "name" = 'one'"#
+            ])
         }
     }
 

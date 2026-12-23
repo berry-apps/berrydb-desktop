@@ -316,6 +316,31 @@ struct DynamoDBConformanceTests {
         }
     }
 
+    /// Several edited attributes of one item in one statement, one of them a
+    /// reserved word, through either path.
+    @Test func severalAttributesAreUpdatedInOneStatement() async throws {
+        try await withMusicTable { name, table, connection in
+            for artist in ["PartiQL", "Native"] {
+                _ = try await drain(connection.execute(
+                    "INSERT INTO \(table) VALUE {'Artist': '\(artist)', 'SongTitle': 'Hit', 'Awards': 1}"
+                ))
+                let clause = PartiQLDialect().setClause([("Status", .text("live")), ("Awards", .int(2))])
+                let update = "UPDATE \(table) \(clause) WHERE \"Artist\" = '\(artist)' AND \"SongTitle\" = 'Hit'"
+                if artist == "Native" {
+                    try await connection.performNative(try #require(PartiQLNativeTranslation.write(update)))
+                } else {
+                    _ = try await drain(connection.execute(update))
+                }
+                let read = try await drain(connection.execute(
+                    "SELECT * FROM \(table) WHERE \"Artist\" = '\(artist)' AND \"SongTitle\" = 'Hit'"
+                ))
+                let item = Dictionary(uniqueKeysWithValues: zip(read.columns.map(\.name), try #require(read.rows.first)))
+                #expect(item["Status"] == .text("live"), "\(artist)")
+                #expect(item["Awards"] == .int(2), "\(artist)")
+            }
+        }
+    }
+
     @Test func nativeDeleteOfAMissingItemMatchesPartiQL() async throws {
         try await withMusicTable { name, table, connection in
             let delete = "DELETE FROM \(table) WHERE \"Artist\" = 'Ghost' AND \"SongTitle\" = 'None'"

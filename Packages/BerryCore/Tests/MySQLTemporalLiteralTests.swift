@@ -61,12 +61,23 @@ struct MySQLTemporalLiteralTests {
             #expect(compared.map(\.displayString) == ["1", "1", "1", "2024-03-10 23:30:00.123456", "2024-03-10 23:30:00.123456", "1"],
                     "\(server.label): \(compared)")
 
+            // The copy has the same values, and a key is to find one row.
+            _ = try await MySQLBackslash.rows("DELETE FROM `\(name)` WHERE id = 2", on: session)
             for (index, column) in ["at", "wall", "day"].enumerated() {
                 var update = ChangeSet(table: table, pkColumns: [column])
                 update.stageUpdate(pk: [column: row[index]], column: "note", value: .text("by \(column)"))
                 try await update.apply(on: session)
                 let note = try await MySQLBackslash.rows("SELECT note FROM `\(name)` WHERE id = 1", on: session)
                 #expect(note.first?.first == .text("by \(column)"), "\(server.label): update keyed by \(column)")
+            }
+
+            // An UPDATE also compares an edited column with what was read.
+            let types = ["at": "timestamp(6)", "wall": "datetime(6)", "day": "date"]
+            for (index, column) in ["at", "wall", "day"].enumerated() {
+                var update = ChangeSet(table: table, pkColumns: ["id"], catalogTypes: types)
+                update.stageUpdate(pk: ["id": .int(1)], column: column, value: .null, original: row[index])
+                #expect(update.uncomparedColumns(dialect: session.dialect).isEmpty)
+                try await update.apply(on: session)
             }
         } catch {
             failure = error

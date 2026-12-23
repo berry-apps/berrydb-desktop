@@ -183,7 +183,7 @@ struct ChangeSetTests {
         changeSet.stageInsert(values: ["id": .int(3), "name": .text("chi"), "score": .double(3.5)])
         changeSet.stageDelete(pk: ["id": .int(2)])
         let executed = try await changeSet.apply(on: session)
-        #expect(executed == 3)
+        #expect(executed.statements == 3)
 
         let rows = try await exec("SELECT id, name FROM t ORDER BY id")
         #expect(rows == [
@@ -298,7 +298,7 @@ struct ChangeSetTests {
         changeSet.stageInsert(values: ["id": .int(1)])
         let saved = SavedCounts()
 
-        #expect(try await changeSet.apply(on: session, onSaved: { await saved.add($0) }) == 1)
+        #expect(try await changeSet.apply(on: session, onSaved: { await saved.add($0) }).statements == 1)
 
         #expect(await saved.counts.isEmpty)
     }
@@ -345,7 +345,7 @@ struct ChangeSetTests {
         let authorization = try #require(await QueryService.authorize(
             changeSet.statements(dialect: session.dialect), on: session, presenter: prompter
         ))
-        #expect(try await changeSet.apply(on: session, authorization: authorization) == 1)
+        #expect(try await changeSet.apply(on: session, authorization: authorization).statements == 1)
         #expect(try await count() == [[.int(1)]])
         #expect(prompter.prompts.count == 1)
         await manager.close(session.id)

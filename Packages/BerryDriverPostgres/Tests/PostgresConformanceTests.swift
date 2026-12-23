@@ -24,6 +24,51 @@ struct PostgresConformanceTests {
         }
     }
 
+    private func rowsAffected(_ events: AsyncThrowingStream<ResultEvent, Error>) async throws -> [Int64?] {
+        var counts: [Int64?] = []
+        for try await event in events {
+            if case .complete(let stats) = event { counts.append(stats.rowsAffected) }
+        }
+        return counts
+    }
+
+    /// `execute` leaves the count out; asked for it, the connection takes it
+    /// from the command tag, and an error comes as it does from `execute`.
+    @Test func executeCountingRowsReportsCommandTag() async throws {
+        let connection = try await harness.makeConnection()
+        for try await _ in connection.execute("CREATE TEMP TABLE berry_counted (id int PRIMARY KEY, v text)") {}
+        let counting = try #require(connection as? any AffectedRowCounting)
+        for (sql, expected) in [
+            ("INSERT INTO berry_counted VALUES (1, 'a'), (2, 'a'), (3, 'b')", 3), ("UPDATE berry_counted SET v = v", 3),
+            ("UPDATE berry_counted SET v = 'c' WHERE v = 'gone'", 0), ("DELETE FROM berry_counted WHERE v = 'a'", 2),
+        ] as [(String, Int64)] {
+            #expect(try await rowsAffected(counting.executeCountingRows(sql, in: nil)) == [expected], "\(sql)")
+        }
+        #expect(try await rowsAffected(counting.executeCountingRows("SET TimeZone = 'UTC'", in: nil)) == [nil])
+        await #expect(throws: DriverError.self) {
+            _ = try await rowsAffected(counting.executeCountingRows("UPDATE berry_counted SET id = 'x'", in: nil))
+        }
+        #expect(try await rowsAffected(counting.executeCountingRows("DELETE FROM berry_counted", in: nil)) == [1])
+        await connection.close()
+    }
+
+    /// A `numeric` that `Decimal` cannot hold reads as the server prints it.
+    @Test func numericBeyondDecimalIsExact() async throws {
+        let connection = try await harness.makeConnection()
+        for value in [
+            "'NaN'", "'Infinity'", "'-Infinity'", "1e1000", "-1e-1000", "1e131071", "12345678901234567890123456789012345678901.50",
+            "-0.0001234567890123456789012345678901234567890123", "1e200 + 0.5",
+        ] {
+            var rows: [[BerryValue]] = []
+            for try await event in connection.execute("SELECT v, v::text FROM (SELECT (\(value))::numeric AS v) t") {
+                if case .rows(let batch) = event { rows += batch }
+            }
+            let row = try #require(rows.first)
+            #expect(row[0] == row[1].displayString.map(BerryValue.decimal), "\(value)")
+        }
+        await connection.close()
+    }
+
     @Test func typeRoundTrip() async throws {
         try await harness.checkRoundTrip(
             setup: [

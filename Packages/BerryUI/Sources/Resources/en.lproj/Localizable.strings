@@ -1282,3 +1282,16 @@
 "Not set: %@" = "Not set: %@";
 "Notices" = "Notices";
 "No notices for these edits." = "No notices for these edits.";
+"Overwritten even if changed since: %@" = "Overwritten even if changed since: %@";
+"Nothing is saved if an edited cell was changed or its row deleted since it was read. To tell, BerryDB may read that row again before it commits." = "Nothing is saved if an edited cell was changed or its row deleted since it was read. To tell, BerryDB may read that row again before it commits.";
+"Rows to delete that were already gone: %lld." = "Rows to delete that were already gone: %lld.";
+"new row" = "new row";
+"Not saved: the row \"%@\" in \"%@\" was changed since it was read. %@. It now shows the current values. Review your changes again to save over them." = "Not saved: the row \"%@\" in \"%@\" was changed since it was read. %@. It now shows the current values. Review your changes again to save over them.";
+"Not saved: the row \"%@\" in \"%@\" could not be compared with what was read (%@). It now shows the current values. Review your changes again to save them without comparing." = "Not saved: the row \"%@\" in \"%@\" could not be compared with what was read (%@). It now shows the current values. Review your changes again to save them without comparing.";
+"Not saved: the row \"%@\" in \"%@\" was deleted since it was read, or its key was changed. Delete the row here or discard the changes to save the others." = "Not saved: the row \"%@\" in \"%@\" was deleted since it was read, or its key was changed. Delete the row here or discard the changes to save the others.";
+"Not saved: %lld rows in \"%@\" match \"%@\", so the key is not unique." = "Not saved: %lld rows in \"%@\" match \"%@\", so the key is not unique.";
+"Not saved: the server left the row \"%@\" in \"%@\" as it was. A trigger or rule may prevent the change." = "Not saved: the server left the row \"%@\" in \"%@\" as it was. A trigger or rule may prevent the change.";
+"Not saved: the server did not delete the row \"%@\" in \"%@\". A trigger or rule may prevent it." = "Not saved: the server did not delete the row \"%@\" in \"%@\". A trigger or rule may prevent it.";
+"Not saved: the server did not add the row \"%@\" to \"%@\". A trigger or rule may prevent it." = "Not saved: the server did not add the row \"%@\" to \"%@\". A trigger or rule may prevent it.";
+"Nothing was saved and your changes are kept." = "Nothing was saved and your changes are kept.";
+"%@: was \"%@\", is now \"%@\"" = "%@: was \"%@\", is now \"%@\"";

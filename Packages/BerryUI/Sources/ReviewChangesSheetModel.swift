@@ -22,6 +22,8 @@ final class ReviewChangesSheetModel: Identifiable {
     let notes: [Int: String]
     /// How many rows are changed, added and deleted; nil for a schema change.
     let summary: String?
+    /// What happens around the statements that they do not show.
+    let explanation: String?
     /// What the statements cost beyond what they say.
     let warnings: [String]
     let session: Session
@@ -39,13 +41,14 @@ final class ReviewChangesSheetModel: Identifiable {
     @ObservationIgnored private let run: Run
 
     init(
-        statements: [PlannedStatement], notes: [Int: String] = [:], summary: String? = nil, changesSchema: Bool = false,
-        session: Session,
+        statements: [PlannedStatement], notes: [Int: String] = [:], summary: String? = nil, explanation: String? = nil,
+        changesSchema: Bool = false, session: Session,
         progress: @escaping @MainActor () -> ApplyProgress? = { nil }, run: @escaping Run
     ) {
         self.statements = statements
         self.notes = notes
         self.summary = summary
+        self.explanation = explanation
         self.session = session
         target = WriteTarget(session: session)
         level = QueryService.level(of: statements.map(\.sql), on: session)

@@ -47,6 +47,8 @@ func writeFailureMessage(
             localized: "The error also ended the transaction that was open, so everything done in it was undone: \(lost.cause.localizedDescription)",
             bundle: bundle
         )
+    case let conflict as RowConflictError:
+        return message(for: conflict, bundle: bundle)
     case let changed as TableChangedError:
         return String(
             localized: "The table \"\(changed.table.name)\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it.",
@@ -101,6 +103,56 @@ private func statementList(_ statements: [String], bundle: Bundle) -> String {
     let omitted = statements.count - lines.count
     if omitted > 0 { lines.append(String(localized: "[\(omitted) more lines not shown]", bundle: bundle)) }
     return lines.joined(separator: "\n")
+}
+
+private func message(for conflict: RowConflictError, bundle: Bundle) -> String {
+    let table = conflict.table.name
+    let row = conflict.rowName ?? String(localized: "new row", bundle: bundle)
+    // What happened comes first: the grid's status bar shows one line.
+    let what = switch conflict.reason {
+    case .changed(let cells):
+        String(
+            localized: "Not saved: the row \"\(row)\" in \"\(table)\" was changed since it was read. \(changes(in: cells, bundle: bundle)). It now shows the current values. Review your changes again to save over them.",
+            bundle: bundle
+        )
+    case .indistinguishable(let columns):
+        String(
+            localized: "Not saved: the row \"\(row)\" in \"\(table)\" could not be compared with what was read (\(columns.joined(separator: ", "))). It now shows the current values. Review your changes again to save them without comparing.",
+            bundle: bundle
+        )
+    case .missing:
+        String(
+            localized: "Not saved: the row \"\(row)\" in \"\(table)\" was deleted since it was read, or its key was changed. Delete the row here or discard the changes to save the others.",
+            bundle: bundle
+        )
+    case .keyNotUnique(let rows):
+        String(
+            localized: "Not saved: \(rows) rows in \"\(table)\" match \"\(row)\", so the key is not unique.", bundle: bundle
+        )
+    case .notUpdated:
+        String(
+            localized: "Not saved: the server left the row \"\(row)\" in \"\(table)\" as it was. A trigger or rule may prevent the change.",
+            bundle: bundle
+        )
+    case .notDeleted:
+        String(
+            localized: "Not saved: the server did not delete the row \"\(row)\" in \"\(table)\". A trigger or rule may prevent it.",
+            bundle: bundle
+        )
+    case .notInserted:
+        String(
+            localized: "Not saved: the server did not add the row \"\(row)\" to \"\(table)\". A trigger or rule may prevent it.",
+            bundle: bundle
+        )
+    }
+    return what + " " + String(localized: "Nothing was saved and your changes are kept.", bundle: bundle)
+}
+
+private func changes(in cells: [RowConflictError.ChangedCell], bundle: Bundle) -> String {
+    cells.map { cell in
+        let read = RowConflictError.shown(cell.read), current = RowConflictError.shown(cell.current)
+        return String(localized: "\(cell.column): was \"\(read)\", is now \"\(current)\"", bundle: bundle)
+    }.joined(separator: "; ")
 }
 
 private func message(for refusal: OpenTransactionRefusal, bundle: Bundle) -> String {

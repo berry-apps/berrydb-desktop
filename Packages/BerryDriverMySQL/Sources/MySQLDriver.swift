@@ -127,6 +127,45 @@ public struct MySQLDialect: SQLDialect {
         return MySQLDialect(noBackslashEscapes: names.contains("NO_BACKSLASH_ESCAPES"))
     }
 
+    /// Only for types the server compares by the very value the driver read;
+    /// `json`, `float`, `double`, `bit`, `time` and the binary types are left
+    /// out. Text is compared by code point whatever the column's collation
+    /// is, so that a change of letter case or accent counts as one: the
+    /// collation of the literal is explicit and wins over the column's
+    /// (https://dev.mysql.com/doc/refman/8.4/en/charset-collation-coercibility.html).
+    /// The introducer makes that collation valid in a session whose
+    /// character set is not `utf8mb4`. `utf8mb4_bin` ignores trailing spaces,
+    /// so a change of those alone goes unnoticed. A date with a zero in it is
+    /// left out, since strict mode refuses it as a literal
+    /// (https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html#sqlmode_no_zero_date).
+    public func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String? {
+        let name = quoteIdentifier(column)
+        if value.isNull { return "\(name) IS NULL" }
+        guard let type = catalogType.map({ String($0.lowercased().prefix { $0.isLetter }) }) else { return nil }
+        let isComparable = switch value {
+        case .int: ["tinyint", "smallint", "mediumint", "int", "bigint"].contains(type)
+        case .decimal: type == "decimal"
+        case .date(let day): type == "date" && Self.hasNoZeroPart(day)
+        case .timestamp(let date, _): ["datetime", "timestamp"].contains(type) && ReadValueExactness.isExact(date)
+        case .text(let text): Self.comparedTextTypes.contains(type) && ReadValueExactness.isExact(text)
+        default: false
+        }
+        guard isComparable else { return nil }
+        let rendered = literal(value)
+        guard case .text = value else { return "\(name) = \(rendered)" }
+        let introduced = rendered.hasPrefix("_utf8mb4") ? rendered : "_utf8mb4 " + rendered
+        return "\(name) = \(introduced) COLLATE utf8mb4_bin"
+    }
+
+    private static func hasNoZeroPart(_ day: DateComponents) -> Bool {
+        let parts: [Int] = [day.year ?? 0, day.month ?? 0, day.day ?? 0]
+        return !parts.contains(0)
+    }
+
+    private static let comparedTextTypes: Set<String> = [
+        "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set",
+    ]
+
     /// A sleeping connection has an empty `State`, so its `Command`
     /// ("Sleep") is shown instead. `Time` counts whole seconds in the
     /// current state, which makes `statement_start` exact to a second. The

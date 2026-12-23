@@ -30,7 +30,7 @@ struct OverlappingApplies {
     private func apply(_ ids: Int64...) -> Task<Int, any Error> {
         var changes = ChangeSet(table: TableRef(name: table), pkColumns: ["id"])
         for id in ids { changes.stageInsert(values: ["id": .int(id)]) }
-        return Task { [changes, session] in try await changes.apply(on: session) }
+        return Task { [changes, session] in try await changes.apply(on: session).statements }
     }
 
     private func savedIDs() async throws -> [[BerryValue]] {

@@ -58,6 +58,16 @@ public protocol SQLDialect: Sendable {
     /// literal can match a second row; the default is `literal(_:)`. Not for
     /// a value that is written: there `literal(_:)` keeps every character.
     func literal(_ value: BerryValue, catalogType: String?) -> String
+    /// A condition that holds while `column`, a name not yet quoted, still
+    /// has `value`, which a driver read from it, and NULL is a value like any
+    /// other. Nil when that cannot be told: the type is not known, the driver
+    /// rounds or shortens what it reads, or the server has no equality for
+    /// it. A grid edit adds it to its WHERE, so a condition that fails for a
+    /// row nobody changed would refuse to save it; one that misses a change
+    /// only leaves it unnoticed. The value is a literal, so the condition is
+    /// `IS NULL` or an equality, without an operator that differs by engine.
+    /// The default is nil: a dialect names the types it compares.
+    func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String?
     /// A calendar date, without a time or an offset.
     func dateLiteral(_ components: DateComponents) -> String
     /// An instant as a literal. `hasTimezone` is the flag the driver decoded
@@ -275,6 +285,8 @@ extension SQLDialect {
         literal(value)
     }
 
+    public func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String? { nil }
+
     /// `'yyyy-MM-dd'`, the ISO 8601 form, which PostgreSQL reads the same
     /// under every `DateStyle`
     /// (https://www.postgresql.org/docs/current/datatype-datetime.html#DATATYPE-DATETIME-INPUT),
@@ -408,6 +420,13 @@ public protocol InsertStatementWriting: SQLDialect {
     func insertStatement(into table: TableRef, values: [(column: String, value: BerryValue)]) -> String
 }
 
+/// A dialect whose UPDATE does not set several columns as `SET a = 1, b = 2`.
+public protocol UpdateStatementWriting: SQLDialect {
+    /// The part of an UPDATE between the table and WHERE, for at least one
+    /// column.
+    func setClause(_ values: [(column: String, value: BerryValue)]) -> String
+}
+
 /// Shared dialect for SQLite and libSQL.
 public struct SQLiteDialect: SQLDialect {
     public init() {}
@@ -439,6 +458,23 @@ public struct SQLiteDialect: SQLDialect {
 
     public func likePattern(_ value: String, match: LikeMatch) -> String? {
         likePatternWithEscapeClause(value, match: match)
+    }
+
+    /// By the value alone, since each value carries its own type whatever the
+    /// column declares (https://www.sqlite.org/datatype3.html). Text is
+    /// compared by the column's collation: a change of letter case only goes
+    /// unnoticed where that is `NOCASE`. A floating-point number is left out,
+    /// because its shortest text need not be the stored number for SQLite,
+    /// which guarantees 15 significant digits
+    /// (https://www.sqlite.org/floatingpoint.html).
+    public func nullSafeEquals(_ column: String, _ value: BerryValue, catalogType: String?) -> String? {
+        let name = quoteIdentifier(column)
+        switch value {
+        case .null: return "\(name) IS NULL"
+        case .int: return "\(name) = \(literal(value))"
+        case .text(let text) where ReadValueExactness.isExact(text): return "\(name) = \(literal(value))"
+        default: return nil
+        }
     }
 
     /// SQLite's readable plan variant; plain EXPLAIN dumps VM opcodes.
