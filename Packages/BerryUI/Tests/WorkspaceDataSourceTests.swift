@@ -95,6 +95,45 @@ struct WorkspaceMongoDataSourceTests {
         #expect(vm.dataSourceSession == nil)
     }
 
+    /// The way of an edit in the app: the sheet's text, the collection tab,
+    /// the write gate, the server, and the count of matched documents back.
+    @Test func anEditedDocumentIsSavedAndAStaleOneIsRefused() async throws {
+        DataSourceRegistry.register(MongoDriver.self)
+        let vm = try WorkspaceViewModel(storePath: tempStorePath())
+        let profile = ConnectionProfile(
+            driverID: "mongodb", name: "test-mongo", host: server.host, port: server.port,
+            username: server.username, database: server.database, tlsMode: TLSMode.disable.rawValue
+        )
+        KeychainService.savePassword(server.password, kind: .database, profileID: profile.id)
+        defer { KeychainService.deleteSecrets(profileID: profile.id) }
+        await vm.connectDataSource(profile: profile)
+        let session = try #require(vm.dataSourceSession)
+
+        let name = "berry_ui_edit_\(UUID().uuidString.prefix(8))"
+        let opened = try ExtendedJSON.parse(#"{"_id": 1, "name": "ann", "at": {"$date": "2026-01-31T09:30:00Z"}}"#)
+        #expect(await vm.applyDataSourceWrite(.insert(collection: name, document: opened), presenter: nil) == nil)
+        let state = CollectionTabState(
+            ref: CollectionRef(name: name), kind: .document, connection: session.connection
+        )
+        func save(_ newName: String) async throws -> String? {
+            let text = DocumentCellViewerSheet.text(of: opened, kind: .document)
+                .replacingOccurrences(of: "ann", with: newName)
+            let edited = try DocumentCellViewerSheet.parse(text, kind: .document, replacing: opened)
+            return await state.save(edited, opened: opened) { await vm.applyCollectionWrites($0, presenter: nil) }
+        }
+        #expect(try await save("bob") == nil)
+        await state.buffer.waitUntilFinished()
+        #expect(state.buffer.items == [try ExtendedJSON.parse(
+            #"{"_id": 1, "name": "bob", "at": {"$date": "2026-01-31T09:30:00Z"}}"#
+        )])
+        #expect(try await save("eve")?.contains("changed or deleted on the server") == true)
+        await state.buffer.waitUntilFinished()
+        #expect(state.buffer.items.first?["name"] == .string("bob"))
+
+        #expect(await vm.applyDataSourceWrite(.dropCollection(collection: name), presenter: nil) == nil)
+        vm.disconnect()
+    }
+
     /// The gap this covers: a fresh Mongo connection can start with zero
     /// collections and — unlike SQL's "New Table…" — there was previously no
     /// explicit UI action to create one (Mongo's implicit
@@ -387,6 +426,41 @@ struct WorkspaceQdrantDataSourceTests {
             throw error
         }
         await deleteCollection(name)
+    }
+
+    /// With another distance the same search gives other results, and with
+    /// cosine Qdrant also stores the vectors scaled to length 1.
+    @Test func aRestoredCollectionComparesVectorsAsBefore() async throws {
+        let name = "berry_ui_bundle_\(UUID().uuidString.prefix(8))"
+        let bundle = FileManager.default.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
+        let result: Result<Void, any Error>
+        do { result = .success(try await backUpAndRestore(name, bundle)) } catch { result = .failure(error) }
+        await deleteCollection(name)
+        try? FileManager.default.removeItem(at: bundle)
+        try result.get()
+    }
+
+    private func backUpAndRestore(_ name: String, _ bundle: URL) async throws {
+        let connection = try await QdrantDriver().connect(ConnectionConfig(
+            driver: .qdrant, name: "test-qdrant", host: server.host, port: server.port, tlsMode: .disable
+        ))
+        let session = DataSourceSession(
+            profileID: nil, isProduction: false, connection: connection, kind: .vector,
+            capabilities: DataSourceCapabilities(write: true), driverDisplayName: "Qdrant", displayName: "test"
+        )
+        let ref = CollectionRef(name: name)
+        try await connection.createCollection(
+            ref, options: .object([("vectorSize", .int(2)), ("distance", .string("Dot"))])
+        )
+        let point = BerryDocument.object([("id", .int(1)), ("vector", .vector([3, 4]))])
+        _ = try await connection.write(.insert(collection: name, document: point))
+
+        try await DataSourceBackupService.backup(session: session, collections: [name], to: bundle, createdAt: "")
+        await deleteCollection(name)
+        let restored = try await DataSourceBackupService.restore(session: session, from: bundle, presenter: nil)
+        #expect(restored.documents == 1)
+        #expect(try await connection.introspector.inferredSchema(of: ref, sampleSize: 1)["_vector.distance"] == "Dot")
+        await connection.close()
     }
 
     private func connectListInsertQueryDelete(name: String) async throws {
