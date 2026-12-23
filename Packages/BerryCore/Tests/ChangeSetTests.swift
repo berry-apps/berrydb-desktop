@@ -50,6 +50,50 @@ struct ChangeSetTests {
         ])
     }
 
+    /// Applies `values` as a new row of a table whose column `c` has a
+    /// default, and returns what the column then holds.
+    private func storedDefault(afterInserting values: ChangeSet.RowKey) async throws -> [BerryValue] {
+        let connection = try SQLiteConnection(path: ":memory:")
+        for try await _ in connection.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, c TEXT DEFAULT 'x')") {}
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlite, name: "default"),
+            connection: connection, capabilities: SQLiteDriver.capabilities, dialect: SQLiteDriver.dialect,
+            driverDisplayName: SQLiteDriver.displayName, tunnel: nil, recordHistory: false
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        var changeSet = ChangeSet(table: TableRef(name: "t"), pkColumns: ["id"])
+        changeSet.stageInsert(values: values)
+        try await changeSet.apply(on: session)
+        var stored: [BerryValue] = []
+        for try await event in connection.execute("SELECT c FROM t") {
+            if case .rows(let rows) = event { stored += rows.map { $0[0] } }
+        }
+        await connection.close()
+        return stored
+    }
+
+    @Test func explicitNullOverridesDefault() async throws {
+        #expect(try await storedDefault(afterInserting: ["id": .int(1), "c": .null]) == [.null])
+    }
+
+    @Test func untouchedCellOmittedFromInsert() async throws {
+        #expect(try await storedDefault(afterInserting: ["id": .int(1)]) == [.text("x")])
+        var changeSet = ChangeSet(table: table, pkColumns: ["id"])
+        changeSet.stageInsert(values: ["id": .int(1)])
+        #expect(changeSet.statements(dialect: dialect) == [#"INSERT INTO "users" ("id") VALUES (1)"#])
+    }
+
+    /// DynamoDB takes no `INSERT … (…) VALUES (…)`. The change set writes the
+    /// form it takes, so the statement under review is the one that is sent.
+    @Test func insertUsesTheDialectsOwnForm() {
+        var changeSet = ChangeSet(table: table, pkColumns: ["id"])
+        changeSet.stageInsert(values: ["name": .null, "id": .text("a")])
+        let statements = changeSet.statements(dialect: DynamoDBDriver.dialect)
+        #expect(statements == [#"INSERT INTO "users" VALUE {'id': 'a', 'name': NULL}"#])
+        #expect(DangerGuard.classify(statements[0], driver: .dynamodb).map(\.effect)
+            == DangerGuard.classify("INSERT INTO users (id) VALUES ('a')", driver: .dynamodb).map(\.effect))
+    }
+
     @Test func deleteDropsPendingUpdatesForRow() {
         var changeSet = ChangeSet(table: table, pkColumns: ["id"])
         changeSet.stageUpdate(pk: ["id": .int(5)], column: "name", value: .text("x"))

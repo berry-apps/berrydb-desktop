@@ -50,7 +50,7 @@ struct RowDetailView: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
-                            Text(verbatim: preview.text)
+                            Text(verbatim: field.unsetText ?? preview.text)
                                 .font(.system(.body, design: .monospaced))
                                 .foregroundStyle(field.value == .null ? .secondary : .primary)
                                 .textSelection(.enabled)

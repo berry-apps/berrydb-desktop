@@ -3,14 +3,18 @@ import BerryCore
 import BerryDriverKit
 import SwiftUI
 
-/// One table tab: editable grid + pending-changes bar + SQL preview sheet
-///.
+/// One table tab: editable grid + pending-changes bar. The bar's button opens
+/// the staged edits as SQL (`ReviewChangesSheet`), and only that sheet runs
+/// them.
 struct TableTabView: View {
     @Bindable var state: TableTabState
     let session: Session?
     let isProduction: Bool
  /// FK jump: open the referenced row in another table tab.
     var onOpenReference: ((ForeignKeyInfo, BerryValue) -> Void)?
+    /// The window has no menu item for the review shortcut, so the button of
+    /// the pending-changes bar has it.
+    var reviewsWithShortcut = false
 
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = true
     @State private var showSQLExport = false
@@ -33,21 +37,22 @@ struct TableTabView: View {
                 readOnlyReason: (state.detailLoaded && !state.canInsert) ? L("Read-only: table has no primary key") : nil,
                 canEdit: state.canEdit,
                 onDiscard: {
-                    state.discard()
-                    if let session { state.reload(session: session) }
+                    if let session { state.discardAndReload(session: session) } else { state.discard() }
                 },
-                onApply: {
-                    if let session, state.beginApply() {
-                        Task { await state.finishApply(session: session) }
-                    }
+                onReview: {
+                    guard let session else { return }
+                    state.staging.endCellEditing(in: NSApp.keyWindow) { state.openReview(session: session) }
                 },
+                reviewShortcut: reviewsWithShortcut ? ShortcutStore.shared.keyboardShortcut(for: .saveSQL) : nil,
                 rowInspectorOpen: $isRowInspectorOpen,
                 onLoadMore: session.map { session in { state.loadMore(session: session) } },
                 canLoadMore: state.canLoadMore,
                 savesOneByOne: session?.supportsTransactions == false,
-                applyProgress: state.applyProgress
+                applyProgress: state.applyProgress,
+                savedRowsNote: state.staging.savedRowsNote
             )
         }
+        .reviewSheet(for: state.staging)
         .sheet(item: $viewerTarget) { target in
             CellViewerSheet(
                 value: target.value,
@@ -179,7 +184,13 @@ struct TableTabView: View {
             overlay: { row, column in state.displayValue(row: row, column: column) },
             isRowDeleted: { row in state.isRowDeleted(row) },
             onEdit: { row, column, text in state.stageEdit(row: row, column: column, text: text) },
+            unsetText: { row, column in
+                state.isUnset(row: row, column: column) ? NewCell.unsetText(on: session?.config.driver) : nil
+            },
             onSetNull: { row, column in state.stageNull(row: row, column: column) },
+            useDefault: (NewCell.unsetAction(on: session?.config.driver), { row, column in
+                state.useDefault(row: row, column: column)
+            }),
             onDeleteRows: { rows in state.stageDeleteRows(rows) },
             onPasteRows: {
                 guard let paste = GridCopy.pasteText() else { return }
@@ -224,9 +235,4 @@ struct TableTabView: View {
         )
         .inspectingRows(isOpen: $isRowInspectorOpen)
     }
-
- /// Staged-changes bar: review before anything is written (06).
-    // Apply runs immediately, errors show inline without preview modal.
-    // Buttons use the app's compact styles.
-
 }

@@ -8,7 +8,7 @@ import SwiftUI
 /// View-based + virtualized: NSTableView only materializes visible rows.
 ///
 /// Editing: when `isEditable`, cells accept inline edits and a
-/// right-click menu offers Set NULL / Delete Row; every action only STAGES a
+/// right-click menu offers Set NULL / Use DEFAULT / Delete Row; every action only STAGES a
 /// change via the callbacks — nothing touches the DBMS here (06).
 public struct DataGridView: NSViewRepresentable {
     private let buffer: ResultBuffer
@@ -17,7 +17,13 @@ public struct DataGridView: NSViewRepresentable {
     var overlay: ((Int, Int) -> BerryValue?)?
     var isRowDeleted: ((Int) -> Bool)?
     var onEdit: ((Int, Int, String) -> Void)?
+    /// The text of a new row's cell that is left to the column's default, or
+    /// nil for any other cell.
+    var unsetText: ((Int, Int) -> String?)?
     var onSetNull: ((Int, Int) -> Void)?
+    /// Leaves a new row's cell to the column's default, under the title its
+    /// menu item has on the connected engine.
+    var useDefault: (title: String, action: (Int, Int) -> Void)?
     var onDeleteRows: (([Int]) -> Void)?
     /// Paste clipboard rows as staged inserts; the handler reads NSPasteboard
     /// itself (mirrors how `onCopy` already writes to it via `GridCopy.copy`).
@@ -50,7 +56,9 @@ public struct DataGridView: NSViewRepresentable {
         overlay: ((Int, Int) -> BerryValue?)? = nil,
         isRowDeleted: ((Int) -> Bool)? = nil,
         onEdit: ((Int, Int, String) -> Void)? = nil,
+        unsetText: ((Int, Int) -> String?)? = nil,
         onSetNull: ((Int, Int) -> Void)? = nil,
+        useDefault: (title: String, action: (Int, Int) -> Void)? = nil,
         onDeleteRows: (([Int]) -> Void)? = nil,
         onPasteRows: (() -> Void)? = nil,
         copyFormats: [GridCopyFormat] = [],
@@ -66,7 +74,9 @@ public struct DataGridView: NSViewRepresentable {
         self.overlay = overlay
         self.isRowDeleted = isRowDeleted
         self.onEdit = onEdit
+        self.unsetText = unsetText
         self.onSetNull = onSetNull
+        self.useDefault = useDefault
         self.onDeleteRows = onDeleteRows
         self.onPasteRows = onPasteRows
         self.copyFormats = copyFormats
@@ -266,7 +276,10 @@ public struct DataGridView: NSViewRepresentable {
             let value = staged ?? (isAppended ? .null : buffer.rows[row][columnIndex])
             let deleted = parent.isRowDeleted?(row) ?? false
 
-            if let text = value.displayString {
+            if isAppended, let text = parent.unsetText?(row, columnIndex) {
+                cell.stringValue = text
+                cell.textColor = .tertiaryLabelColor
+            } else if let text = value.displayString {
                 cell.stringValue = text
                 cell.textColor = staged != nil ? .systemOrange : .labelColor
             } else {
@@ -274,6 +287,7 @@ public struct DataGridView: NSViewRepresentable {
                 cell.stringValue = "NULL"
                 cell.textColor = staged != nil ? .systemOrange : .tertiaryLabelColor
             }
+            cell.shownText = cell.stringValue
             cell.alphaValue = deleted ? 0.35 : 1.0
             return cell
         }
@@ -286,6 +300,11 @@ public struct DataGridView: NSViewRepresentable {
             let row = field.row
             let col = field.columnIndex
             let val = field.stringValue
+            // AppKit ends the editing of a cell that was only entered and
+            // left as well. Its text is what the grid drew, such as `NULL`,
+            // `DEFAULT` or a rounded time, and saving that would change the
+            // value.
+            guard val != field.shownText else { return }
             DispatchQueue.main.async { [weak self] in
                 parent.onEdit?(row, col, val)
                 self?.reloadCell(row: row, column: col)
@@ -313,6 +332,8 @@ public struct DataGridView: NSViewRepresentable {
 final class EditableCellField: NSTextField {
     var row = 0
     var columnIndex = 0
+    /// The text the grid last drew here; nil before it drew any.
+    var shownText: String?
 }
 
 extension DataGridView.Coordinator: NSMenuDelegate {
@@ -374,6 +395,13 @@ extension DataGridView.Coordinator: NSMenuDelegate {
         setNull.target = self
         menu.addItem(setNull)
 
+        // Only a new row can leave a column to its default.
+        if let useDefault = parent.useDefault, tableView.clickedRow >= parent.buffer.rowCount {
+            let item = NSMenuItem(title: useDefault.title, action: #selector(useDefaultAction), keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+
         let selectedCount = max(tableView.selectedRowIndexes.count, 1)
         let delete = NSMenuItem(
             title: String(localized: "Delete \(selectedCount) row(s)", bundle: berryModuleBundle),
@@ -425,6 +453,11 @@ extension DataGridView.Coordinator: NSMenuDelegate {
     @objc private func setNullAction() {
         guard let tableView, tableView.clickedRow >= 0, tableView.clickedColumn >= 0 else { return }
         parent?.onSetNull?(tableView.clickedRow, tableView.clickedColumn)
+    }
+
+    @objc private func useDefaultAction() {
+        guard let tableView, tableView.clickedRow >= 0, tableView.clickedColumn >= 0 else { return }
+        parent?.useDefault?.action(tableView.clickedRow, tableView.clickedColumn)
     }
 
     @objc private func deleteRowsAction() {

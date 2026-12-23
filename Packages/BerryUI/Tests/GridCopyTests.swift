@@ -46,9 +46,9 @@ struct GridCopyTests {
         state.buffer.seedColumnsIfEmpty(source.columns)
         state.pasteRows(text, removingFormulaProtection: true)
         #expect(state.insertedRows == [
-            [.text("id"), .text("name")],
-            [.text("-1"), .text("=HYPERLINK(\"https://example.com\")")],
-            [.text("2"), .text("＠SUM(A1)")],
+            [.value(.text("id")), .value(.text("name"))],
+            [.value(.text("-1")), .value(.text("=HYPERLINK(\"https://example.com\")"))],
+            [.value(.text("2")), .value(.text("＠SUM(A1)"))],
         ])
     }
 

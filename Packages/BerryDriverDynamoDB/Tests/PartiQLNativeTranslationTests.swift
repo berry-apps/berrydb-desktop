@@ -83,6 +83,20 @@ struct PartiQLNativeTranslationTests {
         ))
     }
 
+    /// The statement a new grid row runs as is the one DynamoDB takes, so it
+    /// needs no rewriting on the way, and it can be sent as `PutItem`.
+    @Test func aGridInsertIsWrittenInTheServersForm() {
+        let sql = PartiQLDialect().insertStatement(into: TableRef(name: "Music"), values: [
+            ("Artist", .text("O'Brien")), ("a\"b", .null), ("Awards", .int(10)), ("Live", .bool(true)),
+        ])
+        #expect(sql == #"INSERT INTO "Music" VALUE {'Artist': 'O''Brien', 'a"b': NULL, 'Awards': 10, 'Live': TRUE}"#)
+        #expect(PartiQLInsertRewriter.rewrite(sql) == sql)
+        #expect(PartiQLNativeTranslation.write(sql) == .insert(
+            table: "Music",
+            item: ["Artist": .string("O'Brien"), "a\"b": .null, "Awards": .number("10"), "Live": .bool(true)]
+        ))
+    }
+
     /// A quote followed by a combining mark is one `Character`, which does
     /// not equal the quote. The lexer reads quotes by Unicode scalar, the
     /// way the dialect writes them, so a doubled quote before a mark is one
@@ -139,7 +153,11 @@ struct PartiQLNativeTranslationTests {
         #"DELETE FROM "Music" WHERE "Artist" = 'a'; DELETE FROM "Music" WHERE "Artist" = 'b'"#,
         #"UPDATE "Music" SET "a" = 1, "b" = 2 WHERE "Artist" = 'x'"#,
         #"UPDATE "Music" SET "a" = 'x WHERE "Artist" = 'y'"#,
-        #"INSERT INTO "Music" VALUE {'Artist': 'a'}"#,
+        #"INSERT INTO "Music" VALUE {'a': 'x', 'a': 'y'}"#,
+        #"INSERT INTO "Music" VALUE {'a': ['x']}"#,
+        #"INSERT INTO "Music" VALUE {"a": 'x'}"#,
+        #"INSERT INTO "Music" VALUE {}"#,
+        #"INSERT INTO "Music" VALUE {'a': 'x'} RETURNING ALL OLD *"#,
         #"INSERT INTO "Music" ("a", "b") VALUES ('x')"#,
         #"INSERT INTO "Music" ("a", "a") VALUES ('x', 'y')"#,
         #"INSERT INTO "Music" () VALUES ()"#,
