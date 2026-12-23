@@ -91,13 +91,18 @@ struct PlanResultView: View {
         )
     }
 
+    /// The numbers are only there to tell which step belongs to which.
+    private static let widths: [String: CGFloat] = ["id": 52, "parent": 60, "notused": 64]
+
     private var original: some View {
-        DataGridView(
+        var grid = DataGridView(
             buffer: buffer, isEditable: false, copyFormats: [.csv, .json, .markdown],
             onCopy: { rows, format in
                 GridCopy.copy(format: format, buffer: buffer, rowIndexes: rows, tableRef: nil, dialect: nil)
             }
         )
+        grid.columnWidths = Self.widths
+        return grid
     }
 }
 
