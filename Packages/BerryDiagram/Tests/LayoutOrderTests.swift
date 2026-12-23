@@ -3,6 +3,32 @@ import Testing
 
 @testable import BerryDiagram
 
+@Suite("Layers without time")
+struct RankingLimitTests {
+    /// However early the time runs out, parents are left of their children.
+    @Test func theLayersAreRightWheneverItStops() {
+        let graph = LayoutGraph(DiagramSample.generated(tables: 60, keys: 59, seed: 3).model, measuring: FixedWidthText())
+        let isReversed = CycleBreaking.reversals(nodeCount: graph.cards.count, arcs: graph.edges.map {
+            .init(from: $0.parent, to: $0.child, isRequired: $0.parentEnd == .exactlyOne)
+        })
+        for limit in 0..<20 {
+            var questions = 0
+            let ranks = Ranking.ranks(of: graph) {
+                questions += 1
+                return questions > limit
+            }
+            for (edge, isReversed) in zip(graph.edges, isReversed) {
+                #expect((ranks[edge.parent] < ranks[edge.child]) != isReversed)
+            }
+        }
+    }
+
+    @Test func aCancelledTaskStopsTheLayers() {
+        let graph = LayoutGraph(DiagramSample.hub(children: 40).model, measuring: FixedWidthText())
+        #expect(throws: CancellationError.self) { try Ranking.ranks(of: graph) { throw CancellationError() } }
+    }
+}
+
 @Suite("Breaking loops")
 struct CycleBreakingTests {
     private typealias Arc = CycleBreaking.Arc

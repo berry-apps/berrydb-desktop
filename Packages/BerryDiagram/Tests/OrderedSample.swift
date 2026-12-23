@@ -27,3 +27,23 @@ struct OrderedSample {
 
     var crossings: Int { parts.reduce(0) { $0 + $1.crossings } }
 }
+
+// Without a limit, for the tests that are about something else.
+
+extension Ranking {
+    static func ranks(of graph: LayoutGraph) -> [Int] { ranks(of: graph) { false } }
+}
+
+extension CrossingReduction {
+    static func reduce(
+        _ graph: LayeredGraph, shouldStop: () throws -> Bool
+    ) rethrows -> (graph: LayeredGraph, crossings: Int) {
+        try reduce(graph, checkCancellation: {}, shouldStop: shouldStop)
+    }
+}
+
+extension ChannelRouting {
+    init(_ lines: [Line], move: (_ line: Int, _ onLeft: Bool, _ index: Int, _ distance: Int) -> Bool) {
+        self.init(lines, checkCancellation: {}, move: move)
+    }
+}

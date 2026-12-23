@@ -42,15 +42,19 @@ struct PartLayout: Sendable, Equatable {
         return routes.lazy.flatMap(\.points).reduce(around) { $0.union(CGRect(origin: $1, size: .zero)) }
     }
 
-    init(_ graph: LayoutGraph, _ layered: LayeredGraph, tops: [Int]) {
+    /// Every step has to run for there to be a layout, so this has no time
+    /// limit, but `checkCancellation` may throw to abandon it.
+    init(
+        _ graph: LayoutGraph, _ layered: LayeredGraph, tops: [Int], checkCancellation: () throws -> Void
+    ) rethrows {
         var ends = LineEnds(graph, layered, tops: tops)
-        let channels = layered.channels.indices.map { channel in
+        let channels = try layered.channels.indices.map { channel in
             ends.straighten(channel: channel)
             let nets = ends.channels[channel]
             let lines = nets.map { net in
                 ChannelRouting.Line(lefts: net.lefts.map { ends.height(of: $0) }, rights: net.rights.map { ends.height(of: $0) })
             }
-            return ChannelRouting(lines) { line, onLeft, index, distance in
+            return try ChannelRouting(lines, checkCancellation: checkCancellation) { line, onLeft, index, distance in
                 ends.move(onLeft ? nets[line].lefts[index] : nets[line].rights[index], by: distance)
             }
         }

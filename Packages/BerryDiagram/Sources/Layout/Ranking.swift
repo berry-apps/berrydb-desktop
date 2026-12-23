@@ -6,8 +6,9 @@ enum Ranking {
 
     /// The layer of each card of a connected graph, from 0 at the left. A
     /// parent is left of its child, unless their edge lies on a cycle and was
-    /// chosen to run backwards.
-    static func ranks(of graph: LayoutGraph) -> [Int] {
+    /// chosen to run backwards. That holds however early `shouldStop` says so,
+    /// and it may throw to abandon the work.
+    static func ranks(of graph: LayoutGraph, shouldStop: () throws -> Bool) rethrows -> [Int] {
         // An optional key is reversed before one that every row has.
         let arcs = graph.edges.map {
             CycleBreaking.Arc(from: $0.parent, to: $0.child, isRequired: $0.parentEnd == .exactlyOne)
@@ -21,12 +22,13 @@ enum Ranking {
             lefts[right].append(left)
         }
 
-        let ranks = shortened(longestPaths(lefts: lefts, rights: rights), lefts: lefts, rights: rights)
+        let longest = longestPaths(lefts: lefts, rights: rights)
+        let ranks = try shortened(longest, lefts: lefts, rights: rights, shouldStop: shouldStop)
         var layers = Dictionary(grouping: ranks.indices, by: { ranks[$0] }).sorted { $0.key < $1.key }.map(\.value)
 
         let limit = heightLimit(of: graph)
-        layers = spread(layers, of: graph, limit: limit) { rights[$0].isEmpty }
-        layers = spread(layers.reversed(), of: graph, limit: limit) { lefts[$0].isEmpty }.reversed()
+        layers = try spread(layers, of: graph, limit: limit, shouldStop: shouldStop) { rights[$0].isEmpty }
+        layers = try spread(layers.reversed(), of: graph, limit: limit, shouldStop: shouldStop) { lefts[$0].isEmpty }.reversed()
 
         var result = ranks
         for (rank, layer) in layers.enumerated() {
@@ -67,7 +69,9 @@ enum Ranking {
     /// Moves each card as far towards the side where it has more edges as
     /// its neighbours allow. Every move shortens the edges in total, so the
     /// loop ends.
-    private static func shortened(_ ranks: [Int], lefts: [[Int]], rights: [[Int]]) -> [Int] {
+    private static func shortened(
+        _ ranks: [Int], lefts: [[Int]], rights: [[Int]], shouldStop: () throws -> Bool
+    ) rethrows -> [Int] {
         var ranks = ranks
         var hasMoved = true
         while hasMoved {
@@ -81,6 +85,7 @@ enum Ranking {
                     hasMoved = true
                 }
             }
+            if hasMoved, try shouldStop() { break }
         }
         return ranks
     }
@@ -96,8 +101,8 @@ enum Ranking {
     /// whatever goes. It keeps cards for half the limit then: the lines of
     /// one card per layer would be longer than the diagram is made shorter.
     private static func spread(
-        _ layers: [[Int]], of graph: LayoutGraph, limit: Int, moving canMove: (Int) -> Bool
-    ) -> [[Int]] {
+        _ layers: [[Int]], of graph: LayoutGraph, limit: Int, shouldStop: () throws -> Bool, moving canMove: (Int) -> Bool
+    ) rethrows -> [[Int]] {
         var edges = [[Int]](repeating: [], count: graph.cards.count)
         for (index, edge) in graph.edges.enumerated() {
             edges[edge.parent].append(index)
@@ -125,6 +130,7 @@ enum Ranking {
             }
             while height + LayeredGraph.passingHeight * passing.count > limit, height > limit / 2,
                   layers[index].count > 1, let card = movable.popLast() {
+                if try shouldStop() { return layers }
                 layers[index].removeAll { $0 == card }
                 if index + 1 == layers.count { layers.append([]) }
                 layers[index + 1].append(card)

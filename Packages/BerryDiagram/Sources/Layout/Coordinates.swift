@@ -14,8 +14,8 @@ enum Coordinates {
     /// The top of every node. Each pass goes through the layers in one
     /// direction and moves the nodes level with their neighbours in the layer
     /// before, and the shortest lines of all passes win. The first pass
-    /// always runs. `shouldStop` is asked after each one, and may throw to
-    /// abandon the work.
+    /// always runs. `shouldStop` is asked before each other one, and may throw
+    /// to abandon the work.
     static func tops(of graph: LayeredGraph, shouldStop: () throws -> Bool) rethrows -> [Int] {
         var lefts = [[Pull]](repeating: [], count: graph.heights.count)
         var rights = lefts
@@ -57,7 +57,7 @@ enum Coordinates {
             }
             let settledLength = length(settled)
             if settledLength < bestLength { (best, bestLength) = (settled, settledLength) }
-            if try shouldStop() { break }
+            if pass + 1 < passLimit, try shouldStop() { break }
         }
         return best
     }

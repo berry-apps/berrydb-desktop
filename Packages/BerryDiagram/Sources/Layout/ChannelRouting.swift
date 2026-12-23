@@ -46,10 +46,13 @@ struct ChannelRouting {
 
     /// - Parameter move: asked to move the end of a line, the one at `index`
     ///   on the left or on the right, by a distance. Returns whether it did.
-    init(_ lines: [Line], move: (_ line: Int, _ onLeft: Bool, _ index: Int, _ distance: Int) -> Bool) {
+    init(
+        _ lines: [Line], checkCancellation: () throws -> Void,
+        move: (_ line: Int, _ onLeft: Bool, _ index: Int, _ distance: Int) -> Bool
+    ) rethrows {
         self.lines = lines
         courses = lines.map { _ in .level }
-        let joints = untangle(move: move)
+        let joints = try untangle(checkCancellation: checkCancellation, move: move)
 
         var runs: [Run] = []
         for (index, line) in self.lines.enumerated() where !line.isLevel {
@@ -60,7 +63,7 @@ struct ChannelRouting {
                 runs.append(Run(line: index, lefts: line.lefts, rights: line.rights))
             }
         }
-        let tracks = Self.tracks(for: runs)
+        let tracks = try Self.tracks(for: runs, checkCancellation: checkCancellation)
         trackCount = (tracks.max() ?? -1) + 1
         for (run, track) in zip(runs, tracks) {
             if let joint = joints[run.line] {
@@ -89,10 +92,11 @@ struct ChannelRouting {
     /// side, and a line with two runs has the left one before and the right
     /// one after whatever it meets, so it is part of no such circle again.
     private mutating func untangle(
-        move: (_ line: Int, _ onLeft: Bool, _ index: Int, _ distance: Int) -> Bool
-    ) -> [Int?] {
+        checkCancellation: () throws -> Void, move: (_ line: Int, _ onLeft: Bool, _ index: Int, _ distance: Int) -> Bool
+    ) rethrows -> [Int?] {
         var joints = [Int?](repeating: nil, count: lines.count)
         while let line = tangledLine(joints: joints) {
+            try checkCancellation()
             if !moveEnd(of: line, move: move) { joints[line] = freeHeight(for: line, joints: joints) }
         }
         return joints
@@ -186,7 +190,7 @@ struct ChannelRouting {
 
     /// The track of each run, with as few as the order allows. Runs that do
     /// not overlap share one.
-    private static func tracks(for runs: [Run]) -> [Int] {
+    private static func tracks(for runs: [Run], checkCancellation: () throws -> Void) rethrows -> [Int] {
         var overlaps = [[Int]](repeating: [], count: runs.count)
         /// How many crossings each run saves by being left of the runs that
         /// have no place yet, and how many by being right of them.
@@ -196,6 +200,7 @@ struct ChannelRouting {
         /// being on the left. Negative when the other way round is better.
         var gains = [[Int]](repeating: [], count: runs.count)
         for (index, run) in runs.enumerated() {
+            try checkCancellation()
             for other in runs.indices where other != index {
                 let second = runs[other]
                 guard run.span.lowerBound < second.span.upperBound + runGap,
@@ -218,6 +223,7 @@ struct ChannelRouting {
         var tracks = [Int?](repeating: nil, count: runs.count)
         var remaining = Array(runs.indices)
         while !remaining.isEmpty {
+            try checkCancellation()
             let ready = remaining.indices.filter { waiting[remaining[$0]] == 0 }
             let choice = ready.first { gainsRight[remaining[$0]] == 0 } ?? ready.max { first, second in
                 let (one, two) = (remaining[first], remaining[second])
