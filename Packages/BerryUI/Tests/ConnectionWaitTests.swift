@@ -124,7 +124,7 @@ struct ConnectionWaitTests {
 
             fixture.workspace.cancelCurrentQuery()
 
-            await #expect(throws: DriverError.self) { try await edits.value }
+            await #expect(throws: DriverError.self) { try await within { try await edits.value } }
             #expect(fixture.connection.cancelRequests == 0)
             fixture.held.release()
             try await fixture.running.value
@@ -165,7 +165,7 @@ struct ConnectionWaitTests {
 
             fixture.workspace.disconnect()
 
-            let error = await #expect(throws: DriverError.self) { try await edits.value }
+            let error = await #expect(throws: DriverError.self) { try await within { try await edits.value } }
             #expect(error?.localizedDescription == DriverError.notConnected.localizedDescription)
             #expect(!fixture.connection.statements.contains("INSERT edit"))
         }
