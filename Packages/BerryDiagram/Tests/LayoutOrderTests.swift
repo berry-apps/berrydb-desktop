@@ -144,6 +144,16 @@ struct RankingTests {
     }
 }
 
+@Suite("Input of the layout")
+struct LayoutGraphTests {
+    /// Nothing keeps a model put together by hand from listing an id twice.
+    @Test func whatIsListedTwiceCountsOnce() {
+        let model = DiagramSample.compositeKey.model
+        let twice = DiagramModel(tables: model.tables + model.tables, relationships: model.relationships + model.relationships)
+        #expect(LayoutGraph(twice, measuring: FixedWidthText()) == LayoutGraph(model, measuring: FixedWidthText()))
+    }
+}
+
 @Suite("Crossings")
 struct CrossingReductionTests {
     /// Counts by comparing every pair of segments, for the fast count to

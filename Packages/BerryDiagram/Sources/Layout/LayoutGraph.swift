@@ -37,11 +37,15 @@ struct LayoutGraph: Sendable, Equatable {
     }
 
     init(_ model: DiagramModel, content: CardContent = CardContent(), measuring: some DiagramTextMeasuring) {
-        let tables = model.tables.sorted { $0.id.rawValue < $1.id.rawValue }
+        // The model is public and may list an id twice. The first one counts.
+        var known: Set<String> = []
+        let tables = model.tables.filter { known.insert($0.id.rawValue).inserted }.sorted { $0.id.rawValue < $1.id.rawValue }
+        known = []
+        let relationships = model.relationships.filter { known.insert($0.id).inserted }.sorted { $0.id < $1.id }
         let indexes = Dictionary(uniqueKeysWithValues: tables.enumerated().map { ($0.element.id, $0.offset) })
 
         var referenced = [Set<String>](repeating: [], count: tables.count)
-        for relationship in model.relationships {
+        for relationship in relationships {
             guard let parent = indexes[relationship.parent] else { continue }
             referenced[parent].formUnion(relationship.constraint.pairs.compactMap { $0.referencedColumn?.spelledOut })
         }
@@ -68,7 +72,7 @@ struct LayoutGraph: Sendable, Equatable {
             return listed.isEmpty ? [shapes[card].headerMiddle] : listed
         }
 
-        let all = model.relationships.sorted { $0.id < $1.id }.compactMap { relationship -> Edge? in
+        let all = relationships.compactMap { relationship -> Edge? in
             guard let parent = indexes[relationship.parent], let child = indexes[relationship.child] else { return nil }
             let pairs = relationship.constraint.pairs
             return Edge(
