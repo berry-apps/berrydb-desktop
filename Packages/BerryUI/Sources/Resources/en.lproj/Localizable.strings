@@ -1402,3 +1402,5 @@
 "This backup was made from %@ and cannot be restored into %@." = "This backup was made from %@ and cannot be restored into %@.";
 "A key named “%@” already exists. Choose another name." = "A key named “%@” already exists. Choose another name.";
 "The list had changed, so nothing was removed. This is how it is now." = "The list had changed, so nothing was removed. This is how it is now.";
+"Another backup is being written under this name. Choose another name." = "Another backup is being written under this name. Choose another name.";
+"Another database was chosen meanwhile, so nothing was changed." = "Another database was chosen meanwhile, so nothing was changed.";

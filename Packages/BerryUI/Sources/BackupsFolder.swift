@@ -1,4 +1,5 @@
 import BerryAppGroup
+import BerryCore
 import Foundation
 import Observation
 
@@ -52,11 +53,15 @@ enum BackupsFolder {
     static func freeName(_ name: String, isBundle: Bool, in directory: URL) -> String {
         var free = name
         var number = 2
-        while FileManager.default.fileExists(atPath: url(for: free, isBundle: isBundle, in: directory).path) {
+        while isTaken(url(for: free, isBundle: isBundle, in: directory)) {
             free = "\(name) \(number)"
             number += 1
         }
         return free
+    }
+
+    private static func isTaken(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.path) || PartialFile.isBeingWritten(url)
     }
 
     /// Backups in `directory`, newest first. A directory counts only when it

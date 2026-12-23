@@ -40,6 +40,8 @@ struct KeyValueBrowserView: View {
     /// `currentDatabase` back to `oldValue` is itself a state change and
     /// would otherwise fire `onChange` again.
     @State private var isRevertingDatabase = false
+    /// The list still shows the keys of the database that is being left.
+    @State private var isSwitchingDatabase = false
 
     init(
         capabilities: KeyValueCapabilities,
@@ -73,10 +75,12 @@ struct KeyValueBrowserView: View {
                     .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .disabled(isSwitchingDatabase)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .task { await runScan(reset: true) }
         .onChange(of: currentDatabase) { oldValue, newValue in
+            isSwitchingDatabase = !isRevertingDatabase
             Task { await switchDatabase(from: oldValue, to: newValue) }
         }
         .sheet(isPresented: $showNewKeySheet) {
@@ -111,8 +115,8 @@ struct KeyValueBrowserView: View {
     private var header: some View {
         KeyValueToolbarLayout {
             databasePicker
-            scanControls
-            newKeyButton
+            scanControls.disabled(isSwitchingDatabase)
+            newKeyButton.disabled(isSwitchingDatabase)
         }
         .padding(10)
     }
@@ -161,8 +165,23 @@ struct KeyValueBrowserView: View {
         }
     }
 
-    @ViewBuilder
     private var keyList: some View {
+        VStack(spacing: 0) {
+            // With keys in the list, a refused delete or switch would
+            // otherwise look like nothing happened.
+            if let loadError, !entries.isEmpty {
+                Text(loadError)
+                    .font(.caption).foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                Divider()
+            }
+            keys
+        }
+    }
+
+    @ViewBuilder
+    private var keys: some View {
         if isLoading && entries.isEmpty {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let loadError, entries.isEmpty {
@@ -243,6 +262,7 @@ struct KeyValueBrowserView: View {
             return
         }
         isLoading = true
+        defer { isSwitchingDatabase = false }
         let error = await onSelectDatabase(newValue)
         isLoading = false
         if let error {
@@ -260,6 +280,7 @@ struct KeyValueBrowserView: View {
         selectedKey = nil
         entries = []
         nextCursor = nil
+        isSwitchingDatabase = false
         await runScan(reset: true)
     }
 }

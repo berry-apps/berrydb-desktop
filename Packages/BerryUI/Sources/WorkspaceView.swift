@@ -2184,6 +2184,9 @@ public struct WorkspaceView: View {
                 onWrite: { change in await viewModel.writeKeyValue(change) },
                 onSelectDatabase: { index in await viewModel.selectKeyValueDatabase(index) }
             )
+            // The database picker is state of the view, and a new connection
+            // starts on the database of its profile.
+            .id(keyValueSession.id)
         } else if !viewModel.tabs.isEmpty {
             paneContainer
         } else if viewModel.session == nil && viewModel.dataSourceSession == nil {

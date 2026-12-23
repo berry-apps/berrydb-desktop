@@ -1,4 +1,5 @@
 import AppKit
+import BerryCore
 import Foundation
 import Testing
 
@@ -24,6 +25,35 @@ struct ReplaceBackupTests {
             #expect(BackupsFolder.freeName("shop", isBundle: false, in: folder) == "shop 3")
             #expect(BackupsFolder.freeName("shop", isBundle: true, in: folder) == "shop")
             #expect(BackupsFolder.freeName("a/b", isBundle: true, in: folder) == "a/b 2")
+        }
+    }
+
+    /// Two windows of one connection offer the same name when neither backup
+    /// is in the folder yet, and the one done last would replace the other.
+    @Test func aNameBeingWrittenIsTaken() async throws {
+        try await inFolder { folder in
+            let url = folder.appendingPathComponent("shop.sql")
+            try await PartialFile.write(to: url) { @Sendable partial in
+                #expect(BackupsFolder.freeName("Shop", isBundle: false, in: folder) == "Shop 2")
+                await #expect(throws: PartialFile.AlreadyBeingWritten.self) {
+                    try await PartialFile.write(to: url) { @Sendable _ in }
+                }
+                try Data("first".utf8).write(to: partial)
+            }
+            #expect(try String(contentsOf: url, encoding: .utf8) == "first")
+            try await PartialFile.write(to: url) { @Sendable partial in try Data("second".utf8).write(to: partial) }
+        }
+    }
+
+    /// A run that was killed leaves its part behind, under a name that no
+    /// list shows, with the data of the database in it.
+    @Test func partsOfDeadRunsAreRemoved() async throws {
+        try await inFolder { folder in
+            let old = folder.appendingPathComponent(".old.partial"), recent = folder.appendingPathComponent(".recent.partial")
+            for part in [old, recent] { try Data("rows".utf8).write(to: part) }
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -2 * 86400)], ofItemAtPath: old.path)
+            try await PartialFile.write(to: folder.appendingPathComponent("shop.sql")) { @Sendable partial in try Data().write(to: partial) }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == [".recent.partial", "shop.sql"])
         }
     }
 

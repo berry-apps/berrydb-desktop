@@ -13,6 +13,8 @@ public actor RedisConnection: KeyValueConnection {
     private var client: ValkeyClient
     private var runTask: Task<Void, Never>
     private var isClosed = false
+    /// Counts the calls of `selectDatabase`, so that the last one wins.
+    private var selections = 0
 
     public init(config: ConnectionConfig) async throws {
         var configuration = ValkeyClientConfiguration()
@@ -48,6 +50,13 @@ public actor RedisConnection: KeyValueConnection {
         // ride out a brief outage.
         do {
             try await ping(client, within: connectTimeout, stopping: runTask)
+            // The client sends SELECT itself on every connection it opens and
+            // ignores the reply (valkey-swift 1.4.0, ValkeyChannelHandler.swift),
+            // so with a number the server refuses it stays on database 0
+            // without a word. Asked once more, the server says why.
+            if configuration.databaseNumber != 0 {
+                try await client.select(index: configuration.databaseNumber)
+            }
         } catch {
             runTask.cancel()
             throw error
@@ -123,17 +132,12 @@ public actor RedisConnection: KeyValueConnection {
     /// them. So a new client takes over, which opens each of its connections
     /// on the database.
     public func selectDatabase(_ index: Int) async throws {
-        let current = configuration.databaseNumber
-        // The server says why it refuses a number. A client told to connect
-        // with one would only try again until the time is up.
-        try await client.withConnection { connection in
-            try await connection.select(index: index)
-            try await connection.select(index: current)
-        }
+        selections += 1
+        let selection = selections
         var selected = configuration
         selected.databaseNumber = index
         let (newClient, newTask) = try await Self.open(address, selected)
-        guard !isClosed else {
+        guard !isClosed, selection == selections else {
             newTask.cancel()
             throw CancellationError()
         }
@@ -152,6 +156,10 @@ public actor RedisConnection: KeyValueConnection {
 
     public func scan(pattern: String, cursor: String?) async throws -> KeyValueScanPage {
         let cursorInt = cursor.flatMap { Int($0) } ?? 0
+        // One client for the whole page: `selectDatabase` can put another in
+        // its place meanwhile. It is captured by the tasks below, not the
+        // actor, so that their waits overlap.
+        let client = self.client
         let response = try await client.scan(
             cursor: cursorInt,
             pattern: pattern.isEmpty ? nil : pattern,
@@ -160,11 +168,7 @@ public actor RedisConnection: KeyValueConnection {
         let keys = try response.keys.map { try $0.decode(as: String.self) }
         // Concurrent, not sequential: this used to be 1 TYPE round trip per
         // key, awaited one at a time — up to 200 serialized network round
-        // trips for a single page. `client` (a plain Sendable value, not
-        // actor-isolated `self`) is captured directly so each child task's
-        // network wait can genuinely overlap instead of queuing on this
-        // actor's serial executor.
-        let client = self.client
+        // trips for a single page.
         let entries = try await withThrowingTaskGroup(of: (Int, KeyValueEntry).self) { group in
             for (index, key) in keys.enumerated() {
                 group.addTask {
@@ -184,7 +188,9 @@ public actor RedisConnection: KeyValueConnection {
     }
 
     public func get(_ key: String) async throws -> KeyValueValue {
-        switch try await keyType(key) {
+        // One client for the type and the value, as in `scan`.
+        let client = self.client
+        switch try await Self.keyType(key, on: client) {
         case .none:
             return .none
         case .string:
@@ -329,12 +335,12 @@ public actor RedisConnection: KeyValueConnection {
         runTask.cancel()
     }
 
-    private func keyType(_ key: String) async throws -> KeyValueType {
+    private static func keyType(_ key: String, on client: ValkeyClient) async throws -> KeyValueType {
         let bulk = try await client.type(ValkeyKey(key))
-        return Self.mapRedisTypeName(bulk.map { String(decoding: $0, as: UTF8.self) })
+        return mapRedisTypeName(bulk.map { String(decoding: $0, as: UTF8.self) })
     }
 
-    /// Shared by `keyType(_:)` (actor-isolated, used by `get()`) and `scan()`'s
+    /// Shared by `keyType(_:on:)` (used by `get()`) and `scan()`'s
     /// concurrent `TYPE` dispatch (plain child tasks, not actor-isolated) — pure
     /// so both can call it without an actor hop.
     private static func mapRedisTypeName(_ name: String?) -> KeyValueType {

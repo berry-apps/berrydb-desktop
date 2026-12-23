@@ -4388,6 +4388,11 @@ public final class WorkspaceViewModel {
     /// entirely different on success.
     public func selectKeyValueDatabase(_ index: Int) async -> String? {
         guard let keyValueSession else { return L("No connection") }
+        openKeyValueSwitches += 1
+        defer {
+            openKeyValueSwitches -= 1
+            finishedKeyValueSwitches += 1
+        }
         do {
             try await keyValueSession.connection.selectDatabase(index)
             return nil
@@ -4404,8 +4409,17 @@ public final class WorkspaceViewModel {
         _ change: KeyValueChangeSet, presenter: (any WritePrompter)? = QueryService.writePrompter
     ) async -> String? {
         guard let keyValueSession else { return L("No connection") }
-        return await KeyValueWriteGate.apply(change, on: keyValueSession, presenter: presenter)
+        let finished = finishedKeyValueSwitches
+        return await KeyValueWriteGate.apply(change, on: keyValueSession, presenter: presenter) {
+            openKeyValueSwitches == 0 && finishedKeyValueSwitches == finished
+        }
     }
+
+    /// Switches of the numbered database under way and done. A write is made
+    /// for a key on screen, and the same name can stand for another key in
+    /// the database chosen while the write waits for its approval.
+    @ObservationIgnored private var openKeyValueSwitches = 0
+    @ObservationIgnored private var finishedKeyValueSwitches = 0
 
     /// Re-lists collections for the active NoSQL/vector session (mirrors
     /// `refreshObjects()`).

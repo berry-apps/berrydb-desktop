@@ -1402,3 +1402,5 @@
 "This backup was made from %@ and cannot be restored into %@." = "Bản backup này được tạo từ %@ nên không khôi phục được vào %@.";
 "A key named “%@” already exists. Choose another name." = "Đã có key tên “%@”. Hãy chọn tên khác.";
 "The list had changed, so nothing was removed. This is how it is now." = "Danh sách đã thay đổi nên chưa xóa gì. Đây là nội dung hiện tại.";
+"Another backup is being written under this name. Choose another name." = "Một bản backup khác đang được ghi với tên này. Hãy chọn tên khác.";
+"Another database was chosen meanwhile, so nothing was changed." = "Database khác vừa được chọn nên chưa thay đổi gì.";

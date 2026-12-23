@@ -1,3 +1,4 @@
+import BerryCore
 import Foundation
 import SwiftUI
 
@@ -110,6 +111,8 @@ struct DataSourceBackupSheet: View {
                     }
                 )
                 onCreated()
+            } catch is PartialFile.AlreadyBeingWritten {
+                status = L("Another backup is being written under this name. Choose another name.")
             } catch {
                 status = error.localizedDescription
             }

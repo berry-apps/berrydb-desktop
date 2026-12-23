@@ -186,6 +186,8 @@ struct BackupSheet: View {
                     }
                 )
                 if result.leftOut.isEmpty { onCreated() } else { leftOut = result.leftOut }
+            } catch is PartialFile.AlreadyBeingWritten {
+                status = L("Another backup is being written under this name. Choose another name.")
             } catch {
                 status = error.localizedDescription
             }

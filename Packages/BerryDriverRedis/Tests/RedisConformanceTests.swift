@@ -20,13 +20,14 @@ import Valkey
 @Suite("Redis driver conformance", .enabled(if: RedisTestServer.redis != nil))
 struct RedisConformanceTests {
     @available(macOS 15, *)
-    private func makeConnection() async throws -> RedisConnection {
+    private func makeConnection(database: String? = nil) async throws -> RedisConnection {
         let server = RedisTestServer.redis!
         return try await RedisConnection(config: ConnectionConfig(
             driver: .redis,
             name: "test",
             host: server.host,
             port: server.port,
+            database: database,
             // The conformance container has no TLS listener — ConnectionConfig's
             // default (.prefer) would otherwise try a TLS handshake and fail,
             // since Redis's wire protocol has no Postgres-style "try TLS, fall
@@ -294,6 +295,43 @@ struct RedisConformanceTests {
         #expect(try await readAtOnce().allSatisfy { $0 == .string("five") })
         await #expect(throws: (any Error).self) { try await conn.selectDatabase(9999) }
         #expect(try await conn.get(key) == .string("five"), "a refused number changes nothing")
+        try await conn.write(.delete(key: key))
+        await conn.close()
+    }
+
+    /// Without an error the window would name a database that it is not on:
+    /// everything would go to database 0.
+    @Test(arguments: ["9999", "-1"])
+    func aRefusedDatabaseFailsTheConnect(_ database: String) async throws {
+        guard #available(macOS 15, *) else { return }
+        await #expect(throws: (any Error).self) {
+            let conn = try await makeConnection(database: database)
+            await conn.close()
+        }
+    }
+
+    /// The server closes every connection the client has, as a restart or an
+    /// idle timeout does, and the ones opened after that have to be on the
+    /// chosen database too.
+    @Test func connectionsOpenedAgainAreOnTheChosenDatabase() async throws {
+        guard #available(macOS 15, *) else { return }
+        let conn = try await makeConnection()
+        let key = "berry:conformance:reconnect:\(UUID().uuidString)"
+        try await seed(["SELECT", "6"], ["SET", key, "six"], ["SELECT", "0"], ["SET", key, "zero"])
+        try await conn.selectDatabase(6)
+        #expect(try await conn.get(key) == .string("six"))
+        try await seed(["CLIENT", "KILL", "DB", "6", "SKIPME", "yes"])
+        var answers: [KeyValueValue] = []
+        for _ in 0..<40 {
+            // A read on a connection the server has just closed fails.
+            if let value = try? await conn.get(key) { answers.append(value) }
+        }
+        #expect(answers.count > 20)
+        #expect(answers.allSatisfy { $0 == .string("six") })
+        try? await conn.write(.delete(key: key))
+        #expect(try await conn.get(key) == .none)
+        try await conn.selectDatabase(0)
+        #expect(try await conn.get(key) == .string("zero"))
         try await conn.write(.delete(key: key))
         await conn.close()
     }
