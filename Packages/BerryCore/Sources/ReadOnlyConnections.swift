@@ -539,43 +539,6 @@ public actor ReadOnlyConnections {
     }
 }
 
-/// The first of several answers, for a race whose losers keep running.
-private final class FirstAnswer<Value: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    /// Kept apart from `answer`, which an optional `Value` may set to nil.
-    private var answered = false
-    private var answer: Value?
-    private var waiter: CheckedContinuation<Value, Never>?
-
-    /// False when another answer came first; `value` is then dropped, and
-    /// whatever it holds stays the giver's to dispose of.
-    @discardableResult
-    func give(_ value: Value) -> Bool {
-        let given: (first: Bool, waiter: CheckedContinuation<Value, Never>?) = lock.withLock {
-            guard !answered else { return (false, nil) }
-            answered = true
-            answer = value
-            defer { self.waiter = nil }
-            return (true, self.waiter)
-        }
-        given.waiter?.resume(returning: value)
-        return given.first
-    }
-
-    func value() async -> Value {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Value, Never>) in
-            let ready: Value? = lock.withLock {
-                guard answered else {
-                    waiter = continuation
-                    return nil
-                }
-                return answer
-            }
-            if let ready { continuation.resume(returning: ready) }
-        }
-    }
-}
-
 /// What a lease hands out in place of the pool's connection. Only
 /// read-only statements reach the connection through it: anything else
 /// would run outside the connection's turn, and without the read-only mode.

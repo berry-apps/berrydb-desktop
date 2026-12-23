@@ -68,7 +68,8 @@ extension QueryService {
     /// `session`, in `database` when one is given. That connection holds
     /// nothing of the user's, so the session's state is not looked at here
     /// and its turn not taken; `PlanRouter` has decided that the plan is the
-    /// same there.
+    /// same there. The connection can write, so a plan that runs the
+    /// statement is refused.
     ///
     /// Throws `PlanConnectionUnavailable`, before anything of the request is
     /// sent, when the connection cannot be brought to `database`, as after a
@@ -78,6 +79,7 @@ extension QueryService {
         authorization: WriteAuthorization?, isBackground: Bool = false
     ) async throws -> RawPlan {
         guard steps.switchesSession else {
+            guard steps.kind == .estimated else { throw PlanRequestRefused.wouldRunTheStatement }
             return try await capturePlan(
                 steps, on: session, via: { connection.execute($0) }, authorization: authorization,
                 isBackground: isBackground

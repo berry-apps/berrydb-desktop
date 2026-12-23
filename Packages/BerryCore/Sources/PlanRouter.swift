@@ -5,9 +5,10 @@ import Foundation
 /// own, so that a plan neither waits for the user's statements, nor runs in
 /// the user's transaction, nor is ended by a cancel meant for them.
 ///
-/// `capture` is the entry for a plan that the user asks for, and
-/// `captureInBackground` the one for a plan nobody asked for, which is made
-/// on a connection of its own or not at all. Where a plan is made depends on
+/// `capture` is the entry for a plan that the user asks for. Two others make
+/// a plan on a connection of its own or not at all: `captureInBackground` for
+/// a plan nobody asked for, and `captureAside` for the plan stored with a run
+/// that has ended. Where a plan is made depends on
 /// what the session's own connection holds, which is read from
 /// `SessionStateTracker` and from the connection's last announcements.
 /// Nothing is sent to that connection to find out.
@@ -45,6 +46,9 @@ public struct PlanRouter: Sendable {
     /// that Explain in the editor uses, which can wait behind it, and nobody
     /// can stop it.
     static let backgroundTimeout: Duration = .seconds(10)
+    /// The same for each request of `captureAside`, whose caller waits for it
+    /// with a save.
+    static let asideTimeout: Duration = .seconds(15)
 
     public init() {
         self.init(readOnly: ReadOnlyConnections(purpose: .plan), plain: PlanConnections())
@@ -121,10 +125,76 @@ public struct PlanRouter: Sendable {
             return try await capture(
                 steps, on: session, at: place, timeout: Self.backgroundTimeout, isBackground: true
             )
-        } catch is PlanRefusedOnSessionState {
-            throw SidePlanRefused.sessionState
-        } catch let error where Self.neverAsked(error) {
-            throw SidePlanRefused.noConnection
+        } catch {
+            throw Self.asRefusal(error)
+        }
+    }
+
+    /// The plan of a statement that already ran on the session, never made on
+    /// the session's own connection, and whether it was measured. `rowLimit`
+    /// is the automatic row limit the statement ran with, so that the plan is
+    /// of the text that ran.
+    ///
+    /// Measuring runs the statement again. It is done only for a text proven
+    /// to be a read, on the connection the server itself keeps read-only,
+    /// since a function the text calls can still write; off production; and
+    /// when `mayMeasure` says the run may be repeated. A failed measurement,
+    /// as on MariaDB, which has no `EXPLAIN ANALYZE`, is followed by one
+    /// request for the forecast.
+    ///
+    /// MySQL and MariaDB plan a write only on a connection that can write,
+    /// and MySQL can call a stored function while it plans
+    /// (https://dev.mysql.com/doc/refman/8.4/en/derived-tables.html), so a
+    /// write has no plan there.
+    ///
+    /// Throws as `captureInBackground` does, and nobody is asked to approve
+    /// anything here either. A changed setting refuses the plan too, because
+    /// the statement ran under it.
+    package func captureAside(
+        of statement: String, rowLimit: Int?, mayMeasure: Bool, on session: Session
+    ) async throws -> (plan: RawPlan, kind: PlanKind) {
+        let text = QueryService.applyAutoLimitIfNeeded(statement, dialect: session.dialect, limit: rowLimit)
+        let estimate = try QueryService.planSteps(for: text, on: session)
+        do {
+            let place = try sidePlace(for: estimate, on: session, mindingSettings: true)
+            if session.config.driver == .mysql, place != .readOnly { throw SidePlanRefused.statement }
+            if mayMeasure, place == .readOnly, let measured = Self.measuredSteps(for: text, on: session),
+               let plan = try await measure(measured, on: session) {
+                return (plan, .actual)
+            }
+            let plan = try await capture(
+                estimate, on: session, at: place, timeout: Self.asideTimeout, isBackground: true
+            )
+            return (plan, .estimated)
+        } catch {
+            throw Self.asRefusal(error)
+        }
+    }
+
+    /// The request that has the server run `text` and measure it. Nil where
+    /// the statement must not run a second time.
+    private static func measuredSteps(for text: String, on session: Session) -> PlanSteps? {
+        guard !session.isProduction, session.dialect.planSupport.actualForReads else { return nil }
+        let driver = session.config.driver
+        guard SQLReadProof.isPortablyReadOnly(text, driver: driver) else { return nil }
+        guard let steps = try? QueryService.planSteps(for: text, kind: .actual, on: session) else { return nil }
+        guard DangerGuard.classify(steps.plan, driver: driver).allSatisfy({ $0.effect == .read }) else { return nil }
+        return steps
+    }
+
+    /// The measured plan, or nil when the server gave none and may still give
+    /// a forecast. `DriverError.cancelled` alone does not end the capture:
+    /// drivers report a statement that took too long with it.
+    private func measure(_ steps: PlanSteps, on session: Session) async throws -> RawPlan? {
+        do {
+            return try await capture(
+                steps, on: session, at: .readOnly, timeout: Self.asideTimeout, isBackground: true
+            )
+        } catch let error where error is CancellationError || Self.neverAsked(error) {
+            throw error
+        } catch {
+            try Task.checkCancellation()
+            return nil
         }
     }
 
@@ -175,6 +245,13 @@ public struct PlanRouter: Sendable {
     /// connection to send it on.
     private static func neverAsked(_ error: any Error) -> Bool {
         error is ReadOnlyConnectionUnavailable || error is PlanConnectionUnavailable
+    }
+
+    /// `error` as the `SidePlanRefused` it means to a caller that has no
+    /// other connection to turn to, and any other error as it is.
+    private static func asRefusal(_ error: any Error) -> any Error {
+        if error is PlanRefusedOnSessionState { return SidePlanRefused.sessionState }
+        return neverAsked(error) ? SidePlanRefused.noConnection : error
     }
 
     // MARK: - Where a plan is made
