@@ -139,6 +139,7 @@ SQL Server connection turn
 SQL Server driver conformance
 SQL Server family smoke
 SQL Server grid filter
+SQL Server lost connection
 SQL Server session smoke
 SQL Server statement reproduction
 SQL Server Unicode through FreeTDS
