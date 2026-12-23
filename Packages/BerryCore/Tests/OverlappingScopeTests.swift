@@ -321,7 +321,7 @@ struct OverlappingScopeTests {
                         session: session, objects: [SchemaObject(kind: .table, name: "t")], to: url
                     )
                 }
-                try await session.gate.untilQueued(1, within: .seconds(5))
+                try await session.gate.untilQueued(1)
                 held.release()
                 _ = try await scope.value
                 // The recorded connection has no DDL to give.
