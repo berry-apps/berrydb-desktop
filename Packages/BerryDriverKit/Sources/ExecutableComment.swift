@@ -27,6 +27,21 @@ package struct ExecutableComment: Hashable, Sendable {
     /// MariaDB all read a lower version.
     package var isSkippable: Bool { isMariaDBOnly || version >= Self.skippedByMariaDB.lowerBound }
 
+    /// Whether `sql` holds the opening of an executable comment, in a string
+    /// or a plain comment too. One pass over the bytes, so that a long text
+    /// without any is not lexed for them.
+    package static func mayOccur(in sql: String) -> Bool {
+        var sql = sql
+        return sql.withUTF8 { bytes in
+            bytes.indices.dropFirst(2).contains { index in
+                guard bytes[index] == UInt8(ascii: "!") else { return false }
+                let star = bytes[index - 1] == UInt8(ascii: "M") ? index - 2 : index - 1
+                guard star > 0, bytes[star] == UInt8(ascii: "*") else { return false }
+                return bytes[star - 1] == UInt8(ascii: "/")
+            }
+        }
+    }
+
     /// Which of `comments` are skipped together, one set for each kind of
     /// server that skips any; the first set holds every skippable one. A
     /// server's version decides about all of its comments, so there are

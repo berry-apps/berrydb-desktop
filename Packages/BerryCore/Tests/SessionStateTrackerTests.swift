@@ -238,6 +238,60 @@ struct SessionStateTrackerTests {
         #expect(tracker.state(for: first) == State())
     }
 
+    /// Every supported server runs a comment for a version this old.
+    @Test(arguments: [
+        "BEGIN", "START TRANSACTION READ ONLY", "COMMIT", "COMMIT AND CHAIN", "ROLLBACK", "ROLLBACK TO SAVEPOINT a",
+        "SET autocommit = 0", "SET @@session.autocommit=0", "SET SESSION AUTOCOMMIT = ON", "SET autocommit = 1",
+        "SET sql_mode = 'autocommit = 0'", "USE shop", "CREATE TEMPORARY TABLE x (a int)", "PREPARE s FROM 'SELECT 1'",
+        "SELECT 1 COMMIT", "SAVEPOINT a", "DROP TABLE t",
+    ])
+    func aTextInAMySQLCommentIsReadLikeTheText(_ sql: String) {
+        for before in ["SELECT 1", "BEGIN", "SET autocommit = 0"] {
+            let states = [sql, "/*!50100 \(sql) */", "/*! \(sql) */;", "-- a\n/*!50100 \(sql)*/ # b"].map { text in
+                let tracker = SessionStateTracker()
+                let session = UUID()
+                tracker.recordSucceeded(before, sessionID: session, driver: .mysql)
+                tracker.recordSucceeded(text, sessionID: session, driver: .mysql)
+                return tracker.state(for: session)
+            }
+            #expect(Set(states.map { "\($0)" }).count == 1, "after \(before): \(states)")
+        }
+    }
+
+    /// The server takes one statement at a time, so what follows a `;` here
+    /// is the body of the trigger.
+    @Test func theBodyOfATriggerInACommentIsNotRun() {
+        let tracker = SessionStateTracker()
+        let session = UUID()
+        tracker.recordSucceeded("BEGIN", sessionID: session, driver: .mysql)
+        tracker.recordSucceeded(
+            "/*!50003 CREATE*/ /*!50017 DEFINER=`a`@`b`*/ /*!50003 TRIGGER g AFTER INSERT ON t FOR EACH ROW "
+                + "BEGIN SET @a = 1; ROLLBACK; END */",
+            sessionID: session, driver: .mysql
+        )
+        #expect(tracker.state(for: session) == State(hasOpenTransaction: true))
+    }
+
+    /// Reading on another connection is wrong when the comment was run, and
+    /// reading on this one is right either way.
+    @Test func sessionStateInASkippableCommentCounts() {
+        for sql in ["/*!80000 USE shop */", "/*M!100100 CREATE TEMPORARY TABLE x (a int) */"] {
+            let tracker = SessionStateTracker()
+            let session = UUID()
+            tracker.recordSucceeded(sql, sessionID: session, driver: .mysql)
+            #expect(tracker.state(for: session) == State(hasSessionLocalState: true), "\(sql)")
+        }
+    }
+
+    @Test func otherEnginesReadNoCommandInAComment() {
+        for driver in [DriverID.postgres, .sqlite] {
+            let tracker = SessionStateTracker()
+            let session = UUID()
+            tracker.recordSucceeded("/*!50100 BEGIN */ SELECT 1", sessionID: session, driver: driver)
+            #expect(tracker.state(for: session) == State())
+        }
+    }
+
     @Test func serverNoneKeepsAutocommitOff() {
         let tracker = SessionStateTracker()
         let session = UUID()

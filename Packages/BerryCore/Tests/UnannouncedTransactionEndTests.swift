@@ -229,6 +229,149 @@ struct UnannouncedTransactionEndTests {
         #expect(fixture.controller.isActive == staysOpen)
     }
 
+    // MARK: Executable comments
+
+    /// Every supported server runs a comment for a version this old, so the
+    /// text says what happened and nothing has to be asked.
+    @Test(arguments: [
+        ("/*!50100 ROLLBACK */", false, 1), ("/*! ROLLBACK */", false, 1), ("/*!50100 ROLLBACK */ -- done", false, 1),
+        ("/*!50100 ROLLBACK TO a */", true, 1), ("ROLLBACK /*!50100 TO a */", true, 1), ("/*!50100 COMMIT */", false, 0),
+        ("/*!50100 SELECT 1 */ COMMIT", true, 0), ("/*!50100 SELECT 1 */ ROLLBACK", true, 0),
+    ])
+    func aCommandInACommentEveryServerRuns(statement: String, staysOpen: Bool, undone: Int) async throws {
+        let fixture = fixture(.mysql)
+        let id = fixture.session.id
+        defer { SessionStateTracker.shared.forget(sessionID: id) }
+        let calls = Calls()
+        let observation = SessionStateTracker.shared.observe(sessionID: id) { if case .undone = $0 { calls.add() } }
+        #expect(await fixture.controller.begin(session: fixture.session))
+
+        try await fixture.execute(statement)
+
+        #expect(fixture.controller.isActive == staysOpen)
+        #expect(calls.count == undone)
+        #expect(SessionStateTracker.shared.undoneCount(for: id) == 0)
+        #expect(fixture.connection.transactionStateProbes == 0)
+        withExtendedLifetime(observation) {}
+    }
+
+    @Test(arguments: ["/*!50100 START TRANSACTION */", "/*!50100 BEGIN */", "/*! START */ TRANSACTION"])
+    func aTransactionOpenedInACommentIsShown(statement: String) async throws {
+        let fixture = fixture(.mysql)
+        defer { SessionStateTracker.shared.forget(sessionID: fixture.session.id) }
+
+        try await fixture.execute(statement)
+
+        #expect(fixture.controller.isActive)
+        #expect(fixture.connection.transactionStateProbes == 0)
+    }
+
+    /// Some servers skip the comment, so only the server knows which of two
+    /// statements it ran. No reading of the last text shows its ROLLBACK.
+    @Test(arguments: [
+        ("/*!80000 ROLLBACK */", ServerTransactionState.none, 1), ("/*!80000 ROLLBACK */", .open, 0),
+        ("/*!80000 SELECT 1 */ COMMIT", .none, 0), ("/*!80000 SELECT 1 */ COMMIT", .open, 0),
+        ("/*M!100100 SELECT 1 */ ROLLBACK", .none, 1), ("/*M!100100 SELECT 1 */ ROLLBACK", .open, 0),
+        ("ROLLBACK /*!80000 TO a */", .none, 1), ("ROLLBACK /*!80000 TO a */", .open, 1),
+        ("/*!999999 SELECT 1 */ COMMIT", .unknown, 0),
+        ("/*!999999 SHOW '/*' */ SELECT ' */ ROLLBACK -- '", .none, 1),
+    ])
+    func aCommandInACommentSomeServersSkipIsAskedAbout(
+        statement: String, answer: ServerTransactionState, undone: Int
+    ) async throws {
+        let fixture = fixture(.mysql)
+        let id = fixture.session.id
+        defer { SessionStateTracker.shared.forget(sessionID: id) }
+        let calls = Calls()
+        // What a grid reads again depends on whether the transaction is
+        // still open when it is told.
+        let wasOpen = Calls()
+        let observation = SessionStateTracker.shared.observe(sessionID: id) { change in
+            guard case .undone = change else { return }
+            calls.add()
+            if SessionStateTracker.shared.state(for: id).hasOpenTransaction { wasOpen.add() }
+        }
+        #expect(await fixture.controller.begin(session: fixture.session))
+        await fixture.connection.reportProbedTransactionState(answer)
+
+        try await fixture.execute(statement)
+
+        #expect(fixture.controller.isActive == (answer != .none))
+        #expect(calls.count == undone)
+        #expect(wasOpen.count == (answer == .none ? 0 : undone))
+        #expect(SessionStateTracker.shared.undoneCount(for: id) == 0)
+        #expect(fixture.connection.transactionStateProbes == 1)
+        withExtendedLifetime(observation) {}
+    }
+
+    /// With autocommit off the server opens the next transaction at once, so
+    /// an open one does not say that the ROLLBACK was skipped.
+    @Test func aRollbackWithAutocommitOffIsAnnouncedWhateverTheAnswer() async throws {
+        let fixture = fixture(.mysql)
+        let id = fixture.session.id
+        defer { SessionStateTracker.shared.forget(sessionID: id) }
+        let calls = Calls()
+        let observation = SessionStateTracker.shared.observe(sessionID: id) { if case .undone = $0 { calls.add() } }
+        try await fixture.execute("SET autocommit = 0")
+        await fixture.connection.reportProbedTransactionState(.open)
+
+        try await fixture.execute("/*!80000 SELECT 1 */ ROLLBACK")
+
+        #expect(calls.count == 1)
+        #expect(SessionStateTracker.shared.state(for: id).isAutocommitOff)
+        withExtendedLifetime(observation) {}
+    }
+
+    /// No transaction was open, so the answer also says whether the comment
+    /// was run. With autocommit off the server always reports one.
+    @Test(arguments: ["/*!80000 START TRANSACTION */", "/*!80000 SET autocommit = 0 */"])
+    func aTransactionSomeServersOpenIsAskedAbout(statement: String) async throws {
+        for answer in [ServerTransactionState.none, .open, .unknown] {
+            let fixture = fixture(.mysql)
+            defer { SessionStateTracker.shared.forget(sessionID: fixture.session.id) }
+            await fixture.connection.reportProbedTransactionState(answer)
+
+            try await fixture.execute(statement)
+
+            #expect(fixture.isOpen == (answer == .open), "\(answer)")
+            if answer != .unknown {
+                let isOff = SessionStateTracker.shared.state(for: fixture.session.id).isAutocommitOff
+                #expect(isOff == (answer == .open && statement.contains("autocommit")), "\(answer)")
+            }
+            #expect(fixture.connection.transactionStateProbes == 1, "\(answer)")
+        }
+    }
+
+    /// Dumps hold thousands of such comments, and in none of these does it
+    /// matter to the transaction whether the server runs one.
+    @Test(arguments: [
+        "/*!40101 SET NAMES utf8 */", "/*!80000 SET @a = 1 */", "/*M!100616 SET NOTE_VERBOSITY=@OLD_NOTE_VERBOSITY */",
+        "INSERT /*!80000 IGNORE */ INTO t VALUES (1)", "SELECT /*!80000 a, */ b FROM t", "/*!50100 USE shop */",
+        "/*!80000 USE shop */", "SELECT '/*!80000 ROLLBACK */'", "INSERT INTO t VALUES ('/*!50100 COMMIT */')",
+        "/* a */ SELECT 1", "SELECT 1 /* /*!80000 ROLLBACK */",
+    ])
+    func aCommentThatChangesNoTransactionAsksNothing(statement: String) async throws {
+        let fixture = fixture(.mysql)
+        defer { SessionStateTracker.shared.forget(sessionID: fixture.session.id) }
+        #expect(await fixture.controller.begin(session: fixture.session))
+
+        try await fixture.execute(statement)
+
+        #expect(fixture.controller.isActive)
+        #expect(fixture.connection.transactionStateProbes == 0)
+    }
+
+    /// The scope finds out itself what became of its transaction.
+    @Test func aScopeAsksNothingAboutACommentItRuns() async throws {
+        let fixture = fixture(.mysql, failing: ["RELEASE SAVEPOINT berrydb_apply_"])
+        defer { SessionStateTracker.shared.forget(sessionID: fixture.session.id) }
+
+        try await TransactionScope.run(["SELECT 1 /*!80000 a ; b */"], on: fixture.session)
+
+        #expect(fixture.connection.transactionStateProbes == 0)
+        #expect(!fixture.isOpen)
+    }
+
     /// A scope that undoes its own statements takes nothing back that a grid
     /// shows as applied, whether the transaction is its own or the user's.
     @Test func whatAScopeUndoesTellsNoGrid() async throws {

@@ -127,8 +127,7 @@ struct MySQLDialectTests {
         #expect(!dialect.transactions.mayCommitImplicitly(statement))
     }
 
-    /// `SessionStateTracker` reads no comment, so a transaction that ends
-    /// inside one is not announced.
+    /// The words outside the comment do not say that the transaction ends.
     @Test(arguments: ["/*!80000 COMMIT */", "/*!50100 ROLLBACK */", "/*!999999 COMMIT */ SELECT 1"])
     func aCommitInACommentIsUnannounced(statement: String) {
         #expect(dialect.transactions.mayEndTransactionUnannounced(statement, failed: false))
