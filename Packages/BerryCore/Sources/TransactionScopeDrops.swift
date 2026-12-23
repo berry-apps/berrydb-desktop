@@ -16,11 +16,33 @@ extension TransactionScope {
     ) async throws {
         // SQLite empties a table with DELETE, which changes no schema.
         let changesSchema = statements.contains(where: session.dialect.transactions.mayCommitImplicitly)
-        var joinsOnly = statements.count == 1
-        if !joinsOnly { joinsOnly = await holdsObjectsDroppedOnlyAlone(session) }
-        try await run(
-            statements, on: session, changesSchema: changesSchema, joinsOnly: joinsOnly, authorization: authorization
-        )
+        try await session.alone(for: .drop) {
+            var joinsOnly = statements.count == 1
+            if !joinsOnly { joinsOnly = await holdsObjectsDroppedOnlyAlone(session) }
+            try await run(
+                statements, on: session, changesSchema: changesSchema, joinsOnly: joinsOnly, authorization: authorization
+            )
+        }
+    }
+
+    /// Throws the refusal that `runDrops` would end in on MySQL and MariaDB
+    /// while a transaction is open, for a caller that asks for approval
+    /// first: a confirmation that cannot lead to anything is not shown. The
+    /// answer can change while the dialog is open, so `runDrops` checks again.
+    ///
+    /// Asks the server only when nothing else runs. Otherwise the dialog
+    /// would wait for that, and what the app knows itself has to do.
+    public static func checkDrops(_ statements: [String], on session: Session) async throws {
+        guard session.supportsTransactions,
+              statements.contains(where: session.dialect.transactions.mayCommitImplicitly) else { return }
+        guard session.gate.isFree else {
+            let origin = SessionStateTracker.shared.openTransactionOrigin(for: session.id)
+            if origin == .manual { throw OpenTransactionRefusal.schemaChange }
+            return
+        }
+        var options = Options(changesSchema: true, work: .drop)
+        options.joinsOnly = true
+        _ = try await run(on: session, options: options) { _ in (true, .commit) }
     }
 
     /// Not asked inside an open transaction, which the statements join

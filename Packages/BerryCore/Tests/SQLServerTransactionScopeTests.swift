@@ -286,4 +286,22 @@ struct SQLServerTransactionScopeTests {
             #expect(try await fixture.savedIDs() == saved)
         }
     }
+
+    // MARK: Work that comes in while a scope runs
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func overlappingAppliesKeepTheirOwnResult(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            try await OverlappingApplies(session: fixture.session, observer: fixture.observer, table: fixture.table)
+                .eachKeepsItsOwnResult()
+        }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aStatementStaysOutOfTheTransactionOfAnApply(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            try await OverlappingApplies(session: fixture.session, observer: fixture.observer, table: fixture.table)
+                .aStatementStaysOutOfTheirTransaction()
+        }
+    }
 }

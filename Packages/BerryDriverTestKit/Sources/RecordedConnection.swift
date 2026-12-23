@@ -141,6 +141,7 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         private var transactionStateReads = 0
         private var probedState = ServerTransactionState.unknown
         private var probes = 0
+        private var cancels = 0
 
         var statementBound: Duration? {
             get { lock.withLock { bound } }
@@ -154,6 +155,9 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
             get { lock.withLock { transactionState } }
             set { lock.withLock { transactionState = newValue } }
         }
+
+        var cancelRequests: Int { lock.withLock { cancels } }
+        func requestCancel() { lock.withLock { cancels += 1 } }
 
         var serverTransactionStateReads: Int { lock.withLock { transactionStateReads } }
 
@@ -245,13 +249,17 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
     /// sends statements for each.
     public nonisolated var transactionStateProbes: Int { state.transactionStateProbes }
 
+    /// How many times `cancelCurrentQuery()` was called.
+    public nonisolated var cancelRequests: Int { state.cancelRequests }
+
     // MARK: DriverConnection
 
     public nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
         run(sql, entryPoint: .execute, timeout: nil, parameterCount: 0)
     }
 
-    public nonisolated func cancelCurrentQuery() {}
+    /// Only counted: a statement here ends when its stream does.
+    public nonisolated func cancelCurrentQuery() { state.requestCancel() }
     public func setDatabase(_ name: String) async throws {}
     public nonisolated var introspector: any Introspector { ScriptedIntrospector(detail: tableDetail) }
     public func ping() async -> Bool { true }

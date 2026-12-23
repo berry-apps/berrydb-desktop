@@ -962,7 +962,7 @@ public final class QueryToolExecutor: AIToolExecutor {
 
         static func run(
             timeoutSeconds: TimeInterval,
-            timeoutError: any Error,
+            timeoutError: @autoclosure @escaping @Sendable () -> any Error,
             work: @escaping @MainActor () async throws -> ResultBox
         ) async throws -> ResultBox {
             try Task.checkCancellation()
@@ -976,7 +976,7 @@ public final class QueryToolExecutor: AIToolExecutor {
                         race.cancel()
                         return
                     }
-                    race.start(timeoutSeconds: timeoutSeconds, timeoutError: timeoutError, work: work)
+                    race.start(timeoutSeconds: timeoutSeconds, timeoutError: timeoutError(), work: work)
                 }
             } onCancel: {
                 raceBox.cancel()
@@ -994,7 +994,7 @@ public final class QueryToolExecutor: AIToolExecutor {
 
         func start(
             timeoutSeconds: TimeInterval,
-            timeoutError: any Error,
+            timeoutError: @autoclosure @escaping @Sendable () -> any Error,
             work: @escaping @MainActor () async throws -> ResultBox
         ) {
             lock.lock()
@@ -1019,8 +1019,10 @@ public final class QueryToolExecutor: AIToolExecutor {
                 } catch {
                     return
                 }
+                // Read first: cancelling the work can change what it says.
+                let error = timeoutError()
                 workTask.cancel()
-                self.resolve(with: .failure(timeoutError))
+                self.resolve(with: .failure(error))
             }
             self.timeoutTask = timeoutTask
             lock.unlock()
@@ -1071,6 +1073,30 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
     }
 
+    /// Why a statement got no answer in time. One that waited for `work`,
+    /// a scope that has the connection, was never sent, and a reconnect would
+    /// end what the user is running.
+    private nonisolated static func timedOut(after seconds: String, behind work: SessionWork?) -> DriverError {
+        guard let work else {
+            return .queryFailed(
+                message: "Query timed out after \(seconds)s — the connection may be stuck; try reconnecting.", code: nil
+            )
+        }
+        let name = switch work {
+        case .statement: "another statement"
+        case .edits: "edits being saved"
+        case .schemaChange: "a schema change"
+        case .drop: "a drop"
+        case .csvImport: "a CSV import"
+        case .script: "a SQL import"
+        case .explain: "an EXPLAIN"
+        case .transactionControl: "a BEGIN, COMMIT or ROLLBACK"
+        }
+        return .queryFailed(
+            message: "Not run: it waited \(seconds)s for \(name) on this connection. Try again once that has ended.", code: nil
+        )
+    }
+
     private func drainExplain(
         _ explainSQL: String,
         session: Session,
@@ -1086,12 +1112,10 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
 
         let timeoutLabel = effectiveTimeout < 1 && effectiveTimeout > 0 ? String(format: "%.1f", effectiveTimeout) : "\(Int(ceil(effectiveTimeout)))"
-        let timeoutError = DriverError.queryFailed(
-            message: "Query timed out after \(timeoutLabel)s — the connection may be stuck; try reconnecting.",
-            code: nil
-        )
-
-        let box = try await UnstoppableTimeoutRace.run(timeoutSeconds: effectiveTimeout, timeoutError: timeoutError) {
+        let box = try await UnstoppableTimeoutRace.run(
+            timeoutSeconds: effectiveTimeout,
+            timeoutError: Self.timedOut(after: timeoutLabel, behind: session.gate.running.flatMap { $0 == .explain ? nil : $0 })
+        ) {
             guard lease.isValid else { throw CancellationError() }
             var columnMetas: [ColumnMeta] = []
             var rawRows: [[BerryValue]] = []
@@ -1678,12 +1702,11 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
 
         let timeoutLabel = effectiveTimeout < 1 && effectiveTimeout > 0 ? String(format: "%.1f", effectiveTimeout) : "\(Int(ceil(effectiveTimeout)))"
-        let timeoutError = DriverError.queryFailed(
-            message: "Query timed out after \(timeoutLabel)s — the connection may be stuck; try reconnecting.",
-            code: nil
-        )
-
-        let box = try await UnstoppableTimeoutRace.run(timeoutSeconds: effectiveTimeout, timeoutError: timeoutError) {
+        let gate = session?.gate
+        let box = try await UnstoppableTimeoutRace.run(
+            timeoutSeconds: effectiveTimeout,
+            timeoutError: Self.timedOut(after: timeoutLabel, behind: readOnly == nil ? gate?.running : nil)
+        ) {
             guard let session = self.session else {
                 if let executeStatement = self.executeStatement {
                     guard lease.isValid else { throw CancellationError() }

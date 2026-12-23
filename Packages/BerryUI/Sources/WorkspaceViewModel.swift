@@ -1748,9 +1748,12 @@ public final class WorkspaceViewModel {
         let tokens = fileAccessTokens
         if let old = session {
             stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-            // Best-effort rollback of any open manual transaction before the
- // socket closes — an abandoned BEGIN must not leak.
+            // An open manual transaction is rolled back before the socket
+            // closes. Work that still waits must not start in between. While
+            // a scope runs the rollback is refused, and closing the
+            // connection makes the server undo both.
             let tx = transaction
+            old.gate.endWaits()
             Task {
                 if tx.isActive { _ = await tx.rollback(session: old) }
                 await closeConnection(of: old.id)
@@ -2746,6 +2749,11 @@ public final class WorkspaceViewModel {
     ) async -> String? {
         guard let session, let sql = session.dialect.dropUserSQL(username: username, host: host) else {
             return L("Cannot drop this user")
+        }
+        do {
+            try await TransactionScope.checkDrops([sql], on: session)
+        } catch {
+            return writeFailureMessage(error)
         }
         guard let authorization = await QueryService.authorize([sql], on: session, presenter: presenter) else {
             return DriverError.cancelled.localizedDescription
@@ -3989,8 +3997,17 @@ public final class WorkspaceViewModel {
         )
     }
 
+    /// Gives up what waits for the connection, or else stops what runs on it:
+    /// that can be another tab's import, which a user looking at a grid that
+    /// waits for it does not mean.
     public func cancelCurrentQuery() {
-        session?.connection.cancelCurrentQuery()
+        if let session {
+            if session.gate.waiting != nil {
+                session.gate.stopWaiting()
+            } else {
+                session.connection.cancelCurrentQuery()
+            }
+        }
         if case .table(let state) = activeTab {
             state.buffer.cancel()
         }
@@ -4554,12 +4571,13 @@ enum DestructiveStatementRunner {
     private static func outcome(
         of statements: [String], on session: Session, presenter: (any WritePrompter)?
     ) async -> DataSourceWriteOutcome {
-        // One approval for the whole batch, as `EditorDocument` asks for a run.
-        guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else {
-            return .cancelled
-        }
-        defer { authorization.finish() }
         do {
+            try await TransactionScope.checkDrops(statements, on: session)
+            // One approval for the whole batch, as `EditorDocument` asks for a run.
+            guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else {
+                return .cancelled
+            }
+            defer { authorization.finish() }
             try await TransactionScope.runDrops(statements, on: session, authorization: authorization)
             return .succeeded
         } catch DriverError.cancelled {

@@ -3,6 +3,12 @@ import Foundation
 
 /// Per-Session metadata cache — the source for the sidebar and
 /// autocomplete; many readers, one writer, hence an actor.
+///
+/// A read waits while a `TransactionScope` runs on the session: it would
+/// become part of that transaction, and on PostgreSQL an error in one
+/// aborts it (https://www.postgresql.org/docs/current/tutorial-transactions.html).
+/// It does not depend on the user's transaction, so it also runs when that
+/// was undone during the wait.
 public actor SchemaCatalog {
     private let session: Session
     private var cachedObjects: [SchemaObject]?
@@ -41,6 +47,8 @@ public actor SchemaCatalog {
     /// queries, and the editor can run a `USE` between them, so it starts
     /// again when that happens.
     private func list() async throws -> ([SchemaObject], String?) {
+        let hold = try await enter()
+        defer { hold?.leave() }
         guard let switching = session.connection as? any DatabaseSwitching else {
             return (try await session.connection.introspector.objects(in: nil), nil)
         }
@@ -80,8 +88,10 @@ public actor SchemaCatalog {
         return await switching.isSameDatabase(database, home)
     }
 
-    public func tableDetail(_ ref: TableRef) async throws -> TableDetail {
-        try await read(ref.catalog) { try await $0.tableDetail(ref) }
+    /// `quietly` keeps a wait out of what the user is told about, for columns
+    /// they did not ask for, such as those of completion.
+    public func tableDetail(_ ref: TableRef, quietly: Bool = false) async throws -> TableDetail {
+        try await read(ref.catalog, quietly: quietly) { try await $0.tableDetail(ref) }
     }
 
     /// quick-info panel — not cached (unlike `objects`/`tableDetail`
@@ -96,14 +106,21 @@ public actor SchemaCatalog {
     }
 
     private func read<Value: Sendable>(
-        _ database: String?, _ body: @Sendable (any Introspector) async throws -> Value
+        _ database: String?, quietly: Bool = false, _ body: @Sendable (any Introspector) async throws -> Value
     ) async throws -> Value {
+        let hold = try await enter(quietly: quietly)
+        defer { hold?.leave() }
         do {
             return try await body(session.requiring(database: database).introspector)
         } catch let error as DriverError {
             if case .databaseChanged = error { session.onDatabaseChanged?() }
             throw error
         }
+    }
+
+    private func enter(quietly: Bool = false) async throws -> SessionGate.Hold? {
+        session.supportsTransactions
+            ? try await session.gate.enter(.statement, alone: false, quietly: quietly) : nil
     }
 
     public func invalidate() {

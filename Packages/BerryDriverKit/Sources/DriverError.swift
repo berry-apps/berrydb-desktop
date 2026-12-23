@@ -59,6 +59,13 @@ public enum DriverError: Error, Sendable {
     /// the transaction has failed
     /// (https://www.postgresql.org/docs/current/sql-commit.html).
     case commitRolledBack
+    /// COMMIT or ROLLBACK was asked for while changes are still being applied
+    /// on the connection, so it was not sent.
+    case changeRunning
+    /// The transaction that was open when the statement was given to the app
+    /// was undone by an error before its turn came. It was not sent, since it
+    /// would have been saved outside of that transaction.
+    case transactionUndone
 }
 
 extension DriverError {
@@ -138,6 +145,16 @@ extension DriverError: LocalizedError {
             // The result comes first: the editor's toolbar shows one line.
             return String(
                 localized: "Nothing was saved. A statement in this transaction had failed, so the server rolled the transaction back instead of committing it.",
+                bundle: driverKitModuleBundle
+            )
+        case .changeRunning:
+            return String(
+                localized: "Changes are still being applied on this connection. Commit or roll back once that is done.",
+                bundle: driverKitModuleBundle
+            )
+        case .transactionUndone:
+            return String(
+                localized: "This was not run. An error undid the open transaction while it was waiting for its turn.",
                 bundle: driverKitModuleBundle
             )
         }
