@@ -223,4 +223,128 @@ struct OwnServerSessionsTests {
             #expect(sqlServer.contains("AS \(column)"), "\(column)")
         }
     }
+
+    // MARK: Opening
+
+    @Test func theMainConnectionIsNamed() async throws {
+        let server = OwnConnectionServer(), registry = OwnServerSessions()
+        let manager = ConnectionManager(ownSessions: registry, driverType: OwnConnectionServer.driverType)
+        let profileID = UUID()
+
+        let session = try await manager.open(server.config(.postgres), profileID: profileID)
+
+        #expect(server.configs.map(\.applicationName) == ["BerryDB"])
+        #expect(await registry.roles(sessionID: session.id, profileID: nil) == [ServerSessionID(1): .main])
+        #expect(await registry.roles(sessionID: UUID(), profileID: profileID) == [ServerSessionID(1): .main])
+        await manager.close(session.id)
+        #expect(await registry.roles(sessionID: session.id, profileID: profileID).isEmpty)
+    }
+
+    /// Everything else that connects for the session, the client tools
+    /// included, starts from its config, and gives its own name.
+    @Test func aNamedMainConnectionLeavesTheSessionConfigAlone() async throws {
+        let server = OwnConnectionServer()
+        let manager = ConnectionManager(ownSessions: OwnServerSessions(), driverType: OwnConnectionServer.driverType)
+        let config = server.config(.postgres)
+
+        let session = try await manager.open(config)
+
+        #expect(session.config.applicationName == nil)
+        #expect(session.effectiveConfig.applicationName == nil)
+        // The driver got the profile's settings and the name, and no other
+        // change.
+        let dialed = try #require(server.configs.first)
+        #expect(String(describing: dialed) == String(describing: config.withApplicationName("BerryDB")))
+        await manager.close(session.id)
+    }
+
+    /// The name on the server is the client's own claim: any copy of the app
+    /// sends "BerryDB", so it marks no session as this app's.
+    @Test func theMainConnectionsNameAloneMarksNoSession() async throws {
+        let listed = try await Self.sessions([Self.row(31, application: "BerryDB")], own: [:])
+
+        #expect(listed.map(\.ownRole) == [nil])
+    }
+
+    /// The check of a profile's privileges has a connection of its own,
+    /// which is not the main one of any session.
+    @Test func aPrivilegeCheckIsNamedAndRegisteredAsOne() async throws {
+        let server = OwnConnectionServer(), registry = OwnServerSessions()
+        let manager = ConnectionManager(ownSessions: registry, driverType: OwnConnectionServer.driverType)
+        let profileID = UUID()
+
+        let session = try await manager.open(server.config(.mysql), profileID: profileID, role: .privilegeCheck)
+
+        #expect(server.configs.map(\.applicationName) == ["BerryDB privilege check"])
+        #expect(await registry.roles(sessionID: UUID(), profileID: profileID) == [ServerSessionID(1): .privilegeCheck])
+        #expect(OwnSessionRole.privilegeCheck.isHeldByThisProcess)
+        await manager.close(session.id)
+    }
+
+    /// The setup is a statement on the server like any other, so the list
+    /// marks the session while it runs.
+    @Test func aSideConnectionIsRegisteredBeforeItsSetup() async throws {
+        let registry = OwnServerSessions(), profileID = UUID()
+        let seen = SeenRoles()
+        let server = OwnConnectionServer { statement in
+            await seen.add(registry.roles(sessionID: UUID(), profileID: profileID).values, during: statement)
+        }
+
+        let plans = PlanConnections(ownSessions: registry, driverType: OwnConnectionServer.driverType)
+        try await plans.withLease(for: server.session(.sqlserver, profileID: profileID)) { _ in }
+        #expect(await seen.roles["SET LOCK_TIMEOUT 5000"] == [.plan])
+        await plans.closeAll()
+
+        let assistant = ReadOnlyConnections(
+            ownSessions: registry, driverType: OwnConnectionServer.driverType, clock: .system
+        )
+        await (try await assistant.lease(for: server.session(.postgres, profileID: profileID))).finish(failed: false)
+        #expect(await seen.roles[OwnConnectionServer.readOnlySetup] == [.aiReadOnly])
+        await assistant.closeAll()
+    }
+
+    /// A connection that fails its setup is closed, and the server may give
+    /// its id to another session from then on.
+    @Test func aConnectionThatFailsSetupIsNotListed() async throws {
+        let registry = OwnServerSessions()
+        let server = OwnConnectionServer { throw DriverError.queryFailed(message: "refused: \($0)", code: nil) }
+
+        let planned = server.session(.sqlserver)
+        let plans = PlanConnections(ownSessions: registry, driverType: OwnConnectionServer.driverType)
+        await #expect(throws: PlanConnectionUnavailable.self) { try await plans.withLease(for: planned) { _ in } }
+        #expect(await registry.roles(sessionID: planned.id, profileID: nil).isEmpty)
+
+        let asked = server.session(.postgres)
+        let assistant = ReadOnlyConnections(
+            ownSessions: registry, driverType: OwnConnectionServer.driverType, clock: .system
+        )
+        await #expect(throws: ReadOnlyConnectionUnavailable.self) { _ = try await assistant.lease(for: asked) }
+        #expect(await registry.roles(sessionID: asked.id, profileID: nil).isEmpty)
+
+        #expect(server.connections.map(\.isClosed) == [true, true])
+        await plans.closeAll()
+        await assistant.closeAll()
+    }
+
+    @Test func aReadOnlyConnectionIsRegisteredInTheGivenRegistry() async throws {
+        let server = OwnConnectionServer(), registry = OwnServerSessions()
+        let session = server.session(.postgres)
+        let pool = ReadOnlyConnections(ownSessions: registry, driverType: OwnConnectionServer.driverType, clock: .system)
+
+        let lease = try await pool.lease(for: session)
+
+        #expect(await registry.roles(sessionID: session.id, profileID: nil) == [ServerSessionID(1): .aiReadOnly])
+        #expect(await OwnServerSessions.shared.roles(sessionID: session.id, profileID: nil).isEmpty)
+        await lease.finish(failed: false)
+        await pool.closeAll()
+    }
+}
+
+/// The roles a registry answered while a statement ran.
+private actor SeenRoles {
+    private(set) var roles: [String: [OwnSessionRole]] = [:]
+
+    func add(_ answered: some Collection<OwnSessionRole> & Sendable, during statement: String) {
+        roles[statement] = Array(answered)
+    }
 }

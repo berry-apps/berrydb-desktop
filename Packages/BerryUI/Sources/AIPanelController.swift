@@ -538,7 +538,7 @@ public final class AIPanelController {
     public var readActiveTab: (() -> ActiveTabSnapshot?)?
     /// All open panes, numbered, so the AI can disambiguate a split (get_open_tabs).
     public var readOpenTabs: (() -> OpenTabsSnapshot?)?
-    public var activeTabStatements: ((String) -> [String])?
+    public var activeTabStatements: ((String) throws -> [String])?
     /// Where a statement the assistant runs without a card goes. Set by the
     /// workspace, which owns the read-only connections.
     public var readOnlyRoute: (@MainActor (Session) async -> ReadOnlyRoute)?
@@ -1306,7 +1306,7 @@ public final class AIPanelController {
                     return closure()
                 },
                 readOpenTabs: { [weak self] in self?.readOpenTabs?() },
-                activeTabStatements: { [weak self] which in self?.activeTabStatements?(which) ?? [] },
+                activeTabStatements: { [weak self] which in try self?.activeTabStatements?(which) ?? [] },
                 createDebugTab: { [weak self] sql, title in self?.createDebugTab?(sql, title) },
                 openMermaidTab: { [weak self] diagram, title in self?.openMermaidTab?(diagram, title) },
                 executeStatement: { [weak self] sql, lease, autoRun, card in

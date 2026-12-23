@@ -54,7 +54,7 @@ struct WorkspaceQueryTabAIWiringTests {
         let json = "{ \"collection\": \"points\", \"vector\": [1, 0] }"
         viewModel.newQdrantQueryTab(rawJSON: json)
 
-        #expect(viewModel.activeEditorStatements(for: "all") == [json])
+        #expect(try viewModel.activeEditorStatements(for: "all") == [json])
     }
 
     @Test func activeEditorStatementsReturnsTheElasticsearchQueryTabsRawJSON() throws {
@@ -64,7 +64,7 @@ struct WorkspaceQueryTabAIWiringTests {
         let json = "{ \"index\": \"logs\", \"query\": { \"match_all\": {} } }"
         viewModel.newElasticsearchQueryTab(rawJSON: json)
 
-        #expect(viewModel.activeEditorStatements(for: "all") == [json])
+        #expect(try viewModel.activeEditorStatements(for: "all") == [json])
     }
 
     @Test func activeEditorStatementsIsEmptyForABlankElasticsearchQueryTab() throws {
@@ -72,6 +72,6 @@ struct WorkspaceQueryTabAIWiringTests {
         defer { store.remove() }
         let viewModel = try WorkspaceViewModel(storePath: store.path)
         viewModel.newElasticsearchQueryTab(rawJSON: "   \n  ")
-        #expect(viewModel.activeEditorStatements(for: "all").isEmpty)
+        #expect(try viewModel.activeEditorStatements(for: "all").isEmpty)
     }
 }

@@ -177,9 +177,23 @@ public actor ConnectionManager {
     /// Where SSH host keys are trusted on first use; nil is the app's own
     /// `known_hosts`, looked up when a tunnel opens.
     private let knownHosts: KnownHostsStore?
+    private let driverType: @Sendable (DriverID) -> (any DatabaseDriver.Type)?
+    private let ownSessions: OwnServerSessions
 
     public init(knownHosts: KnownHostsStore? = nil) {
+        self.init(knownHosts: knownHosts, driverType: DriverRegistry.driverType)
+    }
+
+    /// Takes the driver lookup so a test can supply a scripted driver without
+    /// replacing a driver in the process-wide registry, and the registry of
+    /// the app's own sessions so a test can read what was registered.
+    init(
+        knownHosts: KnownHostsStore? = nil, ownSessions: OwnServerSessions = .shared,
+        driverType: @escaping @Sendable (DriverID) -> (any DatabaseDriver.Type)?
+    ) {
         self.knownHosts = knownHosts
+        self.ownSessions = ownSessions
+        self.driverType = driverType
     }
 
  /// Test connection: tunnel (if any) → connect → ping → close;
@@ -196,7 +210,7 @@ public actor ConnectionManager {
     /// timing of each attempted step and stops at the first failure instead of
     /// throwing, so the UI can show exactly where a connection breaks.
     public func testReport(_ config: ConnectionConfig) async -> ConnectionTestReport {
-        guard let driverType = DriverRegistry.driverType(for: config.driver) else {
+        guard let driverType = driverType(config.driver) else {
             return ConnectionTestReport(
                 steps: [],
                 errorMessage: "Driver \(config.driver.rawValue) is not registered"
@@ -225,7 +239,11 @@ public actor ConnectionManager {
         let connection: any DriverConnection
         let connectStarted = clock.now
         do {
-            connection = try await driverType.init().connect(effectiveConfig)
+            // Not registered as one of the app's own sessions: it lives for
+            // one ping and belongs to no session and no saved profile.
+            connection = try await driverType.init().connect(
+                effectiveConfig.withApplicationName(Self.testApplicationName)
+            )
             steps.append(.init(step: .connect, passed: true, seconds: Self.seconds(clock.now - connectStarted)))
         } catch {
             steps.append(.init(step: .connect, passed: false, seconds: Self.seconds(clock.now - connectStarted)))
@@ -250,6 +268,12 @@ public actor ConnectionManager {
         return Double(components.seconds) + Double(components.attoseconds) / 1e18
     }
 
+    private static let testApplicationName = "BerryDB connection test"
+
+    /// `role` is what the connection is for. It names the connection on the
+    /// server and marks its session in a list of the server's sessions. The
+    /// session's `config` keeps no name, because what else connects for the
+    /// session starts from it.
     /// `progress` hears the steps of opening the SSH tunnel that take long
     /// enough to show (`SSHTunnelProgress`).
     public func open(
@@ -257,23 +281,28 @@ public actor ConnectionManager {
         profileID: UUID? = nil,
         isProduction: Bool = false,
         recordHistory: Bool = true,
+        role: OwnSessionRole = .main,
         progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
     ) async throws -> Session {
-        guard let driverType = DriverRegistry.driverType(for: config.driver) else {
+        guard let driverType = driverType(config.driver) else {
             throw DriverError.unsupported("Driver \(config.driver.rawValue) is not registered")
         }
         let (effectiveConfig, tunnel) = try await prepareEndpoint(config, progress: progress)
 
+        let sessionID = UUID()
         let connection: any DriverConnection
         do {
-            connection = try await driverType.init().connect(effectiveConfig)
+            connection = try await OwnConnection.open(
+                effectiveConfig, named: role.applicationName, role: role, sessionID: sessionID, profileID: profileID,
+                driver: driverType, ownSessions: ownSessions
+            )
         } catch {
             await tunnel?.close()
             throw error
         }
 
         let session = Session(
-            id: UUID(),
+            id: sessionID,
             profileID: profileID,
             isProduction: isProduction,
             config: config,
@@ -285,11 +314,6 @@ public actor ConnectionManager {
             recordHistory: recordHistory
         )
         sessions[session.id] = session
-        if let identifying = connection as? any ServerSessionIdentifying {
-            await OwnServerSessions.shared.register(
-                identifying, role: .main, sessionID: session.id, profileID: profileID
-            )
-        }
         return session
     }
 

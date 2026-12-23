@@ -1,5 +1,6 @@
 import AppKit
 import BerryCore
+import BerryDriverKit
 import SwiftUI
 
 /// SQL editor text view — M2 slice: NSTextView with a lightweight
@@ -16,6 +17,11 @@ struct SQLEditorTextView: NSViewRepresentable {
  /// One-shot format trigger: when this value changes, pretty-print in
     /// place, preserving the caret/selection.
     var formatRequestID: Int = 0
+    /// The engine whose rules Format reads the text by; nil while no
+    /// connection is open.
+    var driver: DriverID?
+    /// Reports after each Format why the text was left alone, or nil.
+    var onFormat: ((SQLFormatter.Refusal?) -> Void)?
  /// One-shot ⌘/ trigger — toggles line comments on the selection.
     var commentToggleRequestID: Int = 0
  /// Completion source: (script, utf16Cursor) → popup rows, already
@@ -149,35 +155,53 @@ struct SQLEditorTextView: NSViewRepresentable {
             self.parent = parent
         }
 
- /// Pretty-print in place: the selection when one exists, else the
-        /// whole document. Runs through `insertText` so it's a single undo step
-        /// and the caret/selection stays put instead of jumping to the top.
+        /// Where the caret belongs after a Format of the whole text, which
+        /// changes white space and letter case only: next to the character it
+        /// stood before, or behind the last one when white space follows it.
+        /// Run executes the statement around the caret, so one that kept its
+        /// offset could run another statement.
+        private static func caret(_ location: Int, movedFrom old: String, to new: String) -> Int {
+            func isSpace(_ unit: UInt16) -> Bool { unit == 0x20 || unit == 0x09 || unit == 0x0A || unit == 0x0D }
+            let head = old.utf16.prefix(location), next = old.utf16.dropFirst(location).first
+            let isBeforeCode = next.map { !isSpace($0) } ?? false
+            var left = head.filter { !isSpace($0) }.count + (isBeforeCode ? 1 : 0)
+            if left == 0 { return 0 }
+            for (offset, unit) in new.utf16.enumerated() where !isSpace(unit) {
+                left -= 1
+                if left == 0 { return isBeforeCode ? offset : offset + 1 }
+            }
+            return new.utf16.count
+        }
+
+        /// Formats in place: the selection when one exists, else the whole
+        /// document. Goes through the text view so that it is one undo step
+        /// and the caret or selection stays instead of jumping to the top.
         func performFormat() {
             guard let textView else { return }
             let selection = textView.selectedRange()
-            if selection.length > 0 {
-                let original = (textView.string as NSString).substring(with: selection)
-                let formatted = SQLFormatter.format(original)
-                if textView.shouldChangeText(in: selection, replacementString: formatted) {
-                    textView.replaceCharacters(in: selection, with: formatted)
-                    textView.didChangeText()
-                }
-                let newRange = NSRange(location: selection.location, length: (formatted as NSString).length)
-                textView.setSelectedRange(newRange)
-                textView.scrollRangeToVisible(newRange)
-            } else {
-                let caret = selection.location
-                let whole = NSRange(location: 0, length: (textView.string as NSString).length)
-                let formatted = SQLFormatter.format(textView.string)
-                if textView.shouldChangeText(in: whole, replacementString: formatted) {
-                    textView.replaceCharacters(in: whole, with: formatted)
-                    textView.didChangeText()
-                }
-                let location = min(caret, (formatted as NSString).length)
-                let caretRange = NSRange(location: location, length: 0)
-                textView.setSelectedRange(caretRange)
-                textView.scrollRangeToVisible(caretRange)
+            let hasSelection = selection.length > 0
+            let outcome = SQLFormatter.format(
+                textView.string, driver: parent.driver, selection: hasSelection ? selection : nil
+            )
+            let formatted: String
+            switch outcome {
+            case .formatted(let text):
+                formatted = text
+                parent.onFormat?(nil)
+            case .unchanged(let refusal):
+                parent.onFormat?(refusal)
+                return
             }
+            let target = hasSelection ? selection : NSRange(location: 0, length: (textView.string as NSString).length)
+            let newSelection = hasSelection
+                ? NSRange(location: selection.location, length: (formatted as NSString).length)
+                : NSRange(location: Self.caret(selection.location, movedFrom: textView.string, to: formatted), length: 0)
+            if textView.shouldChangeText(in: target, replacementString: formatted) {
+                textView.replaceCharacters(in: target, with: formatted)
+                textView.didChangeText()
+            }
+            textView.setSelectedRange(newSelection)
+            textView.scrollRangeToVisible(newSelection)
             parent.text = textView.string
             highlight(textView)
         }

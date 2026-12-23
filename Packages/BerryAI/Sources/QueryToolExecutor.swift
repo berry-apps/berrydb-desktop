@@ -236,7 +236,7 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// real ones; defaults keep the DB-only tools working without a UI.
     private let readActiveTab: () -> ActiveTabSnapshot?
     private let readOpenTabs: () -> OpenTabsSnapshot?
-    private let activeTabStatements: (String) -> [String]
+    private let activeTabStatements: (String) throws -> [String]
     private let createDebugTab: (String, String?) -> Void
  /// follow-up: opens a diagram directly in its own zoomable tab
     /// same underlying action as the inline chat block's "Open in Tab"
@@ -330,7 +330,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         onPropose: @escaping (String, String?) -> Void,
         readActiveTab: @escaping () -> ActiveTabSnapshot? = { nil },
         readOpenTabs: @escaping () -> OpenTabsSnapshot? = { nil },
-        activeTabStatements: @escaping (String) -> [String] = { _ in [] },
+        activeTabStatements: @escaping (String) throws -> [String] = { _ in [] },
         createDebugTab: @escaping (String, String?) -> Void = { _, _ in },
         openMermaidTab: @escaping (String, String?) -> Void = { _, _ in },
         executeStatement:
@@ -851,7 +851,12 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// no shortcut past approval, and stop at the first denial or error.
     private func runTabStatements(which: String?, lease: AIExecutionLease) async -> ToolOutcome {
         let mode = which ?? "all"
-        let statements = activeTabStatements(mode)
+        let statements: [String]
+        do {
+            statements = try activeTabStatements(mode)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
         guard !statements.isEmpty else {
             return .failed("No statements found for run mode '\(mode)'")
         }
@@ -915,7 +920,12 @@ public final class QueryToolExecutor: AIToolExecutor {
         guard let session, session.capabilities.explain else {
             return .failed("EXPLAIN is not available for this connection")
         }
-        let statements = activeTabStatements("cursor")
+        let statements: [String]
+        do {
+            statements = try activeTabStatements("cursor")
+        } catch {
+            return .failed(error.localizedDescription)
+        }
         guard let sql = statements.first, !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .failed("No statement under the cursor to explain")
         }

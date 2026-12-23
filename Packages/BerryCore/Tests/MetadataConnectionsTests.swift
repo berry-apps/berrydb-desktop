@@ -299,6 +299,26 @@ struct MetadataConnectionsTests {
         #expect(await script.closes == 0)
     }
 
+    /// The setting bounds the wait for a lock and not how long a statement
+    /// runs, so the connection does not count as one with a timeout. A
+    /// server that refuses it keeps its connection.
+    @Test(arguments: [false, true])
+    func sqlServerCatalogReadsBoundTheirLockWait(refused: Bool) async throws {
+        let setting = "SET LOCK_TIMEOUT 15000"
+        let script = Script(rejecting: refused ? [setting] : [])
+        let session = await Self.session(driver: .sqlserver, script: script)
+        let pool = Self.pool()
+        defer { Task { await pool.closeAll() } }
+
+        let connection = try await pool.connection(for: session)
+        _ = try await pool.connection(for: session)
+
+        #expect(await script.executed == [setting])
+        #expect(await pool.timeoutApplied(sessionID: session.id) == false)
+        for try await _ in connection.execute("SELECT 1") {}
+        #expect(await script.closes == 0)
+    }
+
     // MARK: - Fixtures
 
     /// A pool whose driver lookup is the scripted driver, so these tests never

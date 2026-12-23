@@ -3185,9 +3185,7 @@ public final class WorkspaceViewModel {
         }
         if !transaction.autoCommit {
             Task {
-                if await transaction.beginIfNeeded(session: session) {
-                    document.run(mode, on: session)
-                }
+                await document.run(mode, on: session, within: transaction)
             }
         } else {
             document.run(mode, on: session)
@@ -3533,7 +3531,8 @@ public final class WorkspaceViewModel {
 
     /// Statements for the AI `run_tab_statements`/`explain_query` tools, mapping
  /// the tool's "all"/"selection"/"cursor" onto `EditorDocument.RunMode`.
-    public func activeEditorStatements(for which: String) -> [String] {
+    /// Throws when the text cannot be cut into statements.
+    public func activeEditorStatements(for which: String) throws -> [String] {
         switch activeTab {
         case .editor(let document):
             let mode: EditorDocument.RunMode
@@ -3542,7 +3541,7 @@ public final class WorkspaceViewModel {
             case "cursor": mode = .current(selection: nil)
             default: mode = .all
             }
-            return document.statements(for: mode)
+            return try document.statements(for: mode, driver: session?.config.driver)
         case .mongoShell(let state):
             let text = state.text.trimmingCharacters(in: .whitespacesAndNewlines)
             return text.isEmpty ? [] : [text]

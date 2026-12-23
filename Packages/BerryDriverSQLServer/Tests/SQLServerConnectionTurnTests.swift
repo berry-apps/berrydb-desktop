@@ -117,25 +117,122 @@ struct SQLServerConnectionTurnTests {
         #expect(alive == true)
     }
 
-    /// A statement that fails after sending its column metadata. Against
-    /// SQL Server 2022 in the Docker suite, `SELECT 1/0` sends its column
-    /// metadata before the divide-by-zero error, and FreeTDS 1.6.5 then
-    /// reports the statement as complete, so the error never reaches the
-    /// caller. Raising it needs the error severity kept per statement, which
-    /// this connection does not track yet. The connection must still be
-    /// usable afterwards either way.
-    @Test func failedStatementInBatchLeavesConnectionUsable() async throws {
+    /// Statements that fail after sending their column metadata, as SQL
+    /// Server 2022 does for a value that cannot be converted. FreeTDS 1.6.5
+    /// then reports the statement as complete. The rows sent before the error
+    /// arrive, the error follows them, and the connection stays usable.
+    @Test(arguments: [
+        ("SELECT CONVERT(int, v) AS n FROM (VALUES ('x'), ('1')) AS t(v); SELECT 2", []),
+        ("SELECT CONVERT(int, v) AS n FROM (VALUES ('1'), ('x')) AS t(v)", [BerryValue.int(1)]),
+        ("SELECT CONVERT(int, v) AS n FROM (VALUES ('1'), ('x')) AS t(v); SELECT 2", [BerryValue.int(1)]),
+    ])
+    func anErrorAfterTheColumnsIsReported(batch: String, sent: [BerryValue]) async throws {
         let connection = try await openConnection()
         defer { Task { await connection.close() } }
 
-        await withKnownIssue("an error that follows column metadata is reported as a complete statement") {
-            await #expect(throws: DriverError.self) {
-                _ = try await firstColumn(of: connection.execute("SELECT 1/0; SELECT 2"))
+        var columns: [[String]] = []
+        var values: [BerryValue] = []
+        var failure: (any Error)?
+        do {
+            for try await event in connection.execute(batch) {
+                if case .columns(let metas) = event { columns.append(metas.map(\.name)) }
+                if case .rows(let rows) = event { values += rows.compactMap(\.first) }
             }
+        } catch {
+            failure = error
         }
+        #expect(columns == [["n"]])
+        #expect(values == sent)
+        #expect(failure?.localizedDescription.contains("Conversion failed") == true, "\(String(describing: failure))")
 
         let after = try await firstColumn(of: connection.execute("SELECT 42"))
         #expect(after == [.int(42)])
+    }
+
+    /// The catalog reads go through `queryAll`, where a short result would
+    /// look like a table or a schema that is gone.
+    @Test func queryAllReportsAnErrorAfterTheFirstRows() async throws {
+        let connection = try await openConnection()
+        defer { Task { await connection.close() } }
+
+        await #expect(throws: DriverError.self) {
+            _ = try await connection.queryAll("SELECT CONVERT(int, v) AS n FROM (VALUES ('1'), ('x')) AS t(v)")
+        }
+        #expect(try await connection.queryAll("SELECT 43") == [[.int(43)]])
+        #expect(await connection.ping())
+    }
+
+    /// A procedure can raise an error above severity 10 and carry on. The
+    /// call fails with that error, after the rows sent before it.
+    @Test(arguments: [
+        ("EXEC sp_executesql N'RAISERROR(''raised'', 16, 1); SELECT 1 AS n'", [BerryValue.int(1)]),
+        ("EXEC sp_executesql N'SELECT 1 AS n; RAISERROR(''raised'', 16, 1); SELECT 2 AS n'", [BerryValue.int(1)]),
+        ("EXEC sp_executesql N'SELECT 1 AS n; RAISERROR(''raised'', 16, 1)'", [BerryValue.int(1)]),
+    ])
+    func aProcedureThatRaisesAnErrorAndCarriesOnFails(batch: String, sent: [BerryValue]) async throws {
+        let connection = try await openConnection()
+        defer { Task { await connection.close() } }
+
+        var values: [BerryValue] = []
+        var failure: (any Error)?
+        do {
+            for try await event in connection.execute(batch) {
+                if case .rows(let rows) = event { values += rows.compactMap(\.first) }
+            }
+        } catch {
+            failure = error
+        }
+        #expect(values == sent)
+        #expect(failure?.localizedDescription.contains("raised") == true, "\(String(describing: failure))")
+        #expect(try await connection.queryAll("SELECT 43") == [[.int(43)]])
+    }
+
+    /// The server keeps an error that a CATCH block handles to itself, also
+    /// when the failed statement had sent its columns.
+    @Test func anErrorCaughtOnTheServerDoesNotFailTheBatch() async throws {
+        let connection = try await openConnection()
+        defer { Task { await connection.close() } }
+
+        let batch = """
+        BEGIN TRY SELECT CONVERT(int, v) AS n FROM (VALUES ('1'), ('x')) AS t(v) END TRY
+        BEGIN CATCH SELECT 2 AS n END CATCH
+        """
+        #expect(try await firstColumn(of: connection.execute(batch)) == [.int(1), .int(2)])
+    }
+
+    /// Messages of severity 10 and below are not errors
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-error-severities).
+    /// A division by zero is one of them on this connection: DB-Library logs
+    /// in with ANSI_WARNINGS and ARITHABORT off, and the server then answers
+    /// NULL with a warning
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-arithabort-transact-sql).
+    @Test(arguments: [
+        ("SELECT 1 AS n; RAISERROR('a notice', 9, 1)", BerryValue.int(1)),
+        ("SELECT SUM(v) AS n FROM (VALUES (1), (NULL)) AS t(v)", BerryValue.int(1)),
+        ("SELECT 1/0 AS n", BerryValue.null),
+        ("SELECT CONVERT(tinyint, 300) AS n", BerryValue.null),
+    ])
+    func aNoticeDoesNotFailAStatement(batch: String, value: BerryValue) async throws {
+        let connection = try await openConnection()
+        defer { Task { await connection.close() } }
+
+        #expect(try await firstColumn(of: connection.execute(batch)) == [value])
+        #expect(try await firstColumn(of: connection.execute("RAISERROR('a notice', 9, 1); \(batch)")) == [value])
+        #expect(try await connection.queryAll(batch) == [[value]])
+    }
+
+    /// The server skips the row and only says so. It goes through `execute`
+    /// alone, because `queryAll` returns the batch's first result, which has
+    /// no columns here.
+    @Test func anIgnoredDuplicateKeyDoesNotFailTheInsert() async throws {
+        let connection = try await openConnection()
+        defer { Task { await connection.close() } }
+
+        let batch = """
+        SET NOCOUNT ON; DECLARE @t TABLE (n int PRIMARY KEY WITH (IGNORE_DUP_KEY = ON));
+        INSERT @t VALUES (1), (1); SELECT n FROM @t
+        """
+        #expect(try await firstColumn(of: connection.execute(batch)) == [.int(1)])
     }
 
     /// Batches whose failing statement sends no column metadata first, so

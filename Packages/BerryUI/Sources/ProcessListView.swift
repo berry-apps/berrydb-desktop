@@ -197,6 +197,7 @@ enum ProcessListText {
         case .monitor: L("BerryDB (monitor)")
         case .plan: L("BerryDB (query plans)")
         case .aiReadOnly: L("BerryDB (AI, read-only)")
+        case .privilegeCheck: L("BerryDB (privilege check)")
         case .mcpRelay: L("BerryDB (MCP)")
         case .mcpHelper: L("BerryDB MCP helper, by application name")
         }

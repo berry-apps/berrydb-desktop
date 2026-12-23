@@ -1,14 +1,15 @@
+import BerryDriverKit
 import Foundation
 
-/// Splits an SQL script into statements (run statement at cursor /
-/// selection / whole file). Understands enough lexical structure to never
-/// split inside: 'strings' (with '' escape), "quoted identifiers",
-/// `backtick identifiers`, $$ dollar-quoted bodies $$ (incl. $tag$…$tag$),
-/// -- line comments and /* block comments */.
+/// Cuts the text of an editor into the statements to send, for a run of all
+/// of it, of the selection or of the statement at the caret. The drivers run
+/// one statement per execute, and a T-SQL batch as one.
 ///
-/// This is intentionally lexical, not a parser — the network drivers run one
-/// statement per execute, and this is the seam
-/// that feeds them.
+/// `SQLScriptSplitter` reads the text by the rules that also restore a file,
+/// so a routine or a trigger is one statement, and a `GO` or `DELIMITER` line
+/// ends statements without being one. Where those rules cannot tell the end
+/// of a body, or the text asks for what only a command line client does, an
+/// `SQLStreamError` says so and nothing after that place is a statement.
 public enum StatementSplitter {
     public struct Statement: Equatable, Sendable {
         public let sql: String
@@ -16,122 +17,185 @@ public enum StatementSplitter {
         public let range: NSRange
     }
 
-    public static func split(_ script: String) -> [Statement] {
-        var statements: [Statement] = []
-        let chars = Array(script.utf16)
-        let scalars = Array(script.unicodeScalars)
-        // Work on unicode scalars for logic, track utf16 offsets for ranges.
-        var i = 0
-        var statementStart = 0
-        var utf16Offset = 0
-        var statementStartUTF16 = 0
-
-        func utf16Width(_ scalar: Unicode.Scalar) -> Int {
-            scalar.value > 0xFFFF ? 2 : 1
-        }
-
-        func appendStatement(endScalar: Int, endUTF16: Int) {
-            let slice = String(String.UnicodeScalarView(scalars[statementStart..<endScalar]))
-            let trimmed = slice.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                // Tighten the range to the trimmed statement.
-                let leading = String(slice.prefix(while: { $0.isWhitespace || $0.isNewline })).utf16.count
-                let trailing = String(slice.reversed().prefix(while: { $0.isWhitespace || $0.isNewline })).utf16.count
-                statements.append(Statement(
-                    sql: trimmed,
-                    range: NSRange(
-                        location: statementStartUTF16 + leading,
-                        length: (endUTF16 - statementStartUTF16) - leading - trailing
-                    )
-                ))
-            }
-            statementStart = endScalar
-            statementStartUTF16 = endUTF16
-        }
-
-        func peek(_ offset: Int) -> Unicode.Scalar? {
-            i + offset < scalars.count ? scalars[i + offset] : nil
-        }
-
-        while i < scalars.count {
-            let c = scalars[i]
-            switch c {
-            case "'", "\"", "`":
-                // Quoted region: scan to the matching close; '' escapes inside '.
-                let quote = c
-                utf16Offset += utf16Width(c); i += 1
-                while i < scalars.count {
-                    let q = scalars[i]
-                    utf16Offset += utf16Width(q); i += 1
-                    if q == quote {
-                        if quote == "'" && peek(0) == "'" {
-                            utf16Offset += 1; i += 1   // escaped ''
-                        } else {
-                            break
-                        }
-                    }
-                }
-            case "-" where peek(1) == "-":
-                while i < scalars.count, scalars[i] != "\n" {
-                    utf16Offset += utf16Width(scalars[i]); i += 1
-                }
-            case "/" where peek(1) == "*":
-                utf16Offset += 2; i += 2
-                while i < scalars.count {
-                    if scalars[i] == "*" && peek(1) == "/" {
-                        utf16Offset += 2; i += 2
-                        break
-                    }
-                    utf16Offset += utf16Width(scalars[i]); i += 1
-                }
-            case "$":
-                // Dollar-quoting: $tag$ … $tag$ (Postgres). Find the opener tag.
-                var j = i + 1
-                while j < scalars.count,
-                      scalars[j] == "_" || CharacterSet.alphanumerics.contains(scalars[j]) {
-                    j += 1
-                }
-                if j < scalars.count, scalars[j] == "$" {
-                    let tag = scalars[i...j]
-                    let tagLength = tag.count
-                    // Advance past opener.
-                    for k in i...j { utf16Offset += utf16Width(scalars[k]) }
-                    i = j + 1
-                    // Scan for the identical closer.
-                    while i < scalars.count {
-                        if scalars[i] == "$", i + tagLength <= scalars.count,
-                           Array(scalars[i..<(i + tagLength)]) == Array(tag) {
-                            for k in i..<(i + tagLength) { utf16Offset += utf16Width(scalars[k]) }
-                            i += tagLength
-                            break
-                        }
-                        utf16Offset += utf16Width(scalars[i]); i += 1
-                    }
-                } else {
-                    utf16Offset += utf16Width(c); i += 1
-                }
-            case ";":
-                appendStatement(endScalar: i, endUTF16: utf16Offset)
-                // Skip the semicolon itself.
-                utf16Offset += 1; i += 1
-                statementStart = i
-                statementStartUTF16 = utf16Offset
-            default:
-                utf16Offset += utf16Width(c); i += 1
-            }
-        }
-        appendStatement(endScalar: scalars.count, endUTF16: utf16Offset)
-        _ = chars
-        return statements
+    /// The statements of `script`. With no `driver`, by the rules the
+    /// engines without a script format of their own share.
+    public static func split(_ script: String, driver: DriverID? = nil) throws -> [Statement] {
+        try Reading(script, driver: driver).allStatements()
     }
 
- /// Statement containing the cursor (⌘↩). Falls back to the last
-    /// statement before the cursor when the cursor sits between statements.
-    public static func statement(at utf16Cursor: Int, in script: String) -> Statement? {
-        let all = split(script)
-        if let hit = all.first(where: { NSLocationInRange(utf16Cursor, $0.range) || utf16Cursor == $0.range.upperBound }) {
-            return hit
+    /// The statements of the part of `script` in `selection`. The part is
+    /// read by itself, so a selected piece of a body runs as it is; only the
+    /// delimiter that a line above it chose still counts.
+    public static func split(selection: NSRange, of script: String, driver: DriverID?) throws -> [Statement] {
+        let text = script as NSString
+        let part = text.substring(with: selection)
+        let before = text.substring(to: selection.location)
+        let line = before.utf8.reduce(1) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
+        let plain = Reading(part, driver: driver, firstLine: line)
+        guard driver == .mysql, let delimiter = delimiter(after: before) else { return try plain.allStatements() }
+        let marked = Reading(part, driver: driver, firstLine: line, delimiter: delimiter)
+        if marked.hasReadOtherDelimiter { return try marked.allStatements() }
+        if case .unmarkedBody? = plain.refusal { return try marked.allStatements() }
+        return try plain.allStatements()
+    }
+
+    /// The statement at the cursor. Falls back to the last statement before
+    /// the cursor when it sits between statements. Throws when the cursor is
+    /// past the place up to which the script can be cut. Statements that a
+    /// run sends together, because one needs a variable of another, are taken
+    /// one by one here.
+    public static func statement(at utf16Cursor: Int, in script: String, driver: DriverID? = nil) throws -> Statement? {
+        let reading = Reading(script, driver: driver, isForCaret: true)
+        if let refusal = reading.refusal {
+            let end = min(reading.statements.last?.range.upperBound ?? 0, utf16Cursor)
+            let passed = (script as NSString).substring(with: NSRange(location: end, length: utf16Cursor - end))
+            let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ";"))
+            if reading.statements.isEmpty || !passed.trimmingCharacters(in: separators).isEmpty { throw refusal }
         }
-        return all.last(where: { $0.range.upperBound <= utf16Cursor }) ?? all.first
+        return statement(at: utf16Cursor, among: reading.statements)
+    }
+
+    /// The statement being typed at the cursor, for completion: inside the
+    /// body of a routine, the statement of the body. Reads no further than
+    /// the cursor needs, since this runs while the user types.
+    static func statementBeingTyped(at utf16Cursor: Int, in script: String, driver: DriverID?) -> Statement? {
+        let bytes = Data(script.utf8)
+        var splitter = SQLScriptSplitter(
+            editorText: syntax(for: driver), isTyping: true, backslashEscapes: driver == .mysql
+        )
+        // In UTF-8 the cursor is at least as far as in UTF-16.
+        let chunkLength = 1 << 16
+        var read: [SQLStreamStatement] = []
+        var offset = 0
+        do {
+            while offset < bytes.count {
+                let end = min(offset + chunkLength, bytes.count)
+                try splitter.feed(bytes[offset..<end], into: &read)
+                offset = end
+                guard let last = read.last, sourceRange(of: last).upperBound >= utf16Cursor else { continue }
+                let statements = located(read, in: bytes)
+                if statements.last.map({ $0.range.upperBound >= utf16Cursor }) == true {
+                    return statement(at: utf16Cursor, among: statements)
+                }
+            }
+            try splitter.finish(into: &read)
+        } catch {
+            // A client command that is not typed to its end.
+        }
+        return statement(at: utf16Cursor, among: located(read, in: bytes))
+    }
+
+    private static func statement(at utf16Cursor: Int, among all: [Statement]) -> Statement? {
+        all.first { NSLocationInRange(utf16Cursor, $0.range) || utf16Cursor == $0.range.upperBound }
+            ?? all.last { $0.range.upperBound <= utf16Cursor } ?? all.first
+    }
+
+    // MARK: Reading
+
+    private struct Reading {
+        private(set) var statements: [Statement]
+        /// Why the text after the last of `statements` is not cut.
+        private(set) var refusal: SQLStreamError?
+        private(set) var hasReadOtherDelimiter: Bool
+
+        init(
+            _ script: String, driver: DriverID?, isForCaret: Bool = false, firstLine: Int = 1,
+            delimiter: [UInt8] = [UInt8(ascii: ";")]
+        ) {
+            let bytes = Data(script.utf8)
+            func read(backslashEscapes: Bool) -> (Reading, endsInsideString: Bool) {
+                var splitter = SQLScriptSplitter(
+                    editorText: syntax(for: driver), isForCaret: isForCaret, backslashEscapes: backslashEscapes,
+                    delimiter: delimiter, firstLine: firstLine
+                )
+                var found: [SQLStreamStatement] = []
+                var refusal: SQLStreamError?
+                do {
+                    try splitter.feed(bytes, into: &found)
+                    try splitter.finish(into: &found)
+                } catch {
+                    refusal = error as? SQLStreamError ?? .unfinishedStatement(lineNumber: firstLine)
+                }
+                let reading = Reading(
+                    statements: located(found, in: bytes), refusal: refusal,
+                    hasReadOtherDelimiter: splitter.hasReadOtherDelimiter
+                )
+                return (reading, splitter.endedInsideString)
+            }
+            let (reading, endsInsideString) = read(backslashEscapes: driver == .mysql)
+            self = reading
+            // `SELECT 'C:\'; SELECT 2` is written for a MySQL session under
+            // NO_BACKSLASH_ESCAPES. Its mode is not known here, but by the
+            // default one the text has a string without an end.
+            guard driver == .mysql, endsInsideString, bytes.contains(UInt8(ascii: "\\")) else { return }
+            let (other, isStillInside) = read(backslashEscapes: false)
+            if !isStillInside { self = other }
+        }
+
+        private init(statements: [Statement], refusal: SQLStreamError?, hasReadOtherDelimiter: Bool) {
+            self.statements = statements
+            self.refusal = refusal
+            self.hasReadOtherDelimiter = hasReadOtherDelimiter
+        }
+
+        func allStatements() throws -> [Statement] {
+            if let refusal { throw refusal }
+            return statements
+        }
+    }
+
+    private static func syntax(for driver: DriverID?) -> SQLStreamReader.Syntax {
+        driver.map(SQLStreamReader.Syntax.init(driver:)) ?? .standard
+    }
+
+    /// The delimiter in force after `script`, nil when it is `;`.
+    private static func delimiter(after script: String) -> [UInt8]? {
+        var splitter = SQLScriptSplitter(editorText: .mysql, isTyping: true)
+        var read: [SQLStreamStatement] = []
+        do {
+            try splitter.feed(Data(script.utf8), into: &read)
+            try splitter.finish(into: &read)
+        } catch {
+            // The last delimiter that could be read counts.
+        }
+        return splitter.delimiter == [UInt8(ascii: ";")] ? nil : splitter.delimiter
+    }
+
+    /// Where a statement stands in the UTF-8 text, the comments before it
+    /// included.
+    private static func sourceRange(of statement: SQLStreamStatement) -> Range<Int> {
+        (statement.commentOffset ?? statement.byteOffset)..<(statement.byteOffset + statement.sql.utf8.count)
+    }
+
+    /// `read` with the comments before each statement, and with its place in
+    /// UTF-16, counted in one pass over the text.
+    private static func located(_ read: [SQLStreamStatement], in bytes: Data) -> [Statement] {
+        bytes.withUnsafeBytes { bytes in
+            var statements: [Statement] = []
+            statements.reserveCapacity(read.count)
+            var position = 0, utf16Position = 0
+            func advance(to end: Int) -> Int {
+                for byte in bytes[position..<end] {
+                    // A character starts at any byte but a continuation, and
+                    // takes two units when it has four bytes.
+                    if byte & 0xC0 != 0x80 { utf16Position += byte >= 0xF0 ? 2 : 1 }
+                }
+                position = end
+                return utf16Position
+            }
+            for statement in read {
+                var range = sourceRange(of: statement)
+                var sql = statement.commentOffset == nil ? statement.sql : String(decoding: bytes[range], as: UTF8.self)
+                if let last = bytes[range].last, last >= 0x80 {
+                    let trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)
+                    range = range.lowerBound..<(range.lowerBound + trimmed.utf8.count)
+                    sql = trimmed
+                }
+                let start = advance(to: range.lowerBound)
+                let end = advance(to: range.upperBound)
+                statements.append(Statement(sql: sql, range: NSRange(location: start, length: end - start)))
+            }
+            return statements
+        }
     }
 }

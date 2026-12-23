@@ -73,6 +73,8 @@ public final class EditorDocument: Identifiable {
     public private(set) var results: [EditorResult] = []
     public var selectedResultID: EditorResult.ID?
     public private(set) var isRunning = false
+    /// How many runs sent nothing because the text could not be cut.
+    private(set) var refusals = 0
     /// Whether what runs is a plan, which is usually made on another
     /// connection than the session's own.
     private(set) var isExplaining = false
@@ -89,6 +91,9 @@ public final class EditorDocument: Identifiable {
     /// pretty-print in place — the view owns the caret/selection, so formatting
     /// there keeps the cursor where it was instead of resetting it.
     public var formatRequestID: Int = 0
+    /// Why the last Format left the text as it was. Shown above the editor
+    /// until the text changes, another Format works or it is closed.
+    var formatRefusal: SQLFormatter.Refusal?
  /// One-shot ⌘/ trigger: the editor view toggles line comments on
     /// the current selection when this changes.
     public var commentToggleRequestID: Int = 0
@@ -155,7 +160,30 @@ public final class EditorDocument: Identifiable {
         _ mode: RunMode, on session: Session,
         presenter: (any WritePrompter)? = QueryService.writePrompter, onCompleted: (() -> Void)? = nil
     ) {
-        runStatements(statements(for: mode), on: session, autoLimit: autoLimit, presenter: presenter, onCompleted: onCompleted)
+        do {
+            let statements = try statements(for: mode, driver: session.config.driver)
+            runStatements(statements, on: session, autoLimit: autoLimit, presenter: presenter, onCompleted: onCompleted)
+        } catch {
+            show(error, on: session, origin: .run)
+        }
+    }
+
+    /// `run(_:on:presenter:onCompleted:)` inside `transaction`, which opens
+    /// one first when it is in manual mode. A text that sends nothing opens
+    /// none: its locks and its snapshot would stay until a Commit or Rollback
+    /// for a run that did not happen.
+    func run(
+        _ mode: RunMode, on session: Session, within transaction: TransactionController,
+        presenter: (any WritePrompter)? = QueryService.writePrompter, onCompleted: (() -> Void)? = nil
+    ) async {
+        guard !isRunning else { return }
+        do {
+            let statements = try statements(for: mode, driver: session.config.driver)
+            guard !statements.isEmpty, await transaction.beginIfNeeded(session: session), !Task.isCancelled else { return }
+            runStatements(statements, on: session, autoLimit: autoLimit, presenter: presenter, onCompleted: onCompleted)
+        } catch {
+            show(error, on: session, origin: .run)
+        }
     }
 
     /// The plan the server estimates for the statement at the cursor; its
@@ -170,8 +198,15 @@ public final class EditorDocument: Identifiable {
         on session: Session, through router: PlanRouter? = nil,
         presenter: (any WritePrompter)? = QueryService.writePrompter
     ) {
-        guard !isRunning, session.capabilities.explain,
-              let statement = statements(for: .current(selection: nil)).first else { return }
+        guard !isRunning, session.capabilities.explain else { return }
+        let statement: String
+        do {
+            guard let atCaret = try statements(for: .current(selection: nil), driver: session.config.driver).first else { return }
+            statement = atCaret
+        } catch {
+            show(error, on: session, origin: .plan)
+            return
+        }
         startRun()
         isExplaining = true
 
@@ -227,6 +262,30 @@ public final class EditorDocument: Identifiable {
         selectedResultID = result.id
         buffer.consume(events)
         await buffer.waitUntilFinished()
+    }
+
+    /// Shows why nothing was sent, where the result would be. The result
+    /// names the line the reason is about.
+    private func show(_ refusal: any Error, on session: Session, origin: EditorResult.Origin) {
+        guard !isRunning else { return }
+        startRun()
+        refusals += 1
+        let buffer = ResultBuffer()
+        let result = EditorResult(
+            sql: refusedLine(of: refusal), buffer: buffer, origin: origin, sessionID: session.id, rowLimit: nil
+        )
+        results.append(result)
+        selectedResultID = result.id
+        buffer.consume(AsyncThrowingStream { $0.finish(throwing: refusal) })
+        isRunning = false
+    }
+
+    private func refusedLine(of refusal: any Error) -> String {
+        let lines = text.components(separatedBy: "\n")
+        guard let number = (refusal as? ScriptRefusal)?.lineNumber, lines.indices.contains(number - 1) else {
+            return String(text.prefix(200))
+        }
+        return lines[number - 1].trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// A plan as the events of a result, so that a tab shows it running and
@@ -350,19 +409,21 @@ public final class EditorDocument: Identifiable {
 
     /// Internal (not private) so WorkspaceViewModel can reuse this exact
  /// selection/cursor logic for the AI run_tab_statements tool.
-    func statements(for mode: RunMode) -> [String] {
-        switch mode {
-        case .all:
-            return StatementSplitter.split(text).map(\.sql)
-        case .current(let selection):
-            if let selection, selection.length > 0 {
-                let selected = (text as NSString).substring(with: selection)
-                return StatementSplitter.split(selected).map(\.sql)
+    /// The text is read by the rules of `driver`. Throws a `ScriptRefusal`
+    /// when these cannot tell where a statement ends.
+    func statements(for mode: RunMode, driver: DriverID?) throws -> [String] {
+        do {
+            switch mode {
+            case .all:
+                return try StatementSplitter.split(text, driver: driver).map(\.sql)
+            case .current(let selection):
+                if let selection, selection.length > 0 {
+                    return try StatementSplitter.split(selection: selection, of: text, driver: driver).map(\.sql)
+                }
+                return try StatementSplitter.statement(at: cursorLocation, in: text, driver: driver).map { [$0.sql] } ?? []
             }
-            if let statement = StatementSplitter.statement(at: cursorLocation, in: text) {
-                return [statement.sql]
-            }
-            return []
+        } catch let reason as SQLStreamError {
+            throw ScriptRefusal(reason: reason, driver: driver)
         }
     }
 }

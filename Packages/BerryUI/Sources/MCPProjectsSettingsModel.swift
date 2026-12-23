@@ -556,7 +556,9 @@ public final class MCPProjectsSettingsModel: ObservableObject {
     /// Secrets are read off the main actor, as the workspace reads them
     /// before connecting: `SecItemCopyMatching` blocks its calling thread
     /// (https://developer.apple.com/documentation/security/secitemcopymatching(_:_:)).
-    nonisolated static func livePrivilegeChecker(_ profile: ConnectionProfile) async throws -> [String] {
+    nonisolated static func livePrivilegeChecker(
+        _ profile: ConnectionProfile, manager: ConnectionManager = ConnectionManager()
+    ) async throws -> [String] {
         guard let driver = profile.driver else {
             throw DriverError.unsupported("Driver \(profile.driverID) is not registered")
         }
@@ -586,10 +588,11 @@ public final class MCPProjectsSettingsModel: ObservableObject {
             jumpHostSecrets: SSHJumpHostSecret.decode(jumpHostSecrets)
         )
         let isProduction = profile.envColor == "production"
-        let manager = ConnectionManager()
         return try await withOwnConnection(
             open: {
-                try await manager.open(config, profileID: profileID, isProduction: isProduction, recordHistory: false)
+                try await manager.open(
+                    config, profileID: profileID, isProduction: isProduction, recordHistory: false, role: .privilegeCheck
+                )
             },
             close: { await manager.close($0.id) },
             { try await MCPPrivilegeCheck.findings(on: $0.connection, driver: driver) }

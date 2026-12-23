@@ -204,6 +204,39 @@ struct ProcessMonitorPostgresTests {
         )
     }
 
+    /// The main connection is listed under its name, also after the driver
+    /// has connected again to change database, and a privilege check under
+    /// another.
+    @Test func theMainConnectionIsNamedOnPostgres() async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let setup = try await ProcessMonitorScenario.open(try #require(TestServer.postgres), driver: .postgres)
+        let name = "SELECT application_name FROM pg_stat_activity WHERE pid = pg_backend_pid()"
+        var failure: (any Error)?
+        do {
+            let main = setup.session.connection
+            #expect(try await ProcessMonitorScenario.rows(main.execute(name)) == [[.text("BerryDB")]])
+            let mainID = try ProcessMonitorScenario.sessionID(of: main)
+            let listing = try await ProcessMonitorScenario.listing(of: setup) { listing in
+                listing.sessions.contains { $0.id == mainID }
+            }
+            let listed = try #require(listing.sessions.first { $0.id == mainID })
+            #expect(listed.application == "BerryDB")
+            #expect(listed.ownRole == .main)
+
+            try await main.setDatabase("postgres")
+            #expect(try await ProcessMonitorScenario.rows(main.execute(name)) == [[.text("BerryDB")]])
+
+            let check = try await setup.manager.open(setup.config, role: .privilegeCheck)
+            let checked = try? await ProcessMonitorScenario.rows(check.connection.execute(name))
+            await setup.manager.close(check.id)
+            #expect(checked == [[.text("BerryDB privilege check")]])
+        } catch {
+            failure = error
+        }
+        await setup.close()
+        if let failure { throw failure }
+    }
+
     /// The monitor's session carries its name and a statement timeout, and
     /// the catalog connection its own name.
     @Test func theMonitorSessionIsNamedAndBounded() async throws {
@@ -344,6 +377,80 @@ struct ProcessMonitorSQLServerTests {
             failure = error
         }
         await setup.close()
+        if let failure { throw failure }
+    }
+
+    /// Another session's uncommitted DDL keeps its locks on the catalog's
+    /// rows, and by default SQL Server waits for a lock without limit
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-lock-timeout-transact-sql).
+    /// The reads are those of a harvest. In a database of its own, so that no
+    /// other test's reads wait for these locks.
+    @Test func aCatalogReadGivesUpOnALockedTable() async throws {
+        DriverRegistry.register(SQLServerDriver.self)
+        let server = try #require(TestServer.sqlServer)
+        let database = "berry_lock_\(UUID().uuidString.prefix(8))"
+        let admin = try await SQLServerDriver().connect(Self.config(server))
+        var failure: (any Error)?
+        do {
+            _ = try await ProcessMonitorScenario.rows(admin.execute("CREATE DATABASE \(database)"))
+            try await Self.readALockedTable(Self.config(server).withDatabase(database))
+        } catch {
+            failure = error
+        }
+        _ = try? await ProcessMonitorScenario.rows(
+            admin.execute("ALTER DATABASE \(database) SET SINGLE_USER WITH ROLLBACK IMMEDIATE")
+        )
+        _ = try? await ProcessMonitorScenario.rows(admin.execute("DROP DATABASE IF EXISTS \(database)"))
+        await admin.close()
+        if let failure { throw failure }
+    }
+
+    private static func readALockedTable(_ config: ConnectionConfig) async throws {
+        let table = TableRef(database: "dbo", name: "held")
+        let manager = ConnectionManager(), catalog = MetadataConnections()
+        let session = try await manager.open(config)
+        let holder = try await SQLServerDriver().connect(config)
+        var failure: (any Error)?
+        do {
+            for statement in ["CREATE TABLE dbo.held (id int)", "BEGIN TRANSACTION", "ALTER TABLE dbo.held ADD note int"] {
+                _ = try await ProcessMonitorScenario.rows(holder.execute(statement))
+            }
+            let introspector = try await catalog.connection(for: session).introspector
+            // Lets the reads through when nothing bounds them: the driver
+            // cannot end a call that waits.
+            let release = Task {
+                try await Task.sleep(nanoseconds: 40_000_000_000)
+                _ = try await ProcessMonitorScenario.rows(holder.execute("ROLLBACK"))
+            }
+            let started = ContinuousClock.now
+            var refusal: (any Error)?
+            do {
+                _ = try await introspector.schemaVersionToken(scope: .allUserSchemas)
+                _ = try await introspector.objectSummaries(scope: .allUserSchemas)
+                _ = try await introspector.tableDetails([table])
+            } catch {
+                refusal = error
+            }
+            let waited = ContinuousClock.now - started
+            release.cancel()
+            _ = await release.result
+
+            let error = try #require(refusal, "the reads ended after \(waited), with the lock gone")
+            // The message of error 1222 on a login whose language is English.
+            #expect(error.localizedDescription.contains("Lock request time out period exceeded"), "\(error)")
+            #expect(waited > .seconds(14) && waited < .seconds(35), "\(waited)")
+
+            // The next pass opens another connection and reads the table.
+            _ = try await ProcessMonitorScenario.rows(holder.execute("ROLLBACK"))
+            await catalog.discard(sessionID: session.id)
+            let details = try await catalog.connection(for: session).introspector.tableDetails([table])
+            #expect(details.first?.columns.map(\.name) == ["id"])
+        } catch {
+            failure = error
+        }
+        await holder.close()
+        await catalog.closeAll()
+        await manager.close(session.id)
         if let failure { throw failure }
     }
 }

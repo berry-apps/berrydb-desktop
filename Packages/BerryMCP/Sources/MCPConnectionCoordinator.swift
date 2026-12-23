@@ -65,13 +65,7 @@ public struct MCPConnectionFactories: Sendable {
                 throw MCPConnectionCoordinatorError.wrongDriverFamily(profile.driverID)
             }
             let endpoint = try await openTunnel(profile.config)
-            let connection: any DriverConnection
-            do {
-                connection = try await driver.init().connect(endpoint.config.withApplicationName(OwnServerSessions.mcpApplicationName))
-            } catch {
-                await endpoint.close()
-                throw error
-            }
+            let connection = try await Self.open(profile, at: endpoint, with: driver)
             let lifecycle = MCPConnectionLifecycle(
                 cancel: { connection.cancelCurrentQuery() },
                 closeConnection: { await connection.close() },
@@ -88,26 +82,12 @@ public struct MCPConnectionFactories: Sendable {
                 throw MCPConnectionCoordinatorError.wrongDriverFamily(profile.driverID)
             }
             let endpoint = try await openTunnel(profile.config)
-            let connection: any DriverConnection
-            do {
-                connection = try await driver.init().connect(endpoint.config.withApplicationName(OwnServerSessions.mcpApplicationName))
-            } catch {
-                await endpoint.close()
-                throw error
-            }
+            let connection = try await Self.open(profile, at: endpoint, with: driver)
             let lifecycle = MCPConnectionLifecycle(
                 cancel: { connection.cancelCurrentQuery() },
                 closeConnection: { await connection.close() },
                 closeTunnel: endpoint.close
             )
-            // Inside the app this lets the Processes view mark the relay's
-            // session as the app's own. In the helper process nothing reads
-            // the registry, and the app knows the session by its name.
-            if let identifying = connection as? any ServerSessionIdentifying {
-                await OwnServerSessions.shared.register(
-                    identifying, role: .mcpRelay, sessionID: nil, profileID: profile.id
-                )
-            }
             do {
                 try await enforceSQLReadOnly(profile, connection)
                 return MCPSQLSession(connection: connection, recordsHistory: false, lifecycle: lifecycle, profile: profile)
@@ -115,6 +95,25 @@ public struct MCPConnectionFactories: Sendable {
                 try? await lifecycle.close()
                 throw error
             }
+        }
+    }
+
+    /// Connects to `endpoint` and closes it when that fails. The connection
+    /// belongs to no app session, only to its profile. Inside the app that
+    /// lets the Processes view mark the relay's session as the app's own. In
+    /// the helper process nothing reads the registry, and the app knows the
+    /// session by its name.
+    private static func open(
+        _ profile: MCPConnectionProfile, at endpoint: MCPTunnelEndpoint, with driver: any DatabaseDriver.Type
+    ) async throws -> any DriverConnection {
+        do {
+            return try await OwnConnection.open(
+                endpoint.config, named: OwnServerSessions.mcpApplicationName, role: .mcpRelay,
+                sessionID: nil, profileID: profile.id, driver: driver
+            )
+        } catch {
+            await endpoint.close()
+            throw error
         }
     }
 

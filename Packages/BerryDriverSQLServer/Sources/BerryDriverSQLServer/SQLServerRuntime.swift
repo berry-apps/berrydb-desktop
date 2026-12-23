@@ -143,6 +143,17 @@ final class SQLServerErrorBox: @unchecked Sendable {
     /// The noted messages each connection was sent since `clearNotes`.
     private var notes: [UInt: Set<Note>] = [:]
 
+    /// The first error the server sent each registered connection since the
+    /// last `clear(dbproc:)`. DB-Library reports a statement that fails after
+    /// its column metadata as complete, so this is all that tells such a
+    /// result from a whole one. Not part of `Slot`, which a later message
+    /// replaces.
+    private var serverErrors: [UInt: String] = [:]
+
+    func takeServerError(dbproc: OpaquePointer) -> String? {
+        lock.withLock { serverErrors.removeValue(forKey: UInt(bitPattern: dbproc)) }
+    }
+
     func clearLogin() {
         lock.withLock { login = Slot() }
     }
@@ -159,6 +170,7 @@ final class SQLServerErrorBox: @unchecked Sendable {
             perConnection[UInt(bitPattern: dbproc)] = Slot()
             notes.removeValue(forKey: UInt(bitPattern: dbproc))
             ended.remove(UInt(bitPattern: dbproc))
+            serverErrors.removeValue(forKey: UInt(bitPattern: dbproc))
         }
     }
 
@@ -170,6 +182,7 @@ final class SQLServerErrorBox: @unchecked Sendable {
             perConnection.removeValue(forKey: UInt(bitPattern: dbproc))
             notes.removeValue(forKey: UInt(bitPattern: dbproc))
             ended.remove(UInt(bitPattern: dbproc))
+            serverErrors.removeValue(forKey: UInt(bitPattern: dbproc))
         }
     }
 
@@ -184,6 +197,9 @@ final class SQLServerErrorBox: @unchecked Sendable {
         guard let dbproc else { return }
         lock.withLock {
             guard perConnection[UInt(bitPattern: dbproc)] != nil else { return }
+            if severity > 10, serverErrors[UInt(bitPattern: dbproc)] == nil {
+                serverErrors[UInt(bitPattern: dbproc)] = message
+            }
             if severity >= 20 { ended.insert(UInt(bitPattern: dbproc)) }
             if let note = Note(rawValue: number) { notes[UInt(bitPattern: dbproc), default: []].insert(note) }
         }
@@ -239,6 +255,7 @@ final class SQLServerErrorBox: @unchecked Sendable {
 
     func clear(dbproc: OpaquePointer) {
         _ = take(dbproc: dbproc)
+        _ = takeServerError(dbproc: dbproc)
     }
 }
 
