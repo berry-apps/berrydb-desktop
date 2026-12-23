@@ -281,7 +281,6 @@
 "ref column" = "cột tham chiếu";
 "ON DELETE" = "ON DELETE";
 "ON UPDATE" = "ON UPDATE";
-"Create Table" = "Tạo bảng";
 
 /* SQL export */
 "Export SQL…" = "Xuất SQL…";
@@ -657,7 +656,6 @@
 "Show Plan Tree" = "Xem cây thực thi";
 "Edit Table…" = "Sửa bảng…";
 "Edit Table" = "Sửa bảng";
-"Apply Changes" = "Áp dụng thay đổi";
 "Delete column \"%@\" and its data" = "Xoá cột \"%@\" cùng dữ liệu của nó";
 "Undo This Edit" = "Hoàn tác thay đổi này";
 "This database has no statements for changing a table." = "Database này không có câu lệnh nào để sửa bảng.";
@@ -1281,3 +1279,5 @@
 "NULL: %@" = "NULL: %@";
 "DEFAULT: %@" = "DEFAULT: %@";
 "Not set: %@" = "Chưa đặt: %@";
+"Notices" = "Lưu ý";
+"No notices for these edits." = "Không có lưu ý nào cho các chỉnh sửa này.";

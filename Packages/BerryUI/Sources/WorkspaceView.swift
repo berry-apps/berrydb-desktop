@@ -2619,13 +2619,13 @@ public struct WorkspaceView: View {
             toolTabView(kind, groupID: groupID)
         case .alterTable(let original):
  // ALTER designer as a tab: prefilled from the live
-            // table, preview shows the diff, apply runs the single SQL path.
+            // table; the review sheet shows the diff's statements and runs them.
             TableDesignerSheet(
-                preview: { edited in
-                    viewModel.alterStatements(original: original, edited: edited)
+                review: { edited, onApplied in
+                    viewModel.reviewAlteration(original: original, edited: edited, onApplied: onApplied)
                 },
-                onApply: { edited in
-                    await viewModel.applyAlteration(original: original, edited: edited)
+                hasStatements: { edited in
+                    !viewModel.plannedAlteration(original: original, edited: edited).isEmpty
                 },
                 onClose: {
                     viewModel.closeTab(id: WorkspaceTab.alterTable(original).id, inGroup: groupID)
@@ -2633,9 +2633,6 @@ public struct WorkspaceView: View {
                 editingExisting: original,
                 alterReview: { edited in
                     viewModel.alterReview(original: original, edited: edited)
-                },
-                alterWarnings: { edited in
-                    viewModel.alterWarnings(original: original, edited: edited)
                 },
                 migrationPreview: { edited in
                     await viewModel.migrationPreview(editing: edited)
@@ -2733,8 +2730,7 @@ public struct WorkspaceView: View {
             )
         case .newTable:
             TableDesignerSheet(
-                preview: { design in viewModel.designPreview(design) },
-                onApply: { design in await viewModel.applyTableDesign(design) },
+                review: { design, onApplied in viewModel.reviewNewTable(design, onApplied: onApplied) },
                 onClose: close,
                 alterReview: { _ in AlterationReview() },
                 tableNames: viewModel.relationalTableNames,

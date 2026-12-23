@@ -72,11 +72,11 @@ public struct DetachedTabWindow: View {
             .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .alterTable(let original):
             TableDesignerSheet(
-                preview: { edited in
-                    viewModel.alterStatements(original: original, edited: edited)
+                review: { edited, onApplied in
+                    viewModel.reviewAlteration(original: original, edited: edited, onApplied: onApplied)
                 },
-                onApply: { edited in
-                    await viewModel.applyAlteration(original: original, edited: edited)
+                hasStatements: { edited in
+                    !viewModel.plannedAlteration(original: original, edited: edited).isEmpty
                 },
                 onClose: {
                     viewModel.closeDetachedTab(WorkspaceTab.alterTable(original).id)
@@ -84,9 +84,6 @@ public struct DetachedTabWindow: View {
                 editingExisting: original,
                 alterReview: { edited in
                     viewModel.alterReview(original: original, edited: edited)
-                },
-                alterWarnings: { edited in
-                    viewModel.alterWarnings(original: original, edited: edited)
                 },
                 migrationPreview: { edited in
                     await viewModel.migrationPreview(editing: edited)

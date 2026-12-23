@@ -281,7 +281,6 @@
 "ref column" = "ref column";
 "ON DELETE" = "ON DELETE";
 "ON UPDATE" = "ON UPDATE";
-"Create Table" = "Create Table";
 
 /* SQL export */
 "Export SQL…" = "Export SQL…";
@@ -657,7 +656,6 @@
 "Show Plan Tree" = "Show Plan Tree";
 "Edit Table…" = "Edit Table…";
 "Edit Table" = "Edit Table";
-"Apply Changes" = "Apply Changes";
 "Delete column \"%@\" and its data" = "Delete column \"%@\" and its data";
 "Undo This Edit" = "Undo This Edit";
 "This database has no statements for changing a table." = "This database has no statements for changing a table.";
@@ -1281,3 +1279,5 @@
 "NULL: %@" = "NULL: %@";
 "DEFAULT: %@" = "DEFAULT: %@";
 "Not set: %@" = "Not set: %@";
+"Notices" = "Notices";
+"No notices for these edits." = "No notices for these edits.";
