@@ -278,3 +278,59 @@ struct MySQLExplainServerTests {
         }
     }
 }
+
+/// What MySQL and MariaDB do with an executable comment they skip
+/// (https://dev.mysql.com/doc/refman/8.4/en/comments.html,
+/// https://mariadb.com/kb/en/comment-syntax/): the statement behind it runs,
+/// so production has to be asked about it.
+@Suite("Skipped comments on MySQL", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
+struct MySQLSkippedCommentServerTests {
+    @Test(arguments: TestServer.mysqlFamily)
+    func productionIsAskedAboutTheStatementTheServerRuns(server: TestServer) async throws {
+        try await ExplainFixture.with(server, driver: MySQLDriver.self) { fixture in
+            let table = fixture.name
+            let update = "UPDATE \(table) SET hits = hits + 1 WHERE id = 1"
+            let isMariaDB = try await fixture.rows("SELECT VERSION()").first?.contains("MariaDB") == true
+            // The server that reads `SHOW UPDATE …` refuses it.
+            func runsOnMariaDB(_ sql: String) -> ExplainCase { isMariaDB ? .runs(sql) : .refused(sql) }
+            func runsOnMySQL(_ sql: String) -> ExplainCase { isMariaDB ? .refused(sql) : .runs(sql) }
+
+            let cases: [ExplainCase] = [
+                .runs("/*!999999 SHOW */ \(update)"),
+                .runs("/*!999999 SELECT hits FROM */ \(update)"),
+                .runs("/*!999999 WITH c AS (SELECT 1) SELECT * FROM */ \(update)"),
+                .runs("/*!999999 (SELECT 1) UNION */ \(update)"),
+                .runs("/*!999999 SHOW */ DROP TABLE \(table)_copy"),
+                .runs("/*!999999 SELECT ' */ \(update) -- ' */"),
+                .runs("/*!999999 SHOW /* a */ TABLES */ \(update)"),
+                // The `/*` in the string nests for the server.
+                .runs("/*!999999 SHOW '/*' */ SELECT ' */ \(update) -- '"),
+                .runs("/*!999999 SELECT 1 FROM */ /*!50100 \(update) */"),
+                .runs("\(update) /*!999999 AND hits = -1 */"),
+                runsOnMariaDB("/*!80000 SHOW */ \(update)"),
+                runsOnMariaDB("/*!80000 SHOW */ DROP TABLE \(table)_copy"),
+                runsOnMySQL("/*M!100100 SHOW */ \(update)"),
+                .refused("UPD/*!999999 a */ATE \(table) SET hits = 5"),
+                .plans("SELECT /*!999999 id, */ hits FROM \(table)"),
+                .plans("SELECT /*!80000 id, */ hits FROM \(table) /*M!100100 WHERE id = 1 */"),
+                .plans("/*!40101 SHOW */ TABLES"),
+                .plans("SHOW /*!999999 a */ TABLES"),
+            ]
+            var failure: (any Error)?
+            do {
+                try await fixture.check(cases, state: {
+                    try await fixture.rows("""
+                        SELECT hits, (SELECT COUNT(*) FROM information_schema.TABLES \
+                        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '\(table)_copy') FROM \(table)
+                        """)
+                }, reset: {
+                    try await fixture.rows("CREATE TABLE IF NOT EXISTS \(table)_copy (id INT)")
+                })
+            } catch {
+                failure = error
+            }
+            _ = try? await fixture.rows("DROP TABLE IF EXISTS \(table)_copy")
+            if let failure { throw failure }
+        }
+    }
+}

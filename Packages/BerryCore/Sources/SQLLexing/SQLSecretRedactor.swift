@@ -76,15 +76,25 @@ public enum SQLSecretRedactor {
 
     private static func secrets(in text: String, driver: DriverID?) -> Secrets {
         guard mentionsPassword(text) else { return Secrets() }
-        let lexed = SQLLexer.lex(text, driver: driver)
+        let (readings, areProven) = SQLLexer.readings(text, driver: driver)
         var steps = 0
-        if SQLStatementClassifier.isAmbiguous(lexed, driver: driver, steps: &steps) {
+        if !areProven || readings.contains(where: { SQLStatementClassifier.isAmbiguous($0, driver: driver, steps: &steps) }) {
             let found = UnlexedSecretScanner.secrets(in: Array(text.utf8))
             return Secrets(ranges: found.ranges.map { indices($0, in: text) }, endIsUncertain: found.endIsUncertain)
         }
         var found = Secrets()
-        for statement in lexed.statements {
-            found.append(secrets(in: text, tokens: statement.tokens.map { SQLStatementClassifier.Token($0, in: text) }))
+        for statement in readings.flatMap(\.statements) {
+            found.append(secrets(in: text, tokens: statement.tokens.compactMap { token in
+                // The opener of an executable comment stands between the
+                // word that introduces a password and the password.
+                if case .executableComment = token.kind { return nil }
+                return SQLStatementClassifier.Token(token, in: text)
+            }))
+        }
+        if readings.count > 1 {
+            // Two readings can see one password, or end it differently.
+            found.ranges = UnlexedSecretScanner.union(found.ranges, [])
+            found.endIsUncertain = !found.ranges.isEmpty
         }
         return found
     }
@@ -360,10 +370,10 @@ private struct SecretWords {
 }
 
 /// Finds passwords in text the lexer cannot read one way: a backslash before
-/// a quote, which ends the literal or not by a server setting, or a quote
-/// that never closes. It looks for the words that introduce a password
-/// everywhere, inside quotes and comments too, since what looks quoted may
-/// not be.
+/// a quote, which ends the literal or not by a server setting, a quote that
+/// never closes, or a MySQL comment that a server may end elsewhere. It
+/// looks for the words that introduce a password everywhere, inside quotes
+/// and comments too, since what looks quoted may not be.
 private struct UnlexedSecretScanner {
     private let text: [UInt8]
     /// Whether a backslash escapes the character after it.
@@ -397,8 +407,8 @@ private struct UnlexedSecretScanner {
         self.backslashEscapes = backslashEscapes
     }
 
-    private static func union(_ first: [Range<Int>], _ second: [Range<Int>]) -> [Range<Int>] {
-        var merged: [Range<Int>] = []
+    static func union<Bound>(_ first: [Range<Bound>], _ second: [Range<Bound>]) -> [Range<Bound>] {
+        var merged: [Range<Bound>] = []
         for range in (first + second).sorted(by: { ($0.lowerBound, $0.upperBound) < ($1.lowerBound, $1.upperBound) }) {
             if let last = merged.last, range.lowerBound <= last.upperBound {
                 merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
@@ -471,6 +481,9 @@ private struct UnlexedSecretScanner {
                 if !range.isEmpty { found.append(range) }
                 position = after
                 next = afterBlanks(after)
+                // The end of the executable comment that held the literal.
+                // A server that skips the comment reads the one behind it.
+                if text[next...].starts(with: Self.commentEnd) { next = afterBlanks(next + Self.commentEnd.count) }
                 // A quote that touches the literal is not another literal:
                 // it ends the string that holds this one.
                 guard next > after else { break }
@@ -493,8 +506,32 @@ private struct UnlexedSecretScanner {
         return open < text.count && text[open] == UInt8(ascii: "(") ? afterBlanks(open + 1) : nil
     }
 
+    private static let commentEnd = Array("*/".utf8)
+
+    /// The offset of the literal that the text of an executable comment of
+    /// MySQL or MariaDB begins with, nil when the comment at `start` is not
+    /// one or begins with anything else.
+    private func literalOpening(commentAt start: Int) -> Int? {
+        func skip(_ bytes: Set<UInt8>, from index: Int) -> Int { text[index...].firstIndex { !bytes.contains($0) } ?? text.count }
+        let bang = start + 2 < text.count && text[start + 2] == UInt8(ascii: "M") ? start + 3 : start + 2
+        guard bang < text.count, text[bang] == UInt8(ascii: "!") else { return nil }
+        let opening = skip(Self.blanks, from: skip(Self.digits, from: bang + 1))
+        var scanner = self
+        scanner.position = opening
+        let word = scanner.readWord()
+        if word.hasPrefix("0X") { return opening }
+        guard word.isEmpty || SecretWords.isLiteralPrefix(word) else { return nil }
+        let quote = skip(Self.blanks, from: scanner.position)
+        guard quote < text.count, Self.isQuote(text[quote]) || text[quote] == UInt8(ascii: "\\") else { return nil }
+        return opening
+    }
+
+    private static let digits = Set("0123456789".utf8)
+    private static let blanks: Set<UInt8> = [0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20]
+
     /// The first offset from `start` on that is neither a blank nor inside a
-    /// comment.
+    /// comment, or where the literal starts that an executable comment
+    /// begins with.
     private func afterBlanks(_ start: Int) -> Int {
         var index = start
         while index < text.count {
@@ -505,6 +542,7 @@ private struct UnlexedSecretScanner {
             case UInt8(ascii: "-") where following == UInt8(ascii: "-"), UInt8(ascii: "#"):
                 while index < text.count, text[index] != 0x0A { index += 1 }
             case UInt8(ascii: "/") where following == UInt8(ascii: "*"):
+                if let literal = literalOpening(commentAt: index) { return literal }
                 index += 2
                 while index < text.count, !text[index...].starts(with: [UInt8(ascii: "*"), UInt8(ascii: "/")]) { index += 1 }
                 index = min(index + 2, text.count)
