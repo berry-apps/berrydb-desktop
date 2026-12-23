@@ -126,9 +126,11 @@ public struct PlanRouter: Sendable {
         if state.isHiddenFromOtherConnections || tracker.hasChangedSettings(sessionID: session.id) {
             return .ownConnection
         }
-        // Also a request that plans nothing or that the write gate asks
-        // about, such as an ANALYZE typed in front of the statement.
         let driver = session.config.driver
+        // An ANALYZE typed in front of the statement. The write gate reads
+        // that as the statement alone, so it lets a SELECT through.
+        if Self.mayRunStatement(steps.plan, driver: driver) { return .ownConnection }
+        // A request that plans nothing or that the write gate asks about.
         guard DangerGuard.classify(steps.plan, driver: driver).allSatisfy({ $0.effect == .read }) else {
             return .ownConnection
         }
@@ -144,6 +146,10 @@ public struct PlanRouter: Sendable {
 
     /// For a request that makes the session answer with plans.
     private func placeOfSwitching(_ session: Session) throws -> Place {
+        // An import or edits of the app's own, whose transaction the user
+        // cannot end. The session's connection makes the plan after it, and
+        // what the session holds is looked at then.
+        if tracker.openTransactionOrigin(for: session.id) == .scope { return .ownConnection }
         try QueryService.refuseStateHeld(in: tracker, sessionID: session.id)
         // A setting such as FORCEPLAN or a login changed with EXECUTE AS can
         // change the plan, and is not on another connection.
@@ -160,7 +166,17 @@ public struct PlanRouter: Sendable {
     /// (https://www.sqlite.org/inmemorydb.html).
     static func isPrivateDatabase(_ path: String?) -> Bool {
         guard let path, !path.isEmpty else { return true }
-        return path == ":memory:" || path.hasPrefix("file::memory:") || path.contains("mode=memory")
+        if path == ":memory:" { return true }
+        return path.hasPrefix("file::memory:") || path.contains("mode=memory")
+    }
+
+    /// Whether the options after the EXPLAIN that `plan` begins with can make
+    /// the server run the statement behind them.
+    static func mayRunStatement(_ plan: String, driver: DriverID) -> Bool {
+        guard let tokens = SQLLexer.lex(plan, driver: driver).statements.first?.tokens else { return true }
+        return SQLExplainPrefix(
+            tokens.map { SQLStatementClassifier.Token($0, in: plan) }, after: 0, in: plan
+        ).mayRun
     }
 
     /// Whether MySQL or MariaDB is asked for the plan of a write, which they

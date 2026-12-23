@@ -176,6 +176,18 @@ struct PlanRouterTests {
         #expect(try place("PRAGMA foreign_keys = ON", on: sqlite) == .ownConnection)
     }
 
+    /// The write gate reads these as reads, but the server runs the
+    /// statement: on a read-only connection within a minute only, and on the
+    /// other one with nothing that keeps it from writing.
+    @Test(arguments: [
+        (DriverID.postgres, "ANALYZE SELECT 1"), (.postgres, "(ANALYZE, BUFFERS) SELECT 1"),
+        (.mysql, "ANALYZE SELECT * FROM t"), (.mysql, "ANALYZE SELECT * FROM t FOR UPDATE"),
+    ])
+    func aRequestThatRunsAReadStaysOnTheSessionsConnection(driver: DriverID, text: String) async throws {
+        let session = await PlanScript().session(driver, on: recorded(driver))
+        #expect(try place(text, on: session) == .ownConnection)
+    }
+
     /// Another connection would open another, empty database.
     @Test(arguments: [nil, "", ":memory:", "file::memory:?cache=shared", "file:x?mode=memory"])
     func aDatabaseInMemoryIsPlannedWhereItIs(path: String?) async throws {
@@ -295,6 +307,37 @@ struct PlanRouterTests {
         }
     }
 
+    /// An import in another tab. Its transaction is not one the user could
+    /// commit first, so the plan waits for its end.
+    @Test func aTransactionOfTheAppsOwnIsWaitedForAndNotRefused() async throws {
+        let importing = ROGate()
+        let server = ReportedTransaction()
+        let main = SwitchedPlanConnection(database: "shop", hold: { sql in
+            await server.hears(sql)
+            if sql.contains("INSERT") { await importing.pass() }
+        })
+        await server.speaks(for: main)
+        let session = await PlanScript().session(.sqlserver, on: main)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let scope = Task {
+            let options = TransactionScope.Options(recordHistory: false, work: .csvImport)
+            _ = try await TransactionScope.run(on: session, options: options) { runner -> (Bool, TransactionScope.End) in
+                try await runner.run("INSERT INTO t VALUES (1)")
+                return (true, .commit)
+            }
+        }
+        await importing.waitUntilReached()
+        #expect(SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+
+        let plan = Task { try await capture("SELECT 1", on: session, through: router()) }
+        try await until { session.gate.queuedCount == 1 }
+        await importing.open()
+
+        #expect(try await plan.value.rows == [[.text(SwitchedPlanConnection.planXML)]])
+        try await scope.value
+        #expect(main.batches.suffix(3) == [Self.on, "SELECT 1", Self.off])
+    }
+
     @Test func aChangedSettingKeepsThePlanOnTheSessionsConnection() async throws {
         let main = SwitchedPlanConnection(database: "shop")
         let script = PlanScript()
@@ -330,5 +373,17 @@ struct PlanRouterTests {
         #expect(script.connections[0].isClosed)
         try await run("SELECT 2", on: session)
         #expect(main.batches == ["SELECT 2"])
+    }
+}
+
+/// Lets a scripted connection report the transaction that a server would.
+private actor ReportedTransaction {
+    private var connection: SwitchedPlanConnection?
+
+    func speaks(for connection: SwitchedPlanConnection) { self.connection = connection }
+
+    func hears(_ sql: String) {
+        if sql.hasPrefix("BEGIN") { connection?.reportTransactionState(.open) }
+        if sql.hasPrefix("COMMIT") { connection?.reportTransactionState(.none) }
     }
 }
