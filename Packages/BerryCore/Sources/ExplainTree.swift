@@ -33,6 +33,41 @@ extension PlanNode {
     }
 }
 
+extension PlanNode {
+    /// The nodes that a plan is stored as, for `jsonString(of:)`. Every
+    /// answer that holds text gives some, so a stored plan is not always a
+    /// tree:
+    /// - the tree, where `ExplainTreeParser` reads one;
+    /// - one node with the whole document for SQL Server;
+    /// - one node per line for an answer of one column, such as a PostgreSQL
+    ///   plan of a single operator, with the line's indentation;
+    /// - one node per row for an answer of several, such as MySQL's `EXPLAIN`,
+    ///   written `column: value, …` without the columns that are NULL.
+    ///
+    /// Nil when the server sent no text.
+    package static func kept(from plan: RawPlan) -> [PlanNode]? {
+        let texts: [String]
+        if plan.format == .sqlServerShowplanXML {
+            texts = plan.rows.first?.first?.displayString.map { [$0] } ?? []
+        } else if let tree = ExplainTreeParser.parse(columns: plan.columns, rows: plan.rows) {
+            return tree
+        } else if plan.columns.count == 1 {
+            texts = plan.rows
+                .compactMap { $0.first?.displayString }
+                .flatMap { $0.split(whereSeparator: \.isNewline).map(String.init) }
+                .filter { !$0.allSatisfy(\.isWhitespace) }
+        } else {
+            texts = plan.rows.map { row in
+                zip(plan.columns, row)
+                    .compactMap { column, value in value.displayString.map { "\(column.name): \($0)" } }
+                    .joined(separator: ", ")
+            }
+        }
+        guard !texts.isEmpty else { return nil }
+        return texts.enumerated().map { PlanNode(id: $0.offset + 1, text: $0.element) }
+    }
+}
+
 /// Turns EXPLAIN output rows into a plan tree. Two shapes are
 /// recognized; anything else falls back to the flat grid:
 /// - SQLite `EXPLAIN QUERY PLAN`: id/parent/…/detail columns.

@@ -29,10 +29,9 @@ struct EditorTabView: View {
     var onDatabaseMayHaveChanged: (() -> Void)?
     var availableProfiles: [ConnectionProfile] = []
     var onAttachProfile: ((ConnectionProfile) -> Void)?
-    /// Saves a Query Replay snapshot from a result's statement, the time its
-    /// run took in milliseconds and where its rows came from, and reports
-    /// whether a snapshot was stored.
-    var onSaveQueryReplay: ((String, Double, EditorResult.Origin) async -> ReplaySaveOutcome)?
+    /// Saves a Query Replay snapshot of a result and reports whether one was
+    /// stored.
+    var onSaveQueryReplay: EditorDocument.ReplaySave?
 
  /// Label mode for the exec cluster — shared app-wide setting.
     @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
@@ -475,8 +474,9 @@ struct EditorTabView: View {
                         onClose: { showVisualize = false }
                     )
                 }
-                if let onSaveQueryReplay, result.offersSaveForReplay, let stats = result.buffer.stats {
+                if let onSaveQueryReplay, result.offersSaveForReplay {
                     let feedback = replayFeedback(for: result)
+                    let isSaving = document.savingForReplay.contains(result.id)
                     if let message = feedback?.message {
                         Label(message, systemImage: "exclamationmark.triangle")
                             .font(.caption)
@@ -488,9 +488,8 @@ struct EditorTabView: View {
                     }
                     Button {
                         Task {
-                            let outcome = await onSaveQueryReplay(
-                                result.sql, Self.milliseconds(stats.duration), result.origin
-                            )
+                            guard let outcome = await document.saveForReplay(result, through: onSaveQueryReplay)
+                            else { return }
                             let latest = ReplaySaveFeedback(outcome)
                             replayAttempt = ReplayAttempt(resultID: result.id, feedback: latest)
                             justSavedReplay = latest.showsCheckmark
@@ -500,20 +499,22 @@ struct EditorTabView: View {
                             justSavedReplay = false
                         }
                     } label: {
-                        Image(systemName: justSavedReplay && feedback?.showsCheckmark == true
-                            ? "checkmark" : "clock.badge.checkmark")
+                        // The save waits for a plan, up to
+                        // `ReplayPlanCapture.bound`.
+                        if isSaving {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: justSavedReplay && feedback?.showsCheckmark == true
+                                ? "checkmark" : "clock.badge.checkmark")
+                        }
                     }
                     .buttonStyle(.iconAction)
-                    .help(replayHelp(feedback))
+                    .disabled(isSaving)
+                    .help(feedback?.help ?? ReplaySaveFeedback.defaultHelp)
                     .accessibilityLabel(L("Save for Replay"))
                 }
             }
         }
-    }
-
-    private static func milliseconds(_ duration: Duration) -> Double {
-        Double(duration.components.seconds) * 1000
-            + Double(duration.components.attoseconds) / 1e15
     }
 
     private struct ReplayAttempt {
@@ -523,23 +524,6 @@ struct EditorTabView: View {
 
     private func replayFeedback(for result: EditorResult) -> ReplaySaveFeedback? {
         replayAttempt?.resultID == result.id ? replayAttempt?.feedback : nil
-    }
-
-    /// Tooltip of the "Save for Replay" button: why the last attempt on this
-    /// result stored nothing, or how the stored run compares with the
-    /// previous snapshot of the same query, or else what the button does.
-    private func replayHelp(_ feedback: ReplaySaveFeedback?) -> String {
-        if let message = feedback?.message { return message }
-        guard let replayComparison = feedback?.comparison else {
-            return L("Save this run for later comparison")
-        }
-        let laterMS = Int(replayComparison.later.durationMS.rounded())
-        let earlierMS = Int(replayComparison.earlier.durationMS.rounded())
-        guard let percent = replayComparison.percentChange else {
-            return "\(laterMS)ms (\(L("was")) \(earlierMS)ms)"
-        }
-        let direction = replayComparison.improved ? L("faster") : L("slower")
-        return "\(laterMS)ms (\(L("was")) \(earlierMS)ms, \(Int(abs(percent).rounded()))% \(direction))"
     }
 
     @ViewBuilder

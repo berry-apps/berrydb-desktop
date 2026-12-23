@@ -82,9 +82,50 @@ struct PlanCaptureServerTests {
                     let own = try await QueryService.capturePlan(steps, on: session)
                     #expect(!plan.rows.isEmpty, "\(sql)")
                     #expect(plan.columns.map(\.name) == own.columns.map(\.name), "\(sql)")
+                    let background = try await router.captureInBackground(steps, on: session)
+                    #expect(background.columns.map(\.name) == own.columns.map(\.name), "\(sql)")
                 }
                 let pools = await (router.readOnly.cachedSessionCount, router.plain.cachedSessionCount)
                 #expect(pools == (1, session.config.driver == .mysql ? 1 : 0))
+                #expect(try await rows("SELECT id FROM \(table)", on: session) == [[.int(1)]])
+            } catch {
+                failure = error
+            }
+            await router.closeAll()
+            if let failure { throw failure }
+        }
+    }
+
+    /// The plan stored with a saved run. MySQL measures a read and MariaDB,
+    /// which has no `EXPLAIN ANALYZE`, forecasts it. Neither plans a write on
+    /// a connection that cannot write.
+    @Test(arguments: TestServer.mysqlFamily)
+    func asidePlansReadsAndWrites(server: TestServer) async throws {
+        try await withSession(on: server) { session, table in
+            let router = PlanRouter()
+            var failure: (any Error)?
+            do {
+                let isMariaDB = try await rows("SELECT VERSION()", on: session)
+                    .first?.first?.displayString?.contains("MariaDB") == true
+                let (plan, kind) = try await router.captureAside(
+                    of: "SELECT * FROM \(table)", rowLimit: 5, mayMeasure: true, on: session
+                )
+                #expect(kind == (isMariaDB ? .estimated : .actual))
+                #expect(plan.format == (isMariaDB ? .mysqlTable : .mysqlTree))
+                let nodes = try #require(PlanNode.kept(from: plan))
+                let json = try #require(PlanNode.jsonString(of: nodes))
+                #expect(json.contains(table))
+                #expect(json.contains("actual time") == !isMariaDB)
+
+                for write in [
+                    "INSERT INTO \(table) VALUES (3)", "UPDATE \(table) SET id = 2", "DELETE FROM \(table)",
+                    "SELECT * FROM \(table) FOR UPDATE",
+                ] {
+                    await #expect(throws: SidePlanRefused.statement, "\(write)") {
+                        _ = try await router.captureAside(of: write, rowLimit: nil, mayMeasure: true, on: session)
+                    }
+                }
+                #expect(await router.plain.cachedSessionCount == 0)
                 #expect(try await rows("SELECT id FROM \(table)", on: session) == [[.int(1)]])
             } catch {
                 failure = error

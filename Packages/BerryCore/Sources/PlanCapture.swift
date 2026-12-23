@@ -1,9 +1,9 @@
 import BerryDriverKit
 import Foundation
 
-/// The one way to ask a server for a query plan. The editor comes through
-/// here by way of `PlanRouter`, which chooses the connection; the assistant
-/// and the background analyzer call `capturePlan` themselves.
+/// The one way to ask a server for a query plan. The editor and the
+/// background analyzer come through here by way of `PlanRouter`, which
+/// chooses the connection; the assistant calls `capturePlan` itself.
 extension QueryService {
     /// The batches that ask for the plan of `statement`, checked as
     /// `capturePlan` checks them, so that a caller can refuse before it asks
@@ -68,18 +68,21 @@ extension QueryService {
     /// `session`, in `database` when one is given. That connection holds
     /// nothing of the user's, so the session's state is not looked at here
     /// and its turn not taken; `PlanRouter` has decided that the plan is the
-    /// same there.
+    /// same there. The connection can write, so a plan that runs the
+    /// statement is refused.
     ///
     /// Throws `PlanConnectionUnavailable`, before anything of the request is
     /// sent, when the connection cannot be brought to `database`, as after a
     /// rename.
     static func capturePlan(
         _ steps: PlanSteps, of session: Session, onSide connection: any DriverConnection, database: String?,
-        authorization: WriteAuthorization?
+        authorization: WriteAuthorization?, isBackground: Bool = false
     ) async throws -> RawPlan {
         guard steps.switchesSession else {
+            guard steps.kind == .estimated else { throw PlanRequestRefused.wouldRunTheStatement }
             return try await capturePlan(
-                steps, on: session, via: { connection.execute($0) }, authorization: authorization
+                steps, on: session, via: { connection.execute($0) }, authorization: authorization,
+                isBackground: isBackground
             )
         }
         guard session.capabilities.explain, steps.kind == .estimated, let capturing = connection as? any PlanCapturing

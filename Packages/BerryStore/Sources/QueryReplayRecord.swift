@@ -1,6 +1,14 @@
 import Foundation
 import GRDB
 
+/// Whether a stored plan was measured while the statement ran or is the
+/// planner's forecast. The raw values are stored, so they must not change;
+/// `PlanKind` of the plan requests is a type of its own for that reason.
+public enum ReplayPlanKind: String, Codable, Sendable {
+    case actual
+    case estimated
+}
+
 /// A user-saved execution snapshot of one query, for comparing runs over time
 /// e.g. "420ms yesterday, 63ms today,
 /// what changed?" (plan-wise, not just wall-clock). Distinct from
@@ -14,17 +22,24 @@ public struct QueryReplaySnapshotRecord: Codable, Sendable, Equatable, Fetchable
     public var sql: String
     public var ts: Date
     public var durationMS: Double
-    /// A plan tree as JSON, in the shape of `PlanNode.jsonString(of:)`. Nil
-    /// in every snapshot saved now: a save sends the database nothing, so it
-    /// has no plan to store. Older snapshots may hold the `EXPLAIN ANALYZE`
-    /// plan that a save used to capture by running the statement again.
+    /// The plan as JSON, in the shape of `PlanNode.jsonString(of:)`: a tree
+    /// where the engine's answer reads as one, otherwise one node per row or
+    /// line of it, and one node with the whole XML document for SQL Server.
+    /// Nil when the save got no plan.
     public var planJSON: String?
+    /// Which kind of plan `planJSON` is, set whenever a save stores one. Nil
+    /// beside a plan is a snapshot from before the kind was recorded: a
+    /// measured plan on PostgreSQL and MySQL, a forecast on SQLite and
+    /// libSQL. The snapshot does not name its engine, so the kind stays
+    /// unknown.
+    public var planKind: ReplayPlanKind?
 
     public static let databaseTableName = "query_replay"
 
     public init(
         id: UUID = UUID(), profileID: UUID, queryHash: String, sql: String, ts: Date,
-        durationMS: Double, planJSON: String? = nil
+        durationMS: Double, planJSON: String? = nil,
+        planKind: ReplayPlanKind? = nil
     ) {
         self.id = id
         self.profileID = profileID
@@ -33,6 +48,7 @@ public struct QueryReplaySnapshotRecord: Codable, Sendable, Equatable, Fetchable
         self.ts = ts
         self.durationMS = durationMS
         self.planJSON = planJSON
+        self.planKind = planKind
     }
 }
 

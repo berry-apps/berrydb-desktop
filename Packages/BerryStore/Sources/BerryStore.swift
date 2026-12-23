@@ -1166,6 +1166,15 @@ public final class BerryStore: Sendable {
                 t.add(column: "mongoAppName", .text)
             }
         }
+        migrator.registerMigration("v42-query-replay-plan-kind") { db in
+            // `ReplayPlanKind` of `planJSON`. Existing plans keep NULL: some
+            // were measured and some are forecasts, depending on the engine,
+            // and the profile that would tell may have been changed or
+            // deleted since.
+            try db.alter(table: "query_replay") { t in
+                t.add(column: "planKind", .text)
+            }
+        }
         return migrator
     }
 
@@ -1932,7 +1941,7 @@ public final class BerryStore: Sendable {
     /// pagination on `(startedAt, id)` so the UI can page a large history and
  /// search the whole table, not just a client-side slice.
     public func history(
-        profileID: UUID?,
+        for scope: HistoryScope,
         search: String? = nil,
         beforeStartedAt: Date? = nil,
         beforeID: UUID? = nil,
@@ -1940,8 +1949,10 @@ public final class BerryStore: Sendable {
     ) throws -> [QueryHistoryEntry] {
         try read { db in
             var request = QueryHistoryEntry.all()
-            if let profileID {
-                request = request.filter(Column("profileID") == profileID)
+            switch scope {
+            case .profile(let profileID): request = request.filter(Column("profileID") == profileID)
+            case .unprofiled: request = request.filter(Column("profileID") == nil)
+            case .all: break
             }
             if let search, !search.isEmpty {
                 // Escape LIKE wildcards so a literal % / _ in the search matches itself.

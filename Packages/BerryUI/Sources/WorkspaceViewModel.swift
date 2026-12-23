@@ -2035,7 +2035,8 @@ public final class WorkspaceViewModel {
     /// When the plan probes were skipped for a reason that lasts (production,
     /// no EXPLAIN), the digest is stored with the offline findings and the
     /// reason. When they were skipped only because the session holds a
-    /// transaction or other session state, nothing is stored: a stored
+    /// transaction or other session state, or because no separate
+    /// connection could be had for the plans, nothing is stored: a stored
     /// digest is not due again for 20 hours, so the full one would be lost
     /// for the day, while storing nothing lets the next refresh try again.
     public func maybeGenerateDailyReview(now: Date = Date()) async {
@@ -2104,9 +2105,11 @@ public final class WorkspaceViewModel {
         if case let .skip(reason) = probeDecision(for: session) {
             workloadSkipped = reason
         } else {
-            let workload = (try? store?.history(profileID: session.profileID))?
+            let workload = session.profileID.flatMap { try? store?.history(for: .profile($0)) }?
                 .filter { $0.status == "success" }.map(\.sql) ?? []
-            let harvest = await PlanHarvester.analyze(statements: workload, session: session) { [weak self] in
+            let harvest = await PlanHarvester.analyze(
+                statements: workload, session: session, through: planRouter
+            ) { [weak self] in
                 // A workspace that is gone cannot say what its connection
                 // holds; a transient reason stores no partial digest.
                 await self?.probeDecision(for: session) ?? .skip(.sessionHoldsHiddenState)
@@ -2207,8 +2210,10 @@ public final class WorkspaceViewModel {
     /// (`ImpactSimulator.simulate`'s own fallback). Without the Intelligence
     /// entitlement it is nil. The simulation runs off the main actor.
     public func simulateImpact(_ table: String) async -> ImpactSimulator.Report? {
-        guard intelligenceEntitled, let graph = await latestGraph() else { return nil }
-        let workload = (try? store?.history(profileID: activeProfileID))?
+        // Read before the graph loads: the workspace can disconnect or change
+        // its connection meanwhile.
+        guard intelligenceEntitled, let profileID = activeProfileID, let graph = await latestGraph() else { return nil }
+        let workload = (try? store?.history(for: .profile(profileID)))?
             .filter { $0.status == "success" }.map(\.sql) ?? []
         return await Task.detached(priority: .userInitiated) {
             let nodeID = graph.nodes.values.first { $0.kind == .table && $0.name == table }?.id ?? ""
@@ -2218,38 +2223,50 @@ public final class WorkspaceViewModel {
 
     /// Saves the finished run of `sql` as a Query Replay snapshot, on the
     /// user's request ("Save for Replay"); the automatic `query_history` log
-    /// is separate. The snapshot holds the time that run measured. Nothing
-    /// is sent to the database: a plan with measured timings comes from
-    /// running the statement, and PostgreSQL's `EXPLAIN ANALYZE` carries out
-    /// an `INSERT`, `UPDATE` or `DELETE` it is given
-    /// (https://www.postgresql.org/docs/current/sql-explain.html), so
-    /// capturing one here wrote a saved write statement's rows a second
-    /// time. The snapshot is therefore stored without a plan.
+    /// is separate. The snapshot holds the time that run measured, and the
+    /// plan of the statement where one can be had. `rowLimit` is the
+    /// automatic row limit of the run, nil when it had none.
+    ///
+    /// The session's own connection is sent nothing, and a write is never run
+    /// again: PostgreSQL's `EXPLAIN ANALYZE` carries out an `INSERT`,
+    /// `UPDATE` or `DELETE` it is given
+    /// (https://www.postgresql.org/docs/current/sql-explain.html).
+    /// `PlanRouter.captureAside` states which connection makes the plan and
+    /// when it is measured.
     public func saveQueryReplay(
-        sql: String, durationMS: Double, origin: EditorResult.Origin
+        sql: String, durationMS: Double, origin: EditorResult.Origin, rowLimit: Int? = nil
     ) async -> ReplaySaveOutcome {
-        Self.saveQueryReplay(
-            sql: sql, durationMS: durationMS, origin: origin,
-            entitled: intelligenceEntitled, driver: session?.config.driver, profileID: activeProfileID, store: store
+        await Self.saveQueryReplay(
+            sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit,
+            entitled: intelligenceEntitled, session: session, router: planRouter, profileID: activeProfileID,
+            store: store
         )
     }
 
-    /// The save itself, given the workspace state it depends on. It takes no
-    /// session, so it has no connection to send a statement on.
+    /// The save itself, given the workspace state it depends on as it was
+    /// when the button was pressed: the workspace can connect elsewhere while
+    /// the plan is made. The plan may take `planBound`; the run is stored
+    /// without one after that, as after any other failure to get it.
     static func saveQueryReplay(
-        sql: String, durationMS: Double, origin: EditorResult.Origin,
-        entitled: Bool, driver: DriverID?, profileID: UUID?, store: BerryStore?
-    ) -> ReplaySaveOutcome {
+        sql: String, durationMS: Double, origin: EditorResult.Origin, rowLimit: Int?,
+        entitled: Bool, session: Session?, router: PlanRouter, profileID: UUID?, store: BerryStore?,
+        planBound: Duration = ReplayPlanCapture.bound
+    ) async -> ReplaySaveOutcome {
         guard origin == .run else { return .notSaved(.snapshotResult) }
         guard entitled else { return .notSaved(.featureUnavailable) }
         guard let profileID else { return .notSaved(.noProfile) }
         guard let store else { return .notSaved(.noStore) }
         // The snapshot stays in the store, so it holds no password, and
         // neither does its hash, which can be searched for a short one.
-        let stored = SQLSecretRedactor.redact(sql, driver: driver)
+        let stored = SQLSecretRedactor.redact(sql, driver: session?.config.driver)
+        let plan = await ReplayPlanCapture.plan(
+            of: sql, holdsPassword: stored != sql, durationMS: durationMS, rowLimit: rowLimit,
+            on: session, through: router, within: planBound
+        )
         let hash = QueryReplayRecord.hash(of: stored)
         let snapshot = QueryReplaySnapshotRecord(
-            profileID: profileID, queryHash: hash, sql: stored, ts: Date(), durationMS: durationMS
+            profileID: profileID, queryHash: hash, sql: stored, ts: Date(), durationMS: durationMS,
+            planJSON: plan.json, planKind: plan.kind
         )
         do {
             // Read before the insert, so the newest stored snapshot is the
@@ -2259,7 +2276,7 @@ public final class WorkspaceViewModel {
             try store.saveQueryReplaySnapshot(snapshot)
             return .saved(
                 comparison: previous.map { QueryReplayComparator.compare(earlier: $0, later: snapshot) },
-                plan: .unavailable("plan capture arrives in a later update")
+                plan: plan.status
             )
         } catch {
             return .failed(message: error.localizedDescription)
@@ -4021,7 +4038,7 @@ public final class WorkspaceViewModel {
 
     private func fetchHistoryPage(before cursor: QueryHistoryEntry?) -> [QueryHistoryEntry] {
         (try? store?.history(
-            profileID: activeProfileID,
+            for: activeProfileID.map(HistoryScope.profile) ?? .all,
             search: historySearch.isEmpty ? nil : historySearch,
             beforeStartedAt: cursor?.startedAt,
             beforeID: cursor?.id,
@@ -4043,7 +4060,7 @@ public final class WorkspaceViewModel {
     /// rather than scanning the full 10k/profile cap.
     public func slowestQueries(limit: Int = 10) -> [QueryHistoryEntry] {
         guard let store, let profileID = activeProfileID else { return [] }
-        let recent = (try? store.history(profileID: profileID, limit: 500)) ?? []
+        let recent = (try? store.history(for: .profile(profileID), limit: 500)) ?? []
         return Array(
             recent.filter { $0.status == "success" }
                 .sorted { $0.durationMS > $1.durationMS }

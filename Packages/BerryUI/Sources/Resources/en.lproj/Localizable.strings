@@ -196,6 +196,15 @@
 "Not saved: Replay needs a saved connection." = "Not saved: Replay needs a saved connection.";
 "Not saved: BerryDB could not open its data store." = "Not saved: BerryDB could not open its data store.";
 "Not saved: this result was not run in this tab." = "Not saved: this result was not run in this tab.";
+"plans not comparable" = "plans not comparable";
+"saved without a plan: %@" = "saved without a plan: %@";
+"the plan took too long" = "the plan took too long";
+"the plan was stopped before it was ready" = "the plan was stopped before it was ready";
+"the statement holds a password" = "the statement holds a password";
+"the server sent no plan" = "the server sent no plan";
+"the plan is too large to keep" = "the plan is too large to keep";
+"the connection is closed" = "the connection is closed";
+"this statement cannot be planned on a separate connection without the risk of a change" = "this statement cannot be planned on a separate connection without the risk of a change";
 "Format:" = "Format:";
 "Encoding:" = "Encoding:";
 "Include header row" = "Include header row";
@@ -563,6 +572,7 @@
 "EXPLAIN is not available for this connection" = "EXPLAIN is not available for this connection";
 "plans of this database are not analyzed yet" = "plans of this database are not analyzed yet";
 "a transaction or session setting is open on the connection" = "a transaction or session setting is open on the connection";
+"no separate connection is available for query plans" = "no separate connection is available for query plans";
 
 /* Graph Explorer */
 "Graph Explorer" = "Graph Explorer";

@@ -354,7 +354,7 @@ final class PlanScript: @unchecked Sendable {
     /// A session whose further connections come from this script.
     func session(
         _ driver: DriverID, on main: any DriverConnection = SwitchedPlanConnection(database: "shop"),
-        filePath: String? = nil
+        filePath: String? = nil, isProduction: Bool = false
     ) async -> Session {
         let name = UUID().uuidString
         await PlanScriptRegistry.shared.register(self, for: name)
@@ -365,7 +365,7 @@ final class PlanScript: @unchecked Sendable {
         default: PostgresDialect()
         }
         return Session(
-            id: UUID(), profileID: nil, isProduction: false,
+            id: UUID(), profileID: nil, isProduction: isProduction,
             config: ConnectionConfig(driver: driver, name: name, filePath: filePath),
             connection: main, capabilities: Capabilities(transactions: true, explain: true), dialect: dialect,
             driverDisplayName: "Scripted", tunnel: nil, recordHistory: false

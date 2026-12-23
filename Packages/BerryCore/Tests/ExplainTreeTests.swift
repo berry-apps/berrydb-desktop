@@ -69,6 +69,56 @@ struct ExplainTreeTests {
         #expect(children[0]["text"] as? String == "Filter: (active IS TRUE)")
     }
 
+    // MARK: Plans kept with a saved run
+
+    private func kept(_ format: PlanFormat, _ columns: [String], _ rows: [[BerryValue]]) -> [PlanNode]? {
+        PlanNode.kept(from: RawPlan(
+            format: format, columns: columns.map { ColumnMeta(name: $0, declaredType: "") }, rows: rows
+        ))
+    }
+
+    @Test func keepsAPlanTreeAsATree() throws {
+        let tree = try #require(kept(.postgresText, ["QUERY PLAN"], [
+            [.text("Limit  (cost=0.00..1.05)")], [.text("  ->  Seq Scan on users  (cost=0.00..1.05)")],
+        ]))
+        #expect(tree.map(\.text) == ["Limit  (cost=0.00..1.05)"])
+        #expect(tree.first?.children.map(\.text) == ["Seq Scan on users  (cost=0.00..1.05)"])
+    }
+
+    /// MySQL's `EXPLAIN`, whose columns are NULL where they do not apply.
+    @Test func keepsATabularPlanAsOneNodePerRow() {
+        let nodes = kept(.mysqlTable, ["id", "table", "key", "rows"], [
+            [.int(1), .text("users"), .null, .int(7)], [.int(1), .text("orders"), .text("idx"), .int(2)],
+        ])
+        #expect(nodes == [
+            PlanNode(id: 1, text: "id: 1, table: users, rows: 7"),
+            PlanNode(id: 2, text: "id: 1, table: orders, key: idx, rows: 2"),
+        ])
+    }
+
+    /// A plan of one operator has no arrow to read a tree from.
+    @Test func keepsAOneNodePostgresPlan() {
+        let nodes = kept(.postgresText, ["QUERY PLAN"], [
+            [.text("Seq Scan on users  (cost=0.00..1.05)")], [.text("  Filter: (id = 1)\n\n  Buffers: shared hit=1")],
+        ])
+        #expect(nodes == [
+            PlanNode(id: 1, text: "Seq Scan on users  (cost=0.00..1.05)"), PlanNode(id: 2, text: "  Filter: (id = 1)"),
+            PlanNode(id: 3, text: "  Buffers: shared hit=1"),
+        ])
+    }
+
+    /// The document has line breaks, and its text can hold an arrow.
+    @Test func keepsShowplanXMLWhole() {
+        let xml = "<ShowPlanXML>\n<Stmt StatementText=\"SELECT 1 -- a -> b\"/>\n</ShowPlanXML>"
+        #expect(kept(.sqlServerShowplanXML, ["plan"], [[.text(xml)]]) == [PlanNode(id: 1, text: xml)])
+    }
+
+    @Test func keepsNothingOfAnEmptyAnswer() {
+        #expect(kept(.mysqlTable, ["id", "table"], []) == nil)
+        #expect(kept(.postgresText, ["QUERY PLAN"], [[.text("\n")], [.null]]) == nil)
+        #expect(kept(.sqlServerShowplanXML, ["plan"], [[.null]]) == nil)
+    }
+
     @Test func planNodeJSONStringOfEmptyTreeIsAnEmptyArray() {
         #expect(PlanNode.jsonString(of: []) == "[]")
     }

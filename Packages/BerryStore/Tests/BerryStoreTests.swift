@@ -233,6 +233,24 @@ struct BerryStoreTests {
         #expect(try store.savedQueries(profileID: nil).isEmpty)
     }
 
+    /// A missing profile must never read as every profile.
+    @Test func analysisHistoryIsScopedToProfile() throws {
+        let store = try makeStore()
+        let first = UUID(), second = UUID()
+        for (index, row) in [(first, "SELECT 1"), (second, "SELECT 2"), (nil, "SELECT 3")].enumerated() {
+            try store.record(QueryHistoryEntry(
+                profileID: row.0, sql: row.1, startedAt: Date(timeIntervalSince1970: Double(index)), durationMS: 1,
+                status: "success"
+            ))
+        }
+
+        #expect(try store.history(for: .profile(first)).map(\.sql) == ["SELECT 1"])
+        #expect(try store.history(for: .profile(second)).map(\.sql) == ["SELECT 2"])
+        #expect(try store.history(for: .profile(UUID())).isEmpty)
+        #expect(try store.history(for: .unprofiled).map(\.sql) == ["SELECT 3"])
+        #expect(try store.history(for: .all).map(\.sql) == ["SELECT 3", "SELECT 2", "SELECT 1"])
+    }
+
     @Test func aiSettingRoundTripsAndUpdatesInPlace() throws {
         let store = try makeStore()
         let profileID = UUID()

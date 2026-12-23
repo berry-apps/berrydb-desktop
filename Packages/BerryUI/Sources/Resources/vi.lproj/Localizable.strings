@@ -196,6 +196,15 @@
 "Not saved: Replay needs a saved connection." = "Chưa lưu: cần một kết nối đã lưu để so sánh các lần chạy.";
 "Not saved: BerryDB could not open its data store." = "Chưa lưu: BerryDB không thể mở kho dữ liệu cục bộ.";
 "Not saved: this result was not run in this tab." = "Chưa lưu: kết quả này không được chạy trong tab này.";
+"plans not comparable" = "không so sánh được hai kế hoạch truy vấn";
+"saved without a plan: %@" = "đã lưu nhưng không có kế hoạch truy vấn: %@";
+"the plan took too long" = "lấy kế hoạch truy vấn quá lâu";
+"the plan was stopped before it was ready" = "việc lấy kế hoạch truy vấn bị dừng giữa chừng";
+"the statement holds a password" = "câu lệnh có mật khẩu";
+"the server sent no plan" = "server không gửi kế hoạch truy vấn";
+"the plan is too large to keep" = "kế hoạch truy vấn quá lớn nên không lưu";
+"the connection is closed" = "kết nối đã đóng";
+"this statement cannot be planned on a separate connection without the risk of a change" = "không thể lập kế hoạch cho câu lệnh này trên kết nối riêng mà chắc chắn không làm thay đổi dữ liệu";
 "Format:" = "Định dạng:";
 "Encoding:" = "Bảng mã:";
 "Include header row" = "Kèm dòng tiêu đề";
@@ -563,6 +572,7 @@
 "EXPLAIN is not available for this connection" = "kết nối này không hỗ trợ EXPLAIN";
 "plans of this database are not analyzed yet" = "chưa phân tích được kế hoạch truy vấn của database này";
 "a transaction or session setting is open on the connection" = "kết nối đang có transaction hoặc thiết lập phiên chưa đóng";
+"no separate connection is available for query plans" = "không có kết nối riêng để lấy kế hoạch truy vấn";
 
 /* Graph Explorer */
 "Graph Explorer" = "Bản đồ quan hệ";

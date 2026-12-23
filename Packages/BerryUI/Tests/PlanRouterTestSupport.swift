@@ -11,11 +11,11 @@ struct SplitPlans {
     let session: Session
     let router: PlanRouter
 
-    init(main: any DriverConnection, side: RecordedConnection) {
+    init(main: any DriverConnection, side: RecordedConnection, isProduction: Bool = false) {
         let name = UUID().uuidString
         SidePlanDriver.connections.withLock { $0[name] = side }
         session = Session(
-            id: UUID(), profileID: nil, isProduction: false,
+            id: UUID(), profileID: nil, isProduction: isProduction,
             config: ConnectionConfig(driver: .postgres, name: name, database: "shop"),
             connection: main, capabilities: Capabilities(transactions: true, explain: true),
             dialect: PostgresDialect(), driverDisplayName: "Recorded", tunnel: nil, recordHistory: false

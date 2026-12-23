@@ -1,0 +1,62 @@
+import Foundation
+
+/// What `work` returns, or nil once `bound` passes. `work` is then cancelled
+/// and not waited for, since what it waits on may not end with it: FreeTDS,
+/// for one, cannot stop a statement that runs. A task group would wait.
+package func boundedAnswer<Value: Sendable>(
+    within bound: Duration, of work: @escaping @Sendable () async -> Value
+) async -> Value? {
+    let first = FirstAnswer<Value?>()
+    let working = Task { first.give(await work()) }
+    let timer = Task {
+        let (seconds, attoseconds) = bound.components
+        do {
+            try await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000 + UInt64(attoseconds) / 1_000_000_000)
+        } catch {
+            // Cancelled because the work answered first.
+            return
+        }
+        first.give(nil)
+        working.cancel()
+    }
+    let value = await first.value()
+    timer.cancel()
+    return value
+}
+
+/// The first of several answers, for a race whose losers keep running.
+final class FirstAnswer<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    /// Kept apart from `answer`, which an optional `Value` may set to nil.
+    private var answered = false
+    private var answer: Value?
+    private var waiter: CheckedContinuation<Value, Never>?
+
+    /// False when another answer came first; `value` is then dropped, and
+    /// whatever it holds stays the giver's to dispose of.
+    @discardableResult
+    func give(_ value: Value) -> Bool {
+        let given: (first: Bool, waiter: CheckedContinuation<Value, Never>?) = lock.withLock {
+            guard !answered else { return (false, nil) }
+            answered = true
+            answer = value
+            defer { self.waiter = nil }
+            return (true, self.waiter)
+        }
+        given.waiter?.resume(returning: value)
+        return given.first
+    }
+
+    func value() async -> Value {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Value, Never>) in
+            let ready: Value? = lock.withLock {
+                guard answered else {
+                    waiter = continuation
+                    return nil
+                }
+                return answer
+            }
+            if let ready { continuation.resume(returning: ready) }
+        }
+    }
+}
