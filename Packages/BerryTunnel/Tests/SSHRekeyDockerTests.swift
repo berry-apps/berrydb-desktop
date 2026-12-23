@@ -8,7 +8,7 @@ import Testing
 
 /// Bulk data through a tunnel to `ssh-rekey-echo`, behind the bastion
 /// `ssh-rekey` of Tests/docker/compose.yml (`BERRYDB_TEST_SSH_REKEY`), which
-/// starts a key exchange after every megabyte either way. Every connection
+/// starts a key exchange every few megabytes either way. Every connection
 /// writes random bytes, reads as many back from the echo server, and
 /// compares the byte count and SHA-256 of both directions. Each engine runs
 /// with an ed25519 key, which both can sign with, and is named explicitly
@@ -82,6 +82,52 @@ struct SSHRekeyDockerTests {
         }
         #expect(stillConnected)
         #expect(end == nil)
+    }
+
+    /// Connections opened one after another while another one moves its
+    /// bytes, as when a query starts during an import: the server confirms
+    /// each and its bytes come back while key exchanges run. The echo server
+    /// reads fast enough that no open here was seen to find the SSH
+    /// connection not writable; `SSHChannelOpenDuringUploadTests` covers
+    /// that case. On a fast machine the transfer can end before the last of
+    /// them open. Stops at the first that fails, which takes the 15 seconds
+    /// of `EchoTransfer.stallTimeout`.
+    @Test(arguments: Engine.allCases)
+    func connectionsOpenedDuringATransferEchoTheirBytesToo(engine: Engine) async throws {
+        let server = TestServer.sshRekey!
+        let config = SSHKeyFixtures.config(server, key: .plain("OpenSSHKeys/ed25519/unencrypted"))
+        let hop = try await SSHTunnel.hop(for: config, knownHosts: makeIsolatedKnownHosts())
+        let log = URL(fileURLWithPath: NSTemporaryDirectory() + "ssh-processes-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: log) }
+        let tunnel = try await SSHTunnel.open(
+            hop: hop, targetHost: Self.echo.host, targetPort: Self.echo.port, engine: engine.make(log: log))
+        let port = tunnel.localPort
+
+        let started = ContinuousClock.now
+        let transfer = Task {
+            let result = await EchoTransfer.run(to: .port(port), bytes: Self.bytesPerConnection)
+            return (result, ContinuousClock.now - started)
+        }
+        let lateBytes = 1 << 20
+        var late: [EchoTransfer] = []
+        var slowest = Duration.zero
+        while late.count < 10, late.last?.isWholeEcho(of: lateBytes) ?? true {
+            try await Task.sleep(for: .milliseconds(100))
+            let opened = ContinuousClock.now
+            late.append(await EchoTransfer.run(to: .port(port), bytes: lateBytes))
+            slowest = max(slowest, ContinuousClock.now - opened)
+        }
+        let lateElapsed = ContinuousClock.now - started
+        let (result, elapsed) = await transfer.value
+        await tunnel.close()
+
+        print("SSHRekeyDockerTests \(engine) during a transfer: \(late.count) x \(lateBytes) bytes each way in "
+            + "\(lateElapsed), the slowest in \(slowest); the transfer in \(elapsed)")
+        #expect(result.isWholeEcho(of: Self.bytesPerConnection), "\(engine): \(result)")
+        #expect(late.count == 10)
+        for transfer in late {
+            #expect(transfer.isWholeEcho(of: lateBytes), "\(engine): \(transfer)")
+        }
     }
 }
 

@@ -147,6 +147,15 @@ public final class LoopbackSSHServer: Sendable {
         }
     }
 
+    /// Reads again from every connection `stopResponding()` stopped, what
+    /// arrived meanwhile first.
+    public func resumeResponding() async {
+        let connections = state.box.withLockedValue { $0.connections }
+        for connection in connections {
+            try? await connection.setOption(ChannelOptions.autoRead, value: true).get()
+        }
+    }
+
     /// Writes `bytes` to every connection accepted so far beneath its SSH
     /// handler, so the client reads them as transport data, as it would
     /// read a corrupted stream or a hostile server.
