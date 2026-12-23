@@ -289,12 +289,26 @@ struct PlanSummaryTests {
         "GROUP BY city HAVING city = 'x'", "WHERE nothing = 3", #"WHERE "nothing" = 3"#, "NOT INDEXED WHERE city = 'x'",
         "WHERE CASE WHEN id = 1 THEN name = 'b' AND city = 'x' ELSE 0 END", "WHERE name BETWEEN lower('A') AND city = 'x'",
         // SQLite can take the table as it is, which has this order.
-        "WHERE city = 'x' AND 0", "WHERE city > 'x' ORDER BY id DESC", "WHERE city IN ('x', 'y') GROUP BY id",
+        "WHERE city = 'x' AND 0", "WHERE city = 'x' AND FALSE", "WHERE city = 'x' AND (0)", "WHERE city = 'x' AND abs(0)",
+        "WHERE (name = 'b' AND 0) AND city = 'x'", "WHERE city > 'x' ORDER BY id DESC", "WHERE city IN ('x', 'y') GROUP BY id",
         // An index begins with these.
         "WHERE name = 'x'", "WHERE id = 3",
     ])
     func noIndexIsSuggestedWhereItWouldNotHelp(condition: String) {
         #expect(advice(condition) == nil)
+    }
+
+    /// An index answers a range and gives an order only when both are of the
+    /// same column.
+    @Test(arguments: [
+        ("SELECT a.x FROM t a WHERE a.x > 3 ORDER BY a.x", true), ("SELECT x FROM t a WHERE a.x > 3 ORDER BY x", true),
+        ("SELECT DISTINCT x FROM t WHERE x > 3 ORDER BY x", false),
+        ("SELECT a.x FROM t a JOIN t b ON b.x = a.y WHERE a.x > 3 ORDER BY b.x", false),
+        ("SELECT y AS x FROM t WHERE x > 3 ORDER BY x", false), ("SELECT y x FROM t WHERE x > 3 ORDER BY x", false),
+        ("SELECT max(y) x FROM t WHERE x > 3 GROUP BY x", false),
+    ])
+    func anIndexForARangeAlsoGivesTheOrder(statement: String, isSuggested: Bool) {
+        #expect(PlainSelect.columnsForAnIndex(of: statement, driver: .sqlite).isEmpty == !isSuggested)
     }
 
     @Test func noIndexIsSuggestedWhenAnotherReadIsMeant() {

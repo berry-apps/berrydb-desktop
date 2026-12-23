@@ -378,10 +378,45 @@ private struct PlainSelectParser {
             // Duplicates are found by an order as well.
             if parser.take("DISTINCT") { return false }
             if parser.take("GROUP") || parser.take("ORDER") {
-                return parser.take("BY") && parser.column()?.name == column.name
+                guard parser.take("BY"), let first = parser.column(), first.name == column.name else { return false }
+                // Without a qualifier there is only one column of that name.
+                let isSameTable = first.qualifier == nil || column.qualifier == nil || first.qualifier == column.qualifier
+                return isSameTable && !renamesAColumn(to: column.name)
             }
         }
         return true
+    }
+
+    /// Whether the list of columns gives something `name`, as in
+    /// `SELECT y AS x`. ORDER BY x then means that.
+    private func renamesAColumn(to name: String) -> Bool {
+        var parser = self
+        for position in tokens.indices.dropFirst() {
+            parser.position = position
+            if parser.word() == "FROM", tokens[position].depth == 0 { return false }
+            guard parser.name()?.lowercased() == name else { continue }
+            switch tokens[position - 1].kind {
+            case .number, .string, .quotedIdentifier, .punctuation(")"): return true
+            case .word:
+                let before = tokens[position - 1].text(in: source).uppercased()
+                if before == "AS" || before == "END" || !Self.reserved.contains(before) { return true }
+            default: break
+            }
+        }
+        return false
+    }
+
+    /// Whether a condition names a column and holds no AND, where one side
+    /// could be constant. With `AND FALSE` nothing is read, whatever index
+    /// there is.
+    private func dependsOnRows(_ condition: Range<Int>) -> Bool {
+        var parser = self, namesColumn = false
+        for position in condition {
+            parser.position = position
+            if parser.word() == "AND" { return false }
+            if parser.name() != nil, parser.kind() != .punctuation("(") { namesColumn = true }
+        }
+        return namesColumn
     }
 
     /// The comparisons of the WHERE among other conditions; none when only
@@ -407,9 +442,7 @@ private struct PlainSelectParser {
                 continue
             }
             let next = tokens.indices[condition..<end].first { tokens[$0].depth == 0 && words[$0] == "AND" } ?? end
-            parser.position = condition
-            // Nothing is read with `AND 0`.
-            if parser.constant(), parser.isAtEndOfCondition { return [] }
+            guard parser.dependsOnRows(condition..<next) else { return [] }
             // Its AND belongs to it and starts no condition.
             if words[condition..<next].contains("BETWEEN") { return [] }
             parser.position = next + 1

@@ -28,7 +28,7 @@ struct SQLitePlanCorpusTests {
         for _ in 0..<1_000 { try await check(generator.next(), on: database, &tally) }
         await database.close()
 
-        print("proven reads, analyzed \(isAnalyzed): \(tally)")
+        print("proven reads, SQLite \(Self.version), analyzed \(isAnalyzed): \(tally)")
         #expect(tally.whole >= 60)
         #expect(tally.forEachRow >= 60)
         #expect(tally.manyTimes >= 20)
@@ -92,7 +92,7 @@ struct SQLitePlanCorpusTests {
             let endsEarly = loops.count > 1 && !proven.contains { $0.repetition == nil }
                 && loops.contains { database.count(entriesOf: $0) == 0 }
             let isRight = expected.contains(counted) || (endsEarly && counted < expected.max() ?? 0)
-            #expect(isRight, "\(counted) of \(expected): \(statement.sql)")
+            #expect(isRight, "\(Self.version) \(counted) of \(expected): \(statement.sql)")
         }
         if proven.contains(where: { $0.repetition == .manyTimes }) { tally.manyTimes += 1 }
         if proven.contains(where: { if case .forEachRow = $0.repetition { true } else { false } }) {
@@ -131,8 +131,10 @@ struct SQLitePlanCorpusTests {
     private func checkAdvice(_ advice: PlanSummary.Advice, for statement: String, on database: CorpusDatabase) {
         database.run(#"CREATE INDEX advised ON "\#(advice.table)" ("\#(advice.column)")"#)
         defer { database.run("DROP INDEX advised") }
-        #expect(database.plan(statement).contains { $0.contains(" INDEX advised (") }, "\(advice): \(statement)")
+        #expect(database.plan(statement).contains { $0.contains(" INDEX advised (") }, "\(Self.version) \(advice): \(statement)")
     }
+
+    private static let version = String(cString: sqlite3_libversion())
 }
 
 // MARK: - Database
@@ -326,7 +328,8 @@ private struct StatementGenerator {
             conditions.append(pick([
                 "x = 5 OR y = 1", "NOT x = 5", "x IS NULL", "length(x) = 1", #""nope" = 3"#, "5 = 5", "n = 6", "x + 1 = 3",
                 "x = 5 AND x = 6", "x = NULL", "EXISTS (SELECT 1 FROM c20)", "x IN (SELECT x FROM c20 WHERE y = 1)",
-                "x = y", "y > x", "0", "x BETWEEN 1 AND 3 OR 1", "x = 3 COLLATE NOCASE", "x IS NOT 5", "x LIKE '3'",
+                "x = y", "y > x", "0", "FALSE", "(0)", "1 = 0", "(y = 1 AND 0)", "abs(0)", "(y = 1 OR id = 2)",
+                "x BETWEEN 1 AND 3 OR 1", "x = 3 COLLATE NOCASE", "x IS NOT 5", "x LIKE '3'",
                 "CASE WHEN x = 1 THEN y = 2 AND id = 3 ELSE 0 END", "NOT x BETWEEN 1 AND y = 0",
             ]))
         }
