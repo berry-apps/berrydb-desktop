@@ -78,7 +78,12 @@ enum PartiQLNativeTranslation {
             return .delete(table: table, key: key)
         }
         if tokens.keyword("INSERT") {
-            guard tokens.keyword("INTO"), let table = tokens.identifier(), tokens.punct("("),
+            guard tokens.keyword("INTO"), let table = tokens.identifier() else { return nil }
+            if tokens.keyword("VALUE") {
+                guard let item = tokens.item(), tokens.isAtEnd else { return nil }
+                return .insert(table: table, item: item)
+            }
+            guard tokens.punct("("),
                   let columns = tokens.parenthesizedList({ $0.identifier() }),
                   tokens.keyword("VALUES"), tokens.punct("("),
                   let values = tokens.parenthesizedList({ $0.literal() }),
@@ -92,7 +97,7 @@ enum PartiQLNativeTranslation {
 }
 
 /// Minimal lexer over the text `PartiQLDialect` renders: `"identifiers"` and
-/// `'strings'` (both with doubled-quote escaping), the punctuation `( ) , =`,
+/// `'strings'` (both with doubled-quote escaping), the punctuation `( ) , = { } :`,
 /// and bare words (keywords, numbers, `*`, and anything unexpected).
 ///
 /// It reads by Unicode scalar, so it finds every quote the dialect doubles
@@ -108,7 +113,7 @@ private struct PartiQLTokens {
         case punct(Unicode.Scalar)
     }
 
-    private static let punctuation: Set<Unicode.Scalar> = ["(", ")", ",", "="]
+    private static let punctuation: Set<Unicode.Scalar> = ["(", ")", ",", "=", "{", "}", ":"]
 
     private var tokens: [Token] = []
     private var position = 0
@@ -209,6 +214,21 @@ private struct PartiQLTokens {
             key[name] = value
         } while keyword("AND")
         return key
+    }
+
+    /// `{'a': lit, 'b': lit …}`, the item `PartiQLDialect.insertStatement`
+    /// writes. Nil when an attribute repeats: which value DynamoDB would keep
+    /// is not this code's to guess.
+    mutating func item() -> [String: DynamoDBScalar]? {
+        guard punct("{") else { return nil }
+        var item: [String: DynamoDBScalar] = [:]
+        repeat {
+            guard position < tokens.count, case .string(let name) = tokens[position], item[name] == nil else { return nil }
+            position += 1
+            guard punct(":"), let value = literal() else { return nil }
+            item[name] = value
+        } while punct(",")
+        return punct("}") ? item : nil
     }
 
     /// Comma-separated elements up to the closing `)`; the opening `(` is

@@ -400,6 +400,14 @@ extension SQLDialect {
     }
 }
 
+/// A dialect whose INSERT is not `INSERT INTO t (…) VALUES (…)`. Generated
+/// inserts are written in its own form, so that the statement shown for review
+/// is the one the server gets.
+public protocol InsertStatementWriting: SQLDialect {
+    /// Inserts one row holding `values`, of which there is at least one.
+    func insertStatement(into table: TableRef, values: [(column: String, value: BerryValue)]) -> String
+}
+
 /// Shared dialect for SQLite and libSQL.
 public struct SQLiteDialect: SQLDialect {
     public init() {}

@@ -1,21 +1,19 @@
 import BerryDriverKit
 import Foundation
 
-/// `ChangeSet` (BerryCore, untouched — out of scope to modify per
-/// task scope) always generates INSERT as
-/// `INSERT INTO <table> ("col1", "col2") VALUES (<lit1>, <lit2>)` — valid
-/// generic SQL, but NOT valid DynamoDB PartiQL. Verified against
-/// dynamodb-local: that exact shape is rejected with
+/// Translates the generic `INSERT INTO <table> ("col1", "col2") VALUES
+/// (<lit1>, <lit2>)`, as SQL for the other engines spells it, into the form
+/// DynamoDB accepts. Verified against dynamodb-local: the
+/// generic form is rejected with
 /// `ValidationException: Statement wasn't well formed`. DynamoDB PartiQL only
 /// supports `INSERT INTO <table> VALUE {'col1': lit1, 'col2': lit2}`
-/// (singular VALUE, a map/tuple literal).
+/// (singular VALUE, a map/tuple literal), which grid edits write themselves
+/// (`PartiQLDialect.insertStatement`).
 ///
-/// This rewriter recognizes ChangeSet's exact deterministic shape (it fully
-/// controls what `quoteIdentifier`/`literal` produce, so the shape is known
-/// precisely) and translates it into the tuple form DynamoDB accepts. Any
-/// statement that doesn't match this exact pattern — including a
-/// hand-written `INSERT INTO t VALUE {...}` typed directly into the SQL
-/// editor — passes through completely unchanged.
+/// This rewriter recognizes the exact deterministic shape that
+/// `quoteIdentifier` and `literal` produce. Any statement that doesn't match
+/// it — including a hand-written `INSERT INTO t VALUE {...}` typed directly
+/// into the SQL editor — passes through completely unchanged.
 ///
 /// The scanner reads quotes by Unicode scalar, so it finds every quote the
 /// dialect doubles (`SQLQuoting`). A quote followed by a combining mark is
@@ -52,7 +50,7 @@ enum PartiQLInsertRewriter {
         return "INSERT INTO \(table) VALUE {\(tuple)}"
     }
 
-    // MARK: - Small hand scanner over the deterministic ChangeSet shape
+    // MARK: - Small hand scanner over the deterministic shape
 
     private static func consumeWhitespace(_ s: Scalars) -> Scalars {
         var s = s
