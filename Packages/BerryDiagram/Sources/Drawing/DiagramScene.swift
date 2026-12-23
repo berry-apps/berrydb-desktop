@@ -36,6 +36,8 @@ public struct DiagramScene: Sendable, Equatable {
         let group: Int?
         let name: Text
         let schema: Text?
+        /// Whether a table of another schema has the same name.
+        let isNameShared: Bool
         let rows: [Row]
         /// Why there are no columns, or how many are left out.
         let footnote: Text?

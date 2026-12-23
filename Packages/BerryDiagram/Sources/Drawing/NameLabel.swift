@@ -47,7 +47,7 @@ struct NameLabel {
         let capHeight = texts.capHeight(of: .tableName)
         let room = card.frame.insetBy(dx: 1.5 / zoom, dy: 1.5 / zoom)
 
-        let ways = [[card.name.string], halves(of: card.name.string)].filter { !$0.isEmpty }.map { $0.map(shaped) }
+        let ways = ways(for: card).map { $0.map(shaped) }
         let sizes = ways.map { lines in
             CGSize(
                 width: lines.map(\.width).max() ?? 0, height: capHeight + fontSize * lineHeight * CGFloat(lines.count - 1)
@@ -75,6 +75,15 @@ struct NameLabel {
         return onCard + [largest, smallest].flatMap { scale in
             ways.indices.reversed().map { label($0, scale: scale, fits: false) }
         }
+    }
+
+    /// The lines of each way to write the name. One that two schemas have
+    /// needs the schema, whose colour cannot be the only difference.
+    static func ways(for card: DiagramScene.Card) -> [[String]] {
+        if card.isNameShared, let schema = card.schema?.string {
+            return [[schema + "." + card.name.string], [schema + ".", card.name.string]]
+        }
+        return [[card.name.string], halves(of: card.name.string)].filter { !$0.isEmpty }
     }
 
     /// The name divided after the underscore nearest to its middle, or before

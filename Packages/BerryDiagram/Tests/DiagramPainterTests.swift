@@ -1,3 +1,4 @@
+import BerryDriverKit
 import CoreGraphics
 import Foundation
 import PDFKit
@@ -148,6 +149,19 @@ struct DiagramPainterTests {
         let labels = NameLabel.labels(of: scene, zoom: 0.25, texts: ShapedTexts(fonts: .system))
         let missing = Set(scene.cards.indices).subtracting(labels.map(\.card)).map { scene.cards[$0].name.string }
         #expect(missing == [])
+    }
+
+    /// Under 35 percent the colour of the schema would be all that tells two
+    /// tables of one name apart.
+    @Test func tablesOfOneNameHaveTheirSchemaFromAfar() throws {
+        let refs = [("sales", "orders"), ("archive", "orders"), ("sales", "customers")].map { TableRef(database: $0, name: $1) }
+        let details = refs.map { TableDetail(ref: $0, columns: [], indexes: [], foreignKeys: []) }
+        let sample = DiagramSample("two schemas", details: details, constraints: [])
+        let scene = try sample.scene()
+        func ways(_ card: DiagramScene.Card) -> [[String]] { NameLabel.ways(for: card) }
+        #expect(scene.cards.map(ways) == [
+            [["archive.orders"], ["archive.", "orders"]], [["customers"]], [["sales.orders"], ["sales.", "orders"]],
+        ])
     }
 
     // MARK: Files
