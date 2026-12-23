@@ -328,12 +328,13 @@ private func addForeignKey(
 /// `leavingOutOwnSchema` is for MySQL and MariaDB, which look in the database
 /// of the table, whichever is current (verified for CREATE and ALTER TABLE
 /// against MySQL 8.4, 9.7 and 26.10, MariaDB 11.8 and 13.1). There the name
-/// would tie an exported table to the database it came from.
+/// would tie an exported table to the database it came from. A table that
+/// names no database is created in its `catalog`.
 private func foreignKey(
     _ key: ForeignKeySpec, of table: TableRef, dialect: any SQLDialect, leavingOutOwnSchema: Bool
 ) -> String {
     var schema = key.referencedSchema ?? table.database
-    if leavingOutOwnSchema, schema == table.database { schema = nil }
+    if leavingOutOwnSchema, schema == table.database ?? table.catalog { schema = nil }
     let referenced = TableRef(database: schema, name: key.referencedTable)
     let constraint = key.constraintName.map { "CONSTRAINT \(dialect.quoteIdentifier($0)) " } ?? ""
     return constraint + "FOREIGN KEY (\(dialect.quoteIdentifier(key.column)))"

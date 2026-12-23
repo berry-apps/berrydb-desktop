@@ -27,7 +27,8 @@ public enum ForeignKeyActionMatrix {
     /// one that is not known.
     public static func choices(for driver: DriverID, current: ForeignKeyAction?) -> [ForeignKeyAction?] {
         let offered: [ForeignKeyAction?] = actions(for: driver)
-        guard !offered.contains(current) else { return offered }
-        return current == nil ? [nil] + offered : offered + [current]
+        if offered.contains(current) { return offered }
+        guard let current else { return [nil] + offered }
+        return offered + [current]
     }
 }

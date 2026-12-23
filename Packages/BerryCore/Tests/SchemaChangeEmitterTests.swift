@@ -60,7 +60,8 @@ struct SchemaChangeEmitterTests {
             "CREATE INDEX \(name("idx_customer")) ON \(name("sales", "orders")) (\(name("customer_id")))",
         ])
         // Only MySQL keeps the table when the index then fails.
-        #expect(planned.map(\.risks) == Array(repeating: driver == .mysql ? [.nonTransactional] : [], count: 2))
+        let risks: Set<ChangeRisk> = driver == .mysql ? [.nonTransactional] : []
+        #expect(planned.map(\.risks) == [risks, risks])
     }
 
     /// SQL Server refuses NULL on a column of the primary key.

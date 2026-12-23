@@ -166,8 +166,9 @@ public struct TableDesign: Sendable, Equatable {
     // MARK: - Referenced tables
 
     /// Those of `tables` that a foreign key of this table can reference. On
-    /// SQL Server a key cannot leave its database, and the listed one can
-    /// change while a designer is open.
+    /// SQL Server a key cannot leave its database
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-table-transact-sql),
+    /// and the listed one can change while a designer is open.
     public func referenceChoices(among tables: [TableRef]) -> [TableRef] {
         guard let catalog else { return tables }
         return tables.filter { ($0.catalog ?? catalog) == catalog }
@@ -208,8 +209,10 @@ public struct TableDesign: Sendable, Equatable {
         let unfinishedKeys = foreignKeys.filter { !$0.isComplete }.map {
             BlockedEdit(subject: .foreignKey($0.id), name: $0.column, reason: .incomplete)
         }
+        var changes: [SchemaChange] = [.createTable(ref, spec)]
+        for index in indexes where isComplete(index) { changes.append(.createIndex(ref, IndexSpec(index))) }
         return SchemaChangePlan(
-            changes: [.createTable(ref, spec)] + indexes.filter(isComplete).map { .createIndex(ref, IndexSpec($0)) },
+            changes: changes,
             blocked: unnamed + unfinishedIndexes + unfinishedKeys
         )
     }

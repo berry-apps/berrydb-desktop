@@ -105,10 +105,8 @@ struct TableDesignTests {
         )
     }
 
-    /// The table a key references is named with its schema, the one of the
-    /// new table unless the key names another.
-    @Test(arguments: [
-        (DriverID.postgres, String?.none, #"REFERENCES "sales"."customers" ("id")"#),
+    private static let references: [(DriverID, String?, String)] = [
+        (.postgres, nil, #"REFERENCES "sales"."customers" ("id")"#),
         (.postgres, "crm", #"REFERENCES "crm"."customers" ("id")"#),
         (.sqlserver, nil, "REFERENCES [sales].[customers] ([id])"),
         (.sqlserver, "crm", "REFERENCES [crm].[customers] ([id])"),
@@ -116,7 +114,11 @@ struct TableDesignTests {
         (.mysql, nil, "REFERENCES `customers` (`id`)"),
         (.mysql, "sales", "REFERENCES `customers` (`id`)"),
         (.mysql, "crm", "REFERENCES `crm`.`customers` (`id`)"),
-    ])
+    ]
+
+    /// The table a key references is named with its schema, the one of the
+    /// new table unless the key names another.
+    @Test(arguments: references)
     func createReferencesCarrySchema(driver: DriverID, referencedSchema: String?, expected: String) throws {
         let design = orders(database: "sales", key: ForeignKeyDesign(
             column: "customer_id", referencedSchema: referencedSchema, referencedTable: "customers",
@@ -125,6 +127,21 @@ struct TableDesignTests {
         let sql = try design.statements(driver: driver, dialect: Self.dialect(of: driver))
         #expect(sql.count == 1)
         #expect(sql[0].contains(expected + " ON DELETE CASCADE"), "\(sql[0])")
+    }
+
+    /// The designer opens a new MySQL table without a database of its own,
+    /// only with the one it was opened for, whose name can be typed.
+    @Test func aTypedOwnDatabaseIsLeftOutOnMySQL() throws {
+        var design = orders(database: nil, key: ForeignKeyDesign(
+            column: "customer_id", referencedSchema: "sales", referencedTable: "customers", referencedColumn: "id"
+        ))
+        design.catalog = "sales"
+        let sql = try design.statements(driver: .mysql, dialect: MySQLDialect())[0]
+        #expect(sql.contains("REFERENCES `customers` (`id`)"), "\(sql)")
+
+        design.catalog = "crm"
+        let other = try design.statements(driver: .mysql, dialect: MySQLDialect())[0]
+        #expect(other.contains("REFERENCES `sales`.`customers` (`id`)"), "\(other)")
     }
 
     private static func dialect(of driver: DriverID) -> any SQLDialect {
