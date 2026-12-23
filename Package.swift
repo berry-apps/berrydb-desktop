@@ -930,7 +930,7 @@ let package = Package(
                 "TestBrokenPipeGuard",
                 "BerryCore", "BerryDriverKit", "BerryDriverTestKit",
                 "BerryDriverPostgres", "BerryDriverMySQL",
-                "BerryStore", "BerryGraph", "BerryMCP",
+                "BerryStore", "BerryGraph", "BerryMCP", "BerryDiagram",
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Benchmarks"
