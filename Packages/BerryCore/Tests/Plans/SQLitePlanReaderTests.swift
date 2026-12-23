@@ -109,6 +109,11 @@ struct SQLitePlanReaderTests {
         ("SEARCH customers USING PRIMARY KEY (k=?)", .indexSeek, .primaryKey, "k=?"),
         ("SEARCH customers USING AUTOMATIC COVERING INDEX (city=?)", .temporaryIndexSeek, .temporary, "city=?"),
         ("SEARCH customers USING AUTOMATIC PARTIAL COVERING INDEX (city=?)", .temporaryIndexSeek, .temporary, "city=?"),
+        ("SEARCH customers EXISTS USING INTEGER PRIMARY KEY (rowid=?)", .indexSeek, .primaryKey, "rowid=?"),
+        ("SEARCH customers EXISTS USING COVERING INDEX i (a=?)", .indexSeek, .named("i", coversTheRead: true), "a=?"),
+        ("SEARCH customers EXISTS USING AUTOMATIC PARTIAL COVERING INDEX (a=?)", .temporaryIndexSeek, .temporary, "a=?"),
+        ("SCAN customers EXISTS USING COVERING INDEX i", .fullIndexScan, .named("i", coversTheRead: true), nil),
+        ("SCAN customers EXISTS", .fullScan, nil, nil),
         ("SEARCH customers", .searchWithoutCondition, nil, nil),
         ("SEARCH customers USING COVERING INDEX i", .searchWithoutCondition, .named("i", coversTheRead: true), nil),
         ("BLOOM FILTER ON customers (id=?)", .filterBuild, nil, nil),
@@ -135,7 +140,7 @@ struct SQLitePlanReaderTests {
     @Test(arguments: [
         "MERGE (UNION)", "LEFT", "RIGHT", "SETUP", "RECURSIVE STEP", "COMPOUND QUERY", "LEFT-MOST SUBQUERY",
         "UNION ALL", "UNION USING TEMP B-TREE", "LIST SUBQUERY 2", "CORRELATED SCALAR SUBQUERY 1",
-        "SCALAR SUBQUERY 1", "MULTI-INDEX OR", "INDEX 1", "RIGHT-JOIN orders", "CREATE BLOOM FILTER",
+        "SCALAR SUBQUERY 1", "REUSE SUBQUERY 1", "MULTI-INDEX OR", "INDEX 1", "RIGHT-JOIN orders", "CREATE BLOOM FILTER",
     ])
     func formsThatGroupSteps(detail: String) {
         #expect(step(detail)?.operation == .group)
@@ -154,13 +159,13 @@ struct SQLitePlanReaderTests {
         }
         #expect(graph.steps.map(\.nativeName) == [detail])
         #expect(graph.steps.map(\.operation) == [.unknown])
-        #expect(summary == .unknownStep(detail))
+        #expect(summary.finding == .unknownStep(detail))
     }
 
     // MARK: Names
 
-    private func names(_ lines: String, _ statement: String) -> [String] {
-        SQLitePlan.steps(lines, of: statement).compactMap { step in
+    private func names(_ lines: String, _ statement: String, views: [String: String] = [:]) -> [String] {
+        SQLitePlan.steps(lines, of: statement, views: views).compactMap { step in
             step.object.map { "\($0.kind) \($0.name)" }
         }
     }
@@ -207,14 +212,33 @@ struct SQLitePlanReaderTests {
                       "SELECT * FROM employees e JOIN employees m ON m.id = e.manager_id") == ["table employees", "table employees"])
     }
 
-    /// SQLite prints the alias inside the view for both of the first two.
-    @Test func aViewHidesWhatAnAliasMeans() {
+    /// Any name in the plan can be an alias inside the view, also one that is
+    /// written like a table.
+    @Test func aViewWithoutItsDefinitionHidesEveryName() {
         #expect(names("SCAN o\nSEARCH zz USING INTEGER PRIMARY KEY (rowid=?)", "SELECT * FROM open_orders")
             == ["unmatched o", "unmatched zz"])
         #expect(names("SCAN o\nSEARCH o USING INTEGER PRIMARY KEY (rowid=?)",
                       "SELECT * FROM open_orders v JOIN customers o ON o.id = v.id") == ["unmatched o", "unmatched o"])
-        #expect(names("SCAN orders", "SELECT * FROM open_orders") == ["table orders"])
-        #expect(names("SCAN orders", "SELECT * FROM open_orders JOIN customers orders") == ["unmatched orders"])
+        #expect(names("SCAN orders", "SELECT * FROM open_orders") == ["unmatched orders"])
+        #expect(names("SCAN customers", "SELECT * FROM open_orders JOIN customers") == ["unmatched customers"])
+    }
+
+    @Test func theDefinitionOfAViewTellsItsAliases() {
+        func names(_ lines: String, _ statement: String, _ view: String) -> [String] {
+            self.names(lines, statement, views: ["open_orders": "CREATE VIEW open_orders \(view)"])
+        }
+        let join = "SCAN o\nSEARCH zz USING INTEGER PRIMARY KEY (rowid=?)"
+        #expect(names(join, "SELECT * FROM open_orders", "AS SELECT * FROM orders o JOIN customers zz ON zz.id = o.customer_id")
+            == ["table orders", "table customers"])
+        #expect(names(join, "SELECT * FROM open_orders", "(a, b) AS WITH q AS (SELECT 1) SELECT * FROM orders o, customers zz")
+            == ["table orders", "table customers"])
+        // The name of another table.
+        #expect(names("SCAN orders", "SELECT * FROM open_orders", "AS SELECT * FROM customers orders") == ["table customers"])
+        // One name for two tables, inside and outside.
+        #expect(names("SCAN o\nSCAN o", "SELECT * FROM open_orders JOIN customers o", "AS SELECT * FROM orders o")
+            == ["unmatched o", "unmatched o"])
+        // A view that reads something unknown.
+        #expect(names("SCAN o", "SELECT * FROM open_orders", "AS SELECT * FROM orders o JOIN elsewhere") == ["unmatched o"])
     }
 
     /// A list that is out of date can miss a view.
@@ -226,6 +250,8 @@ struct SQLitePlanReaderTests {
             return
         }
         #expect(graph.steps[0].object?.kind == .unmatched)
+        // Tables of SQLite itself, which no list has.
+        #expect(names("SCAN m", "SELECT * FROM sqlite_schema m") == ["table sqlite_schema"])
     }
 
     // MARK: Results that steps build
@@ -237,7 +263,8 @@ struct SQLitePlanReaderTests {
         #expect(names("MATERIALIZE a\n  SCAN customers\nSCAN x\nBLOOM FILTER ON y (id=?)\nSEARCH y USING AUTOMATIC COVERING INDEX (id=?)",
                       "WITH a AS MATERIALIZED (SELECT * FROM customers) SELECT * FROM a x JOIN a y ON x.id = y.id")
             == ["table customers", "derived x", "derived y", "derived y"])
-        #expect(names("CO-ROUTINE open_orders\n  SCAN orders\nSCAN q", "SELECT * FROM open_orders q")
+        #expect(names("CO-ROUTINE open_orders\n  SCAN orders\nSCAN q", "SELECT * FROM open_orders q",
+                      views: ["open_orders": "CREATE VIEW open_orders AS SELECT DISTINCT total FROM orders"])
             == ["table orders", "derived q"])
         #expect(names("CO-ROUTINE (subquery-2)\n  SCAN orders\nSCAN (subquery-2)", "SELECT row_number() OVER () FROM orders")
             == ["table orders", "derived (subquery-2)"])
@@ -270,15 +297,17 @@ struct SQLitePlanReaderTests {
     @Test func aBuiltResultThatAViewNamesToo() {
         #expect(names("CO-ROUTINE o\n  SCAN customers\nSCAN o\nSCAN o",
                       "SELECT * FROM (SELECT DISTINCT city FROM customers) o JOIN open_orders")
-            == ["table customers", "unmatched o", "unmatched o"])
+            == ["unmatched customers", "unmatched o", "unmatched o"])
         #expect(names("CO-ROUTINE open_orders\n  SCAN open_orders\nSCAN open_orders", "SELECT * FROM open_orders")
             == ["unmatched open_orders", "unmatched open_orders"])
     }
 
     // MARK: Speed
 
-    @Test func aThousandStepsAreReadQuickly() {
-        let names = (0..<1000).map { "t\($0)" }
+    /// The time is printed. The limit only catches work that grows with the
+    /// square of the steps.
+    @Test func manyStepsAreReadWithoutAWait() {
+        let names = (0..<10_000).map { "t\($0)" }
         let lines = names.map { "SEARCH \($0) USING INDEX i (a=?)" }.joined(separator: "\n")
         let statement = "SELECT * FROM " + names.joined(separator: ", ")
         let raw = SQLitePlan.raw(lines)
@@ -289,7 +318,7 @@ struct SQLitePlanReaderTests {
             _ = PlanReader.read(raw, statement: statement, objects: objects, driver: .sqlite)
         }
 
-        // A debug build under load; a release build takes a small part of it.
-        #expect(time < .milliseconds(500))
+        print("10,000 steps of SQLite read in \(time)")
+        #expect(time < .seconds(30))
     }
 }

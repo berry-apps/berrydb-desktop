@@ -36,10 +36,13 @@ struct PlanResult {
     /// Reads `raw` away from the main thread: a plan can have thousands of
     /// steps and the list of tables many thousands of names.
     static func read(
-        _ raw: RawPlan, statement: String, objects: [SchemaObject], driver: DriverID
+        _ raw: RawPlan, statement: String, objects: [SchemaObject], viewDefinitions: [String: String] = [:],
+        driver: DriverID
     ) async -> Reading {
         await Task.detached(priority: .userInitiated) {
-            switch PlanReader.read(raw, statement: statement, objects: objects, driver: driver) {
+            switch PlanReader.read(
+                raw, statement: statement, objects: objects, viewDefinitions: viewDefinitions, driver: driver
+            ) {
             case .plan(let graph, let summary): .plan(summary, PlanOutline(graph))
             case .noSteps: .noSteps
             case .unreadable, nil: .unreadable

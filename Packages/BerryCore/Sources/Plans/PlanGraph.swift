@@ -95,6 +95,8 @@ public struct PlanStep: Sendable, Equatable, Identifiable {
     /// Whether the read can end before it has seen everything, which a plan
     /// does not state.
     public var mayStopEarly: Bool
+    /// Why a full read starts over; nil when it is not known to.
+    public var repetition: PlanRepetition?
     public var role: PlanStepRole
     public var estimate: PlanEstimate?
     public var measured: PlanMeasurement?
@@ -104,7 +106,7 @@ public struct PlanStep: Sendable, Equatable, Identifiable {
     public init(
         id: Int, parent: Int?, depth: Int, operation: PlanOperation, nativeName: String,
         object: PlanObject? = nil, condition: String? = nil, mayStopEarly: Bool = false,
-        role: PlanStepRole = .child, estimate: PlanEstimate? = nil, measured: PlanMeasurement? = nil,
+        repetition: PlanRepetition? = nil, role: PlanStepRole = .child, estimate: PlanEstimate? = nil, measured: PlanMeasurement? = nil,
         attributes: [PlanAttribute] = []
     ) {
         self.id = id
@@ -115,11 +117,19 @@ public struct PlanStep: Sendable, Equatable, Identifiable {
         self.object = object
         self.condition = condition
         self.mayStopEarly = mayStopEarly
+        self.repetition = repetition
         self.role = role
         self.estimate = estimate
         self.measured = measured
         self.attributes = attributes
     }
+}
+
+public enum PlanRepetition: Sendable, Equatable {
+    /// Once for each row that is taken from this table.
+    case forEachRow(of: String)
+    /// Many times, for rows that come from more than one place.
+    case manyTimes
 }
 
 public enum PlanOperation: Sendable, Equatable {

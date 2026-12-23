@@ -28,18 +28,23 @@ enum SQLitePlan {
     ].map { SchemaObject(kind: .table, name: $0) } + [SchemaObject(kind: .view, name: "open_orders")]
 
     static func read(
-        _ lines: String, of statement: String, objects: [SchemaObject] = objects, driver: DriverID = .sqlite
+        _ lines: String, of statement: String, objects: [SchemaObject] = objects, views: [String: String] = [:],
+        driver: DriverID = .sqlite
     ) -> PlanReading? {
-        PlanReader.read(raw(lines), statement: statement, objects: objects, driver: driver)
+        PlanReader.read(
+            raw(lines), statement: statement, objects: objects, viewDefinitions: views, driver: driver
+        )
     }
 
-    static func summary(_ lines: String, of statement: String, objects: [SchemaObject] = objects) -> PlanSummary? {
-        guard case .plan(_, let summary) = read(lines, of: statement, objects: objects) else { return nil }
+    static func summary(
+        _ lines: String, of statement: String, objects: [SchemaObject] = objects, views: [String: String] = [:]
+    ) -> PlanSummary? {
+        guard case .plan(_, let summary) = read(lines, of: statement, objects: objects, views: views) else { return nil }
         return summary
     }
 
-    static func steps(_ lines: String, of statement: String) -> [PlanStep] {
-        guard case .plan(let graph, _) = read(lines, of: statement) else { return [] }
+    static func steps(_ lines: String, of statement: String, views: [String: String] = [:]) -> [PlanStep] {
+        guard case .plan(let graph, _) = read(lines, of: statement, views: views) else { return [] }
         return graph.steps
     }
 }

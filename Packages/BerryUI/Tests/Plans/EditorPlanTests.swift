@@ -33,6 +33,9 @@ struct EditorPlanTests {
     }
 
     private let objects = [SchemaObject(kind: .table, name: "customers")]
+    private let everyCustomer = PlanSummary.Finding.readsEveryRow(.init(
+        names: ["customers"], mayRepeatNames: false, mayStopEarly: false, othersSearched: 0, wholeIndexes: []
+    ))
 
     @Test(arguments: [DriverID.sqlite, .libsql])
     func explainGivesAPlanWithItsSummary(driver: DriverID) async throws {
@@ -46,7 +49,7 @@ struct EditorPlanTests {
             Issue.record("not read")
             return
         }
-        #expect(summary == .readsEveryRow(.init(names: ["customers"], unmatched: [], mayStopEarly: false, othersSearched: 0)))
+        #expect(summary.finding == everyCustomer)
         #expect(outline.items.map(\.spokenText) == ["SCAN, customers, Every row"])
         #expect(result.plan?.statement == "SELECT * FROM customers c")
         // The rows of the server stay for Original.
@@ -132,7 +135,7 @@ struct EditorPlanTests {
             Issue.record("not read")
             return
         }
-        #expect(summary == .readsEveryRow(.init(names: ["customers"], unmatched: [], mayStopEarly: false, othersSearched: 0)))
+        #expect(summary.finding == everyCustomer)
         #expect(!document.hasOnlyPlans)
         #expect(document.planRequests == 0)
 
@@ -159,13 +162,14 @@ struct EditorPlanTests {
             return summary
         }
 
-        let everyCustomer = PlanSummary.readsEveryRow(
-            .init(names: ["customers"], unmatched: [], mayStopEarly: false, othersSearched: 0)
-        )
-        #expect(try await summary("SELECT name FROM customers WHERE city = 'Oakmont'") == everyCustomer)
+        let scan = try await summary("SELECT name FROM customers WHERE city = 'Oakmont'")
+        #expect(scan?.finding == everyCustomer)
+        #expect(scan?.advice == .indexForCondition)
+        // The names in this plan are the aliases inside the view.
+        #expect(try await summary("SELECT * FROM product_revenue")?.unmatched == [])
         for try await _ in session.connection.execute("CREATE INDEX customers_city ON customers (city)") {}
-        #expect(try await summary("SELECT name FROM customers WHERE city = 'Oakmont'")
-            == .searchesEveryTable(.init(hasRange: false, hasVirtualTable: false, hidesTriggers: false)))
+        #expect(try await summary("SELECT name FROM customers WHERE city = 'Oakmont'")?.finding
+            == .searchesEveryTable(.init(hasRange: false, hasVirtualTable: false)))
 
         let join = """
             SELECT c.name, p.name FROM orders o JOIN customers c ON c.id = o.customer_id
@@ -190,14 +194,17 @@ struct EditorPlanTests {
 struct PlanResultViewTests {
     private static let objects = ["customers", "orders", "order_items", "products"].map { SchemaObject(kind: .table, name: $0) }
 
-    private func plan(_ statement: String, age: TimeInterval = 0) -> PlanResult {
+    private func plan(_ statement: String, age: TimeInterval = 0, missingRowLimit: Int? = 1_000) -> PlanResult {
         let session = Session(
             id: UUID(), profileID: nil, isProduction: false,
             config: ConnectionConfig(driver: .sqlite, name: "BerryDB Sample"),
             connection: RecordedConnection(matching: .contains), capabilities: Capabilities(explain: true),
             dialect: SQLiteDialect(), driverDisplayName: "SQLite", tunnel: nil, recordHistory: false
         )
-        return PlanResult(statement: statement, session: session, requestedAt: Date(timeIntervalSinceNow: -age))
+        return PlanResult(
+            statement: statement, session: session, missingRowLimit: missingRowLimit,
+            requestedAt: Date(timeIntervalSinceNow: -age)
+        )
     }
 
     /// The view for the answer `details`, each with the level it stands at.
@@ -245,6 +252,14 @@ struct PlanResultViewTests {
         ))
         try await ViewSnapshot.write("plan-sqlite-view", size: size, view(
             "SELECT * FROM late_orders", [(0, "SCAN o"), (0, "SEARCH zz USING INTEGER PRIMARY KEY (rowid=?)")]
+        ))
+        try await ViewSnapshot.write("plan-sqlite-read-again", size: size, view(
+            "SELECT c.name, (SELECT max(o.total) FROM orders o WHERE o.city = c.city) FROM customers c",
+            [(0, "SCAN c"), (0, "CORRELATED SCALAR SUBQUERY 1"), (1, "SCAN o")]
+        ))
+        try await ViewSnapshot.write("plan-sqlite-one-table", size: size, view(
+            "SELECT * FROM customers WHERE city = 'Oakmont' ORDER BY name",
+            [(0, "SCAN customers"), (0, "USE TEMP B-TREE FOR ORDER BY")]
         ))
         try await ViewSnapshot.write("plan-original", size: size, view(
             "SELECT * FROM customers", [(0, "SCAN customers")], original: true

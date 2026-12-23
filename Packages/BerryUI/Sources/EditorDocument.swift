@@ -192,7 +192,6 @@ public final class EditorDocument: Identifiable {
         startRun()
         isExplaining = true
         let plan = planResult(of: statement, on: session)
-        if plan != nil { planRequests += 1 }
 
         Task { [weak self] in
             guard let self else { return }
@@ -250,6 +249,7 @@ public final class EditorDocument: Identifiable {
         )
         results.append(result)
         selectedResultID = result.id
+        if plan != nil { planRequests += 1 }
         buffer.consume(events)
         await buffer.waitUntilFinished()
         await readPlan(of: result.id, on: session, objects: objects)
@@ -269,8 +269,10 @@ public final class EditorDocument: Identifiable {
         guard let result = results.first(where: { $0.id == id }), let plan = result.plan,
               result.buffer.state == .complete else { return }
         let raw = RawPlan(format: .sqliteQueryPlan, columns: result.buffer.columns, rows: result.buffer.rows)
+        let definitions = await PlanReader.viewDefinitions(for: plan.statement, objects: objects, on: session)
         let reading = await PlanResult.read(
-            raw, statement: plan.statement, objects: objects, driver: session.config.driver
+            raw, statement: plan.statement, objects: objects, viewDefinitions: definitions,
+            driver: session.config.driver
         )
         guard let index = results.firstIndex(where: { $0.id == id }) else { return }
         results[index].plan?.reading = reading

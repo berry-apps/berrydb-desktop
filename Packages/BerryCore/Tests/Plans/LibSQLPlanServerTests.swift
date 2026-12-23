@@ -37,10 +37,11 @@ struct LibSQLPlanServerTests {
                 return summary
             }
 
-            #expect(try await summary("SELECT * FROM \"\(table)\" t WHERE name = 'x'")
-                == .readsEveryRow(.init(names: [table], unmatched: [], mayStopEarly: false, othersSearched: 0)))
-            #expect(try await summary("SELECT * FROM \"\(table)\" t WHERE city = 'x'")
-                == .searchesEveryTable(.init(hasRange: false, hasVirtualTable: false, hidesTriggers: false)))
+            #expect(try await summary("SELECT * FROM \"\(table)\" t WHERE name = 'x'")?.finding == .readsEveryRow(.init(
+                names: [table], mayRepeatNames: false, mayStopEarly: false, othersSearched: 0, wholeIndexes: []
+            )))
+            #expect(try await summary("SELECT * FROM \"\(table)\" t WHERE city = 'x'")?.finding
+                == .searchesEveryTable(.init(hasRange: false, hasVirtualTable: false)))
             // A plan without steps has no summary.
             #expect(try await summary("DELETE FROM \"\(table)\"") == nil)
         } catch {
