@@ -30,10 +30,15 @@ public actor PlanConnections {
         let driver: DriverID
         var opening: Task<any DriverConnection, any Error>
         var isHeld = false
-        /// Nothing ran on the connection since it opened, so it needs no
-        /// check that it still answers.
+        /// The connection was opened for the lease that takes it, so it needs
+        /// no check that it still answers.
         var isFresh = true
         var waiters: [Waiter] = []
+        /// Names the lease that is out, so that a cancel that arrives late
+        /// is not taken for one of the next lease.
+        var lease: UUID?
+        /// The lease's work has the connection, and a statement can run.
+        var isServing = false
         /// Ends the work of the lease's holder.
         var cancelHolder: (@Sendable () -> Void)?
         /// Handed out no more; closes when its lease ends.
@@ -77,6 +82,8 @@ public actor PlanConnections {
         else { return }
         let slotID = startOpening(session)
         guard let opening = slots[slotID]?.opening else { return }
+        // Hours can pass before the first plan.
+        slots[slotID]?.isFresh = false
         Task { [weak self] in
             if case .failure = await opening.result { await self?.dropUnused(slotID) }
         }
@@ -88,9 +95,12 @@ public actor PlanConnections {
     ///
     /// The connection is closed afterwards when `body` threw
     /// `PlanCleanupFailed`, since its session may still answer with plans, or
-    /// when the caller was cancelled. FreeTDS cannot end a statement that
-    /// runs, so a cancelled caller's plan may go on for a while, and the next
-    /// lease gets a new connection at once instead of waiting for it.
+    /// when the caller was cancelled before the connection was open or on SQL
+    /// Server. FreeTDS cannot end a statement that runs, so a cancelled
+    /// caller's plan may go on for a while, and the next lease gets a new
+    /// connection at once instead of waiting for it. The other drivers end
+    /// the statement and keep the connection: a MySQL one that closes under a
+    /// statement can stop the process (`MySQLDriverConnection.close()`).
     ///
     /// Throws `CancellationError` for a session that was closed, before or
     /// while the caller waited, and `PlanConnectionUnavailable` when the
@@ -99,9 +109,12 @@ public actor PlanConnections {
         for session: Session, _ body: @escaping @Sendable (any DriverConnection) async throws -> Value
     ) async throws -> Value {
         let slotID = try await take(session)
+        let lease = UUID()
+        slots[slotID]?.lease = lease
         let work = Task {
             let connection = try await self.connection(of: slotID, for: session)
             try Task.checkCancellation()
+            self.slots[slotID]?.isServing = true
             return try await body(connection)
         }
         slots[slotID]?.cancelHolder = { work.cancel() }
@@ -110,10 +123,12 @@ public actor PlanConnections {
             await work.result
         } onCancel: {
             work.cancel()
-            Task { await self.retire(slotID) }
+            Task { await self.giveUp(lease, on: slotID) }
         }
         var mustClose = false
-        if case .failure(let error) = outcome { mustClose = error is PlanCleanupFailed || error.isCancellation }
+        if case .failure(let error) = outcome {
+            mustClose = error is PlanCleanupFailed || (error.isCancellation && closesOnCancel(slotID))
+        }
         await release(slotID, mustClose: mustClose)
         return try outcome.get()
     }
@@ -205,6 +220,17 @@ public actor PlanConnections {
         }
     }
 
+    private func closesOnCancel(_ slotID: UUID) -> Bool {
+        guard let slot = slots[slotID] else { return false }
+        return slot.driver == .sqlserver || !slot.isServing
+    }
+
+    /// The caller with `lease` was cancelled.
+    private func giveUp(_ lease: UUID, on slotID: UUID) async {
+        guard slots[slotID]?.lease == lease, closesOnCancel(slotID) else { return }
+        await retire(slotID)
+    }
+
     /// Hands the lease to the next caller, or closes the connection.
     private func release(_ slotID: UUID, mustClose: Bool) async {
         if mustClose {
@@ -215,6 +241,8 @@ public actor PlanConnections {
         }
         guard var slot = slots[slotID] else { return }
         slot.isHeld = false
+        slot.lease = nil
+        slot.isServing = false
         slot.cancelHolder = nil
         if slot.isRetired {
             slots[slotID] = nil

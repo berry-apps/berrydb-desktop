@@ -134,6 +134,48 @@ struct PlanConnectionsTests {
         await pool.closeAll()
     }
 
+    /// The other drivers end the statement on the server, and closing under
+    /// one that still runs can stop the process in MySQLNIO.
+    @Test func aCancelledPlanKeepsAConnectionThatCanEndItsStatement() async throws {
+        let held = HeldStatement("DELETE FROM stuck")
+        let side = RecordedConnection(matching: .contains, hold: held.hold)
+        let opened = PlanScript(connections: [side])
+        let session = await opened.session(.mysql)
+        let pool = PlanConnections(driverType: { _ in PlanScriptedDriver.self })
+
+        let stuck = Task { try await plan("DELETE FROM stuck", on: session, through: pool) }
+        try await until { side.statements.contains("EXPLAIN DELETE FROM stuck") }
+        stuck.cancel()
+        await #expect(throws: (any Error).self) { try await stuck.value }
+        held.release()
+        _ = try await plan("DELETE FROM t", on: session, through: pool)
+
+        #expect(side.statements.last == "EXPLAIN DELETE FROM t")
+        #expect(opened.configs.count == 1)
+        await pool.closeAll()
+    }
+
+    /// Nothing runs on it yet, and the open may never end.
+    @Test func aCallerCancelledWhileTheConnectionOpensLeavesItToNobody() async throws {
+        let held = HeldStatement("lock_wait_timeout")
+        let slow = RecordedConnection(matching: .contains, hold: held.hold), next = RecordedConnection(matching: .contains)
+        let opened = PlanScript(connections: [slow, next])
+        let session = await opened.session(.mysql)
+        let pool = PlanConnections(driverType: { _ in PlanScriptedDriver.self })
+
+        let stuck = Task { try await plan("DELETE FROM stuck", on: session, through: pool) }
+        try await until { !slow.statements.isEmpty }
+        stuck.cancel()
+        try await until { await pool.cachedSessionCount == 0 }
+        _ = try await plan("DELETE FROM t", on: session, through: pool)
+
+        #expect(next.statements.last == "EXPLAIN DELETE FROM t")
+        held.release()
+        await #expect(throws: (any Error).self) { try await stuck.value }
+        #expect(!slow.statements.contains { $0.hasPrefix("EXPLAIN") })
+        await pool.closeAll()
+    }
+
     @Test func aCallerCancelledWhileItWaitsLeavesTheQueue() async throws {
         let held = HeldStatement("first")
         let opened = PlanScript(connections: [SwitchedPlanConnection(hold: held.hold)])
@@ -191,6 +233,22 @@ struct PlanConnectionsTests {
         }
         await pool.closeAll()
         #expect(await pool.cachedSessionCount == 0)
+    }
+
+    /// Hours can pass before the first plan, and a server or a firewall ends
+    /// an idle connection meanwhile.
+    @Test func anEarlyConnectionThatWasLostIsReplacedByTheFirstPlan() async throws {
+        let opened = PlanScript(connections: [SwitchedPlanConnection(), SwitchedPlanConnection()])
+        let session = await opened.session(.sqlserver)
+        let pool = PlanConnections(driverType: { _ in PlanScriptedDriver.self })
+        await pool.openEarly(for: session)
+        try await until { opened.connections[0].batches == Self.opening }
+        await opened.connections[0].close()
+
+        _ = try await plan("SELECT 1", on: session, through: pool)
+
+        #expect(opened.connections[1].batches == Self.opening + [Self.on, "SELECT 1", Self.off])
+        await pool.closeAll()
     }
 
     @Test func aFailedEarlyOpenIsTriedAgainByTheFirstPlan() async throws {
