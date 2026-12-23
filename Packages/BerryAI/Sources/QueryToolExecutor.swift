@@ -944,10 +944,20 @@ public final class QueryToolExecutor: AIToolExecutor {
                     request = request.estimated(because: .noReadOnlyConnection)
                 }
             }
-            let remaining = maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
-            var result = try await drainPlan(
-                request, on: readOnly, session: session, lease: lease, timeoutOverrideSeconds: remaining
-            )
+            func remaining() -> TimeInterval? {
+                maxDuration.map { max(0, $0 - now().timeIntervalSince(startTime)) }
+            }
+            var result: [String: Any]
+            do {
+                result = try await drainPlan(
+                    request, on: readOnly, session: session, lease: lease, timeoutOverrideSeconds: remaining()
+                )
+            } catch let error as DriverError where readOnly != nil && Self.isReadOnlyConnectionGone(error) {
+                request = request.estimated(because: .noReadOnlyConnection)
+                result = try await drainPlan(
+                    request, on: nil, session: session, lease: lease, timeoutOverrideSeconds: remaining()
+                )
+            }
             if let refusal = request.analyzeRefusal { result["analyze_refused"] = refusal.message }
             return .ok(Self.json(result))
         } catch is CancellationError {
@@ -1672,6 +1682,15 @@ public final class QueryToolExecutor: AIToolExecutor {
             let failed = !Self.isCancellation(error)
             Task { await readOnly.finish(failed: failed) }
             throw error
+        }
+    }
+
+    /// Whether the error says that the read-only connection could not be used,
+    /// not that the statement failed on it.
+    private static func isReadOnlyConnectionGone(_ error: DriverError) -> Bool {
+        switch error {
+        case .readOnlyUnavailable, .connectionLost: true
+        default: false
         }
     }
 

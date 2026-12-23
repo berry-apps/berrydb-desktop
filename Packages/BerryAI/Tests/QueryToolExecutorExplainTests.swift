@@ -77,11 +77,12 @@ struct QueryToolExecutorExplainTests {
         let connection: RecordedConnection
         private(set) var handedBack: [Bool] = []
 
-        init(refuses: Bool = false) {
+        init(failingWith error: DriverError? = nil) {
             let plan = RecordedConnection.Reply.rows(
                 "EXPLAIN", columns: ["QUERY PLAN"], rows: [[.text("Sort")], [.text("  ->  Seq Scan on t")]]
             )
-            connection = RecordedConnection(matching: .contains, replies: [refuses ? .fails("EXPLAIN") : plan])
+            let reply = error.map { RecordedConnection.Reply.fails("EXPLAIN", with: $0) } ?? plan
+            connection = RecordedConnection(matching: .contains, replies: [reply])
         }
 
         /// Refuses while the session holds state another connection cannot
@@ -221,11 +222,28 @@ struct QueryToolExecutorExplainTests {
     @Test func aMeasuredPlanThatFailsHandsTheConnectionBack() async throws {
         let session = session(on: connection())
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
-        let readOnly = ReadOnlyTwin(refuses: true)
+        let readOnly = ReadOnlyTwin(failingWith: .queryFailed(message: "permission denied", code: nil))
 
         let outcome = await explain("SELECT * FROM t", analyze: true, on: session, readOnly: readOnly)
 
         #expect(outcome.status == "error")
+        try await until { await readOnly.handedBack == [true] }
+    }
+
+    /// The lease was there, and the server then kept no read-only mode, as
+    /// behind some connection poolers, or the idle connection was gone.
+    @Test(arguments: [DriverError.readOnlyUnavailable("no read-only mode"), .connectionLost("closed")])
+    func aReadOnlyConnectionThatFailsLeavesTheEstimatedPlan(error: DriverError) async throws {
+        let connection = connection()
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let readOnly = ReadOnlyTwin(failingWith: error)
+
+        let outcome = await explain("SELECT * FROM t", analyze: true, on: session, readOnly: readOnly)
+
+        let reason = try #require(try refusal(outcome))
+        #expect(reason.contains("none is available"))
+        #expect(explains(connection) == ["EXPLAIN SELECT * FROM t"])
         try await until { await readOnly.handedBack == [true] }
     }
 
