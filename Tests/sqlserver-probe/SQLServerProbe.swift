@@ -12,7 +12,8 @@ import Foundation
 ///   itself, with a longer time, at the first one;
 /// - `handler=default` puts DB-Library's own error handler back, after a
 ///   login, so that the next one that fails ends the process;
-/// - `signal=<number>` sends the process a signal.
+/// - `signal=<number>` sends the process a signal, and goes on after a while
+///   if it is ignored.
 ///
 /// A line is the step, `ok` or the case of the `DriverError`, and its text.
 /// The last line is `end`: without it, something ended the process.
@@ -59,7 +60,7 @@ enum SQLServerProbe {
                 case "signal":
                     kill(getpid(), Int32(value) ?? SIGTERM)
                     // Another thread may be the one that gets it.
-                    while true { pause() }
+                    sleep(2)
                 default:
                     fatalError("not a step: \(argument)")
                 }

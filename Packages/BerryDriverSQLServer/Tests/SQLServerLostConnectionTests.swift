@@ -42,14 +42,22 @@ struct SQLServerLostConnectionTests {
 
     /// Everything the probe printed, and its exit status, that of a signal
     /// made negative. A probe that hangs is killed after a minute. Its end is
-    /// written to `trace` and not to the trace of this test run.
-    static func output(of arguments: [String], trace: URL? = nil) async throws -> (String, Int32) {
+    /// written to `trace` and not to the trace of this test run. It starts
+    /// with the signal `ignoring` ignored, as a shell without job control
+    /// starts a background command.
+    static func output(
+        of arguments: [String], trace: URL? = nil, ignoring: Int32? = nil
+    ) async throws -> (String, Int32) {
         try await withCheckedThrowingContinuation { continuation in
             // Reading to the end of a pipe blocks the thread.
             Thread.detachNewThread {
                 let process = Process()
                 process.executableURL = probe
                 process.arguments = arguments
+                if let ignoring {
+                    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+                    process.arguments = ["-c", "trap '' \(ignoring); exec \"$0\" \"$@\"", probe.path] + arguments
+                }
                 process.environment = ProcessInfo.processInfo.environment
                     .merging(["BERRYDB_EXIT_TRACE": trace?.path ?? ""]) { $1 }
                 process.standardInput = FileHandle.nullDevice

@@ -144,6 +144,18 @@ static void endedBySignal(int number, siginfo_t *info, void *context) {
     raise(number);
 }
 
+// A signal that is ignored, as SIGINT is for a background command of a shell
+// without job control, stays so: the process would have gone on.
+static void reportEndBySignal(int number) {
+    struct sigaction action;
+    if (sigaction(number, NULL, &action) != 0 || action.sa_handler != SIG_DFL) return;
+    memset(&action, 0, sizeof action);
+    action.sa_sigaction = endedBySignal;
+    action.sa_flags = SA_SIGINFO;
+    sigemptyset(&action.sa_mask);
+    sigaction(number, &action, NULL);
+}
+
 __attribute__((constructor)) static void installBrokenPipeGuard(void) {
     struct sigaction action = {0};
     action.sa_handler = brokenPipe;
@@ -156,10 +168,6 @@ __attribute__((constructor)) static void installBrokenPipeGuard(void) {
     if (path && *path) traceFile = strdup(path);
     // Registered last, so that it runs first: failRunIfRaised calls _exit().
     atexit(nameExitCaller);
-    struct sigaction ending = {0};
-    ending.sa_sigaction = endedBySignal;
-    ending.sa_flags = SA_SIGINFO;
-    sigemptyset(&ending.sa_mask);
-    sigaction(SIGTERM, &ending, NULL);
-    sigaction(SIGINT, &ending, NULL);
+    reportEndBySignal(SIGTERM);
+    reportEndBySignal(SIGINT);
 }
