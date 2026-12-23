@@ -168,9 +168,13 @@ public final class SessionStateTracker: @unchecked Sendable {
         }
         let transaction = readings.map { $0.filter { $0 != .sessionLocal } }
         guard areProven, transaction.allSatisfy({ $0 == transaction[0] }) else {
-            // Not proven, the server can have read any statement, and one
-            // that undoes changes is what must not be missed.
-            return .whatRan(areProven ? readings : readings + [[.undoesChanges]])
+            // Not proven, the server can have read any statement in it, and
+            // one that undoes changes is what must not be missed. It has to
+            // hold the word ROLLBACK. Without that test a grid's own read
+            // with an unproven filter would be announced too, and each
+            // announcement makes the grid read again.
+            let mayUndo = !areProven && sql.range(of: "ROLLBACK", options: .caseInsensitive) != nil
+            return .whatRan(mayUndo ? readings + [[.undoesChanges]] : readings)
         }
         // State that only some servers have made counts: a read on the
         // session's own connection is right with it and without it.
@@ -477,20 +481,24 @@ public final class SessionStateTracker: @unchecked Sendable {
     private static let leadLength = 6
 
     /// The effects of `sql` for each way a MySQL or MariaDB server can read
-    /// it, `areProven` as in `SQLLexer.readings`. Nil for a text without an
+    /// it, `areProven` as in `SQLLexer.readings`, and false as well for a
+    /// compound statement, whose body is not read. Nil for a text without an
     /// executable comment.
     private static func effectsOfReadings(of sql: String) -> (readings: [[Effect]], areProven: Bool)? {
         guard ExecutableComment.mayOccur(in: sql) else { return nil }
         let (readings, areProven) = SQLLexer.readings(sql, driver: .mysql)
         guard readings[0].hazards.contains(.executableComment) else { return nil }
-        let effects = readings.map { reading in
+        let leads: [[String]] = readings.map { reading in
             // The connection takes one statement at a time, so what follows
             // a `;` is the body of a trigger or a procedure.
             let tokens = (reading.statements.first?.tokens ?? []).lazy.filter { $0.kind == .word || $0.kind == .number }
-            let lead = tokens.prefix(leadLength).map { $0.text(in: sql) }
-            return Self.effects(ofStatement: lead.joined(separator: " "), driver: .mysql)
+            return tokens.prefix(leadLength).map { $0.text(in: sql).uppercased() }
         }
-        return (effects, areProven)
+        // MariaDB's BEGIN NOT ATOMIC opens no transaction itself
+        // (https://mariadb.com/kb/en/begin-end/).
+        let isCompound = leads.contains { $0.starts(with: ["BEGIN", "NOT"]) }
+        let effects = leads.map { Self.effects(ofStatement: $0.joined(separator: " "), driver: .mysql) }
+        return (effects, areProven && !isCompound)
     }
 
     /// PREPARE TRANSACTION names the transaction with a string.

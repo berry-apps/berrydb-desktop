@@ -336,10 +336,51 @@ struct UnannouncedTransactionEndTests {
             #expect(fixture.isOpen == (answer == .open), "\(answer)")
             if answer != .unknown {
                 let isOff = SessionStateTracker.shared.state(for: fixture.session.id).isAutocommitOff
-                #expect(isOff == (answer == .open && statement.contains("autocommit")), "\(answer)")
+                let expected = answer == .open && statement.contains("autocommit")
+                #expect(isOff == expected, "\(answer)")
             }
             #expect(fixture.connection.transactionStateProbes == 1, "\(answer)")
         }
+    }
+
+    /// MariaDB's `BEGIN NOT ATOMIC` runs the statements up to its END
+    /// (https://mariadb.com/kb/en/begin-end/) and opens no transaction.
+    @Test(arguments: [
+        ("/*! BEGIN NOT ATOMIC SET @a = 1; END */", 0), ("BEGIN /*M!100100 NOT ATOMIC */ SET @a = 1; END", 0),
+        ("/*!50100 BEGIN NOT ATOMIC ROLLBACK; END */", 1),
+    ])
+    func aCompoundStatementInACommentIsAskedAbout(statement: String, undone: Int) async throws {
+        let fixture = fixture(.mysql)
+        let id = fixture.session.id
+        defer { SessionStateTracker.shared.forget(sessionID: id) }
+        let calls = Calls()
+        let observation = SessionStateTracker.shared.observe(sessionID: id) { if case .undone = $0 { calls.add() } }
+        await fixture.connection.reportProbedTransactionState(.none)
+
+        try await fixture.execute(statement)
+
+        #expect(!fixture.isOpen)
+        #expect(calls.count == undone)
+        #expect(fixture.connection.transactionStateProbes == 1)
+        withExtendedLifetime(observation) {}
+    }
+
+    /// A grid reads its table again when it is told, with the user's filter
+    /// in the statement. Were that read announced too, it would not end.
+    @Test func aReadNoReadingProvesAnnouncesNothing() async throws {
+        let fixture = fixture(.mysql)
+        let id = fixture.session.id
+        defer { SessionStateTracker.shared.forget(sessionID: id) }
+        let calls = Calls()
+        let observation = SessionStateTracker.shared.observe(sessionID: id) { if case .undone = $0 { calls.add() } }
+        #expect(await fixture.controller.begin(session: fixture.session))
+        await fixture.connection.reportProbedTransactionState(.open)
+
+        try await fixture.execute("SELECT * FROM t WHERE a = 1 /*!80000 AND b = '/*' */")
+
+        #expect(fixture.controller.isActive)
+        #expect(calls.count == 0)
+        withExtendedLifetime(observation) {}
     }
 
     /// Dumps hold thousands of such comments, and in none of these does it

@@ -311,7 +311,8 @@ struct MySQLTransactionScopeTests {
         "/*!50100 SELECT 1 */ ROLLBACK", "/*!80000 ROLLBACK */", "/*!80000 SELECT 1 */ COMMIT", "/*!80000 SELECT 1 */ ROLLBACK",
         "/*M!100100 ROLLBACK */", "/*M!100100 SELECT 1 */ COMMIT", "/*M!100100 SELECT 1 */ ROLLBACK",
         "/*!999999 SELECT 1 */ ROLLBACK", "ROLLBACK /*!80000 TO berry_user */", "ROLLBACK /*M!100100 TO berry_user */",
-        "/*!999999 SHOW '/*' */ SELECT ' */ ROLLBACK -- '",
+        "/*!999999 SHOW '/*' */ SELECT ' */ ROLLBACK -- '", "/*! BEGIN NOT ATOMIC ROLLBACK; END */",
+        "BEGIN /*M!100100 NOT ATOMIC */ ROLLBACK; END",
     ])
     func aCommandInsideACommentIsFollowed(server: TestServer, sql: String) async throws {
         try await withTable(on: server) { fixture in
@@ -341,7 +342,8 @@ struct MySQLTransactionScopeTests {
             #expect(tracker.undoneCount(for: id) == 0, "\(did)")
             if sql.hasPrefix("/*!50100") {
                 #expect(refusal == nil, "\(did)")
-                #expect(isOpen == (sql.contains("TO") || sql.contains("SELECT")), "\(did)")
+                let staysOpen = sql.contains("TO") || sql.contains("SELECT")
+                #expect(isOpen == staysOpen, "\(did)")
                 #expect(wasUndone == sql.hasPrefix("/*!50100 ROLLBACK"), "\(did)")
             }
             withExtendedLifetime(observation) {}
@@ -351,7 +353,8 @@ struct MySQLTransactionScopeTests {
     @Test(arguments: TestServer.mysqlFamily, [
         "/*!50100 START TRANSACTION */", "/*!50100 BEGIN */", "/*!50100 SET autocommit = 0 */", "/*!80000 START TRANSACTION */",
         "/*M!100100 BEGIN */", "/*!80000 SELECT 1 */ BEGIN", "/*M!100100 SELECT 1 */ BEGIN", "/*!999999 SELECT 1 */ BEGIN",
-        "/*!80000 SET autocommit = 0 */",
+        "/*!80000 SET autocommit = 0 */", "/*M!100100 SET autocommit = 0 */",
+        "/*! BEGIN NOT ATOMIC SET @berry = 1; END */", "BEGIN /*M!100100 NOT ATOMIC */ SET @berry = 1; END",
     ])
     func aTransactionOpenedInsideACommentIsShown(server: TestServer, sql: String) async throws {
         try await withTable(on: server) { fixture in
@@ -363,8 +366,29 @@ struct MySQLTransactionScopeTests {
             let isOpen = try await fixture.savedIDs().isEmpty
             let did = "\(server.label): \(sql) open \(isOpen), error \(refusal.map { "\($0)" } ?? "none")"
             #expect(state.hasOpenTransaction == isOpen, "\(did)")
-            #expect(state.isAutocommitOff == (isOpen && sql.contains("autocommit")), "\(did)")
+            let isAutocommitOff = isOpen && sql.contains("autocommit")
+            #expect(state.isAutocommitOff == isAutocommitOff, "\(did)")
             if sql.hasPrefix("/*!50100") || sql.hasPrefix("/*!999999") { #expect(isOpen, "\(did)") }
+        }
+    }
+
+    /// The server is asked right after a statement that may have ended the
+    /// transaction, and its answer must not read as autocommit being on.
+    @Test(arguments: TestServer.mysqlFamily, [
+        "/*!80000 SELECT 1 */ COMMIT", "/*M!100100 SELECT 1 */ COMMIT", "/*!80000 SELECT 1 */ ROLLBACK",
+        "/*!80000 SET autocommit = 1 */", "/*M!100100 SET autocommit = 1 */",
+    ])
+    func autocommitOffIsFollowedPastACommandInAComment(server: TestServer, sql: String) async throws {
+        try await withTable(on: server) { fixture in
+            _ = try await fixture.rows("SET autocommit = 0", on: fixture.session)
+            _ = try await fixture.rows("INSERT INTO `\(fixture.table)` VALUES (1)", on: fixture.session)
+            _ = try await fixture.rows(sql, on: fixture.session)
+            let state = SessionStateTracker.shared.state(for: fixture.session.id)
+
+            let isOff = try await fixture.rows("SELECT @@autocommit", on: fixture.session) == [[.int(0)]]
+            #expect(state.isAutocommitOff == isOff, "\(server.label): \(sql)")
+            #expect(state.hasOpenTransaction == isOff, "\(server.label): \(sql)")
+            if !sql.contains("autocommit") { #expect(isOff, "\(server.label): \(sql)") }
         }
     }
 
