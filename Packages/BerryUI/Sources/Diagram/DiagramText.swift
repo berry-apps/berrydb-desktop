@@ -4,7 +4,7 @@ import Foundation
 
 /// The words around a diagram and on it.
 enum DiagramText {
-    static let systemImage = "rectangle.connected.to.line.below"
+    static let systemImage = "rectangle.3.group"
 
     private static func localized(_ key: String.LocalizationValue, _ bundle: Bundle) -> String {
         String(localized: key, bundle: bundle)

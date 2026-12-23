@@ -23,7 +23,8 @@ struct DiagramCanvas: NSViewRepresentable {
         view.canvas.setAccessibilityLabel(state.summary)
         view.onViewport = { [controls] viewport, zoom in
             state.viewport = viewport
-            controls.zoom = zoom
+            // Not for each step of a scroll: the buttons are drawn again.
+            if controls.zoom != zoom { controls.zoom = zoom }
         }
         if let drawing = state.drawing { view.show(drawing, restoring: state.viewport) }
         if state.wantsFocus {
