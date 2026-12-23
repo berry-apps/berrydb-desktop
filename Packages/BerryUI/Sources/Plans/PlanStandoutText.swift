@@ -46,7 +46,11 @@ struct PlanStandoutText: Equatable {
 
     private static func took(_ standout: PlanStandout, _ text: PlanSummaryText.Lookup) -> String {
         let total = PlanNumberText.time(standout.total)
-        guard let outside = standout.outside else { return text("Took \(total).") }
+        // Going from row to row and measuring take a part of every statement,
+        // which is nothing to look into.
+        guard let outside = standout.outside, outside.isTriggers || outside.time >= standout.total / 2 else {
+            return text("Took \(total).")
+        }
         let part = PlanNumberText.time(outside.time)
         return outside.isTriggers
             ? text("Took \(total), \(part) of it in triggers.") : text("Took \(total), \(part) of it outside the steps.")

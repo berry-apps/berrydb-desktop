@@ -83,9 +83,9 @@ public final class EditorDocument: Identifiable {
     /// Counts the plans asked for with Explain that are shown as plans. The
     /// view brings the plan in sight when it changes.
     private(set) var planRequests = 0
-    /// Ended when the user stops the run or closes the tab: a large plan
-    /// takes a while to read.
-    @ObservationIgnored private var planReading: Task<PlanResult.Reading, Never>?
+    /// By result. Cancelled when the user stops the run or closes the tab: a
+    /// large plan takes a while to read.
+    @ObservationIgnored private var planReadings: [EditorResult.ID: Task<PlanResult.Reading, Never>] = [:]
     /// Whether there is nothing but plans, so no run to report on.
     var hasOnlyPlans: Bool {
         !results.isEmpty && results.allSatisfy { $0.plan != nil && $0.origin == .plan }
@@ -280,9 +280,9 @@ public final class EditorDocument: Identifiable {
                 driver: session.config.driver
             )
         }
-        planReading = task
+        planReadings[id] = task
         let reading = await task.value
-        planReading = nil
+        planReadings[id] = nil
         guard let index = results.firstIndex(where: { $0.id == id }) else { return }
         results[index].plan?.reading = reading
     }
@@ -383,7 +383,7 @@ public final class EditorDocument: Identifiable {
         // on the session's may be another tab's statement.
         if isRunning, !isExplaining, let session, session.gate.running == nil { session.connection.cancelCurrentQuery() }
         for result in results { result.buffer.cancel() }
-        planReading?.cancel()
+        for reading in planReadings.values { reading.cancel() }
     }
 
  /// Populates this tab with previously-captured result snapshots

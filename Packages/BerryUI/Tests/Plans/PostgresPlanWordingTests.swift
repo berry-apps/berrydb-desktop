@@ -143,6 +143,10 @@ struct PostgresPlanWordingTests {
         #expect(half.hasPrefix("Took \(PlanNumberText.time(400)), \(PlanNumberText.time(200)) of it outside the steps. Reading all of orders took "))
         #expect(half.hasSuffix(" of the time of the steps."))
         #expect(try await headline(steps: 399, whole: 400, triggers: 0).hasSuffix(" of it."))
+        // What a plain SELECT spends around its steps is not worth a look.
+        let usual = try await headline(steps: 300, whole: 400, triggers: 0)
+        #expect(usual.hasPrefix("Took \(PlanNumberText.time(400)). Reading all of orders took "))
+        #expect(usual.hasSuffix(" of the time of the steps."))
     }
 
     // MARK: The table and the details

@@ -400,12 +400,13 @@ struct PostgresPlanViewTests {
             "Total Cost": 2924, "Plan Rows": 0, "Plans": [{"Node Type": "Seq Scan", "Relation Name": "orders",
             "Startup Cost": 0, "Total Cost": 2924, "Plan Rows": 100000, "Parent Relationship": "Outer"}]}}]
             """, missingRowLimit: nil))
-        try await write("trigger", width: 1_100, view("UPDATE orders SET total = 0 WHERE customer_id = 7", """
+        try await write("trigger", width: 1_100, height: 760, view("UPDATE orders SET total = 0 WHERE customer_id = 7", """
             [{"Plan": {"Node Type": "ModifyTable", "Operation": "Update", "Relation Name": "orders", "Startup Cost": 0,
             "Total Cost": 7, "Plan Rows": 0, "Actual Rows": 0, "Actual Loops": 1, "Actual Total Time": 0.42, "Plans": [
             {"Node Type": "Seq Scan", "Relation Name": "orders", "Startup Cost": 0, "Total Cost": 7, "Plan Rows": 200,
             "Actual Rows": 200, "Actual Loops": 1, "Actual Total Time": 0.03, "Parent Relationship": "Outer"}]},
-            "Planning Time": 0.1, "Triggers": [{"Trigger Name": "touch", "Relation": "orders", "Time": 505.8, "Calls": 200}],
+            "Settings": {"work_mem": "64MB", "random_page_cost": "1.1"}, "Planning Time": 0.1,
+            "JIT": {"Functions": 4, "Options": {"Inlining": false}, "Timing": {"Total": 12.5}}, "Triggers": [{"Trigger Name": "touch", "Relation": "orders", "Time": 505.8, "Calls": 200}],
             "Execution Time": 506.3}]
             """, missingRowLimit: nil))
         for (name, statement, message) in [
