@@ -2546,30 +2546,7 @@ public struct WorkspaceView: View {
         case .tool(let kind):
             toolTabView(kind, groupID: groupID)
         case .alterTable(let original):
- // ALTER designer as a tab: prefilled from the live
-            // table, preview shows the diff, apply runs the single SQL path.
-            TableDesignerSheet(
-                preview: { edited in
-                    viewModel.alterStatements(original: original, edited: edited)
-                },
-                onApply: { edited in
-                    await viewModel.applyAlteration(original: original, edited: edited)
-                },
-                onClose: {
-                    viewModel.closeTab(id: "alter:\(original.database ?? "").\(original.name)", inGroup: groupID)
-                },
-                editingExisting: original,
-                alterWarnings: { edited in
-                    viewModel.alterWarnings(original: original, edited: edited)
-                },
-                migrationPreview: { edited in
-                    await viewModel.migrationPreview(editing: edited)
-                },
-                tableNames: viewModel.relationalTableNames,
-                columnsProvider: { await viewModel.columns(ofTableNamed: $0) },
-                driver: viewModel.session?.config.driver ?? .sqlite,
-                availableSchemas: viewModel.availableSchemas
-            )
+            AlterTableTabView(viewModel: viewModel, original: original, groupID: groupID)
         case .collection(let state):
             CollectionTabView(
                 state: state,
