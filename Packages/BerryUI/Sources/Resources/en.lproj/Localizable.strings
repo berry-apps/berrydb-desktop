@@ -429,6 +429,7 @@
 "BerryDB (monitor)" = "BerryDB (monitor)";
 "BerryDB (query plans)" = "BerryDB (query plans)";
 "BerryDB (AI, read-only)" = "BerryDB (AI, read-only)";
+"BerryDB (privilege check)" = "BerryDB (privilege check)";
 "BerryDB (MCP)" = "BerryDB (MCP)";
 "BerryDB MCP helper, by application name" = "BerryDB MCP helper, by application name";
 "Session %@: user “%@”, database “%@”" = "Session %1$@: user “%2$@”, database “%3$@”";

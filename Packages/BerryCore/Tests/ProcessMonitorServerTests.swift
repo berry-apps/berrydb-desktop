@@ -204,6 +204,39 @@ struct ProcessMonitorPostgresTests {
         )
     }
 
+    /// The main connection is listed under its name, also after the driver
+    /// has connected again to change database, and a privilege check under
+    /// another.
+    @Test func theMainConnectionIsNamedOnPostgres() async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let setup = try await ProcessMonitorScenario.open(try #require(TestServer.postgres), driver: .postgres)
+        let name = "SELECT application_name FROM pg_stat_activity WHERE pid = pg_backend_pid()"
+        var failure: (any Error)?
+        do {
+            let main = setup.session.connection
+            #expect(try await ProcessMonitorScenario.rows(main.execute(name)) == [[.text("BerryDB")]])
+            let mainID = try ProcessMonitorScenario.sessionID(of: main)
+            let listing = try await ProcessMonitorScenario.listing(of: setup) { listing in
+                listing.sessions.contains { $0.id == mainID }
+            }
+            let listed = try #require(listing.sessions.first { $0.id == mainID })
+            #expect(listed.application == "BerryDB")
+            #expect(listed.ownRole == .main)
+
+            try await main.setDatabase("postgres")
+            #expect(try await ProcessMonitorScenario.rows(main.execute(name)) == [[.text("BerryDB")]])
+
+            let check = try await setup.manager.open(setup.config, role: .privilegeCheck)
+            let checked = try? await ProcessMonitorScenario.rows(check.connection.execute(name))
+            await setup.manager.close(check.id)
+            #expect(checked == [[.text("BerryDB privilege check")]])
+        } catch {
+            failure = error
+        }
+        await setup.close()
+        if let failure { throw failure }
+    }
+
     /// The monitor's session carries its name and a statement timeout, and
     /// the catalog connection its own name.
     @Test func theMonitorSessionIsNamedAndBounded() async throws {

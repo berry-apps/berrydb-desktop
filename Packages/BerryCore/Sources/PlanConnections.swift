@@ -330,11 +330,14 @@ public actor PlanConnections {
         let ownSessions = ownSessions
         return Task {
             let purpose = SideConnectionPurpose.plan
-            let effective = session.effectiveConfig.withApplicationName(purpose.applicationName)
+            let effective = session.effectiveConfig
             guard let driver = driverType(effective.driver) else {
                 throw DriverError.unsupported("Driver \(effective.driver.rawValue) is not registered")
             }
-            let connection = try await driver.init().connect(effective)
+            let connection = try await OwnConnection.open(
+                effective, named: purpose.applicationName, role: purpose.ownRole,
+                sessionID: session.id, profileID: session.profileID, driver: driver, ownSessions: ownSessions
+            )
             do {
                 for statement in Self.setup(for: effective.driver) {
                     for try await _ in connection.execute(statement) {}
@@ -343,11 +346,6 @@ public actor PlanConnections {
             } catch {
                 await connection.close()
                 throw error
-            }
-            if let identifying = connection as? any ServerSessionIdentifying {
-                await ownSessions.register(
-                    identifying, role: purpose.ownRole, sessionID: session.id, profileID: session.profileID
-                )
             }
             return connection
         }
