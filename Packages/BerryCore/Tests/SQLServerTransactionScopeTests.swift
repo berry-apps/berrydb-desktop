@@ -133,4 +133,33 @@ struct SQLServerTransactionScopeTests {
             #expect(try await fixture.savedIDs() == [])
         }
     }
+
+    /// The same for a statement typed in the editor. The server reports that
+    /// the transaction is gone, so whatever still shows its changes is told
+    /// at once, and a COMMIT after that is refused instead of saving nothing
+    /// without a word.
+    @MainActor
+    @Test(.timeLimit(.minutes(1)), arguments: TestServer.sqlServerFamily)
+    func aTypedStatementThatEndsTheTransactionTellsTheGrids(server: TestServer) async throws {
+        try await withTable(on: server) { fixture in
+            let (undone, continuation) = AsyncStream<Void>.makeStream()
+            try await fixture.rows("SET XACT_ABORT ON", on: fixture.session)
+            let transaction = TransactionController(session: fixture.session)
+            transaction.onRollback = { continuation.yield() }
+            #expect(await transaction.begin(session: fixture.session))
+            try await fixture.insert(1)
+
+            await #expect(throws: DriverError.self) {
+                try await fixture.rows("INSERT INTO \(fixture.table) VALUES (1)", on: fixture.session)
+            }
+
+            #expect(!transaction.isActive)
+            var iterator = undone.makeAsyncIterator()
+            await iterator.next()
+            await #expect(throws: DriverError.self) {
+                try await fixture.rows("COMMIT TRANSACTION", on: fixture.session)
+            }
+            #expect(try await fixture.savedIDs() == [])
+        }
+    }
 }

@@ -2483,8 +2483,9 @@ public final class WorkspaceViewModel {
         return Array(Set(objects.compactMap(\.database))).sorted()
     }
 
-    /// The controller of `session`'s transaction. Its rollback also undoes
-    /// edits that open grids show as applied, so those read their table again.
+    /// The controller of `session`'s transaction. A rollback, also one the
+    /// server made on its own, undoes edits that open grids show as applied,
+    /// so those read their table again.
     private func transactionController(for session: Session) -> TransactionController {
         let controller = TransactionController(session: session)
         controller.onRollback = { [weak self] in

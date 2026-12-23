@@ -95,8 +95,8 @@ public enum TransactionScope {
     /// cannot be joined, and `OpenTransactionLost` when an error ended it.
     ///
     /// Throws `TransactionRolledBackOnCommit` when `body` asks to commit
-    /// after a statement failed without being undone. PostgreSQL answers
-    /// such a COMMIT with a rollback and no error (checked on a server by
+    /// after a statement failed without being undone. PostgreSQL rolls back
+    /// at such a COMMIT (checked on a server by
     /// `PostgresScriptImportTests`), and the other engines would save the
     /// run without the failed statement, so every engine is rolled back
     /// alike. Inside a transaction that was already open the failure itself is
@@ -421,6 +421,9 @@ public actor TransactionScopeRunner {
             guard let commit = transactions.commit else { return }
             do {
                 try await sendOwn(commit, recordHistory: options.recordHistory)
+            } catch DriverError.commitRolledBack {
+                phase = .ended(committed: false)
+                throw DriverError.commitRolledBack
             } catch {
                 // A refused COMMIT leaves SQLite's transaction open
                 // (https://www.sqlite.org/lang_transaction.html).
@@ -496,6 +499,7 @@ public actor TransactionScopeRunner {
                 try await sendOwn(rollback, recordHistory: options.recordHistory)
             }
             await recordLostTransaction()
+            tracker.announceUndone(sessionID: session.id)
             throw OpenTransactionLost(cause: reported)
         }
         guard let undo = transactions.rollbackToSavepoint(savepoint) else { return }
@@ -504,6 +508,7 @@ public actor TransactionScopeRunner {
             if let release = transactions.releaseSavepoint(savepoint) { try await sendOwn(release) }
         } catch {
             guard await recordLostTransaction(), !error.isLostConnection else { throw error }
+            tracker.announceUndone(sessionID: session.id)
             throw OpenTransactionLost(cause: reported ?? error)
         }
     }
