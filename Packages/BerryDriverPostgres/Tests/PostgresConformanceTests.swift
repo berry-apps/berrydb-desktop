@@ -24,6 +24,23 @@ struct PostgresConformanceTests {
         }
     }
 
+    /// A `numeric` that `Decimal` cannot hold reads as the server prints it.
+    @Test func numericBeyondDecimalIsExact() async throws {
+        let connection = try await harness.makeConnection()
+        for value in [
+            "'NaN'", "'Infinity'", "'-Infinity'", "1e1000", "-1e-1000", "1e131071", "12345678901234567890123456789012345678901.50",
+            "-0.0001234567890123456789012345678901234567890123", "1e200 + 0.5",
+        ] {
+            var rows: [[BerryValue]] = []
+            for try await event in connection.execute("SELECT v, v::text FROM (SELECT (\(value))::numeric AS v) t") {
+                if case .rows(let batch) = event { rows += batch }
+            }
+            let row = try #require(rows.first)
+            #expect(row[0] == row[1].displayString.map(BerryValue.decimal), "\(value)")
+        }
+        await connection.close()
+    }
+
     @Test func typeRoundTrip() async throws {
         try await harness.checkRoundTrip(
             setup: [
