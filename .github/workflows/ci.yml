@@ -163,23 +163,29 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# The checks run in two macOS jobs that need nothing from each other, and
+# `result` reports for both. In a single job, one step after the other, they
+# took 26 to 31 minutes. By those step times each of the two jobs needs about
+# half, and `test` is the longer one, so a third macOS job for the guard
+# scripts would not bring the result forward. It would use another of the five
+# macOS jobs GitHub runs at once for an account
+# (https://docs.github.com/en/actions/reference/limits).
+#
+# SwiftPM's downloads and the builds are not cached. No key covers what is in
+# SwiftPM's clones, which also hold whatever else upstream had when they were
+# made, and a restored build could hide that a file no longer compiles.
 jobs:
-  build-and-test:
-    name: Build & Test (macOS)
+  test:
+    name: Build and test suite
     runs-on: macos-15
-    # A passing run on main took 21 minutes: about 7 to build, 5 to test and
-    # 6 to build the App Store variant. Pull request runs that started
-    # together were cancelled at 25 minutes before they wrote a log. The limit
-    # stays to stop a hung test, with room for a slow runner.
-    timeout-minutes: 45
+    # The steps need about 15 minutes. scripts/run-test-suite.sh ends a hung
+    # test run within 11 minutes of its last output, and the limit leaves room
+    # for that, for its log and for a slow runner.
+    timeout-minutes: 40
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The comment-hygiene check diffs against the merge base with the
-          # target branch, which a depth-1 checkout does not contain.
-          fetch-depth: 0
 
       - name: Dependency sources
         # Every Swift package, binary target, action, Python package and
@@ -190,62 +196,6 @@ jobs:
         # has no path filter.
         run: scripts/check-dependency-sources.sh
 
-      - name: Install the release upload's Python lock
-        # The release installs deploy/requirements.txt only when it publishes,
-        # after building and notarizing, so a lock that pip refuses (a missing
-        # hash, a package with no wheel, a version conflict) would otherwise
-        # first fail in a real release. This installs it the same way, on the
-        # runner image the release uses.
-        run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary=:all: -r deploy/requirements.txt
-          "$RUNNER_TEMP/venv/bin/python" -c "import boto3; print('boto3', boto3.__version__)"
-
-      - name: Comment hygiene (lines added by this pull request)
-        if: github.event_name == 'pull_request'
-        run: |
-          scripts/test-check-comment-hygiene.sh
-          scripts/check-comment-hygiene.sh "origin/${{ github.base_ref }}"
-
-      - name: Bundle guard script tests
-        # The release workflow relies on these guards; their tests build tiny
-        # Mach-O fixtures with clang and need no FreeTDS or signing identity.
-        # The FreeTDS source download runs against stubs of curl and brew,
-        # the source build of the native libraries against a stub of curl
-        # (pins and downloads only, nothing is compiled), and the package pin
-        # check against a stub of swift.
-        # The signing test signs its fixture ad hoc; the App Store test runs
-        # deploy/app-store.sh against stubs of the build and Apple tools.
-        # The DMG and stapling helpers run against stubs of hdiutil and xcrun.
-        # The Docker test runner and the release upload run against stubs
-        # of docker, swift, S3 and the HTTPS downloads, with no server and no
-        # credentials, and the delta builder against a stub of BinaryDelta.
-        # The workflow test reads release.yml, ci.yml and appcast-watch.yml.
-        # The sandbox gate's checks run on broken input and a stub gate,
-        # without signing, Docker or a bastion.
-        run: |
-          scripts/test-check-size.sh
-          scripts/test-check-resolved-pins.sh
-          scripts/test-fetch-freetds-source.sh
-          scripts/test-build-native-libs.sh
-          scripts/test-check-bundled-library-versions.sh
-          scripts/test-check-embed-source.sh
-          scripts/test-check-minos.sh
-          scripts/test-check-app-store-bundle.sh
-          deploy/test-sign.sh
-          deploy/test-dmg.sh
-          deploy/test-staple.sh
-          deploy/test-app-store.sh
-          scripts/test-stamp-helper-info-plist.sh
-          scripts/test-launch-smoke.sh
-          scripts/test-test-docker.sh
-          python3 -I deploy/test_upload_release.py
-          scripts/test-build-delta.sh
-          scripts/test-make-app-sparkle-keys.sh
-          deploy/test-release-workflow.sh
-          scripts/test-sandbox-gate.sh
-          scripts/test-run-test-suite.sh
-
       - name: Install FreeTDS dependency
         # Same FreeTDS as the release build, whatever runner image the job
         # lands on; see the matching step in release.yml.
@@ -253,29 +203,6 @@ jobs:
           brew update
           brew install freetds
           brew list --versions freetds
-
-      - name: "Install lz4 and zstd for the PostgreSQL tools"
-        # Needed to restore archives made with pg_dump -Z lz4 or -Z zstd.
-        run: brew install lz4 zstd
-
-      - name: "Resolve the PostgreSQL tools build inputs"
-        # The tools link OpenSSL, lz4 and zstd from Homebrew kegs, and runner
-        # images rotate those versions, so the cache key has to include them.
-        id: pg_inputs
-        run: echo "hash=$(scripts/build-pg-tools.sh --inputs | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
-
-      - name: "Cache the PostgreSQL client tools"
-        # psql and pg_restore are built from the pinned PostgreSQL source
-        # without readline (GPL-3.0), which Homebrew's psql links. The build
-        # takes minutes, so the prefix is cached on everything that decides
-        # its content.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .build-pg-tools
-          key: pg-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/postgresql-version.txt', 'scripts/build-pg-tools.sh') }}-${{ steps.pg_inputs.outputs.hash }}
-
-      - name: "Build the PostgreSQL client tools"
-        run: scripts/build-pg-tools.sh
 
       - name: Check Swift toolchain
         run: |
@@ -347,6 +274,147 @@ jobs:
         shell: bash
         run: scripts/run-test-suite.sh
 
+  package:
+    name: Guard scripts and App Store variant
+    runs-on: macos-15
+    # The steps need about 14 minutes, and some more when the PostgreSQL
+    # tools are not in the cache. The rest is room for a slow runner.
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The comment-hygiene check diffs against the merge base with the
+          # target branch, which a depth-1 checkout does not contain.
+          fetch-depth: 0
+
+      - name: Dependency sources
+        # Again before any swift command: this job resolves the packages for
+        # itself.
+        run: scripts/check-dependency-sources.sh
+
+      - name: Install the release upload's Python lock
+        # The release installs deploy/requirements.txt only when it publishes,
+        # after building and notarizing, so a lock that pip refuses (a missing
+        # hash, a package with no wheel, a version conflict) would otherwise
+        # first fail in a real release. This installs it the same way, on the
+        # runner image the release uses.
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary=:all: -r deploy/requirements.txt
+          "$RUNNER_TEMP/venv/bin/python" -c "import boto3; print('boto3', boto3.__version__)"
+
+      - name: Comment hygiene (lines added by this pull request)
+        if: github.event_name == 'pull_request'
+        run: |
+          scripts/test-check-comment-hygiene.sh
+          scripts/check-comment-hygiene.sh "origin/${{ github.base_ref }}"
+
+      - name: Bundle size and Docker runner tests
+        # They took 145 s and 115 s on the macos-15 runner and run at the same
+        # time: each works in a temporary directory of its own and is mostly
+        # one process at a time, which leaves one of the runner's three cores
+        # free. The one short time either relies on is in the second: a process
+        # sent SIGTERM has to be gone 0.2 s after the script that sent it has
+        # stopped its containers and exited. The first compiles its fixture
+        # bundles with clang; the second runs scripts/test-docker.sh against
+        # stubs of docker and swift. The log of the first is printed when both
+        # have ended, and either one failing fails the step.
+        run: |
+          status=0
+          scripts/test-check-size.sh > "$RUNNER_TEMP/test-check-size.log" 2>&1 &
+          size=$!
+          scripts/test-test-docker.sh || status=1
+          wait "$size" || status=1
+          cat "$RUNNER_TEMP/test-check-size.log"
+          exit "$status"
+
+      - name: Bundle guard script tests
+        # The release workflow relies on these guards; their tests build tiny
+        # Mach-O fixtures with clang and need no FreeTDS or signing identity.
+        # The FreeTDS source download runs against stubs of curl and brew,
+        # the source build of the native libraries against a stub of curl
+        # (pins and downloads only, nothing is compiled), and the package pin
+        # check against a stub of swift.
+        # The signing test signs its fixture ad hoc; the App Store test runs
+        # deploy/app-store.sh against stubs of the build and Apple tools.
+        # The DMG and stapling helpers run against stubs of hdiutil and xcrun.
+        # The release upload runs against stubs of S3 and the HTTPS downloads,
+        # with no server and no credentials, and the delta builder against a
+        # stub of BinaryDelta.
+        # The workflow test reads release.yml, ci.yml and appcast-watch.yml.
+        # The sandbox gate's checks run on broken input and a stub gate,
+        # without signing, Docker or a bastion.
+        # These run one after the other. test-run-test-suite.sh takes about
+        # two minutes, but it cuts the watchdog's limit to 2 s and checks how
+        # long runs take, which other work on a 3-core runner could upset. The
+        # rest take about a minute together.
+        run: |
+          scripts/test-check-resolved-pins.sh
+          scripts/test-fetch-freetds-source.sh
+          scripts/test-build-native-libs.sh
+          scripts/test-check-bundled-library-versions.sh
+          scripts/test-check-embed-source.sh
+          scripts/test-check-minos.sh
+          scripts/test-check-app-store-bundle.sh
+          deploy/test-sign.sh
+          deploy/test-dmg.sh
+          deploy/test-staple.sh
+          deploy/test-app-store.sh
+          scripts/test-stamp-helper-info-plist.sh
+          scripts/test-launch-smoke.sh
+          python3 -I deploy/test_upload_release.py
+          scripts/test-build-delta.sh
+          scripts/test-make-app-sparkle-keys.sh
+          deploy/test-release-workflow.sh
+          scripts/test-sandbox-gate.sh
+          scripts/test-run-test-suite.sh
+
+      - name: Install FreeTDS dependency
+        # Same FreeTDS as the release build, whatever runner image the job
+        # lands on; see the matching step in release.yml.
+        run: |
+          brew update
+          brew install freetds
+          brew list --versions freetds
+
+      - name: "Install lz4 and zstd for the PostgreSQL tools"
+        # Needed to restore archives made with pg_dump -Z lz4 or -Z zstd.
+        run: brew install lz4 zstd
+
+      - name: "Resolve the PostgreSQL tools build inputs"
+        # The tools link OpenSSL, lz4 and zstd from Homebrew kegs, and runner
+        # images rotate those versions, so the cache key has to include them.
+        id: pg_inputs
+        run: echo "hash=$(scripts/build-pg-tools.sh --inputs | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: "Cache the PostgreSQL client tools"
+        # psql and pg_restore are built from the pinned PostgreSQL source
+        # without readline (GPL-3.0), which Homebrew's psql links. The build
+        # takes minutes, so the prefix is cached on everything that decides
+        # its content.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build-pg-tools
+          key: pg-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/postgresql-version.txt', 'scripts/build-pg-tools.sh') }}-${{ steps.pg_inputs.outputs.hash }}
+
+      - name: "Build the PostgreSQL client tools"
+        run: scripts/build-pg-tools.sh
+
+      - name: Check Swift toolchain
+        run: |
+          swift --version
+
+      - name: Setup CI Keychain
+        # The keychain the test job sets up, so the app is launched below with
+        # the same one.
+        run: |
+          security create-keychain -p "" ci.keychain 2>/dev/null || true
+          security set-keychain-settings -lut 21600 ci.keychain
+          security unlock-keychain -p "" ci.keychain
+          security list-keychains -d user -s ci.keychain $(security list-keychains -d user | tr -d '"' | tr '\n' ' ')
+
       - name: Build the App Store variant (no Sparkle)
         # A separate scratch path: flipping BERRYDB_APP_STORE inside the
         # existing .build left BerryApp linked against Sparkle.
@@ -386,3 +454,26 @@ jobs:
         # reaches TestFlight. The runner has no BerryDB data, so the app
         # starts as it would on a first install.
         run: sh scripts/launch-smoke.sh dist/BerryDB.app 30
+
+  result:
+    # This name is the one check to read, and to require, for the workflow.
+    name: Build & Test (macOS)
+    needs: [test, package]
+    # Without always(), a failed or cancelled job above would leave this one
+    # skipped, which GitHub counts as a successful check
+    # (https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks).
+    if: always()
+    # It only compares words, so it does not wait for a macOS runner.
+    runs-on: ubuntu-26.04
+    # Seconds of work; the limit only ends a runner that is stuck.
+    timeout-minutes: 5
+
+    steps:
+      - name: Every job above succeeded
+        # Only `success` passes, so a job that was cancelled, was skipped or
+        # never got a runner fails the check like one that failed.
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS"

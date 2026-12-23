@@ -15,13 +15,16 @@
 # App Sandbox, which must follow the sandbox check and run on dry runs, and
 # the CI step that runs the release's linkage gates on a pull request, with
 # the flag that only warns on a Homebrew major release move, which no release
-# path passes. The files are parsed with Ruby's Psych, as
+# path passes. The jobs of ci.yml run at the same time, so a step that needs
+# another one's result has to follow it in the same job, and the scripts of the
+# job that reports for all of them, and of the step that runs two test scripts
+# at once, are run here. The files are parsed with Ruby's Psych, as
 # scripts/check-dependency-sources.sh does.
 set -eu
 
 ROOT="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 
-exec ruby -ryaml - "$ROOT" <<'RUBY'
+exec ruby -ryaml -rjson -rtmpdir - "$ROOT" <<'RUBY'
 root = ARGV.fetch(0)
 $failures = 0
 def check(name, ok, detail = "")
@@ -116,23 +119,40 @@ check("the live feed check holds no secret", !text.(live).include?("secrets."), 
 check("the live feed check compares with the signed file",
       live["run"].to_s.include?("verify-live-appcast.sh") && live["run"].to_s.include?("dist/appcast/appcast.xml"), live["run"].to_s)
 
+# The jobs of ci.yml share no files, so "after" means later in the same job:
+# place returns the job and the position of the first step that matches, and
+# follows compares two of those.
+ci = YAML.load_file(File.join(root, ".github/workflows/ci.yml"))
+ci_triggers = ci["on"] || ci[true]
+ci_jobs = ci.fetch("jobs")
+ci_steps = ci_jobs.values.flat_map { |j| j.fetch("steps", []) }
+place = lambda do |wanted|
+  ci_jobs.each do |id, job|
+    at = job.fetch("steps", []).index { |s| wanted.(s["run"].to_s) }
+    return [id, at] if at
+  end
+  nil
+end
+follows = ->(later, earlier) { !later.nil? && !earlier.nil? && later[0] == earlier[0] && later[1] > earlier[1] }
+line = ->(command) { ->(run) { run.lines.map(&:strip).include?(command) } }
+
 # ci.yml runs the signing tests after `swift build`, where the real
 # sign_update must exist: with REQUIRE_REAL_SIGN_UPDATE=1 a missing binary
 # fails instead of skipping the cases that sign with it. appcast-watch.yml's
 # pull request job builds nothing, so it must not require it.
-ci_steps = YAML.load_file(File.join(root, ".github/workflows/ci.yml")).fetch("jobs").values.flat_map { |j| j.fetch("steps", []) }
 signing_tests = ci_steps.find { |s| s["run"].to_s.include?("scripts/test-appcast-signing.sh") }
-build_index = ci_steps.index { |s| s["run"].to_s.include?("swift build") }
+signing_place = place.(->(run) { run.include?("scripts/test-appcast-signing.sh") })
+# The build into .build, with Sparkle. The App Store variant is built without
+# sign_update and into another directory, where these tests do not look.
+debug_build = place.(line.("swift build -c debug"))
 check("ci.yml requires the real sign_update in the signing tests",
       signing_tests && signing_tests.fetch("env", {})["REQUIRE_REAL_SIGN_UPDATE"].to_s == "1",
       signing_tests.inspect)
-check("ci.yml runs the signing tests after swift build",
-      signing_tests && build_index && build_index < ci_steps.index(signing_tests), "")
+check("ci.yml runs the signing tests after swift build, in the same job",
+      follows.(signing_place, debug_build), [debug_build, signing_place].inspect)
 
 # Every script test of the release path runs in CI, and a change to the script
 # or its test starts CI.
-ci = YAML.load_file(File.join(root, ".github/workflows/ci.yml"))
-ci_triggers = ci["on"] || ci[true]
 %w[scripts/build-delta.sh scripts/test-build-delta.sh].each do |path|
   %w[push pull_request].each do |event|
     filter = ci_triggers.fetch(event).fetch("paths")
@@ -150,10 +170,10 @@ check("ci.yml runs scripts/test-build-delta.sh",
 # still fails on that.
 check("ci.yml pull_request paths include scripts/check-bundle-linkage.sh",
       ci_triggers.fetch("pull_request").fetch("paths").include?("scripts/check-bundle-linkage.sh"), "")
-app_store_build = ci_steps.index { |s| s["run"].to_s.include?("BERRYDB_APP_STORE=1") && s["run"].to_s.include?("scripts/make_app.sh") }
-linkage = ci_steps.index { |s| s["run"].to_s.strip == "sh scripts/check-bundle-linkage.sh --pull-request dist/BerryDB.app" }
+app_store_build = place.(->(run) { run.include?("BERRYDB_APP_STORE=1") && run.include?("scripts/make_app.sh") })
+linkage = place.(->(run) { run.strip == "sh scripts/check-bundle-linkage.sh --pull-request dist/BerryDB.app" })
 check("ci.yml runs the linkage gates on the App Store bundle it builds",
-      app_store_build && linkage && app_store_build < linkage, [app_store_build, linkage].inspect)
+      follows.(linkage, app_store_build), [app_store_build, linkage].inspect)
 check("check-size.sh runs the same linkage gates",
       File.read(File.join(root, "scripts/check-size.sh")).include?('sh "$(dirname "$0")/check-bundle-linkage.sh" "$APP"'), "")
 ["scripts/check-size.sh", ".github/workflows/release.yml", "deploy/app-store.sh"].each do |path|
@@ -169,18 +189,22 @@ end
 # Package.resolved or deploy/upstreams.json is checked too. ci.yml compares
 # the license texts with the packages once they are resolved, from the
 # committed pins.
-bundle_notices = ci_steps.index { |s| s["run"].to_s.strip == "sh scripts/check-bundle-notices.sh dist/BerryDB.app" }
+bundle_notices = place.(->(run) { run.strip == "sh scripts/check-bundle-notices.sh dist/BerryDB.app" })
 check("ci.yml checks the notices in the App Store bundle it builds",
-      app_store_build && bundle_notices && app_store_build < bundle_notices, [app_store_build, bundle_notices].inspect)
+      follows.(bundle_notices, app_store_build), [app_store_build, bundle_notices].inspect)
 check("check-size.sh runs the same notices gate",
       File.read(File.join(root, "scripts/check-size.sh")).include?('sh "$(dirname "$0")/check-bundle-notices.sh" "$APP"'), "")
 %w[THIRD-PARTY-NOTICES.md deploy/third-party-notices/** deploy/third-party/** scripts/third-party/** scripts/check-third-party-notices.sh scripts/check-bundle-notices.sh scripts/make_app.sh].each do |path|
   check("ci.yml pull_request paths include #{path}", ci_triggers.fetch("pull_request").fetch("paths").include?(path), "")
 end
-pins_checked = ci_steps.index { |s| s["run"].to_s.strip == "scripts/check-resolved-pins.sh" }
+launch = place.(->(run) { run.strip == "sh scripts/launch-smoke.sh dist/BerryDB.app 30" })
+check("ci.yml launches the App Store bundle it builds",
+      follows.(launch, app_store_build), [app_store_build, launch].inspect)
+pins_checked = place.(->(run) { run.strip == "scripts/check-resolved-pins.sh" })
 license_texts = ci_steps.find { |s| s["run"].to_s.include?("scripts/check-third-party-notices.sh") }
+license_place = place.(->(run) { run.include?("scripts/check-third-party-notices.sh") })
 check("ci.yml compares the license texts with the packages after resolving them, from the committed pins",
-      pins_checked && license_texts && pins_checked < ci_steps.index(license_texts) &&
+      license_texts && follows.(license_place, pins_checked) &&
         license_texts["run"].to_s.include?("git show HEAD:Package.resolved") &&
         license_texts["run"].to_s.include?("--checkouts .build/checkouts"),
       license_texts.inspect)
@@ -228,9 +252,88 @@ check("release.yml runs on macos-15, the oldest macOS the app supports",
     check("ci.yml #{event} paths include #{path}", filter.include?(path), filter.inspect)
   end
 end
-sandbox_tests = ci_steps.find { |s| s["run"].to_s.lines.map(&:strip).include?("scripts/test-check-sandboxed-ssh.sh") }
+sandbox_tests = place.(line.("scripts/test-check-sandboxed-ssh.sh"))
 check("ci.yml runs scripts/test-check-sandboxed-ssh.sh after swift build, which makes the supervisor it signs",
-      sandbox_tests && build_index && build_index < ci_steps.index(sandbox_tests), "")
+      follows.(sandbox_tests, debug_build), [debug_build, sandbox_tests].inspect)
+suite = place.(line.("scripts/run-test-suite.sh"))
+check("ci.yml builds and runs the test suite after the package pins are checked, in the same job",
+      follows.(debug_build, pins_checked) && follows.(suite, debug_build), [pins_checked, debug_build, suite].inspect)
+
+# People and tools read one check for all the jobs of ci.yml. GitHub's
+# documentation says that a job skipped because a job it needs failed "may
+# not block merging", and to use always() in such a check
+# (https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks),
+# so this job has to run whatever the others did, and to pass only when each
+# of them succeeded.
+reporters = ci_jobs.select { |_, job| job["name"] == "Build & Test (macOS)" }
+check("ci.yml has one job named Build & Test (macOS)", reporters.size == 1, reporters.keys.inspect)
+reporter_id, reporter = reporters.first || ["", {}]
+parts = ci_jobs.reject { |id, _| id == reporter_id }
+check("that job waits for every other job of ci.yml",
+      !parts.empty? && Array(reporter["needs"]).sort == parts.keys.sort, [reporter["needs"], parts.keys].inspect)
+check("that job runs whatever the others did", reporter["if"].to_s.gsub(/[\s${}]/, "") == "always()", reporter["if"].inspect)
+check("that job takes no macOS runner", !reporter["runs-on"].to_s.include?("macos"), reporter["runs-on"].inspect)
+verdict = reporter.fetch("steps", []).first || {}
+check("that job is one step, which reads the results of the jobs it waits for",
+      reporter.fetch("steps", []).size == 1 && verdict["env"] == { "NEEDS" => "${{ toJSON(needs) }}" } && !verdict.key?("if"),
+      verdict["env"].inspect)
+
+# Runs a step's script as the runner does when the step names no shell, and
+# returns whether it passed and what it printed.
+def run_step(script, env, dir)
+  log = IO.popen([env, "bash", "-e", "-c", script.to_s, { chdir: dir, in: File::NULL, err: [:child, :out] }], &:read)
+  [$?.success?, log]
+end
+Dir.mktmpdir do |dir|
+  passes = ->(needs) { run_step(verdict["run"], { "NEEDS" => needs }, dir).first }
+  results = lambda do |*list|
+    JSON.generate(list.each_with_index.map { |r, i| ["part#{i}", { "result" => r, "outputs" => {} }] }.to_h)
+  end
+  check("that job passes when every part succeeded", passes.(results.("success", "success")), verdict["run"].inspect)
+  %w[failure cancelled skipped].each do |result|
+    check("that job fails when the result of a part is #{result}",
+          !passes.(results.("success", result)) && !passes.(results.(result, "success")), verdict["run"].inspect)
+  end
+  check("that job fails when it gets no results", ["", "{}", "null"].none?(&passes), verdict["run"].inspect)
+end
+
+lenient = ci_jobs.select { |_, job| job.key?("continue-on-error") }.keys
+check("no job of ci.yml counts as passed after a failure", lenient.empty?, lenient.inspect)
+lenient_steps = ci_steps.select { |s| s.key?("continue-on-error") }.map { |s| s["name"] }
+check("only the record of the embedded library releases may fail without failing its job",
+      lenient_steps == ["Record the embedded OpenSSL, LZ4 and Zstd releases"], lenient_steps.inspect)
+# An account runs at most five macOS jobs at once on every plan below
+# Enterprise (https://docs.github.com/en/actions/reference/limits).
+macos = ci_jobs.select { |_, job| job["runs-on"].to_s.include?("macos") }.keys
+check("ci.yml uses at most three macOS jobs", macos.size.between?(1, 3), macos.inspect)
+unlimited = ci_jobs.reject { |_, job| job["timeout-minutes"].is_a?(Integer) }.keys
+check("every job of ci.yml has a time limit", unlimited.empty?, unlimited.inspect)
+# Before any swift command, so SwiftPM never fetches a package from a source
+# that is not allowed.
+unchecked = parts.reject do |_, job|
+  first, second = job.fetch("steps", []).map(&:to_h)
+  first && second && first["uses"].to_s.start_with?("actions/checkout@") &&
+    second["run"].to_s.strip == "scripts/check-dependency-sources.sh" && !second.key?("if")
+end.keys
+check("every other job checks the dependency sources right after the checkout", unchecked.empty?, unchecked.inspect)
+
+# One step runs two test scripts at the same time. It is run on stand-ins for
+# them: the failure of either has to fail it, and its log has to hold what
+# both printed.
+pair = %w[scripts/test-check-size.sh scripts/test-test-docker.sh]
+side_by_side = ci_steps.find { |s| pair.all? { |path| s["run"].to_s.include?(path) } } || {}
+[[0, 0], [1, 0], [0, 1]].each do |statuses|
+  Dir.mktmpdir do |dir|
+    Dir.mkdir(File.join(dir, "scripts"))
+    pair.zip(statuses) do |path, status|
+      File.write(File.join(dir, path), "#!/bin/sh\necho 'output of #{path}'\necho 'error of #{path}' >&2\nexit #{status}\n")
+      File.chmod(0o755, File.join(dir, path))
+    end
+    passed, log = run_step(side_by_side["run"], { "RUNNER_TEMP" => dir }, dir)
+    check("the step with two test scripts #{statuses.sum.zero? ? "passes" : "fails"} when they exit #{statuses.join(" and ")}, and logs both",
+          passed == statuses.sum.zero? && pair.all? { |path| log.include?("output of #{path}") && log.include?("error of #{path}") }, log)
+  end
+end
 
 watch_path = File.join(root, ".github/workflows/appcast-watch.yml")
 watch_text = File.read(watch_path)

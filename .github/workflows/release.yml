@@ -30,7 +30,7 @@ jobs:
     if: github.repository == 'berry-apps/berrydb-desktop'
     runs-on: macos-15
     # Two notarytool round-trips dominate this job and Apple's queue is not
-    # predictable. ci.yml's 25 minutes is not enough.
+    # predictable. The limits of ci.yml's jobs are not enough.
     timeout-minutes: 90
     outputs:
       version: ${{ steps.version.outputs.version }}
