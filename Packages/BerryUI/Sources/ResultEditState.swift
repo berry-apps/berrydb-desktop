@@ -9,18 +9,9 @@ import Observation
 /// local until the SQL preview is applied.
 @MainActor
 @Observable
-final class ResultEditState {
-    private(set) var changeSet: ChangeSet?
-    private(set) var pkColumns: [String] = []
-    private(set) var pendingDisplay: [Int: [Int: BerryValue]] = [:]
-    private(set) var deletedRowIndexes: Set<Int> = []
-    private(set) var insertedRows: [[BerryValue]] = []
-    private(set) var isApplying = false
-    /// Same meaning as `TableTabState.applyProgress`.
-    private(set) var applyProgress: ApplyProgress?
-    var applyError: String?
-    /// Same meaning as `TableTabState.editError`.
-    private(set) var editError: String?
+final class ResultEditState: EditableGrid {
+    /// The edits staged on the rows and how they are saved.
+    let staging = GridEditStaging()
     /// Some edits were saved and the rows could not be read again, so the
     /// buffer still holds the values from before the save.
     private(set) var showsOldRows = false
@@ -35,8 +26,6 @@ final class ResultEditState {
     /// nil when its text names the database or the connection cannot change
     /// it.
     private(set) var requiredDatabase: String?
-    private weak var buffer: ResultBuffer?
-
     /// The resolved base table, set for any single-table SELECT that maps to a
     /// known table — even without a PK (needed for INSERT).
     private(set) var resolvedTable: TableRef?
@@ -44,11 +33,11 @@ final class ResultEditState {
     private(set) var readOnlyReason: String?
 
  /// Editing EXISTING rows needs a primary key to target the row (06).
-    var canEdit: Bool { changeSet != nil && !pkColumns.isEmpty }
+    var canEdit: Bool { staging.changeSet != nil && !staging.pkColumns.isEmpty }
     /// Inserting needs no PK — allowed for any single-table result (like the
     /// table grid). Existing PK-less rows stay read-only.
     var canInsert: Bool { resolvedTable != nil }
-    var pendingCount: Int { (changeSet?.count ?? 0) + insertedRows.count }
+    var pendingCount: Int { (staging.changeSet?.count ?? 0) + insertedRows.count }
 
     /// Decide whether this result maps to editable rows: a single-table SELECT
     /// (EditableSelect) over a known relational object. Full edit needs the PK
@@ -58,7 +47,6 @@ final class ResultEditState {
         guard !resolved else { return }
         resolveCall += 1
         let call = resolveCall
-        self.buffer = buffer
         await buffer.waitUntilFinished()
         guard !resolved, call == resolveCall else { return }
         guard buffer.state == .complete else { resolved = true; return }
@@ -150,135 +138,19 @@ final class ResultEditState {
         }
         // Always allow inserts into a known table; enable full editing only when
         // the PK is present in the result (needed to target UPDATE/DELETE).
-        changeSet = ChangeSet(table: ref, columns: detail.columns)
+        staging.open(
+            ChangeSet(table: ref, columns: detail.columns), pkColumns: pkPresent ? pk : [], buffer: buffer
+        )
         if pk.isEmpty {
             readOnlyReason = "Add-only: \(object.name) has no primary key (can't edit existing rows)"
         } else if !pkPresent {
-            pkColumns = []
             readOnlyReason = "Add-only: include the primary key (\(pk.joined(separator: ", "))) to edit rows"
-        } else {
-            pkColumns = pk
-        }
-    }
-
- // MARK: - Staging (mirrors the table grid)
-
-    private func pkValues(forRow row: Int) -> ChangeSet.RowKey? {
-        guard let buffer, row < buffer.rowCount else { return nil }
-        var key: ChangeSet.RowKey = [:]
-        for pkColumn in pkColumns {
-            guard let index = buffer.columns.firstIndex(where: {
-                $0.name.caseInsensitiveCompare(pkColumn) == .orderedSame
-            }) else { return nil }
-            key[pkColumn] = buffer.rows[row][index]
-        }
-        return key
-    }
-
-    private func isInsertedRow(_ row: Int) -> Bool {
-        row >= (buffer?.rowCount ?? 0)
-    }
-
-    func displayValue(row: Int, column: Int) -> BerryValue? {
-        if isInsertedRow(row) {
-            let insertIndex = row - (buffer?.rowCount ?? 0)
-            guard insertIndex < insertedRows.count, column < insertedRows[insertIndex].count else {
-                return .null
-            }
-            return insertedRows[insertIndex][column]
-        }
-        return pendingDisplay[row]?[column]
-    }
-
-    func isRowDeleted(_ row: Int) -> Bool { deletedRowIndexes.contains(row) }
-
-    func addInsertRow() {
-        // Rows being loaded would land above a new one, see
-        // `TableTabState.canLoadMore`.
-        guard canInsert, !isApplying, let buffer, !buffer.columns.isEmpty, !buffer.isAppending else { return }
-        insertedRows.append(Array(repeating: .null, count: buffer.columns.count))
-    }
-
-    /// Paste-into-grid — the rows `TableTabState.pastedRows` builds, so both
-    /// grids follow the same empty→null/truncate/pad rules; only guards on
-    /// having columns (not `canInsert`) since the view layer already gates
-    /// whether the Paste menu item is offered at all (isEditable).
-    func pasteRows(_ text: String, removingFormulaProtection: Bool = false) {
-        guard !isApplying, let buffer, !buffer.columns.isEmpty, !buffer.isAppending else { return }
-        insertedRows.append(contentsOf: TableTabState.pastedRows(
-            text, columnCount: buffer.columns.count, removingFormulaProtection: removingFormulaProtection
-        ))
-    }
-
-    /// Ignored while edits are applied, see `TableTabState.stageEdit`.
-    func stageEdit(row: Int, column: Int, text: String) {
-        guard canInsert, !isApplying, let buffer, column < buffer.columns.count else { return }
-        if isInsertedRow(row) {
-            let insertIndex = row - buffer.rowCount
-            guard insertIndex < insertedRows.count else { return }
-            guard let value = TableTabState.parse(text: text, like: .null) else {
-                editError = TableTabState.rejectedEditMessage(text)
-                return
-            }
-            editError = nil
-            insertedRows[insertIndex][column] = value
-            return
-        }
-        guard let pk = pkValues(forRow: row), row < buffer.rowCount else { return }
-        let original = buffer.rows[row][column]
-        guard let newValue = TableTabState.parse(text: text, like: original) else {
-            // Leaving a cell without typing re-submits the text it shows,
-            // which can be a stored value parse refuses, such as a NaN float
-            // shown as `nan`, or a staged NULL, which the grid draws as
-            // `NULL`; that is not an edit and gets no message.
-            let shown = (displayValue(row: row, column: column) ?? original).displayString ?? "NULL"
-            if text != shown { editError = TableTabState.rejectedEditMessage(text) }
-            return
-        }
-        editError = nil
-        guard newValue != original else { return }
-        changeSet?.stageUpdate(pk: pk, column: buffer.columns[column].name, value: newValue)
-        pendingDisplay[row, default: [:]][column] = newValue
-    }
-
-    func stageNull(row: Int, column: Int) {
-        guard canInsert, !isApplying, let buffer, column < buffer.columns.count else { return }
-        editError = nil
-        if isInsertedRow(row) {
-            let insertIndex = row - buffer.rowCount
-            guard insertIndex < insertedRows.count else { return }
-            insertedRows[insertIndex][column] = .null
-            return
-        }
-        guard let pk = pkValues(forRow: row) else { return }
-        changeSet?.stageUpdate(pk: pk, column: buffer.columns[column].name, value: .null)
-        pendingDisplay[row, default: [:]][column] = .null
-    }
-
-    func stageDeleteRows(_ rows: [Int]) {
-        guard canInsert, !isApplying else { return }
-        for row in rows.filter(isInsertedRow).sorted(by: >) {
-            let insertIndex = row - (buffer?.rowCount ?? 0)
-            if insertIndex < insertedRows.count {
-                insertedRows.remove(at: insertIndex)
-            }
-        }
-        for row in rows where !isInsertedRow(row) {
-            guard let pk = pkValues(forRow: row) else { continue }
-            changeSet?.stageDelete(pk: pk)
-            deletedRowIndexes.insert(row)
-            pendingDisplay[row] = nil
         }
     }
 
     func discard() {
-        changeSet?.clear()
-        pendingDisplay = [:]
-        deletedRowIndexes = []
-        insertedRows = []
+        staging.discard()
         showsOldRows = false
-        applyError = nil
-        editError = nil
     }
 
     /// Discards the edits. The saved ones are drawn over old rows when the
@@ -287,28 +159,7 @@ final class ResultEditState {
     func discard(reread: () -> AsyncThrowingStream<ResultEvent, Error>) {
         let isStale = showsOldRows
         discard()
-        if isStale { buffer?.consume(reread()) }
-    }
-
-    /// ChangeSet + staged inserts — exactly what the preview shows and apply
- /// runs (06). NULL insert cells are omitted so DEFAULTs apply.
-    private func combinedChangeSet() -> ChangeSet? {
-        guard var combined = changeSet, let buffer else { return nil }
-        for rowValues in insertedRows {
-            var values: ChangeSet.RowKey = [:]
-            for (index, value) in rowValues.enumerated() where !value.isNull {
-                guard index < buffer.columns.count else { continue }
-                values[buffer.columns[index].name] = value
-            }
-            if !values.isEmpty {
-                combined.stageInsert(values: values)
-            }
-        }
-        return combined
-    }
-
-    func previewStatements(session: Session) -> [String] {
-        combinedChangeSet()?.statements(dialect: session.dialect) ?? []
+        if isStale { staging.buffer?.consume(reread()) }
     }
 
     /// Applies the edits, in a transaction where the engine has them; on
@@ -319,54 +170,20 @@ final class ResultEditState {
     func apply(
         session: Session, reread: (Int) -> AsyncThrowingStream<ResultEvent, Error>
     ) async -> Bool {
-        guard let combined = combinedChangeSet(), !combined.isEmpty, !isApplying else { return false }
-        isApplying = true
-        applyError = nil
-        editError = nil
-        if !session.supportsTransactions { applyProgress = ApplyProgress(saved: 0, total: combined.count) }
-        var succeeded = false
-        do {
-            try await combined.apply(on: session, onSaved: { [weak self] count in
-                await self?.recordSaved(count, of: combined.count)
-            })
+        guard staging.beginApply() else { return false }
+        defer { staging.endApply() }
+        switch await staging.save(on: session) {
+        case .saved:
             discard()
-            succeeded = true
-        } catch DriverError.cancelled {
-            // Declined in the confirmation dialog: the staged edits stay, and
-            // there is no error to show.
-        } catch let partial as PartialApplyError {
-            applyError = gridWriteFailureMessage(partial, on: session)
-            await keepUnapplied(partial, reread: reread)
-        } catch {
-            applyError = gridWriteFailureMessage(error, on: session)
+            return true
+        case .refused:
+            return false
+        case .savedInPart(let partial):
+            showsOldRows = true
+            await staging.keepUnapplied(partial, reading: reread(staging.buffer?.rowCount ?? 0)) { [self] in
+                showsOldRows = false
+            }
+            return false
         }
-        applyProgress = nil
-        isApplying = false
-        return succeeded
-    }
-
-    private func recordSaved(_ count: Int, of total: Int) {
-        applyProgress = ApplyProgress(saved: count, total: total)
-    }
-
-    /// Same as `TableTabState.keepUnapplied`, for the rows of a SELECT.
-    private func keepUnapplied(
-        _ partial: PartialApplyError, reread: (Int) -> AsyncThrowingStream<ResultEvent, Error>
-    ) async {
-        guard var remaining = changeSet, let buffer else { return }
-        StagedEdits.remove(applied: partial.applied.count, changeSet: &remaining, insertedRows: &insertedRows)
-        changeSet = remaining
-        showsOldRows = true
-        let shown = buffer.columns
-        buffer.refresh(
-            reread(buffer.rowCount), keeping: StagedEdits.columns(of: remaining, insertedRows: insertedRows, in: shown)
-        ) { [self] in
-            showsOldRows = false
-            guard let changeSet else { return }
-            insertedRows = StagedEdits.align(insertedRows, from: shown, to: buffer.columns)
-            (pendingDisplay, deletedRowIndexes) = StagedEdits.overlay(of: changeSet, in: buffer)
-        }
-        await buffer.waitUntilFinished()
     }
 }
-
