@@ -179,6 +179,21 @@ struct MySQLCancelRetryTests {
         }
     }
 
+    /// Names that differ in case make the check of the database ask the
+    /// server a second question. A KILL that ends it leaves the check
+    /// without an answer, which is not a changed database.
+    @Test func aCancelThatEndsTheDatabaseCheckIsACancel() async throws {
+        try await withConnection { stub, connection in
+            let statement = run(connection.execute(Self.long, in: "BERRY"))
+            try await stub.wait { $0.executed == ["SELECT @@lower_case_table_names"] }
+
+            connection.cancelCurrentQuery()
+
+            try await expectCancelled(statement)
+            #expect(try await stub.observed().prepared.isEmpty)
+        }
+    }
+
     // MARK: - One cancel for a statement
 
     @Test func manyStopsShareOneSecondConnection() async throws {
@@ -246,6 +261,29 @@ struct MySQLCancelRetryTests {
 
     // MARK: - The end of a cancel
 
+    /// Disconnecting stops the running statement and closes the connection
+    /// at once. The server would run the statement on. It is sent as text,
+    /// so that no prepared statement is open if the connection closes too
+    /// early (`MySQLStatementStubServer.stop()`).
+    @Test func aCloseLetsTheCancelEndItsStatementFirst() async throws {
+        let stub = try await MySQLStatementStubServer(refusesPrepare: true)
+        let connection = try await open(stub)
+        let statement = run(connection.execute(Self.long))
+        try await stub.wait { $0.executed == [Self.long] }
+        let queued = run(connection.execute(Self.short))
+        connection.cancelCurrentQuery()
+
+        await connection.close()
+
+        #expect(try await stub.observed().killed == 1)
+        try await expectCancelled(statement)
+        _ = try await within { try await queued.value }
+        // A statement that waited for its turn does not start on the way.
+        #expect(try await stub.observed().executed == [Self.long])
+        try await stub.stop()
+    }
+
+    /// The statement does not end, so the close goes on without it.
     @Test func closingTheConnectionEndsItsCancel() async throws {
         let stub = try await MySQLStatementStubServer()
         let connection = try await open(stub)
