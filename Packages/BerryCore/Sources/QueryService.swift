@@ -189,7 +189,9 @@ public enum QueryService {
     ///
     /// `check` runs before the read is sent, with the connection to itself
     /// until the read has ended. What it throws ends the stream, and nothing
-    /// is sent or recorded.
+    /// is sent or recorded. It asks the connection directly: a statement sent
+    /// through `execute` or `SchemaCatalog` would wait for the turn this read
+    /// has. Such a read is one the user did not ask for, so it waits quietly.
     public static func selectAll(
         table: TableRef,
         on session: Session,
@@ -202,7 +204,7 @@ public enum QueryService {
         let sql = session.dialect.select(
             from: table, whereClause: whereClause, orderBy: orderBy, limit: limit
         )
-        return instrumented(sql: sql, approvalSQL: sql, session: session, check: check) {
+        return instrumented(sql: sql, approvalSQL: sql, session: session, isBackground: check != nil, check: check) {
             boundedRead(sql, on: session, limit: limit)
         }
     }
@@ -348,6 +350,10 @@ public enum QueryService {
                 }
                 do {
                     try await check?()
+                    // Sent for a reader that is gone, the statement would be
+                    // cancelled on the server, which on PostgreSQL aborts
+                    // the user's transaction.
+                    if check != nil, Task.isCancelled { throw DriverError.cancelled }
                 } catch {
                     finish(throwing: error)
                     return

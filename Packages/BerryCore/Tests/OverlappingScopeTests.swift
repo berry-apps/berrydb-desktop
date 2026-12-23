@@ -454,6 +454,50 @@ struct OverlappingScopeTests {
         }
     }
 
+    /// A SELECT sent for a reader that is gone is cancelled on the server at
+    /// once, and on PostgreSQL that aborts the user's transaction.
+    @Test func aReadGivenUpDuringItsCheckIsNotSent() async throws {
+        let check = HeldStatement()
+        let connection = RecordedConnection(matching: .contains)
+        try await withSession(on: connection) { session in
+            let read = Task {
+                let events = QueryService.selectAll(table: TableRef(name: "t"), on: session) {
+                    for try await _ in session.connection.execute("CHECK") {}
+                    await check.hold("")
+                }
+                for try await _ in events {}
+            }
+            try await until { connection.statements.contains("CHECK") }
+            #expect(session.gate.running == .statement)
+            read.cancel()
+            _ = await read.result
+
+            try await run("SELECT 1", on: session)
+            #expect(connection.statements == ["CHECK", "SELECT 1"])
+        }
+    }
+
+    /// The user did not ask for such a read, so Stop is not about it.
+    @Test func aReadWithACheckWaitsQuietly() async throws {
+        let held = HeldStatement("INSERT 1")
+        let connection = RecordedConnection(
+            matching: .contains, replies: [.noTransactionIsOpen(.postgres)], hold: held.hold
+        )
+        try await withSession(on: connection) { session in
+            let scope = Task { try await TransactionScope.run(["INSERT 1"], on: session) }
+            try await until { connection.statements.contains("INSERT 1") }
+            let read = Task {
+                for try await _ in QueryService.selectAll(table: TableRef(name: "t"), on: session, check: {}) {}
+            }
+            try await session.gate.untilQueued(1)
+            #expect(session.gate.waiting == nil)
+
+            held.release()
+            _ = try await scope.value
+            try await read.value
+        }
+    }
+
     // MARK: The user's transaction goes while others wait
 
     /// Run after it, they would be saved although the transaction they were
