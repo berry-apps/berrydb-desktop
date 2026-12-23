@@ -76,15 +76,25 @@ public enum SQLSecretRedactor {
 
     private static func secrets(in text: String, driver: DriverID?) -> Secrets {
         guard mentionsPassword(text) else { return Secrets() }
-        let lexed = SQLLexer.lex(text, driver: driver)
+        let readings = SQLLexer.readings(text, driver: driver).readings
         var steps = 0
-        if SQLStatementClassifier.isAmbiguous(lexed, driver: driver, steps: &steps) {
+        if readings.contains(where: { SQLStatementClassifier.isAmbiguous($0, driver: driver, steps: &steps) }) {
             let found = UnlexedSecretScanner.secrets(in: Array(text.utf8))
             return Secrets(ranges: found.ranges.map { indices($0, in: text) }, endIsUncertain: found.endIsUncertain)
         }
         var found = Secrets()
-        for statement in lexed.statements {
-            found.append(secrets(in: text, tokens: statement.tokens.map { SQLStatementClassifier.Token($0, in: text) }))
+        for statement in readings.flatMap(\.statements) {
+            found.append(secrets(in: text, tokens: statement.tokens.compactMap { token in
+                // The opener of an executable comment stands between the
+                // word that introduces a password and the password.
+                if case .executableComment = token.kind { return nil }
+                return SQLStatementClassifier.Token(token, in: text)
+            }))
+        }
+        if readings.count > 1 {
+            // Two readings can see one password, or end it differently.
+            found.ranges = UnlexedSecretScanner.union(found.ranges, [])
+            found.endIsUncertain = !found.ranges.isEmpty
         }
         return found
     }
@@ -397,8 +407,8 @@ private struct UnlexedSecretScanner {
         self.backslashEscapes = backslashEscapes
     }
 
-    private static func union(_ first: [Range<Int>], _ second: [Range<Int>]) -> [Range<Int>] {
-        var merged: [Range<Int>] = []
+    static func union<Bound>(_ first: [Range<Bound>], _ second: [Range<Bound>]) -> [Range<Bound>] {
+        var merged: [Range<Bound>] = []
         for range in (first + second).sorted(by: { ($0.lowerBound, $0.upperBound) < ($1.lowerBound, $1.upperBound) }) {
             if let last = merged.last, range.lowerBound <= last.upperBound {
                 merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)

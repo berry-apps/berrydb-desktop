@@ -41,22 +41,39 @@ struct SQLStatementClassifier {
         }
     }
 
+    /// The operations of the text, and what servers that skip an executable
+    /// comment run beyond them.
     mutating func classifyText() -> [ClassifiedOperation] {
-        let lexed = SQLLexer.lex(source, driver: driver)
+        let (readings, areProven) = SQLLexer.readings(source, driver: driver)
+        var operations = classify(readings[0])
+        for reading in readings.dropFirst() {
+            steps += reading.reads
+            for operation in classify(reading) where operation.effect != .read || operations.isEmpty {
+                let isKnown = operations.contains { $0.effect == operation.effect && $0.typedName == operation.typedName }
+                if !isKnown { operations.append(operation) }
+            }
+        }
+        var isAmbiguous = !areProven
+        for reading in readings where !isAmbiguous {
+            isAmbiguous = Self.isAmbiguous(reading, driver: driver, steps: &steps)
+        }
+        guard isAmbiguous || readings.count > 1 else { return operations }
+        let shown = SQLSecretRedactor.redact(source, driver: driver)
+        if shown != source {
+            // Each statement was masked where one reading saw literals,
+            // which need not be where the server sees them.
+            operations = operations.map { ClassifiedOperation(effect: $0.effect, display: shown, typedName: $0.typedName) }
+        }
+        if isAmbiguous { operations.append(ClassifiedOperation(effect: .unknown, display: shown)) }
+        return operations
+    }
+
+    private mutating func classify(_ lexed: SQLLexResult) -> [ClassifiedOperation] {
         var operations: [ClassifiedOperation] = []
         for statement in lexed.statements {
             for piece in pieces(of: statement) {
                 operations += classifyStatement(piece)
             }
-        }
-        if Self.isAmbiguous(lexed, driver: driver, steps: &steps) {
-            let shown = SQLSecretRedactor.redact(source, driver: driver)
-            if shown != source {
-                // The statements were masked where this lexer saw literals,
-                // which need not be where the server sees them.
-                operations = operations.map { ClassifiedOperation(effect: $0.effect, display: shown, typedName: $0.typedName) }
-            }
-            operations.append(ClassifiedOperation(effect: .unknown, display: shown))
         }
         return operations
     }
@@ -92,16 +109,8 @@ struct SQLStatementClassifier {
         return pieces
     }
 
-    /// True when a server may skip the executable comment `token` opens:
-    /// MySQL skips one for a version above its own
-    /// (https://dev.mysql.com/doc/refman/8.4/en/comments.html) and every
-    /// `/*M!`, and MariaDB skips `/*!50700` to `/*!99999`
-    /// (https://mariadb.com/kb/en/comment-syntax/). MySQL 5.7 and later and
-    /// MariaDB all read a lower version.
     private func isSkippable(_ token: SQLToken, version: Int?) -> Bool {
-        if token.text(in: source).hasPrefix("/*M") { return true }
-        guard let version else { return false }
-        return version >= 50700
+        ExecutableComment(isMariaDBOnly: token.text(in: source).hasPrefix("/*M"), version: version).isSkippable
     }
 
     /// MySQL's `IDENTIFIED BY 'new' REPLACE 'current'` names the password
