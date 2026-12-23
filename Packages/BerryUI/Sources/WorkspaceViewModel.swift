@@ -2613,7 +2613,7 @@ public final class WorkspaceViewModel {
         return controller
     }
 
-    /// Runs a CSV import through the importer and formats a user-facing result
+    /// Runs a CSV import through the importer and formats a user-facing result.
  /// `records` are the data rows (header already stripped).
     /// The workspace action log gets one line about the import, and the
     /// query history none of its statements.
@@ -2624,8 +2624,8 @@ public final class WorkspaceViewModel {
         mapping: [CSVImporter.ColumnMapping],
         batchSize: Int,
         presenter: (any WritePrompter)? = QueryService.writePrompter
-    ) async -> String {
-        guard let session else { return L("No connection") }
+    ) async -> ImportOutcome {
+        guard let session else { return ImportOutcome(text: L("No connection"), kind: .failed) }
         let profileID = activeProfileID
         let transaction = transaction
         let table = object.ref
@@ -2654,10 +2654,14 @@ public final class WorkspaceViewModel {
             if result.insertedRows > 0, case .table(let state)? = tabs.first(where: { $0.id == WorkspaceTab.tableID(of: object) }) {
                 state.reload(session: session)
             }
-            return Self.importMessage(for: result)
+            return ImportOutcome(text: Self.importMessage(for: result), kind: result.failure == nil ? .done : .failed)
         } catch {
             log(.failure(error))
-            return writeFailureMessage(error)
+            let kind: ImportOutcome.Kind = switch error {
+            case DriverError.cancelled, is CancellationError: .cancelled
+            default: .failed
+            }
+            return ImportOutcome(text: writeFailureMessage(error), kind: kind)
         }
     }
 

@@ -816,8 +816,15 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     static func berryValue(from data: MySQLData, definition: MySQLProtocol.ColumnDefinition41) -> BerryValue {
         if data.buffer == nil { return .null }
         switch data.type {
-        case .tiny, .short, .long, .int24, .longlong, .year, .bit:
+        case .tiny, .short, .long, .int24, .longlong, .year:
             if let value = data.int { return .int(Int64(value)) }
+        case .bit:
+            // The bytes of the number, the highest first, in both protocols.
+            // MySQLNIO 1.9.1 reads one byte of them, or the digits they spell.
+            if let bytes = data.buffer?.readableBytesView, bytes.count <= 8 {
+                let number = bytes.reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+                return Int64(exactly: number).map(BerryValue.int) ?? .decimal(String(number))
+            }
         case .float, .double:
             if let value = data.double { return .double(value) }
         case .decimal, .newdecimal:

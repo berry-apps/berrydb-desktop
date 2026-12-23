@@ -346,6 +346,138 @@ extension GridOnServer {
 
     // MARK: Types
 
+    /// Digits typed over NULL, typed into a new row and pasted: a text column
+    /// keeps them as they are, a decimal one keeps all of them. `bits` is a
+    /// column of single bits, which each engine takes in another form.
+    func typedDigitsAreReadByTheColumnsType(bits: (type: String, typed: String, condition: String)) async throws {
+        let table = texts + "_d"
+        try await behindTheGrid("""
+            CREATE TABLE \(table) (id INT NOT NULL PRIMARY KEY, code VARCHAR(20) NULL, amount DECIMAL(30,10) NULL,
+            bits \(bits.type) NULL)
+            """)
+        do {
+            try await behindTheGrid("INSERT INTO \(table) (id) VALUES (1)")
+            let grid = try await open(table)
+            grid.stageEdit(row: 0, column: 1, text: "00123")
+            grid.stageEdit(row: 0, column: 2, text: "1234567890123456.7891")
+            grid.stageEdit(row: 0, column: 3, text: bits.typed)
+            grid.addInsertRow()
+            for (column, text) in ["2", "1e5", "007.50", bits.typed].enumerated() {
+                grid.stageEdit(row: 1, column: column, text: text)
+            }
+            grid.pasteRows("3\t007\t1.25\r\n")
+
+            await grid.save(on: session)
+
+            #expect(grid.applyError == nil)
+            #expect(try await behindTheGrid("SELECT code FROM \(table) ORDER BY id")
+                == [[.text("00123")], [.text("1e5")], [.text("007")]])
+            for condition in [
+                "id = 1 AND amount = 1234567890123456.7891 AND \(bits.condition)",
+                "id = 2 AND amount = 7.5 AND \(bits.condition)", "id = 3 AND amount = 1.25",
+            ] {
+                #expect(try await behindTheGrid("SELECT id FROM \(table) WHERE \(condition)").count == 1, "\(condition)")
+            }
+        } catch {
+            _ = try? await behindTheGrid("DROP TABLE \(table)")
+            throw error
+        }
+        try await behindTheGrid("DROP TABLE \(table)")
+    }
+
+    /// A bit column takes the same value however it gets there: typed over a
+    /// stored one, pasted and imported. The table is asked, not the grid.
+    /// `values` holds a text and the SQL of what it stands for.
+    func bitsKeepTheirValue(type: String, stored: String, values: [(text: String, sql: String)], refused: [String]) async throws {
+        try await withTable("_b", "bits \(type) NULL") { table in
+            for id in values.indices { try await behindTheGrid("INSERT INTO \(table) VALUES (\(id + 1), \(stored))") }
+            let grid = try await open(table)
+            for (index, value) in values.enumerated() {
+                let row = try row(.int(Int64(index + 1)), in: grid)
+                grid.stageEdit(row: row, column: 1, text: value.text)
+                grid.pasteRows("\(index + 101)\t\(value.text)")
+            }
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+
+            let catalogType = try #require(grid.staging.changeSet?.catalogType(of: "bits"))
+            func importing(_ records: [CSVParser.Record]) async throws -> CSVImporter.Result {
+                try await CSVImporter.import(
+                    records: records, into: grid.object.ref,
+                    mapping: [.init(csvIndex: 0, tableColumn: "id"), .init(csvIndex: 1, tableColumn: "bits", catalogType: catalogType)],
+                    on: session
+                )
+            }
+            let imported = try await importing(values.enumerated().map {
+                CSVParser.Record(line: $0.offset + 2, fields: ["\($0.offset + 201)", $0.element.text])
+            })
+            #expect(imported.failure == nil)
+            for (index, value) in values.enumerated() {
+                let ids = [1, 101, 201].map { String($0 + index) }.joined(separator: ", ")
+                let count = try await behindTheGrid("SELECT id FROM \(table) WHERE id IN (\(ids)) AND bits = \(value.sql)").count
+                #expect(count == 3, "\(value.text)")
+            }
+            for text in refused {
+                let result = try await importing([CSVParser.Record(line: 2, fields: ["999", text])])
+                #expect(result.failure != nil, "\(text)")
+            }
+        }
+    }
+
+    /// What the CSV export writes is what an import puts back, down to the
+    /// apostrophe the export adds against formulas.
+    func anExportedTableIsImportedUnchanged(bits: (type: String, stored: String)) async throws {
+        let columns = "note VARCHAR(50) NULL, amount DECIMAL(20,4) NULL, bits \(bits.type) NULL"
+        let notes = ["+84 90 123", "-5 C", "@an", "'=1+1", "it's", "a\r\nb", "a\rb", "say \"hi\", ok", "00123", "1e5", " x"]
+        try await withTable("_e", columns) { source in
+            try await withTable("_i", columns) { target in
+                try await behindTheGrid("INSERT INTO \(source) (id) VALUES (0)")
+                for (index, note) in notes.enumerated() {
+                    let text = session.dialect.literal(.text(note))
+                    try await behindTheGrid("INSERT INTO \(source) VALUES (\(index + 1), \(text), -1.5000, \(bits.stored))")
+                }
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(source).csv")
+                defer { try? FileManager.default.removeItem(at: file) }
+                try await ExportEngine.export(
+                    stream: session.connection.execute("SELECT * FROM \(source)"), to: file, format: .csv()
+                )
+                let grid = try await open(target)
+                let model = ImportCSVModel()
+                model.open(file)
+                await model.reading?.value
+                #expect(model.canImport)
+                let result = try await CSVImporter.import(
+                    records: await model.rowsToImport().value, into: grid.object.ref,
+                    mapping: model.sourceColumns.enumerated().map {
+                        .init(csvIndex: $0.offset, tableColumn: $0.element, catalogType: grid.staging.changeSet?.catalogType(of: $0.element))
+                    },
+                    on: session
+                )
+                #expect(result == CSVImporter.Result(insertedRows: notes.count + 1, failure: nil))
+                let stored = try await behindTheGrid("SELECT note FROM \(target) WHERE id > 0 ORDER BY id")
+                #expect(stored == notes.map { [.text($0)] })
+                let same = try await behindTheGrid("""
+                    SELECT a.id FROM \(source) a JOIN \(target) b ON a.id = b.id AND a.amount = b.amount AND a.bits = b.bits
+                    """)
+                #expect(same.count == notes.count)
+                #expect(try await behindTheGrid("SELECT id FROM \(target) WHERE note IS NULL AND amount IS NULL AND bits IS NULL").count == 1)
+            }
+        }
+    }
+
+    /// A table `(id, …)` of its own, dropped however `body` ends.
+    private func withTable(_ suffix: String, _ columns: String, _ body: (String) async throws -> Void) async throws {
+        let table = texts + suffix
+        try await behindTheGrid("CREATE TABLE \(table) (id INT NOT NULL PRIMARY KEY, \(columns))")
+        do {
+            try await body(table)
+        } catch {
+            _ = try? await behindTheGrid("DROP TABLE \(table)")
+            throw error
+        }
+        try await behindTheGrid("DROP TABLE \(table)")
+    }
+
     /// A column that is edited while nobody else touches it.
     struct TypedColumn {
         let type: String
@@ -463,6 +595,29 @@ struct GridSavePostgresTests {
     }
 
     @Test(arguments: TestServer.postgresFamily)
+    func typedDigitsAreReadByTheColumnsType(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.typedDigitsAreReadByTheColumnsType(bits: ("BIT(4)", "0101", "bits = B'0101'"))
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func bitsKeepTheirValue(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.bitsKeepTheirValue(
+                type: "BIT(4)", stored: "B'1111'", values: [("1010", "B'1010'"), ("0101", "B'0101'")], refused: ["2222", "x"]
+            )
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func anExportedTableIsImportedUnchanged(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.anExportedTableIsImportedUnchanged(bits: ("BIT(4)", "B'0101'"))
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
     func noTypeGivesAFalseConflict(server: TestServer) async throws {
         let columns: [GridOnServer.TypedColumn] = [
             .init("integer", "5", "6"), .init("bigint", "9007199254740993", "1"),
@@ -548,6 +703,29 @@ struct GridSaveMySQLTests {
     @Test(arguments: TestServer.mysqlFamily)
     func theKeyChangesTogetherWithAnotherColumn(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.theKeyChangesTogetherWithAnotherColumn() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func typedDigitsAreReadByTheColumnsType(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.typedDigitsAreReadByTheColumnsType(bits: ("BIT(8)", "5", "bits = 5"))
+        }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func bitsKeepTheirValue(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.bitsKeepTheirValue(
+                type: "BIT(12)", stored: "5", values: [("6", "6"), ("53", "53"), ("0", "0"), ("300", "300"), ("0x0105", "261")], refused: ["x", "true"]
+            )
+        }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func anExportedTableIsImportedUnchanged(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.anExportedTableIsImportedUnchanged(bits: ("BIT(12)", "261"))
+        }
     }
 
     @Test(arguments: TestServer.mysqlFamily)
@@ -641,6 +819,29 @@ struct GridSaveSQLServerTests {
     @Test(arguments: TestServer.sqlServerFamily, ["NVARCHAR(MAX)", "NTEXT"])
     func anEditedLongValueKeepsTheRest(server: TestServer, type: String) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.anEditedLongValueKeepsTheRest(type: type) }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func typedDigitsAreReadByTheColumnsType(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.typedDigitsAreReadByTheColumnsType(bits: ("BIT", "1", "bits = 1"))
+        }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func bitsKeepTheirValue(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.bitsKeepTheirValue(
+                type: "BIT", stored: "1", values: [("1", "1"), ("0", "0"), ("true", "1"), ("5", "1")], refused: ["x"]
+            )
+        }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func anExportedTableIsImportedUnchanged(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.anExportedTableIsImportedUnchanged(bits: ("BIT", "1"))
+        }
     }
 
     @Test(arguments: TestServer.sqlServerFamily)
