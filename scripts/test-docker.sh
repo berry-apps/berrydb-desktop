@@ -229,6 +229,7 @@ Table alteration on SQL Server
 TLS through an SSH tunnel
 User grants on real servers
 User passwords in history on real servers
+Whole foreign keys on libSQL
 Whole table export
 Workspace after USE on MySQL
 Workspace after USE on SQL Server
