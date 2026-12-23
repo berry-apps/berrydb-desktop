@@ -27,6 +27,7 @@
 "Not explained. This plan runs the statement, which is allowed only on a read-only connection." = "Chưa explain. Loại kế hoạch này chạy thật câu lệnh nên chỉ được phép trên kết nối chỉ đọc.";
 "The server did not switch to showing plans, so the statement was not sent: %@" = "Server không chuyển sang chế độ trả kế hoạch, nên câu lệnh chưa được gửi: %@";
 "This connection can no longer be used, because it may still show plans instead of running statements. Connect again. %@" = "Không dùng tiếp được kết nối này, vì nó có thể vẫn trả kế hoạch thay vì chạy câu lệnh. Hãy kết nối lại. %@";
+"Plan is blocked by a lock; try again" = "Kế hoạch đang bị một khoá chặn; hãy thử lại";
 "A plan needs the SHOWPLAN permission on this database. The statement was not run." = "Cần quyền SHOWPLAN trên database này để xem kế hoạch. Câu lệnh chưa được chạy.";
 "Commit or roll back first, then explain." = "Hãy commit hoặc rollback trước, rồi explain.";
 "Run SET IMPLICIT_TRANSACTIONS OFF first, then explain." = "Hãy chạy SET IMPLICIT_TRANSACTIONS OFF trước, rồi explain.";

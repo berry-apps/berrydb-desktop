@@ -197,6 +197,13 @@ public struct PlanIncomplete: Error, Sendable, Equatable {
     public init() {}
 }
 
+/// The server gave up waiting for a lock that another session holds on an
+/// object of the statement, such as a table whose change is not yet
+/// committed. The plan can be asked for again.
+public struct PlanBlockedByLock: Error, Sendable, Equatable {
+    public init() {}
+}
+
 /// The login may not see plans in the current database.
 public struct PlanPermissionMissing: Error, Sendable, Equatable {
     public init() {}
