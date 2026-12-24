@@ -61,7 +61,8 @@ struct SQLServerPlanReaderTests {
         ])
         let steps = try read("join-of-three-tables").graph.steps
         #expect(steps.map(\.parent) == [nil, 0, 1, 1, 3, 3, 5])
-        #expect(steps[2].role == .outer && steps[3].role == .inner && steps.last?.object?.name == "orders")
+        #expect(steps[2].role == .outer && steps[3].role == .inner)
+        #expect(steps.last?.object?.name == "orders")
     }
 
     /// The rows are those of one run, the cost is of all of them.
@@ -71,8 +72,10 @@ struct SQLServerPlanReaderTests {
             "Nested Loops (Inner Join)", "  Index Seek orders", "  Clustered Index Seek orders x50",
         ])
         let lookup = graph.steps[2]
-        #expect(lookup.operation == .notedRows && lookup.estimate?.rows == 1 && lookup.estimate?.runs == 50)
-        #expect(lookup.estimate?.costIsOfAllRuns == true)
+        let estimate = try #require(lookup.estimate)
+        #expect(lookup.operation == .notedRows)
+        #expect(estimate.rows == 1 && estimate.runs == 50)
+        #expect(estimate.costIsOfAllRuns)
         #expect(try #require(graph.weights.weights).shares[2] > 0.9)
         #expect(graph.steps[1].condition == "orders.customer_id = (5)")
         #expect(graph.steps[1].object?.index == .named("orders_customer_id", coversTheRead: true))
@@ -105,6 +108,21 @@ struct SQLServerPlanReaderTests {
         #expect(try reads("partitions-two") == ["events"])
         #expect(try reads("columns-scan") == ["sales"])
         #expect(try reads("delete").first == "orders whole")
+    }
+
+    /// It gives a row as soon as it is new, so a limit above ends the read
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/showplan-logical-and-physical-operators-reference).
+    @Test(arguments: [("Aggregate", true), ("Flow Distinct", false)])
+    func aReadBelowALimit(logical: String, isWhole: Bool) throws {
+        let scan = Self.step("Table Scan", "Table Scan", #"<Object Schema="[dbo]" Table="[t]" IndexKind="Heap"></Object>"#)
+        let limit = #"<TopExpression><ScalarOperator ScalarString="(10)"></ScalarOperator></TopExpression>"#
+        let plan = Self.step("Top", "Top", limit + Self.step("Hash Match", logical, scan))
+        guard case .plan(let graph, _) = read(xml: Self.document(plan)) else {
+            Issue.record("not read")
+            return
+        }
+        #expect(graph.steps.map(\.depth) == [0, 1, 2])
+        #expect(graph.steps[2].isCountedWhole == isWhole)
     }
 
     /// The rows of a clustered index come in the order of the key.

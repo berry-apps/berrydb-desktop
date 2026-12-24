@@ -299,6 +299,23 @@ struct EditorDocumentShowplanTests {
         #expect(!result.editing.canInsert)
     }
 
+    /// The document is read into steps, and saved as it came.
+    @Test func explainShowsTheStepsOfThePlan() async throws {
+        let document = try PlanPicture.document("index-lookup", in: "mssql2022")
+        let session = session(on: SwitchedPlanConnection(plan: document))
+
+        let result = try await explain("SELECT * FROM orders WHERE customer_id = 5", on: session)
+
+        guard case .plan(_, let outline)? = result.plan?.reading else {
+            Issue.record("\(String(describing: result.plan?.reading))")
+            return
+        }
+        #expect(outline.items.map(\.text.action) == [
+            "Joins row by row", "Finds rows by index orders_customer_id", "50 × Fetches the matching rows",
+        ])
+        #expect(result.buffer.originalPlan.fileExtension == "sqlplan")
+    }
+
     /// On production, where a DELETE that runs is asked about and, with no
     /// one to ask, refused.
     @Test func thePlanOfAWriteIsShownWithoutAsking() async throws {

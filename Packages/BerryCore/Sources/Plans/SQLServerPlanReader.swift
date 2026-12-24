@@ -109,10 +109,8 @@ private struct SQLServerPlanTree {
         guard ![.sort, .keep, .temporaryIndexSeek, .hashJoin, .aggregate].contains(operation),
               let object = source.objects.first, let table = object["Table"] else { return nil }
         return PlanObject(
-            // A variable and the result of a function have no schema or no
-            // kind of index.
-            kind: object["Schema"] == nil || object["IndexKind"] == nil && source["PhysicalOp"] == "Table-valued function"
-                ? .derived : .table,
+            // A variable has no schema, and the result of a function has.
+            kind: object["Schema"] == nil || source["PhysicalOp"] == "Table-valued function" ? .derived : .table,
             schema: object["Schema"], name: table, planName: object["Alias"] ?? table,
             index: object["Index"].map { .named($0, coversTheRead: object["IndexKind"] == "NonClustered") }
         )
@@ -216,7 +214,11 @@ private struct SQLServerPlanTree {
         let all = Demand(start: above.start, isTakenWhole: true)
         switch step.operation {
         case .sort, .modify: return all
-        case .aggregate: return source["PhysicalOp"] == "Hash Match" || !source.has("GroupBy") ? all : above
+        case .aggregate:
+            // The first gives each new row at once, the second what it has
+            // when its memory is full.
+            if let logical = source["LogicalOp"], ["Flow Distinct", "Partial Aggregate"].contains(logical) { return above }
+            return source["PhysicalOp"] == "Hash Match" || !source.has("GroupBy") ? all : above
         case .keep, .temporaryIndexSeek: return source["LogicalOp"] == "Eager Spool" ? all : above
         case .window, .gather: return above
         // A limit of its own can be zero, a number in the statement is not.
