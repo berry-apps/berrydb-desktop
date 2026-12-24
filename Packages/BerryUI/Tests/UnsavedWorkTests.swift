@@ -710,13 +710,15 @@ struct UnsavedWorkQuestionTests {
         }
     }
 
-    /// The import of the tab is asked about, and ends with it.
-    @Test func closingTheTabOfARunningImportStopsIt() async throws {
+    /// Closing its tab is asked about and ends the import. A closed window
+    /// lets it finish.
+    @Test(arguments: [true, false])
+    func aRunningImportEndsWithItsTabAndNotWithTheWindow(closesTab: Bool) async throws {
         try await UnsavedWorkFixture.with { fixture in
             let workspace = fixture.workspace
-            try await fixture.connect(try await fixture.profile("shop"))
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("berry-\(UUID().uuidString).csv")
-            defer { try? FileManager.default.removeItem(at: url) }
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            let url = fixture.folder.appendingPathComponent("t.csv")
             try Data("id,name\n1,a\n".utf8).write(to: url)
             workspace.openTool(.importCSV)
             let tab = try #require(workspace.activeTab)
@@ -740,12 +742,19 @@ struct UnsavedWorkQuestionTests {
             for await _ in started {}
             workspace.startCSVImport(presenter: nil)
             #expect(workspace.hasUnsavedChanges(tab))
-            workspace.closeTab(id: tab.id)
-            try await until { await !model.isRunning }
-            #expect(model.outcome?.kind == .cancelled)
-            #expect(workspace.csvImport == nil)
+            if closesTab {
+                workspace.closeTab(id: tab.id)
+                #expect(workspace.csvImport == nil)
+                try await until { await !model.isRunning }
+            } else {
+                workspace.closeWorkspace()
+                await workspace.closingGraphWork?.value
+            }
             release.finish()
             try await holding.value
+            try await until { await !model.isRunning }
+            #expect(model.outcome?.kind == (closesTab ? .cancelled : .done))
+            #expect(try await fixture.names(in: shop) == (closesTab ? [] : [.text("a")]))
         }
     }
 

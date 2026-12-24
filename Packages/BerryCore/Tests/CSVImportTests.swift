@@ -323,6 +323,22 @@ struct CSVImportTests {
         #expect(connection.statements.count == 1)
     }
 
+    /// Stopped while the server works on the second batch, which it may store
+    /// all the same.
+    @Test func aBatchInFlightWhenStoppedIsNamed() async throws {
+        let held = HeldStatement("('3')")
+        let connection = RecordedConnection(matching: .contains, replies: [], hold: held.hold)
+        let session = session(on: connection, transactions: .none)
+        let task = Task { try await importFiveRows(on: session) }
+        try await until { connection.statements.count == 2 }
+        task.cancel()
+        let result = try await task.value
+        #expect(result.insertedRows == 2)
+        #expect(result.failure?.cause == .stopped)
+        #expect(result.failure?.line == 4)
+        #expect(result.failure?.lastLine == 5)
+    }
+
     @Test func aStoppedImportLeavesNothingBehindATransaction() async throws {
         let connection = RecordedConnection(matching: .contains, replies: [])
         let session = session(on: connection, transactions: .sqlite)

@@ -469,7 +469,8 @@ extension GridOnServer {
     }
 
     /// The letters are those of the file whatever its encoding, also the ones
-    /// that Windows-1252 has where Latin 1 has none.
+    /// that Windows-1252 has where Latin 1 has none. An import that is stopped
+    /// adds no row to them.
     func aFileOfAnyEncodingIsImported() async throws {
         let text = "José € “Zoë” Š™"
         let encodings: [(String.Encoding, mark: String, chosen: CSVFile.Encoding)] = [
@@ -494,6 +495,14 @@ extension GridOnServer {
                 )
                 #expect(result.failure == nil)
             }
+            let stopped = Task { [session, ref = grid.object.ref] in
+                try await CSVImporter.import(
+                    records: (101...103).map { CSVParser.Record(line: $0, fields: ["\($0)"]) }, into: ref,
+                    mapping: [.init(csvIndex: 0, tableColumn: "id")], batchSize: 1, on: session,
+                    onProgress: { _ in withUnsafeCurrentTask { $0?.cancel() } }
+                )
+            }
+            await #expect(throws: CancellationError.self) { try await stopped.value }
             #expect(try await behindTheGrid("SELECT note FROM \(table) ORDER BY id") == encodings.map { _ in [.text(text)] })
         }
     }
