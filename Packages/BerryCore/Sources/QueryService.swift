@@ -140,13 +140,16 @@ public enum QueryService {
                     SessionStateTracker.shared.recordServerTransactionState(serverState, sessionID: sessionID)
                 }
 
+                var isApproved = true
                 if danger != .safe, let confirmer = dangerConfirmer {
-                    // The run can be stopped while the question is open.
-                    guard await confirmer.confirm(danger, sql: sql), !Task.isCancelled else {
-                        report(.cancelled)
-                        continuation.finish(throwing: DriverError.cancelled)
-                        return
-                    }
+                    isApproved = await confirmer.confirm(danger, sql: sql)
+                }
+                // The run can be stopped before this task starts, or while
+                // the question is open.
+                guard isApproved, !Task.isCancelled else {
+                    report(.cancelled)
+                    continuation.finish(throwing: DriverError.cancelled)
+                    return
                 }
 
                 do {

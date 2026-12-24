@@ -69,6 +69,7 @@ struct EditorStopTests {
         try await Self.finished(document)
         #expect(connection.statements == [])
     }
+
     /// The transaction is being opened when Stop comes.
     @Test func nothingRunsAfterAStopWhileTheTransactionBegins() async throws {
         let begin = HeldStatement("BEGIN")
@@ -99,5 +100,17 @@ struct EditorStopTests {
         buffer.cancel()
         await buffer.waitUntilFinished()
         #expect(buffer.state == .cancelled)
+    }
+
+    /// The end of the statement has arrived when Stop comes, but its stream is
+    /// still open. A delete must not look as if it never ran.
+    @Test func aStatementThatHadEndedIsNotShownAsCancelled() async throws {
+        let buffer = ResultBuffer()
+        buffer.consume(AsyncThrowingStream { $0.yield(.complete(QueryStats(rowsAffected: 3, duration: .zero))) })
+        for _ in 0..<3_000 where buffer.stats == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        buffer.cancel()
+        await buffer.waitUntilFinished()
+        #expect(buffer.state == .complete)
+        #expect(buffer.stats?.rowsAffected == 3)
     }
 }
