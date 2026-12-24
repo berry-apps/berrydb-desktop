@@ -91,8 +91,11 @@ struct DiagramTabView: View {
         HStack(spacing: 12) {
             if isProduction { ProductionBadge() }
             if let message = state.message {
+                // All of it, in a narrow pane too: nothing else says what a
+                // copied text lacks.
                 Text(verbatim: message)
-                    .lineLimit(2)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 facts
             }

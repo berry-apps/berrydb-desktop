@@ -103,8 +103,9 @@ struct DiagramPictures {
         try await withSample { vm in
             for (name, state) in [("orders", try await diagram(of: "orders", in: vm)), ("hub", state(Server.hub(children: 300), of: "hub"))] {
                 try await finish(state)
-                for format in [DiagramCopyFormat.mermaid, .dbml] {
-                    try await write(state, "copied-\(name)-\(format)") { _ in
+                // 320 is the narrowest pane.
+                for (format, width) in [(DiagramCopyFormat.mermaid, 700.0), (.mermaid, 320), (.dbml, 700)] {
+                    try await write(state, "copied-\(name)-\(format)-\(Int(width))", size: CGSize(width: width, height: 460)) { _ in
                         state.copy(as: format)
                         try await within { while await state.message == nil { try await Task.sleep(for: .milliseconds(5)) } }
                     }

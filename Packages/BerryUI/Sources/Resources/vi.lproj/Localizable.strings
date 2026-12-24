@@ -1440,7 +1440,7 @@
 "Tables connected to the open or selected one" = "Các bảng nối với bảng đang mở hoặc đang chọn";
 "Show the tables that foreign keys connect to this one" = "Xem các bảng có khóa ngoại nối với bảng này";
 "%@ – Diagram" = "%@ – Sơ đồ";
-"Copy as Picture" = "Sao chép thành ảnh";
+"Copy as Picture" = "Chép dạng ảnh";
 "1 more table" = "Còn 1 bảng nữa";
 "%lld more tables" = "Còn %lld bảng nữa";
 "1 more column" = "Còn 1 cột nữa";
