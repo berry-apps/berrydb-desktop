@@ -110,6 +110,24 @@ struct EditorPlanTests {
         #expect(result.buffer.originalPlan.text.split(whereSeparator: \.isNewline) == ["id,parent,notused,detail", "2,0,0,SCAN c"])
     }
 
+    /// In both ways the menu runs a text, with and without Auto-commit.
+    @Test(arguments: [true, false])
+    func anExplainRunFromTheMenuKnowsTheTables(autoCommit: Bool) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            try await fixture.connect(fixture.profile("plans"))
+            let document = try fixture.newEditor(typing: "EXPLAIN QUERY PLAN SELECT * FROM t x")
+            fixture.workspace.transaction.autoCommit = autoCommit
+            fixture.workspace.runFocusedEditor()
+            try await until { await document.results.last?.plan?.reading != nil }
+            guard case .plan(let summary, _) = document.results.last?.plan?.reading else {
+                Issue.record("not read")
+                return
+            }
+            #expect(summary.finding == .readsEveryRow(of: "t"))
+            #expect(summary.unmatched == [])
+        }
+    }
+
     @Test func readingEndsWithTheTaskThatWaitsForIt() async {
         let rows: [[BerryValue]] = (1...5_000).map { [.int($0), .int(0), .int(0), .text("SCAN customers")] }
         let columns = ["id", "parent", "notused", "detail"].map { ColumnMeta(name: $0, declaredType: "") }
