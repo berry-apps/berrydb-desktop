@@ -41,7 +41,6 @@ struct DiagramReading: Sendable, Equatable {
     /// Takes a table off the diagram, also for the next reading.
     mutating func remove(_ table: DiagramNodeID) {
         model.remove(table)
-        choice.added.removeAll { DiagramNodeID($0) == table }
         choice.removed.insert(table)
         unnamedParentCount = model.unnamedParentCount
     }
@@ -50,6 +49,7 @@ struct DiagramReading: Sendable, Equatable {
 /// What a person changed about the tables on a diagram. It holds for every
 /// later reading of the diagram too.
 struct DiagramChoice: Sendable, Equatable {
+    /// Also those that were taken off later, to be put back with the others.
     fileprivate(set) var added: [TableRef] = []
     fileprivate(set) var removed: Set<DiagramNodeID> = []
 
@@ -57,6 +57,8 @@ struct DiagramChoice: Sendable, Equatable {
         added += tables
         removed.subtract(tables.map { DiagramNodeID($0) })
     }
+
+    mutating func putBack() { removed = [] }
 
     /// Adds as many of `children` as are added at once.
     /// - Returns: how many more there are.

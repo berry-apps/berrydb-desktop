@@ -329,6 +329,41 @@ struct DiagramTabTests {
         state.cancel()
     }
 
+    /// No key leads to `secrets`, and `products` was added before.
+    @Test func whatWasTakenOffIsPutBack() async throws {
+        let state = try await state(Server.shop(), of: "orders", on: .withUniqueName())
+        func change(_ body: () -> Void) async throws {
+            let shown = state.drawing?.id
+            body()
+            try await wait { state.canChange && state.drawing?.id != shown }
+        }
+        try await change { state.add(.tables([TableRef(database: "public", name: "products")], nextTo: Self.id("order_items"))) }
+        let before = names(state)
+        try await change { state.remove(Self.id("products")) }
+        try await change { state.remove(Self.id("customers")) }
+        #expect(state.reading?.choice.removed.count == 2)
+        try await change { state.add(.takenOff) }
+        #expect(names(state) == before && state.reading?.choice.removed.isEmpty == true)
+        #expect(state.message == "2 tables put back.")
+        state.cancel()
+    }
+
+    /// The menu of the canvas and that of a table, which the keyboard and
+    /// VoiceOver open, offer it while something is taken off.
+    @Test func puttingBackIsInBothMenus() throws {
+        let canvas = DiagramCanvasView()
+        func titles(_ target: DiagramTarget?) -> [String] { canvas.menu(for: target).items.map(\.title) }
+        let title = "Put Back Tables Taken Off"
+        #expect(!titles(nil).contains(title) && !titles(.table(Self.id("orders"))).contains(title))
+        var count = 0
+        canvas.onPutBack = { count += 1 }
+        for target in [nil, DiagramTarget.table(Self.id("orders"))] {
+            let menu = canvas.menu(for: target)
+            menu.performActionForItem(at: try #require(menu.items.firstIndex { $0.title == title }))
+        }
+        #expect(count == 2)
+    }
+
     /// Its keys are still there, only not on the diagram.
     @Test func aDiagramWithoutTheOthersDoesNotSayThatThereAreNone() async throws {
         let state = try await state(Server.hub(children: 1), of: "hub", on: .withUniqueName())

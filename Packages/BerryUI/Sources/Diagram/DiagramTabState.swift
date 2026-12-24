@@ -4,12 +4,17 @@ import BerryDriverKit
 import Observation
 
 /// Tables that a person asks for, and the one on the diagram they are next to.
+/// Or all that were taken off.
 enum DiagramAddition: Equatable {
     case tables([TableRef], nextTo: DiagramNodeID)
     case children(of: DiagramNodeID)
+    case takenOff
 
-    var table: DiagramNodeID {
-        switch self { case .tables(_, let table), .children(let table): table }
+    var table: DiagramNodeID? {
+        switch self {
+        case .tables(_, let table), .children(let table): table
+        case .takenOff: nil
+        }
     }
 }
 
@@ -116,6 +121,7 @@ public final class DiagramTabState {
         message = nil
         var choice = reading?.choice ?? DiagramChoice()
         if case .tables(let tables, _)? = addition { choice.add(tables) }
+        if addition == .takenOff { choice.putBack() }
         let parent: DiagramNodeID? = if case .children(let id)? = addition { id } else { nil }
         loader.start(choice, addingChildrenOf: parent.flatMap(ref))
         waiting?.cancel()
@@ -158,11 +164,12 @@ public final class DiagramTabState {
         var focus: DiagramTarget?
         // The diagram often looks the same as before.
         var text = DiagramText.reloaded(at: reading.readAt)
-        if let addition, let table = ref(of: addition.table) {
+        if let addition {
             let known = Set((self.reading?.model.tables ?? []).map(\.id))
             let new = reading.model.tables.map(\.id).filter { !known.contains($0) }
-            focus = .table(new.count == 1 ? new[0] : addition.table)
-            text = DiagramText.added(new.count, further: reading.furtherChildCount, to: table.name)
+            focus = (new.count == 1 ? new[0] : addition.table).map { .table($0) }
+            text = addition.table.flatMap(ref).map { DiagramText.added(new.count, further: reading.furtherChildCount, to: $0.name) }
+                ?? DiagramText.putBack(new.count)
         }
         show(reading, after: earlier, anchor: addition?.table, focus: focus) { [self] drawing in
             endProgress()

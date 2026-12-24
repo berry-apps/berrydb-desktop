@@ -27,6 +27,8 @@ struct DiagramCanvas: NSViewRepresentable {
         view.canvas.onTable = onTable
         view.canvas.onReload = onReload
         view.canvas.onAdd = onAdd
+        let isAnyTakenOff = state.reading?.choice.removed.isEmpty == false
+        view.canvas.onPutBack = isAnyTakenOff ? onAdd.map { add in { add(.takenOff) } } : nil
         view.canvas.onRemove = state.canChange ? { state.remove($0) } : nil
         view.canvas.onToggleColumns = { state.toggleColumns(of: $0) }
         view.canvas.onSelect = { state.selection = $0 }
@@ -361,6 +363,8 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     var onReload: (() -> Void)?
     /// Nil while nothing can be read.
     var onAdd: ((DiagramAddition) -> Void)?
+    /// Nil while nothing is taken off.
+    var onPutBack: (() -> Void)?
     /// Nil while the diagram is not complete.
     var onRemove: ((DiagramNodeID) -> Void)?
     var onToggleColumns: (DiagramNodeID) -> Void = { _ in }
@@ -585,6 +589,9 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         func add(_ title: String, key: String = "", isEnabled: Bool = true, _ action: @escaping () -> Void) {
             menu.addItem(ActionMenuItem(title, key: key, isEnabled: isEnabled, action))
         }
+        func addPutBack() {
+            if let onPutBack { add(L("Put Back Tables Taken Off"), onPutBack) }
+        }
         switch target {
         case .table(let id):
             let table = drawing?.model.tables.first { $0.id == id }
@@ -605,6 +612,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
                 add(DiagramText.moreTables(count)) {}
                 menu.items.last?.submenu = moreTables
             }
+            addPutBack()
             menu.addItem(.separator())
             add(L("Copy Name")) { GridCopy.write(table?.ref.name ?? "", formulaProtected: false) }
             add(L("Show DDL"), isEnabled: isRead) { [onTable] in onTable(.showDDL, id) }
@@ -626,6 +634,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
             menu.addItem(.separator())
             add(L("Zoom to Fit"), key: "9", isEnabled: drawing != nil) { [weak self] in self?.scrollView?.zoomToFit() }
             add(L("Reload"), key: "r", isEnabled: onReload != nil) { [onReload] in onReload?() }
+            addPutBack()
         }
         return menu
     }

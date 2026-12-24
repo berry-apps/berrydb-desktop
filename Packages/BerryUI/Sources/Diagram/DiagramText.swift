@@ -110,6 +110,10 @@ enum DiagramText {
         localized("\(table) taken off the diagram.", bundle)
     }
 
+    static func putBack(_ count: Int, bundle: Bundle = berryModuleBundle) -> String {
+        count == 1 ? localized("1 table put back.", bundle) : localized("\(count) tables put back.", bundle)
+    }
+
     /// Whether the server can leave out a key without a sign. MySQL, MariaDB
     /// and SQL Server list a key only for an account that may see the table
     /// it belongs to.

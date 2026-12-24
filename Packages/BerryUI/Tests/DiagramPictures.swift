@@ -255,6 +255,9 @@ struct DiagramPictures {
             let customers = try id("customers", in: orders)
             try await change(orders) { orders.remove(customers) }
             try await write(orders, "removed", size: large)
+            try await change(orders) { orders.add(.takenOff) }
+            try await write(orders, "put-back", size: large, looks: [.light])
+            try await change(orders) { orders.remove(customers) }
             try await write(orders, "removed-320", size: CGSize(width: 320, height: 460), looks: [.light])
         }
         let hub = state(Server.hub(children: 300), of: "hub")

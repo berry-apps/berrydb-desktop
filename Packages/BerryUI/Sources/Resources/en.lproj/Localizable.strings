@@ -1578,6 +1578,9 @@
 "Add Tables It Refers To" = "Add Tables It Refers To";
 "Add Tables That Refer to It" = "Add Tables That Refer to It";
 "Remove from Diagram" = "Remove from Diagram";
+"Put Back Tables Taken Off" = "Put Back Tables Taken Off";
+"1 table put back." = "1 table put back.";
+"%lld tables put back." = "%lld tables put back.";
 "1 table added." = "1 table added.";
 "%lld tables added." = "%lld tables added.";
 "1 more table refers to %@." = "1 more table refers to %@.";
