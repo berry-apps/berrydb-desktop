@@ -32,14 +32,12 @@ struct DiagramPictures {
 
     private func write(
         _ state: DiagramTabState, _ name: String, size: CGSize = narrow, isProduction: Bool = false, isConnectionLost: Bool = false,
-        prepare: @escaping (NSView) async throws -> Void = { _ in }
+        looks: [ViewSnapshot.Look] = ViewSnapshot.Look.allCases, prepare: (NSView) async throws -> Void = { _ in }
     ) async throws {
-        for appearance in ViewSnapshot.Appearance.allCases {
-            try await ViewSnapshot.write(
-                DiagramTabView(state: state, isProduction: isProduction, isConnectionLost: isConnectionLost, onOpen: { _ in }),
-                named: name, size: size, appearance: appearance, prepare: prepare
-            )
-        }
+        try await ViewSnapshot.write(
+            name, size: size, looks: looks, settle: .milliseconds(400), prepare: prepare,
+            DiagramTabView(state: state, isProduction: isProduction, isConnectionLost: isConnectionLost, onOpen: { _ in })
+        )
     }
 
     /// Opens the sample database as the menu does.
@@ -72,13 +70,11 @@ struct DiagramPictures {
             vm.select(try #require(vm.objects.first { $0.name == "orders" }))
             guard case .table(let table)? = vm.activeTab else { return }
             try await Task.sleep(for: .milliseconds(500))
-            for appearance in ViewSnapshot.Appearance.allCases {
-                for width in [700.0, 1_000] {
-                    try await ViewSnapshot.write(
-                        TableTabView(state: table, session: vm.session, isProduction: false),
-                        named: "table-tab-\(Int(width))", size: CGSize(width: width, height: 300), appearance: appearance
-                    )
-                }
+            for width in [700.0, 1_000] {
+                try await ViewSnapshot.write(
+                    "table-tab-\(Int(width))", size: CGSize(width: width, height: 300), settle: .milliseconds(400),
+                    TableTabView(state: table, session: vm.session, isProduction: false)
+                )
             }
         }
     }
@@ -92,10 +88,7 @@ struct DiagramPictures {
             let state = DiagramTabState(loader: loader, database: "Sample", driver: .sqlite, pasteboard: pasteboard)
             state.load()
             try await finish(state)
-            try await ViewSnapshot.write(
-                DiagramTabView(state: state, isProduction: false, isConnectionLost: false, onOpen: { _ in }),
-                named: "copied-message", size: Self.narrow, appearance: .dark
-            ) { _ in
+            try await write(state, "copied-message", looks: [.dark]) { _ in
                 state.copyPicture()
                 try await within { while await state.message == nil { try await Task.sleep(for: .milliseconds(5)) } }
             }

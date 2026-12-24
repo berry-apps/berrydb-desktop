@@ -355,13 +355,12 @@ struct WorkspaceProcessMonitorTests {
 @MainActor
 @Suite("Process list pictures", .enabled(if: ViewSnapshot.folder != nil), .serialized)
 struct ProcessListPictures {
-    @Test(arguments: ViewSnapshot.Appearance.allCases)
-    func ownSessions(appearance: ViewSnapshot.Appearance) async throws {
+    @Test func ownSessions() async throws {
         let roles: [OwnSessionRole?] = [.main, .metadata, .diagram, nil]
         let sessions = roles.enumerated().map { ProcessListStateTests.session(Int64(4_201 + $0), query: "SELECT 1", role: $1) }
         try await ViewSnapshot.write(
-            ProcessListView(load: { ServerActivityListing(sessions: sessions, connectionID: UUID()) }, terminate: { _, _ in .declined }, onClose: {}),
-            named: "processes", size: CGSize(width: 700, height: 420), appearance: appearance
+            "processes", size: CGSize(width: 700, height: 420), settle: .milliseconds(400),
+            ProcessListView(load: { ServerActivityListing(sessions: sessions, connectionID: UUID()) }, terminate: { _, _ in .declined }, onClose: {})
         )
     }
 }

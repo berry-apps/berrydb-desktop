@@ -2,52 +2,66 @@ import AppKit
 import SwiftUI
 import Testing
 
-/// Pictures of views for a person to look at. They are made only when
-/// `BERRYDB_PICTURES` names a folder, and nothing compares them: fonts and
-/// materials differ between versions of macOS. The texts are in the language
-/// of the test process.
+/// Draws a view as it looks in a window, which is not on the screen.
+///
+/// With `BERRYDB_PICTURES` set to a folder, `write` also saves the pictures
+/// there as `<name>.<light|dark>.png`, for a person to look at. Nothing
+/// compares them: fonts and materials differ between versions of macOS. The
+/// texts are in the language of the test process, which is English. Another
+/// one takes a build whose `en.lproj` has that language's strings.
 @MainActor
 enum ViewSnapshot {
-    enum Appearance: String, CaseIterable {
+    enum Look: String, CaseIterable {
         case light, dark
 
-        var name: NSAppearance.Name { self == .light ? .aqua : .darkAqua }
+        var appearance: NSAppearance? { NSAppearance(named: self == .light ? .aqua : .darkAqua) }
     }
 
+    /// A suite that only makes pictures is enabled by this.
     nonisolated static let folder = ProcessInfo.processInfo.environment["BERRYDB_PICTURES"].map { URL(fileURLWithPath: $0) }
 
-    /// Shows `view` in a window that is not on the screen, and writes
-    /// `name.appearance.png`.
-    /// - Parameter prepare: runs when the view is laid out, for example to
-    ///   scroll it.
-    static func write(
-        _ view: some View, named name: String, size: CGSize, appearance: Appearance = .light,
-        settling: Duration = .milliseconds(400), prepare: (NSView) async throws -> Void = { _ in }
-    ) async throws {
-        let folder = try #require(folder)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-
+    /// `view` at `size` and two pixels per point, once `settle` has passed for
+    /// work it starts itself.
+    /// - Parameter prepare: runs after that, for example to scroll the view.
+    static func picture(
+        of view: some View, size: CGSize, look: Look = .light, settle: Duration = .milliseconds(150),
+        prepare: (NSView) async throws -> Void = { _ in }
+    ) async throws -> NSBitmapImageRep {
         let host = NSHostingView(
             rootView: view.frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor))
         )
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: appearance.name)
+        window.appearance = look.appearance
         window.contentView = host
         defer { window.contentView = nil }
         host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: settling)
+        try await Task.sleep(for: settle)
         try await prepare(host)
         try await Task.sleep(for: .milliseconds(50))
         host.layoutSubtreeIfNeeded()
 
-        let picture = try #require(NSBitmapImageRep(
+        let bitmap = try #require(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2), bitsPerSample: 8,
             samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
         ))
-        picture.size = size
-        host.cacheDisplay(in: host.bounds, to: picture)
-        let png = try #require(picture.representation(using: .png, properties: [:]))
-        try png.write(to: folder.appendingPathComponent("\(name).\(appearance.rawValue).png"))
+        bitmap.size = size
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        return bitmap
+    }
+
+    /// Draws `view` in each look, and saves the pictures when there is a
+    /// folder.
+    static func write(
+        _ name: String, size: CGSize, looks: [Look] = Look.allCases, settle: Duration = .milliseconds(150),
+        prepare: (NSView) async throws -> Void = { _ in }, _ view: some View
+    ) async throws {
+        for look in looks {
+            let bitmap = try await picture(of: view, size: size, look: look, settle: settle, prepare: prepare)
+            guard let folder else { continue }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("\(name).\(look.rawValue).png")
+            try #require(bitmap.representation(using: .png, properties: [:])).write(to: file)
+        }
     }
 }
