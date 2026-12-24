@@ -176,10 +176,16 @@ enum DataSourceWriteGate {
     // MARK: Approve, then write
 
     /// One approval for all of `changes`, then each in order until one
-    /// fails.
+    /// fails. None runs and nothing is asked when one of them deletes a
+    /// document without an id.
     static func apply(
         _ changes: [DataSourceChangeSet], on session: DataSourceSession, presenter: (any WritePrompter)?
     ) async -> DataSourceBatchOutcome {
+        do {
+            try changes.forEach(DataSourceDangerGuard.requireDocumentID)
+        } catch {
+            return DataSourceBatchOutcome(succeeded: 0, outcome: .failed(error.localizedDescription))
+        }
         guard let authorization = await authorize(changes, on: session, presenter: presenter) else {
             return DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled)
         }

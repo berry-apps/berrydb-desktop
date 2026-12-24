@@ -6,6 +6,7 @@
 "Query cancelled" = "Query cancelled";
 "Not connected" = "Not connected";
 "Unsupported: %@" = "Unsupported: %@";
+"Nothing was deleted. A document whose id is missing or empty cannot be deleted by its id." = "Nothing was deleted. A document whose id is missing or empty cannot be deleted by its id.";
 
 /* Editing a MongoDB document as text */
 "Line %lld is not valid JSON. Check its quotes, commas and brackets." = "Line %lld is not valid JSON. Check its quotes, commas and brackets.";

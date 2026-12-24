@@ -172,7 +172,7 @@ struct MongoConnectionTests {
         #expect(result.affectedCount == 1)
     }
 
-    @Test func deleteWithEmptyIDDeletesEverythingViaDeleteMany() async throws {
+    @Test func deleteWithEmptyFilterDeletesEverythingViaDeleteMany() async throws {
         let connection = try await makeConnection(handlers: [
             { request in
                 guard case .array(let deletes)? = request["deletes"], deletes.count == 1 else {
@@ -184,8 +184,18 @@ struct MongoConnectionTests {
                 return okReply([("n", .int(7))])
             },
         ])
-        let result = try await connection.write(.delete(collection: "users", id: .null))
+        let result = try await connection.write(.deleteByFilter(collection: "users", filter: .object([]), multi: true))
         #expect(result.affectedCount == 7)
+    }
+
+    /// A document without an id is never taken for all documents.
+    @Test(arguments: [BerryDocument.null, .string(""), .object([])])
+    func deleteWithoutAnIDSendsNothing(_ empty: BerryDocument) async throws {
+        let connection = try await makeConnection(handlers: [])
+        do {
+            _ = try await connection.write(.delete(collection: "users", id: empty))
+            Issue.record("expected an error")
+        } catch DataSourceError.deleteWithoutID {}
     }
 
     // MARK: Lifecycle

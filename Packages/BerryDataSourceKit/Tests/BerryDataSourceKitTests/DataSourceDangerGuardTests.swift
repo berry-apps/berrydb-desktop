@@ -38,14 +38,20 @@ struct DataSourceDangerGuardTests {
 
     @Test(arguments: [BerryDocument.null, .object([]), .string("")])
     func deleteWithoutFilterIsUnboundedWrite(_ empty: BerryDocument) {
-        let byID = DataSourceChangeSet.delete(collection: "points", id: empty)
-        let byFilter = DataSourceChangeSet.deleteByFilter(collection: "points", filter: empty, multi: true)
-        for change in [byID, byFilter] {
-            #expect(DataSourceDangerGuard.isUnfiltered(change))
-            #expect(effect(change) == .dataWrite(.delete, hasTopLevelWhere: false))
-            #expect(level(change, production) == .confirm(.deleteWithoutWhere))
-            #expect(level(change, unlabelled) == .confirm(.deleteWithoutWhere))
-        }
+        let change = DataSourceChangeSet.deleteByFilter(collection: "points", filter: empty, multi: true)
+        #expect(DataSourceDangerGuard.isUnfiltered(change))
+        #expect(effect(change) == .dataWrite(.delete, hasTopLevelWhere: false))
+        #expect(level(change, production) == .confirm(.deleteWithoutWhere))
+        #expect(level(change, unlabelled) == .confirm(.deleteWithoutWhere))
+        #expect(throws: Never.self) { try DataSourceDangerGuard.requireDocumentID(change) }
+    }
+
+    /// A document without an id is never taken for all documents.
+    @Test(arguments: [BerryDocument.null, .object([]), .string("")])
+    func deleteWithoutAnIDIsRefused(_ empty: BerryDocument) {
+        let change = DataSourceChangeSet.delete(collection: "points", id: empty)
+        #expect(!DataSourceDangerGuard.isUnfiltered(change))
+        #expect(throws: DataSourceError.self) { try DataSourceDangerGuard.requireDocumentID(change) }
     }
 
     @Test func updateWithoutFilterIsUnboundedWrite() {

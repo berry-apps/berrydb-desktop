@@ -42,9 +42,6 @@ public enum DataSourceCommandPreview {
         case .update(let collection, let id, let patch):
             return "db.\(collection).updateOne({ _id: \(ExtendedJSON.text(id)) }, { $set: \(ExtendedJSON.text(patch)) })"
         case .delete(let collection, let id):
-            if DataSourceDangerGuard.isUnfiltered(change) {
-                return "db.\(collection).deleteMany({})"
-            }
             return "db.\(collection).deleteOne({ _id: \(ExtendedJSON.text(id)) })"
         case .updateByFilter(let collection, let filter, let update, let multi):
             return "db.\(collection).\(multi ? "updateMany" : "updateOne")(\(ExtendedJSON.text(filter)), \(ExtendedJSON.text(update)))"
@@ -71,9 +68,6 @@ public enum DataSourceCommandPreview {
         case .update(let collection, let id, let patch):
             return "PUT /collections/\(collection)/points (or .../payload)\nid: \(json(id))\n\(json(patch))"
         case .delete(let collection, let id):
-            if DataSourceDangerGuard.isUnfiltered(change) {
-                return "POST /collections/\(collection)/points/delete\n{ \"filter\": {} }"
-            }
             return "POST /collections/\(collection)/points/delete\n{ \"points\": [\(json(id))] }"
         case .updateByFilter(let collection, let filter, let update, _):
             return "PUT /collections/\(collection)/points (filter)\n\(json(filter))\n\(json(update))"
@@ -95,9 +89,6 @@ public enum DataSourceCommandPreview {
         case .update(let index, let id, let patch):
             return "POST /\(index)/_update/\(idString(id))\n{ \"doc\": \(json(patch)) }"
         case .delete(let index, let id):
-            if DataSourceDangerGuard.isUnfiltered(change) {
-                return "POST /\(index)/_delete_by_query\n{ \"query\": { \"match_all\": {} } }"
-            }
             return "DELETE /\(index)/_doc/\(idString(id))"
         case .updateByFilter:
             return "(filter-based bulk update is not supported for Elasticsearch — no Painless script support in v1)"

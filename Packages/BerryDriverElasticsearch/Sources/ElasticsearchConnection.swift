@@ -135,6 +135,7 @@ public actor ElasticsearchConnection: DataSourceConnection {
 
     public func write(_ change: DataSourceChangeSet) async throws -> DataSourceWriteResult {
         guard !isClosed else { throw DataSourceError.notConnected }
+        try DataSourceDangerGuard.requireDocumentID(change)
         switch change {
         case .insert(let index, let document):
             return try await insert(index: index, document: document)
@@ -193,15 +194,7 @@ public actor ElasticsearchConnection: DataSourceConnection {
         return DataSourceWriteResult(affectedCount: 1)
     }
 
-    /// An empty id is the delete with no filter that
-    /// `DataSourceDangerGuard.isUnfiltered` describes: it deletes every
-    /// document of the index by query, where any other id deletes one
-    /// document. The caller has confirmed the write before it gets here.
     private func delete(index: String, id: BerryDocument) async throws -> DataSourceWriteResult {
-        if DataSourceDangerGuard.isUnfiltered(.delete(collection: index, id: id)) {
-            let deleted = try await client.deleteByQuery(index: index, query: .null)
-            return DataSourceWriteResult(affectedCount: deleted)
-        }
         guard case .string(let docID) = id else {
             throw DataSourceError.queryFailed("Delete requires a document _id")
         }

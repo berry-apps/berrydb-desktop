@@ -279,7 +279,7 @@ struct QdrantConnectionTests {
         #expect(result.affectedCount == 1)
     }
 
-    @Test func deleteWithEmptyIDDeletesWholeCollectionViaFilter() async throws {
+    @Test func deleteWithEmptyFilterDeletesWholeCollection() async throws {
         let host = "qdrant-\(UUID().uuidString)".lowercased()
         let connection = try makeConnection(host: host) { request in
             switch request.url?.path {
@@ -297,8 +297,21 @@ struct QdrantConnectionTests {
                 return (stubResponse(request.url!, status: 500), Data())
             }
         }
-        let result = try await connection.write(.delete(collection: "docs", id: .null))
+        let result = try await connection.write(.deleteByFilter(collection: "docs", filter: .object([]), multi: true))
         #expect(result.affectedCount == 7)
+    }
+
+    /// A document without an id is never taken for all documents.
+    @Test(arguments: [BerryDocument.null, .string(""), .object([])])
+    func deleteWithoutAnIDSendsNothing(_ empty: BerryDocument) async throws {
+        let connection = try makeConnection(host: "qdrant-\(UUID().uuidString)".lowercased()) { request in
+            Issue.record("unexpected request \(request)")
+            return (stubResponse(request.url!, status: 200), stubJSONData(["result": [:]]))
+        }
+        do {
+            _ = try await connection.write(.delete(collection: "docs", id: empty))
+            Issue.record("expected an error")
+        } catch DataSourceError.deleteWithoutID {}
     }
 
     // MARK: Lifecycle
