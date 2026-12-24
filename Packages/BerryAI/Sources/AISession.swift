@@ -737,8 +737,7 @@ public final class AISession {
     private let embeddingIndexer: ConversationEmbeddingIndexer
     private let now: () -> Date
     private var threadID: String?
-    /// Writes the row of the newest thread, which its messages refer to.
-    @ObservationIgnored private var threadCreation: Task<Void, Never>?
+    private let saves: ConversationSaves
     private let skillRankTimeout: Duration
     /// Successful `rankSkills` results, keyed by skill content/version plus
     /// the normalized query (Task 7.2) — see `resolveTools`. Never holds a
@@ -753,6 +752,7 @@ public final class AISession {
         connectionKey: String? = nil,
         schemaDigest: String,
         store: BerryStore,
+        saves: ConversationSaves? = nil,
         skills: (any SkillRanking)? = nil,
         skillRankTimeout: Duration = AISkillRankPolicy.rankTimeout,
         now: @escaping () -> Date = Date.init
@@ -764,6 +764,7 @@ public final class AISession {
         self.connectionKey = connectionKey
         self.schemaDigest = schemaDigest
         self.store = store
+        self.saves = saves ?? ConversationSaves(store: store)
         self.embeddingIndexer = ConversationEmbeddingIndexer(store: store, transport: transport)
         self.now = now
         self.skillRankTimeout = skillRankTimeout
@@ -931,18 +932,21 @@ public final class AISession {
     /// turns only — `local:interaction` rows (clarify answers, report
     /// drafts) carry resume-token/capability-host state editing would need
     /// to reconcile separately, not part of this feature.
+    ///
+    /// Nil also when the store does not take the new path, or still misses
+    /// messages of the old one: the edited message would then be stored
+    /// behind the wrong one. The transcript is left as it is, and what waits
+    /// is tried again, so that the edit can go through when sent once more.
     public func prepareEdit(messageID: UUID, newText: String) -> SendAdmission? {
         guard !isTurnInProgress, activeInteraction == nil, pendingReportDraft == nil else { return nil }
         guard let target = try? store.aiMessage(id: messageID), target.role == "user",
               target.toolCalls != "local:interaction",
               let turnIndex = transcript.firstIndex(where: { $0.messageID == messageID })
         else { return nil }
-        for removed in transcript[turnIndex...] {
-            if let childIDs = subThreadIDsByParentTurn.removeValue(forKey: removed.id) {
-                for childID in childIDs { subThreads.removeValue(forKey: childID) }
-            }
+        guard saves.waitingMessages(in: target.threadID).isEmpty else {
+            Task { await saves.save() }
+            return nil
         }
-        transcript.removeSubrange(turnIndex...)
         guard var thread = try? store.aiThread(id: target.threadID) else { return nil }
         // The stored rolling summary can describe content no longer on the
         // active path after this edit — no way to "un-fold" it, so reset
@@ -951,7 +955,18 @@ public final class AISession {
         thread.summary = ""
         thread.summaryThroughSeq = nil
         thread.activeLeafMessageID = target.parentID
-        try? store.saveAIThread(thread)
+        do {
+            try store.saveAIThread(thread)
+        } catch {
+            lastError = Self.describe(error)
+            return nil
+        }
+        for removed in transcript[turnIndex...] {
+            if let childIDs = subThreadIDsByParentTurn.removeValue(forKey: removed.id) {
+                for childID in childIDs { subThreads.removeValue(forKey: childID) }
+            }
+        }
+        transcript.removeSubrange(turnIndex...)
         return admitSend(newText)
     }
 
@@ -960,10 +975,13 @@ public final class AISession {
     /// own current tip (it may itself have been edited further since) and
     /// reloads the transcript for that path.
     public func selectSibling(messageID: UUID) async {
+        guard let id = threadID, let uuid = UUID(uuidString: id) else { return }
         await turnSaved()
-        guard !isStreaming, activeInteraction == nil, pendingReportDraft == nil,
-              let id = threadID, let uuid = UUID(uuidString: id)
-        else { return }
+        await saves.save()
+        // Another conversation can have been opened meanwhile.
+        guard canChangeThread, threadID == id else { return }
+        // Saved later, they would be stored behind the other version.
+        guard saves.waitingMessages(in: uuid).isEmpty else { return }
         guard let tip = try? store.resolveTip(threadID: uuid, from: messageID),
               var thread = try? store.aiThread(id: uuid)
         else { return }
@@ -1534,7 +1552,10 @@ public final class AISession {
  // active path only, throughout — an edited-away message must
         // not leak into the model's own context.
         let probeLimit = AIConversationPolicy.summaryThreshold + 1
-        let probe = (try? await store.activeAIRecentMessagesAsync(threadID: id, limit: probeLimit)) ?? []
+        // Read before the store, so that a save in between hides none.
+        let waiting = waitingContext(threadID: id)
+        let storedProbe = (try? await store.activeAIRecentMessagesAsync(threadID: id, limit: probeLimit)) ?? []
+        let probe = storedProbe + Self.missing(waiting, from: storedProbe)
         guard probe.count > AIConversationPolicy.summaryThreshold else {
             return (
                 AITurnContext(
@@ -1544,9 +1565,11 @@ public final class AISession {
                 nil
             )
         }
-        let recentRecords = (try? await store.activeAIRecentMessagesAsync(
+        let storedRecent = (try? await store.activeAIRecentMessagesAsync(
             threadID: id, limit: AIConversationPolicy.recentWindow
         )) ?? []
+        let recentRecords = (storedRecent + Self.missing(waiting, from: storedRecent))
+            .suffix(AIConversationPolicy.recentWindow)
         let recent = recentRecords.map { AIContextMessage(role: $0.role, content: $0.content) }
         let recentIDs = Set(recentRecords.map(\.id))
         let storedThread = try? await store.aiThreadAsync(id: id)
@@ -1564,16 +1587,20 @@ public final class AISession {
                 .filter { $0.toolCalls != "local:interaction" }
         }
         let delta = sinceCursor.filter { !recentIDs.contains($0.id) }
-        guard !delta.isEmpty else {
+        let older = Self.missing(waiting, from: recentRecords + delta)
+        guard !delta.isEmpty || !older.isEmpty else {
             return (AITurnContext(summary: previous, recentMessages: recent), nil)
         }
-        let tail = delta.map { AIContextMessage(role: $0.role, content: $0.content) }
-        let fold = PendingSummaryFold(
-            threadID: threadID,
-            previous: cursor == nil ? "" : previous,
-            delta: tail,
-            newCursor: delta.last?.seq
-        )
+        // Without the waiting messages: the cursor counts stored ones.
+        let fold = delta.last.map { last in
+            PendingSummaryFold(
+                threadID: threadID,
+                previous: cursor == nil ? "" : previous,
+                delta: delta.map { AIContextMessage(role: $0.role, content: $0.content) },
+                newCursor: last.seq
+            )
+        }
+        let tail = (delta + older).map { AIContextMessage(role: $0.role, content: $0.content) }
         let (boundedTail, droppedCount) = Self.boundedTail(tail, recent: recent)
         guard droppedCount > 0 else {
             return (AITurnContext(summary: previous, recentMessages: boundedTail + recent), fold)
@@ -1586,7 +1613,7 @@ public final class AISession {
         let notice = "[\(droppedCount) older message(s) omitted from this turn's context — a summary refresh is in progress.]"
         let sessionStore = store
         let sessionTransport = transport
-        Task { await Self.applySummaryFold(fold, store: sessionStore, transport: sessionTransport) }
+        if let fold { Task { await Self.applySummaryFold(fold, store: sessionStore, transport: sessionTransport) } }
         return (
             AITurnContext(
                 summary: previous.isEmpty ? notice : "\(previous)\n\n\(notice)",
@@ -1594,6 +1621,18 @@ public final class AISession {
             ),
             nil
         )
+    }
+
+    /// The messages the store has not taken yet that belong in the context,
+    /// by the rule `activeAIRecentMessagesAsync` applies to stored ones.
+    private func waitingContext(threadID: UUID) -> [AIMessageRecord] {
+        saves.waitingMessages(in: threadID).filter { $0.toolCalls != "local:interaction" }
+    }
+
+    private static func missing(_ waiting: [AIMessageRecord], from others: [AIMessageRecord]) -> [AIMessageRecord] {
+        guard !waiting.isEmpty else { return [] }
+        let known = Set(others.map(\.id))
+        return waiting.filter { !known.contains($0.id) }
     }
 
     /// Wraps the contextOverride/buildContext choice so `runTurn` can start it
@@ -1656,34 +1695,38 @@ public final class AISession {
 
     /// What is saved of a turn, read from the transcript the moment the turn
     /// ends, so nothing that changes the transcript afterwards can change it.
-    private struct FinishedTurn: Sendable {
-        let threadID: String
-        let userText: String?
-        let userTurnID: UUID?
-        var userMetadata: String?
-        let assistantText: String
-        let assistantTurnID: UUID
-        var assistantMetadata: String?
-        let artifactsJSON: String?
-    }
-
+    ///
     /// Every turn puts the user's message right before its answer, except a
     /// resumed one without a message of its own (`userText` nil).
     private func finishedTurn(
         threadID: String, userText: String?, assistant: Int,
         userMetadata: String? = nil, assistantMetadata: String? = nil
-    ) -> FinishedTurn {
+    ) -> ConversationSaves.Turn? {
+        guard let id = UUID(uuidString: threadID) else { return nil }
         let answer = transcript[assistant]
-        return FinishedTurn(
-            threadID: threadID,
-            userText: userText,
-            userTurnID: userText != nil && assistant > 0 ? transcript[assistant - 1].id : nil,
-            userMetadata: userMetadata,
-            assistantText: answer.text,
-            assistantTurnID: answer.id,
-            assistantMetadata: assistantMetadata,
-            artifactsJSON: Self.encodeArtifactRefs(answer.artifactRefs)
-        )
+        let userTurnID = userText != nil && assistant > 0 ? transcript[assistant - 1].id : nil
+        let now = Date()
+        var messages: [AIMessageRecord] = []
+        if let userText, !userText.isEmpty {
+            messages.append(AIMessageRecord(
+                threadID: id, seq: 0, role: "user", content: userText, toolCalls: userMetadata, createdAt: now
+            ))
+        }
+        if !answer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            messages.append(AIMessageRecord(
+                threadID: id, seq: 0, role: "assistant", content: answer.text,
+                toolCalls: assistantMetadata, createdAt: now,
+                artifactsJSON: Self.encodeArtifactRefs(answer.artifactRefs)
+            ))
+        }
+        guard !messages.isEmpty else { return nil }
+        return ConversationSaves.Turn(
+            threadID: id, messages: messages, title: userText.map { String($0.prefix(48)) }
+        ) { [weak self] records, siblings in
+            self?.show(
+                records, siblings: siblings, threadID: threadID, userTurnID: userTurnID, assistantTurnID: answer.id
+            )
+        }
     }
 
     /// Saves a turn that is already over on screen, runs `onSaved`, and then
@@ -1695,7 +1738,7 @@ public final class AISession {
     /// sent between its end and this function resuming would otherwise
     /// overtake the queued ones.
     private func save(
-        _ turn: FinishedTurn,
+        _ turn: ConversationSaves.Turn?,
         onSaved: @escaping @MainActor @Sendable ([AIMessageRecord]) -> Void = { _ in }
     ) async {
         await beginSave(turn, onSaved: onSaved).value
@@ -1703,17 +1746,14 @@ public final class AISession {
 
     @discardableResult
     private func beginSave(
-        _ turn: FinishedTurn,
+        _ turn: ConversationSaves.Turn?,
         onSaved: @escaping @MainActor @Sendable ([AIMessageRecord]) -> Void = { _ in }
     ) -> Task<Void, Never> {
         let id = UUID()
         isFinishingTurn = true
-        let task = Task { [self, threadCreation] in
-            // A turn stopped early can end before its thread has a row.
-            await threadCreation?.value
-            let (records, siblings) = await Self.persist(turn, in: store)
-            show(records, siblings: siblings, of: turn)
-            onSaved(records)
+        if let turn { saves.add(turn) }
+        let task = Task { [self] in
+            onSaved(await saves.save())
             isFinishingTurn = false
             turnSave = nil
             Self.turnSaves[id] = nil
@@ -1733,57 +1773,19 @@ public final class AISession {
     /// session it ran in. The app waits for this before it quits.
     public static func waitForTurnSaves() async {
         while let save = turnSaves.values.first { await save.value }
-    }
-
-    /// Writes the turn to the store, off the main actor — the backend keeps
-    /// no conversation. Only the display-level user/assistant text is kept,
-    /// not intermediate tool-call/tool-result messages, so the next turn's
-    /// context is slightly less detailed there, but display and summary
-    /// continuity holds. Returns the stored messages and, when a user message
-    /// is among them, the thread's sibling groups with it included.
-    private nonisolated static func persist(
-        _ turn: FinishedTurn, in store: BerryStore
-    ) async -> (records: [AIMessageRecord], siblings: [UUID: [UUID]]?) {
-        let interval = AIStreamSignposts.signposter.beginInterval("save turn")
-        defer { AIStreamSignposts.signposter.endInterval("save turn", interval) }
-        guard let id = UUID(uuidString: turn.threadID) else { return ([], nil) }
-        let now = Date()
-        var messages: [AIMessageRecord] = []
-        if let userText = turn.userText, !userText.isEmpty {
-            messages.append(AIMessageRecord(
-                threadID: id, seq: 0, role: "user", content: userText, toolCalls: turn.userMetadata, createdAt: now
-            ))
-        }
-        if !turn.assistantText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            messages.append(AIMessageRecord(
-                threadID: id, seq: 0, role: "assistant", content: turn.assistantText,
-                toolCalls: turn.assistantMetadata, createdAt: now, artifactsJSON: turn.artifactsJSON
-            ))
-        }
-        let records: [AIMessageRecord]
-        do {
-            records = try await store.appendAITurnAsync(
-                threadID: id, messages: messages, titleIfUntitled: turn.userText.map { String($0.prefix(48)) },
-                updatedAt: now
-            )
-        } catch {
-            // The error's own text can quote the statement's arguments,
-            // which are the conversation.
-            DiagnosticLog.default.event("turn not saved", detail: "thread=\(turn.threadID) error=\(type(of: error))")
-            return ([], nil)
-        }
-        guard records.contains(where: { $0.role == "user" }) else { return (records, nil) }
-        let groups = (try? await store.siblingGroupsAsync(threadID: id)) ?? [:]
-        return (records, siblingIDsByMessage(groups))
+        await ConversationSaves.saveAllBehind()
     }
 
     /// Links the turn's transcript entries to the rows they were saved as,
     /// which editing a message needs. Looked up by turn id: a failed turn's
     /// empty answer may have left the transcript since.
-    private func show(_ records: [AIMessageRecord], siblings: [UUID: [UUID]]?, of turn: FinishedTurn) {
-        if let siblings, threadID == turn.threadID { siblingIDsByMessage = siblings }
+    private func show(
+        _ records: [AIMessageRecord], siblings: [UUID?: [UUID]]?, threadID savedThreadID: String,
+        userTurnID: UUID?, assistantTurnID: UUID
+    ) {
+        if let siblings, threadID == savedThreadID { siblingIDsByMessage = Self.siblingIDsByMessage(siblings) }
         for record in records {
-            let turnID = record.role == "user" ? turn.userTurnID : turn.assistantTurnID
+            let turnID = record.role == "user" ? userTurnID : assistantTurnID
             guard let index = transcript.lastIndex(where: { $0.id == turnID }) else { continue }
             transcript[index].messageID = record.id
         }
@@ -2868,7 +2870,7 @@ public final class AISession {
     }
 
     /// Callers check `canChangeThread` first: `loadThread` before it changes
-    /// `threadSwitchID`, `selectSibling` with the same conditions spelled out.
+    /// `threadSwitchID`, `selectSibling` once what waits is saved.
     private func replaceTranscript(id: String, turns: [AITurn]) {
         threadID = id
         transcript = turns
@@ -2940,7 +2942,10 @@ public final class AISession {
     /// `openThread` and `selectSibling` so both rebuild the transcript the
     /// same way.
     private func activeTurns(threadID uuid: UUID) throws -> [AITurn] {
-        try store.activeAIMessages(threadID: uuid).compactMap { record -> AITurn? in
+        let stored = try store.activeAIMessages(threadID: uuid)
+        // A save under way can have stored some that still count as waiting.
+        let records = stored + Self.missing(saves.waitingMessages(in: uuid), from: stored)
+        return records.compactMap { record -> AITurn? in
             let text = record.content.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
             switch record.role {
@@ -2966,6 +2971,7 @@ public final class AISession {
         // A turn or a question only concerns the thread it is in.
         guard canChangeThread || threadID != id else { return }
         if let uuid = UUID(uuidString: id) {
+            saves.forget(threadID: uuid)
             try? store.deleteAIThread(id: uuid)
         }
         if threadID == id { startNewThread() }
@@ -3321,6 +3327,7 @@ public final class AISession {
         guard attach, let threadID, let id = UUID(uuidString: threadID),
               let all = try? store.activeAIMessages(threadID: id) else { return [] }
         let reportable = all.filter { $0.toolCalls != "local:interaction" }
+            + Self.missing(waitingContext(threadID: id), from: all)
         let cutoff = max(0, reportable.count - AIConversationPolicy.recentWindow)
         return Array(reportable[cutoff...].map {
             AIContextMessage(role: $0.role, content: $0.content)
@@ -3884,27 +3891,28 @@ public final class AISession {
 
     /// The thread id is now purely local — a fresh UUID, saved to
     /// `BerryStore` right away so the first turn saved in it
-    /// has a parent row to attach to. No backend round trip:
+    /// has a parent row to attach to. What the store refused before is
+    /// tried again here, before the turn's context is read. No backend round
+    /// trip:
     /// `schemaDigest` (still accepted for API-source compatibility) is
     /// unused now — the backend never learns about a thread's existence.
     private func ensureThread() async throws -> String {
         let id = currentOrNewThread()
-        await threadCreation?.value
+        await saves.save()
         return id
     }
 
-    /// Takes the id at once and writes the row in a task of its own: a turn
-    /// can be stopped while the row is written, and must then neither lose it
-    /// nor set the id of a conversation the user has left meanwhile.
+    /// Takes the id at once and leaves the row to the next save: a turn can be
+    /// stopped before the row is written, and must then neither lose it nor
+    /// set the id of a conversation the user has left meanwhile.
     private func currentOrNewThread() -> String {
         if let threadID { return threadID }
         let id = UUID()
         let now = Date()
-        let record = AIThreadRecord(
+        saves.add(AIThreadRecord(
             id: id, dialect: dialect, connectionKey: connectionKey, createdAt: now, updatedAt: now
-        )
+        ))
         threadID = id.uuidString
-        threadCreation = Task { [store] in try? await store.saveAIThreadAsync(record) }
         return id.uuidString
     }
 

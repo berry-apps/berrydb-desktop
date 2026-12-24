@@ -800,6 +800,7 @@
 "MCP servers" = "MCP servers";
 "An MCP server wants to run a tool" = "An MCP server wants to run a tool";
 "The AI service did not accept the tools of %@, so the assistant cannot use them." = "The AI service did not accept the tools of %@, so the assistant cannot use them.";
+"Your latest messages are not saved yet. BerryDB tries again when you send the next one; if you quit first, they may be lost." = "Your latest messages are not saved yet. BerryDB tries again when you send the next one; if you quit first, they may be lost.";
 "Trust server" = "Trust server";
 "Sub-agent" = "Sub-agent";
 
