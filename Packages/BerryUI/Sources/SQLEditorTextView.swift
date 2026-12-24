@@ -50,6 +50,9 @@ struct SQLEditorTextView: NSViewRepresentable {
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
+        // Shown as composed text, which Run would send although nobody typed it.
+        textView.inlinePredictionType = .no
+        textView.mathExpressionCompletionType = .no
         textView.textContainerInset = NSSize(width: 6, height: 8)
         textView.autoresizingMask = [.width]
         // Don't accept drops — otherwise dragging a workspace tab over the editor
@@ -73,8 +76,19 @@ struct SQLEditorTextView: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        context.coordinator.parent = self
         guard let textView = context.coordinator.textView as? RunnableTextView else { return }
+        let isAnotherDocument = context.coordinator.documentID != documentID
+        let isCommand = context.coordinator.lastFormatID != formatRequestID
+            || context.coordinator.lastCommentToggleID != commentToggleRequestID
+        let text = text
+        if textView.hasMarkedText(), isAnotherDocument || isCommand || textView.string != text {
+            // Reaches the document that is still the coordinator's. Text set
+            // there from outside counts more, so it is written again. Not
+            // compared first: within an update a binding can be out of date.
+            textView.endComposition()
+            self.text = text
+        }
+        context.coordinator.parent = self
         // Re-wire every update: the run closures capture `session`, which is nil
         // on the first render of a tab built before its connection is live. Left
  // stale, ⌘R (which RunnableTextView claims before the menu) fires
@@ -92,7 +106,7 @@ struct SQLEditorTextView: NSViewRepresentable {
             // Its steps name places in the text that was replaced.
             context.coordinator.undoManager.removeAllActions()
         }
-        if context.coordinator.documentID != documentID { context.coordinator.takeOver(self) }
+        if isAnotherDocument { context.coordinator.takeOver(self) }
         if context.coordinator.lastFormatID != formatRequestID {
             context.coordinator.lastFormatID = formatRequestID
             context.coordinator.performFormat()
@@ -277,8 +291,11 @@ struct SQLEditorTextView: NSViewRepresentable {
 
         private func reportSelection() {
             guard let textView else { return }
-            parent.onCursorMove(textView.selectedRange().location)
-            parent.onSelectionChange?(textView.selectedRange())
+            var selection = textView.selectedRange()
+            // The part an input method works on is not one the user selected.
+            if textView.hasMarkedText() { selection = NSRange(location: NSMaxRange(selection), length: 0) }
+            parent.onCursorMove(selection.location)
+            parent.onSelectionChange?(selection)
         }
 
  // MARK: Completion — custom floating popup:
@@ -297,6 +314,10 @@ struct SQLEditorTextView: NSViewRepresentable {
             textView.completionPopup = popup
             textView.onManualComplete = { [weak self] in
                 self?.updateCompletionPopup(force: true)
+            }
+            textView.onCompose = { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                parent.text = textView.string
             }
             popup.onAccept = { [weak self] item in
                 self?.acceptCompletion(item)
@@ -388,6 +409,9 @@ final class RunnableTextView: NSTextView {
  /// one, which a SwiftUI tap gesture can't see through the
     /// AppKit text view.
     var onBecomeFirstResponder: (() -> Void)?
+    /// Runs when the text being composed changes. The delegate hears of it
+    /// only at the end.
+    var onCompose: (() -> Void)?
 
     override func becomeFirstResponder() -> Bool {
         let became = super.becomeFirstResponder()
@@ -399,12 +423,35 @@ final class RunnableTextView: NSTextView {
     }
 
     override func resignFirstResponder() -> Bool {
+        endComposition()
         completionPopup?.hide()
         return super.resignFirstResponder()
     }
 
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        onCompose?()
+    }
+
+    /// Accepts the text an input method is still composing as if it had been
+    /// typed. The input method has to be told, or it would go on with the word,
+    /// but only afterwards: it may answer by clearing what is still composed.
+    func endComposition() {
+        guard hasMarkedText() else { return }
+        let end = NSMaxRange(markedRange())
+        unmarkText()
+        // What the input method had selected is not a selection to run.
+        setSelectedRange(NSRange(location: end, length: 0))
+        inputContext?.discardMarkedText()
+        // Not every system is known to report this end as a change by itself.
+        didChangeText()
+        // Typed text opens the suggestions, but here the typing is over.
+        completionPopup?.hide()
+    }
+
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil {
+            endComposition()
             completionPopup?.hide()
         }
         super.viewWillMove(toWindow: newWindow)
@@ -443,6 +490,7 @@ final class RunnableTextView: NSTextView {
         }
         let isReturn = event.keyCode == 36   // kVK_Return
         if isReturn, event.modifierFlags.contains(.command) {
+            endComposition()
             if event.modifierFlags.contains(.shift) {
                 onRunAll?()
             } else {
@@ -454,6 +502,7 @@ final class RunnableTextView: NSTextView {
         if event.keyCode == 15, // kVK_ANSI_R
            event.modifierFlags.contains(.command),
            !event.modifierFlags.contains(.shift) {
+            endComposition()
             onRunCurrent?()
             return true
         }

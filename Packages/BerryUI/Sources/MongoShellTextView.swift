@@ -38,6 +38,9 @@ struct MongoShellTextView: NSViewRepresentable {
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
+        // Shown as composed text, which Run would send although nobody typed it.
+        textView.inlinePredictionType = .no
+        textView.mathExpressionCompletionType = .no
         textView.textContainerInset = NSSize(width: 6, height: 8)
         textView.autoresizingMask = [.width]
         // Don't accept drops — otherwise dragging a workspace tab over the editor
