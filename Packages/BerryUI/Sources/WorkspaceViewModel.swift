@@ -122,7 +122,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .qdrantQuery(let state): "qdrantQuery:\(state.id.uuidString)"
         case .elasticsearchQuery(let state): "elasticsearchQuery:\(state.id.uuidString)"
         case .mermaidDiagram(let state): "mermaidDiagram:\(state.id.uuidString)"
-        case .diagram(let state): Self.diagramID(of: state.table)
+        case .diagram(let state): Self.diagramID(of: state.subject)
         }
     }
 
@@ -136,8 +136,12 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         "alter:\(scope(design.catalog))\(design.database ?? "").\(design.name)"
     }
 
-    static func diagramID(of object: SchemaObject) -> String {
-        "diagram:\(scope(object.catalog))\(object.id)"
+    static func diagramID(of subject: DiagramSubject) -> String {
+        switch subject {
+        case .table(let table): "diagram:\(scope(table.catalog))\(table.id)"
+        case .schema(let schema, _, let catalog): "diagram:\(scope(catalog))schema:\(schema ?? "")"
+        case .group(_, let name, let schema, let catalog): "diagram:\(scope(catalog))schema:\(schema ?? "")\u{1F}\(name)"
+        }
     }
 
     static func tableID(of object: SchemaObject) -> String {
@@ -165,7 +169,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .qdrantQuery(let state): state.title
         case .elasticsearchQuery(let state): state.title
         case .mermaidDiagram(let state): state.title
-        case .diagram(let state): L("\(state.table.name) – Diagram")
+        case .diagram(let state): L("\(state.subject.name) – Diagram")
         }
     }
 
@@ -2775,8 +2779,8 @@ public final class WorkspaceViewModel {
             result = "cancelled, rows imported: 0"
         case .failure(DriverError.connectionLost), .failure(DriverError.connectionFailed), .failure(DriverError.notConnected):
             // The server may have saved the rows before the connection went.
-            // libSQL reports an HTTP request without an answer as
-            // `connectionFailed`, a COMMIT's too.
+            // libSQL reports a request of an open transaction that got no
+            // answer as `connectionFailed`.
             result = "connection lost, rows imported: unknown"
         case .failure:
             result = "failed, rows imported: 0"
@@ -3343,13 +3347,13 @@ public final class WorkspaceViewModel {
         } else {
             mode = .all
         }
-        confirmingReread(of: .editor(document)) { [transaction] in
+        confirmingReread(of: .editor(document)) { [transaction, objects] in
             if !transaction.autoCommit {
                 Task {
-                    await document.run(mode, on: session, within: transaction)
+                    await document.run(mode, on: session, objects: objects, within: transaction)
                 }
             } else {
-                document.run(mode, on: session)
+                document.run(mode, on: session, objects: objects)
             }
         }
     }

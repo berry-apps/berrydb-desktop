@@ -17,3 +17,7 @@
 "“%@” is not a MongoDB type. Write a date like %@ and an ObjectId like %@." = "“%@” is not a MongoDB type. Write a date like %@ and an ObjectId like %@.";
 "A field name cannot hold a null character." = "A field name cannot hold a null character.";
 "The _id of a document cannot change. Put it back, or insert a new document." = "The _id of a document cannot change. Put it back, or insert a new document.";
+
+/* A search answered by only a part of the server */
+"Results are missing: %lld of %lld shards did not answer." = "Results are missing: %lld of %lld shards did not answer.";
+"Results are missing: the search reached the server's time limit." = "Results are missing: the search reached the server's time limit.";

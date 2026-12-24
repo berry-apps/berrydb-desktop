@@ -45,6 +45,7 @@ struct SQLServerLostConnectionServerTests {
         do {
             let victim = try await Self.connect(to: server)
             let session = try #require(victim.serverSessionID)
+            #expect(try await Self.isListed(session, by: observer))
             _ = try await SQLServerRepro.run(observer, "KILL \(session)")
             try await Self.expectLost(victim, session: session, observer: observer, "KILL on \(server.label)")
         } catch {
@@ -69,6 +70,7 @@ struct SQLServerLostConnectionServerTests {
         do {
             let victim = try await Self.connect(to: server)
             let session = try #require(victim.serverSessionID)
+            #expect(try await Self.isListed(session, by: observer))
             _ = try await SQLServerRepro.run(victim, "BEGIN TRANSACTION")
             let running = Task { for try await _ in victim.execute(statement) {} }
             try await within(.seconds(60)) {
@@ -109,6 +111,7 @@ struct SQLServerLostConnectionServerTests {
             _ = try await SQLServerRepro.run(observer, "CREATE DATABASE \(database)")
             let victim = try await Self.connect(to: server, database: database)
             let session = try #require(victim.serverSessionID)
+            #expect(try await Self.isListed(session, by: observer))
             _ = try await SQLServerRepro.run(
                 observer, "ALTER DATABASE \(database) SET SINGLE_USER WITH ROLLBACK IMMEDIATE"
             )
@@ -121,6 +124,16 @@ struct SQLServerLostConnectionServerTests {
         if let failure { throw failure }
     }
 
+    /// The server gives a free number to the next session, which can be one of
+    /// its own that stays for minutes, so the process counts as well.
+    private static func isListed(_ session: ServerSessionID, by observer: SQLServerConnection) async throws -> Bool {
+        let sql = """
+            SELECT COUNT(*) FROM sys.dm_exec_sessions
+            WHERE session_id = \(session) AND host_process_id = \(ProcessInfo.processInfo.processIdentifier)
+            """
+        return try await SQLServerRepro.run(observer, sql).rows != [[.int(0)]]
+    }
+
     /// Waits until the server no longer lists the session, then expects the
     /// victim's next statement to report the loss and the one after it to be
     /// refused.
@@ -128,15 +141,7 @@ struct SQLServerLostConnectionServerTests {
         _ victim: SQLServerConnection, session: ServerSessionID, observer: SQLServerConnection, _ how: String
     ) async throws {
         try await within(.seconds(60)) {
-            // The server gives a free number to the next session, which can be
-            // one of its own that stays for minutes.
-            let sql = """
-                SELECT COUNT(*) FROM sys.dm_exec_sessions
-                WHERE session_id = \(session) AND host_process_id = \(ProcessInfo.processInfo.processIdentifier)
-                """
-            while try await SQLServerRepro.run(observer, sql).rows != [[.int(0)]] {
-                try await Task.sleep(for: .milliseconds(100))
-            }
+            while try await isListed(session, by: observer) { try await Task.sleep(for: .milliseconds(100)) }
         }
         do {
             _ = try await SQLServerRepro.run(victim, "SELECT 1")

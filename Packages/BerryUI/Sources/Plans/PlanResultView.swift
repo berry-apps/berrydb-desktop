@@ -1,0 +1,264 @@
+import AppKit
+import BerryCore
+import SwiftUI
+
+/// A query plan in the results pane: what it does in one sentence, where it
+/// comes from, then its steps or the server's own rows.
+struct PlanResultView: View {
+    let plan: PlanResult
+    let buffer: ResultBuffer
+    /// Shows the rows as the server sent them instead of the steps.
+    let showsOriginal: Bool
+    let onStop: () -> Void
+    /// What the user chose; nil leaves it to the width.
+    @State private var showsDetails: Bool?
+    @State private var selected: PlanOutline.Item?
+
+    init(
+        plan: PlanResult, buffer: ResultBuffer, showsOriginal: Bool, showsDetails: Bool? = nil,
+        onStop: @escaping () -> Void = {}
+    ) {
+        self.plan = plan
+        self.buffer = buffer
+        self.showsOriginal = showsOriginal
+        self.onStop = onStop
+        _showsDetails = State(initialValue: showsDetails)
+    }
+
+    var body: some View {
+        switch buffer.state {
+        case .running: PlanWaitingView(since: plan.requestedAt, onStop: onStop)
+        case .cancelled: stopped
+        case .failed(let message):
+            QueryErrorView(message: message, title: plan.failureTitle(for: message))
+        case .complete:
+            switch plan.reading {
+            case nil: PlanWaitingView(since: plan.requestedAt, onStop: onStop)
+            case .plan(let summary, let outline):
+                GeometryReader { geometry in
+                    // The table comes first; with less room its words are cut.
+                    let showsDetails = self.showsDetails ?? (geometry.size.width >= 800)
+                    VStack(alignment: .leading, spacing: 0) {
+                        header(PlanSummaryText(summary, engine: plan.engineName), outline, showsDetails: showsDetails)
+                        Divider()
+                        if showsOriginal {
+                            original
+                        } else {
+                            // Another plan has other columns and selects a
+                            // step of its own.
+                            steps(outline, showsDetails: showsDetails, width: geometry.size.width)
+                                .id(ObjectIdentifier(outline))
+                        }
+                    }
+                }
+            case .stopped: stopped
+            case .noSteps: noSteps
+            case .unreadable(let isTooLarge):
+                VStack(alignment: .leading, spacing: 0) {
+                    unreadableNotice(isTooLarge: isTooLarge)
+                    Divider()
+                    original
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func steps(_ outline: PlanOutline, showsDetails: Bool, width: CGFloat) -> some View {
+        if let basis = outline.basis {
+            let isNarrow = RowInspectorState.usesOverlay(width: width)
+            let details = PlanStepDetails(item: selected, basis: basis, planAttributes: outline.attributes) { self.showsDetails = false }
+            HSplitView {
+                PlanOutlineView(outline: outline, engineName: plan.engineName) { selected = $0 }
+                    .frame(minWidth: 160, maxWidth: .infinity, maxHeight: .infinity)
+                if showsDetails && !isNarrow {
+                    // A split view gives a new pane as much as it takes, so
+                    // half of the room without this limit.
+                    details.frame(minWidth: 240, maxWidth: max(240, width * 0.32))
+                }
+            }
+            .overlay(alignment: .trailing) {
+                if showsDetails && isNarrow {
+                    details
+                        .frame(width: min(300, width))
+                        .background(.background)
+                        .overlay(alignment: .leading) { Rectangle().fill(.separator).frame(width: 1) }
+                }
+            }
+        } else {
+            PlanOutlineView(outline: outline, engineName: plan.engineName)
+        }
+    }
+
+    private func header(_ text: PlanSummaryText, _ outline: PlanOutline, showsDetails: Bool) -> some View {
+        VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: text.headline)
+                    .font(.title3.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: BerryTheme.Space.sm)
+                if outline.basis != nil, !showsOriginal, !showsDetails {
+                    Button(L("Show Details"), systemImage: "sidebar.trailing") { self.showsDetails = true }
+                        .controlSize(.small)
+                }
+            }
+            if !text.notes.isEmpty {
+                Text(verbatim: text.notes.joined(separator: " "))
+                    .font(.callout)
+            }
+            if let advice = text.advice {
+                Text(verbatim: advice)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            source(mark: outline.isMeasured ? .measured : .estimated, outline.kind, cost: outline.costText)
+        }
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+        .modifier(PlanHeaderPadding())
+    }
+
+    private func unreadableNotice(isTooLarge: Bool) -> some View {
+        VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
+            Text(isTooLarge
+                ? L("This plan is too large to show as steps, so it is shown in its original form.")
+                : L("BerryDB could not read this plan, so it is shown in its original form."))
+                .fixedSize(horizontal: false, vertical: true)
+            source(mark: .notChecked, L("Not checked"))
+        }
+        .modifier(PlanHeaderPadding())
+    }
+
+    /// Where the plan comes from. The statement and the time are in the help
+    /// text, since they matter only once there is doubt.
+    private func source(mark: EvidenceMark, _ kind: String, cost: String? = nil) -> some View {
+        HStack(spacing: 0) {
+            EvidenceLabel(mark: mark, text: kind)
+            if let cost { Text(verbatim: " · " + cost) }
+            Text(verbatim: " · \(plan.engineName) · \(plan.connectionName)").lineLimit(1).truncationMode(.middle)
+            if let rowLimit = plan.rowLimitText {
+                Text(verbatim: " · " + rowLimit).lineLimit(1).layoutPriority(1)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .help(plan.help)
+    }
+
+    private var stopped: some View {
+        ContentUnavailableView(L("Stopped before the plan was ready."), systemImage: "stop.circle")
+    }
+
+    private var noSteps: some View {
+        ContentUnavailableView(
+            L("\(plan.engineName) reports no steps for this statement."), systemImage: "list.bullet.indent",
+            // `DELETE FROM t` without a condition gives no step on SQLite and
+            // empties the table. PostgreSQL answers with an empty list for a
+            // statement that a rule takes away.
+            description: Text(buffer.planDocument.map(PlanResult.isEmptyList) == true
+                ? L("A rule of the table replaces it with nothing, so running it does nothing.")
+                : L("That does not mean the statement does little: it can still write or delete rows."))
+        )
+    }
+
+    /// The numbers are only there to tell which step belongs to which.
+    private static let widths: [String: CGFloat] = ["id": 52, "parent": 60, "notused": 64]
+
+    @ViewBuilder
+    private var original: some View {
+        if let document = buffer.planDocument {
+            PlanDocumentView(text: document)
+        } else {
+            grid
+        }
+    }
+
+    private var grid: some View {
+        var grid = DataGridView(
+            buffer: buffer, isEditable: false, copyFormats: [.csv, .json, .markdown],
+            onCopy: { rows, format in
+                GridCopy.copy(format: format, buffer: buffer, rowIndexes: rows, tableRef: nil, dialect: nil)
+            }
+        )
+        grid.columnWidths = Self.widths
+        return grid
+    }
+}
+
+private struct PlanHeaderPadding: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, BerryTheme.Space.md)
+            .padding(.vertical, BerryTheme.Space.sm + 2)
+    }
+}
+
+/// Shown from the second on, so that a plan that comes at once does not
+/// flash a message first.
+private struct PlanWaitingView: View {
+    let since: Date
+    let onStop: () -> Void
+
+    var body: some View {
+        TimelineView(.periodic(from: since, by: 1)) { context in
+            let seconds = Int(context.date.timeIntervalSince(since))
+            if seconds >= 1 {
+                VStack(spacing: BerryTheme.Space.md) {
+                    ProgressView().controlSize(.small)
+                    Text(L("Waiting for the plan… \(Self.text(seconds))"))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Button(L("Stop"), action: onStop)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private static func text(_ seconds: Int) -> String {
+        Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
+    }
+}
+
+extension PlanResult {
+    static func isEmptyList(_ document: String) -> Bool { document.filter { !$0.isWhitespace } == "[]" }
+
+    /// The statement and when its plan was asked for.
+    var help: String {
+        let limit = 600
+        let shown = statement.count > limit ? statement.prefix(limit) + "…" : statement
+        return "\(shown)\n" + L("Requested at \(requestedAt.formatted(date: .omitted, time: .standard))")
+    }
+}
+
+/// A document of the server as it came, to read, search and copy.
+struct PlanDocumentView: NSViewRepresentable {
+    let text: String
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSTextView.scrollableTextView()
+        guard let view = scrollView.documentView as? NSTextView else { return scrollView }
+        view.isEditable = false
+        view.isRichText = false
+        view.usesFindBar = true
+        view.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        view.textContainerInset = NSSize(width: 8, height: 8)
+        view.layoutManager?.allowsNonContiguousLayout = true
+        view.setAccessibilityLabel(L("Original"))
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        let lines = Self.lines(of: text)
+        guard let view = scrollView.documentView as? NSTextView, view.string != lines else { return }
+        view.string = lines
+    }
+
+    /// SQL Server sends its document as one line, which takes seconds to lay
+    /// out when it is long.
+    static func lines(of document: String) -> String {
+        document.first == "<" ? document.replacingOccurrences(of: "><", with: ">\n<") : document
+    }
+}

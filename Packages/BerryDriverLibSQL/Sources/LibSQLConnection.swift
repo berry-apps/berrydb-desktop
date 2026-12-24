@@ -41,7 +41,8 @@ public actor LibSQLConnection: TransactionStateReporting {
         let response = try await client.executePipeline(
             [.execute(HranaStatement(sql: "SELECT 1", args: nil, want_rows: true)), .close],
             baton: nil,
-            stickyBaseURL: nil
+            stickyBaseURL: nil,
+            effect: .reads
         )
         guard let first = response.results.first else {
             throw DriverError.connectionFailed("Empty pipeline response during libSQL handshake")
@@ -67,7 +68,9 @@ public actor LibSQLConnection: TransactionStateReporting {
         let probe = HranaBatch(steps: [
             HranaBatchStep(condition: .isAutocommit, stmt: HranaStatement(sql: "SELECT 1", args: nil, want_rows: false)),
         ])
-        let response = try? await client.executePipeline([.batch(probe), .close], baton: nil, stickyBaseURL: nil)
+        let response = try? await client.executePipeline(
+            [.batch(probe), .close], baton: nil, stickyBaseURL: nil, effect: .reads
+        )
         if case .batch(let result)? = response?.results.first?.response,
            case .some(.some) = result.step_results.first {
             supportsAutocommitCondition = true
@@ -167,6 +170,7 @@ public actor LibSQLConnection: TransactionStateReporting {
             requests,
             baton: nil,
             stickyBaseURL: nil,
+            effect: .reads,
             isUserQuery: false
         )
         var allRows: [Result<[[BerryValue]], DriverError>] = []
@@ -242,6 +246,7 @@ public actor LibSQLConnection: TransactionStateReporting {
             ? [primaryRequest, .getAutocommit]
             : [primaryRequest, .close]
 
+        let effect = Self.effect(of: statements, inTransaction: startedInTransaction)
         let clock = ContinuousClock()
         let started = clock.now
 
@@ -250,6 +255,7 @@ public actor LibSQLConnection: TransactionStateReporting {
                 requests,
                 baton: previousBaton,
                 stickyBaseURL: previousStickyURL,
+                effect: effect,
                 isUserQuery: true
             )
 
@@ -455,9 +461,18 @@ public actor LibSQLConnection: TransactionStateReporting {
             if activeBaton == previousBaton, let baton = previousBaton {
                 activeBaton = nil
                 stickyBaseURL = nil
-                hasLostTransaction = true
+                // Stop can come after the server has saved, too.
+                let isUnknown = switch error as? DriverError {
+                case .cancelled: effect == .writes
+                case let lost: lost?.isWriteOutcomeUnknown == true
+                }
+                // Then nothing is left to roll back, unless the statements
+                // would have left a transaction open for the next ones.
+                var model = LibSQLTransactionModel(inTransaction: true)
+                _ = model.simulatedProbeResults(for: statements)
+                hasLostTransaction = !isUnknown || model.inTransaction
                 await closeBatonBestEffort(baton: baton, stickyBaseURL: previousStickyURL)
-                continuation.finish(throwing: Self.withRollbackNotice(error))
+                continuation.finish(throwing: isUnknown ? DriverError.writeOutcomeUnknown : Self.withRollbackNotice(error))
                 return
             }
             continuation.finish(throwing: error)
@@ -524,7 +539,9 @@ public actor LibSQLConnection: TransactionStateReporting {
             stickyURL = fallbackStickyURL
         }
         do {
-            let response = try await client.executePipeline([.getAutocommit], baton: baton, stickyBaseURL: stickyURL)
+            let response = try await client.executePipeline(
+                [.getAutocommit], baton: baton, stickyBaseURL: stickyURL, effect: .undoneWhenLost
+            )
             var isAutocommit: Bool?
             if case .getAutocommit(let value)? = response.results.first?.response {
                 isAutocommit = value
@@ -542,6 +559,7 @@ public actor LibSQLConnection: TransactionStateReporting {
             [.close],
             baton: baton,
             stickyBaseURL: stickyBaseURL,
+            effect: .undoneWhenLost,
             timeoutOverride: 5,
             ignoreTaskCancellation: true
         )
@@ -583,6 +601,27 @@ public actor LibSQLConnection: TransactionStateReporting {
         let affected: Int64? = columnCount == 0 ? result.affected_row_count : nil
         continuation.yield(.complete(QueryStats(rowsAffected: affected, duration: duration)))
         return true
+    }
+
+    /// A request with a baton is never sent again: a baton is good for one
+    /// request
+    /// (https://github.com/tursodatabase/libsql/blob/main/docs/HRANA_3_SPEC.md,
+    /// "Execute a pipeline of requests"). A BEGIN alone can be, because the
+    /// transaction of a stream whose baton never arrived saves nothing. A
+    /// WITH can lead an INSERT and a PRAGMA can change a setting, so neither
+    /// counts as a read.
+    ///
+    /// In a transaction, what ends it can save: a COMMIT, the RELEASE of the
+    /// savepoint that opened it
+    /// (https://www.sqlite.org/lang_savepoint.html), and any statement after
+    /// a ROLLBACK.
+    private static func effect(of statements: [String], inTransaction: Bool) -> HTTPRequestEffect {
+        let words = Set(statements.map { LibSQLSQLLexer.leadingKeywords(of: $0, maxCount: 1).first ?? "" })
+        if inTransaction {
+            return words.isDisjoint(with: ["COMMIT", "END", "RELEASE"]) && !statements.dropLast().contains(where: isFullRollback)
+                ? .undoneWhenLost : .writes
+        }
+        return words.isSubset(of: ["SELECT", "VALUES", "EXPLAIN", "BEGIN"]) ? .reads : .writes
     }
 
     private static func mayStartTransaction(_ statements: [String]) -> Bool {

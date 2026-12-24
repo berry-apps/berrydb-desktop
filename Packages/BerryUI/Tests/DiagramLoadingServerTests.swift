@@ -60,15 +60,46 @@ private struct DiagramOnServer {
     }
 
     func reading(of name: String, schema: String?, catalog: String? = nil) async throws -> DiagramReading {
-        let table = SchemaObject(kind: .table, name: name, database: schema, catalog: catalog)
-        let loader = DiagramLoader(table: table, session: session, reader: reader)
+        let reading = try await reading(.table(SchemaObject(kind: .table, name: name, database: schema, catalog: catalog)))
+        #expect(reading.model.tables.allSatisfy { $0.state == .loaded })
+        return reading
+    }
+
+    func reading(_ subject: DiagramSubject) async throws -> DiagramReading {
+        let loader = DiagramLoader(subject, session: session, reader: reader)
         let (ended, end) = AsyncStream.makeStream(of: DiagramReading.self)
         loader.onEnd = { end.yield($0) }
         loader.start()
         let reading = try #require(try await within { await ended.first { _ in true } })
         #expect(reading.interruption == nil)
-        #expect(reading.model.tables.allSatisfy { $0.state == .loaded })
         return reading
+    }
+}
+
+/// 600 tables: three areas that keys join, a family without keys, and tables
+/// that have nothing in common.
+private enum LargeSchema {
+    static func statements(in schema: String) -> [String] {
+        ["customer", "catalog", "billing"].flatMap { area in
+            (0..<150).map { index in
+                let parent = index > 0 ? "\(area)_\((index - 1) / 10)" : area == "customer" ? nil : "customer_0"
+                let key = parent.map { ", FOREIGN KEY (parent_id) REFERENCES \(schema).\($0) (id)" } ?? ""
+                return "CREATE TABLE \(schema).\(area)_\(index) (id INT PRIMARY KEY, parent_id INT\(key))"
+            }
+        } + ((0..<100).map { "log_\($0)" } + (0..<50).map { "x\($0)" }).map { "CREATE TABLE \(schema).\($0) (id INT PRIMARY KEY)" }
+    }
+
+    @MainActor
+    static func check(_ schema: String, on server: DiagramOnServer) async throws {
+        let overview = try await server.reading(.schema(schema, name: schema, catalog: nil))
+        #expect(overview.tablesToChoose.count == 600)
+        #expect(overview.names == ["billing_* · 150 tables", "catalog_* · 150 tables", "customer_* · 150 tables", "log_* · 100 tables", "Other tables · 50 tables"])
+        #expect(overview.model.relationships.map(\.keyCount) == [.init(there: 1), .init(there: 1)])
+        let billing = try #require(overview.model.tables.first.flatMap { overview.groups[$0.id] })
+        let group = try await server.reading(.group(billing.tables, name: "billing_*", schema: schema, catalog: nil))
+        #expect(group.model.tables.count == 150 && group.model.tables.allSatisfy { $0.state == .loaded && $0.columns.count == 2 })
+        // One key of the 150 leads to a table of another group.
+        #expect(group.lines.count == 150 && group.lines.filter { $0.hasSuffix("> customer_0") } == ["billing_0 > customer_0"])
     }
 }
 
@@ -115,6 +146,40 @@ struct DiagramLoadingPostgresTests {
             #expect(count.first?.first != .int(0))
         }
     }
+
+    /// Without partitions, and without the tables of another schema.
+    @Test(arguments: TestServer.postgresFamily)
+    func aWholeSchemaIsRead(server: TestServer) async throws {
+        let suffix = UUID().uuidString.prefix(8).lowercased()
+        let (schema, other) = ("berry_diagram_\(suffix)", "berry_diagram_other_\(suffix)")
+        try await DiagramOnServer.with(
+            PostgresDriver.self, server,
+            setUp: [
+                "CREATE SCHEMA \(schema)", "CREATE SCHEMA \(other)",
+                "CREATE TABLE \(other).regions (id int PRIMARY KEY)",
+                "CREATE TABLE \(schema).customers (id int PRIMARY KEY, region_id int REFERENCES \(other).regions (id))",
+                "CREATE TABLE \(schema).orders (id int PRIMARY KEY, customer_id int REFERENCES \(schema).customers (id))",
+                "CREATE TABLE \(schema).events (id int, year int, PRIMARY KEY (id, year)) PARTITION BY LIST (year)",
+                "CREATE TABLE \(schema).events_2026 PARTITION OF \(schema).events FOR VALUES IN (2026)",
+                "CREATE VIEW \(schema).recent AS SELECT id FROM \(schema).orders",
+            ],
+            tearDown: ["DROP SCHEMA \(schema) CASCADE", "DROP SCHEMA \(other) CASCADE"]
+        ) { server in
+            let reading = try await server.reading(.schema(schema, name: schema, catalog: nil))
+            #expect(reading.names == ["customers", "events", "orders"])
+            #expect(reading.lines == ["customers > regions", "orders > customers"])
+            #expect(reading.model.tables.allSatisfy { $0.state == .loaded })
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aLargeSchemaIsReadAsGroups(server: TestServer) async throws {
+        let schema = "berry_diagram_\(UUID().uuidString.prefix(8).lowercased())"
+        try await DiagramOnServer.with(
+            PostgresDriver.self, server, setUp: ["CREATE SCHEMA \(schema)"] + LargeSchema.statements(in: schema),
+            tearDown: ["DROP SCHEMA \(schema) CASCADE"]
+        ) { try await LargeSchema.check(schema, on: $0) }
+    }
 }
 
 @MainActor
@@ -146,6 +211,29 @@ struct DiagramLoadingSQLServerTests {
             #expect(current == [[.text("tempdb")]])
         }
     }
+
+    /// The session stays in another database.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aWholeSchemaIsRead(server: TestServer) async throws {
+        let name = "berry_diagram_schema_\(UUID().uuidString.prefix(8).lowercased())"
+        try await DiagramOnServer.with(
+            SQLServerDriver.self, server,
+            setUp: [
+                "CREATE DATABASE \(name)", "USE \(name)", "CREATE SCHEMA sales",
+                "CREATE TABLE dbo.regions (id INT NOT NULL PRIMARY KEY)",
+                "CREATE TABLE sales.customers (id INT NOT NULL PRIMARY KEY, region_id INT REFERENCES dbo.regions (id))",
+                "CREATE TABLE sales.orders (id INT NOT NULL PRIMARY KEY, customer_id INT REFERENCES sales.customers (id))",
+                "CREATE TABLE sales.settings (id INT NOT NULL PRIMARY KEY)",
+                "USE tempdb",
+            ],
+            tearDown: ["USE tempdb", "DROP DATABASE \(name)"]
+        ) { server in
+            let reading = try await server.reading(.schema("sales", name: "sales", catalog: name))
+            #expect(reading.names == ["customers", "orders", "settings"])
+            #expect(reading.lines == ["customers > regions", "orders > customers"])
+            #expect(reading.model.tables.allSatisfy { $0.state == .loaded })
+        }
+    }
 }
 
 @MainActor
@@ -174,6 +262,38 @@ struct DiagramLoadingMySQLTests {
             #expect(reading.lines == ["invoices > orders", "orders > customers"])
         }
     }
+
+    /// A key from another database does not bring its table along.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aWholeDatabaseIsRead(server: TestServer) async throws {
+        let suffix = UUID().uuidString.prefix(8).lowercased()
+        let (shop, sales) = ("berry_diagram_shop_\(suffix)", "berry_diagram_sales_\(suffix)")
+        try await DiagramOnServer.with(
+            MySQLDriver.self, server,
+            setUp: [
+                "CREATE DATABASE \(shop)", "CREATE DATABASE \(sales)",
+                "CREATE TABLE \(shop).customers (id INT PRIMARY KEY)",
+                "CREATE TABLE \(shop).orders (id INT PRIMARY KEY, customer_id INT, FOREIGN KEY (customer_id) REFERENCES \(shop).customers (id))",
+                "CREATE TABLE \(shop).settings (id INT PRIMARY KEY)",
+                "CREATE TABLE \(sales).invoices (id INT PRIMARY KEY, order_id INT, FOREIGN KEY (order_id) REFERENCES \(shop).orders (id))",
+            ],
+            tearDown: ["DROP DATABASE \(sales)", "DROP DATABASE \(shop)"]
+        ) { server in
+            let reading = try await server.reading(.schema(shop, name: shop, catalog: nil))
+            #expect(reading.names == ["customers", "orders", "settings"])
+            #expect(reading.lines == ["orders > customers"])
+            #expect(reading.model.tables.allSatisfy { $0.state == .loaded })
+        }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aLargeSchemaIsReadAsGroups(server: TestServer) async throws {
+        let schema = "berry_diagram_\(UUID().uuidString.prefix(8).lowercased())"
+        try await DiagramOnServer.with(
+            MySQLDriver.self, server, setUp: ["CREATE DATABASE \(schema)"] + LargeSchema.statements(in: schema),
+            tearDown: ["DROP DATABASE \(schema)"]
+        ) { try await LargeSchema.check(schema, on: $0) }
+    }
 }
 
 @MainActor
@@ -198,6 +318,29 @@ struct DiagramLoadingLibSQLTests {
             // The first ID is that of the row and never NULL, the second is
             // an ordinary column.
             #expect(reading.model.tables.map { $0.columns.first?.isNullable } == [false, true])
+        }
+    }
+
+    /// Other tests have tables in the same database.
+    @Test func theWholeDatabaseIsRead() async throws {
+        let server = try #require(LibSQLTestServer.libsql)
+        let suffix = UUID().uuidString.prefix(8).lowercased()
+        let (customers, orders, settings) = ("berry_customers_\(suffix)", "berry_orders_\(suffix)", "berry_settings_\(suffix)")
+        try await DiagramOnServer.with(
+            LibSQLDriver.self,
+            .libsql(host: "http://\(server.host):\(server.port)", port: server.port, authToken: server.authToken, tlsMode: .disable),
+            setUp: [
+                "CREATE TABLE \(customers) (id INTEGER PRIMARY KEY)",
+                "CREATE TABLE \(orders) (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES \(customers))",
+                "CREATE TABLE \(settings) (id INTEGER PRIMARY KEY)",
+            ],
+            tearDown: ["DROP TABLE \(orders)", "DROP TABLE \(customers)", "DROP TABLE \(settings)"]
+        ) { server in
+            let reading = try await server.reading(.schema(nil, name: "main", catalog: nil))
+            let own = reading.model.tables.filter { $0.ref.name.hasSuffix(suffix) }
+            #expect(own.map(\.ref.name) == [customers, orders, settings])
+            #expect(own.allSatisfy { $0.state == .loaded })
+            #expect(reading.lines.filter { $0.contains(suffix) } == ["\(orders) > \(customers)"])
         }
     }
 }

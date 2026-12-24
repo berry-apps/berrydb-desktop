@@ -13,6 +13,10 @@ import Testing
 @Suite("MySQL large result on a shared event loop")
 struct MySQLLargeResultTests {
     private static let many = "SELECT many_rows"
+    /// Rows of a result that a KILL has to end. A Stop reads what was sent
+    /// already until the KILL arrives, and an optimized build on a busy
+    /// machine reads 200,000 rows before that.
+    private static let endless = 20_000_000
 
     /// A stub server and connections that all run on one event loop of
     /// their own.
@@ -161,7 +165,7 @@ struct MySQLLargeResultTests {
     /// The answer to the KILL comes after every row already sent, which
     /// nobody is going to take.
     @Test func droppingAStalledStreamFreesTheConnection() async throws {
-        try await withFixture(rows: 200_000) { fixture, connection in
+        try await withFixture(rows: Self.endless) { fixture, connection in
             do {
                 let stream = connection.execute(Self.many)
                 for try await event in stream { if case .rows = event { break } }
@@ -170,14 +174,14 @@ struct MySQLLargeResultTests {
             try await within { try await next.value }
             let seen = try await fixture.stub.observed()
             #expect(seen.killed == 1)
-            #expect(seen.rowsWritten < 200_000)
+            #expect(seen.rowsWritten < Self.endless)
         }
     }
 
     /// Stop ends the statement on the server whether or not the reader
     /// takes another row.
     @Test func stoppingAStalledStatementEndsIt() async throws {
-        try await withFixture(rows: 200_000) { fixture, connection in
+        try await withFixture(rows: Self.endless) { fixture, connection in
             let reader = try await stall(connection)
             connection.cancelCurrentQuery()
             try await fixture.stub.wait { $0.killed == 1 && $0.statementsClosed == 1 }
@@ -186,7 +190,7 @@ struct MySQLLargeResultTests {
                 try await within { try await reader.takeRest() }
                 Issue.record("the statement was not cancelled")
             } catch DriverError.cancelled {}
-            #expect(reader.ids.count < 200_000)
+            #expect(reader.ids.count < Self.endless)
             #expect(try await connection.currentDatabase() == "berry")
         }
     }
@@ -195,7 +199,7 @@ struct MySQLLargeResultTests {
     /// or not the reader takes another row. MySQLNIO stops a debug build
     /// when the connection closes first.
     @Test func closingAStalledConnectionEndsItsStatementFirst() async throws {
-        try await withFixture(rows: 200_000) { fixture, connection in
+        try await withFixture(rows: Self.endless) { fixture, connection in
             let reader = try await stall(connection)
             try await within { await connection.close() }
 

@@ -1,0 +1,189 @@
+PostgreSQL 16.16
+SELECT status, count(*) FROM orders GROUP BY status
+== estimated ==
+[
+  {
+    "Plan": {
+      "Node Type": "Aggregate",
+      "Strategy": "Sorted",
+      "Partial Mode": "Simple",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 10000011807.31,
+      "Total Cost": 10000012593.59,
+      "Plan Rows": 2,
+      "Plan Width": 13,
+      "Output": ["status", "count(*)"],
+      "Group Key": ["orders.status"],
+      "Plans": [
+        {
+          "Node Type": "Sort",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 10000011807.31,
+          "Total Cost": 10000012069.40,
+          "Plan Rows": 104834,
+          "Plan Width": 5,
+          "Output": ["status"],
+          "Sort Key": ["orders.status"],
+          "Plans": [
+            {
+              "Node Type": "Seq Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Relation Name": "orders",
+              "Schema": "shop",
+              "Alias": "orders",
+              "Startup Cost": 10000000000.00,
+              "Total Cost": 10000003065.34,
+              "Plan Rows": 104834,
+              "Plan Width": 5,
+              "Output": ["status"]
+            }
+          ]
+        }
+      ]
+    },
+    "JIT": {
+      "Functions": 6,
+      "Options": {
+        "Inlining": true,
+        "Optimization": true,
+        "Expressions": true,
+        "Deforming": true
+      }
+    }
+  }
+]
+== measured ==
+[
+  {
+    "Plan": {
+      "Node Type": "Aggregate",
+      "Strategy": "Sorted",
+      "Partial Mode": "Simple",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 10000011807.31,
+      "Total Cost": 10000012593.59,
+      "Plan Rows": 2,
+      "Plan Width": 13,
+      "Actual Startup Time": 100.883,
+      "Actual Total Time": 101.035,
+      "Actual Rows": 2,
+      "Actual Loops": 1,
+      "Output": ["status", "count(*)"],
+      "Group Key": ["orders.status"],
+      "Shared Hit Blocks": 2017,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "Plans": [
+        {
+          "Node Type": "Sort",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 10000011807.31,
+          "Total Cost": 10000012069.40,
+          "Plan Rows": 104834,
+          "Plan Width": 5,
+          "Actual Startup Time": 81.456,
+          "Actual Total Time": 84.997,
+          "Actual Rows": 100000,
+          "Actual Loops": 1,
+          "Output": ["status"],
+          "Sort Key": ["orders.status"],
+          "Sort Method": "quicksort",
+          "Sort Space Used": 4021,
+          "Sort Space Type": "Memory",
+          "Shared Hit Blocks": 2017,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0,
+          "Plans": [
+            {
+              "Node Type": "Seq Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Relation Name": "orders",
+              "Schema": "shop",
+              "Alias": "orders",
+              "Startup Cost": 10000000000.00,
+              "Total Cost": 10000003065.34,
+              "Plan Rows": 104834,
+              "Plan Width": 5,
+              "Actual Startup Time": 67.167,
+              "Actual Total Time": 74.527,
+              "Actual Rows": 100000,
+              "Actual Loops": 1,
+              "Output": ["status"],
+              "Shared Hit Blocks": 2017,
+              "Shared Read Blocks": 0,
+              "Shared Dirtied Blocks": 0,
+              "Shared Written Blocks": 0,
+              "Local Hit Blocks": 0,
+              "Local Read Blocks": 0,
+              "Local Dirtied Blocks": 0,
+              "Local Written Blocks": 0,
+              "Temp Read Blocks": 0,
+              "Temp Written Blocks": 0
+            }
+          ]
+        }
+      ]
+    },
+    "Settings": {
+      "search_path": "shop",
+      "max_parallel_workers_per_gather": "0",
+      "enable_seqscan": "off"
+    },
+    "Planning": {
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.051,
+    "Triggers": [
+    ],
+    "JIT": {
+      "Functions": 6,
+      "Options": {
+        "Inlining": true,
+        "Optimization": true,
+        "Expressions": true,
+        "Deforming": true
+      },
+      "Timing": {
+        "Generation": 0.154,
+        "Inlining": 26.034,
+        "Optimization": 21.559,
+        "Emission": 19.612,
+        "Total": 67.359
+      }
+    },
+    "Execution Time": 101.356
+  }
+]

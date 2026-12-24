@@ -98,15 +98,20 @@ exit 0
 FAKE
 
 # swift: test runs print the log given in FAKE_SWIFT_LOG once, on the first
-# run, and record their arguments and every BERRYDB_TEST_* they saw.
+# run, and record their arguments and every BERRYDB_TEST_* they saw. Two of
+# them run at the same time, so each record is written in one piece.
 cat > "$BIN/swift" <<'FAKE'
 #!/usr/bin/env bash
 state="$FAKE_STATE"
 if [ "${1:-}" = --version ]; then echo "Apple Swift version 0.0 (fake)"; exit 0; fi
-{
-    printf 'ARGS=%s\n' "$*"
-    env | grep -E '^BERRYDB_TEST_' | LC_ALL=C sort | sed 's/^/ENV /'
-} >> "$state/swift.calls"
+seen="$(env | grep -E '^BERRYDB_TEST_' | LC_ALL=C sort | sed 's/^/ENV /')"
+printf 'ARGS=%s\n%s\n' "$*" "$seen" >> "$state/swift.calls"
+[ "$1" != build ] || exit "${FAKE_SWIFT_BUILD_STATUS:-0}"
+case "$*" in *"--filter SQLServer"*)
+    [ "${FAKE_SWIFT_HANG:-0}" = 1 ] || { echo "from the SQL Server tests"; exit "${FAKE_SWIFT_SQLSERVER_STATUS:-0}"; }
+    state="$state/sqlserver"
+    mkdir -p "$state" ;;
+esac
 if [ -n "${FAKE_SWIFT_LOG:-}" ] && [ ! -f "$state/swift.printed" ]; then
     cat "$FAKE_SWIFT_LOG"
     : > "$state/swift.printed"
@@ -312,11 +317,17 @@ check "a full run starts the slow servers before the others" \
     "$(grep ' up ' "$STATE/docker.calls")"
 check "exactly one final down after up" "$([ "$(downs_after_up)" -eq 1 ]; echo $?)" "$(downs_after_up) downs"
 check "the SQL Server step runs without parallelism" \
-    "$(grep -qx 'ARGS=test --filter SQLServer --no-parallel' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
+    "$(grep -qx 'ARGS=test --skip-build --ignore-lock --filter SQLServer --no-parallel' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
 check "the main step skips SQL Server and the stdio suite" \
-    "$(grep -qx 'ARGS=test --skip BerryMCPStdioTests --skip SQLServer' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
+    "$(grep -qx 'ARGS=test --skip-build --ignore-lock --skip BerryMCPStdioTests --skip SQLServer' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
 check "the stdio suite runs on its own" \
-    "$(grep -qx 'ARGS=test --filter BerryMCPStdioTests' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
+    "$(grep -qx 'ARGS=test --skip-build --ignore-lock --filter BerryMCPStdioTests' "$STATE/swift.calls"; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
+check "everything is built once, before the first tests" \
+    "$([ "$(grep '^ARGS=' "$STATE/swift.calls" | head -1)" = 'ARGS=build --build-tests' ] &&
+        [ "$(grep -c '^ARGS=build' "$STATE/swift.calls")" -eq 1 ]; echo $?)" "$(grep ARGS "$STATE/swift.calls")"
+check "the output of the SQL Server tests is in the log" \
+    "$(grep -qx 'from the SQL Server tests' "$SANDBOX/test-docker.log" && [ ! -e "$SANDBOX/test-docker.log.sqlserver" ]; echo $?)" \
+    "$(tail -5 "$SANDBOX/test-docker.log")"
 check "a full run never sets the SQL Server hang switch" \
     "$(grep -q 'BERRYDB_TEST_SQLSERVER_HANG_PROBE' "$STATE/swift.calls"; [ $? -ne 0 ]; echo $?)" "$(grep HANG "$STATE/swift.calls")"
 expected="$(printf '%s\n' BERRYDB_TEST_DYNAMODB BERRYDB_TEST_ELASTICSEARCH BERRYDB_TEST_LIBSQL BERRYDB_TEST_MARIADB \
@@ -344,6 +355,15 @@ check "a failing swift test fails the run" "$([ "$STATUS" -eq 1 ]; echo $?)" "ex
 check "a failing swift test still stops the project" "$([ "$(downs_after_up)" -eq 1 ]; echo $?)" "$(downs_after_up) downs"
 check "a failing first step does not stop the other two" "$([ "$(grep -c '^ARGS=test' "$STATE/swift.calls")" -eq 3 ]; echo $?)" \
     "$(grep ARGS "$STATE/swift.calls")"
+
+setup
+FAKE_SWIFT_LOG="$GOOD_LOG" FAKE_SWIFT_SQLSERVER_STATUS=1 run
+check "failing SQL Server tests fail the run" "$([ "$STATUS" -eq 1 ]; echo $?)" "exit $STATUS"
+
+setup
+FAKE_SWIFT_BUILD_STATUS=1 run
+check "a failing build ends the run before the tests" \
+    "$([ "$STATUS" -eq 1 ] && ! grep -q '^ARGS=test' "$STATE/swift.calls"; echo $?)" "exit $STATUS, $(grep ARGS "$STATE/swift.calls")"
 
 for suite in "Redis driver conformance" "libSQL driver conformance" "MySQL family smoke" "TLS through an SSH tunnel" "Postgres driver conformance"; do
     setup
@@ -624,14 +644,19 @@ check "--expect-label passes when a case of a latest-profile server ran" "$STATU
 # --- TERM while the tests run, as a supervisor's timeout sends it -------------
 
 term_case() { # name, script arguments...
-    local name="$1" pid waited=0 sleeper
+    local name="$1" pid waited=0 sleeper beside=""
     shift
+    [ $# -gt 0 ] || beside=sqlserver
     setup
     PATH="$BIN:$PATH" FAKE_STATE="$STATE" TMPDIR="$SANDBOX" FAKE_SWIFT_HANG=1 \
         BERRYDB_DOCKER_TEST_LOG="$SANDBOX/test-docker.log" \
         bash "$SANDBOX/scripts/test-docker.sh" "$@" > "$OUT" 2>&1 &
     pid=$!
-    while [ ! -s "$STATE/hang.pid" ] && [ "$waited" -lt 100 ]; do sleep 0.1; waited=$((waited + 1)); done
+    while [ ! -s "$STATE/hang.pid" ] || [ ! -s "$STATE/$beside/hang.pid" ]; do
+        [ "$waited" -lt 100 ] || break
+        sleep 0.1
+        waited=$((waited + 1))
+    done
     sleeper="$(cat "$STATE/hang.pid" 2>/dev/null)"
     kill -TERM "$pid"
     STATUS=0
@@ -644,6 +669,14 @@ term_case() { # name, script arguments...
     grandchild="$(cat "$STATE/grandchild.pid" 2>/dev/null)"
     check "$name: TERM stops the processes the command started" \
         "$([ -n "$grandchild" ] && ! kill -0 "$grandchild" 2>/dev/null; echo $?)" "pid ${grandchild:-none} still running"
+    if [ -n "$beside" ]; then
+        for file in "$STATE/$beside/hang.pid" "$STATE/$beside/grandchild.pid"; do
+            other="$(cat "$file" 2>/dev/null)"
+            check "$name: TERM stops the SQL Server tests (${file##*/})" \
+                "$([ -n "$other" ] && ! kill -0 "$other" 2>/dev/null; echo $?)" "pid ${other:-none} still running"
+            [ -n "$other" ] && kill "$other" 2>/dev/null
+        done
+    fi
     [ -n "$sleeper" ] && kill "$sleeper" 2>/dev/null
     [ -n "$grandchild" ] && kill "$grandchild" 2>/dev/null
 }

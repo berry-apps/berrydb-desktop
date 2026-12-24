@@ -37,9 +37,8 @@ public enum DiagramLayout {
         /// How long to look for a better layout. Without a limit, the same
         /// model always gives the same result.
         public var timeLimit: Duration?
-        /// Keeps the layers and the order of an earlier layout, for the parts
-        /// of the diagram that have mostly the same tables. Where nothing is
-        /// new, the heights stay too.
+        /// Keeps the layers and the heights of an earlier layout, for the
+        /// parts of the diagram that have a table of it.
         public var order: DiagramOrder?
 
         public init(content: CardContent = CardContent(), timeLimit: Duration? = nil, order: DiagramOrder? = nil) {
@@ -77,14 +76,8 @@ public enum DiagramLayout {
             let layered: LayeredGraph
             let tops: [Int]
             if let earlier = options.order, let kept = earlier.applied(to: graph) {
-                layered = kept
-                if let earlierTops = earlier.tops(of: graph, kept) {
-                    tops = earlierTops
-                    order.add(graph, from: earlier)
-                } else {
-                    tops = try Coordinates.tops(of: layered, shouldStop: shouldStop)
-                    order.add(graph, layered, tops: tops)
-                }
+                (layered, tops) = kept
+                if earlier.covers(graph) { order.add(graph, from: earlier) } else { order.add(graph, layered, tops: tops) }
             } else {
                 let start = LayeredGraph(graph, ranks: try Ranking.ranks(of: graph, shouldStop: shouldStop))
                 layered = try CrossingReduction.reduce(start, checkCancellation: Task.checkCancellation, shouldStop: shouldStop).graph

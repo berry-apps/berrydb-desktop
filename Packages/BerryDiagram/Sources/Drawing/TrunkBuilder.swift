@@ -69,7 +69,8 @@ struct TrunkBuilder {
 
     private init(_ routes: [DiagramRoute], _ relationships: [String: DiagramRelationship], _ reaches: Reaches) {
         for route in routes {
-            guard let cardinality = relationships[route.id]?.cardinality else { continue }
+            guard let key = relationships[route.id], key.keyCount == nil else { continue }
+            let cardinality = key.cardinality
             add(.parent(cardinality.parent), at: route.points, branches: route.parentBranches, reaches)
             add(.child(cardinality.child), at: route.points.reversed(), branches: route.childBranches, reaches)
         }

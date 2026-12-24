@@ -277,33 +277,21 @@ enum DataSourceBackupService {
             ) {
                 if case .items(let docs) = event { for doc in docs { try body(doc) } }
             }
-        case .vector:
+        case .vector, .search:
             var token: String?
             repeat {
-                var next: String?
-                for try await event in session.connection.query(
-                    .qdrantScroll(collection: collection, filter: nil, pageToken: token)
-                ) {
+                let page: DataSourceQuery = session.kind == .vector
+                    ? .qdrantScroll(collection: collection, filter: nil, pageToken: token)
+                    : .esScroll(index: collection, query: .null, pageToken: token)
+                token = nil
+                for try await event in session.connection.query(page) {
                     switch event {
                     case .items(let docs): for doc in docs { try body(doc) }
-                    case .complete(let stats): next = stats.nextPageToken
+                    case .complete(let stats):
+                        if let missing = stats.missing { throw missing }
+                        token = stats.nextPageToken
                     }
                 }
-                token = next
-            } while token != nil
-        case .search:
-            var token: String?
-            repeat {
-                var next: String?
-                for try await event in session.connection.query(
-                    .esScroll(index: collection, query: .null, pageToken: token)
-                ) {
-                    switch event {
-                    case .items(let docs): for doc in docs { try body(doc) }
-                    case .complete(let stats): next = stats.nextPageToken
-                    }
-                }
-                token = next
             } while token != nil
         }
     }

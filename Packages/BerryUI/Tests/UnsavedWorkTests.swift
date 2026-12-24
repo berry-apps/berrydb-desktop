@@ -15,7 +15,7 @@ import Testing
 /// A workspace with a store of its own and saved connections to empty SQLite
 /// files. No Keychain: the profiles hold no secrets.
 @MainActor
-private struct UnsavedWorkFixture {
+struct UnsavedWorkFixture {
     let folder: URL
     let workspace: WorkspaceViewModel
 

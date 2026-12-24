@@ -34,6 +34,19 @@ enum DiagramText {
         count == 1 ? localized("1 more table", bundle) : localized("\(count) more tables", bundle)
     }
 
+    static func name(of group: DiagramGrouping.Group, bundle: Bundle = berryModuleBundle) -> String {
+        group.name ?? localized("Other tables", bundle)
+    }
+
+    /// On its card, in the size of a name, which can be read at any zoom.
+    static func title(of group: DiagramGrouping.Group, bundle: Bundle = berryModuleBundle) -> String {
+        name(of: group, bundle: bundle) + " · " + tables(group.tables.count, bundle)
+    }
+
+    private static func tables(_ count: Int, _ bundle: Bundle) -> String {
+        count == 1 ? localized("1 table", bundle) : localized("\(count) tables", bundle)
+    }
+
     static func labels(for reading: DiagramReading, bundle: Bundle = berryModuleBundle) -> DiagramLabels {
         DiagramLabels(
             moreColumns: { $0 == 1 ? localized("1 more column", bundle) : localized("\($0) more columns", bundle) },
@@ -49,36 +62,90 @@ enum DiagramText {
     /// or the card that counts the tables left out. For a table without keys,
     /// `notice` says so.
     private static func titleOfUnconnectedCard(in reading: DiagramReading, bundle: Bundle) -> String {
+        // After that, there can be cards of any kind.
+        guard reading.choice.removed.isEmpty else { return "" }
+        if !reading.groups.isEmpty { return reading.groupsHaveKeys ? localized("No foreign keys to other groups", bundle) : "" }
+        if reading.root == nil, !reading.model.relationships.isEmpty { return localized("No foreign keys to tables on this diagram", bundle) }
         if let whole = reading.partitionedRoot { return localized("Partition of \(whole)", bundle) }
         return reading.omittedTableCount > 0 ? localized("Also related", bundle) : ""
     }
 
     private static func hasNoKeys(_ reading: DiagramReading) -> Bool {
-        reading.interruption == nil && reading.model.relationships.isEmpty && reading.model.tables.allSatisfy { $0.state == .loaded }
+        reading.interruption == nil && reading.choice.removed.isEmpty && reading.model.relationships.isEmpty
+            && reading.model.tables.allSatisfy { $0.state == .loaded }
     }
 
     // MARK: Above the canvas
 
     /// What has to be said about a diagram that is not what a person expects.
+    /// - Parameter isGroup: The tables are one group of a schema. They can
+    ///   have keys to the other groups.
     static func notice(
-        for reading: DiagramReading, of table: String, on driver: DriverID, bundle: Bundle = berryModuleBundle
+        for reading: DiagramReading, of table: String, isGroup: Bool = false, on driver: DriverID, bundle: Bundle = berryModuleBundle
     ) -> String? {
         switch reading.interruption {
         case .stopped: return localized("Stopped before everything was read.", bundle)
         case .failed(let reason): return localized("The diagram is not complete. \(reason)", bundle)
         case nil: break
         }
+        if !reading.groups.isEmpty {
+            let count = localized("\(table) has \(reading.tablesToChoose.count) tables, too many for one diagram. Open a group to see its tables, or type the name of a table.", bundle)
+            return reading.groupsHaveKeys ? count : count + " " + noKeys(in: table, on: driver, bundle)
+        }
+        if isGroup, !reading.tablesToChoose.isEmpty {
+            return localized("These are \(reading.tablesToChoose.count) tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram.", bundle)
+        }
+        if !reading.tablesToChoose.isEmpty {
+            return localized("\(table) has \(reading.tablesToChoose.count) tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram.", bundle)
+        }
+        if reading.root == nil, reading.choice.removed.isEmpty, reading.model.tables.isEmpty { return localized("\(table) has no tables.", bundle) }
         guard hasNoKeys(reading) else { return nil }
+        if reading.root == nil {
+            let reason = isGroup
+                ? localized("No foreign key was found between these tables, so no lines are drawn.", bundle) : noKeys(in: table, on: driver, bundle)
+            return reason + " " + localized("Their keys and columns are shown.", bundle)
+        }
         return hidesKeys(driver)
             ? localized("No foreign key that this account can see leaves \(table) or points to it.", bundle)
             : localized("No foreign key leaves \(table), and none points to it.", bundle)
+    }
+
+    private static func noKeys(in schema: String, on driver: DriverID, _ bundle: Bundle) -> String {
+        hidesKeys(driver)
+            ? localized("This account can see no foreign keys in \(schema), so no lines are drawn between the tables.", bundle)
+            : localized("\(schema) has no foreign keys, so no lines are drawn between the tables.", bundle)
     }
 
     static func notReloaded(_ reason: String, bundle: Bundle = berryModuleBundle) -> String {
         localized("The diagram was not reloaded. \(reason)", bundle)
     }
 
+    static func notAdded(_ reason: String, bundle: Bundle = berryModuleBundle) -> String {
+        localized("No tables were added. \(reason)", bundle)
+    }
+
     // MARK: Below the canvas
+
+    /// - Parameter further: how many tables more refer to `table`.
+    static func added(_ count: Int, further: Int, to table: String, on driver: DriverID, bundle: Bundle = berryModuleBundle) -> String {
+        if count == 0 {
+            return hidesKeys(driver)
+                ? localized("No other table that this account can see refers to \(table).", bundle)
+                : localized("No other table refers to \(table).", bundle)
+        }
+        let added = count == 1 ? localized("1 table added.", bundle) : localized("\(count) tables added.", bundle)
+        guard further > 0 else { return added }
+        return added + " " + (further == 1
+            ? localized("1 more table refers to \(table).", bundle) : localized("\(further) more tables refer to \(table).", bundle))
+    }
+
+    static func removed(_ table: String, bundle: Bundle = berryModuleBundle) -> String {
+        localized("\(table) taken off the diagram.", bundle)
+    }
+
+    static func putBack(_ count: Int, bundle: Bundle = berryModuleBundle) -> String {
+        count == 1 ? localized("1 table put back.", bundle) : localized("\(count) tables put back.", bundle)
+    }
 
     /// Whether the server can leave out a key without a sign. MySQL, MariaDB
     /// and SQL Server list a key only for an account that may see the table
@@ -103,11 +170,11 @@ enum DiagramText {
     }
 
     static func tableCount(of reading: DiagramReading, bundle: Bundle = berryModuleBundle) -> String {
-        let count = reading.model.tables.count
+        let count = max(reading.model.tables.count, reading.tablesToChoose.count)
         if reading.omittedTableCount > 0 {
             return localized("\(count) of \(count + reading.omittedTableCount) tables", bundle)
         }
-        return count == 1 ? localized("1 table", bundle) : localized("\(count) tables", bundle)
+        return tables(count, bundle)
     }
 
     /// - Parameter isConnectionLost: the diagram stays, and nothing can say
@@ -127,16 +194,20 @@ enum DiagramText {
     static func progress(_ progress: DiagramLoader.Progress, of table: String, bundle: Bundle = berryModuleBundle) -> String {
         switch progress {
         case .keys: localized("Reading the foreign keys of \(table)…", bundle)
+        case .portion(let read, let count): localized("Reading table \(read + 1) of \(count)…", bundle)
         case .columns(let count): count == 1 ? localized("Reading 1 table…", bundle) : localized("Reading \(count) tables…", bundle)
         }
     }
 
-    static func copied(tableCount count: Int, hasPNG: Bool, hasPDF: Bool, bundle: Bundle = berryModuleBundle) -> String {
+    static func copied(
+        tableCount count: Int, areGroups: Bool = false, hasPNG: Bool, hasPDF: Bool, bundle: Bundle = berryModuleBundle
+    ) -> String {
         guard hasPNG else {
             return hasPDF
                 ? localized("Copied as PDF only. The diagram is too large for a PNG picture.", bundle)
                 : localized("This diagram is too large to copy as a picture. Open fewer tables.", bundle)
         }
+        if areGroups { return localized("Picture of \(count) groups copied.", bundle) }
         return count == 1 ? localized("Picture of 1 table copied.", bundle) : localized("Picture of \(count) tables copied.", bundle)
     }
 
@@ -178,6 +249,19 @@ enum DiagramText {
              .keyColumnsNotKnown, .repeatedKeys, .notEnforced, .notValidated, .enforcementNotKnown, .periods,
              .actionColumns, .severalSelfReferences, .tooLongToDraw: nil
         }
+    }
+
+    /// - Parameter tableCount: nil while it is not known.
+    static func summary(ofSchema schema: String, tableCount: Int?, bundle: Bundle = berryModuleBundle) -> String {
+        switch tableCount {
+        case nil, 0: localized("Diagram of \(schema)", bundle)
+        case 1: localized("Diagram of \(schema) with 1 table", bundle)
+        case .some(let count): localized("Diagram of \(schema) with \(count) tables", bundle)
+        }
+    }
+
+    static func summary(ofSchema schema: String, groupCount: Int, bundle: Bundle = berryModuleBundle) -> String {
+        localized("Diagram of \(schema) with \(groupCount) groups of tables", bundle)
     }
 
     /// - Parameter neighbourCount: nil while it is not known.

@@ -90,7 +90,7 @@ public actor ElasticsearchConnection: DataSourceConnection {
                 continuation.yield(.items(chunk))
             }
             continuation.yield(.complete(
-                DataSourceStats(itemsReturned: docs.count, duration: clock.now - started, nextPageToken: nil)
+                DataSourceStats(itemsReturned: docs.count, duration: clock.now - started, missing: hits.missing)
             ))
             continuation.finish()
         } catch {
@@ -109,7 +109,10 @@ public actor ElasticsearchConnection: DataSourceConnection {
             let docs = page.hits.map(ElasticsearchWire.document(fromHitJSON:))
             if !docs.isEmpty { continuation.yield(.items(docs)) }
             continuation.yield(.complete(
-                DataSourceStats(itemsReturned: docs.count, duration: clock.now - started, nextPageToken: page.nextPageToken)
+                DataSourceStats(
+                    itemsReturned: docs.count, duration: clock.now - started,
+                    nextPageToken: page.nextPageToken, missing: page.missing
+                )
             ))
             continuation.finish()
         } catch {

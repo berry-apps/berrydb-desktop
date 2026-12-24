@@ -13,13 +13,16 @@
 # the test process died. With TEST_CRASH_REPORTS_COPY set to a directory,
 # the reports are also copied there, for the workflow to upload whole.
 #
-# BerryMCPStdioTests runs in a second process. Its relay answers the helper
+# The tests run in several processes, one after the other. Swift Testing
+# starts all tests of a process at once, and with nearly 7,000 of them on the
+# 3-core runner a task waited more than 60 s for a thread of the cooperative
+# pool. Tests with a time limit of their own then failed, another one in each
+# run, with nothing wrong in what they test. The first process has every test
+# that the filters below leave out, so a new test target needs no change here.
+#
+# BerryMCPStdioTests has a process to itself. Its relay answers the helper
 # subprocess from a task on the test process's cooperative pool, and the
-# helper gives up after its shipped 30 s reply timeout. In the full run on
-# the 3-core runner, tasks waited 30-40 s for a pool thread, sampled with
-# every thread busy in other tests' subprocess reads and SQLite migrations,
-# so the helper fell back to "app did not answer" with nothing wrong in the
-# relay.
+# helper gives up after its shipped 30 s reply timeout.
 #
 # When the output stops for TEST_WATCHDOG_QUIET_SECONDS (default 180), the
 # script prints what it can find about the cause, kills what it found and
@@ -72,10 +75,9 @@
 # cancelled after 40 minutes, and its test step ends about 15 minutes in.
 #
 # Usage: scripts/run-test-suite.sh [log file [swift test options...]]
-#   The log file defaults to test-output.log. The options go to both
-#   swift test calls, so a run with `-c release -Xswiftc -enable-testing`
-#   builds and tests one configuration instead of building the package again
-#   in debug for the second process.
+#   The log file defaults to test-output.log. The options go to every
+#   swift test call, so a run with `-c release -Xswiftc -enable-testing`
+#   tests the one configuration that the first call builds.
 set -u
 
 log="${1:-test-output.log}"
@@ -199,15 +201,25 @@ set -m
     # pseudo-terminal with `stty tostop`, tee stopped at the first line of a
     # passing run and the watchdog took that for a hang.
     trap '' TTOU
-    "$swift" test --skip BerryMCPStdioTests "$@" 2>&1 | tee "$log"
-    main=${PIPESTATUS[0]}
-    [ "$main" -eq 0 ] || print_crash_reports "$(report_wait 1)"
-    from=$(($(wc -l < "$log") + 1))
-    "$swift" test --filter BerryMCPStdioTests "$@" 2>&1 | tee -a "$log"
-    stdio=${PIPESTATUS[0]}
-    [ "$stdio" -eq 0 ] || print_crash_reports "$(report_wait "$from")"
-    # The second call gave ReportCrash more time for a report of the first.
-    if [ "$main" -ne 0 ] || [ "$stdio" -ne 0 ]; then
+    failed=0
+    # Runs swift test with the arguments given and adds its output to the log.
+    part() {
+        local from status
+        from=$(($(wc -l < "$log") + 1))
+        "$swift" test "$@" 2>&1 | tee -a "$log"
+        status=${PIPESTATUS[0]}
+        [ "$status" -eq 0 ] && return
+        print_crash_reports "$(report_wait "$from")"
+        [ "$failed" -ne 0 ] || failed=$status
+    }
+    stdio='BerryMCPStdioTests' ui='BerryUITests\.' core='BerryCoreTests\.' ai='Berry(AI|DBMCP|MCP[A-Za-z]*)Tests\.'
+    part --skip "$stdio" --skip "$ui" --skip "$core" --skip "$ai" "$@"
+    part --skip-build --filter "$ui" "$@"
+    part --skip-build --filter "$core" "$@"
+    part --skip-build --filter "$ai" --skip "$stdio" "$@"
+    part --skip-build --filter "$stdio" "$@"
+    # The later calls gave ReportCrash more time for a report of the earlier.
+    if [ "$failed" -ne 0 ]; then
         print_crash_reports 0
         if [ -f "$work/signalled" ] && [ ! -s "$work/reported" ]; then
             echo "== no crash report written during the run; the report directories hold:"
@@ -215,7 +227,7 @@ set -m
             ls -lt $reports 2>&1 | head -n 20
         fi
     fi
-    if [ "$main" -ne 0 ]; then echo "$main"; else echo "$stdio"; fi > "$status_file"
+    echo "$failed" > "$status_file"
 ) < /dev/null &
 runner=$!
 set +m
@@ -400,7 +412,7 @@ while [ ! -f "$status_file" ]; do
         tail -n 60 "$work/kernel-log"
         while read -r line; do echo "::error::The watchdog could not see everything: $line."; done < "$work/unanswered"
         # The group first: with only its swift test killed, the run would go
-        # on to start the second one.
+        # on to start the next one.
         stop_run KILL
         for pid in $all; do kill -9 "$pid" 2> /dev/null; done
         exit 1

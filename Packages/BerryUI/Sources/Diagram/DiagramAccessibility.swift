@@ -76,13 +76,16 @@ extension DiagramDrawing {
     @MainActor
     func elements(in canvas: DiagramCanvasView) -> [DiagramElement] {
         let tables = Dictionary(uniqueKeysWithValues: model.tables.map { ($0.id, $0) })
-        let cards = (tablesInOrder + [Self.omittedTables]).compactMap { id -> DiagramElement? in
+        let cards = (tablesInOrder + [Self.omittedCard]).compactMap { id -> DiagramElement? in
             guard let table = tables[id], let frame = frame(of: id) else { return nil }
-            guard id != Self.omittedTables else { return DiagramElement(.staticText, table.ref.name, area: frame, in: canvas, parent: canvas) }
+            guard id != Self.omittedCard else { return DiagramElement(.staticText, table.ref.name, area: frame, in: canvas, parent: canvas) }
             let target = DiagramTarget.table(id)
+            let isGroup = table.state == .group
+            // A group is opened, as a double click does.
             let card = DiagramElement(
-                .group, DiagramText.description(of: table, in: model), target: target, area: frame, in: canvas, parent: canvas
-            ) { [weak canvas] in canvas?.focus(on: target) }
+                isGroup ? .button : .group, DiagramText.description(of: table, in: model), help: DiagramText.mostReferenced(in: table),
+                target: target, area: frame, in: canvas, parent: canvas
+            ) { [weak canvas] in if isGroup { canvas?.onTable(.openDiagram, id) } else { canvas?.focus(on: target) } }
             let lines = scene.lines(of: id)
             let columns = lines.columns.compactMap { name, area in
                 table.columns.first { $0.name == name }.map {
@@ -93,7 +96,13 @@ extension DiagramDrawing {
                 guard scene.isExpanded(id) != nil else { return DiagramElement(.staticText, text, area: area, in: canvas, parent: card) }
                 return DiagramElement(.button, text, area: area, in: canvas, parent: card) { [weak canvas] in canvas?.onToggleColumns(id) }
             }
-            card.setAccessibilityChildren(columns + [footnote].compactMap { $0 })
+            let openEnds = scene.openEnds(of: id).compactMap { end -> DiagramElement? in
+                guard let names = canvas.missingParents(of: end.keys)?.names else { return nil }
+                return DiagramElement(.button, L("Add \(names)"), area: end.area, in: canvas, parent: card) { [weak canvas] in
+                    canvas?.addParents(of: end.keys)
+                }
+            }
+            card.setAccessibilityChildren(columns + openEnds + [footnote].compactMap { $0 })
             return card
         }
         let keys = model.relationships.compactMap { key -> DiagramElement? in
@@ -111,6 +120,7 @@ extension DiagramDrawing {
 
 extension DiagramText {
     static func description(of table: DiagramTable, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> String {
+        if table.state == .group { return table.ref.name + ", " + localized("group", bundle) }
         let (columns, keys) = (table.columns.count, model.relationships.count { $0.child == table.id || $0.parent == table.id })
         return [
             table.ref.name,
@@ -134,7 +144,8 @@ extension DiagramText {
         let (child, parent) = ends(of: key, in: model, bundle: bundle)
         let isKnown = knownEnds(of: key, in: model)
         return [
-            localized("\(child) references \(parent)", bundle),
+            localized("\(child) references \(parent)", bundle), key.keyCount.map { foreignKeys($0.there, bundle) },
+            key.keyCount.flatMap { $0.back == 0 ? nil : localized("\(parent) references \(child)", bundle) + ", " + foreignKeys($0.back, bundle) },
             !isKnown.parent ? nil : key.cardinality.parent == .exactlyOne ? localized("required", bundle) : localized("optional", bundle),
             !isKnown.child ? nil : key.cardinality.child == .zeroOrMany ? localized("many to one", bundle) : localized("one to one", bundle),
         ].compactMap { $0 }.joined(separator: ", ")

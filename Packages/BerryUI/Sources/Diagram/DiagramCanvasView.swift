@@ -11,6 +11,7 @@ struct DiagramCanvas: NSViewRepresentable {
     let controls: DiagramCanvasControls
     /// Nil while nothing can be read.
     let onReload: (() -> Void)?
+    let onAdd: ((DiagramAddition) -> Void)?
     let onTable: (DiagramTableAction, DiagramNodeID) -> Void
 
     func makeNSView(context: Context) -> DiagramScrollView {
@@ -25,10 +26,15 @@ struct DiagramCanvas: NSViewRepresentable {
         let state = state
         view.canvas.onTable = onTable
         view.canvas.onReload = onReload
+        view.canvas.onAdd = onAdd
+        let isAnyTakenOff = state.reading?.choice.removed.isEmpty == false
+        view.canvas.onPutBack = isAnyTakenOff ? onAdd.map { add in { add(.takenOff) } } : nil
+        view.canvas.onRemove = state.canChange ? { state.remove($0) } : nil
         view.canvas.onToggleColumns = { state.toggleColumns(of: $0) }
         view.canvas.onSelect = { state.selection = $0 }
         view.canvas.onNote = { [controls] in controls.note = $0 }
         view.canvas.onCopy = state.canCopy ? { state.copy(as: $0) } : nil
+        view.canvas.copyFormats = state.copyFormats
         view.canvas.setAccessibilityLabel(state.summary)
         view.onViewport = { [controls] viewport, zoom in
             state.viewport = viewport
@@ -75,10 +81,11 @@ final class DiagramScrollView: NSScrollView {
     /// Where the diagram was when the pointer last left what it was over.
     private var pointedOrigin = CGPoint.zero
     private var isPlacing = false
+    private let clip = CenteringClipView()
 
     init() {
         super.init(frame: .zero)
-        contentView = CenteringClipView()
+        contentView = clip
         documentView = canvas
         hasVerticalScroller = true
         hasHorizontalScroller = true
@@ -108,7 +115,8 @@ final class DiagramScrollView: NSScrollView {
     func show(_ drawing: DiagramDrawing, restoring viewport: DiagramViewport?, selecting selection: DiagramTarget? = nil) {
         guard canvas.drawing?.id != drawing.id else { return }
         let isReturning = canvas.drawing == nil && viewport != nil
-        let kept = drawing.toggled.flatMap { self.viewport(keeping: $0, on: drawing) }
+        let focus = canvas.drawing == nil ? nil : drawing.focus
+        let kept = drawing.anchor.flatMap { self.viewport(keeping: $0, on: drawing) }
         let selection = canvas.aids.selected ?? selection
         canvas.drawing = drawing
         canvas.point(at: nil)
@@ -120,7 +128,9 @@ final class DiagramScrollView: NSScrollView {
         } else if case .chosen = aim {
             aim = .opening
         }
+        clip.isCentering = kept == nil && !isReturning
         takeAim()
+        if let focus, drawing.contains(focus) { canvas.go(to: focus) }
         if !isReturning, !drawing.isReloaded { fadeIn() }
     }
 
@@ -147,7 +157,7 @@ final class DiagramScrollView: NSScrollView {
         guard let drawing = canvas.drawing, bounds.width > 0, bounds.height > 0 else { return }
         switch aim {
         case .opening: place(.opening(drawing, in: bounds.size))
-        case .all: place(.fitting(drawing.scene.size, in: bounds.size))
+        case .all: place(.overview(of: drawing.scene.size, in: bounds.size))
         case .chosen(let viewport): place(viewport)
         }
     }
@@ -157,9 +167,10 @@ final class DiagramScrollView: NSScrollView {
         return DiagramViewport(zoom: magnification, center: CGPoint(x: visible.midX, y: visible.midY))
     }
 
-    /// What to show of `next`, for which the card of `table` was opened or
-    /// folded: its name stays where it is on the screen, or the line that was
-    /// clicked when only the end of a long card is shown.
+    /// What to show of `next`, for which the card of `table` was opened,
+    /// folded or given more tables beside it: its name stays where it is on
+    /// the screen, or the line that was clicked when only the end of a long
+    /// card is shown.
     private func viewport(keeping table: DiagramNodeID, on next: DiagramDrawing) -> DiagramViewport? {
         guard let old = canvas.drawing?.frame(of: table), let new = next.frame(of: table) else { return nil }
         var result = viewport
@@ -238,6 +249,7 @@ final class DiagramScrollView: NSScrollView {
 
     func zoomToFit() {
         aim = .all
+        clip.isCentering = true
         takeAim()
     }
 
@@ -317,13 +329,20 @@ final class DiagramScrollView: NSScrollView {
     @objc private func contrastChanged() { canvas.needsDisplay = true }
 }
 
-/// Keeps a diagram that is smaller than the window in its middle.
+/// Keeps a diagram that is smaller than the window in its middle, or where it
+/// is as long as all of it can be seen there.
 private final class CenteringClipView: NSClipView {
+    var isCentering = true
+
     override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
         var result = super.constrainBoundsRect(proposed)
         guard let document = documentView?.frame else { return result }
-        if result.width >= document.width { result.origin.x = document.midX - result.width / 2 }
-        if result.height >= document.height { result.origin.y = document.midY - result.height / 2 }
+        if result.width >= document.width {
+            result.origin.x = isCentering ? document.midX - result.width / 2 : min(max(proposed.minX, document.maxX - result.width), document.minX)
+        }
+        if result.height >= document.height {
+            result.origin.y = isCentering ? document.midY - result.height / 2 : min(max(proposed.minY, document.maxY - result.height), document.minY)
+        }
         return result
     }
 }
@@ -342,7 +361,14 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     var onTable: (DiagramTableAction, DiagramNodeID) -> Void = { _, _ in }
     /// Nil while there is no finished diagram to copy.
     var onCopy: ((DiagramCopyFormat) -> Void)?
+    var copyFormats = DiagramCopyFormat.allCases
     var onReload: (() -> Void)?
+    /// Nil while nothing can be read.
+    var onAdd: ((DiagramAddition) -> Void)?
+    /// Nil while nothing is taken off.
+    var onPutBack: (() -> Void)?
+    /// Nil while the diagram is not complete.
+    var onRemove: ((DiagramNodeID) -> Void)?
     var onToggleColumns: (DiagramNodeID) -> Void = { _ in }
     var onSelect: (DiagramTarget?) -> Void = { _ in }
     var onNote: (PlacedDiagramNote?) -> Void = { _ in }
@@ -477,7 +503,13 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         case " ": break
         case "\u{1B}" where aids.selected != nil: select(nil)
         case "\r" where isPlain, "\u{3}" where isPlain:
-            if case .table(let id)? = aids.selected, isRead(id) { onTable(.openData, id) }
+            switch aids.selected {
+            case .table(let id)?: if isRead(id) || isGroup(id) { onTable(firstAction(for: id), id) }
+            case .keys(let ids)?: addParents(of: ids)
+            case nil: break
+            }
+        case "\u{7F}" where isPlain, "\u{F728}" where isPlain:
+            if case .table(let id)? = aids.selected, id != drawing?.root { onRemove?(id) } else { super.keyDown(with: event) }
         // Not to the next table: out of a large diagram it would take as many
         // presses as there are tables.
         case "\t" where !event.modifierFlags.contains(.control): window?.selectKeyView(following: self)
@@ -493,6 +525,22 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
 
     private func isRead(_ table: DiagramNodeID) -> Bool { drawing?.model.tables.first { $0.id == table }?.state == .loaded }
 
+    private func isGroup(_ table: DiagramNodeID) -> Bool { drawing?.model.tables.first { $0.id == table }?.state == .group }
+
+    /// What Return and a double click do.
+    private func firstAction(for table: DiagramNodeID) -> DiagramTableAction { isGroup(table) ? .openDiagram : .openData }
+
+    /// What adds the tables that keys refer to and that are not here, with
+    /// their names. Nil when all are here.
+    func missingParents(of keys: [String]) -> (names: String, addition: DiagramAddition)? {
+        guard let model = drawing?.model, let table = model.relationships.first(where: { keys.contains($0.id) })?.child else { return nil }
+        let parents = model.absentParents(of: model.relationships.lazy.filter { keys.contains($0.id) })
+        guard !parents.isEmpty else { return nil }
+        return (parents.map { DiagramText.name(of: $0, in: model) }.joined(separator: ", "), .tables(parents, nextTo: table))
+    }
+
+    func addParents(of keys: [String]) { missingParents(of: keys).map { onAdd?($0.addition) } }
+
     @objc func copy(_ sender: Any?) { onCopy?(.picture) }
 
     func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
@@ -503,7 +551,26 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         say(nil)
-        return menu(for: drawing?.target(at: convert(event.locationInWindow, from: nil), zoom: zoom))
+        let place = convert(event.locationInWindow, from: nil)
+        return isOmittedCard(at: place) ? moreTables : menu(for: drawing?.target(at: place, zoom: zoom))
+    }
+
+    /// Whether the card that counts the tables left out is there.
+    private func isOmittedCard(at place: CGPoint) -> Bool {
+        drawing?.frame(of: DiagramDrawing.omittedCard)?.contains(place) == true
+    }
+
+    /// Each table left out, by name. Typing goes to one, as in every menu.
+    private var moreTables: NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        guard let drawing, let root = drawing.root else { return menu }
+        for table in drawing.omittedTables {
+            menu.addItem(ActionMenuItem(DiagramText.name(of: table, in: drawing.model), key: "", isEnabled: onAdd != nil) { [onAdd] in
+                onAdd?(.tables([table], nextTo: root))
+            })
+        }
+        return menu
     }
 
     /// Also for the keyboard and VoiceOver: below the name of the selected
@@ -529,7 +596,12 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         func add(_ title: String, key: String = "", isEnabled: Bool = true, _ action: @escaping () -> Void) {
             menu.addItem(ActionMenuItem(title, key: key, isEnabled: isEnabled, action))
         }
+        func addPutBack() {
+            if let onPutBack { add(L("Put Back Tables Taken Off"), onPutBack) }
+        }
         switch target {
+        case .table(let id) where isGroup(id):
+            add(L("Open Group")) { [onTable] in onTable(.openDiagram, id) }
         case .table(let id):
             let table = drawing?.model.tables.first { $0.id == id }
             let isRead = isRead(id)
@@ -538,6 +610,18 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
             if let isExpanded = drawing?.scene.isExpanded(id) {
                 add(isExpanded ? L("Show Fewer Columns") : L("Show All Columns")) { [onToggleColumns] in onToggleColumns(id) }
             }
+            menu.addItem(.separator())
+            let parents = missingParents(of: (drawing?.model.relationships ?? []).filter { $0.child == id }.map(\.id))
+            add(L("Add Tables It Refers To"), isEnabled: onAdd != nil && parents != nil) { [onAdd] in parents.map { onAdd?($0.addition) } }
+            add(L("Add Tables That Refer to It"), isEnabled: onAdd != nil && isRead) { [onAdd] in onAdd?(.children(of: id)) }
+            if id != drawing?.root {
+                add(L("Remove from Diagram"), key: "\u{8}", isEnabled: onRemove != nil) { [onRemove] in onRemove?(id) }
+                menu.items.last?.keyEquivalentModifierMask = []
+            } else if let count = drawing?.omittedTables.count, count > 0 {
+                add(DiagramText.moreTables(count)) {}
+                menu.items.last?.submenu = moreTables
+            }
+            addPutBack()
             menu.addItem(.separator())
             add(L("Copy Name")) { GridCopy.write(table?.ref.name ?? "", formulaProtected: false) }
             add(L("Show DDL"), isEnabled: isRead) { [onTable] in onTable(.showDDL, id) }
@@ -549,13 +633,17 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
                 guard let table = drawing.model.tables.first(where: { $0.id == id }) else { continue }
                 add(L("Go to \(DiagramText.name(of: table.ref, in: drawing.model))")) { [weak self] in self?.focus(on: .table(id)) }
             }
+            if let parents = missingParents(of: ids) {
+                add(L("Add \(parents.names)"), isEnabled: onAdd != nil) { [onAdd] in onAdd?(parents.addition) }
+            }
         case nil:
-            for format in DiagramCopyFormat.allCases {
+            for format in copyFormats {
                 add(format.title, key: format == .picture ? "c" : "", isEnabled: onCopy != nil) { [onCopy] in onCopy?(format) }
             }
             menu.addItem(.separator())
             add(L("Zoom to Fit"), key: "9", isEnabled: drawing != nil) { [weak self] in self?.scrollView?.zoomToFit() }
             add(L("Reload"), key: "r", isEnabled: onReload != nil) { [onReload] in onReload?() }
+            addPutBack()
         }
         return menu
     }
@@ -576,8 +664,11 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         guard let drawing else { return }
         let target = place.flatMap { drawing.scene.detailedTarget(at: $0, zoom: zoom) }
         if place != nil {
-            let isToggle = place.flatMap { drawing.scene.columnsToggle(at: $0, zoom: zoom) } != nil
-            (isToggle ? NSCursor.pointingHand : .arrow).set()
+            let isButton = place.map { place in
+                drawing.scene.columnsToggle(at: place, zoom: zoom) != nil
+                    || onAdd != nil && (drawing.scene.openEnd(at: place, zoom: zoom) != nil || isOmittedCard(at: place))
+            } ?? false
+            (isButton ? NSCursor.pointingHand : .arrow).set()
         }
         if target != aids.pointed || place == nil { say(nil) }
         guard target != aids.pointed else { return }
@@ -591,7 +682,9 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
 
     private func say(_ target: DiagramTarget?, at place: CGPoint = .zero) {
         resting?.cancel()
-        let note = target.flatMap { target in drawing.flatMap { DiagramText.note(for: target, in: $0.model, zoom: zoom) } }
+        let note = target.flatMap { target in
+            drawing.flatMap { DiagramText.note(for: target, in: $0.model, zoom: zoom, hasPlus: onAdd != nil && $0.scene.isOpen(target, zoom: zoom)) }
+        }
         guard note != nil || hasNote else { return }
         hasNote = note != nil
         // With the rows at both ends of a line, which are higher than it is.
@@ -682,7 +775,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         dragged = event.locationInWindow
         if event.clickCount == 1 { hasToggled = false }
         if event.clickCount == 2, !hasToggled,
-           case .table(let table)? = drawing?.target(at: convert(event.locationInWindow, from: nil), zoom: zoom) { onTable(.openData, table) }
+           case .table(let table)? = drawing?.target(at: convert(event.locationInWindow, from: nil), zoom: zoom) { onTable(firstAction(for: table), table) }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -710,6 +803,11 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         if let table = drawing.scene.columnsToggle(at: place, zoom: zoom) {
             hasToggled = true
             return onToggleColumns(table)
+        }
+        if onAdd != nil, let keys = drawing.scene.openEnd(at: place, zoom: zoom) { return addParents(of: keys) }
+        if isOmittedCard(at: place) {
+            moreTables.popUp(positioning: nil, at: place, in: self)
+            return
         }
         let target = drawing.target(at: place, zoom: zoom)
         select(target)

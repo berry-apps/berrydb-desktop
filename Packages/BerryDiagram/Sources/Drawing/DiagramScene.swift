@@ -44,6 +44,16 @@ public struct DiagramScene: Sendable, Equatable {
         let footnote: Text?
         /// What the footnote does. Nil when it only says something.
         let columnsToggle: ColumnsToggle?
+        let openEnds: [OpenEnd]
+    }
+
+    /// Where keys leave a card for a table that is not on the diagram. It
+    /// stands to the left of their first column, where a line would start.
+    struct OpenEnd: Sendable, Equatable {
+        static let width: CGFloat = 16
+
+        let middle: CGFloat
+        let keys: [String]
     }
 
     enum ColumnsToggle: Sendable { case more, fewer }

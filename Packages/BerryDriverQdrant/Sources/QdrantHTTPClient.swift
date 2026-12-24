@@ -72,15 +72,13 @@ struct QdrantHTTPClient: Sendable {
         return req
     }
 
-    private func send(_ request: URLRequest) async throws -> [String: Any] {
+    private func send(_ request: URLRequest, _ effect: HTTPRequestEffect) async throws -> [String: Any] {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
-        } catch let error as URLError where error.code == .cancelled {
-            throw DataSourceError.cancelled
-        } catch {
-            throw DataSourceError.connectionFailed(error.localizedDescription)
+            (data, response) = try await session.data(for: request, effect: effect)
+        } catch let error as DriverError {
+            throw DataSourceError(error)
         }
         guard let http = response as? HTTPURLResponse else {
             throw DataSourceError.connectionFailed("Non-HTTP response from Qdrant")
@@ -112,7 +110,7 @@ struct QdrantHTTPClient: Sendable {
 
     func listCollections() async throws -> [CollectionRef] {
         let req = try request(method: "GET", path: "collections")
-        let json = try await send(req)
+        let json = try await send(req, .reads)
         let result = json["result"] as? [String: Any]
         let collections = result?["collections"] as? [[String: Any]] ?? []
         return collections.compactMap { entry in
@@ -128,12 +126,12 @@ struct QdrantHTTPClient: Sendable {
     func createCollection(name: String, vectorSize: Int, distance: String) async throws {
         let body: [String: Any] = ["vectors": ["size": vectorSize, "distance": distance]]
         let req = try request(method: "PUT", path: "collections/\(name)", jsonBody: body)
-        _ = try await send(req)
+        _ = try await send(req, .writesOnce)
     }
 
     func collectionInfo(name: String) async throws -> QdrantCollectionInfo {
         let req = try request(method: "GET", path: "collections/\(name)")
-        let json = try await send(req)
+        let json = try await send(req, .reads)
         let result = json["result"] as? [String: Any]
         let pointsCount = (result?["points_count"] as? NSNumber)?.intValue
         let params = (result?["config"] as? [String: Any])?["params"] as? [String: Any]
@@ -189,7 +187,7 @@ struct QdrantHTTPClient: Sendable {
         if let filter { body["filter"] = filter.jsonObject }
         if let scoreThreshold { body["score_threshold"] = scoreThreshold }
         let req = try request(method: "POST", path: "collections/\(collection)/points/search", jsonBody: body)
-        let json = try await send(req)
+        let json = try await send(req, .reads)
         return QdrantSearchResults(points: (json["result"] as? [[String: Any]]) ?? [])
     }
 
@@ -220,7 +218,7 @@ struct QdrantHTTPClient: Sendable {
         if let filter { body["filter"] = filter.jsonObject }
         if let pageToken { body["offset"] = Self.decodeOffset(pageToken) }
         let req = try request(method: "POST", path: "collections/\(collection)/points/scroll", jsonBody: body)
-        let json = try await send(req)
+        let json = try await send(req, .reads)
         let result = json["result"] as? [String: Any]
         let points = (result?["points"] as? [[String: Any]]) ?? []
         let nextOffset = result?["next_page_offset"]
@@ -236,6 +234,10 @@ struct QdrantHTTPClient: Sendable {
     /// it. BerryDB always previews-then-applies and the UI expects
     /// the change visible immediately afterward, so this trades a little
     /// latency for read-after-write consistency.
+    ///
+    /// Writes to points by id can be sent again: Qdrant documents that
+    /// carrying one out several times equals doing it once
+    /// (https://qdrant.tech/documentation/manage-data/points/#idempotence).
     private static let waitForResult = [URLQueryItem(name: "wait", value: "true")]
 
     func upsertPoint(collection: String, id: Any, vector: [Double], payload: [String: Any]?) async throws {
@@ -245,7 +247,7 @@ struct QdrantHTTPClient: Sendable {
             method: "PUT", path: "collections/\(collection)/points",
             query: Self.waitForResult, jsonBody: ["points": [point]]
         )
-        _ = try await send(req)
+        _ = try await send(req, .writesTheSame)
     }
 
     /// Merges into the existing payload without touching the vector — used
@@ -256,7 +258,7 @@ struct QdrantHTTPClient: Sendable {
             method: "POST", path: "collections/\(collection)/points/payload",
             query: Self.waitForResult, jsonBody: body
         )
-        _ = try await send(req)
+        _ = try await send(req, .writesTheSame)
     }
 
     func deleteByIDs(collection: String, ids: [Any]) async throws {
@@ -264,22 +266,23 @@ struct QdrantHTTPClient: Sendable {
             method: "POST", path: "collections/\(collection)/points/delete",
             query: Self.waitForResult, jsonBody: ["points": ids]
         )
-        _ = try await send(req)
+        _ = try await send(req, .writesTheSame)
     }
 
     /// An empty filter `{}` matches every point: the delete with no id
-    /// that `DataSourceDangerGuard.isUnfiltered` describes.
+    /// that `DataSourceDangerGuard.isUnfiltered` describes. Not sent again:
+    /// it would also delete the points added since the first request.
     func deleteByFilter(collection: String, filter: [String: Any]) async throws {
         let req = try request(
             method: "POST", path: "collections/\(collection)/points/delete",
             query: Self.waitForResult, jsonBody: ["filter": filter]
         )
-        _ = try await send(req)
+        _ = try await send(req, .writes)
     }
 
     func ping() async -> Bool {
         guard let req = try? request(method: "GET", path: "collections") else { return false }
-        return (try? await send(req)) != nil
+        return (try? await send(req, .reads)) != nil
     }
 
     // MARK: Page token encoding

@@ -1,0 +1,161 @@
+PostgreSQL 16.16
+SELECT * FROM wide_table a JOIN wide_table b ON b.column_1 = a.column_2
+== estimated ==
+[
+  {
+    "Plan": {
+      "Node Type": "Nested Loop",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Join Type": "Inner",
+      "Startup Cost": 0.00,
+      "Total Cost": 0.01,
+      "Plan Rows": 1,
+      "Plan Width": 1600,
+      "Output": ["a.column_1", "a.column_2", "a.column_3", "a.column_4", "a.column_5", "a.column_6", "a.column_7", "a.column_8", "a.column_9", "a.column_10", "a.column_11", "a.column_12", "a.column_13", "a.column_14", "a.column_15", "a.column_16", "a.column_17", "a.column_18", "a.column_19", "a.column_20", "a.column_21", "a.column_22", "a.column_23", "a.column_24", "a.column_25", "a.column_26", "a.column_27", "a.column_28", "a.column_29", "a.column_30", "a.column_31", "a.column_32", "a.column_33", "a.column_34", "a.column_35", "a.column_36", "a.column_37", "a.column_38", "a.column_39", "a.column_40", "a.column_41", "a.column_42", "a.column_43", "a.column_44", "a.column_45", "a.column_46", "a.column_47", "a.column_48", "a.column_49", "a.column_50", "a.column_51", "a.column_52", "a.column_53", "a.column_54", "a.column_55", "a.column_56", "a.column_57", "a.column_58", "a.column_59", "a.column_60", "a.column_61", "a.column_62", "a.column_63", "a.column_64", "a.column_65", "a.column_66", "a.column_67", "a.column_68", "a.column_69", "a.column_70", "a.column_71", "a.column_72", "a.column_73", "a.column_74", "a.column_75", "a.column_76", "a.column_77", "a.column_78", "a.column_79", "a.column_80", "a.column_81", "a.column_82", "a.column_83", "a.column_84", "a.column_85", "a.column_86", "a.column_87", "a.column_88", "a.column_89", "a.column_90", "a.column_91", "a.column_92", "a.column_93", "a.column_94", "a.column_95", "a.column_96", "a.column_97", "a.column_98", "a.column_99", "a.column_100", "a.column_101", "a.column_102", "a.column_103", "a.column_104", "a.column_105", "a.column_106", "a.column_107", "a.column_108", "a.column_109", "a.column_110", "a.column_111", "a.column_112", "a.column_113", "a.column_114", "a.column_115", "a.column_116", "a.column_117", "a.column_118", "a.column_119", "a.column_120", "a.column_121", "a.column_122", "a.column_123", "a.column_124", "a.column_125", "a.column_126", "a.column_127", "a.column_128", "a.column_129", "a.column_130", "a.column_131", "a.column_132", "a.column_133", "a.column_134", "a.column_135", "a.column_136", "a.column_137", "a.column_138", "a.column_139", "a.column_140", "a.column_141", "a.column_142", "a.column_143", "a.column_144", "a.column_145", "a.column_146", "a.column_147", "a.column_148", "a.column_149", "a.column_150", "a.column_151", "a.column_152", "a.column_153", "a.column_154", "a.column_155", "a.column_156", "a.column_157", "a.column_158", "a.column_159", "a.column_160", "a.column_161", "a.column_162", "a.column_163", "a.column_164", "a.column_165", "a.column_166", "a.column_167", "a.column_168", "a.column_169", "a.column_170", "a.column_171", "a.column_172", "a.column_173", "a.column_174", "a.column_175", "a.column_176", "a.column_177", "a.column_178", "a.column_179", "a.column_180", "a.column_181", "a.column_182", "a.column_183", "a.column_184", "a.column_185", "a.column_186", "a.column_187", "a.column_188", "a.column_189", "a.column_190", "a.column_191", "a.column_192", "a.column_193", "a.column_194", "a.column_195", "a.column_196", "a.column_197", "a.column_198", "a.column_199", "a.column_200", "b.column_1", "b.column_2", "b.column_3", "b.column_4", "b.column_5", "b.column_6", "b.column_7", "b.column_8", "b.column_9", "b.column_10", "b.column_11", "b.column_12", "b.column_13", "b.column_14", "b.column_15", "b.column_16", "b.column_17", "b.column_18", "b.column_19", "b.column_20", "b.column_21", "b.column_22", "b.column_23", "b.column_24", "b.column_25", "b.column_26", "b.column_27", "b.column_28", "b.column_29", "b.column_30", "b.column_31", "b.column_32", "b.column_33", "b.column_34", "b.column_35", "b.column_36", "b.column_37", "b.column_38", "b.column_39", "b.column_40", "b.column_41", "b.column_42", "b.column_43", "b.column_44", "b.column_45", "b.column_46", "b.column_47", "b.column_48", "b.column_49", "b.column_50", "b.column_51", "b.column_52", "b.column_53", "b.column_54", "b.column_55", "b.column_56", "b.column_57", "b.column_58", "b.column_59", "b.column_60", "b.column_61", "b.column_62", "b.column_63", "b.column_64", "b.column_65", "b.column_66", "b.column_67", "b.column_68", "b.column_69", "b.column_70", "b.column_71", "b.column_72", "b.column_73", "b.column_74", "b.column_75", "b.column_76", "b.column_77", "b.column_78", "b.column_79", "b.column_80", "b.column_81", "b.column_82", "b.column_83", "b.column_84", "b.column_85", "b.column_86", "b.column_87", "b.column_88", "b.column_89", "b.column_90", "b.column_91", "b.column_92", "b.column_93", "b.column_94", "b.column_95", "b.column_96", "b.column_97", "b.column_98", "b.column_99", "b.column_100", "b.column_101", "b.column_102", "b.column_103", "b.column_104", "b.column_105", "b.column_106", "b.column_107", "b.column_108", "b.column_109", "b.column_110", "b.column_111", "b.column_112", "b.column_113", "b.column_114", "b.column_115", "b.column_116", "b.column_117", "b.column_118", "b.column_119", "b.column_120", "b.column_121", "b.column_122", "b.column_123", "b.column_124", "b.column_125", "b.column_126", "b.column_127", "b.column_128", "b.column_129", "b.column_130", "b.column_131", "b.column_132", "b.column_133", "b.column_134", "b.column_135", "b.column_136", "b.column_137", "b.column_138", "b.column_139", "b.column_140", "b.column_141", "b.column_142", "b.column_143", "b.column_144", "b.column_145", "b.column_146", "b.column_147", "b.column_148", "b.column_149", "b.column_150", "b.column_151", "b.column_152", "b.column_153", "b.column_154", "b.column_155", "b.column_156", "b.column_157", "b.column_158", "b.column_159", "b.column_160", "b.column_161", "b.column_162", "b.column_163", "b.column_164", "b.column_165", "b.column_166", "b.column_167", "b.column_168", "b.column_169", "b.column_170", "b.column_171", "b.column_172", "b.column_173", "b.column_174", "b.column_175", "b.column_176", "b.column_177", "b.column_178", "b.column_179", "b.column_180", "b.column_181", "b.column_182", "b.column_183", "b.column_184", "b.column_185", "b.column_186", "b.column_187", "b.column_188", "b.column_189", "b.column_190", "b.column_191", "b.column_192", "b.column_193", "b.column_194", "b.column_195", "b.column_196", "b.column_197", "b.column_198", "b.column_199", "b.column_200"],
+      "Inner Unique": false,
+      "Join Filter": "(a.column_2 = b.column_1)",
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "wide_table",
+          "Schema": "shop",
+          "Alias": "a",
+          "Startup Cost": 0.00,
+          "Total Cost": 0.00,
+          "Plan Rows": 1,
+          "Plan Width": 800,
+          "Output": ["a.column_1", "a.column_2", "a.column_3", "a.column_4", "a.column_5", "a.column_6", "a.column_7", "a.column_8", "a.column_9", "a.column_10", "a.column_11", "a.column_12", "a.column_13", "a.column_14", "a.column_15", "a.column_16", "a.column_17", "a.column_18", "a.column_19", "a.column_20", "a.column_21", "a.column_22", "a.column_23", "a.column_24", "a.column_25", "a.column_26", "a.column_27", "a.column_28", "a.column_29", "a.column_30", "a.column_31", "a.column_32", "a.column_33", "a.column_34", "a.column_35", "a.column_36", "a.column_37", "a.column_38", "a.column_39", "a.column_40", "a.column_41", "a.column_42", "a.column_43", "a.column_44", "a.column_45", "a.column_46", "a.column_47", "a.column_48", "a.column_49", "a.column_50", "a.column_51", "a.column_52", "a.column_53", "a.column_54", "a.column_55", "a.column_56", "a.column_57", "a.column_58", "a.column_59", "a.column_60", "a.column_61", "a.column_62", "a.column_63", "a.column_64", "a.column_65", "a.column_66", "a.column_67", "a.column_68", "a.column_69", "a.column_70", "a.column_71", "a.column_72", "a.column_73", "a.column_74", "a.column_75", "a.column_76", "a.column_77", "a.column_78", "a.column_79", "a.column_80", "a.column_81", "a.column_82", "a.column_83", "a.column_84", "a.column_85", "a.column_86", "a.column_87", "a.column_88", "a.column_89", "a.column_90", "a.column_91", "a.column_92", "a.column_93", "a.column_94", "a.column_95", "a.column_96", "a.column_97", "a.column_98", "a.column_99", "a.column_100", "a.column_101", "a.column_102", "a.column_103", "a.column_104", "a.column_105", "a.column_106", "a.column_107", "a.column_108", "a.column_109", "a.column_110", "a.column_111", "a.column_112", "a.column_113", "a.column_114", "a.column_115", "a.column_116", "a.column_117", "a.column_118", "a.column_119", "a.column_120", "a.column_121", "a.column_122", "a.column_123", "a.column_124", "a.column_125", "a.column_126", "a.column_127", "a.column_128", "a.column_129", "a.column_130", "a.column_131", "a.column_132", "a.column_133", "a.column_134", "a.column_135", "a.column_136", "a.column_137", "a.column_138", "a.column_139", "a.column_140", "a.column_141", "a.column_142", "a.column_143", "a.column_144", "a.column_145", "a.column_146", "a.column_147", "a.column_148", "a.column_149", "a.column_150", "a.column_151", "a.column_152", "a.column_153", "a.column_154", "a.column_155", "a.column_156", "a.column_157", "a.column_158", "a.column_159", "a.column_160", "a.column_161", "a.column_162", "a.column_163", "a.column_164", "a.column_165", "a.column_166", "a.column_167", "a.column_168", "a.column_169", "a.column_170", "a.column_171", "a.column_172", "a.column_173", "a.column_174", "a.column_175", "a.column_176", "a.column_177", "a.column_178", "a.column_179", "a.column_180", "a.column_181", "a.column_182", "a.column_183", "a.column_184", "a.column_185", "a.column_186", "a.column_187", "a.column_188", "a.column_189", "a.column_190", "a.column_191", "a.column_192", "a.column_193", "a.column_194", "a.column_195", "a.column_196", "a.column_197", "a.column_198", "a.column_199", "a.column_200"]
+        },
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Inner",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "wide_table",
+          "Schema": "shop",
+          "Alias": "b",
+          "Startup Cost": 0.00,
+          "Total Cost": 0.00,
+          "Plan Rows": 1,
+          "Plan Width": 800,
+          "Output": ["b.column_1", "b.column_2", "b.column_3", "b.column_4", "b.column_5", "b.column_6", "b.column_7", "b.column_8", "b.column_9", "b.column_10", "b.column_11", "b.column_12", "b.column_13", "b.column_14", "b.column_15", "b.column_16", "b.column_17", "b.column_18", "b.column_19", "b.column_20", "b.column_21", "b.column_22", "b.column_23", "b.column_24", "b.column_25", "b.column_26", "b.column_27", "b.column_28", "b.column_29", "b.column_30", "b.column_31", "b.column_32", "b.column_33", "b.column_34", "b.column_35", "b.column_36", "b.column_37", "b.column_38", "b.column_39", "b.column_40", "b.column_41", "b.column_42", "b.column_43", "b.column_44", "b.column_45", "b.column_46", "b.column_47", "b.column_48", "b.column_49", "b.column_50", "b.column_51", "b.column_52", "b.column_53", "b.column_54", "b.column_55", "b.column_56", "b.column_57", "b.column_58", "b.column_59", "b.column_60", "b.column_61", "b.column_62", "b.column_63", "b.column_64", "b.column_65", "b.column_66", "b.column_67", "b.column_68", "b.column_69", "b.column_70", "b.column_71", "b.column_72", "b.column_73", "b.column_74", "b.column_75", "b.column_76", "b.column_77", "b.column_78", "b.column_79", "b.column_80", "b.column_81", "b.column_82", "b.column_83", "b.column_84", "b.column_85", "b.column_86", "b.column_87", "b.column_88", "b.column_89", "b.column_90", "b.column_91", "b.column_92", "b.column_93", "b.column_94", "b.column_95", "b.column_96", "b.column_97", "b.column_98", "b.column_99", "b.column_100", "b.column_101", "b.column_102", "b.column_103", "b.column_104", "b.column_105", "b.column_106", "b.column_107", "b.column_108", "b.column_109", "b.column_110", "b.column_111", "b.column_112", "b.column_113", "b.column_114", "b.column_115", "b.column_116", "b.column_117", "b.column_118", "b.column_119", "b.column_120", "b.column_121", "b.column_122", "b.column_123", "b.column_124", "b.column_125", "b.column_126", "b.column_127", "b.column_128", "b.column_129", "b.column_130", "b.column_131", "b.column_132", "b.column_133", "b.column_134", "b.column_135", "b.column_136", "b.column_137", "b.column_138", "b.column_139", "b.column_140", "b.column_141", "b.column_142", "b.column_143", "b.column_144", "b.column_145", "b.column_146", "b.column_147", "b.column_148", "b.column_149", "b.column_150", "b.column_151", "b.column_152", "b.column_153", "b.column_154", "b.column_155", "b.column_156", "b.column_157", "b.column_158", "b.column_159", "b.column_160", "b.column_161", "b.column_162", "b.column_163", "b.column_164", "b.column_165", "b.column_166", "b.column_167", "b.column_168", "b.column_169", "b.column_170", "b.column_171", "b.column_172", "b.column_173", "b.column_174", "b.column_175", "b.column_176", "b.column_177", "b.column_178", "b.column_179", "b.column_180", "b.column_181", "b.column_182", "b.column_183", "b.column_184", "b.column_185", "b.column_186", "b.column_187", "b.column_188", "b.column_189", "b.column_190", "b.column_191", "b.column_192", "b.column_193", "b.column_194", "b.column_195", "b.column_196", "b.column_197", "b.column_198", "b.column_199", "b.column_200"]
+        }
+      ]
+    }
+  }
+]
+== measured ==
+[
+  {
+    "Plan": {
+      "Node Type": "Nested Loop",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Join Type": "Inner",
+      "Startup Cost": 0.00,
+      "Total Cost": 0.01,
+      "Plan Rows": 1,
+      "Plan Width": 1600,
+      "Actual Startup Time": 0.004,
+      "Actual Total Time": 0.004,
+      "Actual Rows": 0,
+      "Actual Loops": 1,
+      "Output": ["a.column_1", "a.column_2", "a.column_3", "a.column_4", "a.column_5", "a.column_6", "a.column_7", "a.column_8", "a.column_9", "a.column_10", "a.column_11", "a.column_12", "a.column_13", "a.column_14", "a.column_15", "a.column_16", "a.column_17", "a.column_18", "a.column_19", "a.column_20", "a.column_21", "a.column_22", "a.column_23", "a.column_24", "a.column_25", "a.column_26", "a.column_27", "a.column_28", "a.column_29", "a.column_30", "a.column_31", "a.column_32", "a.column_33", "a.column_34", "a.column_35", "a.column_36", "a.column_37", "a.column_38", "a.column_39", "a.column_40", "a.column_41", "a.column_42", "a.column_43", "a.column_44", "a.column_45", "a.column_46", "a.column_47", "a.column_48", "a.column_49", "a.column_50", "a.column_51", "a.column_52", "a.column_53", "a.column_54", "a.column_55", "a.column_56", "a.column_57", "a.column_58", "a.column_59", "a.column_60", "a.column_61", "a.column_62", "a.column_63", "a.column_64", "a.column_65", "a.column_66", "a.column_67", "a.column_68", "a.column_69", "a.column_70", "a.column_71", "a.column_72", "a.column_73", "a.column_74", "a.column_75", "a.column_76", "a.column_77", "a.column_78", "a.column_79", "a.column_80", "a.column_81", "a.column_82", "a.column_83", "a.column_84", "a.column_85", "a.column_86", "a.column_87", "a.column_88", "a.column_89", "a.column_90", "a.column_91", "a.column_92", "a.column_93", "a.column_94", "a.column_95", "a.column_96", "a.column_97", "a.column_98", "a.column_99", "a.column_100", "a.column_101", "a.column_102", "a.column_103", "a.column_104", "a.column_105", "a.column_106", "a.column_107", "a.column_108", "a.column_109", "a.column_110", "a.column_111", "a.column_112", "a.column_113", "a.column_114", "a.column_115", "a.column_116", "a.column_117", "a.column_118", "a.column_119", "a.column_120", "a.column_121", "a.column_122", "a.column_123", "a.column_124", "a.column_125", "a.column_126", "a.column_127", "a.column_128", "a.column_129", "a.column_130", "a.column_131", "a.column_132", "a.column_133", "a.column_134", "a.column_135", "a.column_136", "a.column_137", "a.column_138", "a.column_139", "a.column_140", "a.column_141", "a.column_142", "a.column_143", "a.column_144", "a.column_145", "a.column_146", "a.column_147", "a.column_148", "a.column_149", "a.column_150", "a.column_151", "a.column_152", "a.column_153", "a.column_154", "a.column_155", "a.column_156", "a.column_157", "a.column_158", "a.column_159", "a.column_160", "a.column_161", "a.column_162", "a.column_163", "a.column_164", "a.column_165", "a.column_166", "a.column_167", "a.column_168", "a.column_169", "a.column_170", "a.column_171", "a.column_172", "a.column_173", "a.column_174", "a.column_175", "a.column_176", "a.column_177", "a.column_178", "a.column_179", "a.column_180", "a.column_181", "a.column_182", "a.column_183", "a.column_184", "a.column_185", "a.column_186", "a.column_187", "a.column_188", "a.column_189", "a.column_190", "a.column_191", "a.column_192", "a.column_193", "a.column_194", "a.column_195", "a.column_196", "a.column_197", "a.column_198", "a.column_199", "a.column_200", "b.column_1", "b.column_2", "b.column_3", "b.column_4", "b.column_5", "b.column_6", "b.column_7", "b.column_8", "b.column_9", "b.column_10", "b.column_11", "b.column_12", "b.column_13", "b.column_14", "b.column_15", "b.column_16", "b.column_17", "b.column_18", "b.column_19", "b.column_20", "b.column_21", "b.column_22", "b.column_23", "b.column_24", "b.column_25", "b.column_26", "b.column_27", "b.column_28", "b.column_29", "b.column_30", "b.column_31", "b.column_32", "b.column_33", "b.column_34", "b.column_35", "b.column_36", "b.column_37", "b.column_38", "b.column_39", "b.column_40", "b.column_41", "b.column_42", "b.column_43", "b.column_44", "b.column_45", "b.column_46", "b.column_47", "b.column_48", "b.column_49", "b.column_50", "b.column_51", "b.column_52", "b.column_53", "b.column_54", "b.column_55", "b.column_56", "b.column_57", "b.column_58", "b.column_59", "b.column_60", "b.column_61", "b.column_62", "b.column_63", "b.column_64", "b.column_65", "b.column_66", "b.column_67", "b.column_68", "b.column_69", "b.column_70", "b.column_71", "b.column_72", "b.column_73", "b.column_74", "b.column_75", "b.column_76", "b.column_77", "b.column_78", "b.column_79", "b.column_80", "b.column_81", "b.column_82", "b.column_83", "b.column_84", "b.column_85", "b.column_86", "b.column_87", "b.column_88", "b.column_89", "b.column_90", "b.column_91", "b.column_92", "b.column_93", "b.column_94", "b.column_95", "b.column_96", "b.column_97", "b.column_98", "b.column_99", "b.column_100", "b.column_101", "b.column_102", "b.column_103", "b.column_104", "b.column_105", "b.column_106", "b.column_107", "b.column_108", "b.column_109", "b.column_110", "b.column_111", "b.column_112", "b.column_113", "b.column_114", "b.column_115", "b.column_116", "b.column_117", "b.column_118", "b.column_119", "b.column_120", "b.column_121", "b.column_122", "b.column_123", "b.column_124", "b.column_125", "b.column_126", "b.column_127", "b.column_128", "b.column_129", "b.column_130", "b.column_131", "b.column_132", "b.column_133", "b.column_134", "b.column_135", "b.column_136", "b.column_137", "b.column_138", "b.column_139", "b.column_140", "b.column_141", "b.column_142", "b.column_143", "b.column_144", "b.column_145", "b.column_146", "b.column_147", "b.column_148", "b.column_149", "b.column_150", "b.column_151", "b.column_152", "b.column_153", "b.column_154", "b.column_155", "b.column_156", "b.column_157", "b.column_158", "b.column_159", "b.column_160", "b.column_161", "b.column_162", "b.column_163", "b.column_164", "b.column_165", "b.column_166", "b.column_167", "b.column_168", "b.column_169", "b.column_170", "b.column_171", "b.column_172", "b.column_173", "b.column_174", "b.column_175", "b.column_176", "b.column_177", "b.column_178", "b.column_179", "b.column_180", "b.column_181", "b.column_182", "b.column_183", "b.column_184", "b.column_185", "b.column_186", "b.column_187", "b.column_188", "b.column_189", "b.column_190", "b.column_191", "b.column_192", "b.column_193", "b.column_194", "b.column_195", "b.column_196", "b.column_197", "b.column_198", "b.column_199", "b.column_200"],
+      "Inner Unique": false,
+      "Join Filter": "(a.column_2 = b.column_1)",
+      "Rows Removed by Join Filter": 0,
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "wide_table",
+          "Schema": "shop",
+          "Alias": "a",
+          "Startup Cost": 0.00,
+          "Total Cost": 0.00,
+          "Plan Rows": 1,
+          "Plan Width": 800,
+          "Actual Startup Time": 0.003,
+          "Actual Total Time": 0.003,
+          "Actual Rows": 0,
+          "Actual Loops": 1,
+          "Output": ["a.column_1", "a.column_2", "a.column_3", "a.column_4", "a.column_5", "a.column_6", "a.column_7", "a.column_8", "a.column_9", "a.column_10", "a.column_11", "a.column_12", "a.column_13", "a.column_14", "a.column_15", "a.column_16", "a.column_17", "a.column_18", "a.column_19", "a.column_20", "a.column_21", "a.column_22", "a.column_23", "a.column_24", "a.column_25", "a.column_26", "a.column_27", "a.column_28", "a.column_29", "a.column_30", "a.column_31", "a.column_32", "a.column_33", "a.column_34", "a.column_35", "a.column_36", "a.column_37", "a.column_38", "a.column_39", "a.column_40", "a.column_41", "a.column_42", "a.column_43", "a.column_44", "a.column_45", "a.column_46", "a.column_47", "a.column_48", "a.column_49", "a.column_50", "a.column_51", "a.column_52", "a.column_53", "a.column_54", "a.column_55", "a.column_56", "a.column_57", "a.column_58", "a.column_59", "a.column_60", "a.column_61", "a.column_62", "a.column_63", "a.column_64", "a.column_65", "a.column_66", "a.column_67", "a.column_68", "a.column_69", "a.column_70", "a.column_71", "a.column_72", "a.column_73", "a.column_74", "a.column_75", "a.column_76", "a.column_77", "a.column_78", "a.column_79", "a.column_80", "a.column_81", "a.column_82", "a.column_83", "a.column_84", "a.column_85", "a.column_86", "a.column_87", "a.column_88", "a.column_89", "a.column_90", "a.column_91", "a.column_92", "a.column_93", "a.column_94", "a.column_95", "a.column_96", "a.column_97", "a.column_98", "a.column_99", "a.column_100", "a.column_101", "a.column_102", "a.column_103", "a.column_104", "a.column_105", "a.column_106", "a.column_107", "a.column_108", "a.column_109", "a.column_110", "a.column_111", "a.column_112", "a.column_113", "a.column_114", "a.column_115", "a.column_116", "a.column_117", "a.column_118", "a.column_119", "a.column_120", "a.column_121", "a.column_122", "a.column_123", "a.column_124", "a.column_125", "a.column_126", "a.column_127", "a.column_128", "a.column_129", "a.column_130", "a.column_131", "a.column_132", "a.column_133", "a.column_134", "a.column_135", "a.column_136", "a.column_137", "a.column_138", "a.column_139", "a.column_140", "a.column_141", "a.column_142", "a.column_143", "a.column_144", "a.column_145", "a.column_146", "a.column_147", "a.column_148", "a.column_149", "a.column_150", "a.column_151", "a.column_152", "a.column_153", "a.column_154", "a.column_155", "a.column_156", "a.column_157", "a.column_158", "a.column_159", "a.column_160", "a.column_161", "a.column_162", "a.column_163", "a.column_164", "a.column_165", "a.column_166", "a.column_167", "a.column_168", "a.column_169", "a.column_170", "a.column_171", "a.column_172", "a.column_173", "a.column_174", "a.column_175", "a.column_176", "a.column_177", "a.column_178", "a.column_179", "a.column_180", "a.column_181", "a.column_182", "a.column_183", "a.column_184", "a.column_185", "a.column_186", "a.column_187", "a.column_188", "a.column_189", "a.column_190", "a.column_191", "a.column_192", "a.column_193", "a.column_194", "a.column_195", "a.column_196", "a.column_197", "a.column_198", "a.column_199", "a.column_200"],
+          "Shared Hit Blocks": 0,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0
+        },
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Inner",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "wide_table",
+          "Schema": "shop",
+          "Alias": "b",
+          "Startup Cost": 0.00,
+          "Total Cost": 0.00,
+          "Plan Rows": 1,
+          "Plan Width": 800,
+          "Actual Startup Time": 0.000,
+          "Actual Total Time": 0.000,
+          "Actual Rows": 0,
+          "Actual Loops": 0,
+          "Output": ["b.column_1", "b.column_2", "b.column_3", "b.column_4", "b.column_5", "b.column_6", "b.column_7", "b.column_8", "b.column_9", "b.column_10", "b.column_11", "b.column_12", "b.column_13", "b.column_14", "b.column_15", "b.column_16", "b.column_17", "b.column_18", "b.column_19", "b.column_20", "b.column_21", "b.column_22", "b.column_23", "b.column_24", "b.column_25", "b.column_26", "b.column_27", "b.column_28", "b.column_29", "b.column_30", "b.column_31", "b.column_32", "b.column_33", "b.column_34", "b.column_35", "b.column_36", "b.column_37", "b.column_38", "b.column_39", "b.column_40", "b.column_41", "b.column_42", "b.column_43", "b.column_44", "b.column_45", "b.column_46", "b.column_47", "b.column_48", "b.column_49", "b.column_50", "b.column_51", "b.column_52", "b.column_53", "b.column_54", "b.column_55", "b.column_56", "b.column_57", "b.column_58", "b.column_59", "b.column_60", "b.column_61", "b.column_62", "b.column_63", "b.column_64", "b.column_65", "b.column_66", "b.column_67", "b.column_68", "b.column_69", "b.column_70", "b.column_71", "b.column_72", "b.column_73", "b.column_74", "b.column_75", "b.column_76", "b.column_77", "b.column_78", "b.column_79", "b.column_80", "b.column_81", "b.column_82", "b.column_83", "b.column_84", "b.column_85", "b.column_86", "b.column_87", "b.column_88", "b.column_89", "b.column_90", "b.column_91", "b.column_92", "b.column_93", "b.column_94", "b.column_95", "b.column_96", "b.column_97", "b.column_98", "b.column_99", "b.column_100", "b.column_101", "b.column_102", "b.column_103", "b.column_104", "b.column_105", "b.column_106", "b.column_107", "b.column_108", "b.column_109", "b.column_110", "b.column_111", "b.column_112", "b.column_113", "b.column_114", "b.column_115", "b.column_116", "b.column_117", "b.column_118", "b.column_119", "b.column_120", "b.column_121", "b.column_122", "b.column_123", "b.column_124", "b.column_125", "b.column_126", "b.column_127", "b.column_128", "b.column_129", "b.column_130", "b.column_131", "b.column_132", "b.column_133", "b.column_134", "b.column_135", "b.column_136", "b.column_137", "b.column_138", "b.column_139", "b.column_140", "b.column_141", "b.column_142", "b.column_143", "b.column_144", "b.column_145", "b.column_146", "b.column_147", "b.column_148", "b.column_149", "b.column_150", "b.column_151", "b.column_152", "b.column_153", "b.column_154", "b.column_155", "b.column_156", "b.column_157", "b.column_158", "b.column_159", "b.column_160", "b.column_161", "b.column_162", "b.column_163", "b.column_164", "b.column_165", "b.column_166", "b.column_167", "b.column_168", "b.column_169", "b.column_170", "b.column_171", "b.column_172", "b.column_173", "b.column_174", "b.column_175", "b.column_176", "b.column_177", "b.column_178", "b.column_179", "b.column_180", "b.column_181", "b.column_182", "b.column_183", "b.column_184", "b.column_185", "b.column_186", "b.column_187", "b.column_188", "b.column_189", "b.column_190", "b.column_191", "b.column_192", "b.column_193", "b.column_194", "b.column_195", "b.column_196", "b.column_197", "b.column_198", "b.column_199", "b.column_200"],
+          "Shared Hit Blocks": 0,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0
+        }
+      ]
+    },
+    "Settings": {
+      "search_path": "shop",
+      "max_parallel_workers_per_gather": "0"
+    },
+    "Planning": {
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.246,
+    "Triggers": [
+    ],
+    "Execution Time": 0.073
+  }
+]

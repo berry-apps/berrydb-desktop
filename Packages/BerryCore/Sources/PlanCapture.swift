@@ -1,18 +1,19 @@
 import BerryDriverKit
 import Foundation
 
-/// The one way to ask a server for a query plan. The editor and the
-/// background analyzer come through here by way of `PlanRouter`, which
-/// chooses the connection; the assistant calls `capturePlan` itself.
+/// The one way to ask a server for a query plan. The callers come through
+/// here by way of `PlanRouter`, which chooses the connection; the assistant
+/// calls `capturePlan` itself only to have a proven read measured, on the
+/// session's read-only connection.
 extension QueryService {
     /// The batches that ask for the plan of `statement`, checked as
     /// `capturePlan` checks them, so that a caller can refuse before it asks
     /// the user anything. Throws `PlanRequestRefused`.
     public static func planSteps(
-        for statement: String, kind: PlanKind = .estimated, on session: Session
+        for statement: String, kind: PlanKind = .estimated, detail: PlanDetail = .text, on session: Session
     ) throws -> PlanSteps {
         guard session.capabilities.explain else { throw PlanRequestRefused.unsupported(kind) }
-        let steps = try session.dialect.planSteps(for: PlanRequest(statement: statement, kind: kind))
+        let steps = try session.dialect.planSteps(for: PlanRequest(statement: statement, kind: kind, detail: detail))
         try PlanText.check(steps, driver: session.config.driver)
         return steps
     }
@@ -49,8 +50,14 @@ extension QueryService {
         guard steps.kind == .estimated || runner != nil else { throw PlanRequestRefused.wouldRunTheStatement }
         try PlanText.check(steps, driver: session.config.driver)
         guard steps.switchesSession else {
-            return try await plan(
+            let answer = try await plan(
                 steps, on: session, via: runner, authorization: authorization, isBackground: isBackground
+            )
+            guard let fallback = steps.fallback, MySQLPlanReader.holdsNoPlan(answer) else { return answer }
+            // An approval covers one text, so the gate looks at this one anew.
+            return try await capturePlan(
+                PlanSteps(plan: fallback, format: steps.format, kind: steps.kind), on: session, via: runner,
+                isBackground: isBackground
             )
         }
         guard runner == nil, let connection = session.connection as? any PlanCapturing else {

@@ -89,6 +89,19 @@ struct DiagramPainterTests {
         #expect(down == [palette.canvas, palette.line])
     }
 
+    /// The card of a group has nothing below its header.
+    @Test func aHeaderAloneHasFourRoundCorners() throws {
+        let ref = TableRef(name: "billing_*")
+        let model = DiagramModel(tables: [DiagramTable(id: .init(ref), ref: ref, state: .group)], relationships: [])
+        let scene = DiagramScene(try DiagramLayout.arrange(model, measuring: FixedWidthText()), of: model, measuring: FixedWidthText())
+        let card = try #require(scene.cards.first).frame
+        let pixels = Pixels(context: try WindowPicture(scene, size: scene.size, zoom: 1).context)
+        for x in [card.minX * 2, card.maxX * 2 - 1] {
+            for y in [card.minY * 2, card.maxY * 2 - 1] { #expect(pixels[Int(x), Int(y)] == DiagramPalette.light.canvas) }
+        }
+        #expect(pixels[Int(card.midX * 2), Int(card.maxY * 2 - 6)] == DiagramPalette.light.header)
+    }
+
     /// A view draws only what has to be drawn again. That part has to look
     /// as it does in the whole.
     @Test(arguments: [0.3, 0.5, 1] as [CGFloat])
@@ -162,6 +175,22 @@ struct DiagramPainterTests {
         let contrast = DiagramPalette.light.withIncreasedContrast
         let strong = try pixels(selected, contrast)
         #expect(try strong("e") == pixels(DiagramAids(), contrast)("e"))
+    }
+
+    /// It is there to be clicked, which a picture cannot.
+    @Test func theMarkOfAKeyWithoutALineIsOnTheScreenOnly() throws {
+        let sample = DiagramSample.chain
+        let scene = try DiagramSample("without a", details: sample.details.filter { $0.ref.name != "a" }, constraints: sample.constraints).scene()
+        let end = try #require(scene.cards.lazy.compactMap { scene.openEnds(of: $0.id).first }.first)
+        func isMarked(_ aids: DiagramAids?, zoom: CGFloat = 1) throws -> Bool {
+            let size = CGSize(width: (scene.size.width + 60) * zoom, height: (scene.size.height + 60) * zoom)
+            let pixels = Pixels(context: try WindowPicture(scene, size: size, zoom: zoom, aids: aids).context)
+            func place(_ x: CGFloat, _ y: CGFloat) -> (Int, Int) { (Int((x + 30) * 2 * zoom), Int((y + 30) * 2 * zoom)) }
+            let (left, top) = place(end.area.minX, end.area.minY), (right, bottom) = place(end.area.maxX - 1, end.area.maxY)
+            return (left..<right).contains { x in (top..<bottom).contains { pixels[x, $0] != DiagramPalette.light.canvas } }
+        }
+        #expect(try isMarked(DiagramAids()) && !isMarked(nil))
+        #expect(try isMarked(DiagramAids(), zoom: 0.5) && !isMarked(DiagramAids(), zoom: 0.3))
     }
 
     @Test func aPictureSaysNothingOfFolding() throws {

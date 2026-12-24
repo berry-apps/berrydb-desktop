@@ -1,3 +1,4 @@
+import BerryDriverKit
 import Foundation
 
 /// `Bundle.module`'s generated accessor traps if it can't find this
@@ -27,6 +28,19 @@ public enum DataSourceError: Error, Sendable {
     case unsupported(String)
 }
 
+extension DataSourceError {
+    /// The same failure, from the parts of BerryDriverKit that the drivers
+    /// of both families share.
+    public init(_ error: DriverError) {
+        self = switch error {
+        case .connectionLost(let detail): .connectionLost(detail)
+        case .connectionFailed(let detail): .connectionFailed(detail)
+        case .cancelled: .cancelled
+        default: .queryFailed(error.detail)
+        }
+    }
+}
+
 extension DataSourceError: LocalizedError {
     public var errorDescription: String? {
         switch self {
@@ -42,6 +56,31 @@ extension DataSourceError: LocalizedError {
             return String(localized: "Not connected", bundle: dataSourceKitModuleBundle)
         case .unsupported(let detail):
             return String(localized: "Unsupported: \(detail)", bundle: dataSourceKitModuleBundle)
+        }
+    }
+}
+
+/// Why a server answered with only some of the documents. A result on screen
+/// keeps them and says so; what has to be complete, such as a backup, throws
+/// this.
+public enum MissingResults: Error, Sendable, Equatable {
+    case shards(failed: Int, total: Int, reason: String?)
+    /// The time limit is the server's, not the app's.
+    case timedOut
+}
+
+extension MissingResults: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .shards(let failed, let total, let reason):
+            let message = String(
+                localized: "Results are missing: \(failed) of \(total) shards did not answer.", bundle: dataSourceKitModuleBundle
+            )
+            return [message, reason].compactMap(\.self).joined(separator: " ")
+        case .timedOut:
+            return String(
+                localized: "Results are missing: the search reached the server's time limit.", bundle: dataSourceKitModuleBundle
+            )
         }
     }
 }

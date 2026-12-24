@@ -15,10 +15,24 @@ extension DiagramScene {
 
         let names = Dictionary(grouping: tables.values, by: \.ref.name.spelledOut)
 
+        // A line starts at the first column of its key, which leaves no room
+        // for the mark there. A key that shares this column has it at the next.
+        var drawn: [DiagramNodeID: Set<String>] = [:]
+        for key in layout.routes.compactMap({ relationships[$0.id] }) {
+            if let column = key.constraint.pairs.first?.column { drawn[key.child, default: []].insert(column.spelledOut) }
+        }
+        var open: [DiagramNodeID: [String: [String]]] = [:]
+        for key in model.relationships where tables[key.parent] == nil && key.constraint.isTargetKnown {
+            let columns = key.constraint.pairs.map(\.column.spelledOut)
+            if let column = columns.first(where: { drawn[key.child]?.contains($0) != true }) {
+                open[key.child, default: [:]][column, default: []].append(key.id)
+            }
+        }
+
         cards = layout.cards.compactMap { card in
             tables[card.id].map { table in
                 Card(
-                    card, table, isRoot: card.id == root,
+                    card, table, open: open[card.id] ?? [:], isRoot: card.id == root,
                     group: schemas.count > 1 ? schemas.firstIndex(of: (table.ref.database ?? "").spelledOut) : nil,
                     isNameShared: (names[table.ref.name.spelledOut] ?? []).count > 1, labels: labels, measuring: measuring
                 )
@@ -57,8 +71,9 @@ extension DiagramScene {
 }
 
 extension DiagramScene.Card {
+    /// - Parameter open: the keys with a mark, by the column it is beside.
     fileprivate init(
-        _ card: DiagramLayoutResult.Card, _ table: DiagramTable, isRoot: Bool, group: Int?, isNameShared: Bool,
+        _ card: DiagramLayoutResult.Card, _ table: DiagramTable, open: [String: [String]], isRoot: Bool, group: Int?, isNameShared: Bool,
         labels: DiagramLabels, measuring: some DiagramTextMeasuring
     ) {
         let margin = CGFloat(CardShape.margin), rowHeight = CGFloat(CardShape.rowHeight)
@@ -103,11 +118,16 @@ extension DiagramScene.Card {
             )
         }
 
+        openEnds = rows.compactMap { row in
+            open[row.name.string.spelledOut].map { .init(middle: row.name.middle, keys: $0.sorted()) }
+        }
+
         let note: String? = switch table.state {
         case .loading: labels.readingColumns
         case .noAccess: labels.noPermission
         case .missing: labels.noLongerExists
         case .failed(let reason): reason
+        case .group: nil
         case .loaded:
             if card.isExpanded { labels.fewerColumns } else {
                 card.hiddenColumnCount > 0 ? labels.moreColumns(card.hiddenColumnCount) : nil

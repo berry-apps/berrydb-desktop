@@ -95,7 +95,8 @@ private struct Drawing {
 
     private func drawCards(_ cards: [Int], _ names: [(card: Int, label: NameLabel)], withTitle: Bool = true) {
         var ink = Ink()
-        for index in cards where scene.cards[index].frame.intersects(clip) { draw(scene.cards[index], &ink) }
+        let near = clip.insetBy(dx: -DiagramScene.OpenEnd.width, dy: 0)
+        for index in cards where scene.cards[index].frame.intersects(near) { draw(scene.cards[index], &ink) }
         if withTitle, let title = scene.gridTitle, closeness != .names { write(title, palette.secondaryText, &ink) }
         context.setFillColor(palette.bar.cgColor)
         fill(ink.bars)
@@ -290,7 +291,9 @@ private struct Drawing {
         let header = card.isRoot ? palette.rootHeader : palette.header(ofGroup: card.group)
 
         let borderColor = isSelected ? palette.accent : card.isRoot ? palette.rootHeader : palette.border
-        let fillColor = closeness == .names ? header : palette.card
+        // The card of a group has nothing below its header.
+        let isHeader = closeness == .names || card.frame.height <= card.headerHeight
+        let fillColor = isHeader ? header : palette.card
         if radius == 0 {
             context.setFillColor(borderColor.cgColor)
             fill([frame])
@@ -302,7 +305,7 @@ private struct Drawing {
             context.fillPath()
         }
 
-        if closeness != .names {
+        if !isHeader {
             fillTop(of: frame, height: bottom - frame.minY, header)
             if !card.isRoot {
                 context.setFillColor(palette.border.cgColor)
@@ -328,6 +331,11 @@ private struct Drawing {
         for row in highlight.rows[card.id] ?? [] { light(card.rows[row], of: card) }
         writeHeader(of: card, &ink)
         for row in card.rows where row.name.middle + 11 > clip.minY && row.name.middle - 11 < clip.maxY { draw(row, &ink) }
+        // There is nothing to click on a picture.
+        for end in card.openEnds where aids != nil {
+            KeySymbols.addPlus(to: context, at: grid.middle(CGPoint(x: card.frame.minX, y: end.middle), width: 0))
+            strokeSymbol()
+        }
         // A picture says how many columns are left out, and not how to fold.
         guard let footnote = card.footnote, aids != nil || card.columnsToggle != .fewer else { return }
         guard closeness == .everything else { return addBar(for: footnote, &ink) }
@@ -438,7 +446,7 @@ private struct Drawing {
         context.fillPath()
     }
 
-    private func strokeSymbol() {
+    func strokeSymbol() {
         context.setLineWidth(1.25)
         context.setStrokeColor(palette.secondaryText.cgColor)
         context.strokePath()
@@ -517,7 +525,7 @@ private struct Drawing {
 
 /// What a legend explains.
 public enum DiagramSymbol: CaseIterable, Sendable {
-    case primaryKey, foreignKey, primaryAndForeignKey, exactlyOne, zeroOrOne, zeroOrMany, notEnforced
+    case primaryKey, foreignKey, primaryAndForeignKey, exactlyOne, zeroOrOne, zeroOrMany, notEnforced, missingTable
 }
 
 extension DiagramPainter {
@@ -554,6 +562,9 @@ extension DiagramPainter {
         case .zeroOrOne: drawing.drawLineEnd(line(.parent(.zeroOrOne)))
         case .zeroOrMany: drawing.drawLineEnd(line(.child(.zeroOrMany)))
         case .notEnforced: drawing.drawLineEnd(line(nil, strikes: [CGPoint(x: Self.symbolSize.width / 2, y: middle)]))
+        case .missingTable:
+            KeySymbols.addPlus(to: context, at: CGPoint(x: 31, y: middle))
+            drawing.strokeSymbol()
         }
     }
 }

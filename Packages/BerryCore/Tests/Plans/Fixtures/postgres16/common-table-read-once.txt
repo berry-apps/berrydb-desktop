@@ -1,0 +1,125 @@
+PostgreSQL 16.16
+WITH noted AS MATERIALIZED (SELECT * FROM orders WHERE note LIKE '%7f7%')
+SELECT * FROM noted WHERE product_id < 10
+== estimated ==
+[
+  {
+    "Plan": {
+      "Node Type": "CTE Scan",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "CTE Name": "noted",
+      "Alias": "noted",
+      "Startup Cost": 3327.43,
+      "Total Cost": 3375.08,
+      "Plan Rows": 706,
+      "Plan Width": 92,
+      "Output": ["noted.id", "noted.customer_id", "noted.product_id", "noted.status", "noted.total", "noted.note"],
+      "Filter": "(noted.product_id < 10)",
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "InitPlan",
+          "Subplan Name": "CTE noted",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "orders",
+          "Schema": "shop",
+          "Alias": "orders",
+          "Startup Cost": 0.00,
+          "Total Cost": 3327.43,
+          "Plan Rows": 2118,
+          "Plan Width": 120,
+          "Output": ["orders.id", "orders.customer_id", "orders.product_id", "orders.status", "orders.total", "orders.note"],
+          "Filter": "(orders.note ~~ '%7f7%'::text)"
+        }
+      ]
+    }
+  }
+]
+== measured ==
+[
+  {
+    "Plan": {
+      "Node Type": "CTE Scan",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "CTE Name": "noted",
+      "Alias": "noted",
+      "Startup Cost": 3327.43,
+      "Total Cost": 3375.08,
+      "Plan Rows": 706,
+      "Plan Width": 92,
+      "Actual Startup Time": 0.046,
+      "Actual Total Time": 22.553,
+      "Actual Rows": 62,
+      "Actual Loops": 1,
+      "Output": ["noted.id", "noted.customer_id", "noted.product_id", "noted.status", "noted.total", "noted.note"],
+      "Filter": "(noted.product_id < 10)",
+      "Rows Removed by Filter": 2236,
+      "Shared Hit Blocks": 2017,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "InitPlan",
+          "Subplan Name": "CTE noted",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "orders",
+          "Schema": "shop",
+          "Alias": "orders",
+          "Startup Cost": 0.00,
+          "Total Cost": 3327.43,
+          "Plan Rows": 2118,
+          "Plan Width": 120,
+          "Actual Startup Time": 0.043,
+          "Actual Total Time": 22.227,
+          "Actual Rows": 2298,
+          "Actual Loops": 1,
+          "Output": ["orders.id", "orders.customer_id", "orders.product_id", "orders.status", "orders.total", "orders.note"],
+          "Filter": "(orders.note ~~ '%7f7%'::text)",
+          "Rows Removed by Filter": 97702,
+          "Shared Hit Blocks": 2017,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0
+        }
+      ]
+    },
+    "Settings": {
+      "search_path": "shop",
+      "max_parallel_workers_per_gather": "0"
+    },
+    "Planning": {
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.047,
+    "Triggers": [
+    ],
+    "Execution Time": 22.631
+  }
+]

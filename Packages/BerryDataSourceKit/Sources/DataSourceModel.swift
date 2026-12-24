@@ -50,11 +50,16 @@ public struct DataSourceStats: Sendable {
     /// Opaque continuation for `.qdrantScroll`-style sequential paging —
     /// nil when the result set is exhausted.
     public let nextPageToken: String?
+    /// Why the server left out documents that belong to the answer.
+    public let missing: MissingResults?
 
-    public init(itemsReturned: Int, duration: Duration, nextPageToken: String? = nil) {
+    public init(
+        itemsReturned: Int, duration: Duration, nextPageToken: String? = nil, missing: MissingResults? = nil
+    ) {
         self.itemsReturned = itemsReturned
         self.duration = duration
         self.nextPageToken = nextPageToken
+        self.missing = missing
     }
 }
 

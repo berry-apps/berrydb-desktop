@@ -95,7 +95,7 @@ jobs:
         # for --force-resolved-versions on this toolchain.
         #
         # scripts/run-test-suite.sh runs the suite as ci.yml does. Its header
-        # says why BerryMCPStdioTests runs in a second process. A hang is
+        # says why the tests run in several processes. A hang is
         # sampled and fails the step within minutes: two release dry runs
         # stopped writing output 40 s into the tests and were cancelled at
         # the 90-minute job timeout with no stack to show why.

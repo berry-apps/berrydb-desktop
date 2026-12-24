@@ -5,10 +5,10 @@ import Foundation
 /// own, so that a plan neither waits for the user's statements, nor runs in
 /// the user's transaction, nor is ended by a cancel meant for them.
 ///
-/// `capture` is the entry for a plan that the user asks for. Two others make
+/// `capture` is the entry for a plan that the user asks for. The others make
 /// a plan on a connection of its own or not at all: `captureInBackground` for
-/// a plan nobody asked for, and `captureAside` for the plan stored with a run
-/// that has ended. Where a plan is made depends on
+/// a plan nobody asked for, `captureAside` for the plan stored with a run
+/// that has ended, and `captureForAssistant`. Where a plan is made depends on
 /// what the session's own connection holds, which is read from
 /// `SessionStateTracker` and from the connection's last announcements.
 /// Nothing is sent to that connection to find out.
@@ -37,10 +37,8 @@ public struct PlanRouter: Sendable {
     /// How long a plan on the read-only connection may take. The user can
     /// stop it earlier; the bound ends one that nobody waits for any longer.
     ///
-    /// Only PostgreSQL ends a plan at the bound. The MySQL driver sets a time
-    /// limit on a SELECT but not on an EXPLAIN, although MySQL and MariaDB
-    /// can run a subquery to plan the statement around it, and SQLite has no
-    /// time limit.
+    /// PostgreSQL and MariaDB end a plan at the bound, and MySQL the plan of
+    /// a SELECT. SQLite has no time limit.
     static let timeout: Duration = .seconds(60)
     /// The same for a plan nobody asked for. It is made on the connection
     /// that Explain in the editor uses, which can wait behind it, and nobody
@@ -104,6 +102,44 @@ public struct PlanRouter: Sendable {
             }
         }
         return try await QueryService.capturePlan(steps, on: session, authorization: authorization)
+    }
+
+    /// The plan the assistant asks for. The session's own connection never
+    /// makes it, except on SQL Server, where `capture` decides: that server
+    /// runs nothing while a session answers with plans.
+    ///
+    /// An open transaction does not keep the plan from being made on the
+    /// other connection, which does not see its uncommitted changes. Anything
+    /// else that connection reads differently refuses the plan, since a name
+    /// can mean another table there. Throws `SidePlanRefused` then, and
+    /// `PlanRefusedOnSessionState` as `capture` does.
+    public func captureForAssistant(
+        _ steps: PlanSteps, on session: Session, authorization: WriteAuthorization? = nil
+    ) async throws -> RawPlan {
+        guard !steps.switchesSession else {
+            return try await capture(steps, on: session, authorization: authorization)
+        }
+        do {
+            return try await capture(
+                steps, on: session, at: assistantPlace(for: steps, on: session), timeout: Self.timeout,
+                authorization: authorization
+            )
+        } catch {
+            throw Self.asRefusal(error)
+        }
+    }
+
+    /// Whether `captureForAssistant` would turn to the session's own
+    /// connection. Sends nothing, and throws what that would throw before it
+    /// sends anything.
+    public func assistantUsesOwnConnection(for steps: PlanSteps, on session: Session) throws -> Bool {
+        guard !steps.switchesSession else { return try place(for: steps, on: session) == .ownConnection }
+        _ = try assistantPlace(for: steps, on: session)
+        return false
+    }
+
+    private func assistantPlace(for steps: PlanSteps, on session: Session) throws -> SidePlace {
+        try sidePlace(for: steps, on: session, mindingSettings: true, mindingTransaction: false)
     }
 
     /// The plan of a statement that nobody asked for, made on a connection
@@ -270,10 +306,17 @@ public struct PlanRouter: Sendable {
     /// for a reason of the session before one of the statement, and
     /// `PlanRefusedOnSessionState` when SQL Server's session must not be
     /// asked for a plan either. `mindingSettings` refuses also a session
-    /// whose changed settings can change the plan.
-    func sidePlace(for steps: PlanSteps, on session: Session, mindingSettings: Bool) throws -> SidePlace {
+    /// whose changed settings can change the plan. Without
+    /// `mindingTransaction`, an open transaction or autocommit off alone
+    /// refuses nothing; SQL Server's session is not asked in one either way.
+    func sidePlace(
+        for steps: PlanSteps, on session: Session, mindingSettings: Bool, mindingTransaction: Bool = true
+    ) throws -> SidePlace {
         if steps.switchesSession { return try sidePlaceOfSwitching(session, mindingSettings: mindingSettings) }
-        if tracker.state(for: session.id).isHiddenFromOtherConnections { throw SidePlanRefused.sessionState }
+        let state = tracker.state(for: session.id)
+        if mindingTransaction ? state.isHiddenFromOtherConnections : state.hasSessionLocalState {
+            throw SidePlanRefused.sessionState
+        }
         if mindingSettings, tracker.hasChangedSettings(sessionID: session.id) { throw SidePlanRefused.sessionState }
         let driver = session.config.driver
         if let database = session.requiredDatabase, database != session.config.database {

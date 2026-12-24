@@ -76,6 +76,42 @@ struct DiagramTargetTests {
         #expect(scene.links[keys[0]]?.rows[id("orders")]?.count == 1)
     }
 
+    /// The mark beside the card stands for the key, and there is none for a
+    /// key with a line.
+    @Test func aKeyWithoutALineHasAMarkBesideItsCard() throws {
+        let sample = DiagramSample.sampleDatabase
+        let details = sample.details.filter { $0.ref.name != "customers" }
+        let scene = try scene(DiagramSample("without customers", details: details, constraints: sample.constraints))
+        let ends = scene.openEnds(of: id("orders"))
+        #expect(ends.count == 1)
+        let end = try #require(ends.first)
+        let (card, row) = (try card("orders", in: scene), try place(ofColumn: "customer_id", of: "orders", in: scene))
+        #expect(end.area.maxX == card.frame.minX && end.area.midY == row.y)
+        let place = CGPoint(x: card.frame.minX - 9, y: row.y)
+        #expect(scene.openEnd(at: place, zoom: 1) == end.keys)
+        #expect(scene.target(at: place, zoom: 1) == .keys(end.keys))
+        #expect(scene.openEnd(at: place, zoom: 0.3) == nil)
+        #expect(scene.isOpen(.keys(end.keys), zoom: 1) && !scene.isOpen(.keys(end.keys), zoom: 0.3) && !scene.isOpen(.table(card.id), zoom: 1))
+        #expect(scene.openEnd(at: CGPoint(x: place.x, y: row.y - 22), zoom: 1) == nil)
+        #expect(try DiagramScene(sample.arranged(), of: sample.model, measuring: FixedWidthText()).cards.allSatisfy { $0.openEnds.isEmpty })
+    }
+
+    /// Keys that begin with the same column are common where every table has
+    /// that of its tenant.
+    @Test func aKeyThatSharesItsFirstColumnWithALineIsMarkedAtTheNext() throws {
+        let sample = DiagramSample("tenants", [
+            SampleTable("tenants", ["id*"]),
+            SampleTable("orders", ["id*", "tenant_id", "customer_id"], keys: [
+                .init(columns: ["tenant_id"], parent: "tenants", parentColumns: ["id"], onDelete: nil),
+                .init(columns: ["tenant_id", "customer_id"], parent: "customers", parentColumns: ["tenant_id", "id"], onDelete: nil),
+            ]),
+        ])
+        let scene = try scene(sample)
+        let ends = scene.openEnds(of: id("orders"))
+        #expect(ends.map(\.keys) == [[DiagramRelationship.id(of: sample.constraints[1])]])
+        #expect(ends.first?.area.midY == (try place(ofColumn: "customer_id", of: "orders", in: scene)).y)
+    }
+
     @Test func onlyALineThatCanBeReadOpensACard() throws {
         for (content, isExpanded) in [(CardContent(), false), (CardContent(expanded: [id("hub")]), true)] {
             let scene = try scene(.hub(children: 2), content)

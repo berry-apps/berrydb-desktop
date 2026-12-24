@@ -18,7 +18,7 @@ struct DiagramKeyboardTests {
         omitted: Int = 0
     ) throws -> DiagramDrawing {
         var reading = DiagramReading(root: id(root), model: DiagramModel(details: tables, constraints: keys))
-        reading.omittedTableCount = omitted
+        reading.omittedTables = (0..<omitted).map { TableRef(database: "public", name: "more_\($0)") }
         return try DiagramDrawing(reading)
     }
 
@@ -68,7 +68,7 @@ struct DiagramKeyboardTests {
         for drawing in [try Self.drawing(), try Self.hub(children: 40)] {
             let canvas = Canvas(drawing)
             try canvas.press(.downArrow)
-            #expect(canvas.selected == .table(drawing.root))
+            #expect(canvas.selected == .table(drawing.root!))
             var passed: Set<DiagramNodeID> = []
             for key in [NSEvent.SpecialKey.upArrow, .downArrow] {
                 for _ in drawing.cards {
@@ -102,7 +102,7 @@ struct DiagramKeyboardTests {
     @Test func theCardOfTablesLeftOutIsPassed() throws {
         let drawing = try Self.drawing(omitted: 3)
         #expect(drawing.cards.count == drawing.tablesInOrder.count + 1)
-        #expect(!drawing.tablesInOrder.contains(DiagramDrawing.omittedTables))
+        #expect(!drawing.tablesInOrder.contains(DiagramDrawing.omittedCard))
     }
 
     // MARK: Along the keys
@@ -180,6 +180,30 @@ struct DiagramKeyboardTests {
         #expect(opened == [Self.id("orders")])
     }
 
+    /// The root stays: the diagram is about it.
+    @Test func deleteTakesATableOffAndReturnAddsTheOtherEndOfAKey() throws {
+        let canvas = Canvas(try Self.drawing(Server.shopTables.filter { $0.ref.name != "customers" }))
+        var (removed, added) = ([DiagramNodeID](), [DiagramAddition]())
+        canvas.view.onRemove = { removed.append($0) }
+        canvas.view.onAdd = { added.append($0) }
+        canvas.view.select(.table(Self.id("addresses")))
+        for key in [NSEvent.SpecialKey.delete, .deleteForward] { try canvas.press(key) }
+        try canvas.press(.delete, .command)
+        #expect(removed == [Self.id("addresses"), Self.id("addresses")])
+        canvas.view.select(.table(canvas.scroll.canvas.drawing!.root!))
+        try canvas.press(.delete)
+        #expect(removed.count == 2)
+
+        for index in [0, 2] {
+            canvas.view.select(.keys([DiagramRelationship.id(of: Server.shopKeys[index])]))
+            try canvas.press(.carriageReturn)
+        }
+        #expect(added == [.tables([TableRef(database: "public", name: "customers")], nextTo: Self.id("addresses"))])
+        let button = try #require(elements(of: canvas).first { $0.target == .table(Self.id("addresses")) }?.accessibilityChildren() as? [DiagramElement])
+            .first { $0.accessibilityLabel() == "Add customers" }
+        #expect(try #require(button).accessibilityPerformPress() && added.count == 2)
+    }
+
     @Test func theMenuOpensAtWhatIsSelected() throws {
         let drawing = try Self.hub(children: 40)
         let canvas = Canvas(drawing)
@@ -197,7 +221,7 @@ struct DiagramKeyboardTests {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         let loader = DiagramLoader(
-            table: Server.object("hub"), session: Server.hub(children: 12).session(), reader: DiagramReader(connections: Server.connections())
+            .table(Server.object("hub")), session: Server.hub(children: 12).session(), reader: DiagramReader(connections: Server.connections())
         )
         let state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: pasteboard)
         state.load()
@@ -268,7 +292,7 @@ struct DiagramKeyboardTests {
         for zoom in [0.75, 1.5] {
             canvas.scroll.zoom(to: zoom)
             canvas.scroll.pan(by: CGVector(dx: -30, dy: -60))
-            for table in [drawing.root, Self.id("child_7")] {
+            for table in [try #require(drawing.root), Self.id("child_7")] {
                 let card = try #require(elements.first { $0.target == .table(table) })
                 let frame = try #require(drawing.frame(of: table))
                 let shown = canvas.window.convertToScreen(canvas.view.convert(frame, to: nil))

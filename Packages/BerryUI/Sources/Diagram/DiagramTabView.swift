@@ -12,6 +12,7 @@ struct WorkspaceDiagramTab: View {
         DiagramTabView(
             state: state, isProduction: viewModel.isProductionSession, isConnectionLost: viewModel.isConnectionLost
         ) { action, id in
+            if let group = state.group(id) { return viewModel.openDiagram(group) }
             guard let table = viewModel.table(id, on: state) else { return }
             switch action {
             case .openData: viewModel.select(table)
@@ -25,8 +26,8 @@ struct WorkspaceDiagramTab: View {
     }
 }
 
-/// The diagram of a table: a bar with what can be done with it, the canvas,
-/// and a line that says what was read and when.
+/// The diagram of a table or a schema: a bar with what can be done with it,
+/// the canvas, and a line that says what was read and when.
 struct DiagramTabView: View {
     let state: DiagramTabState
     let isProduction: Bool
@@ -42,24 +43,50 @@ struct DiagramTabView: View {
         VStack(spacing: 0) {
             headerBar
             Divider()
-            if let reason = state.reloadFailure {
-                noticeRow(DiagramText.notReloaded(reason), interruption: .failed(reason))
+            if let notice = state.reloadFailure {
+                noticeRow(notice, interruption: .failed(notice))
                 Divider()
             } else if let reading = state.reading,
-               let notice = DiagramText.notice(for: reading, of: state.table.name, on: state.driver) {
+               let notice = DiagramText.notice(for: reading, of: state.subject.name, isGroup: state.subject.isGroup, on: state.driver) {
                 noticeRow(notice, interruption: reading.interruption)
                 Divider()
             }
-            DiagramCanvas(state: state, controls: controls, onReload: canReload ? { state.load() } : nil, onTable: onTable)
-                // Two diagrams of one pane are shown in the same place, and
-                // the second would get the canvas of the first with its
-                // picture and without the keyboard.
-                .id(ObjectIdentifier(state))
-                .overlay { DiagramNoteView(controls: controls) }
+            let tables = state.reading?.tablesToChoose ?? []
+            if tables.isEmpty || state.hasGroups {
+                canvas
+                    .padding(.top, tables.isEmpty ? 0 : 37)
+                    .overlay(alignment: .top) { if !tables.isEmpty { search(tables) } }
+            } else {
+                search(tables)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
             Divider()
             statusBar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func search(_ tables: [TableRef]) -> some View {
+        QuickOpenView(
+            objects: tables.map { SchemaObject(kind: .table, name: $0.name, database: $0.database) }, collections: [],
+            prompt: L("Table name"), listHeight: state.hasGroups ? 320 : .infinity, isCompact: state.hasGroups,
+            onSelect: { if case .object(let table) = $0 { onTable(.openDiagram, DiagramNodeID(DiagramModelBuilder.ref(of: table))) } },
+            onCancel: { state.wantsFocus = state.hasGroups }
+        )
+        .frame(maxWidth: 420)
+        .id(ObjectIdentifier(state))
+    }
+
+    private var canvas: some View {
+        DiagramCanvas(
+            state: state, controls: controls, onReload: canReload ? { state.load() } : nil,
+            onAdd: canReload && state.canChange ? { state.add($0) } : nil, onTable: onTable
+        )
+        // Two diagrams of one pane are shown in the same place, and the
+        // second would get the canvas of the first with its picture and
+        // without the keyboard.
+        .id(ObjectIdentifier(state))
+        .overlay { DiagramNoteView(controls: controls) }
     }
 
     private var canReload: Bool { state.reading != nil && !isConnectionLost }
@@ -71,7 +98,7 @@ struct DiagramTabView: View {
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
             .disabled(!canReload)
             Menu {
-                ForEach(DiagramCopyFormat.allCases, id: \.self) { format in
+                ForEach(state.copyFormats, id: \.self) { format in
                     Button(format.title) { state.copy(as: format) }
                 }
             } label: {
@@ -101,7 +128,7 @@ struct DiagramTabView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             if interruption != nil {
-                Button(L("Try Again")) { state.load() }
+                Button(L("Try Again")) { state.tryAgain() }
                     .disabled(state.isReading)
             }
         }
@@ -144,15 +171,17 @@ struct DiagramTabView: View {
             .help(state.database)
         if state.showsProgress, let progress = state.loader.progress {
             ProgressView().controlSize(.small)
-            Text(verbatim: DiagramText.progress(progress, of: state.table.name))
+            Text(verbatim: DiagramText.progress(progress, of: state.subject.name))
                 .monospacedDigit()
             Button { state.loader.stop() } label: { Image(systemName: "stop.fill") }
                 .buttonStyle(.plain)
                 .help(L("Stop"))
                 .accessibilityLabel(L("Stop"))
         } else if let reading = state.reading {
-            Text(verbatim: DiagramText.tableCount(of: reading))
-                .layoutPriority(1)
+            if reading.interruption == nil || !reading.model.tables.isEmpty {
+                Text(verbatim: DiagramText.tableCount(of: reading))
+                    .layoutPriority(1)
+            }
             Text(verbatim: DiagramText.readAt(reading.readAt, isConnectionLost: isConnectionLost))
                 .foregroundStyle(.secondary)
                 .layoutPriority(1)
@@ -178,16 +207,14 @@ struct DiagramTabView: View {
         HStack(spacing: 6) {
             zoomButton(L("Zoom Out"), "minus.magnifyingglass", "⌘−") { $0.zoomOut() }
             Button { controls.view?.zoomToActualSize() } label: {
-                Text(verbatim: "\(Int((controls.zoom * 100).rounded()))%")
-                    .monospacedDigit()
-                    .frame(minWidth: 34)
+                DiagramZoomText(controls: controls)
             }
             .buttonStyle(.plain)
             .help(Text(L("Actual Size")) + Text(verbatim: "  ⌘0"))
             zoomButton(L("Zoom In"), "plus.magnifyingglass", "⌘+") { $0.zoomIn() }
             zoomButton(L("Zoom to Fit"), "arrow.up.left.and.down.right.magnifyingglass", "⌘9") { $0.zoomToFit() }
         }
-        .disabled(state.drawing == nil)
+        .disabled(state.drawing?.cards.isEmpty != false)
         .fixedSize()
         .layoutPriority(2)
     }
@@ -203,5 +230,17 @@ struct DiagramTabView: View {
         .buttonStyle(.plain)
         .help(Text(verbatim: title + "  " + keys))
         .accessibilityLabel(title)
+    }
+}
+
+/// The only part of the tab that is drawn again with every step of a zoom. The
+/// whole of it has the names of all tables to search.
+private struct DiagramZoomText: View {
+    let controls: DiagramCanvasControls
+
+    var body: some View {
+        Text(verbatim: "\(Int((controls.zoom * 100).rounded()))%")
+            .monospacedDigit()
+            .frame(minWidth: 34)
     }
 }

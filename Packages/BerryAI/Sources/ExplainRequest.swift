@@ -15,8 +15,9 @@ import BerryDriverKit
 /// statement gets the plan the server estimates.
 ///
 /// MySQL can call a stored function in a subquery even for a plain EXPLAIN
-/// (https://dev.mysql.com/doc/refman/8.4/en/derived-tables.html), which runs
-/// on the session's own connection and is not recognised.
+/// (https://dev.mysql.com/doc/refman/8.4/en/derived-tables.html), which is not
+/// recognised. It runs on the connection that makes the plan, never in the
+/// user's transaction.
 struct ExplainRequest: Equatable {
     enum AnalyzeRefusal: Equatable {
         case write
@@ -46,7 +47,7 @@ struct ExplainRequest: Equatable {
         }
     }
 
-    /// What asks for the estimated plan, on the session's own connection.
+    /// What asks for the estimated plan, by way of `PlanRouter`.
     let estimate: PlanSteps
     /// What has the server run the statement and measure it. Nil when that is
     /// not to happen.
@@ -114,6 +115,24 @@ struct ExplainRequest: Equatable {
             case .read, .lockingRead, .unknown: false
             default: true
             }
+        }
+    }
+}
+
+extension SidePlanRefused {
+    /// What the model is told when no plan is made.
+    var toolMessage: String {
+        switch self {
+        case .sessionState:
+            "No plan was made: this session chose a database or schema (USE, search_path), or has temporary tables or "
+                + "changed settings. Plans are made on a separate connection, which could read the statement "
+                + "differently. Explain in the editor can show it."
+        case .statement:
+            "No plan was made: only the session's own connection can plan this statement. "
+                + "Explain in the editor can show it."
+        case .noConnection:
+            "No plan was made: plans are made on a separate connection, and none to this session's database is "
+                + "available. Explain in the editor can show it."
         }
     }
 }

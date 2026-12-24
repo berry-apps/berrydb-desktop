@@ -262,6 +262,9 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// engine with a read-only connection asking for a card instead, so no
     /// automatic run reaches the session's own connection there.
     private let readOnlyRoute: (@MainActor (Session) async -> ReadOnlyRoute)?
+    /// Makes the estimated plans. Without it none is made, so that none ever
+    /// falls back to the session's own connection.
+    private let planRouter: @MainActor () -> PlanRouter?
     public var options: Options
 
  /// local artifact persistence — nil `store`/
@@ -342,6 +345,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         resolveArtifactID: @escaping (String) -> UUID? = { _ in nil },
         linkArtifact: @escaping (String, UUID) -> Void = { _, _ in },
         readOnlyRoute: (@MainActor (Session) async -> ReadOnlyRoute)? = nil,
+        planRouter: @escaping @MainActor () -> PlanRouter? = { nil },
         /// Test-only override for `aiQueryTimeoutSeconds`'s default — a real
         /// 90s wait isn't practical in a test.
         queryTimeoutSeconds: TimeInterval = 90,
@@ -366,6 +370,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         self.directStatementDanger = directStatementDanger
         self.listCollections = listCollections
         self.readOnlyRoute = readOnlyRoute
+        self.planRouter = planRouter
         self.aiQueryTimeoutSeconds = queryTimeoutSeconds
         self.executionDeadlineSeconds = executionDeadlineSeconds
         self.now = now
@@ -912,7 +917,7 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// EXPLAIN the statement under the cursor as a PlanNode tree, and only
     /// that: `ExplainRequest` lets no write run, whatever `analyze` asks for,
     /// and the answer then says why the plan is an estimate. Always asks,
-    /// since even an estimate is work on the user's connection. The card
+    /// since even an estimate is work on the user's server. The card
     /// shows the level of the statement itself, so it names what is being
     /// explained; the write gate has nothing to ask about a text that
     /// `ExplainRequest` allows. Keeps raw columns/rows for the tree parser.
@@ -939,6 +944,16 @@ public final class QueryToolExecutor: AIToolExecutor {
                     + "Explain options before it, EXECUTE parameters other than literals, a backslash before a quote, "
                     + "and on MySQL a function with side effects that planning can call are not accepted."
             )
+        }
+
+        // Before the card, so that nobody approves a plan that cannot be
+        // made. The router looks again after it. What keeps the estimate from
+        // another connection, such as a changed setting, makes a measured
+        // plan there another one too.
+        do {
+            _ = try estimatesOnOwnConnection(request.estimate, of: session)
+        } catch {
+            return .failed((error as? SidePlanRefused)?.toolMessage ?? error.localizedDescription)
         }
 
         let startTime = now()
@@ -995,13 +1010,34 @@ public final class QueryToolExecutor: AIToolExecutor {
                 )
             }
             if let refusal = request.analyzeRefusal { result["analyze_refused"] = refusal.message }
+            if hidesTransaction(from: request, of: session) { result["plan_scope"] = Self.besideTransaction }
             return .ok(Self.json(result))
         } catch is CancellationError {
             return .denied
         } catch {
             guard lease.isValid else { return .denied }
-            return .failed(error.localizedDescription)
+            if let refusal = error as? SidePlanRefused { return .failed(refusal.toolMessage) }
+            // A table created in the transaction is missing where the plan
+            // was asked for.
+            let scope = hidesTransaction(from: request, of: session) ? " The plan is \(Self.besideTransaction)." : ""
+            return .failed(error.localizedDescription + scope)
         }
+    }
+
+    private static let besideTransaction =
+        "made on a separate connection, which does not see uncommitted changes of the session's open transaction"
+
+    /// Whether the plan is made beside a transaction of the session, or with
+    /// autocommit off, where every statement is in one. SQL Server's session
+    /// gives no plan in a transaction.
+    private func hidesTransaction(from request: ExplainRequest, of session: Session) -> Bool {
+        let state = SessionStateTracker.shared.state(for: session.id)
+        return (state.hasOpenTransaction || state.isAutocommitOff) && !request.estimate.switchesSession
+    }
+
+    private func estimatesOnOwnConnection(_ steps: PlanSteps, of session: Session) throws -> Bool {
+        guard let router = planRouter() else { throw SidePlanRefused.noConnection }
+        return try router.assistantUsesOwnConnection(for: steps, on: session)
     }
 
     final class ResultBox: @unchecked Sendable {
@@ -1162,6 +1198,15 @@ public final class QueryToolExecutor: AIToolExecutor {
         )
     }
 
+    /// For a plan on the separate connection. A lock can hold it up, also one
+    /// of the session's own open transaction, which a reconnect would lose.
+    private nonisolated static let sidePlanTimedOut = DriverError.queryFailed(
+        message: "The plan timed out on the separate connection it was asked for on. It may have waited for a lock, "
+            + "which this session's own open transaction can hold. Reconnecting does not help and would lose that "
+            + "transaction.",
+        code: nil
+    )
+
     /// The measured plan over `readOnly`, which is handed back as
     /// `drainReadOnly` does, or the estimated one without it.
     private func drainPlan(
@@ -1198,17 +1243,16 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
 
         let timeoutLabel = effectiveTimeout < 1 && effectiveTimeout > 0 ? String(format: "%.1f", effectiveTimeout) : "\(Int(ceil(effectiveTimeout)))"
-        let ownGate = readOnly == nil ? session.gate : nil
+        let isAside = try readOnly == nil && !estimatesOnOwnConnection(steps, of: session)
+        let ownGate = readOnly == nil && !isAside ? session.gate : nil
+        let router = planRouter()
         let box = try await UnstoppableTimeoutRace.run(
             timeoutSeconds: effectiveTimeout,
-            timeoutError: Self.timedOut(after: timeoutLabel, behind: Self.workBlockingPlan(on: ownGate))
+            timeoutError: isAside
+                ? Self.sidePlanTimedOut
+                : Self.timedOut(after: timeoutLabel, behind: Self.workBlockingPlan(on: ownGate))
         ) {
             guard lease.isValid else { throw CancellationError() }
-            var runner: QueryService.StatementRunner?
-            if let connection = readOnly?.connection {
-                let bound = Duration.seconds(effectiveTimeout)
-                runner = { connection.executeReadOnly($0, timeout: bound) }
-            }
             // The gate is asked about the text that is sent, and has nothing
             // to ask about a read. The card answers for no more than that, so
             // anything else is declined. A request that switches the session
@@ -1216,17 +1260,24 @@ public final class QueryToolExecutor: AIToolExecutor {
             let authorization = steps.switchesSession
                 ? nil : try await Self.authorizeAfterCard(steps.plan, on: session, card: .noCard)
             defer { authorization?.finish() }
-            let plan = try await QueryService.capturePlan(steps, on: session, via: runner, authorization: authorization)
-            guard lease.isValid else { throw CancellationError() }
-            if steps.format != .sqlServerShowplanXML,
-               let tree = ExplainTreeParser.parse(columns: plan.columns, rows: plan.rows) {
-                return ResultBox(["plan": Self.planJSON(tree)])
+            let plan: RawPlan
+            if let connection = readOnly?.connection {
+                let bound = Duration.seconds(effectiveTimeout)
+                plan = try await QueryService.capturePlan(
+                    steps, on: session, via: { connection.executeReadOnly($0, timeout: bound) },
+                    authorization: authorization
+                )
+            } else {
+                guard let router else { throw SidePlanRefused.noConnection }
+                do {
+                    plan = try await router.captureForAssistant(steps, on: session, authorization: authorization)
+                } catch DriverError.cancelled where isAside && !Task.isCancelled {
+                    // What a driver reports for a plan past the router's bound.
+                    throw Self.sidePlanTimedOut
+                }
             }
-            // Unrecognized EXPLAIN shape → raw grid, same shape as run_sql.
-            return ResultBox([
-                "columns": plan.columns.map(\.name),
-                "rows": plan.rows.map { $0.map(Self.jsonValue) },
-            ])
+            guard lease.isValid else { throw CancellationError() }
+            return ResultBox(PlanPayload.object(for: plan))
         }
         return box.payload
     }
@@ -1887,11 +1938,6 @@ public final class QueryToolExecutor: AIToolExecutor {
 
     private static func jsonValue(_ value: BerryValue) -> Any {
         value.displayString ?? NSNull()
-    }
-
- /// PlanNode is not Codable, so build the tree JSON by hand.
-    private static func planJSON(_ nodes: [PlanNode]) -> [[String: Any]] {
-        nodes.map { ["id": $0.id, "text": $0.text, "children": planJSON($0.children)] }
     }
 
     private static func json(_ object: [String: Any]) -> String {

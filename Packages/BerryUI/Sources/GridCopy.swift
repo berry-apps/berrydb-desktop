@@ -199,14 +199,18 @@ enum ExportPanel {
         ddlHeader: String?,
         rules: TableInsertRules
     ) -> ExportDestination? {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: "sql")].compactMap(\.self)
-        // The table name comes from the server; the suggestion carries no
-        // separator, whatever the panel would make of one.
-        panel.nameFieldStringValue = "\(safeFileComponent(table.name)).sql"
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        guard let url = chooseFile(named: table.name, fileExtension: "sql") else { return nil }
         return ExportDestination(url: url, format: .sqlInsert(
             table: table, dialect: dialect, batchSize: batchSize, ddlHeader: ddlHeader, rules: rules
         ))
+    }
+
+    static func chooseFile(named name: String, fileExtension: String) -> URL? {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: fileExtension)].compactMap(\.self)
+        // The name of a table comes from the server; the suggestion carries
+        // no separator, whatever the panel would make of one.
+        panel.nameFieldStringValue = "\(safeFileComponent(name)).\(fileExtension)"
+        return panel.runModal() == .OK ? panel.url : nil
     }
 }

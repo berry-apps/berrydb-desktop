@@ -45,9 +45,17 @@ public struct MySQLDialect: SQLDialect, BitLiteralWriting {
     /// MariaDB shares this dialect and has no `EXPLAIN ANALYZE`; it answers
     /// with an error of its own, which is what the user is shown.
     public func planSteps(for request: PlanRequest) -> PlanSteps {
-        switch request.kind {
-        case .estimated: PlanSteps(plan: "EXPLAIN \(request.statement)", format: .mysqlTable)
-        case .actual: PlanSteps(plan: "EXPLAIN ANALYZE \(request.statement)", format: .mysqlTree, kind: .actual)
+        switch (request.kind, request.detail) {
+        case (.estimated, .text): PlanSteps(plan: "EXPLAIN \(request.statement)", format: .mysqlTable)
+        case (.estimated, .structured):
+            // From 9.5 on the JSON form has no plan of an UPDATE or DELETE of
+            // one table (observed on 9.7.4 and 26.10.0). How the statement
+            // begins does not tell which ones those are, but the answer does.
+            PlanSteps(
+                plan: "EXPLAIN FORMAT=JSON \(request.statement)",
+                fallback: "EXPLAIN FORMAT=TRADITIONAL \(request.statement)", format: .mysqlJSON
+            )
+        case (.actual, _): PlanSteps(plan: "EXPLAIN ANALYZE \(request.statement)", format: .mysqlTree, kind: .actual)
         }
     }
 

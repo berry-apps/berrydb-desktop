@@ -1,0 +1,130 @@
+PostgreSQL 19.0
+SELECT c.id FROM customers c WHERE c.id NOT IN (SELECT o.customer_id FROM orders o WHERE o.note LIKE '%7f7%')
+== estimated ==
+[
+  {
+    "Plan": {
+      "Node Type": "Seq Scan",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Relation Name": "customers",
+      "Schema": "shop",
+      "Alias": "c",
+      "Startup Cost": 3179.05,
+      "Total Cost": 3219.05,
+      "Plan Rows": 1000,
+      "Plan Width": 4,
+      "Disabled": false,
+      "Output": ["c.id"],
+      "Filter": "(NOT (ANY (c.id = (hashed SubPlan any_1).col1)))",
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "SubPlan",
+          "Subplan Name": "SubPlan any_1",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "orders",
+          "Schema": "shop",
+          "Alias": "o",
+          "Startup Cost": 0.00,
+          "Total Cost": 3174.00,
+          "Plan Rows": 2020,
+          "Plan Width": 4,
+          "Disabled": false,
+          "Output": ["o.customer_id"],
+          "Filter": "(o.note ~~ '%7f7%'::text)"
+        }
+      ]
+    }
+  }
+]
+== measured ==
+[
+  {
+    "Plan": {
+      "Node Type": "Seq Scan",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Relation Name": "customers",
+      "Schema": "shop",
+      "Alias": "c",
+      "Startup Cost": 3179.05,
+      "Total Cost": 3219.05,
+      "Plan Rows": 1000,
+      "Plan Width": 4,
+      "Actual Startup Time": 21.432,
+      "Actual Total Time": 21.593,
+      "Actual Rows": 585.00,
+      "Actual Loops": 1,
+      "Disabled": false,
+      "Output": ["c.id"],
+      "Filter": "(NOT (ANY (c.id = (hashed SubPlan any_1).col1)))",
+      "Rows Removed by Filter": 1415,
+      "Shared Hit Blocks": 1939,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "SubPlan",
+          "Subplan Name": "SubPlan any_1",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "orders",
+          "Schema": "shop",
+          "Alias": "o",
+          "Startup Cost": 0.00,
+          "Total Cost": 3174.00,
+          "Plan Rows": 2020,
+          "Plan Width": 4,
+          "Actual Startup Time": 0.051,
+          "Actual Total Time": 21.092,
+          "Actual Rows": 2298.00,
+          "Actual Loops": 1,
+          "Disabled": false,
+          "Output": ["o.customer_id"],
+          "Filter": "(o.note ~~ '%7f7%'::text)",
+          "Rows Removed by Filter": 97702,
+          "Shared Hit Blocks": 1924,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0
+        }
+      ]
+    },
+    "Settings": {
+      "search_path": "shop",
+      "max_parallel_workers_per_gather": "0"
+    },
+    "Planning": {
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.082,
+    "Triggers": [
+    ],
+    "Execution Time": 21.644
+  }
+]

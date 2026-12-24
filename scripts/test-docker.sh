@@ -5,8 +5,8 @@
 #
 #   scripts/test-docker.sh
 #       Starts every service, exports every BERRYDB_TEST_* variable, runs
-#       `swift test` in three steps and fails when a suite that needs a server
-#       was skipped instead of run.
+#       `swift test` in three parts, the SQL Server one beside the others, and
+#       fails when a suite that needs a server was skipped instead of run.
 #
 #   scripts/test-docker.sh --service <name> [--service <name>...] [--expect-label] -- <command...>
 #       Starts only the named services, exports only their variables (and
@@ -167,6 +167,7 @@ MySQL timestamps in a non-UTC session
 MySQL transaction scope
 pg_restore of lz4 and zstd archives
 Plan harvester on SQL Server
+Plan summary on libSQL
 Postgres aborted transaction reproduction
 Postgres bulk introspection
 Postgres cancel target
@@ -227,6 +228,9 @@ SSH tunnel to the bastion itself
 Skipped comments on MySQL
 Statistics on MySQL
 Statistics on Postgres
+Structured plans on Postgres
+Structured plans on MySQL
+Structured plans on SQL Server
 System SSH engine on the RSA-only bastion
 System SSH engine on an sshd older than OpenSSH 7.2
 System SSH engine on the three-key bastion
@@ -324,6 +328,8 @@ compose() {
 # the command, so its input is /dev/null, as bash gives a background command
 # when job control is off.
 RUN_PID=""
+# The SQL Server tests, which run beside the others.
+SQLSERVER_PID=""
 run_logged() {
     set -m
     ( "$@" 2>&1 </dev/null | tee -a "$LOG"; exit "${PIPESTATUS[0]}" ) &
@@ -336,9 +342,12 @@ run_logged() {
 }
 
 stop_running_command() {
-    [ -n "$RUN_PID" ] || return 0
-    kill -TERM -- "-$RUN_PID" 2>/dev/null || kill -TERM "$RUN_PID" 2>/dev/null
+    local pid
+    for pid in $RUN_PID $SQLSERVER_PID; do
+        kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+    done
     RUN_PID=""
+    SQLSERVER_PID=""
 }
 
 UP_ATTEMPTED=0
@@ -737,10 +746,25 @@ fi
 # default error handler (see SQLServerConformanceTests), so it says nothing
 # against concurrent use, which has not been tried again. A suite that needs
 # SQL Server has `SQLServer` in its name to be picked up here.
+#
+# They take about half of the time of all tests, so they run in their process
+# while the others run in theirs. Everything is built first: SwiftPM locks the
+# build folder for as long as the tests run, and --ignore-lock is safe only
+# where nothing is built. Their output goes to a file of its own and joins the
+# log at the end, so that no line of one process lands inside another's.
 status=0
-run_logged swift test --skip BerryMCPStdioTests --skip SQLServer || status=$?
-run_logged swift test --filter SQLServer --no-parallel || { s=$?; [ "$status" -eq 0 ] && status=$s; }
-run_logged swift test --filter BerryMCPStdioTests || { s=$?; [ "$status" -eq 0 ] && status=$s; }
+run_logged swift build --build-tests || { say "the build failed"; exit 1; }
+sqlserver_log="$LOG.sqlserver"
+set -m
+swift test --skip-build --ignore-lock --filter SQLServer --no-parallel > "$sqlserver_log" 2>&1 </dev/null &
+SQLSERVER_PID=$!
+set +m
+run_logged swift test --skip-build --ignore-lock --skip BerryMCPStdioTests --skip SQLServer || status=$?
+run_logged swift test --skip-build --ignore-lock --filter BerryMCPStdioTests || { s=$?; [ "$status" -eq 0 ] && status=$s; }
+wait "$SQLSERVER_PID" || { s=$?; [ "$status" -eq 0 ] && status=$s; }
+SQLSERVER_PID=""
+tee -a "$LOG" < "$sqlserver_log"
+rm -f "$sqlserver_log"
 project_usage "the tests"
 report_silent_ends
 

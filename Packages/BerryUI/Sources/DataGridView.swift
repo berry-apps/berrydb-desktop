@@ -42,6 +42,9 @@ public struct DataGridView: NSViewRepresentable {
     var onViewCell: ((Int, Int) -> Void)?
     var onViewRow: ((Int) -> Void)?
     var onSelectRow: ((Int?) -> Void)?
+    /// By column name. When there is one, the last column takes the rest of
+    /// the room.
+    var columnWidths: [String: CGFloat] = [:]
  /// FK jump: given a column index, returns the referenced table
     /// name when that column is a foreign key (for the menu title), else nil.
     var foreignKeyTarget: ((Int) -> String?)?
@@ -214,7 +217,7 @@ public struct DataGridView: NSViewRepresentable {
             for (index, meta) in columns.enumerated() {
                 let column = NSTableColumn(identifier: .init("col\(index)"))
                 column.title = meta.name
-                column.width = 140
+                column.width = parent?.columnWidths[meta.name] ?? 140
                 column.minWidth = 40
                 if parent?.onSort != nil {
  // Header-click sort via the standard sort-descriptor flow.
@@ -222,6 +225,7 @@ public struct DataGridView: NSViewRepresentable {
                 }
                 tableView.addTableColumn(column)
             }
+            if parent?.columnWidths.isEmpty == false { tableView.sizeLastColumnToFit() }
         }
 
         public func tableView(

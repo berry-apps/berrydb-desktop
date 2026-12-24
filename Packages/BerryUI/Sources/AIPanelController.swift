@@ -542,6 +542,9 @@ public final class AIPanelController {
     /// Where a statement the assistant runs without a card goes. Set by the
     /// workspace, which owns the read-only connections.
     public var readOnlyRoute: (@MainActor (Session) async -> ReadOnlyRoute)?
+    /// Makes the assistant's query plans. Set by the workspace, which owns
+    /// the connections they are made on.
+    public var planRouter: PlanRouter?
     /// Live tab/pane/action-log snapshot for `get_ui_state`/`query_ui_graph`
  /// unlike `readOpenTabs`, carries every tab in
     /// each pane, not just the active one.
@@ -619,7 +622,7 @@ public final class AIPanelController {
     public private(set) var aiSession: AISession?
     /// The session of the latest command palette query, while it runs.
     @ObservationIgnored private weak var paletteSession: AISession?
-    private var executor: QueryToolExecutor?
+    private(set) var executor: QueryToolExecutor?
 
     /// Local chat history and sqlite-vec RAG, on a connection independent of
     /// `WorkspaceViewModel`'s own `BerryStore` (GRDB/SQLite is fine with multiple
@@ -627,6 +630,7 @@ public final class AIPanelController {
     /// if `store.sqlite` can't be opened, so a rare disk error degrades to
     /// "chat doesn't persist" instead of the whole AI panel breaking.
     private let store: BerryStore
+    private let conversationSaves: ConversationSaves
 
  /// Saved conversations for the panel's history menu.
     public private(set) var threads: [AIThreadSummary] = []
@@ -883,6 +887,7 @@ public final class AIPanelController {
         self.licenseStatus = { license.status }
         self.backendURL = backendURL
         self.store = store
+        self.conversationSaves = ConversationSaves(store: store)
         self.fetchBalance = { token, backendURL in
             await Balance.fetch(token: token, backendURL: backendURL) { pending in
                 await license.noteAccountState(pending, answeredFor: token)
@@ -909,6 +914,8 @@ public final class AIPanelController {
     public var isTurnInProgress: Bool { aiSession?.isTurnInProgress ?? false }
     public var transcript: [AITurn] { aiSession?.transcript ?? [] }
     public var lastError: String? { aiSession?.lastError }
+    /// Whether the store refused messages that are still to be saved.
+    public var hasUnsavedMessages: Bool { conversationSaves.isBehind }
 
     /// Mails a sign-in code to the signed-in account's email and moves the
     /// License sheet to the code step, after an AI request was refused with
@@ -1318,7 +1325,8 @@ public final class AIPanelController {
                 profileID: currentProfileID,
                 resolveArtifactID: { [weak self] tabID in self?.resolveArtifactID?(tabID) },
                 linkArtifact: { [weak self] tabID, artifactID in self?.linkArtifact?(tabID, artifactID) },
-                readOnlyRoute: routeAutomaticRuns
+                readOnlyRoute: routeAutomaticRuns,
+                planRouter: { [weak self] in self?.planRouter }
             )
             self.executor = executor
         } else {
@@ -1420,6 +1428,7 @@ public final class AIPanelController {
             connectionKey: connectionKey,
             schemaDigest: digest,
             store: store,
+            saves: conversationSaves,
             skills: skillExecutor
         )
         // Only graft the previous AISession's in-memory transcript across a
@@ -1525,7 +1534,7 @@ public final class AIPanelController {
         }
         let routingSession = AISession(
             transport: transport, executor: router,
-            dialect: dialect, schemaDigest: "command-palette", store: store
+            dialect: dialect, schemaDigest: "command-palette", store: store, saves: conversationSaves
         )
         routingSession.onTurnStopped = { [weak self] in self?.refreshBalance(afterStop: $0) }
         paletteSession = routingSession
@@ -1698,7 +1707,11 @@ public final class AIPanelController {
                 ))
                 return .handled
             }
-            guard let admission = aiSession.prepareEdit(messageID: messageID, newText: text) else { return nil }
+            guard let admission = aiSession.prepareEdit(messageID: messageID, newText: text) else {
+                draft = text
+                editingMessageID = messageID
+                return nil
+            }
             return .backend(admission)
         }
         switch route {

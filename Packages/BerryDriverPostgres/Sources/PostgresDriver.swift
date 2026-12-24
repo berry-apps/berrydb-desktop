@@ -46,12 +46,16 @@ public struct PostgresDialect: SQLDialect, BitLiteralWriting {
     /// With BUFFERS, the measured plan has the buffer hits and reads as more
     /// detail lines under each node, which `ExplainTreeParser` reads like the
     /// others.
+    ///
+    /// The structured form names the schema of a table only with VERBOSE.
     public func planSteps(for request: PlanRequest) -> PlanSteps {
-        let prefix = switch request.kind {
-        case .estimated: "EXPLAIN"
-        case .actual: "EXPLAIN (ANALYZE, BUFFERS)"
+        let (prefix, format): (String, PlanFormat) = switch (request.detail, request.kind) {
+        case (.text, .estimated): ("EXPLAIN", .postgresText)
+        case (.text, .actual): ("EXPLAIN (ANALYZE, BUFFERS)", .postgresText)
+        case (.structured, .estimated): ("EXPLAIN (VERBOSE, FORMAT JSON)", .postgresJSON)
+        case (.structured, .actual): ("EXPLAIN (ANALYZE, VERBOSE, BUFFERS, SETTINGS, FORMAT JSON)", .postgresJSON)
         }
-        return PlanSteps(plan: "\(prefix) \(request.statement)", format: .postgresText, kind: request.kind)
+        return PlanSteps(plan: "\(prefix) \(request.statement)", format: format, kind: request.kind)
     }
 
     public func blobLiteral(_ data: Data) -> String {
