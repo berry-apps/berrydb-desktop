@@ -34,9 +34,9 @@ public struct DataGridView: NSViewRepresentable {
  /// Locally staged insert rows appended below the buffer; their
     /// values come exclusively through `overlay`.
     var appendedRowCount: Int = 0
- /// Column-header sort: (columnName, ascending).
     /// The order the rows were read in, which the arrow in the header shows.
     var sortedBy: (column: String, ascending: Bool)?
+ /// Column-header sort: (columnName, ascending).
     var onSort: ((String, Bool) -> Void)?
  /// Cell viewer, opened from the context menu.
     var onViewCell: ((Int, Int) -> Void)?

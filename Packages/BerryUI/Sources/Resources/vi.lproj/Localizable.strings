@@ -1246,6 +1246,7 @@
 "Connect without saving?" = "Kết nối mà không lưu?";
 "Reconnect without saving?" = "Kết nối lại mà không lưu?";
 "Reload the rows without saving?" = "Tải lại các dòng mà không lưu?";
+"Replace the results without saving?" = "Thay kết quả mà không lưu?";
 "Delete the connection “%@”?" = "Xóa kết nối “%@”?";
 "Its settings, saved passwords and saved queries go with it. The database itself is not changed." = "Cài đặt, mật khẩu đã lưu và truy vấn đã lưu của kết nối sẽ mất theo. Database không bị thay đổi.";
 "Quit BerryDB without saving?" = "Thoát BerryDB mà không lưu?";
