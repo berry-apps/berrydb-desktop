@@ -184,6 +184,7 @@ struct EditorTabSwitchTests {
         #expect(textView.string == "vieetselect 1;")
         #expect(document.text == "vieetselect 1;")
     }
+
     /// Run and Save read the document from many places, and use what is shown.
     @Test func composedTextIsInTheDocumentAtOnce() async throws {
         let document = EditorDocument(title: "One", text: "select 1;")
@@ -206,15 +207,88 @@ struct EditorTabSwitchTests {
         try await host.wait { document.text == "-- vieetselect 1;" }
         #expect(!textView.hasMarkedText())
         host.compose()
-        var wasComposing: Bool?
-        textView.onRunCurrent = { wasComposing = textView.hasMarkedText() }
+        var wasComposing: Bool?, selection: NSRange?
+        textView.onRunCurrent = { (wasComposing, selection) = (textView.hasMarkedText(), textView.selectedRange()) }
         #expect(textView.performKeyEquivalent(with: try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
             windowNumber: host.window.windowNumber, context: nil, characters: "r",
             charactersIgnoringModifiers: "r", isARepeat: false, keyCode: 15
         ))))
         #expect(wasComposing == false)
+        // Not the letters the input method had selected.
+        #expect(selection == NSRange(location: 5, length: 0))
         #expect(textView.completionPopup?.isVisible == false)
+    }
+
+    /// The way of a Telex word. The editor must not take what it wrote to the
+    /// document itself for a text from outside, whenever SwiftUI updates it.
+    @Test(arguments: [false, true])
+    func anUpdateBetweenTheLettersKeepsTheComposition(withinTheChange: Bool) async throws {
+        let document = EditorDocument(title: "One", text: "select 1;")
+        let host = try PaneHost(document)
+        let textView = host.editor.textView
+        func update() {
+            document.autoLimit = document.autoLimit == nil ? 100 : nil
+            host.window.contentView?.needsLayout = true
+            host.window.contentView?.layoutSubtreeIfNeeded()
+            host.window.displayIfNeeded()
+        }
+        if withinTheChange {
+            let report = textView.onCompose
+            textView.onCompose = { report?(); update() }
+        }
+        host.window.makeFirstResponder(textView)
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        for word in ["t", "ti", "tie", "tiê", "tiên", "tiến"] {
+            // Every update sets it again, which shows that there was one.
+            textView.onRunAll = nil
+            textView.setMarkedText(
+                word, selectedRange: NSRange(location: (word as NSString).length, length: 0),
+                replacementRange: NSRange(location: NSNotFound, length: 0)
+            )
+            if !withinTheChange { update() }
+            #expect(textView.onRunAll != nil)
+            try await Task.sleep(nanoseconds: 20_000_000)
+            #expect(textView.hasMarkedText())
+            #expect(textView.string == word + "select 1;")
+            #expect(document.text == textView.string)
+        }
+        textView.insertText("tiến ", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(!textView.hasMarkedText())
+        #expect(textView.string == "tiến select 1;")
+        #expect(document.text == textView.string)
+    }
+
+    /// An input method may clear its text when it is told to drop the word.
+    @Test func theFinishedWordIsThereOnceAndGoesInOneUndo() async throws {
+        let document = EditorDocument(title: "One", text: "select 1;")
+        let host = try PaneHost(document)
+        host.compose()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let discard = try #require(class_getInstanceMethod(
+            NSTextInputContext.self, #selector(NSTextInputContext.discardMarkedText)
+        ))
+        let clear: @convention(block) (NSTextInputContext) -> Void = { context in
+            MainActor.assumeIsolated {
+                context.client.insertText("", replacementRange: NSRange(location: NSNotFound, length: 0))
+            }
+        }
+        let original = method_setImplementation(discard, imp_implementationWithBlock(clear))
+        host.editor.textView.endComposition()
+        method_setImplementation(discard, original)
+        #expect(host.editor.textView.string == "vieetselect 1;")
+        #expect(document.text == "vieetselect 1;")
+        try await Task.sleep(nanoseconds: 20_000_000)
+        host.editor.textView.undoManager?.undo()
+        #expect(host.editor.textView.string == "select 1;")
+        #expect(document.text == "select 1;")
+    }
+
+    /// AppKit shows a prediction as composed text, which goes to the document.
+    @Test func nothingIsPredictedIntoTheDocument() throws {
+        let textView = try PaneHost(EditorDocument(title: "One", text: "")).editor.textView
+        #expect(textView.inlinePredictionType == .no)
+        #expect(textView.mathExpressionCompletionType == .no)
     }
 
     /// The second text is the one on screen, so only the tab differs.
@@ -293,6 +367,8 @@ struct EditorTabSwitchTests {
             (view as? RunnableTextView) ?? view.subviews.lazy.compactMap(textView).first
         }
         let editor = try #require(textView(in: root))
+        #expect(editor.inlinePredictionType == .no)
+        #expect(editor.mathExpressionCompletionType == .no)
         window.makeFirstResponder(editor)
         editor.setMarkedText(
             "db", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: 0, length: 0)

@@ -51,19 +51,7 @@ struct SQLEditorTextView: NSViewRepresentable {
 
     func makeEditor(_ coordinator: Coordinator) -> NumberedEditorView {
         let textView = RunnableTextView(usingTextLayoutManager: true)
-        textView.isRichText = false
-        textView.allowsUndo = true
-        textView.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        textView.isAutomaticQuoteSubstitutionEnabled = false
-        textView.isAutomaticDashSubstitutionEnabled = false
-        textView.isAutomaticSpellingCorrectionEnabled = false
-        textView.isAutomaticTextReplacementEnabled = false
-        textView.textContainerInset = NSSize(width: 6, height: 8)
-        textView.autoresizingMask = [.width]
-        // Don't accept drops — otherwise dragging a workspace tab over the editor
-        // gets inserted as text; the pane's SwiftUI drop handles tab moves/splits
- // The editor never needs drag-in text.
-        textView.unregisterDraggedTypes()
+        textView.setUpForCode()
         textView.delegate = coordinator
         wireCallbacks(textView)
         coordinator.textView = textView
@@ -455,6 +443,25 @@ final class RunnableTextView: NSTextView {
         }
     }
 
+    /// What every query editor needs, whatever its language.
+    func setUpForCode() {
+        isRichText = false
+        allowsUndo = true
+        font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        // Shown as composed text, which Run would send although nobody typed it.
+        inlinePredictionType = .no
+        mathExpressionCompletionType = .no
+        textContainerInset = NSSize(width: 6, height: 8)
+        autoresizingMask = [.width]
+        // No drops: a workspace tab dragged over the editor would be inserted
+        // as text. The drop handling of the pane moves and splits tabs.
+        unregisterDraggedTypes()
+    }
+
     override var font: NSFont? {
         didSet { if font != oldValue { onFontChange?() } }
     }
@@ -492,11 +499,15 @@ final class RunnableTextView: NSTextView {
     }
 
     /// Accepts the text an input method is still composing as if it had been
-    /// typed. The input method has to be told, or it would go on with the word.
+    /// typed. The input method has to be told, or it would go on with the word,
+    /// but only afterwards: it may answer by clearing what is still composed.
     func endComposition() {
         guard hasMarkedText() else { return }
-        inputContext?.discardMarkedText()
+        let end = NSMaxRange(markedRange())
         unmarkText()
+        // What the input method had selected is not a selection to run.
+        setSelectedRange(NSRange(location: end, length: 0))
+        inputContext?.discardMarkedText()
         // Not every system is known to report this end as a change by itself.
         didChangeText()
         // Typed text opens the suggestions, but here the typing is over.
