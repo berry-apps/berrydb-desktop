@@ -70,6 +70,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         let editor = NumberedEditorView(textView: textView)
         coordinator.editor = editor
         coordinator.lastFormatID = formatRequestID
+        coordinator.lastCommentToggleID = commentToggleRequestID
         coordinator.lastGoToLineID = goToLineRequestID
         coordinator.lastTextLength = (text as NSString).length
         coordinator.highlight(textView)
