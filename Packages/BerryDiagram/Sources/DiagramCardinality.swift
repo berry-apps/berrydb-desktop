@@ -20,12 +20,7 @@ public struct DiagramCardinality: Sendable, Equatable {
     /// column that was not read may be null, and without `uniqueKeys` many
     /// rows may refer to one.
     public init(of key: ForeignKeyConstraint, columns: [ColumnInfo], uniqueKeys: [UniqueKey]?) {
-        let primaryKeyCount = columns.count(where: \.isPrimaryKey)
-        let required = Set(
-            columns
-                .filter { !$0.isNullable || Self.isRowID($0, primaryKeyCount: primaryKeyCount) }
-                .map(\.name.spelledOut)
-        )
+        let required = Set(columns.filter { !$0.isNullable }.map(\.name.spelledOut))
         let isRequired = key.pairs.allSatisfy { required.contains($0.column.spelledOut) }
 
         // Rows that agree on the other columns can have periods that follow
@@ -37,13 +32,5 @@ public struct DiagramCardinality: Sendable, Equatable {
             !unique.columns.isEmpty && equalColumns.isSuperset(of: unique.columns.map(\.spelledOut))
         }
         self.init(parent: isRequired ? .exactlyOne : .zeroOrOne, child: isUnique ? .zeroOrOne : .zeroOrMany)
-    }
-
-    /// SQLite reports the column of an `INTEGER PRIMARY KEY` as one that may
-    /// be null, and never stores a null in it. A primary key of any other
-    /// type can hold nulls there
-    /// (https://www.sqlite.org/lang_createtable.html#rowid).
-    private static func isRowID(_ column: ColumnInfo, primaryKeyCount: Int) -> Bool {
-        column.isPrimaryKey && primaryKeyCount == 1 && column.declaredType.uppercased() == "INTEGER"
     }
 }

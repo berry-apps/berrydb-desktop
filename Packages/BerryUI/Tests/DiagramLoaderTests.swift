@@ -147,17 +147,13 @@ struct DiagramLoaderTests {
         #expect(reading.model.tables.map(\.state) == [.missing])
     }
 
-    /// The real reader for SQLite, where a key keeps the spelling of its
-    /// REFERENCES clause.
-    @Test func aKeyThatSpellsItsParentInOtherLettersStillHasALine() async throws {
+    /// What the real reader for SQLite finds in a file made with `statements`.
+    private func sqliteReading(of table: String, after statements: [String]) async throws -> DiagramReading {
         let path = NSTemporaryDirectory() + "berrydb-diagram-\(UUID().uuidString).sqlite"
         FileManager.default.createFile(atPath: path, contents: nil)
         defer { try? FileManager.default.removeItem(atPath: path) }
         let connection = try await SQLiteDriver().connect(.sqlite(path: path))
-        for sql in [
-            "CREATE TABLE customers (ID INTEGER PRIMARY KEY, name TEXT)",
-            "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES CUSTOMERS(iD))",
-        ] {
+        for sql in statements {
             for try await _ in connection.execute(sql) {}
         }
         let session = Session(
@@ -166,16 +162,41 @@ struct DiagramLoaderTests {
         )
         let connections = MetadataConnections(purpose: .diagram, driverType: { _ in SQLiteDriver.self })
         let loader = DiagramLoader(
-            table: Server.object("customers", schema: nil), session: session, reader: DiagramReader(connections: connections)
+            table: Server.object(table, schema: nil), session: session, reader: DiagramReader(connections: connections)
         )
         let reading = try await reading(loader)
+        await connections.closeAll()
+        await connection.close()
+        return reading
+    }
 
+    /// SQLite keeps the spelling of the REFERENCES clause.
+    @Test func aKeyThatSpellsItsParentInOtherLettersStillHasALine() async throws {
+        let reading = try await sqliteReading(of: "customers", after: [
+            "CREATE TABLE customers (ID INTEGER PRIMARY KEY, name TEXT)",
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES CUSTOMERS(iD))",
+        ])
         #expect(names(reading) == ["customers", "orders"])
         #expect(lines(reading) == ["orders > customers"])
         #expect(reading.model.relationships.first?.constraint.pairs == [.init(column: "customer_id", referencedColumn: "ID")])
         #expect(reading.model.tables.map { $0.columns.map(\.isNullable) } == [[false, true], [false, true]])
-        await connections.closeAll()
-        await connection.close()
+    }
+
+    /// An integer primary key is the ID of the row, which is never NULL. With
+    /// DESC after it, it is an ordinary column that can be
+    /// (https://www.sqlite.org/lang_createtable.html#rowid).
+    @Test(arguments: [
+        ("CREATE TABLE t (id INTEGER PRIMARY KEY REFERENCES p(id))", false),
+        ("CREATE TABLE t (id integer REFERENCES p(id), PRIMARY KEY (id DESC))", false),
+        ("CREATE TABLE t (id INTEGER PRIMARY KEY DESC REFERENCES p(id))", true),
+        ("CREATE TABLE t (id INTEGER PRIMARY KEY DESC REFERENCES p(id)) WITHOUT ROWID", false),
+        ("CREATE TABLE t (id INT PRIMARY KEY REFERENCES p(id))", true),
+        ("CREATE TABLE t (id INTEGER REFERENCES p(id), part INTEGER, PRIMARY KEY (id, part))", true),
+    ])
+    func onlyAPrimaryKeyOfSQLiteThatIsTheRowIDIsNeverNull(sql: String, isNullable: Bool) async throws {
+        let reading = try await sqliteReading(of: "t", after: ["CREATE TABLE p (id INTEGER PRIMARY KEY)", sql])
+        #expect(reading.model.tables.first?.columns.first?.isNullable == isNullable)
+        #expect(reading.model.relationships.first?.cardinality.parent == (isNullable ? .zeroOrOne : .exactlyOne))
     }
 
     // MARK: Databases

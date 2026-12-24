@@ -51,22 +51,6 @@ struct DiagramCardinalityTests {
         #expect(cardinality(of: "a", in: []).parent == .zeroOrOne)
     }
 
-    /// SQLite reports every primary key column without NOT NULL as nullable,
-    /// and is right about it unless the column is the row id.
-    @Test func onlyAnIntegerPrimaryKeyIsNeverNull() {
-        func parentEnd(_ table: [ColumnInfo]) -> DiagramCardinality.ParentEnd {
-            cardinality(of: "id", in: table, unique: [["id"]]).parent
-        }
-        #expect(parentEnd([column("id", "INTEGER", nullable: true, primary: true)]) == .exactlyOne)
-        #expect(parentEnd([column("id", "integer", nullable: true, primary: true)]) == .exactlyOne)
-        #expect(parentEnd([column("id", "INT", nullable: true, primary: true)]) == .zeroOrOne)
-        #expect(parentEnd([column("id", "TEXT", nullable: true, primary: true)]) == .zeroOrOne)
-        #expect(parentEnd([column("id", "INTEGER", nullable: true)]) == .zeroOrOne)
-        #expect(parentEnd([
-            column("id", "INTEGER", nullable: true, primary: true), column("part", "INTEGER", primary: true),
-        ]) == .zeroOrOne)
-    }
-
     /// Two rows with one id and periods that follow each other can lie in one
     /// referenced period, although no two rows share id and period.
     @Test func aPeriodDoesNotMakeRowsUnique() {

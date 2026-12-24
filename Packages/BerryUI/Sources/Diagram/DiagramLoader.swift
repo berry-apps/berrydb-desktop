@@ -176,14 +176,14 @@ final class DiagramLoader {
         result.partitionedRoot = merged.partitionedParents[rootID]?.name
         await report(result, .columns(tableCount: shown.count))
 
-        let details = try await reader.read(for: session, database: table.catalog) { try await $0.tableDetails(shown) }
+        var details = try await reader.read(for: session, database: table.catalog) { try await $0.tableDetails(shown) }
+        if [.sqlite, .libsql].contains(session.config.driver) { details = details.map(DiagramModelBuilder.markingRowID) }
         let partitionedRoot = result.partitionedRoot
         result = reading(
             of: shown, root: rootID, omitting: omitted, keys: merged.keys + ofParents, details: details,
             unread: absence(on: session.config.driver)
         )
         result.partitionedRoot = partitionedRoot
-        if [.sqlite, .libsql].contains(session.config.driver) { DiagramModelBuilder.markRowIDs(in: &result.model) }
         // The table was listed, so the account could see it a moment ago.
         if let index = result.model.tables.firstIndex(where: { $0.id == rootID }), result.model.tables[index].state == .noAccess {
             result.model.tables[index].state = .missing
