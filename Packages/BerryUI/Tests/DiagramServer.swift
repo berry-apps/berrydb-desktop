@@ -1,6 +1,6 @@
+import AppKit
 import BerryDriverKit
 import BerryDriverTestKit
-import Foundation
 import Testing
 
 @testable import BerryCore
@@ -315,5 +315,15 @@ extension DiagramServer {
 
     static func object(_ name: String, schema: String? = "public", catalog: String? = nil) -> SchemaObject {
         SchemaObject(kind: .table, name: name, database: schema, catalog: catalog)
+    }
+}
+
+extension NSScrollView {
+    /// macOS can change the kind of all scrollers while tests run, once it
+    /// knows whether there is a trackpad. Those of a mouse take room, so the
+    /// visible part would change its size in the middle of a test.
+    func takeOffScrollers() {
+        hasVerticalScroller = false
+        hasHorizontalScroller = false
     }
 }
