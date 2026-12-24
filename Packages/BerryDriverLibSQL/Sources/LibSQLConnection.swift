@@ -246,6 +246,7 @@ public actor LibSQLConnection: TransactionStateReporting {
             ? [primaryRequest, .getAutocommit]
             : [primaryRequest, .close]
 
+        let effect = Self.effect(of: statements, inTransaction: startedInTransaction)
         let clock = ContinuousClock()
         let started = clock.now
 
@@ -254,7 +255,7 @@ public actor LibSQLConnection: TransactionStateReporting {
                 requests,
                 baton: previousBaton,
                 stickyBaseURL: previousStickyURL,
-                effect: Self.effect(of: statements, inTransaction: startedInTransaction),
+                effect: effect,
                 isUserQuery: true
             )
 
@@ -460,12 +461,18 @@ public actor LibSQLConnection: TransactionStateReporting {
             if activeBaton == previousBaton, let baton = previousBaton {
                 activeBaton = nil
                 stickyBaseURL = nil
-                // A COMMIT without an answer ended the transaction one way or
-                // the other, so nothing is left to roll back.
-                let mayHaveCommitted = (error as? DriverError)?.isWriteOutcomeUnknown == true
-                hasLostTransaction = !mayHaveCommitted
+                // Stop can come after the server has saved, too.
+                let isUnknown = switch error as? DriverError {
+                case .cancelled: effect == .writes
+                case let lost: lost?.isWriteOutcomeUnknown == true
+                }
+                // Then nothing is left to roll back, unless the statements
+                // would have left a transaction open for the next ones.
+                var model = LibSQLTransactionModel(inTransaction: true)
+                _ = model.simulatedProbeResults(for: statements)
+                hasLostTransaction = !isUnknown || model.inTransaction
                 await closeBatonBestEffort(baton: baton, stickyBaseURL: previousStickyURL)
-                continuation.finish(throwing: mayHaveCommitted ? error : Self.withRollbackNotice(error))
+                continuation.finish(throwing: isUnknown ? DriverError.writeOutcomeUnknown : Self.withRollbackNotice(error))
                 return
             }
             continuation.finish(throwing: error)
@@ -603,9 +610,17 @@ public actor LibSQLConnection: TransactionStateReporting {
     /// transaction of a stream whose baton never arrived saves nothing. A
     /// WITH can lead an INSERT and a PRAGMA can change a setting, so neither
     /// counts as a read.
+    ///
+    /// In a transaction, what ends it can save: a COMMIT, the RELEASE of the
+    /// savepoint that opened it
+    /// (https://www.sqlite.org/lang_savepoint.html), and any statement after
+    /// a ROLLBACK.
     private static func effect(of statements: [String], inTransaction: Bool) -> HTTPRequestEffect {
         let words = Set(statements.map { LibSQLSQLLexer.leadingKeywords(of: $0, maxCount: 1).first ?? "" })
-        if inTransaction { return words.isDisjoint(with: ["COMMIT", "END"]) ? .undoneWhenLost : .writes }
+        if inTransaction {
+            return words.isDisjoint(with: ["COMMIT", "END", "RELEASE"]) && !statements.dropLast().contains(where: isFullRollback)
+                ? .undoneWhenLost : .writes
+        }
         return words.isSubset(of: ["SELECT", "VALUES", "EXPLAIN", "BEGIN"]) ? .reads : .writes
     }
 

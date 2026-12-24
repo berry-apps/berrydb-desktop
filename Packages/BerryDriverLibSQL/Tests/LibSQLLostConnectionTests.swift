@@ -18,7 +18,7 @@ struct LibSQLLostConnectionTests {
         try LoopbackHTTPStub { request in
             let body = String(decoding: request.body, as: UTF8.self)
             if body.contains(lost), request.turn > 1 { return .close }
-            return .answer(body.contains("BEGIN") ? Self.open : Self.closed)
+            return .answer(body.contains("BEGIN") || body.contains("SAVEPOINT") ? Self.open : Self.closed)
         }
     }
 
@@ -98,24 +98,56 @@ struct LibSQLLostConnectionTests {
         #expect(requests(word, server).count == 1)
     }
 
-    /// The server may have committed before the connection went, so the error
-    /// must not say that the transaction was rolled back.
-    @Test("A COMMIT without an answer says that its outcome is unknown")
-    func commitWithoutAnswer() async throws {
-        let server = try server(losing: "COMMIT")
+    /// The server may have saved before the connection went, so the error
+    /// must not say that the transaction was rolled back. RELEASE saves when
+    /// its savepoint opened the transaction
+    /// (https://www.sqlite.org/lang_savepoint.html), and a statement after a
+    /// ROLLBACK is saved on its own. Where a transaction would be open now,
+    /// what follows is refused until a ROLLBACK.
+    @Test("The end of a transaction without an answer says that its outcome is unknown", arguments: [
+        ("BEGIN", "COMMIT", ServerTransactionState.none),
+        ("BEGIN", "COMMIT; BEGIN", .open),
+        ("BEGIN", "ROLLBACK; INSERT INTO t VALUES (1)", .none),
+        ("SAVEPOINT s", "RELEASE s", .open),
+    ])
+    func endWithoutAnswer(start: String, end: String, state: ServerTransactionState) async throws {
+        let word = String(end.prefix { $0.isLetter })
+        let server = try server(losing: word)
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+        try await run(start, on: connection)
+
+        await expectUnknownOutcome { try await run(end, on: connection) }
+
+        #expect(requests(word, server).count == 1)
+        #expect(await connection.serverTransactionState() == state)
+    }
+
+    @Test("Stop during a COMMIT does not say that the transaction was rolled back")
+    func stopDuringCommit() async throws {
+        let server = try LoopbackHTTPStub { request in
+            let body = String(decoding: request.body, as: UTF8.self)
+            return body.contains("COMMIT") ? .hold : .answer(body.contains("BEGIN") ? Self.open : Self.closed)
+        }
         defer { server.stop() }
         let connection = try await connection(to: server)
         try await run("BEGIN", on: connection)
 
-        do {
-            try await run("COMMIT", on: connection)
-            Issue.record("expected an error")
-        } catch DriverError.connectionLost(let detail) {
-            #expect(detail.contains("not known whether"))
-            #expect(!detail.contains("rolled back"))
-        }
-        #expect(requests("COMMIT", server).count == 1)
+        let commit = Task { try await run("COMMIT", on: connection) }
+        try await within { while requests("COMMIT", server).isEmpty { try await Task.sleep(nanoseconds: 10_000_000) } }
+        connection.cancelCurrentQuery()
+
+        await expectUnknownOutcome { try await commit.value }
         #expect(await connection.serverTransactionState() == .none)
+    }
+
+    private func expectUnknownOutcome(_ body: () async throws -> Void) async {
+        do {
+            try await body()
+            Issue.record("expected an error")
+        } catch {
+            #expect((error as? DriverError)?.isWriteOutcomeUnknown == true, "\(error)")
+        }
     }
 
     @Test("A statement of an open transaction is not sent again")
