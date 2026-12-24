@@ -146,18 +146,14 @@ struct PlanStepText: Equatable {
         case _ where native.hasPrefix("Custom Scan"): text("Reads through an extension")
         case "Foreign Scan", "Async Foreign Scan": text("Reads from another server")
         case _ where native.hasPrefix("Foreign "): text("Writes to another server")
-        // MySQL names the table as well.
-        case _ where native.hasPrefix("Insert "): text("Adds rows")
-        case _ where native.hasPrefix("Update "): text("Changes rows")
-        case _ where native.hasPrefix("Delete "): text("Deletes rows")
         // It deletes the row that has the same key.
         case _ where native.hasPrefix("Replace"): text("Adds, changes or deletes rows")
-        // SQL Server names what it writes to first.
         case "Remote Insert", "Remote Update", "Remote Delete": text("Writes to another server")
         case _ where native.hasPrefix("Remote "): text("Reads from another server")
-        case _ where native.hasSuffix(" Insert"): text("Adds rows")
-        case _ where native.hasSuffix(" Update"): text("Changes rows")
-        case _ where native.hasSuffix(" Delete"): text("Deletes rows")
+        // MySQL names the table after it, SQL Server what it writes to before.
+        case _ where native.hasPrefix("Insert ") || native.hasSuffix(" Insert"): text("Adds rows")
+        case _ where native.hasPrefix("Update ") || native.hasSuffix(" Update"): text("Changes rows")
+        case _ where native.hasPrefix("Delete ") || native.hasSuffix(" Delete"): text("Deletes rows")
         case _ where native.hasSuffix(" Merge"): text("Adds, changes or deletes rows")
         default: text("BerryDB does not know this step")
         }
