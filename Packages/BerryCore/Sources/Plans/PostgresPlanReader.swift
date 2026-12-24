@@ -43,7 +43,7 @@ enum PostgresPlanReader {
         return PlanGraph(
             kind: tree.steps.contains { $0.measured != nil } ? .actual : .estimated, steps: tree.steps,
             weights: weights, attributes: tree.attributes, executionTime: tree.executionTime,
-            triggers: tree.triggers
+            triggers: tree.triggers, compileTime: tree.compileTime
         )
     }
 }
@@ -63,6 +63,7 @@ struct PostgresPlanTree {
     private(set) var attributes: [PlanAttribute] = []
     private(set) var executionTime: Double?
     private(set) var triggers: [PlanTrigger] = []
+    private(set) var compileTime: Double?
     /// By step.
     private(set) var mentions: [PostgresPlanMentions] = []
     /// By step, the position after the last one below it.
@@ -82,6 +83,10 @@ struct PostgresPlanTree {
                 }
                 attributes.append(Self.attribute(member, of: json))
                 if name == "Triggers" { readTriggers(member, of: json) }
+                if name == "JIT", let timing = json.member("Timing", of: member),
+                   let time = json.member("Total", of: timing).flatMap({ Double(json.text(of: $0)) }) {
+                    compileTime = (compileTime ?? 0) + time
+                }
                 if name == "Execution Time", let time = Double(json.text(of: member)) {
                     executionTime = (executionTime ?? 0) + time
                 }

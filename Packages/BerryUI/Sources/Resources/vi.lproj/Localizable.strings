@@ -1491,6 +1491,7 @@
 "≈ marks a share that the plan does not state exactly." = "≈ là phần mà kế hoạch không nêu chính xác.";
 "one row" = "một dòng";
 "%@ rows" = "%@ dòng";
+"Took %@, about %@ of it to compile the statement (JIT)." = "Mất %1$@, trong đó khoảng %2$@ để biên dịch câu lệnh (JIT).";
 "Reads every row of %@ to return about %@." = "Đọc mọi dòng của %1$@ để trả về khoảng %2$@.";
 "Looks up %@ by index %@ to return about %@." = "Tìm trong %1$@ bằng index %2$@ để trả về khoảng %3$@.";
 "Looks up %@ by index %@." = "Tìm trong %1$@ bằng index %2$@.";

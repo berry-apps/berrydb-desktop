@@ -114,7 +114,7 @@ struct PostgresPlanViewTests {
         let guess = PlanStandout(finding: .heaviest(.reading("a"), share: 0.5, isApproximate: true), basis: .time, total: 2_000)
         #expect(try texts(guess, "en")[0].hasSuffix(" Reading a took about \(PlanNumberText.share(0.5)) of it."))
         for finding in [
-            PlanStandout.Finding.small, .stepTurnedOff, .noNumbers, .spread(.reading("a"), share: 0.1, isApproximate: false),
+            PlanStandout.Finding.small, .compiling(time: 9), .stepTurnedOff, .noNumbers, .spread(.reading("a"), share: 0.1, isApproximate: false),
         ] {
             let standout = PlanStandout(finding: finding, basis: .cost, total: 8)
             for (english, vietnamese) in try zip(texts(standout, "en"), texts(standout, "vi")) { #expect(english != vietnamese) }

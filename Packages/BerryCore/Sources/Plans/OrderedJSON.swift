@@ -52,6 +52,10 @@ struct OrderedJSON: Sendable {
         return sequence(first: container + 1) { parts[$0].next }.prefix { $0 < end }
     }
 
+    func member(_ name: String, of object: Int) -> Int? {
+        children(of: object).first { parts[$0].name == name }
+    }
+
     /// The part as it stands in the document.
     func source(of part: Int) -> String {
         String(decoding: bytes[parts[part].source], as: UTF8.self)

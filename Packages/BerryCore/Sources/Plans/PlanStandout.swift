@@ -8,6 +8,9 @@ public struct PlanStandout: Sendable, Equatable {
         case heaviest(PlanWork, share: Double, isApproximate: Bool)
         /// No step has a large part. The largest one is named all the same.
         case spread(PlanWork, share: Double, isApproximate: Bool)
+        /// No step has as large a part as compiling the statement, whose
+        /// milliseconds the server counts in the steps.
+        case compiling(time: Double)
         /// A step was used although it is turned off, so its cost says
         /// nothing.
         case stepTurnedOff
@@ -37,7 +40,7 @@ public struct PlanStandout: Sendable, Equatable {
     public var marksHeaviest: Bool {
         switch finding {
         case .heaviest, .spread: true
-        case .onlyStep, .small, .stepTurnedOff, .noNumbers: false
+        case .onlyStep, .small, .compiling, .stepTurnedOff, .noNumbers: false
         }
     }
 
@@ -57,7 +60,10 @@ public struct PlanStandout: Sendable, Equatable {
         let total = weights.basis == .time ? graph.executionTime ?? weights.total : weights.total
         let work = PlanWork(of: weights.heaviest, in: graph, isRepeated: isChargedForMore(weights.heaviest, graph, weights))
         let share = weights.shares[weights.heaviest], isApproximate = weights.isApproximate[weights.heaviest]
-        let finding: Finding = if graph.steps.count == 1 {
+        let compiling = weights.basis == .time ? (graph.compileTime ?? 0) / (graph.processes.max() ?? 1) : 0
+        let finding: Finding = if compiling >= max(smallTime, largeShare * total, share * weights.total - compiling) {
+            .compiling(time: compiling)
+        } else if graph.steps.count == 1 {
             .onlyStep(work, rows: graph.steps[0].estimate?.rows)
         } else if weights.total < (weights.basis == .time ? smallTime : smallCost) {
             .small

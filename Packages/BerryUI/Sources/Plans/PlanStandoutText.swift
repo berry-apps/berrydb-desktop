@@ -33,6 +33,9 @@ struct PlanStandoutText: Equatable {
             headline = isMeasured ? "\(took) \(sentence)" : sentence
             let step = Self.subject(work, isMeasured: isMeasured, text)
             notes = [text("\(step) has the largest part, \(amount(share, isApproximate)).")]
+        case .compiling(let time):
+            let whole = PlanNumberText.time(standout.total), part = PlanNumberText.time(time)
+            headline = text("Took \(whole), about \(part) of it to compile the statement (JIT).")
         case .stepTurnedOff:
             headline = text("The costs of this plan cannot be compared.")
             notes = [text("The plan uses a kind of step that is turned off in the settings of the server.")]

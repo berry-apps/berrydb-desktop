@@ -170,6 +170,29 @@ struct PostgresPlanWordingTests {
         #expect(usual.hasSuffix(" of the time of the steps."))
     }
 
+    /// PostgreSQL counts the time it compiles in the step that waits for it:
+    /// 500 rows read in 96 ms, all of it compiling.
+    @Test func timeSpentCompilingIsNotBlamedOnAStep() async throws {
+        func read(compiling timing: String, step time: Double = 96.4) async throws -> (words: PlanSummaryText, outline: PlanOutline) {
+            let times = #""Actual Rows": 500, "Actual Loops": 1, "Actual Total Time": \#(time), "# + orders
+            let never = #""Parent Relationship": "SubPlan", "Actual Rows": 0, "Actual Loops": 0, "Actual Total Time": 0, "# + orders
+            return try await self.read(
+                step("Seq Scan", cost: 1_587_270, rows: 500, times, step("Seq Scan", cost: 3_174, rows: 200, never)),
+                #", "JIT": {"Functions": 8, "Timing": {"Generation": \#(timing)}}, "Execution Time": \#(time + 0.3)"#
+            )
+        }
+        let all = "Took \(PlanNumberText.time(96.7)), about \(PlanNumberText.time(96.6)) of it to compile the statement (JIT)."
+        for timing in [#"0.3, "Total": 96.563"#, #"{"Deform": 0.1, "Total": 0.3}, "Total": 96.563"#] {
+            let (words, outline) = try await read(compiling: timing)
+            #expect(words.headline == all)
+            #expect(outline.items.allSatisfy { $0.numbers?.isHeaviest == false })
+        }
+        // Without the compiling the step still has the larger part.
+        #expect(try await read(compiling: #"0.3, "Total": 20"#).words.headline.contains(" Reading all of orders took "))
+        #expect(try await read(compiling: "0.3").words.headline.contains(" Reading all of orders took "))
+        #expect(try await read(compiling: #"0.3, "Total": 4"#, step: 5).words.headline == "Took \(PlanNumberText.time(5.3)).")
+    }
+
     // MARK: The table and the details
 
     @Test func theDetailsLeaveOutWhatSaysNothing() {

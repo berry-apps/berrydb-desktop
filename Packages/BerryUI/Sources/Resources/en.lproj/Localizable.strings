@@ -1491,6 +1491,7 @@
 "≈ marks a share that the plan does not state exactly." = "≈ marks a share that the plan does not state exactly.";
 "one row" = "one row";
 "%@ rows" = "%@ rows";
+"Took %@, about %@ of it to compile the statement (JIT)." = "Took %@, about %@ of it to compile the statement (JIT).";
 "Reads every row of %@ to return about %@." = "Reads every row of %@ to return about %@.";
 "Looks up %@ by index %@ to return about %@." = "Looks up %@ by index %@ to return about %@.";
 "Looks up %@ by index %@." = "Looks up %@ by index %@.";

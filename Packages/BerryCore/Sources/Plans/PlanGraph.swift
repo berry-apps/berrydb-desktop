@@ -18,10 +18,13 @@ public struct PlanGraph: Sendable, Equatable {
     /// The triggers that ran. Their time is part of `executionTime` and of no
     /// step.
     public var triggers: [PlanTrigger]
+    /// Milliseconds in which all processes together compiled parts of the
+    /// statement. It is part of the time of the steps that waited for it.
+    public var compileTime: Double?
 
     public init(
         kind: PlanKind, steps: [PlanStep], weights: PlanWeighing = .noNumbers, attributes: [PlanAttribute] = [],
-        executionTime: Double? = nil, triggers: [PlanTrigger] = []
+        executionTime: Double? = nil, triggers: [PlanTrigger] = [], compileTime: Double? = nil
     ) {
         self.kind = kind
         self.steps = steps
@@ -29,6 +32,7 @@ public struct PlanGraph: Sendable, Equatable {
         self.attributes = attributes
         self.executionTime = executionTime
         self.triggers = triggers
+        self.compileTime = compileTime
     }
 }
 
