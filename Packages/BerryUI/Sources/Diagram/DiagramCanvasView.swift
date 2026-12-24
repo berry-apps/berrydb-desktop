@@ -588,9 +588,14 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         hasNote = note != nil
         // With the rows at both ends of a line, which are higher than it is.
         let ids: [String] = if case .keys(let ids)? = target { ids } else { [] }
-        let lit = ids.compactMap { drawing?.scene.place(ofKey: $0)?.area }
-            .reduce(CGRect(origin: place, size: .zero)) { $0.union($1) }.insetBy(dx: 0, dy: -14)
-        let placed = note.map { PlacedDiagramNote(text: $0, place: convert(place, to: scrollView), lit: convert(lit, to: scrollView)) }
+        let places = ids.compactMap { drawing?.scene.place(ofKey: $0) }
+        let line = places.map(\.area).reduce(CGRect(origin: place, size: .zero)) { $0.union($1) }.insetBy(dx: 0, dy: -14)
+        let placed = note.map {
+            PlacedDiagramNote(
+                text: $0, place: convert(place, to: scrollView), line: convert(line, to: scrollView),
+                rows: places.flatMap(\.rows).map { convert($0, to: scrollView) }
+            )
+        }
         // Not at once: this can run while SwiftUI updates its views. It holds
         // on to a canvas that goes, whose note has to go too.
         DispatchQueue.main.async { self.onNote(placed) }

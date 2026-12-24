@@ -59,20 +59,19 @@ extension DiagramScene {
         cards.first { $0.id == table }?.columnsToggle.map { $0 == .fewer }
     }
 
-    /// The place of a key: where its line starts at the child, and all of the
-    /// line. For one without a line these are the rows of its columns.
-    public func place(ofKey key: String) -> (start: CGPoint, area: CGRect)? {
+    /// The place of a key: where its line starts at the child, all of the
+    /// line, and the rows of its columns at both ends. For a key without a
+    /// line the rows take its place.
+    public func place(ofKey key: String) -> (start: CGPoint, area: CGRect, rows: [CGRect])? {
         guard let link = links[key] else { return nil }
+        let rows = cards.flatMap { card in (link.rows[card.id] ?? []).map(card.frame(ofRow:)) }
         if let line = link.line {
             let mark = line.marks.first { if case .child = $0.kind { true } else { false } }
-            return mark.map { (start: CGPoint(x: $0.point.x + $0.direction * $0.extent, y: $0.point.y), area: line.bounds) }
+            return mark.map { (start: CGPoint(x: $0.point.x + $0.direction * $0.extent, y: $0.point.y), area: line.bounds, rows: rows) }
         }
-        for (id, rows) in link.rows {
-            guard let card = cards.first(where: { $0.id == id }), let first = rows.min(), let last = rows.max() else { continue }
-            let area = card.frame(ofRow: first).union(card.frame(ofRow: last))
-            return (CGPoint(x: area.minX, y: area.midY), area)
-        }
-        return nil
+        guard let first = rows.first else { return nil }
+        let area = rows.reduce(first) { $0.union($1) }
+        return (start: CGPoint(x: area.minX, y: area.midY), area: area, rows: rows)
     }
 
     /// The columns that a card lists, and what stands below them.
