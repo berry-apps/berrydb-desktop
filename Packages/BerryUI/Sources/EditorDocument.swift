@@ -77,6 +77,21 @@ public final class EditorDocument: Identifiable {
     public private(set) var results: [EditorResult] = []
     public var selectedResultID: EditorResult.ID?
     public private(set) var isRunning = false
+    /// The statements of the run in progress, plans apart.
+    @ObservationIgnored private var running: (statements: [String], driver: DriverID)?
+    /// Whether the run in progress has a statement that changes something
+    /// beside the session. Read from the text on each call.
+    var isChangingData: Bool {
+        guard isRunning, let running else { return false }
+        return running.statements.contains { sql in
+            DangerGuard.classify(sql, driver: running.driver).contains {
+                switch $0.effect {
+                case .read, .statistics, .lockingRead, .sessionState, .transactionControl: false
+                default: true
+                }
+            }
+        }
+    }
     /// How many runs sent nothing because the text could not be cut.
     private(set) var refusals = 0
     /// Whether what runs is a plan, which is usually made on another
@@ -420,10 +435,12 @@ public final class EditorDocument: Identifiable {
         guard !isRunning, !statements.isEmpty else { return }
 
         startRun()
+        running = (statements, session.config.driver)
 
         let stops = self.stops
         Task { [weak self] in
             guard let self else { return }
+            defer { self.running = nil }
 
             // One approval for the whole run, on every connection: a hundred
             // DELETEs ask once, and on production a batch asks once for the

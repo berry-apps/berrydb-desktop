@@ -61,7 +61,8 @@ struct BackupManagerView: View {
         .sheet(isPresented: $showNewBackup) { newBackupSheet }
         .sheet(item: $restoreRequest) { request in
             RestoreDumpSheet(
-                session: viewModel.session, dataSourceSession: viewModel.dataSourceSession, initialFileURL: request.file,
+                session: viewModel.session, dataSourceSession: viewModel.dataSourceSession,
+                running: viewModel.runningWork, initialFileURL: request.file,
                 onDismiss: { restoreRequest = nil },
                 onSuccess: { viewModel.refreshSchema(harvestReason: .ownDDL) }
             )
@@ -70,7 +71,7 @@ struct BackupManagerView: View {
             L("Restore this backup? Existing objects may be overwritten."),
             isPresented: $confirmRestore, titleVisibility: .visible
         ) {
-            Button(L("Restore"), role: .destructive) { restore() }
+            Button(L("Restore"), role: .destructive) { if let file = selectedFile { restore(file) } }
             Button(L("Cancel"), role: .cancel) {}
         }
     }
@@ -160,6 +161,7 @@ struct BackupManagerView: View {
                 session: session.requiring(database: viewModel.listedDatabase),
                 objects: viewModel.objects,
                 directory: viewModel.backupDirectory,
+                running: viewModel.runningWork,
                 onCreated: { showNewBackup = false; viewModel.refreshBackups() },
                 onCancel: { showNewBackup = false }
             )
@@ -168,6 +170,7 @@ struct BackupManagerView: View {
                 session: ds,
                 collections: viewModel.collections.map(\.name),
                 directory: viewModel.backupDirectory,
+                running: viewModel.runningWork,
                 onCreated: { showNewBackup = false; viewModel.refreshBackups() },
                 onCancel: { showNewBackup = false }
             )
@@ -178,8 +181,7 @@ struct BackupManagerView: View {
 
     // MARK: Restore
 
-    private func restore() {
-        guard let file = selectedFile else { return }
+    func restore(_ file: BackupFile) {
         isRestoring = true
         status = nil
         progress.reset()
@@ -187,7 +189,7 @@ struct BackupManagerView: View {
         let onProgress: @Sendable (Int, Int, String) -> Void = { done, total, label in
             Task { @MainActor in progress.update(done: done, total: total, label: label) }
         }
-        Task {
+        viewModel.runningWork.start(.runningRestore(of: file.name, isUndone: false)) { _ in
             do {
                 if let ds = viewModel.dataSourceSession, file.isBundle {
                     let result = try await DataSourceBackupService.restore(session: ds, from: file.url, progress: onProgress)

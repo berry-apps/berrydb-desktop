@@ -34,7 +34,7 @@ struct RestoreDumpSheetTests {
 
     @Test("RestoreDumpSheet initializes with nil sessions")
     func testSheetInit() {
-        let sheet = RestoreDumpSheet(session: nil, dataSourceSession: nil, onDismiss: {})
+        let sheet = RestoreDumpSheet(session: nil, dataSourceSession: nil, running: RunningWorkList(), onDismiss: {})
         #expect(sheet.session == nil)
         #expect(sheet.dataSourceSession == nil)
     }
@@ -42,7 +42,7 @@ struct RestoreDumpSheetTests {
     @Test("RestoreDumpSheet initializes with onSuccess callback")
     func testSheetInitWithOnSuccess() {
         var called = false
-        let sheet = RestoreDumpSheet(session: nil, dataSourceSession: nil, onDismiss: {}, onSuccess: { called = true })
+        let sheet = RestoreDumpSheet(session: nil, dataSourceSession: nil, running: RunningWorkList(), onDismiss: {}, onSuccess: { called = true })
         #expect(sheet.session == nil)
         sheet.onSuccess?()
         #expect(called == true)

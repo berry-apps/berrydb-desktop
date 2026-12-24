@@ -406,7 +406,7 @@ public final class WorkspaceViewModel {
     // exclusive with `session` above: connecting to one tears down the other
     // (one active connection per workspace, SQL XOR NoSQL).
 
-    public private(set) var dataSourceSession: DataSourceSession?
+    public internal(set) var dataSourceSession: DataSourceSession?
     public private(set) var collections: [CollectionRef] = []
  // Key-value (Redis) — third sibling, mutually
     // exclusive with both `session` and `dataSourceSession` above.
@@ -639,9 +639,14 @@ public final class WorkspaceViewModel {
         guard !isClosed else { return }
         isClosed = true
         saveEditorTexts()
-        // The app quits with its last window, which would end the import
-        // without a word.
+        // The app quits with its last window, which would end these in the
+        // middle. The question before the window closes says that they stop.
         csvImport?.stop()
+        for case .editor(let document) in tabsEnding(with: .closingWindow) where document.isChangingData {
+            document.cancel(session: session)
+        }
+        let stoppedWork = detachedTabIDs.isEmpty ? runningWork : nil
+        stoppedWork?.stop()
         graphSession = nil
         statisticsRefresh?.cancel()
         statisticsRefresh = nil
@@ -662,6 +667,7 @@ public final class WorkspaceViewModel {
         let hold = beforeClosingConnections
         let id = workspaceID
         let teardown = Task.detached {
+            await stoppedWork?.stopAndWait()
             await coordinator?.cancelAll()
             await hold?()
             await connections.closeAll()
@@ -747,6 +753,15 @@ public final class WorkspaceViewModel {
             await workspace.monitorConnections.closeAll()
             await workspace.diagramConnections.closeAll()
         }
+    }
+
+    /// Stops the backups, restores and imports of every open workspace for app
+    /// termination, so that they undo or remove what is half done. A closed
+    /// workspace does so in its teardown.
+    public static func stopRunningWork() async {
+        let lists = openWorkspaces.allObjects.map(\.runningWork)
+        for list in lists { list.stop() }
+        for list in lists { await list.stopAndWait() }
     }
 
     /// Closes every open workspace's read-only and plan connections, for app
@@ -2665,6 +2680,9 @@ public final class WorkspaceViewModel {
         return controller
     }
 
+    /// The backups, restores and SQL imports that run now.
+    let runningWork = RunningWorkList()
+
     /// The import being set up or running in the Import CSV tab, while that
     /// tab is open.
     private(set) var csvImport: ImportCSVModel?
@@ -3322,6 +3340,7 @@ public final class WorkspaceViewModel {
         newTableDraft = nil
         csvImport?.stop()
         csvImport = nil
+        runningWork.stop()
     }
 
     /// An editor saves its text 800 ms after the last change

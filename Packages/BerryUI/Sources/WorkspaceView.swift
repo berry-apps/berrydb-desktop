@@ -257,6 +257,7 @@ public struct WorkspaceView: View {
             if let session = viewModel.session {
                 ImportSQLSheet(
                     session: session,
+                    running: viewModel.runningWork,
                     transaction: viewModel.transaction,
                     initialFileURL: importSQLInitialURL,
                     onDismiss: {
@@ -273,6 +274,7 @@ public struct WorkspaceView: View {
             RestoreDumpSheet(
                 session: viewModel.session,
                 dataSourceSession: viewModel.dataSourceSession,
+                running: viewModel.runningWork,
                 onDismiss: { showRestoreDumpSheet = false },
                 onSuccess: {
                     viewModel.refreshSchema(harvestReason: .ownDDL)

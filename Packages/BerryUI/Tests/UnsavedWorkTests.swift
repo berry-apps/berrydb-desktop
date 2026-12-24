@@ -749,7 +749,7 @@ struct UnsavedWorkQuestionTests {
                 #expect(workspace.csvImport == nil)
                 try await until { await !model.isRunning }
             } else {
-                #expect(workspace.unsavedWork(before: .closingWindow).items == [.runningImport(of: "t.csv")])
+                #expect(workspace.unsavedWork(before: .closingWindow).items == [.runningImport(of: "t.csv", isUndone: true)])
                 workspace.closeWorkspace()
                 await workspace.closingGraphWork?.value
             }
@@ -983,10 +983,21 @@ struct UnsavedWorkQuestionTests {
             let titles = bundles.map { UnsavedWorkAlert.make(for: UnsavedWork(step: step, items: [.newTable]), bundle: $0).messageText }
             #expect(titles[0] != titles[1])
         }
+        for step in [UnsavedWork.Step.closingTabs, .closingWindow, .disconnecting, .connecting, .quitting] {
+            let work = UnsavedWork(step: step, items: [.runningBackup(of: "x")])
+            let alerts = bundles.map { UnsavedWorkAlert.make(for: work, bundle: $0) }
+            #expect(alerts[0].messageText != alerts[1].messageText)
+            #expect(alerts[0].buttons[0].title != alerts[1].buttons[0].title)
+        }
         let items: [UnsavedWork.Item] = [
             .rowChanges(count: 3, in: "x"), .text(of: "x"), .tableDesign(of: "x"), .newTable, .document(in: "x"),
-            .cellText, .openTransaction, .runningImport(of: "x"),
-        ]
+            .cellText, .openTransaction, .runningBackup(of: "x"), .runningClient("psql", file: "x"),
+        ] + [true, false].flatMap { isUndone -> [UnsavedWork.Item] in
+            [
+                .runningRestore(of: "x", isUndone: isUndone), .runningImport(of: "x", isUndone: isUndone),
+                .runningScript(in: "x", isUndone: isUndone),
+            ]
+        }
         let texts = bundles.map { bundle in
             // One at a time: a longer list is cut.
             items.flatMap {

@@ -9,6 +9,7 @@ struct BackupSheet: View {
     let session: Session
     let objects: [SchemaObject]
     let directory: URL
+    let running: RunningWorkList
     var onCreated: () -> Void
     var onCancel: () -> Void
 
@@ -17,15 +18,17 @@ struct BackupSheet: View {
     @State private var includeStructure = true
     @State private var includeData = true
     @State private var isRunning = false
+    @State private var work: RunningWorkList.Work?
     @State private var status: String?
     @State private var progress = BackupProgress()
     /// What the finished backup does not hold; empty until there is one.
     @State private var leftOut: [SchemaDump.LeftOut] = []
 
-    init(session: Session, objects: [SchemaObject], directory: URL, onCreated: @escaping () -> Void, onCancel: @escaping () -> Void) {
+    init(session: Session, objects: [SchemaObject], directory: URL, running: RunningWorkList, onCreated: @escaping () -> Void, onCancel: @escaping () -> Void) {
         self.session = session
         self.objects = objects
         self.directory = directory
+        self.running = running
         self.onCreated = onCreated
         self.onCancel = onCancel
         _name = State(initialValue: BackupsFolder.freeName(session.displayName, isBundle: false, in: directory))
@@ -123,7 +126,11 @@ struct BackupSheet: View {
                     Text(status).font(.caption).foregroundStyle(.red).lineLimit(2)
                 }
                 Spacer()
-                Button(L("Cancel"), action: onCancel).keyboardShortcut(.cancelAction)
+                Button(L("Cancel")) {
+                    work?.stop()
+                    onCancel()
+                }
+                .keyboardShortcut(.cancelAction)
                 Button(L("Create"), action: create)
                     .buttonStyle(.borderedProminent)
                     .disabled(isRunning || name.trimmingCharacters(in: .whitespaces).isEmpty
@@ -132,6 +139,7 @@ struct BackupSheet: View {
             .padding(12)
         }
         .connectionWaitBanner(session)
+        .quittingAsks(while: isRunning)
         .frame(width: 500, height: 480)
     }
 
@@ -164,7 +172,7 @@ struct BackupSheet: View {
         }
     }
 
-    private func create() {
+    func create() {
         // All of them stand for the whole database, with what the list does
         // not show, such as types and other schemas.
         let chosen = objects.allSatisfy { selected.contains($0.id) } ? nil : objects.filter { selected.contains($0.id) }
@@ -173,7 +181,7 @@ struct BackupSheet: View {
         status = nil
         progress.reset()
         let progress = progress
-        Task {
+        work = running.start(.runningBackup(of: url.lastPathComponent)) { _ in
             guard await ReplaceBackupAlert.mayWrite(to: url) else { return isRunning = false }
             do {
                 let result = try await BackupService.backupSQL(

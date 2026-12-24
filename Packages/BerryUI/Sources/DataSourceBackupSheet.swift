@@ -9,19 +9,22 @@ struct DataSourceBackupSheet: View {
     let session: DataSourceSession
     let collections: [String]
     let directory: URL
+    let running: RunningWorkList
     var onCreated: () -> Void
     var onCancel: () -> Void
 
     @State private var name: String
     @State private var selected: Set<String>
     @State private var isRunning = false
+    @State private var work: RunningWorkList.Work?
     @State private var status: String?
     @State private var progress = BackupProgress()
 
-    init(session: DataSourceSession, collections: [String], directory: URL, onCreated: @escaping () -> Void, onCancel: @escaping () -> Void) {
+    init(session: DataSourceSession, collections: [String], directory: URL, running: RunningWorkList, onCreated: @escaping () -> Void, onCancel: @escaping () -> Void) {
         self.session = session
         self.collections = collections
         self.directory = directory
+        self.running = running
         self.onCreated = onCreated
         self.onCancel = onCancel
         _name = State(initialValue: BackupsFolder.freeName(session.displayName, isBundle: true, in: directory))
@@ -76,13 +79,18 @@ struct DataSourceBackupSheet: View {
                     Text(status).font(.caption).foregroundStyle(.red).lineLimit(2)
                 }
                 Spacer()
-                Button(L("Cancel"), action: onCancel).keyboardShortcut(.cancelAction)
+                Button(L("Cancel")) {
+                    work?.stop()
+                    onCancel()
+                }
+                .keyboardShortcut(.cancelAction)
                 Button(L("Create"), action: create)
                     .buttonStyle(.borderedProminent)
                     .disabled(isRunning || name.trimmingCharacters(in: .whitespaces).isEmpty || selected.isEmpty)
             }
             .padding(12)
         }
+        .quittingAsks(while: isRunning)
         .frame(width: 500, height: 460)
     }
 
@@ -93,7 +101,7 @@ struct DataSourceBackupSheet: View {
         )
     }
 
-    private func create() {
+    func create() {
         let chosen = collections.filter { selected.contains($0) }
         let url = BackupsFolder.url(for: name, isBundle: true, in: directory)
         let stamp = ISO8601DateFormatter().string(from: Date())
@@ -101,7 +109,7 @@ struct DataSourceBackupSheet: View {
         status = nil
         progress.reset()
         let progress = progress
-        Task {
+        work = running.start(.runningBackup(of: url.lastPathComponent)) { _ in
             guard await ReplaceBackupAlert.mayWrite(to: url) else { return isRunning = false }
             do {
                 try await DataSourceBackupService.backup(

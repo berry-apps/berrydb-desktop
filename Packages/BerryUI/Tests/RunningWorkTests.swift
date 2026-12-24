@@ -1,0 +1,285 @@
+import AppKit
+import BerryDataSourceKit
+import BerryDriverKit
+import BerryDriverSQLite
+import BerryDriverTestKit
+import Foundation
+import SwiftUI
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// Hands out one document and then nothing more until the task that reads or
+/// writes is cancelled, as a large collection on a slow server would.
+private actor SlowDataSourceConnection: DataSourceConnection {
+    private struct Introspector: DataSourceIntrospector {
+        func collections() async throws -> [CollectionRef] { [] }
+        func inferredSchema(of collection: CollectionRef, sampleSize: Int) async throws -> [String: String] { [:] }
+    }
+
+    nonisolated let id = UUID()
+    private(set) var attempts = 0
+    private(set) var written = 0
+
+    func listCollections() async throws -> [CollectionRef] { [CollectionRef(name: "users")] }
+    func createCollection(_ ref: CollectionRef, options: BerryDocument) async throws {}
+
+    nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
+        AsyncThrowingStream { $0.yield(.items([.object([("name", .string("ann"))])])) }
+    }
+
+    func write(_ change: DataSourceChangeSet) async throws -> DataSourceWriteResult {
+        attempts += 1
+        if attempts > 1 { try await Task.sleep(nanoseconds: 3_600_000_000_000) }
+        written += 1
+        return DataSourceWriteResult(affectedCount: 1)
+    }
+
+    func createUser(username: String, password: String, roles: [String]) async throws {}
+    func dropUser(username: String) async throws {}
+    nonisolated func cancelCurrentQuery() {}
+    nonisolated var introspector: any DataSourceIntrospector { Introspector() }
+    func ping() async -> Bool { true }
+    func close() async {}
+}
+
+/// Backups, restores, imports and scripts that run when the app is quit or
+/// their window is closed.
+@MainActor
+@Suite("Work running at the end", .serialized)
+struct RunningWorkTests {
+    /// What quitting asks about, with a Cancel for an answer. Nil when it
+    /// does not ask.
+    private func question(_ workspaces: WorkspaceViewModel...) -> UnsavedWork? {
+        var question: UnsavedWork?
+        let mayQuit = WorkspaceViewModel.mayQuit(workspaces) { work, _, answer in
+            question = work
+            answer(.cancel)
+        }
+        #expect(mayQuit == (question == nil))
+        return question
+    }
+
+    /// Stops only when it is told to, after about a second on any computer.
+    private static let slowInsert = """
+        INSERT INTO t (name) WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 50000000)
+            SELECT 'slow' FROM c WHERE x = 50000000;
+        """
+
+    private func file(_ name: String, holding text: String, in fixture: UnsavedWorkFixture) throws -> URL {
+        let url = fixture.folder.appendingPathComponent(name)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    /// A bundle with three documents of one collection.
+    private func bundle(in fixture: UnsavedWorkFixture) throws -> BackupFile {
+        let url = fixture.folder.appendingPathComponent("shop")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let manifest = DataSourceBackupService.Manifest(
+            kind: "document", driver: "MongoDB", createdAt: "2026-01-01T00:00:00Z", collections: [.init(name: "users")]
+        )
+        try JSONEncoder().encode(manifest).write(to: url.appendingPathComponent("manifest.json"))
+        try Data(String(repeating: "{\"name\": \"ann\"}\n", count: 3).utf8).write(to: url.appendingPathComponent("users.ndjson"))
+        return BackupFile(url: url, modified: Date(), isBundle: true)
+    }
+
+    @Test func aScriptThatChangesDataIsNamedAndStops() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            let document = try fixture.newEditor(typing: """
+                INSERT INTO t (name) VALUES ('first');
+                \(Self.slowInsert)
+                INSERT INTO t (name) VALUES ('last');
+                """)
+            #expect(question(workspace) == nil)
+            document.run(.all, on: try #require(workspace.session), presenter: nil)
+            try await until { await document.results.count == 2 }
+            let item = UnsavedWork.Item.runningScript(in: document.title, isUndone: false)
+            #expect(question(workspace)?.items == [item])
+            #expect(workspace.unsavedWork(before: .closingWindow).items == [item])
+            #expect(workspace.unsavedWork(before: .closingTabs).items.contains(item))
+
+            workspace.closeWorkspace()
+            await workspace.closingGraphWork?.value
+            try await until { await !document.isRunning }
+            #expect(try await fixture.names(in: shop) == [.text("first")])
+        }
+    }
+
+    /// The server takes back what the statements of an open transaction did.
+    @Test func aScriptInATransactionIsUndone() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            try await fixture.connect(try await fixture.profile("shop"))
+            let session = try #require(fixture.workspace.session)
+            #expect(await fixture.workspace.transaction.begin(session: session))
+            let document = try fixture.newEditor(typing: Self.slowInsert)
+            document.run(.all, on: session, presenter: nil)
+            #expect(question(fixture.workspace)?.items == [
+                .runningScript(in: document.title, isUndone: true), .openTransaction,
+            ])
+            document.cancel(session: session)
+            try await until { await !document.isRunning }
+        }
+    }
+
+    @Test func aRunningReadAsksNothing() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            try await fixture.connect(try await fixture.profile("shop"))
+            let session = try #require(fixture.workspace.session)
+            let document = try fixture.newEditor(typing: """
+                WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 50000000) SELECT count(*) FROM c;
+                """)
+            document.run(.all, on: session, presenter: nil)
+            #expect(document.isRunning)
+            #expect(question(fixture.workspace) == nil)
+            document.cancel(session: session)
+            try await until { await !document.isRunning }
+        }
+    }
+
+    /// It has no sheet of its own, so its tab and its window can go first.
+    @Test func aRestoreOfABundleIsNamedAndStops() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            let connection = SlowDataSourceConnection()
+            workspace.dataSourceSession = GateTestSessions.dataSource(connection, isProduction: false)
+            BackupManagerView(viewModel: workspace, onClose: {}).restore(try bundle(in: fixture))
+            try await until { await connection.attempts == 2 }
+            let item = UnsavedWork.Item.runningRestore(of: "shop", isUndone: false)
+            #expect(question(workspace)?.items == [item])
+            #expect(workspace.unsavedWork(before: .closingWindow).items == [item])
+            #expect(workspace.unsavedWork(before: .disconnecting).items == [item])
+
+            workspace.closeWorkspace()
+            await workspace.closingGraphWork?.value
+            #expect(workspace.runningWork.works.isEmpty)
+            #expect(await connection.attempts == 2)
+            #expect(await connection.written == 1)
+        }
+    }
+
+    /// The Cancel button of the sheet and the end of the app both stop it.
+    @Test func aStoppedBackupLeavesNoFile() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            let session = try #require(workspace.session)
+            let rows = """
+                INSERT INTO t (name) WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 400000)
+                    SELECT hex(randomblob(20)) FROM c
+                """
+            for try await _ in session.connection.execute(rows) {}
+            let backups = fixture.folder.appendingPathComponent("backups")
+            try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+            BackupSheet(
+                session: session, objects: workspace.objects, directory: backups, running: workspace.runningWork,
+                onCreated: {}, onCancel: {}
+            ).create()
+            #expect(question(workspace)?.items == [.runningBackup(of: "shop.sql")])
+            try await until { (try? FileManager.default.contentsOfDirectory(atPath: backups.path))?.isEmpty == false }
+            await workspace.runningWork.stopAndWait(atMost: hangLimit)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: backups.path).isEmpty)
+            #expect(question(workspace) == nil)
+        }
+    }
+
+    /// The stream of a cancelled task ends without an error, so the bundle
+    /// would look complete with the first documents of a collection.
+    @Test func aStoppedBackupOfCollectionsLeavesNoBundle() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            let backups = fixture.folder.appendingPathComponent("backups")
+            try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+            DataSourceBackupSheet(
+                session: GateTestSessions.dataSource(SlowDataSourceConnection(), isProduction: false),
+                collections: ["users"], directory: backups, running: workspace.runningWork, onCreated: {}, onCancel: {}
+            ).create()
+            #expect(question(workspace)?.items == [.runningBackup(of: GateTestSessions.connectionName)])
+            try await until { (try? FileManager.default.contentsOfDirectory(atPath: backups.path))?.isEmpty == false }
+            await workspace.runningWork.stopAndWait(atMost: hangLimit)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: backups.path).isEmpty)
+        }
+    }
+
+    @Test func aRestoreInATransactionIsUndone() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            let script = try file("shop.sql", holding: "INSERT INTO t (name) VALUES ('first');\n\(Self.slowInsert)\n", in: fixture)
+            RestoreDumpSheet(
+                session: workspace.session, dataSourceSession: nil, running: workspace.runningWork,
+                initialFileURL: script, onDismiss: {}
+            ).startRestore()
+            #expect(question(workspace)?.items == [.runningRestore(of: "shop.sql", isUndone: true)])
+            await workspace.runningWork.stopAndWait(atMost: hangLimit)
+            #expect(try await fixture.names(in: shop).isEmpty)
+        }
+    }
+
+    @Test func anImportWithoutATransactionSaysThatItsRowsStay() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            let script = try file(
+                "rows.sql", holding: "INSERT INTO t (name) VALUES ('first');\n\(Self.slowInsert)\n", in: fixture
+            )
+            ImportSQLSheet(
+                session: try #require(workspace.session), running: workspace.runningWork, initialFileURL: script,
+                options: ImportSQLOptions(wrapInTransaction: false), onDismiss: {}
+            ).startImport()
+            #expect(question(workspace)?.items == [.runningImport(of: "rows.sql", isUndone: false)])
+            try await until { (try? await fixture.names(in: shop)) == [.text("first")] }
+            await workspace.runningWork.stopAndWait(atMost: hangLimit)
+            #expect(try await fixture.names(in: shop) == [.text("first")])
+        }
+    }
+
+    /// A process of its own is not waited for, and the question says so.
+    @Test func aClientIsNotWaitedFor() async throws {
+        let list = RunningWorkList()
+        let (released, release) = AsyncStream.makeStream(of: Void.self)
+        list.start(.runningClient("psql", file: "shop.sql")) { _ in
+            await Task.detached { for await _ in released {} }.value
+        }
+        await list.stopAndWait(atMost: hangLimit)
+        #expect(list.works.count == 1)
+        release.finish()
+        try await until { await list.works.isEmpty }
+    }
+
+    /// Otherwise AppKit refuses to quit without asking the app.
+    @Test func aSheetWithRunningWorkLetsQuittingAsk() async throws {
+        func window(isRunning: Bool) -> NSWindow {
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            let host = NSHostingView(rootView: Color.clear.quittingAsks(while: isRunning))
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            return window
+        }
+        #expect(window(isRunning: false).preventsApplicationTerminationWhenModal)
+        #expect(!window(isRunning: true).preventsApplicationTerminationWhenModal)
+    }
+
+    /// Nothing is unsaved then, so the usual words would be wrong.
+    @Test func theQuestionSpeaksOfRunningWork() throws {
+        let english = try ExternalToolFixture.english()
+        let backup = UnsavedWork.Item.runningBackup(of: "shop.sql")
+        let only = UnsavedWorkAlert.make(for: UnsavedWork(step: .quitting, items: [backup]), bundle: english)
+        #expect(only.messageText == "Quit BerryDB while work is running?")
+        #expect(only.informativeText == "Still running:\n• Backup “shop.sql”: it stops, and no backup is saved")
+        #expect(only.buttons.map(\.title) == ["Quit Anyway", "Cancel"])
+
+        let texts = (1...9).map { UnsavedWork.Item.text(of: "query \($0)") }
+        let both = UnsavedWorkAlert.make(for: UnsavedWork(step: .quitting, items: texts + [backup]), bundle: english)
+        #expect(both.informativeText.contains("And 4 more\n\nStill running:\n• Backup “shop.sql”"))
+    }
+}

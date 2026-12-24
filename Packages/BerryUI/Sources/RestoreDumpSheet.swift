@@ -29,6 +29,7 @@ public struct RestoreDumpState: Sendable, Equatable {
 public struct RestoreDumpSheet: View {
     let session: Session?
     let dataSourceSession: DataSourceSession?
+    let running: RunningWorkList
     var onDismiss: () -> Void
     var onSuccess: (() -> Void)?
 
@@ -48,14 +49,15 @@ public struct RestoreDumpSheet: View {
 
     /// `initialFileURL` is the file the sheet opens with; another one can be
     /// chosen.
-    public init(
-        session: Session?, dataSourceSession: DataSourceSession?, initialFileURL: URL? = nil,
+    init(
+        session: Session?, dataSourceSession: DataSourceSession?, running: RunningWorkList, initialFileURL: URL? = nil,
         onDismiss: @escaping () -> Void, onSuccess: (() -> Void)? = nil
     ) {
         self._fileURL = State(initialValue: initialFileURL)
         self._scriptOptions = State(initialValue: session.map(SQLScriptRunner.Options.restore(on:)) ?? .init())
         self.session = session
         self.dataSourceSession = dataSourceSession
+        self.running = running
         self.onDismiss = onDismiss
         self.onSuccess = onSuccess
     }
@@ -160,6 +162,7 @@ public struct RestoreDumpSheet: View {
             .padding(12)
         }
         .connectionWaitBanner(session)
+        .quittingAsks(while: isRestoring)
         .frame(width: 540, height: restoreLog == nil ? 400 : 520)
         .task { if let fileURL { inspect(fileURL) } }
     }
@@ -279,7 +282,7 @@ public struct RestoreDumpSheet: View {
         return (outcome, log)
     }
 
-    private func startRestore() {
+    func startRestore() {
         guard let url = fileURL else { return }
         // Read once: the toggles stay on screen while the approval is asked.
         let clean = state.cleanBeforeRestore
@@ -291,7 +294,8 @@ public struct RestoreDumpSheet: View {
         restoreLog = nil
         statusMessage = L("Starting restore…")
 
-        Task {
+        let isUndone = session?.supportsTransactions == true && scriptOptions.wrapInTransaction
+        running.start(.runningRestore(of: url.lastPathComponent, isUndone: isUndone)) { work in
             do {
                 if let inspection = try? DumpInspector.inspect(url: url), inspection.format == .gzippedSQL {
                     throw NSError(
@@ -319,6 +323,7 @@ public struct RestoreDumpSheet: View {
                             )
                         }
                         if let exeURL = SQLCLIImporter.findExecutable(.pg_restore) {
+                            work.item = .runningClient(CLIExecutable.pg_restore.binaryName, file: url.lastPathComponent)
                             let (outcome, log) = try await Self.runPGRestore(
                                 fileURL: url, exeURL: exeURL, session: session,
                                 clean: clean, skipOwnershipAndPrivileges: skipOwnershipAndPrivileges
@@ -354,6 +359,7 @@ public struct RestoreDumpSheet: View {
                     } else {
                         let byteCount = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
                         let report = try await SQLScriptRunner.run(url, on: session, options: scriptOptions) { report in
+                            work.item = .runningRestore(of: url.lastPathComponent, isUndone: report.isAtomic)
                             statusMessage = L("Restoring… \(report.succeeded) statement(s) run")
                             if byteCount > 0 { fraction = min(1, Double(report.bytesRun) / Double(byteCount)) }
                         }
