@@ -115,7 +115,8 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     }
 
     /// What Microsoft's ODBC and OLE DB drivers sign in with
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-ansi-defaults-transact-sql),
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-index-transact-sql#required-set-options-for-filtered-indexes,
+    /// https://learn.microsoft.com/en-us/sql/t-sql/statements/set-ansi-defaults-transact-sql),
     /// and ARITHABORT as in SQL Server Management Studio
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-arithabort-transact-sql).
     /// DB-Library leaves them off. The server then stores NULL for a number
