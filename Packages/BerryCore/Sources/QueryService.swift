@@ -48,9 +48,13 @@ public enum QueryService {
         dangerPreconfirmed: Bool = false,
         via runner: StatementRunner? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
-        let effectiveSQL = applyAutoLimitIfNeeded(sql, dialect: session.dialect, limit: autoLimit)
+        let driver = session.config.driver
+        let effectiveSQL = applyAutoLimitIfNeeded(sql, dialect: session.dialect, driver: driver, limit: autoLimit)
+        // Sent without a limit, the statement could return more rows than fit
+        // in memory.
+        let needsRowCap = effectiveSQL == sql && statesNoRowCount(sql, driver: driver)
         return instrumented(
-            sql: effectiveSQL, session: session, recordHistory: recordHistory,
+            sql: effectiveSQL, session: session, rowCap: needsRowCap ? autoLimit : nil, recordHistory: recordHistory,
             dangerPreconfirmed: dangerPreconfirmed, tracksSessionState: runner == nil
         ) {
             runner?(effectiveSQL) ?? session.connection.execute(effectiveSQL)
@@ -80,9 +84,14 @@ public enum QueryService {
     /// confirmer and (2) reports the outcome to the history sink. One hook
     /// covers every SQL path in the app. The inner stream is built
     /// LAZILY — drivers must not start work before the user confirms.
+    ///
+    /// The rows of a result after the first `rowCap` are read and dropped.
+    /// The read is not stopped there: that would cancel the statement, which
+    /// on PostgreSQL aborts the user's open transaction.
     private static func instrumented(
         sql: String,
         session: Session,
+        rowCap: Int? = nil,
         recordHistory: Bool = true,
         dangerPreconfirmed: Bool = false,
         tracksSessionState: Bool = true,
@@ -117,6 +126,8 @@ public enum QueryService {
                 let began = clock.now
                 var rowCount = 0
                 var sawRows = false
+                var columns: [ColumnMeta] = []
+                var kept = 0
 
                 func report(_ status: ExecutedStatement.Status, error: String? = nil) {
  // Background metadata harvesters (stats, EXPLAIN plans)
@@ -153,7 +164,17 @@ public enum QueryService {
                 }
 
                 do {
-                    for try await event in makeInner() {
+                    for try await var event in makeInner() {
+                        if case .columns(let metas) = event, metas != columns {
+                            columns = metas
+                            kept = 0
+                        }
+                        if let rowCap, case .rows(let batch) = event {
+                            guard kept < rowCap else { continue }
+                            let first = Array(batch.prefix(rowCap - kept))
+                            event = .rows(first)
+                            kept += first.count
+                        }
                         if case .rows(let batch) = event {
                             sawRows = true
                             rowCount += batch.count
@@ -192,24 +213,10 @@ public enum QueryService {
 
     /// Add a LIMIT to a single SELECT that has none. Simple token-level check;
     /// it does not parse the SQL.
-    static func applyAutoLimitIfNeeded(_ sql: String, dialect: any SQLDialect, limit: Int?) -> String {
-        guard let limit else { return sql }
-        var trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Only applies to a single statement (multi-statement strings are left as-is).
-        guard !trimmed.isEmpty else { return sql }
-        var hadTrailingSemicolon = false
-        if trimmed.hasSuffix(";") {
-            hadTrailingSemicolon = true
-            trimmed = String(trimmed.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard !trimmed.contains(";") else { return sql }
-
-        let lowered = trimmed.lowercased()
-        let isSelect = lowered.hasPrefix("select") || lowered.hasPrefix("with")
-        guard isSelect else { return sql }
-
-        let tokens = lowered.split(whereSeparator: { $0.isWhitespace || $0 == "(" || $0 == ")" })
-        guard !tokens.contains("limit") else { return sql }
+    static func applyAutoLimitIfNeeded(
+        _ sql: String, dialect: any SQLDialect, driver: DriverID, limit: Int?
+    ) -> String {
+        guard let limit, let query = queryWithoutLimit(sql), takesLimit(query, driver: driver) else { return sql }
 
         // T-SQL's OFFSET...FETCH (SQL Server's limitClause) requires an
         // ORDER BY — a plain `SELECT * FROM t` has none, so append a no-op
@@ -217,10 +224,100 @@ public enum QueryService {
         // A real ORDER BY already present (e.g. a sorted grid column) is left
         // untouched — adding a second one would itself be a syntax error.
         var orderByPrefix = ""
-        if dialect.requiresOrderByForLimit(), !lowered.contains("order by") {
-            orderByPrefix = " ORDER BY (SELECT NULL)"
+        if dialect.requiresOrderByForLimit(), !outerClauses(of: query, driver: driver).contains("ORDER BY") {
+            orderByPrefix = "ORDER BY (SELECT NULL) "
         }
 
-        return trimmed + orderByPrefix + " " + dialect.limitClause(limit) + (hadTrailingSemicolon ? ";" : "")
+        let isTerminated = sql.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(";")
+        // Behind a comment on the last line the limit would be part of it.
+        let lastLine = query.components(separatedBy: "\n").last ?? ""
+        let gap = lastLine.contains("--") || lastLine.contains("#") ? "\n" : " "
+        return query + gap + orderByPrefix + dialect.limitClause(limit) + (isTerminated ? ";" : "")
+    }
+
+    /// `sql` without a `;` at its end, when it is one SELECT or WITH that does
+    /// not hold the word LIMIT.
+    private static func queryWithoutLimit(_ sql: String) -> String? {
+        var trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasSuffix(";") {
+            trimmed = String(trimmed.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let lowered = trimmed.lowercased()
+        guard !trimmed.contains(";"), lowered.hasPrefix("select") || lowered.hasPrefix("with") else { return nil }
+        let tokens = lowered.split(whereSeparator: { $0.isWhitespace || $0 == "(" || $0 == ")" })
+        return tokens.contains("limit") ? nil : trimmed
+    }
+
+    /// Whether the server takes a limit after this SELECT or WITH and still
+    /// does the same. In doubt it does not. MySQL and SQLite would take one
+    /// after `WITH … UPDATE` and leave the other rows unchanged, and with INTO
+    /// only that many rows would be stored.
+    private static func takesLimit(_ sql: String, driver: DriverID) -> Bool {
+        let text = withoutLiterals(sql, driver: driver)
+        // A quote that is left opens a literal this did not understand.
+        guard !text.contains(where: { "'\"`".contains($0) }) else { return false }
+        let everyWord = words(of: text)
+        let changes: Set<String> = ["INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"]
+        if everyWord.first == "WITH", !changes.isDisjoint(with: everyWord) { return false }
+
+        let outer = outerClauses(of: sql, driver: driver)
+        var blockers: Set<String> = ["INTO", "FETCH FIRST", "FETCH NEXT"]
+        switch driver {
+        case .mysql:
+            blockers.formUnion(["FOR UPDATE", "FOR SHARE", "LOCK IN", "PROCEDURE", "OFFSET ROW", "OFFSET ROWS"])
+        case .sqlserver:
+            blockers.formUnion([
+                "TOP", "OFFSET ROW", "OFFSET ROWS", "FOR JSON", "FOR XML", "FOR BROWSE", "OPTION", "NEXT VALUE",
+            ])
+            if !outer.contains("ORDER BY") {
+                // The server sorts these only by columns they return.
+                blockers.formUnion(["DISTINCT", "UNION", "EXCEPT", "INTERSECT"])
+                if clauses(of: text).contains("ORDER BY") { return false }
+            }
+        default:
+            break
+        }
+        return outer.isDisjoint(with: blockers)
+    }
+
+    /// Whether `sql` is a query that does not say how many rows it wants.
+    private static func statesNoRowCount(_ sql: String, driver: DriverID) -> Bool {
+        guard let query = queryWithoutLimit(sql) else { return false }
+        return outerClauses(of: query, driver: driver).isDisjoint(with: ["TOP", "FETCH"])
+    }
+
+    private static func outerClauses(of sql: String, driver: DriverID) -> Set<String> {
+        clauses(of: outsideParentheses(withoutLiterals(sql, driver: driver)))
+    }
+
+    /// `sql` with a `?` for each string, quoted name and comment.
+    private static func withoutLiterals(_ sql: String, driver: DriverID) -> String {
+        let pattern = switch driver {
+        case .mysql: #"'(?:[^'\\]|\\[\s\S])*+'|"(?:[^"\\]|\\[\s\S])*+"|`[^`]*+`|#[^\n]*+|--(?=\s|$)[^\n]*+"#
+        case .sqlserver: #"'[^']*+'|"[^"]*+"|\[[^\]]*+\]|--[^\n]*+"#
+        default: #"'[^']*+'|"[^"]*+"|`[^`]*+`|--[^\n]*+"#
+        }
+        return sql.replacingOccurrences(of: pattern + #"|/\*[\s\S]*?\*/"#, with: " ? ", options: .regularExpression)
+    }
+
+    private static func outsideParentheses(_ text: String) -> String {
+        var text = text
+        while true {
+            let shorter = text.replacingOccurrences(of: #"\([^()]*+\)"#, with: " ? ", options: .regularExpression)
+            if shorter == text { return text }
+            text = shorter
+        }
+    }
+
+    /// Uppercased and without numbers. A name with a qualifier is one word.
+    private static func words(of text: String) -> [String] {
+        text.uppercased().split { !($0.isLetter || $0.isNumber || "_.@#$".contains($0)) }
+            .filter { $0.first?.isNumber == false }.map(String.init)
+    }
+
+    /// The words and the pairs of neighbours.
+    private static func clauses(of text: String) -> Set<String> {
+        let words = words(of: text)
+        return Set(words + zip(words, words.dropFirst()).map { "\($0) \($1)" })
     }
 }
