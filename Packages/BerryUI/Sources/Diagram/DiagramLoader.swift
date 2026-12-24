@@ -43,6 +43,13 @@ struct DiagramReading: Sendable, Equatable {
 
     var omittedTableCount: Int { omittedTables.count }
 
+    /// These tables alone, as a diagram of their own.
+    func only(_ tables: Set<DiagramNodeID>) -> DiagramReading {
+        var part = model
+        for table in model.tables where !tables.contains(table.id) { part.remove(table.id) }
+        return DiagramReading(root: root.flatMap { tables.contains($0) ? $0 : nil }, model: part, readAt: readAt)
+    }
+
     /// Takes a table off the diagram, also for the next reading.
     mutating func remove(_ table: DiagramNodeID) {
         model.remove(table)

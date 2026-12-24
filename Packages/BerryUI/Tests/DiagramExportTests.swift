@@ -1,0 +1,241 @@
+import AppKit
+import BerryDriverKit
+import Foundation
+import PDFKit
+import Testing
+
+@testable import BerryDiagram
+@testable import BerryUI
+
+/// Saving a diagram, and dragging it to another app.
+@MainActor
+@Suite("Diagram export")
+struct DiagramExportTests {
+    private typealias Server = DiagramServer
+
+    /// A folder and settings that nothing else uses.
+    private final class Place {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DiagramExport-\(UUID().uuidString)")
+        let suite = "DiagramExport-\(UUID().uuidString)"
+        let defaults: UserDefaults
+
+        init() throws {
+            defaults = try #require(UserDefaults(suiteName: suite))
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+
+        deinit {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+            try? FileManager.default.removeItem(at: folder)
+        }
+
+        var files: [String] { ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() }
+        func data(_ name: String) throws -> Data { try Data(contentsOf: folder.appendingPathComponent(name)) }
+    }
+
+    /// A diagram whose dialog is answered by `answer`.
+    private func state(
+        _ server: Server = Server.shop(), of table: String = "orders", in place: Place,
+        answer: @escaping @MainActor (DiagramExportOptions) -> Void = { _ in }
+    ) async throws -> DiagramTabState {
+        let loader = DiagramLoader(
+            .table(Server.object(table)), session: server.session(), reader: DiagramReader(connections: Server.connections())
+        )
+        let exporter = DiagramExporter(defaults: place.defaults) { options, name in
+            answer(options)
+            return place.folder.appendingPathComponent("\(name).\(options.format.fileExtension)")
+        }
+        let state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName(), exporter: exporter)
+        state.load()
+        try await Server.wait { state.reading != nil }
+        return state
+    }
+
+    private func save(_ state: DiagramTabState) async throws {
+        state.export()
+        try await Server.wait { state.message != nil || state.exporter.failure != nil }
+    }
+
+    // MARK: Files
+
+    @Test func everyFormatHasEveryTable() async throws {
+        for format in DiagramFileFormat.allCases {
+            let place = try Place()
+            let state = try await state(in: place) { $0.format = format }
+            try await save(state)
+
+            let name = "orders.\(format.fileExtension)"
+            #expect(place.files == [name])
+            #expect(state.message == "\(name) saved.")
+            let data = try place.data(name)
+            let tables = ["addresses", "customers", "order_items", "orders"]
+            switch format {
+            case .png:
+                let picture = try #require(NSBitmapImageRep(data: data))
+                #expect(picture.pixelsWide == Int(try #require(state.drawing).picture.size.width * 2))
+                // White behind it, whatever the app looks like.
+                #expect(picture.colorAt(x: 2, y: 2)?.brightnessComponent == 1)
+            case .pdf:
+                let document = try #require(PDFDocument(data: data))
+                for table in tables { #expect(!document.findString(table, withOptions: []).isEmpty) }
+            case .svg, .mermaid, .dbml:
+                let text = String(decoding: data, as: UTF8.self)
+                for table in tables { #expect(text.contains(table)) }
+            }
+            state.cancel()
+        }
+    }
+
+    @Test func theTablesOfASelectionCanBeSavedAlone() async throws {
+        let place = try Place()
+        var titles: [String] = []
+        let state = try await state(in: place) { options in
+            titles = options.contents.map(\.title)
+            options.format = .mermaid
+            options.part = 1
+        }
+        state.selection = .table(try #require(state.reading?.model.tables.first { $0.ref.name == "customers" }).id)
+        try await save(state)
+        #expect(titles == ["All 4 tables", "customers and 2 connected tables"])
+        let text = String(decoding: try place.data("orders.mmd"), as: UTF8.self)
+        #expect(text.contains("customers") && text.contains("addresses") && !text.contains("order_items"))
+        state.cancel()
+    }
+
+    /// The tables of a selection stand together, and not where they were
+    /// between the others.
+    @Test func aSelectionIsLaidOutAgain() async throws {
+        let place = try Place()
+        var sizes: [CGSize] = []
+        let state = try await state(Server.hub(children: 30), of: "hub", in: place) { sizes = $0.contents.map(\.picture.size) }
+        let child = try #require(state.reading?.model.relationships.first)
+        state.selection = .keys([child.id])
+        try await save(state)
+        #expect(sizes.count == 2 && sizes[1].height < sizes[0].height / 3)
+        state.cancel()
+    }
+
+    // MARK: Refusals
+
+    private func options(_ size: CGSize, texts: [DiagramFileFormat: WrittenDiagram] = [.mermaid: .init(text: "", losses: [])], in place: Place) -> DiagramExportOptions {
+        let content = DiagramFileContent(picture: DiagramPicture(size: size) { _, _ in }, texts: texts)
+        return DiagramExportOptions([content], defaults: place.defaults)
+    }
+
+    @Test func aPictureThatIsTooLargeIsRefusedWithItsSize() async throws {
+        let place = try Place()
+        let options = options(CGSize(width: 6000, height: 5000), in: place)
+        #expect(options.problem == "12,000 × 10,000 pixels are too many for one picture. Choose a smaller size, or PDF, which is sharp at any size.")
+        options.scale = 1
+        #expect(options.problem == nil)
+
+        let endless = self.options(CGSize(width: 60_000, height: 5000), in: place)
+        #expect(endless.problem?.hasSuffix("Choose PDF, which is sharp at any size, or select a table first to save only the tables around it.") == true)
+        endless.format = .pdf
+        #expect(endless.problem == nil)
+
+        let exporter = DiagramExporter(defaults: place.defaults) { options, _ in
+            (options.format, options.scale) = (.png, 3)
+            return place.folder.appendingPathComponent("large.png")
+        }
+        #expect(await exporter.save(options.contents, named: "large") == nil)
+        #expect(place.files == [])
+    }
+
+    @Test func aFolderThatCannotBeWrittenIsNamedAsTheReason() async throws {
+        let place = try Place()
+        try Data("before".utf8).write(to: place.folder.appendingPathComponent("orders.png"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: place.folder.path)
+        let state = try await state(in: place)
+        try await save(state)
+        let failure = try #require(state.exporter.failure)
+        #expect(failure.title == "“orders.png” was not saved.")
+        #expect(failure.reason.contains("permission"))
+        #expect(place.files == ["orders.png"])
+        #expect(try place.data("orders.png") == Data("before".utf8))
+        state.cancel()
+    }
+
+    // MARK: The dialog
+
+    @Test func theLastChoiceIsThereAgain() async throws {
+        let place = try Place()
+        #expect(options(.zero, in: place).format == .png && options(.zero, in: place).scale == 2)
+        let png = options(.zero, in: place)
+        png.scale = 3
+        png.keep()
+        let mermaid = options(.zero, in: place)
+        #expect(mermaid.scale == 3)
+        mermaid.format = .mermaid
+        mermaid.keep()
+        #expect(options(.zero, in: place).format == .mermaid)
+        // Of groups there is only a picture, and that changes nothing.
+        let content = DiagramFileContent(picture: DiagramPicture(size: .zero) { _, _ in })
+        #expect(DiagramExportOptions([content], defaults: place.defaults).format == .png)
+        #expect(options(.zero, in: place).format == .mermaid)
+    }
+
+    @Test func theDialogSaysWhatIsLeftOut() async throws {
+        let place = try Place()
+        var notes: [DiagramFileFormat: String] = [:]
+        let state = try await state(in: place) { options in
+            for format in options.formats {
+                options.format = format
+                notes[format] = options.note
+            }
+        }
+        try await save(state)
+        #expect(notes == [.mermaid: "Not included: the schema name, 4 key names."])
+        state.cancel()
+    }
+
+    // MARK: Dragging
+
+    @Test func aDraggedPictureIsAFileAndAPicture() async throws {
+        let place = try Place()
+        let state = try await state(in: place)
+        let promise = try #require(state.promise())
+        #expect(promise.fileName == "orders.png" && promise.fileType == "public.png")
+        let types = promise.writableTypes(for: .withUniqueName())
+        #expect(types.contains(.png) && types.contains(.pdf) && types.count > 2)
+        #expect((promise.pasteboardPropertyList(forType: .pdf) as? Data).flatMap(PDFDocument.init(data:))?.pageCount == 1)
+
+        let url = place.folder.appendingPathComponent(promise.fileName)
+        let error: (any Error)? = await withCheckedContinuation { done in
+            promise.filePromiseProvider(promise, writePromiseTo: url) { done.resume(returning: $0) }
+        }
+        #expect(error == nil && NSBitmapImageRep(data: try place.data("orders.png")) != nil)
+        #expect(promise.preview(longestSide: 180).map { max($0.size.width, $0.size.height) <= 181 } == true)
+        state.cancel()
+    }
+
+    @Test func aDragThatCannotBeWrittenSaysWhy() async throws {
+        let place = try Place()
+        let state = try await state(in: place)
+        let promise = try #require(state.promise())
+        let url = place.folder.appendingPathComponent("gone/orders.png")
+        let hasFailed: Bool = await withCheckedContinuation { done in
+            promise.filePromiseProvider(promise, writePromiseTo: url) { done.resume(returning: $0 != nil) }
+        }
+        #expect(hasFailed)
+        try await Server.wait { state.exporter.failure != nil }
+        #expect(place.files == [])
+        state.cancel()
+    }
+
+    /// A text would be a surprise on a slide, and there is no dialog to refuse
+    /// a picture in.
+    @Test func aDragIsAlwaysAPicture() async throws {
+        let place = try Place()
+        place.defaults.set("dbml", forKey: "diagram.export.format")
+        let exporter = DiagramExporter(defaults: place.defaults) { _, _ in nil }
+        func name(_ side: CGFloat) -> String {
+            exporter.promise(of: DiagramFileContent(picture: DiagramPicture(size: CGSize(width: side, height: side), svg: { "" }) { _, _ in }), named: "a/b").fileName
+        }
+        #expect(name(100) == "a_b.png")
+        #expect(name(10_000) == "a_b.pdf")
+        place.defaults.set("svg", forKey: "diagram.export.format")
+        #expect(name(100) == "a_b.svg")
+    }
+}

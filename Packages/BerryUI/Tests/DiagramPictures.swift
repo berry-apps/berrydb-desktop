@@ -58,6 +58,50 @@ struct DiagramPictures {
         return state
     }
 
+    /// The choices below the save panel, for each thing they can say.
+    @Test func exportDialog() async throws {
+        try await withSample { vm in
+            let state = try await diagram(of: "orders", in: vm)
+            let drawing = try #require(state.drawing), reading = try #require(state.reading)
+            state.selection = .table(try #require(reading.model.tables.first { $0.ref.name == "orders" }).id)
+            var contents: [DiagramFileContent] = []
+            let suite = "DiagramPictures-\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let exporter = DiagramExporter(defaults: defaults) { options, _ in
+                contents = options.contents
+                return nil
+            }
+            let asking = DiagramTabState(loader: state.loader, database: "", driver: .sqlite, exporter: exporter)
+            asking.load()
+            try await finish(asking)
+            asking.selection = state.selection
+            asking.export()
+            try await within { while await contents.isEmpty { try await Task.sleep(for: .milliseconds(5)) } }
+
+            func write(_ name: String, _ contents: [DiagramFileContent], _ choose: (DiagramExportOptions) -> Void) async throws {
+                let options = DiagramExportOptions(contents, defaults: defaults)
+                choose(options)
+                try await ViewSnapshot.write(
+                    "export-\(name)", size: CGSize(width: DiagramExportChoices.width, height: 190), settle: .milliseconds(200),
+                    DiagramExportChoices(options: options) { _ in }
+                )
+            }
+            for format in contents[0].formats { try await write(format.rawValue, contents) { $0.format = format } }
+            let large = DiagramFileContent(
+                title: "", picture: DiagramPicture(size: CGSize(width: 60_000, height: 9_000)) { _, _ in }, texts: contents[0].texts
+            )
+            try await write("too-large", [large]) { $0.scale = 3 }
+
+            // The files, to be looked at beside the tab.
+            guard let folder = ViewSnapshot.folder else { return }
+            for format in contents[0].formats where format != .sql {
+                try contents[0].data(as: format, scale: 2).write(to: folder.appendingPathComponent("orders.\(format.fileExtension)"))
+            }
+            #expect(drawing.picture.size == contents[0].picture.size)
+        }
+    }
+
     @Test func sampleDatabase() async throws {
         try await withSample { vm in
             let orders = try await diagram(of: "orders", in: vm)

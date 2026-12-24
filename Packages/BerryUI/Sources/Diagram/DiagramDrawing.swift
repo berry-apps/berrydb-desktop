@@ -89,6 +89,9 @@ struct DiagramDrawing: Sendable, Identifiable {
         )
     }
 
+    /// All of it, on white.
+    var picture: DiagramPicture { DiagramPicture(scene, painter: Self.painter) }
+
     func frame(of table: DiagramNodeID) -> CGRect? { cards.first { $0.id == table }?.frame }
     var rootFrame: CGRect? { root.flatMap { frame(of: $0) } }
 

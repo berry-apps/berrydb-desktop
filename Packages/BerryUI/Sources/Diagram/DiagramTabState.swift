@@ -30,6 +30,7 @@ public final class DiagramTabState {
     static let errorDuration = Duration.seconds(6)
 
     let loader: DiagramLoader
+    let exporter: DiagramExporter
     /// The database that was read. The connection can move to another one
     /// while the tab is open.
     let database: String
@@ -68,11 +69,12 @@ public final class DiagramTabState {
     /// What the last reading was for. Nil when it was for all of the diagram.
     @ObservationIgnored private var addition: DiagramAddition?
     @ObservationIgnored private var copying: Task<Void, Never>?
+    @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored private var announcing: Task<Void, Never>?
 
     init(
         loader: DiagramLoader, database: String, driver: DriverID, patience: Duration = .milliseconds(300),
-        pasteboard: NSPasteboard = .general,
+        pasteboard: NSPasteboard = .general, exporter: DiagramExporter = DiagramExporter(),
         picture: @escaping @Sendable (DiagramDrawing) -> Picture = { DiagramTabState.picture(of: $0) }
     ) {
         self.loader = loader
@@ -80,6 +82,7 @@ public final class DiagramTabState {
         self.driver = driver
         self.patience = patience
         self.pasteboard = pasteboard
+        self.exporter = exporter
         self.picture = picture
         loader.onEnd = { [weak self] in self?.arrange($0) }
     }
@@ -260,6 +263,7 @@ public final class DiagramTabState {
         waiting?.cancel()
         arranging?.cancel()
         copying?.cancel()
+        saving?.cancel()
         announcing?.cancel()
         unshown = nil
         showsProgress = false
@@ -285,8 +289,7 @@ public final class DiagramTabState {
     typealias Picture = (png: Data?, pdf: Data?)
 
     nonisolated static func picture(of drawing: DiagramDrawing) -> Picture {
-        let picture = DiagramPicture(drawing.scene, painter: DiagramDrawing.painter)
-        return (picture.png(), picture.pdf())
+        (drawing.picture.png(), drawing.picture.pdf())
     }
 
     /// False for the card that stands in while the tables are read.
@@ -343,6 +346,54 @@ public final class DiagramTabState {
         case .mermaid: MermaidWriter.text(of: model, detail: .keys, expanded: expanded, omittedTableCount: omitted)
         case .dbml: DBMLWriter.text(of: model, detail: .keys, expanded: expanded, omittedTableCount: omitted)
         }
+    }
+
+    // MARK: Saving
+
+    /// Asks where to save the diagram, or the tables that belong to what is
+    /// selected.
+    func export() {
+        guard canCopy, saving == nil, let drawing, let reading else { return }
+        let (expanded, selection) = (expanded, selection)
+        saving = Task {
+            defer { saving = nil }
+            let contents = await Self.contents(of: drawing, reading, expanded: expanded, selection: selection)
+            guard !Task.isCancelled, let file = await exporter.save(contents, named: subject.name) else { return }
+            announce(DiagramText.saved(file), for: Self.messageDuration)
+        }
+    }
+
+    /// All of the diagram as a picture to be dragged to another app.
+    func promise() -> DiagramFilePromise? {
+        guard canCopy, let drawing else { return nil }
+        return exporter.promise(of: DiagramFileContent(picture: drawing.picture), named: subject.name)
+    }
+
+    /// Off the main actor: the tables that are selected are laid out again,
+    /// or they would stand as far apart as they do between the others.
+    private nonisolated static func contents(
+        of drawing: DiagramDrawing, _ reading: DiagramReading, expanded: Set<DiagramNodeID>, selection: DiagramTarget?
+    ) async -> [DiagramFileContent] {
+        func content(_ reading: DiagramReading, _ drawing: DiagramDrawing, title: String) async -> DiagramFileContent {
+            var content = DiagramFileContent(title: title, picture: drawing.picture)
+            guard reading.groups.isEmpty else { return content }
+            let expanded = expanded.union([reading.root].compactMap { $0 })
+            content.texts[.mermaid] = await text(of: reading, expanded: expanded, as: .mermaid)
+            content.texts[.dbml] = await text(of: reading, expanded: expanded, as: .dbml)
+            return content
+        }
+        let count = reading.model.tables.count
+        let all = await content(reading, drawing, title: DiagramText.all(tableCount: count, areGroups: !reading.groups.isEmpty))
+        guard let selection, reading.groups.isEmpty else { return [all] }
+        let part = reading.only(drawing.scene.tables(of: selection))
+        let tables = part.model.tables
+        let first: DiagramNodeID? = switch selection {
+        case .table(let id): id
+        case .keys(let ids): part.model.relationships.first { ids.contains($0.id) }?.child
+        }
+        guard tables.count < count, let name = tables.first(where: { $0.id == first })?.ref.name,
+              let picture = await Self.drawing(of: part, expanded: expanded) else { return [all] }
+        return [all, await content(part, picture, title: DiagramText.selected(name, others: tables.count - 1))]
     }
 
     /// What VoiceOver reads for the canvas as a whole.

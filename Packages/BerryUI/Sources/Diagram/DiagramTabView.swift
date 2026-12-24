@@ -64,6 +64,7 @@ struct DiagramTabView: View {
             statusBar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .exportFailure(of: state.exporter)
     }
 
     private func search(_ tables: [TableRef]) -> some View {
@@ -110,6 +111,8 @@ struct DiagramTabView: View {
             .fixedSize()
             .disabled(!state.canCopy)
             .help(Text(L("Copy as Picture")) + Text(verbatim: "  ⌘C"))
+            DiagramExportButton(showsLabel: showButtonLabels, onExport: { state.export() }, promise: { state.promise() })
+                .disabled(!state.canCopy)
             Spacer()
         }
         .padding(.horizontal, 6)

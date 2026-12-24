@@ -216,6 +216,27 @@ enum DiagramText {
             ? localized("Copied 1 table as \(format.rawValue).", bundle) : localized("Copied \(count) tables as \(format.rawValue).", bundle)
     }
 
+    static func all(tableCount count: Int, areGroups: Bool, bundle: Bundle = berryModuleBundle) -> String {
+        if areGroups { return localized("All \(count) groups", bundle) }
+        return count == 1 ? localized("1 table", bundle) : localized("All \(count) tables", bundle)
+    }
+
+    /// The tables that a selection leaves bright, by the name of the first.
+    static func selected(_ table: String, others count: Int, bundle: Bundle = berryModuleBundle) -> String {
+        switch count {
+        case 0: localized("\(table) alone", bundle)
+        case 1: localized("\(table) and 1 connected table", bundle)
+        default: localized("\(table) and \(count) connected tables", bundle)
+        }
+    }
+
+    static func pixels(_ size: CGSize, locale: Locale = .current, bundle: Bundle = berryModuleBundle) -> String {
+        let (width, height) = (Int(size.width).formatted(.number.locale(locale)), Int(size.height).formatted(.number.locale(locale)))
+        return localized("\(width) × \(height) pixels", bundle)
+    }
+
+    static func saved(_ file: String, bundle: Bundle = berryModuleBundle) -> String { localized("\(file) saved.", bundle) }
+
     /// What is on the diagram and has no place in the format, counted by kind.
     /// Empty when the text has all of it.
     static func notIncluded(_ losses: [TextLoss], bundle: Bundle = berryModuleBundle) -> [String] {

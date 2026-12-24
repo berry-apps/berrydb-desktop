@@ -10,9 +10,11 @@ struct PixelGrid {
     private let origin: CGPoint
     let isOn: Bool
 
-    /// - Parameter isOn: false for paper, which has no pixels.
-    init(_ context: CGContext, isOn: Bool) {
-        let transform = context.userSpaceToDeviceSpaceTransform
+    /// - Parameters:
+    ///   - context: nil for a file that is drawn later.
+    ///   - isOn: false for paper, which has no pixels.
+    init(_ context: CGContext?, isOn: Bool) {
+        let transform = context?.userSpaceToDeviceSpaceTransform ?? .identity
         scale = CGSize(width: transform.a, height: transform.d)
         origin = CGPoint(x: transform.tx, y: transform.ty)
         self.isOn = isOn && transform.b == 0 && transform.c == 0 && transform.a != 0 && transform.d != 0
