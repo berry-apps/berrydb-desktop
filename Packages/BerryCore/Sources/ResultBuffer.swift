@@ -29,8 +29,9 @@ public final class ResultBuffer {
     public private(set) var appendError: String?
 
     /// True when rows were left out because the ones before them already hold
-    /// `byteLimit` bytes. A value is never shortened: it could then be saved,
-    /// copied or exported as if it were whole.
+    /// `byteLimit` bytes or are as many as the read may keep. A value is never
+    /// shortened: it could then be saved, copied or exported as if it were
+    /// whole.
     public private(set) var isCutShort = false
 
     /// The bytes the values of one read may take. The automatic row limit
@@ -39,6 +40,7 @@ public final class ResultBuffer {
     /// counted, since only a click asks for each page of them.
     public static let defaultByteLimit = 512 * 1024 * 1024
     private let byteLimit: Int
+    @ObservationIgnored private var rowLimit: Int?
 
     private var task: Task<Void, Never>?
     /// The keys of rows a save added below the ones that were read. A read
@@ -65,8 +67,11 @@ public final class ResultBuffer {
 
     /// Consume the result stream. The driver already groups batches of 500–1000
  /// rows; one MainActor hop per batch — keeps 60fps.
-    public func consume(_ stream: AsyncThrowingStream<ResultEvent, Error>) {
+    /// Keeps the first `rowLimit` rows, for a query that the server was not
+    /// told to limit.
+    public func consume(_ stream: AsyncThrowingStream<ResultEvent, Error>, rowLimit: Int? = nil) {
         task?.cancel()
+        self.rowLimit = rowLimit
         columns = []
         rows = []
         savedKeys = []
@@ -77,7 +82,7 @@ public final class ResultBuffer {
         state = .running
 
         task = Task { [weak self, byteLimit] in
-            var intake = RowIntake(byteLimit: byteLimit)
+            var intake = RowIntake(byteLimit: byteLimit, rowLimit: rowLimit)
             do {
                 for try await event in stream {
                     guard let self, !Task.isCancelled else { return }
@@ -95,7 +100,7 @@ public final class ResultBuffer {
                         // not a reset.
                         if !self.rows.isEmpty, self.columns != metas {
                             self.rows = []
-                            intake = RowIntake(byteLimit: byteLimit)
+                            intake = RowIntake(byteLimit: byteLimit, rowLimit: rowLimit)
                             self.isCutShort = false
                         }
                         self.columns = metas
@@ -184,9 +189,10 @@ public final class ResultBuffer {
         guard state != .running, !isAppending else { return }
         isAppending = true
         appendError = nil
+        let rowLimit = rowLimit.map { max($0, rowCount) }
 
         task = Task { [weak self, byteLimit] in
-            var intake = RowIntake(byteLimit: byteLimit)
+            var intake = RowIntake(byteLimit: byteLimit, rowLimit: rowLimit)
             do {
                 var newColumns: [ColumnMeta]?
                 var newRows: [[BerryValue]] = []
@@ -196,7 +202,7 @@ public final class ResultBuffer {
                     case .columns(let metas):
                         if metas != newColumns {
                             newRows = []
-                            intake = RowIntake(byteLimit: byteLimit)
+                            intake = RowIntake(byteLimit: byteLimit, rowLimit: rowLimit)
                         }
                         newColumns = metas
                     case .rows(let batch): newRows.append(contentsOf: intake.take(batch))
@@ -297,24 +303,27 @@ public final class ResultBuffer {
     }
 }
 
-/// Lets rows through until their values hold `byteLimit` bytes. The row that
-/// reaches the limit still passes, so a single value of any size can be
-/// opened. The stream is read on to its end without keeping the rest: a
+/// Lets `rowLimit` rows through, and fewer when their values hold `byteLimit`
+/// bytes. The row that reaches the byte limit still passes, so a single value
+/// of any size can be opened. The stream is read on to its end without keeping the rest: a
 /// reader that leaves cancels the statement on the server, which on
 /// PostgreSQL aborts the user's open transaction.
 private struct RowIntake {
     let byteLimit: Int
+    let rowLimit: Int?
     private var bytes = 0
+    private var count = 0
     private(set) var isFull = false
 
-    init(byteLimit: Int) { self.byteLimit = byteLimit }
+    init(byteLimit: Int, rowLimit: Int?) { (self.byteLimit, self.rowLimit) = (byteLimit, rowLimit) }
 
     mutating func take(_ batch: [[BerryValue]]) -> ArraySlice<[BerryValue]> {
         for (index, row) in batch.enumerated() {
-            guard bytes < byteLimit else {
+            guard bytes < byteLimit, count < rowLimit ?? .max else {
                 isFull = true
                 return batch[..<index]
             }
+            count += 1
             // Numbers hold nothing outside the row, yet a read without a row
             // limit can fill the memory with them.
             bytes += row.count * MemoryLayout<BerryValue>.stride + row.payloadBytes

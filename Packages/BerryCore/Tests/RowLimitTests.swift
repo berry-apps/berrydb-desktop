@@ -9,14 +9,14 @@ import Testing
 
 @testable import BerryCore
 
-private func limited(_ sql: String, _ driver: DriverID) -> String {
+private func limited(_ sql: String, _ driver: DriverID) -> LimitedStatement {
     let dialect: any SQLDialect = switch driver {
     case .sqlserver: SQLServerDialect()
     case .mysql: MySQLDialect()
     case .postgres: PostgresDialect()
     default: SQLiteDialect()
     }
-    return QueryService.applyAutoLimitIfNeeded(sql, dialect: dialect, driver: driver, limit: 2)
+    return QueryService.limited(sql, dialect: dialect, driver: driver, limit: 2)
 }
 
 /// What the servers do with these statements and a limit after them is
@@ -27,28 +27,63 @@ struct RowLimitTests {
         "SELECT TOP 10 * FROM t", "SELECT DISTINCT TOP (5) PERCENT a FROM t ORDER BY a",
         "SELECT * FROM t ORDER BY id OFFSET 10 ROWS", "SELECT * FROM t ORDER BY id OFFSET (1) ROW FETCH NEXT 1 ROW ONLY",
         "SELECT * FROM t FOR JSON PATH", "SELECT * FROM t ORDER BY id FOR XML AUTO", "SELECT * FROM t OPTION (RECOMPILE)",
-        "SELECT * INTO copy FROM t", "SELECT NEXT VALUE FOR s", "SELECT DISTINCT a FROM t",
-        "SELECT a FROM t UNION ALL SELECT a FROM u", "SELECT a FROM t EXCEPT SELECT a FROM u",
+        "SELECT * INTO copy FROM t", "SELECT NEXT VALUE FOR s", "SELECT a FROM t UNION ALL SELECT a FROM u",
+        "SELECT DISTINCT a FROM t UNION ALL SELECT a FROM u",
         "WITH x AS (SELECT * FROM t) UPDATE x SET a = 1", "WITH x AS (SELECT * FROM t) DELETE FROM x",
         "WITH x AS (SELECT 1 AS a) INSERT INTO t SELECT a FROM x",
         "WITH x AS (SELECT 1 AS a) MERGE t USING x ON t.a = x.a WHEN MATCHED THEN DELETE;",
         "SELECT * FROM t SELECT * FROM u",
     ])
     func sqlServerGetsTheseAsWritten(_ sql: String) {
-        #expect(limited(sql, .sqlserver) == sql)
+        #expect(limited(sql, .sqlserver).sql == sql)
+        #expect(limited(sql, .sqlserver).addedLimit == nil)
     }
 
     @Test(arguments: [
-        ("SELECT * FROM t", false), ("SELECT a AS [top], t.[offset] FROM t", false), ("SELECT limit FROM t", false),
-        ("SELECT * FROM (SELECT TOP 5 * FROM t) q", false), ("SELECT ROW_NUMBER() OVER (ORDER BY id) FROM t", false),
-        ("SELECT * FROM (SELECT DISTINCT a FROM t) q", false), ("SELECT COUNT(DISTINCT a) FROM t", false),
-        ("SELECT * FROM t FOR SYSTEM_TIME ALL", false), ("WITH x AS (SELECT * FROM t) SELECT * FROM x", false),
-        ("SELECT offset FROM t ORDER BY offset", true), ("SELECT DISTINCT a FROM t ORDER BY a", true),
-        ("SELECT a FROM t UNION SELECT a FROM u ORDER BY a", true),
+        "SELECT * FROM t", "SELECT a AS [top], t.[offset] FROM t", "SELECT limit FROM t",
+        "SELECT * FROM (SELECT TOP 5 * FROM t) q", "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM t",
+        "SELECT * FROM (SELECT DISTINCT a FROM t) q", "SELECT COUNT(DISTINCT a) FROM t",
+        "SELECT * FROM t FOR SYSTEM_TIME ALL", "WITH x AS (SELECT * FROM t) SELECT * FROM x",
+        "SELECT * FROM t WHERE a IS DISTINCT FROM b", "SELECT t.a FROM t INNER MERGE JOIN u ON t.a = u.a",
+        "SELECT * FROM call", "SELECT [grant] FROM t", "SELECT next, value FROM t", "SELECT offset, rows FROM t",
     ])
-    func sqlServerGetsALimit(_ sql: String, isSorted: Bool) {
-        #expect(limited(sql, .sqlserver)
-            == sql + (isSorted ? "" : " ORDER BY (SELECT NULL)") + " OFFSET 0 ROWS FETCH NEXT 2 ROWS ONLY")
+    func sqlServerGetsALimitInAnyOrder(_ sql: String) {
+        #expect(limited(sql, .sqlserver).sql == "\(sql) ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 2 ROWS ONLY")
+        #expect(limited(sql, .sqlserver).addedLimit == 2)
+    }
+
+    /// These compare whole rows, so the first column can be sorted by.
+    @Test(arguments: [
+        "SELECT DISTINCT a FROM t", "SELECT a FROM t UNION SELECT a FROM u", "SELECT a FROM t EXCEPT SELECT a FROM u",
+        "SELECT a FROM t INTERSECT SELECT a FROM u", "WITH x AS (SELECT * FROM t) SELECT DISTINCT a FROM x",
+    ])
+    func sqlServerGetsALimitByTheFirstColumn(_ sql: String) {
+        #expect(limited(sql, .sqlserver).sql == "\(sql) ORDER BY 1 OFFSET 0 ROWS FETCH NEXT 2 ROWS ONLY")
+    }
+
+    @Test(arguments: [
+        "SELECT offset FROM t ORDER BY offset", "SELECT DISTINCT a FROM t ORDER BY a",
+        "SELECT a FROM t UNION SELECT a FROM u ORDER BY a",
+    ])
+    func sqlServerGetsALimitInTheOrderOfTheStatement(_ sql: String) {
+        #expect(limited(sql, .sqlserver).sql == "\(sql) OFFSET 0 ROWS FETCH NEXT 2 ROWS ONLY")
+    }
+
+    /// The result keeps no more rows than a limit that could not be added,
+    /// unless the statement bounds them itself or its rows are the parts of
+    /// one text.
+    @Test(arguments: [
+        (DriverID.sqlserver, "SELECT a FROM t UNION ALL SELECT a FROM u", 2),
+        (.sqlserver, "SELECT * FROM t OPTION (RECOMPILE)", 2), (.sqlserver, "SELECT * FROM t ORDER BY a OFFSET 1 ROWS", 2),
+        (.sqlserver, "SELECT TOP 5 * FROM t", nil), (.sqlserver, "SELECT * FROM t FOR JSON PATH", nil),
+        (.sqlserver, "SELECT * FROM t FOR XML AUTO", nil), (.sqlserver, "EXEC list", nil), (.sqlserver, "SELECT * FROM t", nil),
+        (.sqlserver, "SELECT * FROM t ORDER BY a OFFSET 1 ROWS FETCH NEXT 5 ROWS ONLY", nil),
+        (.mysql, "SELECT * FROM t FOR UPDATE", 2), (.mysql, "SELECT * FROM t LIMIT 5 FOR UPDATE", nil),
+        (.postgres, "SELECT * FROM t LIMIT 5", nil), (.postgres, "SELECT * FROM t FETCH FIRST 5 ROWS ONLY", nil),
+        (.sqlite, "PRAGMA table_info(t)", nil),
+    ] as [(DriverID, String, Int?)])
+    func aLimitThatCannotBeAddedBoundsTheResult(_ driver: DriverID, _ sql: String, _ rows: Int?) {
+        #expect(limited(sql, driver).rowsToKeep == rows)
     }
 
     @Test(arguments: [
@@ -60,28 +95,31 @@ struct RowLimitTests {
         (.sqlite, "WITH x AS (SELECT 1 AS a) DELETE FROM t WHERE a IN (SELECT a FROM x)"),
         (.postgres, "SELECT * FROM t FETCH FIRST ROW ONLY"), (.postgres, "SELECT * INTO copy FROM t"),
         (.postgres, "SELECT * FROM t LIMIT ALL"), (.postgres, "SELECT 'open"),
+        (.mysql, "WITH x AS (SELECT 1 AS a) /*!99999 SELECT 1 */ DELETE FROM t"),
     ])
     func theOtherEnginesGetTheseAsWritten(_ driver: DriverID, _ sql: String) {
-        #expect(limited(sql, driver) == sql)
+        #expect(limited(sql, driver).sql == sql)
     }
 
     @Test(arguments: [
         (DriverID.postgres, "SELECT * FROM t OFFSET 5"), (.postgres, "SELECT * FROM t FOR UPDATE"),
         (.postgres, "WITH x AS (UPDATE t SET a = 1 RETURNING *) SELECT * FROM x"),
         (.postgres, "SELECT a AS limit, t.into FROM t"), (.postgres, "SELECT comment, start, load FROM t"),
+        (.postgres, "SELECT * FROM call"), (.sqlite, "SELECT id, grant FROM t"), (.mysql, "SELECT merge FROM t"),
+        (.mysql, "SELECT /*!40001 SQL_NO_CACHE */ * FROM t"),
         (.mysql, "SELECT * FROM t FORCE INDEX FOR ORDER BY (PRIMARY)"), (.mysql, "SELECT NEXT VALUE FOR s"),
         (.mysql, "SELECT 'it\\'s; limit' FROM t"), (.mysql, "SELECT `limit` FROM t"),
         (.sqlite, "SELECT * FROM (SELECT * FROM t LIMIT 5)"), (.sqlite, "SELECT ';' FROM t /* limit */ WHERE a"),
         (.sqlite, "-- newest first\nSELECT * FROM t"),
     ])
     func theOtherEnginesGetALimit(_ driver: DriverID, _ sql: String) {
-        #expect(limited(sql, driver) == sql + " LIMIT 2")
+        #expect(limited(sql, driver).sql == sql + " LIMIT 2")
     }
 
     @Test func aCommentAtTheEndDoesNotSwallowTheLimit() {
-        #expect(limited("SELECT * FROM t -- note", .postgres) == "SELECT * FROM t -- note\nLIMIT 2")
-        #expect(limited("SELECT * FROM t # note\n;", .mysql) == "SELECT * FROM t # note\nLIMIT 2;")
-        #expect(limited("SELECT * FROM t; -- note", .sqlite) == "SELECT * FROM t LIMIT 2; -- note")
+        #expect(limited("SELECT * FROM t -- note", .postgres).sql == "SELECT * FROM t -- note\nLIMIT 2")
+        #expect(limited("SELECT * FROM t # note\n;", .mysql).sql == "SELECT * FROM t # note\nLIMIT 2;")
+        #expect(limited("SELECT * FROM t; -- note", .sqlite).sql == "SELECT * FROM t LIMIT 2; -- note")
     }
 
     /// The SQLite of macOS takes a LIMIT after an UPDATE and leaves the other
@@ -145,9 +183,14 @@ struct SQLServerRowLimitTests {
             ("SELECT TOP 3 * FROM {t}", 3), ("SELECT TOP 3 * FROM {t} ORDER BY id", 3),
             ("SELECT * FROM (SELECT TOP 3 * FROM {t}) q", 2), ("SELECT * FROM {t} ORDER BY id OFFSET 1 ROWS", 4),
             ("SELECT * FROM {t} ORDER BY id OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY", 3),
-            ("SELECT ROW_NUMBER() OVER (ORDER BY id) FROM {t}", 2), ("SELECT DISTINCT a FROM {t}", 5),
-            ("SELECT DISTINCT a FROM {t} ORDER BY a", 2), ("SELECT a FROM {t} UNION SELECT a FROM {t}", 5),
+            ("SELECT ROW_NUMBER() OVER (ORDER BY id) FROM {t}", 2), ("SELECT DISTINCT a FROM {t}", 2),
+            ("SELECT DISTINCT a FROM {t} ORDER BY a", 2), ("SELECT a FROM {t} UNION SELECT a FROM {t}", 2),
             ("SELECT a FROM {t} UNION SELECT a FROM {t} ORDER BY a", 2), ("SELECT * FROM {t} OPTION (RECOMPILE)", 5),
+            ("SELECT a FROM {t} EXCEPT SELECT 9", 2), ("SELECT a FROM {t} INTERSECT SELECT a FROM {t}", 2),
+            ("SELECT a FROM {t} UNION ALL SELECT a FROM {t}", 10), ("SELECT DISTINCT a + 1 FROM {t}", 2),
+            ("SELECT DISTINCT a, a FROM {t}", 2), ("SELECT DISTINCT 1, a FROM {t}", 2), ("SELECT DISTINCT 'x', a FROM {t}", 2),
+            ("SELECT DISTINCT NULL, a FROM {t}", 2), ("SELECT * FROM {t} WHERE a IS DISTINCT FROM 1", 2),
+            ("SELECT l.a FROM {t} l INNER MERGE JOIN {t} r ON l.id = r.id", 2),
             ("SELECT * FROM {t} FOR JSON PATH", 1), ("SELECT COUNT(DISTINCT a) FROM {t}", 1), ("SELECT 1", 1),
             ("WITH x AS (SELECT * FROM {t}) SELECT * FROM x", 2), ("SELECT * INTO {c} FROM {t}", 0),
             ("SELECT * FROM {c} OPTION (RECOMPILE)", 5), ("WITH x AS (SELECT * FROM {t}) UPDATE x SET a = 0", 0),
@@ -176,18 +219,20 @@ struct MySQLRowLimitTests {
     @Test(arguments: TestServer.mysqlFamily)
     func statementsRunAsMeant(server: TestServer) async throws {
         DriverRegistry.register(MySQLDriver.self)
-        let isMariaDB = server.label.contains("MARIADB")
-        try await check(config(.mysql, server), reads: [
+        var reads: [(sql: String, rows: Int)] = [
             ("SELECT * FROM {t}", 2), ("SELECT * FROM {t} -- note", 2), ("SELECT * FROM {t} # note", 2),
             ("SELECT 'it\\'s; limit' FROM {t}", 2), ("SELECT * FROM {t} FOR UPDATE", 5),
             ("SELECT * FROM {t} LOCK IN SHARE MODE", 5), ("SELECT * FROM (SELECT * FROM {t} LIMIT 3) q", 2),
             ("SELECT * FROM {t} UNION SELECT * FROM {t}", 2), ("SELECT * FROM {t} FORCE INDEX FOR ORDER BY (PRIMARY)", 2),
-        ] + (isMariaDB ? [
-            ("SELECT * FROM {t} FETCH FIRST 3 ROWS ONLY", 3), ("SELECT * FROM {t} PROCEDURE ANALYSE()", 2),
-        ] : [
-            ("SELECT * FROM {t} FOR SHARE", 5),
-            ("WITH x AS (SELECT 0 AS a) UPDATE {t} SET a = 0 WHERE (SELECT a FROM x) = 0", 0),
-            ("SELECT * FROM {t} WHERE a = 0 FOR UPDATE", 5),
-        ]))
+        ]
+        if server.label.contains("MARIADB") {
+            reads.append(("SELECT * FROM {t} FETCH FIRST 3 ROWS ONLY", 3))
+            reads.append(("SELECT * FROM {t} PROCEDURE ANALYSE()", 2))
+        } else {
+            reads.append(("SELECT * FROM {t} FOR SHARE", 5))
+            reads.append(("WITH x AS (SELECT 0 AS a) UPDATE {t} SET a = 0 WHERE (SELECT a FROM x) = 0", 0))
+            reads.append(("SELECT * FROM {t} WHERE a = 0 FOR UPDATE", 5))
+        }
+        try await check(config(.mysql, server), reads: reads)
     }
 }

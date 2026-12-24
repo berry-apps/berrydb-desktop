@@ -28,7 +28,7 @@ public struct EditorResult: Identifiable {
     /// The session `sql` ran on; nil for rows that were loaded without
     /// running it.
     let sessionID: UUID?
-    /// The automatic row limit of the run, nil when it had none.
+    /// The automatic row limit the statement was sent with, nil when it had none.
     let rowLimit: Int?
     /// The plan this result is, on an engine whose plans BerryDB reads. Nil
     /// for rows, and for the plan of any other engine, which is shown as the
@@ -92,6 +92,15 @@ public final class EditorDocument: Identifiable {
     /// own start before each thing it sends: between two statements there is
     /// no result left that `cancel` could end.
     @ObservationIgnored private var stops = 0
+
+    /// The row limit as the toolbar shows it. A statement that was sent
+    /// without the one that is set does not claim it while it runs.
+    var limitLabel: String {
+        guard let autoLimit else { return "LIMIT ∞" }
+        let isSentWithout = isRunning && results.last.map { $0.origin == .run && $0.rowLimit == nil } ?? false
+        return isSentWithout ? L("No limit added") : "LIMIT \(autoLimit)"
+    }
+
     /// Whether there is nothing but plans, so no run to report on.
     var hasOnlyPlans: Bool {
         !results.isEmpty && results.allSatisfy { $0.plan != nil && $0.origin == .plan }
@@ -326,10 +335,10 @@ public final class EditorDocument: Identifiable {
     /// plans are shown as rows.
     private func planResult(of statement: String, on session: Session) -> PlanResult? {
         guard PlanReader.format(of: session.config.driver) != nil else { return nil }
-        let limited = QueryService.applyAutoLimitIfNeeded(
+        let limited = QueryService.limited(
             statement, dialect: session.dialect, driver: session.config.driver, limit: autoLimit
         )
-        return PlanResult(statement: statement, session: session, missingRowLimit: limited == statement ? nil : autoLimit)
+        return PlanResult(statement: statement, session: session, missingRowLimit: limited.addedLimit)
     }
 
     /// Reads the rows of the result `id` as a plan. The result is looked up
@@ -443,9 +452,12 @@ public final class EditorDocument: Identifiable {
             for statement in statements {
                 guard stops == self.stops else { break }
                 let buffer = ResultBuffer()
+                let limited = QueryService.limited(
+                    statement, dialect: session.dialect, driver: session.config.driver, limit: autoLimit
+                )
                 let result = EditorResult(
                     sql: statement, buffer: buffer, origin: .run,
-                    sessionID: session.id, rowLimit: autoLimit
+                    sessionID: session.id, rowLimit: limited.addedLimit
                 )
                 self.results.append(result)
                 if self.selectedResultID == nil {
@@ -454,7 +466,7 @@ public final class EditorDocument: Identifiable {
                 buffer.consume(QueryService.execute(
                     statement, on: session, autoLimit: autoLimit,
                     authorization: authorization
-                ))
+                ), rowLimit: limited.rowsToKeep)
                 await buffer.waitUntilFinished()
                 self.selectedResultID = result.id
                 if PlanReader.isPlan(buffer.columns, buffer.rows, of: statement, driver: session.config.driver),

@@ -63,6 +63,13 @@ struct SQLLexerTests {
         #expect(Self.marks("SELECT 1 DELETE FROM t", driver: .sqlserver) == ["DELETE"])
     }
 
+    /// A join hint. JOIN is reserved, so no MERGE statement has it as its table.
+    @Test func transactSQLMergeJoinIsNotMarked() {
+        #expect(Self.marks("SELECT 1 FROM t INNER MERGE JOIN u ON t.a = u.a", driver: .sqlserver).isEmpty)
+        #expect(Self.marks("SELECT 1 FROM t LEFT MERGE JOIN u ON t.a = u.a DELETE FROM t", driver: .sqlserver) == ["DELETE"])
+        #expect(Self.marks("SELECT 1 FROM t MERGE t USING u ON t.a = u.a WHEN MATCHED THEN DELETE;", driver: .sqlserver) == ["MERGE"])
+    }
+
     @Test func transactSQLExecAfterReadIsMarked() {
         #expect(Self.marks("SELECT 1 EXEC sp_who", driver: .sqlserver) == ["EXEC"])
         #expect(Self.marks("SELECT name FROM t EXECUTE dbo.p @a = 1", driver: .sqlserver) == ["EXECUTE"])

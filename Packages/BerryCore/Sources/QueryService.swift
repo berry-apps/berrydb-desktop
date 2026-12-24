@@ -464,19 +464,29 @@ public enum QueryService {
 
     // MARK: - Auto-LIMIT
 
+    /// The text of `limited`.
+    package static func applyAutoLimitIfNeeded(
+        _ sql: String, dialect: any SQLDialect, driver: DriverID?, limit: Int?
+    ) -> String {
+        limited(sql, dialect: dialect, driver: driver, limit: limit).sql
+    }
+
     /// Adds the row limit to a single SELECT, and only where the server takes
     /// it there: `sql` comes back as written when it has a limit of its own,
     /// changes or stores rows, or ends in a clause that no limit may follow.
     /// Only words outside parentheses, literals and comments count.
-    package static func applyAutoLimitIfNeeded(
+    package static func limited(
         _ sql: String, dialect: any SQLDialect, driver: DriverID?, limit: Int?
-    ) -> String {
-        guard let limit else { return sql }
+    ) -> LimitedStatement {
+        guard let limit else { return LimitedStatement(sql: sql) }
         let text = sql.trimmingCharacters(in: .whitespacesAndNewlines)
         let lexed = SQLLexer.lex(text, driver: driver)
+        // Without a `;`, a second statement can follow on SQL Server only.
+        // MySQL can skip the SELECT of `/*!99999 SELECT 1 */ DELETE FROM t`.
+        let needsOneStatement = driver == .sqlserver || lexed.hazards.contains(.executableComment)
         guard lexed.statements.count == 1, let statement = lexed.statements.first,
-              statement.transactSQLBoundaries.isEmpty, !lexed.hazards.contains(.unterminated)
-        else { return sql }
+              !needsOneStatement || statement.transactSQLBoundaries.isEmpty, !lexed.hazards.contains(.unterminated)
+        else { return LimitedStatement(sql: sql) }
 
         var tokens = statement.tokens
         var end = text.endIndex
@@ -489,32 +499,57 @@ public enum QueryService {
         // leave the other rows unchanged.
         guard let last = tokens.last, words.first == "SELECT" || words.first == "WITH",
               words.first(where: ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"].contains) == "SELECT"
-        else { return sql }
+        else { return LimitedStatement(sql: sql) }
         let clauses = Set(words + zip(words, words.dropFirst()).map { "\($0) \($1)" })
-        guard clauses.isDisjoint(with: dialect.limitBlockers) else { return sql }
+        let asWritten = LimitedStatement(sql: sql, rowsToKeep: clauses.isDisjoint(with: ownBounds) ? limit : nil)
+        guard clauses.isDisjoint(with: dialect.limitBlockers) else { return asWritten }
 
         var clause = dialect.limitClause(limit)
         if dialect.requiresOrderByForLimit(), !clauses.contains("ORDER BY") {
-            // The server sorts these only by the columns they return.
-            guard clauses.isDisjoint(with: ["DISTINCT", "UNION", "EXCEPT", "INTERSECT"]) else { return sql }
-            clause = "ORDER BY (SELECT NULL) " + clause
+            // The server sorts these only by the columns they return. The first
+            // one can be sorted by where rows are compared, which UNION ALL does
+            // not: it also returns xml.
+            guard !clauses.contains("UNION ALL") else { return asWritten }
+            let comparesRows = !clauses.isDisjoint(with: ["SELECT DISTINCT", "UNION", "EXCEPT", "INTERSECT"])
+            clause = "ORDER BY \(comparesRows ? "1" : "(SELECT NULL)") " + clause
         }
         // A comment at the end can reach to the end of its line.
         let endsInComment = !text.unicodeScalars[last.range.upperBound..<end].allSatisfy(\.properties.isWhitespace)
         let body = String(text.unicodeScalars[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
-        return body + (endsInComment ? "\n" : " ") + clause + String(text.unicodeScalars[end...])
+        return LimitedStatement(
+            sql: body + (endsInComment ? "\n" : " ") + clause + String(text.unicodeScalars[end...]), addedLimit: limit
+        )
     }
 
+    /// A query with one of these says itself how many rows it returns, or
+    /// returns one text cut into rows
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/json/format-query-results-as-json-with-for-json-sql-server).
+    private static let ownBounds: Set<String> = [
+        "TOP", "LIMIT", "FETCH FIRST", "FETCH NEXT", "FOR JSON", "FOR XML",
+    ]
+
     /// The words outside parentheses, uppercased, without those that can only
-    /// be names: after a dot or an AS.
+    /// be names: after a dot or an AS. A comma stays, so that no pair of words
+    /// reaches over it.
     private static func keywords(of tokens: [SQLToken], in text: String) -> [String] {
         var words: [String] = []
         var namesNext = false
         for token in tokens where token.depth == 0 {
             let word = token.kind == .word ? token.text(in: text).uppercased() : nil
             if let word, !namesNext { words.append(word) }
+            if token.kind == .punctuation(",") { words.append(",") }
             namesNext = word == "AS" || token.kind == .punctuation(".")
         }
         return words
     }
+}
+
+/// A statement as it is sent under a row limit.
+package struct LimitedStatement {
+    package let sql: String
+    /// The limit `sql` carries, nil where none was added.
+    package var addedLimit: Int?
+    /// How many rows of the result to keep, where a query was to be limited
+    /// and could not be.
+    package var rowsToKeep: Int?
 }

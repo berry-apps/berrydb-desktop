@@ -1397,7 +1397,8 @@
 "Nothing was saved and your changes are kept." = "Nothing was saved and your changes are kept.";
 "%@: was \"%@\", is now \"%@\"" = "%@: was \"%@\", is now \"%@\"";
 "More rows left out" = "More rows left out";
-"The values of these rows already fill the memory set aside for one result, so the rows after them are not shown. Filter the rows, leave out large columns, or export every row to a file." = "The values of these rows already fill the memory set aside for one result, so the rows after them are not shown. Filter the rows, leave out large columns, or export every row to a file.";
+"The statement was sent without the automatic row limit, or the values of these rows already fill the memory set aside for one result. The rows after them are not shown. Filter the rows, set a limit in the statement, leave out large columns, or export every row to a file." = "The statement was sent without the automatic row limit, or the values of these rows already fill the memory set aside for one result. The rows after them are not shown. Filter the rows, set a limit in the statement, leave out large columns, or export every row to a file.";
+"No limit added" = "No limit added";
 
 /* Third-party licenses */
 "Acknowledgements" = "Acknowledgements";

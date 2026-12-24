@@ -329,6 +329,26 @@ struct ResultBufferTests {
         #expect(buffer.isCutShort)
     }
 
+    /// A refresh reads the statement again, after rows a save may have added.
+    @Test func rowsPastTheRowLimitAreLeftOutAndMarked() async {
+        let buffer = ResultBuffer()
+        buffer.consume(stream(rows: Self.tenByteRows), rowLimit: 5)
+        await buffer.waitUntilFinished()
+        #expect(buffer.rowCount == 5)
+        #expect(!buffer.isCutShort)
+
+        buffer.consume(stream(rows: Self.tenByteRows), rowLimit: 2)
+        await buffer.waitUntilFinished()
+        #expect(buffer.rows == Array(Self.tenByteRows.prefix(2)))
+        #expect(buffer.isCutShort)
+
+        buffer.merge(changed: [:], removed: [], added: [[.text("added")]])
+        buffer.refresh(stream(rows: Self.tenByteRows)) {}
+        await buffer.waitUntilFinished()
+        #expect(buffer.rows == Array(Self.tenByteRows.prefix(3)))
+        #expect(buffer.isCutShort)
+    }
+
     @Test func aRefreshKeepsToTheByteLimit() async {
         let buffer = ResultBuffer(byteLimit: Self.threeRows)
         buffer.consume(stream(rows: [[.int(1)]]))

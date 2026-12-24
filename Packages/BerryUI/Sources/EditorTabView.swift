@@ -271,7 +271,7 @@ struct EditorTabView: View {
                 Button { document.autoLimit = n } label: { Text(verbatim: "\(n)") }
             }
         } label: {
-            Text(verbatim: document.autoLimit.map { "LIMIT \($0)" } ?? "LIMIT ∞")
+            Text(verbatim: document.limitLabel)
                 .font(BerryTheme.Typeface.ui(12, .medium))
                 .foregroundStyle(.secondary)
         }
