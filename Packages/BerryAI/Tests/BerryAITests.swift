@@ -4214,7 +4214,7 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
     })
     let session = AISession(
         transport: transport, executor: SchemaExecutor(outcome: .ok("{}")),
-        dialect: "postgres", schemaDigest: "d", store: store
+        dialect: "postgres", schemaDigest: "d", store: store, watchesNetwork: false
     )
     session.loadThread(id: threadID.uuidString, turns: [])
 
@@ -6111,14 +6111,15 @@ private func makeSessionWithConfirmedReport(
 }
 
 /// A session whose cloud turn failed offline, so a retry is queued for when
-/// connectivity returns. The transport answers normally from here on.
+/// connectivity returns. The transport answers normally from here on. The
+/// session does not watch the network of this Mac, which would resend at once.
 @MainActor
 private func sessionWaitingForNetwork(_ transport: MockTransport) async throws -> AISession {
     transport.responseError = URLError(.notConnectedToInternet)
     let session = AISession(
         transport: transport,
         executor: LocalCapabilityHost(executor: CapabilityExecutor(toolSpecs: [])),
-        dialect: "postgres", schemaDigest: "d", store: makeStore()
+        dialect: "postgres", schemaDigest: "d", store: makeStore(), watchesNetwork: false
     )
     await session.send("cloud question")
     transport.responseError = nil

@@ -755,6 +755,7 @@ public final class AISession {
         saves: ConversationSaves? = nil,
         skills: (any SkillRanking)? = nil,
         skillRankTimeout: Duration = AISkillRankPolicy.rankTimeout,
+        watchesNetwork: Bool = true,
         now: @escaping () -> Date = Date.init
     ) {
         self.transport = transport
@@ -768,7 +769,7 @@ public final class AISession {
         self.embeddingIndexer = ConversationEmbeddingIndexer(store: store, transport: transport)
         self.now = now
         self.skillRankTimeout = skillRankTimeout
-        startNetworkMonitor()
+        if watchesNetwork { startNetworkMonitor() }
         Self.sessions.add(self)
     }
 
