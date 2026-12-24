@@ -162,4 +162,13 @@ struct DataGridViewReentrancyTests {
         #expect(tableView.reloadCount == 2)
         #expect(!tableView.detectedReentrancy)
     }
+
+    /// A result with the same fields and as many documents is drawn too.
+    @Test func documentGridViewDrawsAnotherBufferOfTheSameSize() {
+        let coordinator = DocumentGridView.Coordinator()
+        let tableView = TrackingTableView()
+        coordinator.tableView = tableView
+        for _ in 0..<2 { coordinator.sync(buffer: DataSourceResultBuffer(), columns: ["key"], rowCount: 50) }
+        #expect(tableView.reloadCount == 2)
+    }
 }

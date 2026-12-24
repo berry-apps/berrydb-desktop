@@ -66,7 +66,6 @@ public struct DocumentGridView: NSViewRepresentable {
         var parent: DocumentGridView?
         private var buffer: DataSourceResultBuffer?
         private var columnCount = 0
-        private var lastRowCount = 0
         /// Guards against SwiftUI re-invoking `updateNSView` (→ `sync` → `reloadData`)
         /// while a reload is already in flight — AppKit flags that as a "reentrant
         /// operation in its NSTableView delegate". The nested call is deferred to
@@ -95,12 +94,10 @@ public struct DocumentGridView: NSViewRepresentable {
             if columns.count != columnCount || columnsChanged(columns, in: tableView) {
                 rebuildColumns(columns, in: tableView)
                 columnCount = columns.count
-                lastRowCount = rowCount
-                tableView.reloadData()
-            } else if rowCount != lastRowCount {
-                lastRowCount = rowCount
-                tableView.reloadData()
             }
+            // Also for as many rows as before: another buffer, or the same one
+            // read again, can hold other documents.
+            tableView.reloadData()
         }
 
         private func columnsChanged(_ columns: [String], in tableView: NSTableView) -> Bool {

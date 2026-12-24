@@ -2528,6 +2528,10 @@ public struct WorkspaceView: View {
                 isProduction: viewModel.isProductionSession,
                 onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value) }
             )
+            // Each table and collection has a grid of its own. In one that
+            // tabs share, the selection and the text typed into a cell go to
+            // the rows of the next tab.
+            .id(ObjectIdentifier(state))
         case .editor(let document):
             EditorTabView(
                 document: document,
@@ -2554,6 +2558,7 @@ public struct WorkspaceView: View {
                 isProduction: viewModel.isProductionSession,
                 onWrite: { change in await viewModel.applyDataSourceWrite(change) }
             )
+            .id(ObjectIdentifier(state))
         case .mongoShell(let state):
             MongoShellTabView(
                 state: state,
