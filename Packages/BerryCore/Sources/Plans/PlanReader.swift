@@ -176,7 +176,7 @@ public enum PlanReader {
             // and the measured plan has numbers that are not read.
             guard columns.map(\.name) == ["Microsoft SQL Server 2005 XML Showplan"], rows.count == 1,
                   let document = rows[0].first?.displayString else { return false }
-            return document.hasPrefix("<ShowPlanXML") && !document.contains("<RunTimeInformation>")
+            return document.hasPrefix("<ShowPlanXML") && document.range(of: "<RunTimeInformation>", options: .literal) == nil
         default: return false
         }
         return isExplain(statement, driver: driver)

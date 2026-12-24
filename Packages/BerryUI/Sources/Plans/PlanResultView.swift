@@ -234,7 +234,7 @@ extension PlanResult {
 }
 
 /// A document of the server as it came, to read, search and copy.
-private struct PlanDocumentView: NSViewRepresentable {
+struct PlanDocumentView: NSViewRepresentable {
     let text: String
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -247,12 +247,18 @@ private struct PlanDocumentView: NSViewRepresentable {
         view.textContainerInset = NSSize(width: 8, height: 8)
         view.layoutManager?.allowsNonContiguousLayout = true
         view.setAccessibilityLabel(L("Original"))
-        view.string = text
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        guard let view = scrollView.documentView as? NSTextView, view.string != text else { return }
-        view.string = text
+        let lines = Self.lines(of: text)
+        guard let view = scrollView.documentView as? NSTextView, view.string != lines else { return }
+        view.string = lines
+    }
+
+    /// SQL Server sends its document as one line, which takes seconds to lay
+    /// out when it is long.
+    static func lines(of document: String) -> String {
+        document.first == "<" ? document.replacingOccurrences(of: "><", with: ">\n<") : document
     }
 }
