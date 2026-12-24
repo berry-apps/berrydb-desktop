@@ -103,6 +103,7 @@ public final class MongoShellTabState: Identifiable {
                         buffer.consume(session.connection.query(query))
                         await buffer.waitUntilFinished()
                     case .write(let change):
+                        buffer.isOfWrite = true
                         switch await applyWrite(change) {
                         case .succeeded:
                             buffer.consume(Self.acknowledgedStream(count: 1))
@@ -113,6 +114,7 @@ public final class MongoShellTabState: Identifiable {
                         }
                         await buffer.waitUntilFinished()
                     case .writeMany(let changes):
+                        buffer.isOfWrite = true
                         var succeeded = 0
                         var outcome: DataSourceWriteOutcome = .succeeded
                         for change in changes {

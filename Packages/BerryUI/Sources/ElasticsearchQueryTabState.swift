@@ -73,6 +73,7 @@ public final class ElasticsearchQueryTabState: Identifiable {
         let clock = ContinuousClock()
         let began = clock.now
 
+        buffer.isOfWrite = query.readQuery == nil
         if let readQuery = query.readQuery {
             buffer.consume(session.connection.query(readQuery))
             Task { [weak self] in

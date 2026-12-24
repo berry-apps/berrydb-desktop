@@ -24,6 +24,10 @@ public final class DataSourceResultBuffer {
     public private(set) var stats: DataSourceStats?
     public private(set) var state: State = .running
 
+    /// Set for the result of a write. What was sent cannot be stopped, so
+    /// `cancel` leaves the result to say what became of it.
+    @ObservationIgnored var isOfWrite = false
+
     private var task: Task<Void, Never>?
 
     public init() {}
@@ -67,10 +71,8 @@ public final class DataSourceResultBuffer {
     }
 
     public func cancel() {
-        // Without a stream the result waits for a write, and what becomes of
-        // that is not known yet.
-        guard let task else { return }
-        task.cancel()
+        guard !isOfWrite else { return }
+        task?.cancel()
         if state == .running { state = .cancelled }
     }
 

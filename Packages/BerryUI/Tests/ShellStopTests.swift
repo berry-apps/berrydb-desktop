@@ -38,12 +38,18 @@ struct ShellStopTests {
         private(set) var sent = 0
         var stopsAt: Int?
         var stop: @MainActor () -> Void = {}
+        /// Stops after the answer to write `stopsAt`, before it is shown.
+        var stopsAfterTheAnswer = false
+        var outcome = DataSourceWriteOutcome.succeeded
 
         func apply(_ change: DataSourceChangeSet) async -> DataSourceWriteOutcome {
             sent += 1
-            if sent == stopsAt { stop() }
+            if sent == stopsAt, !stopsAfterTheAnswer { stop() }
             await Task.yield()
-            return .succeeded
+            if sent == stopsAt, stopsAfterTheAnswer {
+                Task(priority: .high) { @MainActor in stop() }
+            }
+            return outcome
         }
     }
 
@@ -165,5 +171,66 @@ struct ShellStopTests {
         #expect(try row(state.buffer) == (stopsAt == 1
             ? ["acknowledged": .bool(true), "count": .int(1)]
             : ["acknowledged": .bool(false), "cancelled": .bool(true), "count": .int(0), "total": .int(1)]))
+    }
+
+    /// Stop comes when the write is over and its result is being shown.
+    @Test(arguments: ["deleteOne({ a: 1 })", "bulkWrite([{ insertOne: { document: { a: 1 } } }])"])
+    func aFinishedWriteIsNotShownAsCancelled(script: String) async throws {
+        let state = MongoShellTabState(title: "Shell", text: "db.users.\(script);\n" + Self.deletes)
+        let writes = Writes()
+        writes.stopsAt = 1
+        writes.stopsAfterTheAnswer = true
+        writes.stop = state.cancel
+        state.run(session: session, applyWrite: { await writes.apply($0) })
+        try await wait { !state.isRunning }
+        #expect(writes.sent == 1)
+        #expect(state.results.map(\.buffer.state) == [.complete])
+        #expect(try row(state.results.first?.buffer) == ["acknowledged": .bool(true), "count": .int(1)])
+    }
+
+    @Test func aFailedWriteIsNotShownAsCancelled() async throws {
+        let state = MongoShellTabState(title: "Shell", text: Self.deletes)
+        let writes = Writes()
+        writes.stopsAt = 1
+        writes.stopsAfterTheAnswer = true
+        writes.stop = state.cancel
+        writes.outcome = .failed("no reply")
+        state.run(session: session, applyWrite: { await writes.apply($0) })
+        try await wait { !state.isRunning }
+        #expect(state.results.map(\.buffer.state) == [.failed("no reply")])
+    }
+
+    @Test func aFinishedWriteOfTheOtherShellsIsNotShownAsCancelled() async throws {
+        let qdrant = QdrantQueryTabState(title: "Q", rawJSON: #"{ "op": "delete", "collection": "docs", "ids": [1] }"#)
+        qdrant.mode = .json
+        let elastic = ElasticsearchQueryTabState(title: "E", rawJSON: #"{ "op": "delete", "index": "logs", "id": "abc" }"#)
+        let writes = Writes()
+        writes.stopsAfterTheAnswer = true
+        writes.stopsAt = 1
+        writes.stop = qdrant.cancel
+        qdrant.run(session: session, applyWrite: { await writes.apply($0) })
+        try await wait { !qdrant.isRunning }
+        writes.stopsAt = 2
+        writes.stop = elastic.cancel
+        elastic.run(session: session, applyWrite: { await writes.apply($0) })
+        try await wait { !elastic.isRunning }
+        for buffer in [qdrant.buffer, elastic.buffer] {
+            #expect(buffer.state == .complete)
+            #expect(try row(buffer) == ["acknowledged": .bool(true), "count": .int(1)])
+        }
+    }
+
+    /// A read after a write in the same tab can be stopped again.
+    @Test func aReadAfterAWriteCanBeStopped() async throws {
+        let state = ElasticsearchQueryTabState(title: "E", rawJSON: #"{ "op": "delete", "index": "logs", "id": "abc" }"#)
+        let writes = Writes()
+        state.run(session: session, applyWrite: { await writes.apply($0) })
+        try await wait { !state.isRunning }
+        state.rawJSON = #"{ "op": "search", "index": "logs" }"#
+        state.run(session: session, applyWrite: { await writes.apply($0) })
+        try await wait { state.buffer.itemCount == 1 && state.isRunning }
+        state.cancel()
+        try await wait { !state.isRunning }
+        #expect(state.buffer.state == .cancelled)
     }
 }
