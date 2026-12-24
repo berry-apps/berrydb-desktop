@@ -96,6 +96,22 @@ struct DiagramTargetTests {
         #expect(try DiagramScene(sample.arranged(), of: sample.model, measuring: FixedWidthText()).cards.allSatisfy { $0.openEnds.isEmpty })
     }
 
+    /// Keys that begin with the same column are common where every table has
+    /// that of its tenant.
+    @Test func aKeyThatSharesItsFirstColumnWithALineIsMarkedAtTheNext() throws {
+        let sample = DiagramSample("tenants", [
+            SampleTable("tenants", ["id*"]),
+            SampleTable("orders", ["id*", "tenant_id", "customer_id"], keys: [
+                .init(columns: ["tenant_id"], parent: "tenants", parentColumns: ["id"], onDelete: nil),
+                .init(columns: ["tenant_id", "customer_id"], parent: "customers", parentColumns: ["tenant_id", "id"], onDelete: nil),
+            ]),
+        ])
+        let scene = try scene(sample)
+        let ends = scene.openEnds(of: id("orders"))
+        #expect(ends.map(\.keys) == [[DiagramRelationship.id(of: sample.constraints[1])]])
+        #expect(ends.first?.area.midY == (try place(ofColumn: "customer_id", of: "orders", in: scene)).y)
+    }
+
     @Test func onlyALineThatCanBeReadOpensACard() throws {
         for (content, isExpanded) in [(CardContent(), false), (CardContent(expanded: [id("hub")]), true)] {
             let scene = try scene(.hub(children: 2), content)
