@@ -132,13 +132,13 @@ struct TextWriterTests {
         ]).model
         let orders: Set = [DiagramNodeID(TableRef(name: "orders"))]
         let mermaid = MermaidWriter.text(of: model, detail: .keys, expanded: orders, omittedTableCount: 260)
-        #expect(mermaid.text.hasPrefix("---\ntitle: 'Not shown: 260 tables, 2 columns in no key'\n---\nerDiagram\n"))
+        #expect(mermaid.text.hasPrefix("---\ntitle: 'Not shown: 260 tables, 2 columns in no primary or foreign key'\n---\nerDiagram\n"))
         #expect(lines(mermaid, with: "more column") == ["%% 2 more columns"])
         #expect(subjects(.columnsLeftOut, of: mermaid) == ["customers.name", "customers.city"])
         #expect(lines(mermaid, with: "note").count == 1)
 
         let dbml = DBMLWriter.text(of: model, detail: .keys, expanded: orders, omittedTableCount: 260)
-        #expect(dbml.text.hasPrefix("// Not shown: 260 tables, 2 columns in no key.\n"))
+        #expect(dbml.text.hasPrefix("// Not shown: 260 tables, 2 columns in no primary or foreign key.\n"))
         #expect(lines(dbml, with: "Table \"") == ["Table \"customers\" [note: '2 more columns'] {", "Table \"orders\" {"])
 
         let one = MermaidWriter.text(of: model, detail: .all, omittedTableCount: 1).text
@@ -181,7 +181,7 @@ struct MermaidWriterTests {
         let text = MermaidWriter.text(of: model, detail: .keys)
         #expect(text.text == """
             ---
-            title: 'Not shown: 11 columns in no key'
+            title: 'Not shown: 11 columns in no primary or foreign key'
             ---
             erDiagram
                 addresses {
@@ -361,7 +361,7 @@ struct DBMLWriterTests {
         )
         let text = DBMLWriter.text(of: model, detail: .keys)
         #expect(text.text == """
-            // Not shown: 11 columns in no key.
+            // Not shown: 11 columns in no primary or foreign key.
 
             Table "customers" [note: '4 more columns'] {
               "id" INTEGER [pk, not null]

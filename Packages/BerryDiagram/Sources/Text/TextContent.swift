@@ -75,7 +75,7 @@ struct TextContent {
         var missing: [String] = []
         if omittedTableCount > 0 { missing.append(Self.count(omittedTableCount, "table")) }
         if unread > 0 { missing.append("the columns of " + Self.count(unread, "table")) }
-        if leftOut > 0 { missing.append(Self.count(leftOut, "column") + (detail == .names ? "" : " in no key")) }
+        if leftOut > 0 { missing.append(Self.count(leftOut, "column") + (detail == .names ? "" : " in no primary or foreign key")) }
         omissions = missing.isEmpty ? nil : "Not shown: " + missing.joined(separator: ", ")
 
         let indexes = Dictionary(sorted.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
