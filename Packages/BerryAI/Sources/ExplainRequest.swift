@@ -124,8 +124,9 @@ extension SidePlanRefused {
     var toolMessage: String {
         switch self {
         case .sessionState:
-            "No plan was made: this session has temporary tables or changed settings, and plans are made on a "
-                + "separate connection, which could read the statement differently. Explain in the editor can show it."
+            "No plan was made: this session chose a database or schema (USE, search_path), or has temporary tables or "
+                + "changed settings. Plans are made on a separate connection, which could read the statement "
+                + "differently. Explain in the editor can show it."
         case .statement:
             "No plan was made: only the session's own connection can plan this statement. "
                 + "Explain in the editor can show it."

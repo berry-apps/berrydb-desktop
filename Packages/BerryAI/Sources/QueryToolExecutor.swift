@@ -947,13 +947,13 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
 
         // Before the card, so that nobody approves a plan that cannot be
-        // made. The router looks again after it.
-        if request.measured == nil {
-            do {
-                _ = try estimatesOnOwnConnection(request.estimate, of: session)
-            } catch {
-                return .failed((error as? SidePlanRefused)?.toolMessage ?? error.localizedDescription)
-            }
+        // made. The router looks again after it. What keeps the estimate from
+        // another connection, such as a changed setting, makes a measured
+        // plan there another one too.
+        do {
+            _ = try estimatesOnOwnConnection(request.estimate, of: session)
+        } catch {
+            return .failed((error as? SidePlanRefused)?.toolMessage ?? error.localizedDescription)
         }
 
         let startTime = now()
@@ -1198,6 +1198,15 @@ public final class QueryToolExecutor: AIToolExecutor {
         )
     }
 
+    /// For a plan on the separate connection. A lock can hold it up, also one
+    /// of the session's own open transaction, which a reconnect would lose.
+    private nonisolated static let sidePlanTimedOut = DriverError.queryFailed(
+        message: "The plan timed out on the separate connection it was asked for on. It may have waited for a lock, "
+            + "which this session's own open transaction can hold. Reconnecting does not help and would lose that "
+            + "transaction.",
+        code: nil
+    )
+
     /// The measured plan over `readOnly`, which is handed back as
     /// `drainReadOnly` does, or the estimated one without it.
     private func drainPlan(
@@ -1234,11 +1243,14 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
 
         let timeoutLabel = effectiveTimeout < 1 && effectiveTimeout > 0 ? String(format: "%.1f", effectiveTimeout) : "\(Int(ceil(effectiveTimeout)))"
-        let ownGate = try readOnly == nil && estimatesOnOwnConnection(steps, of: session) ? session.gate : nil
+        let isAside = try readOnly == nil && !estimatesOnOwnConnection(steps, of: session)
+        let ownGate = readOnly == nil && !isAside ? session.gate : nil
         let router = planRouter()
         let box = try await UnstoppableTimeoutRace.run(
             timeoutSeconds: effectiveTimeout,
-            timeoutError: Self.timedOut(after: timeoutLabel, behind: Self.workBlockingPlan(on: ownGate))
+            timeoutError: isAside
+                ? Self.sidePlanTimedOut
+                : Self.timedOut(after: timeoutLabel, behind: Self.workBlockingPlan(on: ownGate))
         ) {
             guard lease.isValid else { throw CancellationError() }
             // The gate is asked about the text that is sent, and has nothing
@@ -1257,7 +1269,12 @@ public final class QueryToolExecutor: AIToolExecutor {
                 )
             } else {
                 guard let router else { throw SidePlanRefused.noConnection }
-                plan = try await router.captureForAssistant(steps, on: session, authorization: authorization)
+                do {
+                    plan = try await router.captureForAssistant(steps, on: session, authorization: authorization)
+                } catch DriverError.cancelled where isAside && !Task.isCancelled {
+                    // What a driver reports for a plan past the router's bound.
+                    throw Self.sidePlanTimedOut
+                }
             }
             guard lease.isValid else { throw CancellationError() }
             return ResultBox(PlanPayload.object(for: plan))

@@ -285,19 +285,25 @@ struct QueryToolExecutorExplainTests {
     }
 
     /// Another connection could mean another table by the same name, and a
-    /// plan of the wrong table is worse than none.
-    @Test(arguments: ["SET search_path TO shop", "CREATE TEMP TABLE t (id INT)", "SET enable_seqscan = off"])
-    func aSessionWithItsOwnStateGetsAReasonAndNoCard(sql: String) async throws {
+    /// plan of the wrong table is worse than none. A measured plan would be
+    /// made without the setting too.
+    @Test(arguments: ["SET search_path TO shop", "CREATE TEMP TABLE t (id INT)", "SET enable_seqscan = off"], [false, true])
+    func aSessionWithItsOwnStateGetsAReasonAndNoCard(sql: String, analyze: Bool) async throws {
         let connection = connection()
         let side = self.connection()
         let session = session(on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
         try await run(sql, on: session)
         let gate = ExplainGate()
+        let readOnly = ReadOnlyTwin()
 
-        let outcome = await explain("SELECT * FROM t", analyze: false, on: session, plansOn: side, gate: gate)
+        let outcome = await explain(
+            "SELECT * FROM t", analyze: analyze, on: session, plansOn: side, gate: gate, readOnly: readOnly
+        )
 
+        #expect(readOnly.connection.statements.isEmpty)
         #expect(outcome.status == "error")
+        #expect(outcome.resultJSON?.contains("chose a database or schema (USE, search_path)") == true)
         #expect(outcome.resultJSON?.contains("temporary tables or changed settings") == true)
         #expect(gate.asked.isEmpty)
         #expect(connection.statements == [sql])
@@ -332,6 +338,35 @@ struct QueryToolExecutorExplainTests {
             #expect(outcome.resultJSON?.contains("none to this session's database is available") == true)
         }
         #expect(connection.statements.isEmpty)
+    }
+
+    /// The lock can be one of the user's own transaction, which a reconnect
+    /// would lose. The first plan runs out of the tool's time, the second is
+    /// ended by the server at the router's bound.
+    @Test func aPlanThatTimesOutDoesNotAdviseToReconnect() async throws {
+        let held = HeldStatement("EXPLAIN")
+        let waiting = RecordedConnection(matching: .contains, replies: [], hold: held.hold)
+        let ended = RecordedConnection(matching: .contains, replies: [.fails("EXPLAIN", with: DriverError.cancelled)])
+        let connection = connection(inTransaction: true)
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        try await run("BEGIN", on: session)
+
+        for (side, seconds) in [(waiting, 0.1), (ended, 60)] {
+            let router = SidePlans.router(for: session, on: side)
+            let executor = QueryToolExecutor(
+                session: session, gate: ExplainGate(), onPropose: { _, _ in },
+                activeTabStatements: { _ in ["SELECT 1"] }, planRouter: { router }, queryTimeoutSeconds: seconds
+            )
+            let outcome = await executor.execute(AIToolCall(id: "a", name: "explain_query", args: [:]))
+
+            #expect(outcome.status == "error")
+            #expect(outcome.resultJSON?.contains("timed out on the separate connection") == true)
+            #expect(outcome.resultJSON?.contains("try reconnecting") == false)
+        }
+        held.release()
+        #expect(connection.statements == ["BEGIN"])
+        #expect(SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
     }
 
     /// The user stops the assistant, not the statement of theirs that runs.
