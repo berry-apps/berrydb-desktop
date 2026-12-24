@@ -294,7 +294,7 @@ struct ElasticsearchHTTPClient: Sendable {
     }
 
     /// `POST /{index}/_delete_by_query` — an empty/`match_all` query is the
- /// "no id, no filter" whole-index delete case (-equivalent). Not sent
+    /// whole-index delete, with no id and no filter. Not sent
     /// again: it would also delete what was added since the first request.
     func deleteByQuery(index: String, query: BerryDocument) async throws -> Int {
         let body: [String: Any] = ["query": ElasticsearchWire.queryDSLBody(query)]
