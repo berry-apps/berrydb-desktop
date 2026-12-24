@@ -195,7 +195,7 @@ public final class SessionGate: @unchecked Sendable {
     public func endWaits() { failWaiting(with: .notConnected) }
 
     /// Ends every wait, and every later one, since the connection is going.
-    func close() {
+    public func close() {
         lock.withLock { isClosed = true }
         failWaiting(with: .notConnected)
         let ending = lock.withLock {

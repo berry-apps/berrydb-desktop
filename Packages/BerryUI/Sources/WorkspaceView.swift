@@ -2571,6 +2571,7 @@ public struct WorkspaceView: View {
                 session: viewModel.session,
                 isProduction: viewModel.isProductionSession,
                 onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) },
+                confirmReread: { viewModel.confirmingReread(of: .table(state), then: $0) },
                 onOpenDiagram: { viewModel.openDiagram(of: state.object) }
             )
             .openTransactionBanner(viewModel.transaction, session: viewModel.session)
@@ -2583,6 +2584,7 @@ public struct WorkspaceView: View {
                 catalog: viewModel.catalog,
                 transaction: viewModel.transaction,
                 planRouter: viewModel.planRouter,
+                confirmReread: { viewModel.confirmingReread(of: .editor(document), then: $0) },
                 onPersist: { viewModel.persistEditor(document) },
                 onRefreshSchema: { viewModel.refreshSchema(harvestReason: .ownDDL) },
                 listedDatabase: viewModel.listedDatabase,
@@ -2710,18 +2712,16 @@ public struct WorkspaceView: View {
                 .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
             }
         case .importCSV:
-            ImportCSVSheet(
-                tables: viewModel.importableTables(),
-                loadColumns: { object in await viewModel.columnDetails(of: object) },
-                onImport: { records, file, table, mapping, batchSize in
-                    await viewModel.runImport(
-                        records: records, from: CSVImporter.SourceFile(url: file), into: table, mapping: mapping,
-                        batchSize: batchSize
-                    )
-                },
-                onClose: close
-            )
-            .openTransactionBanner(viewModel.transaction, session: viewModel.session)
+            if let model = viewModel.csvImport {
+                ImportCSVSheet(
+                    model: model,
+                    tables: viewModel.importableTables(),
+                    loadColumns: { object in await viewModel.columnDetails(of: object) },
+                    onImport: { viewModel.startCSVImport() },
+                    onClose: close
+                )
+                .openTransactionBanner(viewModel.transaction, session: viewModel.session)
+            }
         case .processes:
             ProcessListView(
                 load: { try await viewModel.serverActivity() },

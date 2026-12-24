@@ -84,7 +84,7 @@ struct CSVParserTests {
                 .init(csvIndex: 0, tableColumn: "code", catalogType: "varchar(20)"),
                 .init(csvIndex: 1, tableColumn: "n", catalogType: "integer"),
             ],
-            treatEmptyAsNull: true, dialect: TestSQLDialect()
+            dialect: TestSQLDialect()
         )
         #expect(sql.hasSuffix("('00123', '1e5')"))
     }
@@ -95,7 +95,7 @@ struct CSVParserTests {
         func sql(_ text: String, _ type: String, _ dialect: any SQLDialect) -> String {
             let sql = CSVImporter.insertSQL(
                 [CSVParser.Record(line: 2, fields: [text])], into: TableRef(name: "t"),
-                mapping: [.init(csvIndex: 0, tableColumn: "b", catalogType: type)], treatEmptyAsNull: true, dialect: dialect
+                mapping: [.init(csvIndex: 0, tableColumn: "b", catalogType: type)], dialect: dialect
             )
             return String(sql.dropFirst(sql.range(of: "VALUES\n  ").map { sql.distance(from: sql.startIndex, to: $0.upperBound) } ?? 0))
         }
@@ -126,7 +126,7 @@ struct CSVParserTests {
                 .init(csvIndex: 1, tableColumn: "s", catalogType: "String (S)"),
                 .init(csvIndex: 2, tableColumn: "other"),
             ],
-            treatEmptyAsNull: true, dialect: PartiQLDialect()
+            dialect: PartiQLDialect()
         )
         #expect(sql.hasSuffix("(7, '7', 'x'),\n  (1.50, '007', 'y')"))
     }

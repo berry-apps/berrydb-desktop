@@ -56,6 +56,31 @@ struct DataGridViewReentrancyTests {
         #expect(sortCalls[0].ascending == false)
     }
 
+    /// A click turns the arrow at once, and the rows keep their order when
+    /// the person keeps the staged changes instead.
+    @Test func theSortArrowFollowsTheRows() async throws {
+        let coordinator = DataGridView.Coordinator()
+        let tableView = NSTableView()
+        tableView.delegate = coordinator
+        tableView.dataSource = coordinator
+        coordinator.tableView = tableView
+        var asked: [String] = []
+        let buffer = ResultBuffer()
+        var grid = DataGridView(buffer: buffer)
+        grid.sortedBy = ("name", true)
+        grid.onSort = { column, _ in asked.append(column) }
+        coordinator.parent = grid
+        coordinator.sync(buffer: buffer, columns: [], rowCount: 0)
+        let shown = [NSSortDescriptor(key: "name", ascending: true)]
+        #expect(tableView.sortDescriptors == shown)
+
+        tableView.sortDescriptors = [NSSortDescriptor(key: "id", ascending: true)]
+        while asked.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(tableView.sortDescriptors == shown)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(asked == ["id"])
+    }
+
     @Test func controlTextDidEndEditingDefersCallbackAndPreservesPayload() async throws {
         let coordinator = DataGridView.Coordinator()
         var editCalls: [(row: Int, column: Int, value: String)] = []

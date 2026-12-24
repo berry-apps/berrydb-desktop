@@ -73,7 +73,7 @@ struct DiagramPictures {
             for width in [700.0, 1_000] {
                 try await ViewSnapshot.write(
                     "table-tab-\(Int(width))", size: CGSize(width: width, height: 300), settle: .milliseconds(400),
-                    TableTabView(state: table, session: vm.session, isProduction: false)
+                    TableTabView(state: table, session: vm.session, isProduction: false, confirmReread: { $0() })
                 )
             }
         }

@@ -85,7 +85,8 @@ build_weak_import() {
 # Homebrew original whose install name a helper keeps if nothing rewrites it.
 # The other four are the rest of what make_app.sh embeds today.
 mkdir -p "$TMP/libs"
-build_versioned_sybdb "$TMP/libs/embedded-libsybdb.5.dylib" 1.6.5
+FREETDS_PIN="$(cat "$REPO/deploy/freetds-version.txt")"
+build_versioned_sybdb "$TMP/libs/embedded-libsybdb.5.dylib" "$FREETDS_PIN"
 build_dylib "$TMP/libs/homebrew-libsybdb.5.dylib" "$HOMEBREW_SYBDB"
 build_dylib "$TMP/libs/libother.dylib" "@rpath/libother.dylib"
 build_libcrypto "$TMP/libs/libcrypto.4.dylib"
@@ -118,7 +119,7 @@ SWIFT_RPATHS="-Wl,-rpath,/usr/lib/swift -Wl,-rpath,$TMP/toolchain/usr/lib/swift/
 write_notices() {
     store=0; version=""
     [ "$3" != appstore ] || store=1
-    [ "$2" -eq 0 ] || version=1.6.5
+    [ "$2" -eq 0 ] || version="$FREETDS_PIN"
     (cd "$1" && APP="${4:-dist/BerryDB.app}" EMBEDDED_FREETDS="$2" EMBEDDED_OPENSSL="$2" BERRYDB_APP_STORE="$store" \
         FREETDS_VERSION="$version" sh -eu "$TMP/notices-block.sh") > /dev/null
 }

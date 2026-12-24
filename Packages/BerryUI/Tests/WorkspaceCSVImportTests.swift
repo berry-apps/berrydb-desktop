@@ -87,7 +87,7 @@ struct WorkspaceCSVImportTests {
 
         let message = await importTwoRows(vm, presenter: RecordingToolPrompter(.declined))
 
-        #expect(message == ImportOutcome(text: DriverError.cancelled.localizedDescription, kind: .cancelled))
+        #expect(message == ImportOutcome(text: L("Import cancelled. Nothing was imported."), kind: .cancelled))
         #expect(try logged(vm) == [
             #"CSV import of 2 rows from "people.csv" into "public.people": cancelled, rows imported: 0"#,
         ])
@@ -127,6 +127,12 @@ struct WorkspaceCSVImportTests {
             == "rows imported: 300 (not committed yet)")
         #expect(entry(.success(.init(insertedRows: 100, failure: batch)))
             == "failed between lines 102 and 201, rows imported: 100")
+        let unknown = CSVImporter.Failure(line: nil, message: Self.value, cause: .unanswered)
+        #expect(entry(.success(.init(insertedRows: 0, failure: unknown))) == "no answer, rows imported: unknown")
+        let sent = CSVImporter.Failure(line: 102, message: Self.value, cause: .unanswered)
+        #expect(entry(.success(.init(insertedRows: 100, failure: sent))) == "no answer at line 102, rows imported: 100")
+        let stopped = CSVImporter.Failure(line: nil, message: Self.value, cause: .stopped)
+        #expect(entry(.success(.init(insertedRows: 100, failure: stopped))) == "stopped, rows imported: 100")
         #expect(entry(.failure(Self.duplicate), isUncommitted: true) == "failed, rows imported: 0")
         #expect(entry(.failure(CancellationError())) == "cancelled, rows imported: 0")
         #expect(entry(.failure(DriverError.connectionLost(Self.value))) == "connection lost, rows imported: unknown")

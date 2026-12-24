@@ -11,6 +11,11 @@ struct UnsavedWork {
         case disconnecting
         case connecting
         case reconnecting
+        /// Reading the rows of a table again. The tab stays.
+        case rereading
+        /// Running a text again, or its plan, in place of the results shown.
+        /// The tab stays, and its text.
+        case replacingResults
         /// The name of the connection.
         case deletingConnection(String)
         case quitting
@@ -24,7 +29,7 @@ struct UnsavedWork {
         var keepsStoredText: Bool {
             switch self {
             case .closingTabs, .deletingConnection, .resetting: false
-            case .closingWindow, .disconnecting, .connecting, .reconnecting, .quitting: true
+            case .closingWindow, .disconnecting, .connecting, .reconnecting, .rereading, .replacingResults, .quitting: true
             }
         }
 
@@ -43,7 +48,7 @@ struct UnsavedWork {
         /// without ending it, and the one of a dead connection is gone.
         var endsTransaction: Bool {
             switch self {
-            case .closingTabs, .reconnecting: false
+            case .closingTabs, .reconnecting, .rereading, .replacingResults: false
             case .closingWindow, .disconnecting, .connecting, .deletingConnection, .quitting, .resetting: true
             }
         }
@@ -58,6 +63,8 @@ struct UnsavedWork {
         /// Typed in a cell that has not been left yet.
         case cellText
         case openTransaction
+        /// An import that is still running, of the file with this name.
+        case runningImport(of: String)
     }
 
     enum Answer: Sendable {
@@ -118,12 +125,17 @@ extension WorkspaceViewModel {
             return Self.rowChanges(state.pendingCount, in: tab.title)
         case .editor(let document):
             let rows = document.results.reduce(0) { $0 + $1.editing.pendingCount }
+            let changes = Self.rowChanges(rows, in: tab.title)
+            if case .replacingResults = step { return changes }
             let losesText = document.isDirty && !(step.keepsStoredText && comesBack(document))
-            return Self.rowChanges(rows, in: tab.title) + (losesText ? [.text(of: tab.title)] : [])
+            return changes + (losesText ? [.text(of: tab.title)] : [])
         case .alterTable(let draft):
             return draft.hasEdits ? [.tableDesign(of: draft.original.name)] : []
         case .tool(.newTable):
             return newTableDraft?.hasEdits == true ? [.newTable] : []
+        case .tool(.importCSV):
+            guard let csvImport, csvImport.isRunning, let url = csvImport.url else { return [] }
+            return [.runningImport(of: url.lastPathComponent)]
         case .collection(let state):
             return state.isEditingDocument ? [.document(in: tab.title)] : []
         case .mongoShell(let state):
@@ -199,6 +211,15 @@ extension WorkspaceViewModel {
                 action()
             }
         }
+    }
+
+    /// Runs `read`, which replaces the rows that `tab` shows, after a question
+    /// when changes are staged on them. During a save nothing is read: it
+    /// reads the rows it touched itself.
+    func confirmingReread(of tab: WorkspaceTab, then read: @escaping @MainActor () -> Void) {
+        if case .table(let state) = tab, state.isApplying { return }
+        let step: UnsavedWork.Step = if case .editor = tab { .replacingResults } else { .rereading }
+        confirmingUnsavedWork(in: [tab], before: step, then: read)
     }
 
     private var editableGrids: [any EditableGrid] {
@@ -336,6 +357,8 @@ enum UnsavedWorkAlert {
         case .disconnecting: String(localized: "Disconnect without saving?", bundle: bundle)
         case .connecting: String(localized: "Connect without saving?", bundle: bundle)
         case .reconnecting: String(localized: "Reconnect without saving?", bundle: bundle)
+        case .rereading: String(localized: "Reload the rows without saving?", bundle: bundle)
+        case .replacingResults: String(localized: "Replace the results without saving?", bundle: bundle)
         case .deletingConnection(let name): String(localized: "Delete the connection “\(name)”?", bundle: bundle)
         case .quitting: String(localized: "Quit BerryDB without saving?", bundle: bundle)
         case .resetting: String(localized: "Delete all local data and quit?", bundle: bundle)
@@ -389,6 +412,8 @@ enum UnsavedWorkAlert {
             String(localized: "Text being typed in a cell", bundle: bundle)
         case .openTransaction:
             String(localized: "Open transaction, to be rolled back", bundle: bundle)
+        case .runningImport(let file):
+            String(localized: "Import of “\(file)”, still running", bundle: bundle)
         }
     }
 }

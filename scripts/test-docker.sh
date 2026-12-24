@@ -106,6 +106,8 @@ AI explain on Postgres
 Backup from libSQL
 Backup round trip
 Client tools sign in with a password read from a file
+CSV file into DynamoDB
+CSV file into libSQL
 Diagram loading on libSQL
 Diagram loading on MySQL and MariaDB
 Diagram loading on Postgres
@@ -202,6 +204,7 @@ SQL Server lost connection
 SQL Server plan connection
 SQL Server query plans
 SQL Server second connection
+SQL Server session settings
 SQL Server session smoke
 SQL Server session state
 SQL Server statement reproduction

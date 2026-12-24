@@ -61,6 +61,11 @@ func writeFailureMessage(
             localized: "Line \(incomplete.line): the value for the binary column “\(incomplete.column)” is not complete hexadecimal text such as 0x48656C6C6F. An export of an earlier version holds only the start of a long binary value; export the table again. Nothing was imported.",
             bundle: bundle
         )
+    case is CSVFile.Changed:
+        return String(
+            localized: "The file has changed since it was chosen. Choose it again to import it. Nothing was imported.",
+            bundle: bundle
+        )
     case is CancellationError:
         return DriverError.cancelled.localizedDescription
     default:

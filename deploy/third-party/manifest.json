@@ -867,7 +867,7 @@
         "file": "deploy/freetds-version.txt",
         "pattern": "^(\\d+(?:\\.\\d+)+)\\b"
       },
-      "reviewed": "1.6.5",
+      "reviewed": "1.6.6",
       "spdx": "LGPL-2.0-or-later AND MIT",
       "url": "https://www.freetds.org/",
       "copyright": [
