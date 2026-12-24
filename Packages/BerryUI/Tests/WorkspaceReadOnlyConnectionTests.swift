@@ -36,13 +36,13 @@ struct WorkspaceReadOnlyConnectionTests {
         for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
     }
 
-    /// Waits up to 60 seconds for work the workspace runs on a task it does
-    /// not keep, such as disconnect's rollback.
+    /// Waits up to five minutes for work the workspace runs on a task it
+    /// does not keep, such as disconnect's rollback.
     private func waitUntil(_ what: String, _ condition: () async -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(300)
         while await !condition() {
             guard ContinuousClock.now < deadline else {
-                Issue.record("\(what) did not happen within 60 seconds")
+                Issue.record("\(what) did not happen in time")
                 return
             }
             try? await Task.sleep(for: .milliseconds(1))

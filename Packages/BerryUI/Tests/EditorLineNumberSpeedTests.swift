@@ -4,8 +4,11 @@ import Testing
 
 @testable import BerryUI
 
-/// The limits are three times what the editor has to keep to, so that a busy
-/// machine does not fail them. The measured times are printed.
+/// What typing and scrolling cost is measured by `make bench`: beside the other
+/// suites, the times say how busy the machine is. The limits are three times
+/// what the editor has to keep to.
+private let benchEnabled = ProcessInfo.processInfo.environment["BERRYDB_BENCH"] != nil
+
 @MainActor
 @Suite("Speed of the line numbers", .serialized)
 struct EditorLineNumberSpeedTests {
@@ -63,7 +66,7 @@ struct EditorLineNumberSpeedTests {
     /// A letter moves no line, so only a new line includes drawing the
     /// numbers. `EditorLineNumberTests` checks that this is so. The keys go
     /// to both editors in turn, so that other work on the machine slows both.
-    @Test(arguments: [("letters", 0), ("every fifth key a new line", 5)])
+    @Test(.enabled(if: benchEnabled), arguments: [("letters", 0), ("every fifth key a new line", 5)])
     func typingInFiftyThousandLines(_ name: String, _ lineEvery: Int) {
         let plain = plainEditor(Self.script)
         let host = EditorHost(Self.script, width: 900, height: 700)
@@ -87,12 +90,11 @@ struct EditorLineNumberSpeedTests {
             })
         }
         let before = summary(without), after = summary(with)
-        print("typing, \(name), median and p95 in ms: without numbers \(before), with numbers \(after)")
-        // A machine that is slow without the numbers is slower with them too.
-        #expect(after.p95 - before.p95 < max(6, before.p95 / 2))
+        print("BENCH typing, \(name), median and p95 in ms: without numbers \(before), with numbers \(after)")
+        #expect(after.p95 - before.p95 < 6)
     }
 
-    @Test func scrollingThroughFiftyThousandLines() {
+    @Test(.enabled(if: benchEnabled)) func scrollingThroughFiftyThousandLines() {
         let plain = plainEditor(Self.script)
         let host = EditorHost(Self.script, width: 900, height: 700)
         func times(_ textView: NSTextView, _ window: NSWindow) -> (median: Double, p95: Double) {
@@ -111,7 +113,7 @@ struct EditorLineNumberSpeedTests {
             host.window.layoutIfNeeded()
             return milliseconds { host.drawGutter() }
         })
-        print("scrolling, median and p95 in ms: without numbers \(before), with numbers \(after), drawing \(gutter.lines.count) numbers \(drawing)")
+        print("BENCH scrolling, median and p95 in ms: without numbers \(before), with numbers \(after), drawing \(gutter.lines.count) numbers \(drawing)")
         #expect(drawing.p95 < 48)
     }
 

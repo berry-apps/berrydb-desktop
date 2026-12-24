@@ -471,7 +471,7 @@ struct AITurnEndTests {
 /// end that.
 @MainActor
 func eventually(_ condition: () -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(60)
+    let deadline = ContinuousClock.now + .seconds(300)
     while !condition() {
         guard ContinuousClock.now < deadline, !Task.isCancelled else { return false }
         try? await Task.sleep(nanoseconds: 1_000_000)

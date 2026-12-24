@@ -49,12 +49,12 @@ struct ReadOnlyApprovalCardTests {
         )
     }
 
-    /// Waits for the card a task asked for, up to 60 seconds.
+    /// Waits for the card a task asked for, up to five minutes.
     private func waitForCard(on controller: AIPanelController) async {
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(300)
         while controller.pendingApproval == nil {
             guard ContinuousClock.now < deadline else {
-                Issue.record("no card within 60 seconds")
+                Issue.record("no card in time")
                 return
             }
             try? await Task.sleep(for: .milliseconds(1))

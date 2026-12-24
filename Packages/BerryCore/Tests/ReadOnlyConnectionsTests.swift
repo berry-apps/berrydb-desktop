@@ -687,10 +687,10 @@ struct ReadOnlyConnectionsTests {
     /// Polls rather than suspends, so a test that its time limit cancels
     /// stops waiting.
     static func waitUntil(_ condition: () async -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(300)
         while await !condition() {
             guard ContinuousClock.now < deadline else {
-                Issue.record("condition not met within 60 seconds")
+                Issue.record("condition not met in time")
                 return
             }
             do {
@@ -781,7 +781,7 @@ actor ROGate {
     /// Polls, like `waitUntil`, so a pool that never reaches the gate fails
     /// the test instead of stalling it.
     func waitUntilReached() async {
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(300)
         while !isReached {
             guard ContinuousClock.now < deadline, (try? await Task.sleep(for: .milliseconds(1))) != nil else {
                 Issue.record("the gate was not reached")

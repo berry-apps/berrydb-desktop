@@ -114,7 +114,7 @@ struct AIPanelControllerAccountSourcesTests {
 
         controller.bind(session: try await makeSQLiteSession(), catalog: nil, objects: [], profileID: nil)
 
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(300)
         while controller.balance == nil, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(1))
         }

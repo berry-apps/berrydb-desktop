@@ -307,7 +307,7 @@ private func connectionFailure(_ body: () async throws -> Void) async -> String?
 /// only ends a wait that would otherwise never end: on a 3-vCPU CI runner,
 /// with the whole suite in one process, the work a condition waits for can
 /// itself wait 40 s or more for a thread of the cooperative pool.
-private func waitUntil(timeout: Duration = .seconds(60), _ condition: () -> Bool) async throws {
+private func waitUntil(timeout: Duration = .seconds(300), _ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + timeout
     while !condition(), ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(20))
@@ -1074,7 +1074,7 @@ struct NIOSSHJumpHostTests {
         // keepalives and replies too. With 200 ms on every hop that traffic
         // kept the edge from asking in its first two intervals on each of
         // twelve measured runs, and one full run saw no ask from it within
-        // the 60 s wait. The inner hops ask less often than the edge, so the
+        // a wait of 60 s. The inner hops ask less often than the edge, so the
         // edge's connection has quiet intervals.
         let edgeKeepAlive = SSHKeepAlive(interval: .milliseconds(200), maxMissed: 25)
         let innerKeepAlive = SSHKeepAlive(interval: .seconds(1), maxMissed: 5)

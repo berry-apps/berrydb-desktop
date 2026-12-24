@@ -182,7 +182,7 @@ struct AIPanelControllerTurnStopTests {
     }
 
     private func eventually(_ condition: () -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(30)
+        let deadline = ContinuousClock.now + .seconds(300)
         while !condition() {
             guard ContinuousClock.now < deadline else { return false }
             try? await Task.sleep(nanoseconds: 1_000_000)
@@ -223,7 +223,7 @@ struct AIPanelControllerTurnStopTests {
             controller.draft = text
             let prepared = try #require(controller.prepareSend())
             let send = Task { await controller.send(prepared) }
-            let deadline = ContinuousClock.now + .seconds(30)
+            let deadline = ContinuousClock.now + .seconds(300)
             while controller.transcript.last?.text != "Two tab", ContinuousClock.now < deadline {
                 try await Task.sleep(nanoseconds: 1_000_000)
             }
