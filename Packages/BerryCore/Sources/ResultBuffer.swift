@@ -310,6 +310,9 @@ public final class ResultBuffer {
     /// Stops the read in progress. Rows received by `consume` stay; an
     /// `append` or a `refresh` leaves the result as it was before it.
     public func cancel() {
+        // The statistics are the last thing a statement sends. Once they are
+        // here it has ended, even if its stream has not.
+        if state == .running, stats != nil { state = .complete }
         if state == .running { markCancelled() }
         task?.cancel()
         isAppending = false

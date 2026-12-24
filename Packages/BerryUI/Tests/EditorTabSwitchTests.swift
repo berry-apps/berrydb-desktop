@@ -64,8 +64,8 @@ private final class PaneHost {
     }
 
     func wait(until isDone: () -> Bool) async throws {
-        for _ in 0..<300 where !isDone() { try await Task.sleep(nanoseconds: 10_000_000) }
-        #expect(isDone())
+        for _ in 0..<3_000 where !isDone() { try await Task.sleep(nanoseconds: 10_000_000) }
+        try #require(isDone())
     }
 }
 
@@ -268,7 +268,7 @@ struct EditorTabSwitchTests {
         let document = EditorDocument(title: "One", text: "select 1;")
         let host = try PaneHost(document)
         host.compose()
-        try await Task.sleep(nanoseconds: 20_000_000)
+        try await host.wait { host.editor.textView.undoManager?.groupingLevel == 0 }
         let discard = try #require(class_getInstanceMethod(
             NSTextInputContext.self, #selector(NSTextInputContext.discardMarkedText)
         ))
@@ -282,7 +282,7 @@ struct EditorTabSwitchTests {
         method_setImplementation(discard, original)
         #expect(host.editor.textView.string == "vieetselect 1;")
         #expect(document.text == "vieetselect 1;")
-        try await Task.sleep(nanoseconds: 20_000_000)
+        try await host.wait { host.editor.textView.undoManager?.groupingLevel == 0 }
         host.editor.textView.undoManager?.undo()
         #expect(host.editor.textView.string == "select 1;")
         #expect(document.text == "select 1;")

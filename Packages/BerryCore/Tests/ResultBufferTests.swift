@@ -115,6 +115,19 @@ struct ResultBufferTests {
         #expect(buffer.rows == [[.int(1)]])
     }
 
+    /// The statement has ended, but its stream is still open. A delete must
+    /// not look as if it never ran.
+    @Test func aStatementThatHadEndedIsNotShownAsCancelled() async {
+        let buffer = ResultBuffer()
+        let (open, continuation) = AsyncThrowingStream.makeStream(of: ResultEvent.self)
+        continuation.yield(.complete(QueryStats(rowsAffected: 3, duration: .zero)))
+        buffer.consume(open)
+        while buffer.stats == nil { await Task.yield() }
+        buffer.cancel()
+        await buffer.waitUntilFinished()
+        #expect(buffer.state == .complete)
+    }
+
     /// The read a new one replaced is cancelled and ends first. It must not
     /// mark the buffer finished while the new read still runs.
     @Test func replacedReadLeavesTheNewOneRunning() async {
