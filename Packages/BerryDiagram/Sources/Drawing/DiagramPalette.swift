@@ -50,7 +50,8 @@ public struct DiagramPalette: Sendable, Equatable {
     public var rootSecondaryText: DiagramColor
     /// What is pointed at or selected.
     public var accent: DiagramColor
-    /// How much of the canvas lies over what does not belong to the selection.
+    /// How much of the canvas is in the colours of what does not belong to the
+    /// selection.
     public var veil: Double
     /// One for each schema when there are several.
     public var groups: [DiagramColor]
@@ -88,6 +89,17 @@ public struct DiagramPalette: Sendable, Equatable {
         palette.line = secondaryText
         palette.veil = 0
         return palette
+    }
+
+    /// For what does not belong to the selection. A see-through layer over the
+    /// picture looks the same, but to blend every pixel took most of a frame.
+    var faint: DiagramPalette {
+        func faint(_ color: DiagramColor) -> DiagramColor { color.covered(by: canvas, share: veil) }
+        return DiagramPalette(
+            canvas: canvas, card: faint(card), header: faint(header), border: faint(border), text: faint(text),
+            secondaryText: faint(secondaryText), line: faint(line), key: faint(key), bar: faint(bar), rootHeader: faint(rootHeader),
+            rootText: faint(rootText), rootSecondaryText: faint(rootSecondaryText), accent: faint(accent), veil: veil, groups: groups.map(faint)
+        )
     }
 
     /// The ground of a row whose key is pointed at or selected.

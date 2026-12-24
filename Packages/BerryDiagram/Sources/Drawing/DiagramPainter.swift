@@ -59,7 +59,7 @@ private struct Highlight {
 private struct Drawing {
     let scene: DiagramScene
     let context: CGContext
-    let palette: DiagramPalette
+    var palette: DiagramPalette
     let zoom: CGFloat
     let texts: ShapedTexts
     let grid: PixelGrid
@@ -73,32 +73,35 @@ private struct Drawing {
     func draw() {
         context.setFillColor(palette.canvas.cgColor)
         context.fill(clip)
-        draw(scene.trunks, palette.line, width: DiagramMetrics.lineWidth)
+        // Of all cards and not of those in the clip, or the choice would
+        // change with what is scrolled into view.
+        let names = closeness == .names ? NameLabel.labels(of: scene, zoom: zoom, texts: texts) : []
         guard let chosen = highlight.chosen else {
+            draw(scene.trunks, palette.line, width: DiagramMetrics.lineWidth)
             drawHighlightedLines()
-            return drawCards(scene.cards.indices)
+            return drawCards(Array(scene.cards.indices), names)
         }
-        drawCards(scene.cards.indices)
-        if palette.veil > 0 {
-            context.setFillColor(palette.canvas.cgColor.copy(alpha: palette.veil) ?? palette.canvas.cgColor)
-            context.fill(clip)
-        }
+        var rest = self
+        rest.palette = palette.faint
+        rest.draw(scene.trunks, rest.palette.line, width: DiagramMetrics.lineWidth)
+        rest.drawCards(scene.cards.indices.filter { !chosen.contains(scene.cards[$0].id) }, names)
         drawHighlightedLines()
-        drawCards(scene.cards.indices.filter { chosen.contains(scene.cards[$0].id) }, withTitle: false)
+        drawCards(scene.cards.indices.filter { chosen.contains(scene.cards[$0].id) }, names, withTitle: false)
     }
 
     private func drawHighlightedLines() {
         draw(highlight.lines, palette.accent, width: DiagramMetrics.litLineWidth)
     }
 
-    private func drawCards(_ cards: some Sequence<Int>, withTitle: Bool = true) {
+    private func drawCards(_ cards: [Int], _ names: [(card: Int, label: NameLabel)], withTitle: Bool = true) {
         var ink = Ink()
         for index in cards where scene.cards[index].frame.intersects(clip) { draw(scene.cards[index], &ink) }
         if withTitle, let title = scene.gridTitle, closeness != .names { write(title, palette.secondaryText, &ink) }
         context.setFillColor(palette.bar.cgColor)
         fill(ink.bars)
         ink.draw(in: context, grid)
-        if closeness == .names { drawNames(of: Set(cards)) }
+        let shown = Set(cards)
+        drawNames(names.filter { shown.contains($0.card) && $0.label.frame.intersects(clip) })
     }
 
     /// Fills areas whose edges are between pixels. After the scaling they are
@@ -484,11 +487,7 @@ private struct Drawing {
     }
 
     /// Only the names of the tables, as large as they have to be to be read.
-    private func drawNames(of cards: Set<Int>) {
-        // Of all cards and not of those in the clip, or the choice would
-        // change with what is scrolled into view.
-        let labels = NameLabel.labels(of: scene, zoom: zoom, texts: texts)
-            .filter { cards.contains($0.card) && $0.label.frame.intersects(clip) }
+    private func drawNames(_ labels: [(card: Int, label: NameLabel)]) {
         // A ring of copies in the colour of the canvas keeps a name apart from
         // the lines it covers. Glyphs come out of a cache, and an outline
         // around each one would be computed for every frame.

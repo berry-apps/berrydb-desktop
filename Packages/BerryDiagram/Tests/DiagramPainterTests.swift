@@ -154,7 +154,9 @@ struct DiagramPainterTests {
         let selected = DiagramAids(selected: .table(DiagramNodeID(TableRef(name: "b"))))
         let chosen = try pixels(selected)
         for name in ["a", "b", "c"] { #expect(try chosen(name) == plain(name)) }
-        for name in ["d", "e"] { #expect(try chosen(name) != plain(name)) }
+        let light = DiagramPalette.light
+        let faint = light.header.covered(by: light.canvas, share: light.veil)
+        for name in ["d", "e"] { #expect(try chosen(name) == faint && plain(name) == light.header) }
 
         // With increased contrast, nothing gets fainter.
         let contrast = DiagramPalette.light.withIncreasedContrast
