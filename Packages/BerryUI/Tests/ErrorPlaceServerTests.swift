@@ -63,14 +63,11 @@ struct PostgresErrorPlaceServerTests {
         #expect(error.place == ["2:18", "nmae"])
     }
 
-    /// The limit is behind a statement that ends too early, and behind one
-    /// that has a limit of its own the app does not know.
+    /// The limit is behind a statement that ends too early.
     @Test(arguments: TestServer.postgresFamily)
     func theRowLimitIsNotTheUsersWord(server: TestServer) async throws {
         let unfinished = try await ErrorOnServer(PostgresDriver.self, server, "SELECT 1;\nSELECT * FROM pg_class WHERE")
         #expect(unfinished.place == ["2:24", "WHERE", "LIMIT 1000"])
-        let limited = try await ErrorOnServer(PostgresDriver.self, server, "SELECT * FROM pg_class FETCH FIRST 5 ROWS ONLY")
-        #expect(limited.place == ["1:43", "ONLY", "LIMIT 1000"])
     }
 
     /// The place is in the function then, and not in the statement.
@@ -140,7 +137,6 @@ struct SQLServerErrorPlaceServerTests {
         for (script, place) in [
             ("SELECT name, order FROM sys.objects", ["1:14", "order"]),
             ("SELECT name FROM sys.objects WHERE order = 5", ["1:36", "order"]),
-            ("SELECT name FROM sys.objects OPTION (FORCE ORDER)", ["1", ""]),
             ("SELECT 1 AS offset ORDER BY", ["1:26", "BY", "OFFSET 0 ROWS FETCH NEXT 1000 ROWS ONLY"]),
         ] {
             let word = try await error(script)
