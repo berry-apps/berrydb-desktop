@@ -228,7 +228,11 @@ struct EditorRoutineTests {
     @Test func aRefusedRunIsNamedByItsLine() async throws {
         let (_, document) = try await run("SELECT 1;\n  CREATE PROCEDURE p() BEGIN DELETE FROM b; END;", .mysql)
         #expect(document.results.map(\.sql) == ["CREATE PROCEDURE p() BEGIN DELETE FROM b; END;"])
-        #expect(document.refusals == 1)
+        // The whole reason is shown, and nothing says how many statements the
+        // text has.
+        let refused = try #require(document.results.first?.id)
+        try await until { await document.shownTab == .error(refused) }
+        #expect(document.failureNote == nil)
     }
 
     /// Statements sent as one text are each part of what is approved.

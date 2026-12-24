@@ -177,11 +177,7 @@ public final class DiagramTabState {
 
     private func announce(_ text: String, for duration: Duration) {
         message = text
-        if let app = NSApp {
-            NSAccessibility.post(element: app, notification: .announcementRequested, userInfo: [
-                .announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue,
-            ])
-        }
+        NSAccessibility.announce(text)
         announcing?.cancel()
         announcing = Task {
             try? await Task.sleep(nanoseconds: duration.nanoseconds)

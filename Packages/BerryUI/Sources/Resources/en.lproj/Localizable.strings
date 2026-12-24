@@ -139,7 +139,6 @@
 "New SQL Tab" = "New SQL Tab";
 "Run" = "Run";
 "Run All" = "Run All";
-"Query failed" = "Query failed";
 "No results yet" = "No results yet";
 "No limit" = "No limit";
 "Automatic row limit" = "Automatic row limit";
@@ -773,12 +772,19 @@
 "Statements" = "Statements";
 "Succeeded" = "Succeeded";
 "Failed" = "Failed";
+"Error" = "Error";
+"Not run" = "Not run";
+"Show the error" = "Show the error";
+"1 statement was not run." = "1 statement was not run.";
+"%lld statements were not run." = "%lld statements were not run.";
+"Only the first %lld characters are shown. Copying takes the whole message." = "Only the first %lld characters are shown. Copying takes the whole message.";
 
 /* Working block action status + detail */
 "Running" = "Running";
 "Completed" = "Completed";
 "Denied" = "Denied";
 "Result" = "Result";
+"Results" = "Results";
 "Click to view, Cmd-click to open in a tab" = "Click to view, Cmd-click to open in a tab";
 "Open in a tab" = "Open in a tab";
 "Result sets" = "Result sets";

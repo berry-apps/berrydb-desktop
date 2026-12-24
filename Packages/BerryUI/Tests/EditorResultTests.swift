@@ -1,9 +1,11 @@
-import BerryCore
 import BerryDriverKit
 import BerryDriverSQLite
+import BerryDriverTestKit
 import Foundation
+import SwiftUI
 import Testing
 
+@testable import BerryCore
 @testable import BerryUI
 
 /// Where a result's rows came from decides whether Save for Replay is
@@ -60,5 +62,188 @@ struct EditorResultTests {
         #expect(result.buffer.stats == nil)
         #expect(!result.offersSaveForReplay)
         await session.connection.close()
+    }
+}
+
+/// A statement that failed has a tab of its own, which opens at once.
+@MainActor
+@Suite("Failed statement in an editor tab")
+struct FailedStatementTests {
+    private func session(on connection: any DriverConnection) -> Session {
+        Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlite, name: "shop"),
+            connection: connection, capabilities: Capabilities(transactions: true, explain: true), dialect: SQLiteDialect(),
+            driverDisplayName: "SQLite", tunnel: nil, recordHistory: false
+        )
+    }
+
+    private func sqlite() async throws -> Session { session(on: try await SQLiteDriver().connect(.sqlite(path: ":memory:"))) }
+
+    private func run(
+        _ sql: String, in document: EditorDocument, on session: Session, at place: SourceLocation = #_sourceLocation
+    ) async {
+        document.text = sql
+        document.run(.all, on: session)
+        await wait(at: place) { await !document.isRunning }
+    }
+
+    private func wait(at place: SourceLocation = #_sourceLocation, until condition: @escaping @Sendable () async -> Bool) async {
+        do { try await until { await condition() } } catch { Issue.record(error, sourceLocation: place) }
+    }
+
+    @Test func aFailedStatementHasItsOwnTab() async throws {
+        let document = EditorDocument(title: "One")
+        await run("SELECT * FROM custmers", in: document, on: try await sqlite())
+        let failed = try #require(document.failedResult)
+        #expect(failed.failure?.contains("no such table: custmers") == true)
+        #expect(document.shownTab == .error(failed.id))
+        #expect(document.resultSets.isEmpty)
+        #expect(document.failureNote == nil)
+    }
+
+    /// The results before it stay, and what is open afterwards is up to the
+    /// user, until the next failure.
+    @Test func theFailureOpensAfterAnEarlierResult() async throws {
+        let session = try await sqlite(), document = EditorDocument(title: "Three")
+        let script = "SELECT 1; SELCT 2; SELECT 3;"
+        await run(script, in: document, on: session)
+        #expect(document.shownTab == document.failedResult.map { .error($0.id) })
+        #expect(document.resultSets.map(\.result.sql) == ["SELECT 1"])
+        #expect(document.notRunCount == 1)
+        #expect(document.failureNote == "Statement 2 of 3: SELCT 2\n1 statement was not run.")
+
+        let first = ResultTabKey.result(try #require(document.resultSets.first?.result.id))
+        for chosen in [.message, .summary, first] {
+            document.pane.selected = chosen
+            #expect(document.shownTab == chosen)
+        }
+        document.pane = ResultPaneState(selected: .message, subTab: .info, isCollapsed: true)
+        await run(script, in: document, on: session)
+        #expect(document.shownTab == document.failedResult.map { .error($0.id) })
+        #expect(!document.pane.isCollapsed)
+
+        await run("SELECT 1; SELECT 3", in: document, on: session)
+        #expect(document.failedResult == nil)
+        #expect(document.notRunCount == 0)
+        #expect(document.shownTab == document.resultSets.first.map { .result($0.result.id) })
+    }
+
+    /// With and without rows before the row that cannot be computed.
+    @Test(arguments: [3_000, 1])
+    func rowsBeforeTheFailureKeepTheirTab(failingRow: Int) async throws {
+        let document = EditorDocument(title: "Rows")
+        document.autoLimit = nil
+        await run("""
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < \(failingRow))
+            SELECT abs(-9223372036854775807 - (i = \(failingRow))) FROM n
+            """, in: document, on: try await sqlite())
+        let failed = try #require(document.failedResult)
+        #expect(!failed.buffer.columns.isEmpty)
+        #expect(document.shownTab == .error(failed.id))
+        #expect(document.resultSets.map(\.result.id) == (failingRow > 1 ? [failed.id] : []))
+        #expect((failed.buffer.rowCount > 0) == (failingRow > 1))
+    }
+
+    @Test func aStoppedStatementHasNoErrorTab() async throws {
+        let stuck = HeldStatement()
+        let session = self.session(on: RecordedConnection(matching: .contains, hold: stuck.hold))
+        let document = EditorDocument(title: "Stopped", text: "SELECT 1; SELECT 2; SELECT 3")
+        document.pane = ResultPaneState(selected: .summary, isCollapsed: true)
+        document.run(.all, on: session)
+        await wait { await !document.results.isEmpty }
+        document.cancel(session: session)
+        stuck.release()
+        await wait { await !document.isRunning }
+        #expect(document.results.map(\.buffer.state) == [.cancelled])
+        #expect(document.failedResult == nil)
+        #expect(document.shownTab == .summary)
+        #expect(document.pane.isCollapsed)
+        #expect(document.notRunCount == 2)
+    }
+
+    /// In both ways the menu runs a text, with and without Auto-commit.
+    @Test(arguments: [true, false])
+    func aRunFromTheMenuOpensTheFailure(autoCommit: Bool) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            try await fixture.connect(fixture.profile("menu"))
+            let document = try fixture.newEditor(typing: "SELECT 1; SELECT * FROM custmers")
+            fixture.workspace.transaction.autoCommit = autoCommit
+            fixture.workspace.runFocusedEditor()
+            await wait { await document.failedResult != nil }
+            await wait { await !document.isRunning }
+            #expect(document.shownTab == document.failedResult.map { .error($0.id) })
+        }
+    }
+
+    @Test(arguments: ["en", "vi"])
+    func theTextsAreTranslated(language: String) throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Resources/\(language).lproj/Localizable.strings")
+        let strings = try #require(NSDictionary(contentsOf: file) as? [String: String])
+        for key in [
+            "Error", "Show the error", "Not run", "Statement %lld of %lld", "1 statement was not run.",
+            "%lld statements were not run.",
+            "Only the first %lld characters are shown. Copying takes the whole message.",
+        ] {
+            #expect(strings[key] != nil, "\(key)")
+        }
+    }
+
+    // MARK: Pictures, saved only on request (`ViewSnapshot`)
+
+    private func picture(
+        _ name: String, _ document: EditorDocument, on session: Session, height: CGFloat = 420, looks: [ViewSnapshot.Look] = [.light],
+        atEnd: Bool = false
+    ) async throws {
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrollViews)
+        }
+        try await ViewSnapshot.write(
+            "error-\(name)", size: CGSize(width: 700, height: height), looks: looks,
+            prepare: { view in
+                guard atEnd, let content = scrollViews(in: view).last?.documentView else { return }
+                content.scroll(NSPoint(x: 0, y: content.isFlipped ? content.bounds.maxY : 0))
+            },
+            EditorTabView(document: document, session: session, isProduction: false, confirmReread: { $0() })
+        )
+    }
+
+    @Test(.enabled(if: ViewSnapshot.folder != nil))
+    func pictures() async throws {
+        let session = try await sqlite(), document = EditorDocument(title: "Pictures")
+        await run("SELECT * FROM custmers", in: document, on: session)
+        try await picture("single", document, on: session, looks: ViewSnapshot.Look.allCases)
+        // The smallest pane.
+        try await picture("small", document, on: session, height: 240)
+
+        await run("SELECT 1 AS id; SELECT * FROM custmers; SELECT 3; SELECT 4", in: document, on: session)
+        try await picture("script", document, on: session, looks: ViewSnapshot.Look.allCases)
+        document.pane.selected = .message
+        try await picture("script-message", document, on: session, looks: ViewSnapshot.Look.allCases)
+        document.pane.selected = .summary
+        try await picture("script-summary", document, on: session)
+
+        await run(String(repeating: "SELECT 1; ", count: 200) + "SELCT 2; SELECT 3", in: document, on: session)
+        try await picture("after-200-results", document, on: session)
+
+        let long = "ERROR: invalid input " + String(repeating: "value 'Oakmont' in column city, ", count: 60)
+        for (name, message) in [("long", long), ("very-long", String(repeating: long, count: 500))] {
+            let connection = RecordedConnection(matching: .contains, replies: [
+                .fails("SELECT", with: DriverError.queryFailed(message: message, code: nil)),
+            ])
+            await run("SELECT * FROM t", in: document, on: self.session(on: connection))
+            try await picture(name, document, on: session, atEnd: name == "very-long")
+        }
+
+        document.text = "SELECT * FROM custmers"
+        let failing = self.session(on: RecordedConnection(matching: .contains, replies: [.fails("EXPLAIN")]))
+        document.explain(on: failing)
+        await wait { await document.failedResult != nil }
+        try await picture("explain", document, on: session)
+
+        try await ViewSnapshot.write(
+            "error-of-a-query-tab", size: CGSize(width: 700, height: 200),
+            QueryErrorView(message: "Query failed: E11000 duplicate key error collection: shop.customers index: _id_ dup key: { _id: 7 }")
+        )
     }
 }

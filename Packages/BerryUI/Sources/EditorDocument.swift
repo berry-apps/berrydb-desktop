@@ -1,3 +1,4 @@
+import AppKit
 import BerryCore
 import BerryDriverKit
 import Foundation
@@ -77,14 +78,13 @@ public final class EditorDocument: Identifiable {
     public private(set) var results: [EditorResult] = []
     public var selectedResultID: EditorResult.ID?
     public private(set) var isRunning = false
-    /// How many runs sent nothing because the text could not be cut.
-    private(set) var refusals = 0
+    /// How many statements the last run left out, after a failure or a stop.
+    private(set) var notRunCount = 0
+    /// What is open in the results pane.
+    var pane = ResultPaneState()
     /// Whether what runs is a plan, which is usually made on another
     /// connection than the session's own.
     private(set) var isExplaining = false
-    /// Counts the plans asked for with Explain that are shown as plans. The
-    /// view brings the plan in sight when it changes.
-    private(set) var planRequests = 0
     /// By result. Cancelled when the user stops the run or closes the tab: a
     /// large plan takes a while to read.
     @ObservationIgnored private var planReadings: [EditorResult.ID: Task<PlanResult.Reading, Never>] = [:]
@@ -316,9 +316,14 @@ public final class EditorDocument: Identifiable {
         )
         results.append(result)
         selectedResultID = result.id
-        if plan != nil { planRequests += 1 }
+        if plan != nil {
+            // Explain was pressed to see the plan, whatever was open before.
+            pane.open(nil)
+            pane.showsPlanGrid = false
+        }
         buffer.consume(events)
         await buffer.waitUntilFinished()
+        openFailure(of: result)
         await readPlan(of: result.id, on: session, objects: objects)
     }
 
@@ -355,7 +360,6 @@ public final class EditorDocument: Identifiable {
     private func show(_ refusal: any Error, on session: Session, origin: EditorResult.Origin) {
         guard !isRunning else { return }
         startRun()
-        refusals += 1
         let buffer = ResultBuffer()
         let result = EditorResult(
             sql: refusedLine(of: refusal), buffer: buffer, origin: origin, sessionID: session.id, rowLimit: nil
@@ -364,6 +368,18 @@ public final class EditorDocument: Identifiable {
         selectedResultID = result.id
         buffer.consume(AsyncThrowingStream { $0.finish(throwing: refusal) })
         isRunning = false
+        Task {
+            await buffer.waitUntilFinished()
+            openFailure(of: result)
+        }
+    }
+
+    /// Opens the reason when `result` failed, whatever was open before. The
+    /// keyboard stays in the editor, so VoiceOver is told.
+    private func openFailure(of result: EditorResult) {
+        guard let failure = result.failure else { return }
+        pane.open(.error(result.id))
+        NSAccessibility.announce(L("Error") + ": " + failure.prefix(200))
     }
 
     private func refusedLine(of refusal: any Error) -> String {
@@ -408,6 +424,7 @@ public final class EditorDocument: Identifiable {
         // An earlier result may still be loading more rows.
         for result in results { result.buffer.cancel() }
         results = []
+        notRunCount = 0
         selectedResultID = nil
     }
 
@@ -455,14 +472,16 @@ public final class EditorDocument: Identifiable {
                 ))
                 await buffer.waitUntilFinished()
                 self.selectedResultID = result.id
+                if result.failure != nil { break }
                 if PlanReader.isPlan(buffer.columns, buffer.rows, of: statement, driver: session.config.driver),
                    let index = self.results.firstIndex(where: { $0.id == result.id }) {
                     self.results[index].plan = PlanResult(statement: statement, session: session)
                     await self.readPlan(of: result.id, on: session, objects: objects)
                 }
-                if case .failed = buffer.state { break }
                 if buffer.state == .cancelled { break }
             }
+            self.notRunCount = statements.count - self.results.count
+            if let failed = self.failedResult { self.openFailure(of: failed) }
             self.isRunning = false
             onCompleted?()
         }

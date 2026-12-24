@@ -44,6 +44,7 @@ struct EditorPlanTests {
     func explainGivesAPlanWithItsSummary(driver: DriverID) async throws {
         let connection = answering([[.int(2), .int(0), .int(0), .text("SCAN c")]])
         let document = EditorDocument(title: "Plan", text: "SELECT * FROM customers c")
+        document.pane = ResultPaneState(selected: .message, isCollapsed: true, showsPlanGrid: true)
 
         document.explain(on: sqlite(on: connection, driver: driver), objects: objects)
         let result = try await finish(document)
@@ -57,8 +58,10 @@ struct EditorPlanTests {
         #expect(result.plan?.statement == "SELECT * FROM customers c")
         // The rows of the server stay for Original.
         #expect(result.buffer.rows.count == 1)
-        #expect(document.planRequests == 1)
         #expect(document.hasOnlyPlans)
+        // The plan is in sight, whatever was open before.
+        #expect(document.shownTab == .result(result.id))
+        #expect(!document.pane.isCollapsed && !document.pane.showsPlanGrid)
         #expect(result.plan?.missingRowLimit == QueryService.defaultAutoLimit)
     }
 
@@ -149,17 +152,20 @@ struct EditorPlanTests {
         }
     }
 
-    @Test func aPlanThatFailedIsStillAPlan() async throws {
+    /// On an engine whose plans are read and on one whose plans are rows.
+    @Test(arguments: [DriverID.sqlite, .mongodb])
+    func aPlanThatFailedHasTheErrorTabAlone(driver: DriverID) async throws {
         let failing = RecordedConnection(matching: .contains, replies: [.fails("EXPLAIN")])
         let document = EditorDocument(title: "Plan", text: "SELECT * FROM t")
-        document.explain(on: sqlite(on: failing))
+        document.pane = ResultPaneState(selected: .summary, isCollapsed: true)
+        document.explain(on: sqlite(on: failing, driver: driver))
         let failed = try await finish(document)
-        #expect(failed.plan != nil)
+        #expect((failed.plan != nil) == (driver == .sqlite))
         #expect(failed.plan?.reading == nil)
-        guard case .failed = failed.buffer.state else {
-            Issue.record("ended as \(failed.buffer.state)")
-            return
-        }
+        #expect(failed.failure != nil)
+        #expect(document.shownTab == .error(failed.id))
+        #expect(document.resultSets.isEmpty)
+        #expect(!document.pane.isCollapsed)
     }
 
     @Test func aStoppedPlanIsStillAPlan() async throws {
@@ -283,17 +289,19 @@ struct EditorPlanTests {
     @Test func otherEnginesKeepTheirRows() async throws {
         let connection = answering([[.text("Seq Scan on customers")]], columns: ["QUERY PLAN"])
         let document = EditorDocument(title: "Plan", text: "SELECT * FROM customers")
+        document.pane.selected = .summary
         document.explain(on: sqlite(on: connection, driver: .mongodb), objects: objects)
         let result = try await finish(document)
         #expect(result.plan == nil)
         #expect(result.buffer.rows == [[.text("Seq Scan on customers")]])
-        #expect(document.planRequests == 0)
+        #expect(document.shownTab == .summary)
         #expect(!document.hasOnlyPlans)
     }
 
     @Test func aTypedExplainIsReadAndTheRunIsStillReported() async throws {
         let connection = answering([[.int(2), .int(0), .int(0), .text("SCAN c")]])
         let document = EditorDocument(title: "Typed", text: "EXPLAIN QUERY PLAN SELECT * FROM customers c")
+        document.pane.selected = .summary
         document.run(.all, on: sqlite(on: connection), objects: objects, presenter: nil)
         let result = try await finish(document)
         guard case .plan(let summary, _) = result.plan?.reading else {
@@ -302,7 +310,7 @@ struct EditorPlanTests {
         }
         #expect(summary.finding == everyCustomer)
         #expect(!document.hasOnlyPlans)
-        #expect(document.planRequests == 0)
+        #expect(document.shownTab == .summary)
 
         document.text = "SELECT 1"
         document.run(.all, on: sqlite(on: answering([])), presenter: nil)

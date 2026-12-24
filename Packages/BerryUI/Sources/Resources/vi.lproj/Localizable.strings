@@ -139,7 +139,6 @@
 "New SQL Tab" = "Tab SQL mới";
 "Run" = "Chạy";
 "Run All" = "Chạy tất cả";
-"Query failed" = "Truy vấn lỗi";
 "No results yet" = "Chưa có kết quả";
 "No limit" = "Không giới hạn";
 "Automatic row limit" = "Giới hạn số dòng tự động";
@@ -773,12 +772,19 @@
 "Statements" = "Số câu lệnh";
 "Succeeded" = "Thành công";
 "Failed" = "Thất bại";
+"Error" = "Lỗi";
+"Not run" = "Chưa chạy";
+"Show the error" = "Xem lỗi";
+"1 statement was not run." = "1 câu lệnh chưa chạy.";
+"%lld statements were not run." = "%lld câu lệnh chưa chạy.";
+"Only the first %lld characters are shown. Copying takes the whole message." = "Chỉ hiện %lld ký tự đầu. Khi sao chép sẽ có đủ nội dung.";
 
 /* Working block action status + detail */
 "Running" = "Đang chạy";
 "Completed" = "Hoàn tất";
 "Denied" = "Bị từ chối";
 "Result" = "Kết quả";
+"Results" = "Kết quả";
 "Click to view, Cmd-click to open in a tab" = "Nhấn để xem, Cmd-nhấn để mở trong tab";
 "Open in a tab" = "Mở trong tab";
 "Result sets" = "Số tập kết quả";
