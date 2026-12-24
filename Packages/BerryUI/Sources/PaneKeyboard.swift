@@ -10,24 +10,29 @@ import SwiftUI
 /// another way, such as by a click on its tab, takes the keyboard over from
 /// the one before, and no other view of the window loses it.
 struct PaneKeyboard: NSViewRepresentable {
-    let isFocused: Bool
-    let onFocus: () -> Void
+    let pane: String
+    @Binding var focusedPane: String
 
     func makeNSView(context: Context) -> PaneView { PaneView() }
 
     func updateNSView(_ view: PaneView, context: Context) {
-        view.onFocus = onFocus
-        view.isFocused = isFocused
+        view.pane = pane
+        view.focusedPane = $focusedPane
+        view.looksFocused = focusedPane == pane
     }
 
     final class PaneView: NSView {
-        var onFocus: () -> Void = {}
-        var isFocused = false {
+        fileprivate var pane = ""
+        fileprivate var focusedPane = Binding.constant("")
+        /// What was last drawn, which is a moment behind `isFocused`: another
+        /// click can come before it.
+        fileprivate(set) var looksFocused = false {
             didSet {
-                guard oldValue, !isFocused else { return }
+                guard oldValue, !looksFocused else { return }
                 DispatchQueue.main.async { [weak self] in self?.handOver() }
             }
         }
+        private var isFocused: Bool { focusedPane.wrappedValue == pane }
         private var observation: NSKeyValueObservation?
 
         override func viewDidMoveToWindow() {
@@ -36,7 +41,7 @@ struct PaneKeyboard: NSViewRepresentable {
                 // Not in the middle of the change.
                 DispatchQueue.main.async { [weak self] in
                     guard let self, !isFocused, hasKeyboard else { return }
-                    onFocus()
+                    focusedPane.wrappedValue = pane
                 }
             }
         }

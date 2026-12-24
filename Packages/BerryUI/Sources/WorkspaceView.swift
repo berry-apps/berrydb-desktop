@@ -2369,6 +2369,7 @@ public struct WorkspaceView: View {
     }
 
     private func pane(_ group: EditorGroup) -> some View {
+        @Bindable var viewModel = viewModel
         let isFocused = group.id == viewModel.focusedGroupID && viewModel.groups.count > 1
         return GeometryReader { geo in
             VStack(spacing: 0) {
@@ -2377,7 +2378,7 @@ public struct WorkspaceView: View {
                 tabContent(viewModel.tab(for: group.activeTabID ?? ""), groupID: group.id)
                     .environment(\.isInFocusedPane, isFocused || viewModel.groups.count < 2)
             }
-            .background(PaneKeyboard(isFocused: group.id == viewModel.focusedGroupID) { viewModel.focusedGroupID = group.id })
+            .background(PaneKeyboard(pane: group.id, focusedPane: $viewModel.focusedGroupID))
             // A slim accent line marks the focused pane when more than one is open.
             .overlay(alignment: .top) {
                 Rectangle()

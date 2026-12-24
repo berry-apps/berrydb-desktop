@@ -65,7 +65,14 @@ struct PaneFocusTests {
         }
 
         /// ⌘R as the app delivers it: the window first, then the Query menu.
-        func pressCommandR() throws {
+        /// Nobody is so fast that the last change is not drawn yet.
+        func pressCommandR() async throws {
+            func isDrawn() -> Bool {
+                zip([0, 1], vm.groups).allSatisfy { index, group in
+                    view(PaneKeyboard.PaneView.self, inPane: index)?.looksFocused == (group.id == vm.focusedGroupID)
+                }
+            }
+            for _ in 0..<400 where !isDrawn() { try await Task.sleep(for: .milliseconds(10)) }
             window.contentView?.layoutSubtreeIfNeeded()
             let event = try #require(NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber, context: nil,
@@ -155,13 +162,10 @@ struct PaneFocusTests {
             try desk.click(grid, at: CGPoint(x: 20, y: grid.rect(ofRow: 1).midY))
             #expect(grid.selectedRow == 1)
             #expect(desk.window.firstResponder === grid)
-            try await Task.sleep(for: .milliseconds(100))
-            try desk.pressCommandR()
-            try await Task.sleep(for: .milliseconds(200))
-
-            #expect(desk.vm.focusedGroupID == desk.vm.groups[0].id)
+            try await wait("The table's pane is focused") { desk.vm.focusedGroupID == desk.vm.groups[0].id }
+            try await desk.pressCommandR()
             #expect(table.loadedFilter == "1 = 1")
-            #expect(document.results.isEmpty)
+            #expect(document.results.isEmpty && !document.isRunning)
         }
     }
 
@@ -171,8 +175,8 @@ struct PaneFocusTests {
             #expect(desk.vm.focusedGroupID == desk.vm.groups[1].id)
             let grid = try #require(desk.view(NSTableView.self, inPane: 0))
             try desk.click(grid, at: CGPoint(x: 20, y: grid.rect(ofRow: 1).midY))
-            try await Task.sleep(for: .milliseconds(100))
-            try desk.pressCommandR()
+            try await wait("The clicked table's pane is focused") { desk.vm.focusedGroupID == desk.vm.groups[0].id }
+            try await desk.pressCommandR()
             #expect(left.loadedFilter == "1 = 1")
             #expect(right.loadedFilter == nil)
         }
@@ -185,7 +189,7 @@ struct PaneFocusTests {
             guard case .diagram(let diagram) = desk.vm.tabs[1] else { return }
             let canvas = try #require(desk.view(DiagramCanvasView.self, inPane: 1))
             try await wait("The canvas has the keyboard") { desk.window.firstResponder === canvas }
-            try desk.pressCommandR()
+            try await desk.pressCommandR()
             #expect(diagram.isReading)
             #expect(table.loadedFilter == nil)
             try await wait("The diagram was read again") { !diagram.isReading }
@@ -193,7 +197,7 @@ struct PaneFocusTests {
             let grid = try #require(desk.view(NSTableView.self, inPane: 0))
             try desk.click(grid, at: CGPoint(x: 20, y: grid.rect(ofRow: 1).midY))
             try await wait("The table's pane is focused") { desk.vm.focusedGroupID == desk.vm.groups[0].id }
-            try desk.pressCommandR()
+            try await desk.pressCommandR()
             #expect(!diagram.isReading)
             #expect(table.loadedFilter == "1 = 1")
 
@@ -211,16 +215,15 @@ struct PaneFocusTests {
             try await wait("The editor's pane is focused") { desk.vm.focusedGroupID == desk.vm.groups[1].id }
 
             desk.vm.focusTab(desk.vm.tabs[0].id, inGroup: desk.vm.groups[0].id)
-            try await Task.sleep(for: .milliseconds(200))
-            #expect(desk.window.firstResponder === desk.view(NSTableView.self, inPane: 0))
-            try desk.pressCommandR()
+            try await wait("The grid has the keyboard") { desk.window.firstResponder === desk.view(NSTableView.self, inPane: 0) }
+            try await desk.pressCommandR()
             #expect(table.loadedFilter == "1 = 1")
             #expect(document.results.isEmpty && !document.isRunning)
 
             // And back, with the grid's keyboard given up for the editor.
             desk.vm.focusTab(desk.vm.tabs[1].id, inGroup: desk.vm.groups[1].id)
             try await wait("The editor has the keyboard") { desk.window.firstResponder === text }
-            try desk.pressCommandR()
+            try await desk.pressCommandR()
             try await wait("The editor ran") { !document.results.isEmpty }
         }
     }
