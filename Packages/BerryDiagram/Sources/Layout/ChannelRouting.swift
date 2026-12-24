@@ -163,9 +163,9 @@ struct ChannelRouting {
 
     /// The pairs of runs of which the first must be left of the second.
     private static func requiredOrder(of runs: [Run]) -> [(left: Int, right: Int)] {
-        let exits = runs.indices
+        let exits: [(height: Int, run: Int)] = runs.indices
             .flatMap { run in runs[run].rights.map { (height: $0, run: run) } }
-            .sorted { $0 < $1 }
+            .sorted { ($0.height, $0.run) < ($1.height, $1.run) }
         var pairs: [(left: Int, right: Int)] = []
         for (index, run) in runs.enumerated() {
             for height in run.lefts {
