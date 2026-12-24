@@ -11,21 +11,22 @@ FAILURES=0
 pass() { echo "ok   - $1"; }
 fail() { echo "FAIL - $1"; echo "       $2"; FAILURES=$((FAILURES + 1)); }
 
-# A stand-in for swift: `swift test --skip ...` acts as $1 says, `swift test
-# --filter ...` passes. Each call's arguments go to swift.calls.
+# A stand-in for swift: the first call, `swift test --skip ...`, acts as $1
+# says, and the others, `swift test --skip-build --filter ...`, pass. Each
+# call's arguments go to swift.calls.
 stand_in() {
     cat > "$TMP/swift" <<STUB
 #!/bin/bash
 echo "\$*" >> "$TMP/swift.calls"
-if [ "\$2" = "--filter" ]; then echo "stdio suite"; [ "$1" = crash ] && exit 1; exit 0; fi
+if [ "\$2" = "--skip-build" ]; then echo "later suite: \$4"; [ "$1" = crash ] && exit 1; [ "$1 \$4" = 'later BerryCoreTests\.' ] && exit 4; exit 0; fi
 # swift test prints the signal line right after the last output, without a
 # line break of its own, and exits 1.
 case "$1" in
-    pass) echo "main suite"; exit 0 ;;
+    pass | later) echo "main suite"; exit 0 ;;
     fail) echo "main suite"; exit 3 ;;
     hang) echo "main suite"; /bin/sleep 600 & echo \$! > "$TMP/sleeper"; wait ;;
     # The test process died on SIGSEGV, and ReportCrash writes its report
-    # a moment after swift test has exited. The other suite then fails too.
+    # a moment after swift test has exited. The other suites then fail too.
     crash) echo "main suite"; mkdir -p "$TMP/reports"
            ( /bin/sleep 2; cp "$TMP/crash.ips" "$TMP/reports/helper.ips" ) > /dev/null 2>&1 &
            printf "Test somethingerror: Exited with unexpected signal code 11\n"; exit 1 ;;
@@ -138,21 +139,40 @@ chmod +x "$TMP/log"
 
 stand_in pass
 run; status=$?
-if [ "$status" -eq 0 ] && grep -q "main suite" "$TMP/test-output.log" && grep -q "stdio suite" "$TMP/test-output.log"; then
-    pass "both suites passing exits 0 and logs both"
+if [ "$status" -eq 0 ] && grep -q "main suite" "$TMP/test-output.log" && grep -q "later suite: BerryMCPStdioTests" "$TMP/test-output.log"; then
+    pass "all suites passing exits 0 and logs all"
 else
-    fail "both suites passing exits 0 and logs both" "status $status, log: $(cat "$TMP/test-output.log")"
+    fail "all suites passing exits 0 and logs all" "status $status, log: $(cat "$TMP/test-output.log")"
+fi
+# A pattern that only the first or only a later call has would leave tests
+# out, or run them twice.
+patterns() { grep -oE -- "--$1 [^ ]+" | cut -d' ' -f2 | sort; }
+skipped=$(head -1 "$TMP/swift.calls" | patterns skip)
+chosen=$(tail -n +2 "$TMP/swift.calls" | patterns filter)
+if [ -n "$chosen" ] && [ "$skipped" = "$chosen" ] \
+    && [ "$(tail -n +2 "$TMP/swift.calls" | grep MCP | grep -vc -- "--skip BerryMCPStdioTests")" -eq 1 ]; then
+    pass "each test runs in one of the calls"
+else
+    fail "each test runs in one of the calls" "calls: $(cat "$TMP/swift.calls")"
 fi
 
-# A release run: both swift test calls build and run the same configuration,
-# or the second would build the whole package again in debug.
+# The suites after the failed one still run, and do not hide its status.
+stand_in later
+run; status=$?
+if [ "$status" -eq 4 ] && grep -q "later suite: BerryMCPStdioTests" "$TMP/test-output.log"; then
+    pass "a later suite's failure alone fails the run"
+else
+    fail "a later suite's failure alone fails the run" "status $status, log: $(cat "$TMP/test-output.log")"
+fi
+
+# A release run: every swift test call runs the configuration that the first
+# one builds.
 stand_in pass
 run -c release -Xswiftc -enable-testing; status=$?
-if [ "$status" -eq 0 ] && grep -qxF -- "test --skip BerryMCPStdioTests -c release -Xswiftc -enable-testing" "$TMP/swift.calls" \
-    && grep -qxF -- "test --filter BerryMCPStdioTests -c release -Xswiftc -enable-testing" "$TMP/swift.calls"; then
-    pass "options after the log file reach both swift test calls"
+if [ "$status" -eq 0 ] && [ -s "$TMP/swift.calls" ] && ! grep -qv -- " -c release -Xswiftc -enable-testing$" "$TMP/swift.calls"; then
+    pass "options after the log file reach every swift test call"
 else
-    fail "options after the log file reach both swift test calls" "status $status, calls: $(cat "$TMP/swift.calls" 2> /dev/null)"
+    fail "options after the log file reach every swift test call" "status $status, calls: $(cat "$TMP/swift.calls" 2> /dev/null)"
 fi
 
 # A failure that is not a signal writes no crash report, so the script
@@ -194,16 +214,16 @@ else
     fail "a crash prints the crash report ReportCrash writes after the process died" "status $status, output: $(cat "$TMP/stdout")"
 fi
 if [ "$(grep -c "== crash report" "$TMP/stdout")" -eq 1 ]; then
-    pass "a report is printed once although both suites failed"
+    pass "a report is printed once although every suite failed"
 else
-    fail "a report is printed once although both suites failed" "output: $(grep "== crash report" "$TMP/stdout")"
+    fail "a report is printed once although every suite failed" "output: $(grep "== crash report" "$TMP/stdout")"
 fi
-# The second suite failed without a signal line of its own, so it does not
-# wait, although the log above its output has one.
+# The later suites failed without a signal line of their own, so they do not
+# wait, although the log above their output has one.
 if [ "$ELAPSED" -lt 15 ]; then
-    pass "the second suite's failure is judged by its own output"
+    pass "a later suite's failure is judged by its own output"
 else
-    fail "the second suite's failure is judged by its own output" "took ${ELAPSED} s"
+    fail "a later suite's failure is judged by its own output" "took ${ELAPSED} s"
 fi
 if cmp -s "$TMP/crash.ips" "$TMP/copies/helper.ips"; then
     pass "the report is copied for upload"
@@ -232,9 +252,9 @@ else
     kill "$sleeper" 2> /dev/null
 fi
 if [ "$(grep -c . "$TMP/swift.calls")" -eq 1 ]; then
-    pass "a hang does not start the second suite"
+    pass "a hang does not start the next suite"
 else
-    fail "a hang does not start the second suite" "calls: $(cat "$TMP/swift.calls")"
+    fail "a hang does not start the next suite" "calls: $(cat "$TMP/swift.calls")"
 fi
 
 # ps reports each process's elapsed time in whole seconds of its own clock
@@ -448,7 +468,7 @@ status = os.waitpid(child, 0)[1]
 sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1)
 TERMINAL
 status=$?
-if [ "$status" -eq 0 ] && grep -q "main suite" "$TMP/stdout" && grep -q "stdio suite" "$TMP/stdout"; then
+if [ "$status" -eq 0 ] && grep -q "main suite" "$TMP/stdout" && grep -q "later suite: BerryMCPStdioTests" "$TMP/stdout"; then
     pass "a run at a terminal with tostop set is not stopped"
 else
     fail "a run at a terminal with tostop set is not stopped" "status $status, output: $(grep -v '^ ' "$TMP/stdout" | head -8)"

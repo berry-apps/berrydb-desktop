@@ -268,8 +268,8 @@ jobs:
           scripts/test-appcast-signing.sh
 
       - name: Run Test Suite
-        # The script's header says why BerryMCPStdioTests runs in a second
-        # process, and how a hang is sampled and fails the step instead of
+        # The script's header says why the tests run in several processes,
+        # and how a hang is sampled and fails the step instead of
         # ending silently at the job timeout.
         shell: bash
         run: scripts/run-test-suite.sh
