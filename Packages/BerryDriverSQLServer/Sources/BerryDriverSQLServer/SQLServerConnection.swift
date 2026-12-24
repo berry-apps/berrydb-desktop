@@ -79,8 +79,11 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     }
 
     /// `textSize` is smaller than `.whole` only in a test of what happens to
-    /// a value that reaches it.
-    init(config: ConnectionConfig, textSize: SQLServerTextSize) async throws {
+    /// a value that reaches it, and `sessionSettings` are others only in a
+    /// test of what a server says that refuses them.
+    init(
+        config: ConnectionConfig, textSize: SQLServerTextSize = .whole, sessionSettings: [String] = SQLServerConnection.sessionSettings
+    ) async throws {
         guard let host = config.host, !host.isEmpty else {
             throw DriverError.connectionFailed("Missing host")
         }
@@ -100,7 +103,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         // handle's messages before `dbclose` runs.
         do {
             try Self.checkServerVersion(dbproc)
-            try Self.switchOption(dbproc, Self.sessionOptions)
+            try Self.turnOn(sessionSettings, dbproc)
             if let database = config.database, !database.isEmpty {
                 try Self.runCommand(dbproc, "USE \(SQLServerDialect().quoteIdentifier(database))")
             }
@@ -127,9 +130,21 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// So a connection that cannot set them is not used. They are sent once:
     /// what the user sets afterwards stays. ANSI_DEFAULTS would turn
     /// IMPLICIT_TRANSACTIONS on as well.
-    private static let sessionOptions = """
-        SET ANSI_NULLS, ANSI_NULL_DFLT_ON, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON
-        """
+    static let sessionSettings = [
+        "ANSI_NULLS", "ANSI_NULL_DFLT_ON", "ANSI_PADDING", "ANSI_WARNINGS", "ARITHABORT", "CONCAT_NULL_YIELDS_NULL",
+        "QUOTED_IDENTIFIER",
+    ]
+
+    private static func turnOn(_ settings: [String], _ dbproc: OpaquePointer) throws {
+        let names = settings.joined(separator: ", ")
+        do {
+            try switchOption(dbproc, "SET \(names) ON")
+        } catch DriverError.queryFailed(let reason, _) {
+            throw DriverError.connectionFailed(
+                "The server refused settings without which values can be lost unnoticed (\(names)). Its answer: \(reason)"
+            )
+        }
+    }
 
     /// `@@SPID`, the `session_id` the server lists this connection under
     /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/spid-transact-sql).

@@ -12,12 +12,16 @@ import Testing
 /// process-global C function pointers.
 @Suite("SQL Server session settings", .serialized, .enabled(if: !TestServer.sqlServerFamily.isEmpty))
 struct SQLServerSessionSettingsTests {
-    /// `#t (n, s)` is empty.
-    private func with(_ server: TestServer, _ body: (SQLServerConnection) async throws -> Void) async throws {
-        let connection = try await SQLServerConnection(config: ConnectionConfig(
+    private func config(_ server: TestServer) -> ConnectionConfig {
+        ConnectionConfig(
             driver: .sqlserver, name: server.label, host: server.host, port: server.port,
             username: server.username, password: server.password, database: "tempdb"
-        ))
+        )
+    }
+
+    /// `#t (n, s)` is empty.
+    private func with(_ server: TestServer, _ body: (SQLServerConnection) async throws -> Void) async throws {
+        let connection = try await SQLServerConnection(config: config(server))
         do {
             _ = try await SQLServerRepro.run(connection, "CREATE TABLE #t (n int, s varchar(5))")
             try await body(connection)
@@ -48,6 +52,17 @@ struct SQLServerSessionSettingsTests {
             let all = set | Option.implicitTransactions | Option.cursorCloseOnCommit
             let options = try await self.options(connection)
             #expect(options & all == set)
+        }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aServerThatRefusesThemIsNotUsed(server: TestServer) async throws {
+        do {
+            let connection = try await SQLServerConnection(config: config(server), sessionSettings: ["ANSI_NULLS", "NO_SUCH_SETTING"])
+            await connection.close()
+            Issue.record("connected without the settings")
+        } catch DriverError.connectionFailed(let reason) {
+            #expect(reason.contains("ANSI_NULLS, NO_SUCH_SETTING"), "\(reason)")
         }
     }
 
