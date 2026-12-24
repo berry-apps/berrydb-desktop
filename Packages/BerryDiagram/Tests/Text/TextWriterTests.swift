@@ -4,17 +4,17 @@ import Testing
 
 @testable import BerryDiagram
 
-private func subjects(_ kind: TextLoss.Kind, of text: DiagramText) -> [String]? {
+private func subjects(_ kind: TextLoss.Kind, of text: WrittenDiagram) -> [String]? {
     text.losses.first { $0.kind == kind }?.subjects
 }
 
-private func lines(_ text: DiagramText, with part: String) -> [String] {
+private func lines(_ text: WrittenDiagram, with part: String) -> [String] {
     text.text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.contains(part) }
 }
 
 @Suite("Diagram as text")
 struct TextWriterTests {
-    private static let writers: [@Sendable (DiagramModel, DiagramDetail) -> DiagramText] = [
+    private static let writers: [@Sendable (DiagramModel, DiagramDetail) -> WrittenDiagram] = [
         { MermaidWriter.text(of: $0, detail: $1) }, { DBMLWriter.text(of: $0, detail: $1) },
     ]
 
@@ -116,8 +116,8 @@ struct TextWriterTests {
 
     @Test func aModelWithoutTablesIsAnEmptyDiagram() {
         let model = DiagramModel(tables: [], relationships: [])
-        #expect(MermaidWriter.text(of: model, detail: .all) == DiagramText(text: "erDiagram\n", losses: []))
-        #expect(DBMLWriter.text(of: model, detail: .all) == DiagramText(text: "", losses: []))
+        #expect(MermaidWriter.text(of: model, detail: .all) == WrittenDiagram(text: "erDiagram\n", losses: []))
+        #expect(DBMLWriter.text(of: model, detail: .all) == WrittenDiagram(text: "", losses: []))
     }
 
     @Test func columnsLeftOutAreSaid() {

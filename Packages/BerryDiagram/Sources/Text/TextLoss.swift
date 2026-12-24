@@ -1,5 +1,5 @@
 /// A diagram in a text format, with what that format could not say about it.
-public struct DiagramText: Sendable, Equatable {
+public struct WrittenDiagram: Sendable, Equatable {
     public let text: String
     /// In the order of `TextLoss.Kind`, each kind once.
     public let losses: [TextLoss]

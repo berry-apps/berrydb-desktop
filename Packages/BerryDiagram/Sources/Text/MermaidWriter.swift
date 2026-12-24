@@ -16,7 +16,7 @@ public enum MermaidWriter {
 
     /// - Parameter detail: The columns to list. At `.names` the text has the
     ///   tables and the relationships.
-    public static func text(of model: DiagramModel, detail: DiagramDetail) -> DiagramText {
+    public static func text(of model: DiagramModel, detail: DiagramDetail) -> WrittenDiagram {
         let content = TextContent(model, detail: detail)
         var losses = TextLosses()
         content.addLosses(to: &losses)
@@ -52,7 +52,7 @@ public enum MermaidWriter {
 
         let text = lines.joined(separator: "\n") + "\n"
         if text.utf16.count > drawnLength { losses.add(.tooLongToDraw) }
-        return DiagramText(text: text, losses: losses.list)
+        return WrittenDiagram(text: text, losses: losses.list)
     }
 
     private static func entity(_ table: TextContent.Table, name: String) -> [String] {

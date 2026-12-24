@@ -10,7 +10,7 @@ public enum DBMLWriter {
     /// - Parameter detail: The columns to list. `.names` lists those of
     ///   `.keys`: a table needs a column, and a relationship is between
     ///   columns.
-    public static func text(of model: DiagramModel, detail: DiagramDetail) -> DiagramText {
+    public static func text(of model: DiagramModel, detail: DiagramDetail) -> WrittenDiagram {
         let content = TextContent(model, detail: detail == .names ? .keys : detail)
         var losses = TextLosses()
         content.addLosses(to: &losses)
@@ -42,7 +42,7 @@ public enum DBMLWriter {
         for key in content.keys {
             blocks.append(ref(key, names: names, columns: columns, written: &written, losses: &losses))
         }
-        return DiagramText(text: blocks.map { $0 + "\n" }.joined(separator: "\n"), losses: losses.list)
+        return WrittenDiagram(text: blocks.map { $0 + "\n" }.joined(separator: "\n"), losses: losses.list)
     }
 
     /// The columns that the text lists for a table, by their spelled-out
