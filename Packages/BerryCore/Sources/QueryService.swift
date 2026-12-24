@@ -185,6 +185,9 @@ public enum QueryService {
     static func contents(of table: TableRef, on session: Session) async throws -> RowImportEstimate.TableContents {
         let session = session.requiring(database: table.catalog)
         let sql = session.dialect.selectAll(from: table, limit: nil)
+        // Without the limit the read would return the whole table.
+        guard applyAutoLimitIfNeeded(sql, dialect: session.dialect, driver: session.config.driver, limit: 1) != sql
+        else { return .unknown }
         var options = TransactionScope.Options(recordHistory: false, work: .csvImport)
         options.joinsOnly = true
         do {
