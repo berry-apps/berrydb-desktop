@@ -200,14 +200,26 @@ struct DiagramCanvasTests {
         #expect(window.firstResponder === scroll.canvas)
     }
 
-    @Test func copyIsOfferedForAFinishedDiagramOnly() {
+    /// The menu offers every format, and the keys copy the picture.
+    @Test func copyIsOfferedForAFinishedDiagramOnly() throws {
         let canvas = DiagramCanvasView()
-        let item = NSMenuItem(title: "", action: #selector(DiagramCanvasView.copy(_:)), keyEquivalent: "c")
-        #expect(!canvas.validateUserInterfaceItem(item))
-        var copies = 0
-        canvas.onCopy = { copies += 1 }
-        #expect(canvas.validateUserInterfaceItem(item))
+        let keys = NSMenuItem(title: "", action: #selector(DiagramCanvasView.copy(_:)), keyEquivalent: "c")
+        let click = try #require(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
+            clickCount: 1, pressure: 1
+        ))
+        let menu = try #require(canvas.menu(for: click))
+        #expect(menu.items.map(\.title) == ["Copy as Picture", "Copy as Mermaid", "Copy as DBML"])
+        menu.update()
+        #expect(menu.items.allSatisfy { !$0.isEnabled })
+        #expect(!canvas.validateUserInterfaceItem(keys))
+
+        var copied: [DiagramCopyFormat] = []
+        canvas.onCopy = { copied.append($0) }
+        menu.update()
+        for index in menu.items.indices { menu.performActionForItem(at: index) }
+        #expect(canvas.validateUserInterfaceItem(keys))
         canvas.copy(nil)
-        #expect(copies == 1)
+        #expect(copied == [.picture, .mermaid, .dbml, .picture])
     }
 }

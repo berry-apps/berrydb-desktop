@@ -14,10 +14,16 @@ public enum MermaidWriter {
     /// (https://mermaid.js.org/config/schema-docs/config.html#maxtextsize).
     static let drawnLength = 50_000
 
-    /// - Parameter detail: The columns to list. At `.names` the text has the
-    ///   tables and the relationships.
-    public static func text(of model: DiagramModel, detail: DiagramDetail) -> WrittenDiagram {
-        let content = TextContent(model, detail: detail)
+    /// - Parameters:
+    ///   - detail: The columns to list. At `.names` the text has the tables and the
+    ///     relationships.
+    ///   - expanded: Tables that list every column.
+    ///   - omittedTableCount: How many tables belong to the diagram and are
+    ///     not in `model`.
+    public static func text(
+        of model: DiagramModel, detail: DiagramDetail, expanded: Set<DiagramNodeID> = [], omittedTableCount: Int = 0
+    ) -> WrittenDiagram {
+        let content = TextContent(model, detail: detail, expanded: expanded, omittedTableCount: omittedTableCount)
         var losses = TextLosses()
         content.addLosses(to: &losses)
 
@@ -32,7 +38,9 @@ public enum MermaidWriter {
             losses.add(.schemaName, schema)
         }
 
-        var lines = ["erDiagram"]
+        // A title is in the drawing, where a comment is not
+        // (https://mermaid.js.org/config/configuration.html#frontmatter-config).
+        var lines = (content.omissions.map { ["---", "title: '\($0)'", "---"] } ?? []) + ["erDiagram"]
         if let remark = content.remark { lines.append("    %% " + remark) }
         for (table, name) in zip(content.tables, names) {
             lines += entity(table, name: name)
@@ -71,7 +79,7 @@ public enum MermaidWriter {
             if !comment.isEmpty { line += " " + MermaidText.quoted(comment.joined(separator: ", ")) }
             return line
         }
-        return ["    \(name) {"] + columns + ["    }"]
+        return ["    \(name) {"] + columns + (table.note.map { ["        %% " + $0] } ?? []) + ["    }"]
     }
 
     /// The parent on the left. The outer character of an end is the highest

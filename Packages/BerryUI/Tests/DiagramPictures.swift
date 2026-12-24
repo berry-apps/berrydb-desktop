@@ -89,11 +89,30 @@ struct DiagramPictures {
             state.load()
             try await finish(state)
             try await write(state, "copied-message", looks: [.dark]) { _ in
-                state.copyPicture()
+                state.copy(as: .picture)
                 try await within { while await state.message == nil { try await Task.sleep(for: .milliseconds(5)) } }
             }
             let folder = try #require(ViewSnapshot.folder)
             try #require(pasteboard.data(forType: .png)).write(to: folder.appendingPathComponent("copied.png"))
+        }
+    }
+
+    /// The texts are saved too, to be pasted somewhere.
+    @Test func copiedTexts() async throws {
+        let folder = try #require(ViewSnapshot.folder)
+        try await withSample { vm in
+            for (name, state) in [("orders", try await diagram(of: "orders", in: vm)), ("hub", state(Server.hub(children: 300), of: "hub"))] {
+                try await finish(state)
+                for format in [DiagramCopyFormat.mermaid, .dbml] {
+                    try await write(state, "copied-\(name)-\(format)") { _ in
+                        state.copy(as: format)
+                        try await within { while await state.message == nil { try await Task.sleep(for: .milliseconds(5)) } }
+                    }
+                }
+                let reading = try #require(state.reading)
+                try MermaidWriter.text(of: reading.model, detail: .keys, expanded: [reading.root], omittedTableCount: reading.omittedTableCount).text
+                    .write(to: folder.appendingPathComponent("\(name).mmd"), atomically: true, encoding: .utf8)
+            }
         }
     }
 

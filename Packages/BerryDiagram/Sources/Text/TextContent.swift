@@ -11,6 +11,7 @@ struct TextContent {
         let name: String
         /// Those that the text lists.
         let columns: [DiagramColumn]
+        let leftOutColumns: [String]
         /// In the key's own order where a unique key gives it.
         let primaryKey: [String]
         /// In the order of `columns`, which can be another one.
@@ -18,6 +19,9 @@ struct TextContent {
         /// Without the primary key. Another key over the same columns is one
         /// of them.
         let uniqueKeys: [UniqueKey]
+
+        /// Beside the listed columns, as on a card.
+        var note: String? { leftOutColumns.isEmpty ? nil : TextContent.count(leftOutColumns.count, "more column") }
     }
 
     struct Key {
@@ -51,15 +55,28 @@ struct TextContent {
     let tables: [Table]
     let keys: [Key]
     let hasSeveralSchemas: Bool
+    /// What a reader of the text has to know is not there. It has no name
+    /// from the database, so there is nothing to escape. Nil when it is all.
+    let omissions: String?
 
-    init(_ model: DiagramModel, detail: DiagramDetail) {
+    init(_ model: DiagramModel, detail: DiagramDetail, expanded: Set<DiagramNodeID>, omittedTableCount: Int) {
         let sorted = model.tables.sorted { $0.id.rawValue < $1.id.rawValue }
         let hasSeveralSchemas = sorted.haveSeveralSchemas
         self.hasSeveralSchemas = hasSeveralSchemas
         let referenced = model.relationships.referencedColumns
         tables = sorted.map { table in
-            Table(table, name: Self.name(of: table.ref, withSchema: hasSeveralSchemas), detail: detail, referenced: referenced[table.id] ?? [])
+            Table(
+                table, name: Self.name(of: table.ref, withSchema: hasSeveralSchemas), detail: expanded.contains(table.id) ? .all : detail,
+                referenced: referenced[table.id] ?? []
+            )
         }
+        let unread = tables.count { $0.table.state != .loaded }
+        let leftOut = tables.reduce(0) { $0 + $1.leftOutColumns.count }
+        var missing: [String] = []
+        if omittedTableCount > 0 { missing.append(Self.count(omittedTableCount, "table")) }
+        if unread > 0 { missing.append("the columns of " + Self.count(unread, "table")) }
+        if leftOut > 0 { missing.append(Self.count(leftOut, "column") + (detail == .names ? "" : " in no key")) }
+        omissions = missing.isEmpty ? nil : "Not shown: " + missing.joined(separator: ", ")
 
         let indexes = Dictionary(sorted.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         let names = tables.map(\.name)
@@ -76,6 +93,8 @@ struct TextContent {
                 )
             }
     }
+
+    private static func count(_ number: Int, _ word: String) -> String { "\(number) \(word)" + (number == 1 ? "" : "s") }
 
     /// The name of a table that may not be on the diagram.
     func name(of table: TableRef) -> String {
@@ -118,7 +137,7 @@ struct TextContent {
         for table in tables {
             if table.table.state != .loaded { losses.add(.columnsNotRead, table.name) }
             if table.table.state == .loaded, table.table.uniqueKeys == nil { losses.add(.uniqueKeysNotRead, table.name) }
-            if table.columns.count < table.table.columns.count { losses.add(.columnsLeftOut, table.name) }
+            for column in table.leftOutColumns { losses.add(.columnsLeftOut, table.name + "." + column) }
         }
         for key in keys {
             if key.parent == nil { losses.add(key.constraint.isTargetKnown ? .parentNotOnDiagram : .parentNotKnown, key.name) }
@@ -137,13 +156,15 @@ extension TextContent.Table {
         let marked = table.columns.filter(\.isPrimaryKey).map(\.name)
         listedPrimaryKey = marked
         // The columns that take part in a key are those of a card.
-        columns = table.columns.filter { column in
+        func isListed(_ column: DiagramColumn) -> Bool {
             switch detail {
             case .names: false
             case .keys: column.isInKey(referenced: referenced)
             case .all: true
             }
         }
+        columns = table.columns.filter(isListed)
+        leftOutColumns = table.columns.filter { !isListed($0) }.map(\.name)
         let markedNames = marked.map(\.spelledOut)
         func order(_ key: UniqueKey) -> String {
             (key.columns.map(\.spelledOut) + ["", key.name?.spelledOut ?? ""]).joined(separator: "\u{1}")

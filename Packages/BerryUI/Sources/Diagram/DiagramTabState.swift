@@ -175,12 +175,22 @@ public final class DiagramTabState {
     /// False for the card that stands in while the tables are read.
     var canCopy: Bool { reading != nil && drawing != nil }
 
-    /// Puts all of the diagram on the pasteboard as a picture.
-    func copyPicture() {
+    /// Puts all of the diagram on the pasteboard.
+    func copy(as format: DiagramCopyFormat) {
         guard canCopy, let drawing, let reading else { return }
         copying?.cancel()
         message = nil
         copying = Task {
+            if let written = await Self.text(of: reading, as: format) {
+                guard !Task.isCancelled else { return }
+                GridCopy.write(written.text, formulaProtected: false, to: pasteboard)
+                let missing = DiagramText.notIncluded(written.losses)
+                announce(
+                    ([DiagramText.copied(tableCount: reading.model.tables.count, as: format)] + missing).joined(separator: " "),
+                    for: missing.isEmpty ? Self.messageDuration : Self.errorDuration
+                )
+                return
+            }
             let made = await Self.make(picture, of: drawing)
             guard !Task.isCancelled else { return }
             if made.png != nil || made.pdf != nil { pasteboard.clearContents() }
@@ -200,8 +210,33 @@ public final class DiagramTabState {
         picture(drawing)
     }
 
+    /// Off the main actor. The text has the columns that the cards show, and
+    /// every one of the table the diagram was opened from, whose card stops at
+    /// 40. Nil for the picture.
+    private nonisolated static func text(of reading: DiagramReading, as format: DiagramCopyFormat) async -> WrittenDiagram? {
+        let (model, omitted) = (reading.model, reading.omittedTableCount)
+        return switch format {
+        case .picture: nil
+        case .mermaid: MermaidWriter.text(of: model, detail: .keys, expanded: [reading.root], omittedTableCount: omitted)
+        case .dbml: DBMLWriter.text(of: model, detail: .keys, expanded: [reading.root], omittedTableCount: omitted)
+        }
+    }
+
     /// What VoiceOver reads for the canvas as a whole.
     var summary: String {
         DiagramText.summary(of: table.name, neighbourCount: reading.map { $0.model.tables.count - 1 + $0.omittedTableCount })
+    }
+}
+
+/// What Copy offers, in the order of its menu.
+enum DiagramCopyFormat: String, CaseIterable {
+    case picture, mermaid = "Mermaid", dbml = "DBML"
+
+    var title: String {
+        switch self {
+        case .picture: L("Copy as Picture")
+        case .mermaid: L("Copy as Mermaid")
+        case .dbml: L("Copy as DBML")
+        }
     }
 }

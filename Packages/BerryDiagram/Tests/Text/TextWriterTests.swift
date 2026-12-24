@@ -58,9 +58,21 @@ struct TextWriterTests {
         }
         let model = DiagramModel(tables: tables, relationships: [])
         for write in Self.writers { #expect(subjects(.columnsNotRead, of: write(model, .all)) == ["t0", "t1", "t2", "t3"]) }
-        #expect(MermaidWriter.text(of: model, detail: .all).text == "erDiagram\n    t0\n    t1\n    t2\n    t3\n")
+        #expect(MermaidWriter.text(of: model, detail: .all).text == """
+            ---
+            title: 'Not shown: the columns of 4 tables'
+            ---
+            erDiagram
+                t0
+                t1
+                t2
+                t3
+
+            """)
         let dbml = DBMLWriter.text(of: model, detail: .all)
-        #expect(dbml.text.split(separator: "\n").allSatisfy { $0.hasPrefix("// Table ") })
+        let comments = dbml.text.split(separator: "\n")
+        #expect(comments.first == "// Not shown: the columns of 4 tables.")
+        #expect(comments.dropFirst().allSatisfy { $0.hasPrefix("// Table ") })
         #expect(subjects(.tablesWithoutColumns, of: dbml)?.count == 4)
     }
 
@@ -107,10 +119,31 @@ struct TextWriterTests {
     @Test func columnsLeftOutAreSaid() {
         let model = DiagramSample.sampleDatabase.model
         #expect(subjects(.columnsLeftOut, of: DBMLWriter.text(of: model, detail: .all)) == nil)
-        #expect(subjects(.columnsLeftOut, of: MermaidWriter.text(of: model, detail: .names))?.count == 12)
-        // Every column of `product_suppliers` but two is in no key.
-        #expect(subjects(.columnsLeftOut, of: DBMLWriter.text(of: model, detail: .keys))?.contains("product_suppliers") == true)
+        #expect(subjects(.columnsLeftOut, of: MermaidWriter.text(of: model, detail: .names))?.count == model.tables.map(\.columns.count).reduce(0, +))
         #expect(DBMLWriter.text(of: model, detail: .names) == DBMLWriter.text(of: model, detail: .keys))
+    }
+
+    /// Whoever reads the text or its drawing somewhere else has no other way
+    /// to know that there is more.
+    @Test func theTextSaysWhatItLeavesOut() {
+        let model = DiagramSample("orders", [
+            SampleTable("customers", ["id*", "name", "city"]),
+            SampleTable("orders", ["id*", "customer_id", "note"], keys: [.init(columns: ["customer_id"], parent: "customers", parentColumns: ["id"])]),
+        ]).model
+        let orders: Set = [DiagramNodeID(TableRef(name: "orders"))]
+        let mermaid = MermaidWriter.text(of: model, detail: .keys, expanded: orders, omittedTableCount: 260)
+        #expect(mermaid.text.hasPrefix("---\ntitle: 'Not shown: 260 tables, 2 columns in no key'\n---\nerDiagram\n"))
+        #expect(lines(mermaid, with: "more column") == ["%% 2 more columns"])
+        #expect(subjects(.columnsLeftOut, of: mermaid) == ["customers.name", "customers.city"])
+        #expect(lines(mermaid, with: "note").count == 1)
+
+        let dbml = DBMLWriter.text(of: model, detail: .keys, expanded: orders, omittedTableCount: 260)
+        #expect(dbml.text.hasPrefix("// Not shown: 260 tables, 2 columns in no key.\n"))
+        #expect(lines(dbml, with: "Table \"") == ["Table \"customers\" [note: '2 more columns'] {", "Table \"orders\" {"])
+
+        let one = MermaidWriter.text(of: model, detail: .all, omittedTableCount: 1).text
+        #expect(one.hasPrefix("---\ntitle: 'Not shown: 1 table'\n---\n"))
+        #expect(!one.contains("%% 2"))
     }
 
     /// Only the names of an unknown parent and of one on another diagram are
@@ -147,18 +180,24 @@ struct MermaidWriterTests {
         )
         let text = MermaidWriter.text(of: model, detail: .keys)
         #expect(text.text == """
+            ---
+            title: 'Not shown: 11 columns in no key'
+            ---
             erDiagram
                 addresses {
                     INTEGER id PK
+                    %% 5 more columns
                 }
                 customers {
                     INTEGER id PK
+                    %% 4 more columns
                 }
                 orders {
                     INTEGER id PK
                     INTEGER customer_id FK
                     INTEGER shipping_address_id FK
                     INTEGER billing_address_id FK
+                    %% 2 more columns
                 }
                 addresses |o--o{ orders : "billing_address_id"
                 customers ||--o{ orders : "customer_id"
@@ -322,11 +361,13 @@ struct DBMLWriterTests {
         )
         let text = DBMLWriter.text(of: model, detail: .keys)
         #expect(text.text == """
-            Table "customers" {
+            // Not shown: 11 columns in no key.
+
+            Table "customers" [note: '4 more columns'] {
               "id" INTEGER [pk, not null]
             }
 
-            Table "order_items" {
+            Table "order_items" [note: '2 more columns'] {
               "id" INTEGER [pk, not null]
               "order_id" INTEGER [not null]
               "product_id" INTEGER [not null]
@@ -336,14 +377,14 @@ struct DBMLWriterTests {
               }
             }
 
-            Table "orders" {
+            Table "orders" [note: '2 more columns'] {
               "id" INTEGER [pk, not null]
               "customer_id" INTEGER [not null]
               "shipping_address_id" INTEGER [not null]
               "billing_address_id" INTEGER
             }
 
-            Table "products" {
+            Table "products" [note: '3 more columns'] {
               "id" INTEGER [pk, not null]
             }
 
@@ -378,8 +419,9 @@ struct DBMLWriterTests {
         ])
         #expect(text.losses.map(\.kind) == [
             .uniqueKeysNotRead, .parentNotKnown, .parentNotOnDiagram, .keyColumnsNotKnown, .notEnforced, .notValidated,
-            .enforcementNotKnown, .periods, .actionColumns,
+            .enforcementNotKnown, .periods, .keysInComments, .actionColumns,
         ])
+        #expect(subjects(.keysInComments, of: text) == ["children.(tenant, during)", "children.vague"])
     }
 
     /// The parser refuses a file that relates the same columns twice, in

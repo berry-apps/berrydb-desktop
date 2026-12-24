@@ -7,11 +7,18 @@ import BerryDriverKit
 /// https://github.com/holistics/dbml/tree/v13.1.1/packages/dbml-parse/src/core
 /// https://github.com/holistics/dbml/blob/v13.1.1/dbml-homepage/docs/docs.md
 public enum DBMLWriter {
-    /// - Parameter detail: The columns to list. `.names` lists those of
-    ///   `.keys`: a table needs a column, and a relationship is between
-    ///   columns.
-    public static func text(of model: DiagramModel, detail: DiagramDetail) -> WrittenDiagram {
-        let content = TextContent(model, detail: detail == .names ? .keys : detail)
+    /// - Parameters:
+    ///   - detail: The columns to list. `.names` lists those of `.keys`: a table
+    ///     needs a column, and a relationship is between columns.
+    ///   - expanded: Tables that list every column.
+    ///   - omittedTableCount: How many tables belong to the diagram and are
+    ///     not in `model`.
+    public static func text(
+        of model: DiagramModel, detail: DiagramDetail, expanded: Set<DiagramNodeID> = [], omittedTableCount: Int = 0
+    ) -> WrittenDiagram {
+        let content = TextContent(
+            model, detail: detail == .names ? .keys : detail, expanded: expanded, omittedTableCount: omittedTableCount
+        )
         var losses = TextLosses()
         content.addLosses(to: &losses)
 
@@ -28,7 +35,7 @@ public enum DBMLWriter {
 
         let columns = content.tables.map(ColumnNames.init)
 
-        var blocks = content.remark.map { ["// " + $0] } ?? []
+        var blocks = [content.omissions.map { $0 + "." }, content.remark].compactMap { $0 }.map { "// " + $0 }
         for (index, table) in content.tables.enumerated() {
             let name = names[index]
             if table.columns.isEmpty {
@@ -40,7 +47,9 @@ public enum DBMLWriter {
         }
         var written: Set<Set<String>> = []
         for key in content.keys {
-            blocks.append(ref(key, names: names, columns: columns, written: &written, losses: &losses))
+            let line = ref(key, names: names, columns: columns, written: &written, losses: &losses)
+            if key.parent != nil, line.hasPrefix("//") { losses.add(.keysInComments, key.name) }
+            blocks.append(line)
         }
         return WrittenDiagram(text: blocks.map { $0 + "\n" }.joined(separator: "\n"), losses: losses.list)
     }
@@ -70,7 +79,7 @@ public enum DBMLWriter {
     private static func table(
         _ table: TextContent.Table, name: String, columns: ColumnNames, losses: inout TextLosses
     ) -> String {
-        var lines = ["Table \(name) {"]
+        var lines = ["Table \(name)" + list(table.note.map { ["note: " + string($0)] } ?? []) + " {"]
         let singleUnique = Set(table.uniqueKeys.filter { $0.columns.count == 1 && $0.name == nil }.map { $0.columns[0].spelledOut })
         for column in table.columns {
             var settings: [String] = []

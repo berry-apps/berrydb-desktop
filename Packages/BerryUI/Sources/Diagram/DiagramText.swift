@@ -139,6 +139,46 @@ enum DiagramText {
         return count == 1 ? localized("Picture of 1 table copied.", bundle) : localized("Picture of \(count) tables copied.", bundle)
     }
 
+    static func copied(tableCount count: Int, as format: DiagramCopyFormat, bundle: Bundle = berryModuleBundle) -> String {
+        count == 1
+            ? localized("Copied 1 table as \(format.rawValue).", bundle) : localized("Copied \(count) tables as \(format.rawValue).", bundle)
+    }
+
+    /// What is on the diagram and has no place in the format, counted by kind.
+    /// Empty when the text has all of it.
+    static func notIncluded(_ losses: [TextLoss], bundle: Bundle = berryModuleBundle) -> [String] {
+        let missing = losses.compactMap { missingPart($0, bundle) }
+        var sentences: [String] = []
+        if !missing.isEmpty { sentences.append(localized("Not included: \(missing.joined(separator: ", ")).", bundle)) }
+        if losses.contains(where: { $0.kind == .tooLongToDraw }) {
+            sentences.append(localized("Too long for most viewers to draw.", bundle))
+        }
+        return sentences
+    }
+
+    /// Nil for what the diagram leaves out too, for what the text itself says,
+    /// in a word next to the key or in a comment, and for what has a sentence
+    /// of its own.
+    private static func missingPart(_ loss: TextLoss, _ bundle: Bundle) -> String? {
+        let count = loss.subjects.count
+        func counted(_ one: String.LocalizationValue, _ many: String.LocalizationValue) -> String {
+            localized(count == 1 ? one : many, bundle)
+        }
+        return switch loss.kind {
+        case .keysInComments: counted("1 foreign key", "\(count) foreign keys")
+        case .tablesWithoutColumns: counted("1 table without columns", "\(count) tables without columns")
+        case .names: counted("the exact spelling of 1 name", "the exact spelling of \(count) names")
+        case .schemaName: localized("the schema name", bundle)
+        case .nullability: counted("that 1 column may be NULL", "that \(count) columns may be NULL")
+        case .uniqueKeys: counted("1 unique key", "\(count) unique keys")
+        case .keyNames: counted("1 key name", "\(count) key names")
+        case .actions: counted("the ON DELETE or ON UPDATE of 1 key", "the ON DELETE or ON UPDATE of \(count) keys")
+        case .columnsNotRead, .uniqueKeysNotRead, .columnsLeftOut, .parentNotKnown, .parentNotOnDiagram,
+             .keyColumnsNotKnown, .repeatedKeys, .notEnforced, .notValidated, .enforcementNotKnown, .periods,
+             .actionColumns, .severalSelfReferences, .tooLongToDraw: nil
+        }
+    }
+
     /// - Parameter neighbourCount: nil while it is not known.
     static func summary(of table: String, neighbourCount: Int?, bundle: Bundle = berryModuleBundle) -> String {
         switch neighbourCount {

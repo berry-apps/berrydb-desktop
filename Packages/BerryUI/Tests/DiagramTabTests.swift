@@ -1,5 +1,4 @@
 import AppKit
-import BerryDiagram
 import BerryDriverKit
 import BerryDriverSQLite
 import BerryDriverTestKit
@@ -9,6 +8,7 @@ import SwiftUI
 import Testing
 
 @testable import BerryCore
+@testable import BerryDiagram
 @testable import BerryUI
 
 @MainActor
@@ -407,7 +407,7 @@ struct DiagramTabTests {
         let state = try await state(Server.shop(), of: "orders", on: pasteboard)
         let size = try #require(state.drawing).scene.size
 
-        state.copyPicture()
+        state.copy(as: .picture)
         try await wait { state.message != nil }
 
         #expect(state.message == "Picture of 4 tables copied.")
@@ -430,7 +430,7 @@ struct DiagramTabTests {
         defer { pasteboard.releaseGlobally() }
         let state = try await state(Server.shop(), of: "orders", on: pasteboard) { (nil, DiagramTabState.picture(of: $0).pdf) }
 
-        state.copyPicture()
+        state.copy(as: .picture)
         try await wait { state.message != nil }
 
         #expect(state.message == "Copied as PDF only. The diagram is too large for a PNG picture.")
@@ -446,11 +446,33 @@ struct DiagramTabTests {
         pasteboard.setString("before", forType: .string)
         let state = try await state(Server.shop(), of: "orders", on: pasteboard) { _ in (nil, nil) }
 
-        state.copyPicture()
+        state.copy(as: .picture)
         try await wait { state.message != nil }
 
         #expect(state.message == "This diagram is too large to copy as a picture. Open fewer tables.")
         #expect(pasteboard.string(forType: .string) == "before")
+        state.cancel()
+    }
+
+    /// Nothing is said of DBML, which has all that is on this diagram.
+    @Test func copyingATextSaysWhatIsNotInIt() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let state = try await state(Server.shop(), of: "orders", on: pasteboard)
+
+        state.copy(as: .mermaid)
+        try await wait { state.message != nil }
+        let mermaid = try #require(pasteboard.string(forType: .string))
+        #expect(mermaid.contains("erDiagram\n"))
+        #expect(mermaid.contains(#"customers ||--o{ orders : "customer_id""#))
+        #expect(pasteboard.data(forType: .png) == nil)
+        #expect(state.message == "Copied 4 tables as Mermaid. Not included: the schema name, 4 key names.")
+
+        state.copy(as: .dbml)
+        try await wait { state.message != nil }
+        let dbml = try #require(pasteboard.string(forType: .string))
+        #expect(dbml.contains(#"Ref "orders_customer_id_fkey": "public"."customers"."id" <? "public"."orders"."customer_id""#))
+        #expect(state.message == "Copied 4 tables as DBML.")
         state.cancel()
     }
 
@@ -473,6 +495,30 @@ struct DiagramTabTests {
         broken.interruption = .failed("timeout")
         #expect(DiagramText.notice(for: broken, of: "t", on: .postgres) == "The diagram is not complete. timeout")
         #expect(DiagramText.labels(for: broken).noRelationships == "")
+    }
+
+    @Test func whatATextLacksIsCounted() throws {
+        let vi = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj").flatMap(Bundle.init(path:)))
+        func words(_ kind: TextLoss.Kind, _ count: Int, _ bundle: Bundle = berryModuleBundle) -> [String] {
+            DiagramText.notIncluded([TextLoss(kind: kind, subjects: Array(repeating: "t", count: count))], bundle: bundle)
+        }
+        #expect(DiagramText.notIncluded([]).isEmpty)
+        #expect(words(.enforcementNotKnown, 3).isEmpty && words(.columnsLeftOut, 3).isEmpty)
+        #expect(words(.tooLongToDraw, 0) == ["Too long for most viewers to draw."])
+        #expect(words(.nullability, 1) == ["Not included: that 1 column may be NULL."])
+        let losses = [TextLoss(kind: .nullability, subjects: ["a.b", "a.c"]), TextLoss(kind: .keyNames, subjects: ["a.d"])]
+        #expect(DiagramText.notIncluded(losses) == ["Not included: that 2 columns may be NULL, 1 key name."])
+        #expect(DiagramText.notIncluded(losses, bundle: vi) == [
+            "Không có trong văn bản: việc 2 cột có thể NULL, 1 tên khóa.",
+        ])
+        // Every kind that is said is said in both languages.
+        for kind in TextLoss.Kind.allCases {
+            for count in [1, 2] {
+                let text = words(kind, count), translated = words(kind, count, vi)
+                #expect(text.isEmpty == translated.isEmpty)
+                if !text.isEmpty { #expect(text != translated && !translated[0].contains(text[0].dropFirst(14).dropLast())) }
+            }
+        }
     }
 
     @Test func theWordsAreThereInVietnamese() throws {

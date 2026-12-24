@@ -19,7 +19,7 @@ struct DiagramCanvas: NSViewRepresentable {
     func updateNSView(_ view: DiagramScrollView, context: Context) {
         let state = state
         view.canvas.onOpen = onOpen
-        view.canvas.onCopy = state.canCopy ? { state.copyPicture() } : nil
+        view.canvas.onCopy = state.canCopy ? { state.copy(as: $0) } : nil
         view.canvas.setAccessibilityLabel(state.summary)
         view.onViewport = { [controls] viewport, zoom in
             state.viewport = viewport
@@ -284,7 +284,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     fileprivate(set) var drawing: DiagramDrawing? { didSet { needsDisplay = true } }
     var onOpen: (DiagramNodeID) -> Void = { _ in }
     /// Nil while there is no finished diagram to copy.
-    var onCopy: (() -> Void)?
+    var onCopy: ((DiagramCopyFormat) -> Void)?
 
     private var wantsFocus = false
     /// Where the pointer was at the last event of a drag, in the window.
@@ -387,10 +387,24 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         if event.charactersIgnoringModifiers != " " { super.keyDown(with: event) }
     }
 
-    @objc func copy(_ sender: Any?) { onCopy?() }
+    @objc func copy(_ sender: Any?) { onCopy?(.picture) }
+
+    @objc private func copyAs(_ item: NSMenuItem) {
+        if let format = item.representedObject as? DiagramCopyFormat { onCopy?(format) }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = NSMenu()
+        for format in DiagramCopyFormat.allCases {
+            let item = menu.addItem(withTitle: format.title, action: #selector(copyAs), keyEquivalent: format == .picture ? "c" : "")
+            item.target = self
+            item.representedObject = format
+        }
+        return menu
+    }
 
     func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
-        item.action == #selector(copy(_:)) ? onCopy != nil : false
+        [#selector(copy(_:)), #selector(copyAs)].contains(item.action) && onCopy != nil
     }
 
     // MARK: Mouse

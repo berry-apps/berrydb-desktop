@@ -14,7 +14,6 @@ public struct TextLoss: Sendable, Equatable {
         case uniqueKeysNotRead
         case columnsLeftOut
 
-        // Keys that are not in the text as relationships.
         case parentNotKnown
         case parentNotOnDiagram
         /// The columns that the key refers to are not all known. Mermaid has
@@ -34,6 +33,9 @@ public struct TextLoss: Sendable, Equatable {
         case periods
 
         // What the format has no place for.
+        /// Keys that the diagram has a line for and DBML takes no
+        /// relationship for: `keyColumnsNotKnown`, `repeatedKeys`, `periods`.
+        case keysInComments
         /// DBML needs a column in every table.
         case tablesWithoutColumns
         /// Names, or the type of a column, that the text or its drawing shows

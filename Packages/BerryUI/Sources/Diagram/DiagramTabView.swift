@@ -43,13 +43,17 @@ struct DiagramTabView: View {
             .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
             .disabled(state.reading == nil || isConnectionLost)
-            Button {
-                state.copyPicture()
+            Menu {
+                ForEach(DiagramCopyFormat.allCases, id: \.self) { format in
+                    Button(format.title) { state.copy(as: format) }
+                }
             } label: {
-                Label(L("Copy as Picture"), systemImage: "photo.on.rectangle")
+                Label(L("Copy"), systemImage: "doc.on.doc")
             }
+            .menuStyle(.button)
             .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
+            .fixedSize()
             .disabled(!state.canCopy)
             .help(Text(L("Copy as Picture")) + Text(verbatim: "  ⌘C"))
             Spacer()
@@ -88,6 +92,7 @@ struct DiagramTabView: View {
             if isProduction { ProductionBadge() }
             if let message = state.message {
                 Text(verbatim: message)
+                    .lineLimit(2)
             } else {
                 facts
             }
