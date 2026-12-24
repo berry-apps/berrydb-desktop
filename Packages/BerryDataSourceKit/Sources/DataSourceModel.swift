@@ -28,8 +28,9 @@ public enum DataSourceQuery: Sendable {
     /// Query DSL search, bounded by `from`/`size` — the ES analogue of
  /// `.qdrantSearch`'s bounded top-K. `query`
     /// `.null` (or an empty object) means "match everything", same
-    /// empty-means-match-all convention as `.mongoFind`'s `filter`.
-    case esSearch(index: String, query: BerryDocument, from: Int, size: Int)
+    /// empty-means-match-all convention as `.mongoFind`'s `filter`. A nil
+    /// `size` is the driver's own.
+    case esSearch(index: String, query: BerryDocument, from: Int, size: Int?)
     /// Point-in-Time + `search_after` deep pagination — the ES analogue of
  /// `.qdrantScroll`'s offset-token paging: one
     /// page per call, `pageToken` opaquely carries the open PIT id plus the
@@ -50,15 +51,22 @@ public struct DataSourceStats: Sendable {
     /// Opaque continuation for `.qdrantScroll`-style sequential paging —
     /// nil when the result set is exhausted.
     public let nextPageToken: String?
+    /// Whether items match that a limit of the app's own left out. A limit
+    /// written in the query is the person's choice and not told here, as with
+    /// a `LIMIT` in SQL.
+    public let isCutShort: Bool
     /// Why the server left out documents that belong to the answer.
     public let missing: MissingResults?
 
+    /// Without `isCutShort`, a next page says that there is more.
     public init(
-        itemsReturned: Int, duration: Duration, nextPageToken: String? = nil, missing: MissingResults? = nil
+        itemsReturned: Int, duration: Duration, nextPageToken: String? = nil, isCutShort: Bool? = nil,
+        missing: MissingResults? = nil
     ) {
         self.itemsReturned = itemsReturned
         self.duration = duration
         self.nextPageToken = nextPageToken
+        self.isCutShort = isCutShort ?? (nextPageToken != nil)
         self.missing = missing
     }
 }

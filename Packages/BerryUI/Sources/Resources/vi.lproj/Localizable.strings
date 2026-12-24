@@ -1398,6 +1398,8 @@
 "%@: was \"%@\", is now \"%@\"" = "%1$@: trước là \"%2$@\", nay là \"%3$@\"";
 "More rows left out" = "Còn dòng chưa hiển thị";
 "The values of these rows already fill the memory set aside for one result, so the rows after them are not shown. Filter the rows, leave out large columns, or export every row to a file." = "Giá trị của các dòng này đã dùng hết bộ nhớ dành cho một kết quả, nên các dòng sau không được hiển thị. Hãy lọc bớt dòng, bỏ các cột lớn, hoặc xuất mọi dòng ra tệp.";
+"More items left out" = "Còn mục chưa hiển thị";
+"Not every item that matches is shown. Narrow the query to see the others." = "Không phải mục khớp nào cũng được hiển thị. Hãy thu hẹp truy vấn để xem các mục còn lại.";
 
 /* Third-party licenses */
 "Acknowledgements" = "Giấy phép bên thứ ba";

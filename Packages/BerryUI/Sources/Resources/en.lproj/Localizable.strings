@@ -1398,6 +1398,8 @@
 "%@: was \"%@\", is now \"%@\"" = "%@: was \"%@\", is now \"%@\"";
 "More rows left out" = "More rows left out";
 "The values of these rows already fill the memory set aside for one result, so the rows after them are not shown. Filter the rows, leave out large columns, or export every row to a file." = "The values of these rows already fill the memory set aside for one result, so the rows after them are not shown. Filter the rows, leave out large columns, or export every row to a file.";
+"More items left out" = "More items left out";
+"Not every item that matches is shown. Narrow the query to see the others." = "Not every item that matches is shown. Narrow the query to see the others.";
 
 /* Third-party licenses */
 "Acknowledgements" = "Acknowledgements";

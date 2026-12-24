@@ -26,7 +26,7 @@ struct ElasticsearchQueryScriptTests {
         let q = try ElasticsearchQueryScript.parse(#"{ "index": "logs" }"#)
         guard case let .search(_, query, from, size) = q else { Issue.record("expected .search"); return }
         #expect(from == 0)
-        #expect(size == 50)
+        #expect(size == nil)
         #expect(query == .null)
     }
 

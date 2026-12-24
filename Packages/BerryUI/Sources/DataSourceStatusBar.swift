@@ -18,6 +18,11 @@ struct DataSourceStatusBar: View {
                 Text(L("Running…"))
             case .complete:
                 Text(L("\(buffer.itemCount) items"))
+                if buffer.stats?.isCutShort == true {
+                    Label(L("More items left out"), systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                        .help(L("Not every item that matches is shown. Narrow the query to see the others."))
+                }
                 if let stats = buffer.stats {
                     Text(BufferStatusBar.format(stats.duration)).foregroundStyle(.secondary)
                 }
