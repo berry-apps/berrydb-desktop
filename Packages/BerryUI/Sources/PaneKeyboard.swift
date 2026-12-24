@@ -55,7 +55,7 @@ struct PaneKeyboard: NSViewRepresentable {
         /// By its place in the window: SwiftUI puts the views of all panes
         /// side by side.
         private func contains(_ view: NSView) -> Bool {
-            let visible = view.convert(view.visibleRect, to: nil)
+            let visible = view.shownRectInWindow
             return !visible.isEmpty && convert(bounds, to: nil).insetBy(dx: -1, dy: -1).contains(visible)
         }
 
@@ -70,6 +70,10 @@ struct PaneKeyboard: NSViewRepresentable {
 }
 
 extension NSView {
+    /// The part of the view that is shown. `visibleRect` alone reaches beyond
+    /// the bounds of a view that does not clip what it draws.
+    var shownRectInWindow: NSRect { convert(visibleRect.intersection(bounds), to: nil) }
+
     fileprivate func firstView(where isWanted: (NSView) -> Bool) -> NSView? {
         if isWanted(self) { return self }
         for view in subviews {

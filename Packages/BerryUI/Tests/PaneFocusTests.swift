@@ -38,7 +38,7 @@ struct PaneFocusTests {
         /// The one whose left edge is in the pane at `index` of two.
         func view<V: NSView>(_ type: V.Type, inPane index: Int) -> V? {
             let middle = window.frame.width / 2
-            return views(type).first { ($0.convert($0.visibleRect, to: nil).midX > middle) == (index == 1) }
+            return views(type).first { ($0.shownRectInWindow.midX > middle) == (index == 1) }
         }
 
         /// - Parameter next: What waits behind the click when the app was busy.
@@ -75,6 +75,7 @@ struct PaneFocusTests {
                 }
             }
             for _ in 0..<400 where !isDrawn() { try await Task.sleep(for: .milliseconds(10)) }
+            try #require(isDrawn(), "The focused pane is drawn as focused")
             window.contentView?.layoutSubtreeIfNeeded()
             sendCommandR(to: workspace.menuActions)
         }
