@@ -76,11 +76,11 @@ DAY_ONE_REVIEW = {
     # Database.
     "GHSA-gcjm-h3jh-p2vc": "sparkle-project/Sparkle@2.11.0",
     # "1.7.dev (commit 012c42c)" and "<= 1.5.x and master before the fix".
-    "GHSA-xf33-qhj9-w2pc": "freetds@1.6.5",
-    "GHSA-ggxg-8qfh-jq86": "freetds@1.6.5",
-    "GHSA-p7hq-f8v8-57jp": "freetds@1.6.5",
+    "GHSA-xf33-qhj9-w2pc": "freetds@1.6.6",
+    "GHSA-ggxg-8qfh-jq86": "freetds@1.6.6",
+    "GHSA-p7hq-f8v8-57jp": "freetds@1.6.6",
     # "<= 1.6" may stand for every 1.6 release, and no fix is named.
-    "GHSA-vw5f-647m-rgx5": "freetds@1.6.5",
+    "GHSA-vw5f-647m-rgx5": "freetds@1.6.6",
     # Fixed in 2.9.5 and 2.9.6 on Sparkle's 2.9 branch, which 2.11.0 does not
     # descend from (compare 2.9.6...2.11.0 answers "diverged"). The reviewed
     # record of GHSA-gmj2-gq3j-vqmj names the package
@@ -254,7 +254,7 @@ class Sandbox:
         self.write("deploy/upstream-watch.json", (FIXTURES / "config.json").read_text(encoding="utf-8"))
         shutil.copy(FIXTURES / "Package.resolved", self.root / "Package.resolved")
         self.set_acknowledged([])
-        self.write("deploy/freetds-version.txt", "1.6.5\n")
+        self.write("deploy/freetds-version.txt", "1.6.6\n")
         self.write("deploy/postgresql-version.txt", "# pinned source\n19.0 " + "a" * 64 + "\n")
         for name, version in HOMEBREW_PINS.items():
             self.write(f"deploy/{name}-version.txt", f"{version}\n")
@@ -635,7 +635,7 @@ class RecordedStateTests(TempCase):
 
     def test_every_pin_is_listed_with_its_source(self):
         summary = run(self.sandbox).summary
-        for text in ("`freetds@1.6.5`", "`postgresql@19.0`", "`sqlite-vec@0.1.9`", "`apple/swift-nio-ssh@0.15.5`"):
+        for text in ("`freetds@1.6.6`", "`postgresql@19.0`", "`sqlite-vec@0.1.9`", "`apple/swift-nio-ssh@0.15.5`"):
             self.assertIn(text, summary)
 
 
@@ -649,10 +649,10 @@ class PinTests(TempCase):
         self.sandbox.write("deploy/freetds-version.txt", "1.6\n")
         _, items = review_items(self.sandbox)
         self.assertEqual(items.get("GHSA-vw5f-647m-rgx5"), "freetds@1.6")
-        # Homebrew has moved past the pin, and the release build would ship 1.6.5.
-        self.assertEqual(items.get("homebrew:freetds@1.6.5"), "freetds@1.6")
+        # Homebrew has moved past the pin, and the release build would ship 1.6.6.
+        self.assertEqual(items.get("homebrew:freetds@1.6.6"), "freetds@1.6")
         # The newest 1.x tag is newer than the pin.
-        self.assertEqual(items.get("FreeTDS/freetds@1.6.5"), "freetds@1.6")
+        self.assertEqual(items.get("FreeTDS/freetds@1.6.6"), "freetds@1.6")
 
     def test_freetds_1_6_2_needs_review_for_the_heap_overflow(self):
         # The fix, commit b90e181b, is the commit tagged v1.6.3; the advisory
@@ -665,16 +665,16 @@ class PinTests(TempCase):
         self.assertEqual(run(self.sandbox).code, 1)
 
     def test_a_fix_backported_to_an_older_branch_does_not_clear_a_newer_release(self):
-        # v1.5.22 is on FreeTDS's 1.5 branch, which v1.6.5 does not descend from.
+        # v1.5.22 is on FreeTDS's 1.5 branch, which v1.6.6 does not descend from.
         url = "https://api.github.com/repos/FreeTDS/freetds/security-advisories?per_page=100"
         advisory = {"ghsa_id": "GHSA-test-back-port", "summary": "test-only", "vulnerabilities": [
             {"vulnerable_version_range": "< 1.5.22", "patched_versions": "1.5.22"},
         ]}
         opener = FakeOpener(overrides={url: [advisory]})
         report, items = review_items(self.sandbox, opener)
-        self.assertEqual(items.get("GHSA-test-back-port"), "freetds@1.6.5")
+        self.assertEqual(items.get("GHSA-test-back-port"), "freetds@1.6.6")
         self.assertIn("known to include", next(f.why for f in report.findings if f.id == "GHSA-test-back-port"))
-        self.assertIn("https://api.github.com/repos/FreeTDS/freetds/compare/v1.5.22...v1.6.5?per_page=1", opener.urls())
+        self.assertIn("https://api.github.com/repos/FreeTDS/freetds/compare/v1.5.22...v1.6.6?per_page=1", opener.urls())
         self.assertEqual(report.errors, [])
         self.assertEqual(opener.unexpected, [])
 
@@ -698,7 +698,7 @@ class PinTests(TempCase):
         self.assertIn("https://api.github.com/repos/sparkle-project/Sparkle/compare/2.9.2...2.11.0?per_page=1", compares)
 
     def test_an_acknowledgment_lapses_when_the_pin_moves(self):
-        self.sandbox.set_acknowledged([ack("GHSA-ggxg-8qfh-jq86", "freetds@1.6.5")])
+        self.sandbox.set_acknowledged([ack("GHSA-ggxg-8qfh-jq86", "freetds@1.6.6")])
         _, items = review_items(self.sandbox)
         self.assertNotIn("GHSA-ggxg-8qfh-jq86", items)
         self.sandbox.write("deploy/freetds-version.txt", "1.6.3\n")
@@ -1156,13 +1156,13 @@ class CveRecordTests(TempCase):
 
 class AcknowledgmentTests(TempCase):
     def test_an_expired_acknowledgment_no_longer_hides_the_item(self):
-        self.sandbox.set_acknowledged([ack("GHSA-vw5f-647m-rgx5", "freetds@1.6.5", expires="2026-12-19")])
+        self.sandbox.set_acknowledged([ack("GHSA-vw5f-647m-rgx5", "freetds@1.6.6", expires="2026-12-19")])
         result = run(self.sandbox)
         self.assertIn("GHSA-vw5f-647m-rgx5", review_items(self.sandbox)[1])
         self.assertIn("expired on 2026-12-19", result.summary)
 
     def test_an_acknowledgment_valid_through_today_still_applies(self):
-        self.sandbox.set_acknowledged([ack("GHSA-vw5f-647m-rgx5", "freetds@1.6.5", expires="2026-12-20")])
+        self.sandbox.set_acknowledged([ack("GHSA-vw5f-647m-rgx5", "freetds@1.6.6", expires="2026-12-20")])
         self.assertNotIn("GHSA-vw5f-647m-rgx5", review_items(self.sandbox)[1])
 
     def test_an_alias_acknowledges_the_item(self):
@@ -1170,7 +1170,7 @@ class AcknowledgmentTests(TempCase):
         self.assertNotIn("GHSA-7rqq-prvp-x9jh", review_items(self.sandbox)[1])
 
     def test_a_stale_acknowledgment_is_reported(self):
-        self.sandbox.set_acknowledged([ack("GHSA-0000-0000-0000", "freetds@1.6.5")])
+        self.sandbox.set_acknowledged([ack("GHSA-0000-0000-0000", "freetds@1.6.6")])
         result = run(self.sandbox)
         self.assertIn("Stale acknowledgments", result.summary)
         self.assertIn("GHSA-0000-0000-0000", result.summary)

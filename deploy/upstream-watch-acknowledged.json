@@ -2,23 +2,23 @@
   "acknowledged": [
     {
       "id": "GHSA-p7hq-f8v8-57jp",
-      "pin": "freetds@1.6.5",
-      "reason": "In the v1.6.5 source, tds_process_compute_result in src/tds/token.c returns TDS_FAIL when the server's column count exceeds the count allocated from COMPUTE_NAMES, the check the advisory says was missing."
+      "pin": "freetds@1.6.6",
+      "reason": "In the v1.6.6 source, tds_process_compute_result in src/tds/token.c returns TDS_FAIL when the server's column count differs from the number of names in COMPUTE_NAMES, and allocates the columns itself from that count. The advisory says the check was missing."
     },
     {
       "id": "GHSA-ggxg-8qfh-jq86",
-      "pin": "freetds@1.6.5",
-      "reason": "In the v1.6.5 source, the zeroing loop of tds_numeric_change_prec_scale in src/tds/numeric.c starts at (bytes + 3) / 4 and decrements before writing, so precision 75 to 77 writes packet[7] at most, inside the 8-word array."
+      "pin": "freetds@1.6.6",
+      "reason": "In the v1.6.6 source, the zeroing loop of tds_numeric_change_prec_scale in src/tds/numeric.c starts at (bytes + 3) / 4 and decrements before writing, so precision 75 to 77 writes packet[7] at most, inside the 8-word array."
     },
     {
       "id": "GHSA-vw5f-647m-rgx5",
-      "pin": "freetds@1.6.5",
-      "reason": "Fixed by commit b90e181b (tds: Avoid row size overflow with many large columns), which limits a result to 16000 columns and rejects 2-byte column sizes above 8000. It is the commit tagged v1.6.3, one commit after v1.6.2. The v1.6.5 source has both checks: MAX_COLUMNS in src/tds/mem.c and the column_size > 8000 test in src/tds/data.c. The advisory states <= 1.6 and names no patched version."
+      "pin": "freetds@1.6.6",
+      "reason": "Fixed by commit b90e181b (tds: Avoid row size overflow with many large columns), which limits a result to 16000 columns and rejects 2-byte column sizes above 8000. It is the commit tagged v1.6.3, one commit after v1.6.2. The v1.6.6 source has both checks: MAX_COLUMNS in src/tds/mem.c and the column_size > 8000 test in src/tds/data.c. The advisory states <= 1.6 and names no patched version."
     },
     {
       "id": "GHSA-xf33-qhj9-w2pc",
-      "pin": "freetds@1.6.5",
-      "reason": "The advisory names a 1.7 development snapshot. In the v1.6.5 source, src/odbc/bcp.c reserves the destination with tds_reserve_bcp_column_data, which grows the buffer to the copy size, before every BCP write."
+      "pin": "freetds@1.6.6",
+      "reason": "The advisory names a 1.7 development snapshot. In the v1.6.6 source, src/odbc/bcp.c reserves the destination with tds_reserve_bcp_column_data, which grows the buffer to the copy size, before every BCP write."
     },
     {
       "id": "GHSA-3x7w-j75x-ppq5",

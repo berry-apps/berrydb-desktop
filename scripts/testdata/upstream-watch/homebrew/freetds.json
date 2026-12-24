@@ -1,7 +1,7 @@
 {
  "name": "freetds",
  "versions": {
-  "stable": "1.6.5",
+  "stable": "1.6.6",
   "head": "HEAD",
   "bottle": true
  },
