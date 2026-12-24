@@ -375,10 +375,10 @@ struct DiagramTabTests {
 
         #expect(drawing.cards.count == 42)
         let more = try #require(drawing.cards.first { $0.id == DiagramDrawing.omittedTables })
-        #expect(drawing.table(at: CGPoint(x: more.frame.midX, y: more.frame.midY)) == nil)
+        #expect(drawing.target(at: CGPoint(x: more.frame.midX, y: more.frame.midY), zoom: 1) == nil)
         let root = try #require(drawing.rootFrame)
-        #expect(drawing.table(at: CGPoint(x: root.midX, y: root.midY)) == drawing.root)
-        #expect(drawing.table(at: CGPoint(x: -5, y: -5)) == nil)
+        #expect(drawing.target(at: CGPoint(x: root.midX, y: root.midY), zoom: 1) == .table(drawing.root))
+        #expect(drawing.target(at: CGPoint(x: -5, y: -5), zoom: 1) == nil)
         #expect(DiagramText.tableCount(of: try #require(state.reading)) == "41 of 301 tables")
     }
 

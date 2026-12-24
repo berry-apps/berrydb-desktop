@@ -43,24 +43,24 @@ extension DiagramDrawing {
     ) -> (target: DiagramTarget, trail: DiagramTrail?)? {
         switch selected {
         case nil:
-            return (frame(of: root) == nil ? tablesInOrder.first : root).map { (.table($0), nil) }
+            return (frame(of: root) == nil ? tablesInOrder.first : root).map { (target: .table($0), trail: nil) }
         case .table(let table):
             switch step {
-            case .up, .down: return next(to: table, in: tablesInOrder, isBack: step == .up).map { (.table($0), nil) }
-            case .left, .right: return nearest(to: table, isLeft: step == .left).map { (.table($0), nil) }
+            case .up, .down: return next(to: table, in: tablesInOrder, isBack: step == .up).map { (target: .table($0), trail: nil) }
+            case .left, .right: return nearest(to: table, isLeft: step == .left).map { (target: .table($0), trail: nil) }
             case .toParent, .toChild:
                 let trail = DiagramTrail(table: table, isToParents: step == .toParent)
-                return keys(on: trail).first.map { (.keys([$0]), trail) }
+                return keys(on: trail).first.map { (target: .keys([$0]), trail: trail) }
             }
         case .keys(let ids):
             guard let key = model.relationships.first(where: { ids.contains($0.id) }) else { return nil }
             switch step {
             case .up, .down:
                 let trail = trail ?? DiagramTrail(table: key.child, isToParents: true)
-                return next(to: key.id, in: keys(on: trail), isBack: step == .up).map { (.keys([$0]), trail) }
+                return next(to: key.id, in: keys(on: trail), isBack: step == .up).map { (target: .keys([$0]), trail: trail) }
             // A parent is left of its child, wherever the keys allow it.
-            case .left, .toParent: return frame(of: key.parent).map { _ in (.table(key.parent), nil) }
-            case .right, .toChild: return (.table(key.child), nil)
+            case .left, .toParent: return frame(of: key.parent).map { _ in (target: .table(key.parent), trail: nil) }
+            case .right, .toChild: return (target: .table(key.child), trail: nil)
             }
         }
     }
@@ -80,7 +80,7 @@ extension DiagramDrawing {
             return across < 0 ? nil : across + max(frame.minY - from.maxY, from.minY - frame.maxY, 0)
         }
         let candidates: [(table: DiagramNodeID, distance: CGFloat)] = tablesInOrder.compactMap { id in
-            frame(of: id).flatMap(distance).map { (id, $0) }
+            frame(of: id).flatMap(distance).map { (table: id, distance: $0) }
         }
         return candidates.min { $0.distance < $1.distance }?.table
     }

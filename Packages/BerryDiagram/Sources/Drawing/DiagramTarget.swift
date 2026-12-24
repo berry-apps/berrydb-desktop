@@ -65,7 +65,7 @@ extension DiagramScene {
         guard let link = links[key] else { return nil }
         if let line = link.line {
             let mark = line.marks.first { if case .child = $0.kind { true } else { false } }
-            return mark.map { (CGPoint(x: $0.point.x + $0.direction * $0.extent, y: $0.point.y), line.bounds) }
+            return mark.map { (start: CGPoint(x: $0.point.x + $0.direction * $0.extent, y: $0.point.y), area: line.bounds) }
         }
         for (id, rows) in link.rows {
             guard let card = cards.first(where: { $0.id == id }), let first = rows.min(), let last = rows.max() else { continue }
@@ -78,9 +78,10 @@ extension DiagramScene {
     /// The columns that a card lists, and what stands below them.
     public func lines(of table: DiagramNodeID) -> (columns: [(name: String, area: CGRect)], footnote: (text: String, area: CGRect)?) {
         guard let card = cards.first(where: { $0.id == table }) else { return ([], nil) }
-        let columns: [(name: String, area: CGRect)] = card.rows.indices.map { (card.rows[$0].name.string, card.frame(ofRow: $0)) }
-        let footnote: (text: String, area: CGRect)? = card.footnote.map { ($0.string, card.frame(ofLineAt: $0.middle)) }
-        return (columns, footnote)
+        return (
+            columns: card.rows.indices.map { (name: card.rows[$0].name.string, area: card.frame(ofRow: $0)) },
+            footnote: card.footnote.map { (text: $0.string, area: card.frame(ofLineAt: $0.middle)) }
+        )
     }
 
     /// All that changes its look with the target.
@@ -106,7 +107,7 @@ extension DiagramScene {
 extension DiagramScene.Card {
     fileprivate func frame(ofRow row: Int) -> CGRect { frame(ofLineAt: rows[row].name.middle) }
 
-    fileprivate func frame(ofLineAt middle: CGFloat) -> CGRect {
+    func frame(ofLineAt middle: CGFloat) -> CGRect {
         let height = CGFloat(CardShape.rowHeight)
         return CGRect(x: frame.minX, y: middle - height / 2, width: frame.width, height: height)
     }

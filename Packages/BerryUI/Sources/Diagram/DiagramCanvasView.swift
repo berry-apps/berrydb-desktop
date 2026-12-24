@@ -365,6 +365,10 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         focusRingType = .none
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
+        // It follows what is shown of the canvas.
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self
+        ))
     }
 
     @available(*, unavailable)
@@ -550,14 +554,6 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
 
     // MARK: Pointing and selecting
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self
-        ))
-    }
-
     override func mouseMoved(with event: NSEvent) { point(at: convert(event.locationInWindow, from: nil)) }
     override func mouseExited(with event: NSEvent) {
         point(at: nil)
@@ -640,13 +636,19 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         return elements ?? []
     }
 
-    nonisolated override func accessibilityChildren() -> [Any]? { MainActor.assumeIsolated { madeElements } }
+    // The types are written out: `Any`, which the methods return, is not
+    // Sendable and cannot leave the closure.
+    nonisolated override func accessibilityChildren() -> [Any]? {
+        let made: [DiagramElement] = MainActor.assumeIsolated { madeElements }
+        return made
+    }
 
     nonisolated override var accessibilityFocusedUIElement: Any? {
-        let selected = MainActor.assumeIsolated {
+        let selected: DiagramElement? = MainActor.assumeIsolated {
             aids.selected.flatMap { selected in madeElements.first { $0.target == selected } }
         }
-        return selected ?? self
+        if let selected { return selected }
+        return self
     }
 
     func frameOnScreen(of area: CGRect) -> CGRect { window?.convertToScreen(convert(area, to: nil)) ?? .zero }
@@ -666,7 +668,8 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         window?.makeFirstResponder(self)
         dragged = event.locationInWindow
         if event.clickCount == 1 { hasToggled = false }
-        if event.clickCount == 2, !hasToggled, let table = drawing?.table(at: convert(event.locationInWindow, from: nil)) { onTable(.openData, table) }
+        if event.clickCount == 2, !hasToggled,
+           case .table(let table)? = drawing?.target(at: convert(event.locationInWindow, from: nil), zoom: zoom) { onTable(.openData, table) }
     }
 
     override func mouseDragged(with event: NSEvent) {

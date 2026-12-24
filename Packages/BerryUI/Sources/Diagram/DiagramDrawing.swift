@@ -79,11 +79,6 @@ struct DiagramDrawing: Sendable, Identifiable {
         )
     }
 
-    /// The table whose card is at `point`.
-    func table(at point: CGPoint) -> DiagramNodeID? {
-        cards.first { $0.id != Self.omittedTables && $0.frame.contains(point) }?.id
-    }
-
     func frame(of table: DiagramNodeID) -> CGRect? { cards.first { $0.id == table }?.frame }
     var rootFrame: CGRect? { frame(of: root) }
 

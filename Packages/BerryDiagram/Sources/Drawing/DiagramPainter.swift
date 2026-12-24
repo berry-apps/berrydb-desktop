@@ -337,8 +337,7 @@ private struct Drawing {
 
     /// Marks a row by a ground with an outline, which shows without the colour.
     private func light(_ row: DiagramScene.Row, of card: DiagramScene.Card) {
-        let height = CGFloat(CardShape.rowHeight)
-        let place = grid.rect(CGRect(x: card.frame.minX, y: row.name.middle - height / 2, width: card.frame.width, height: height).insetBy(dx: 4, dy: 1.5))
+        let place = grid.rect(card.frame(ofLineAt: row.name.middle).insetBy(dx: 4, dy: 1.5))
         let width = grid.width(DiagramMetrics.borderWidth)
         context.addPath(CGPath(roundedRect: place.insetBy(dx: width / 2, dy: width / 2), cornerWidth: 4, cornerHeight: 4, transform: nil))
         context.setFillColor(palette.litRow.cgColor)
