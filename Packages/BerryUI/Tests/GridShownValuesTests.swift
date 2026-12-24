@@ -80,4 +80,31 @@ struct GridShownValuesTests {
         try await settle(host)
         #expect(drawn(table, row: 1) == "after 1")
     }
+
+    /// The viewer opens on the value the cell shows, also when it is staged.
+    @Test func theCellViewerOfAResultShowsAStagedValue() async throws {
+        try await SQLiteGridFixture.with([
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)", "INSERT INTO t VALUES (1, 'stored')",
+        ]) { fixture in
+            let document = EditorDocument(title: "Viewer", text: "SELECT * FROM t")
+            let deadline = ContinuousClock.now + hangLimit
+            document.run(.all, on: fixture.session)
+            while document.isRunning, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            let host = NSHostingView(rootView: EditorTabView(
+                document: document, session: fixture.session, isProduction: false,
+                objects: [SchemaObject(kind: .table, name: "t")], catalog: SchemaCatalog(session: fixture.session),
+                confirmReread: { $0() }
+            ))
+            let window = window(host)
+            defer { window.contentView = nil }
+            let result = try #require(document.results.first)
+            while !result.editing.canEdit, ContinuousClock.now < deadline { try await settle(host) }
+            result.editing.stageEdit(row: 0, column: 1, text: "staged")
+            try await settle(host)
+            let table = try #require(Self.views(NSTableView.self, in: host).first)
+            let coordinator = try #require(table.delegate as? DataGridView.Coordinator)
+            #expect(coordinator.parent?.cellTarget(row: 0, column: 1)?.value == .text("staged"))
+            #expect(coordinator.parent?.cellTarget(row: 0, column: 0)?.value == .int(1))
+        }
+    }
 }

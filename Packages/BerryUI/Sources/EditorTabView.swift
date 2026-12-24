@@ -596,9 +596,7 @@ struct EditorTabView: View {
                         )
                     },
                     appendedRowCount: result.editing.insertedRows.count,
-                    onViewCell: { row, column in
-                        viewerTarget = CellTarget.from(buffer: result.buffer, row: row, column: column)
-                    }
+                    onViewCell: { viewerTarget = $0 }
                 )
                 .inspectingRows(isOpen: $isRowInspectorOpen)
                 .id(result.id)

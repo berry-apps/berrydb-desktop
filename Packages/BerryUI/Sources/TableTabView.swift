@@ -222,14 +222,7 @@ struct TableTabView: View {
                 guard let session else { return }
                 confirmReread { state.sort(by: column, ascending: ascending, session: session) }
             },
-            onViewCell: { row, column in
-                viewerTarget = CellTarget.from(
-                    buffer: state.buffer,
-                    row: row,
-                    column: column,
-                    overlayValue: state.displayValue(row: row, column: column)
-                )
-            },
+            onViewCell: { viewerTarget = $0 },
             foreignKeyTarget: { column in
                 state.foreignKey(forColumnIndex: column)?.referencedTable
             },
