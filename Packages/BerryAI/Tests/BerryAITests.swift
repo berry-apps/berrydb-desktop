@@ -3514,7 +3514,9 @@ private final class PausableLocalProvider: LocalCompletionProvider, @unchecked S
         )
         weakSession = session
     }
-    #expect(weakSession == nil)
+    // The monitor's first report comes on a queue of its own and can hold the
+    // session for a moment.
+    #expect(await eventually { weakSession == nil })
 }
 
 // MARK: - Client-authoritative chat history
