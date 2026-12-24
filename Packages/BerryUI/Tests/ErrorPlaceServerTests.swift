@@ -58,7 +58,7 @@ private func marksOfAStoppedStatement(
     document.run(.all, on: session)
     try? await until { await document.results.count == 2 }
     try await Task.sleep(nanoseconds: 300_000_000)
-    document.cancel(session: session)
+    document.cancel()
     try? await until { await !document.isRunning }
     await manager.close(session.id)
     return (marked(in: document), document.results.last?.buffer.state == .cancelled)

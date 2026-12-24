@@ -76,20 +76,23 @@ extension FailedStatementTests {
 
     // MARK: What is not
 
-    @Test func aStoppedStatementAndALostConnectionMarkNothing() async throws {
-        let document = EditorDocument(title: "Nothing")
+    @Test func aLostConnectionMarksNothing() async throws {
+        let document = EditorDocument(title: "Lost")
         let lost = RecordedConnection(matching: .contains, replies: [.fails("SELECT", with: DriverError.connectionLost("closed"))])
         await run("SELECT 1", in: document, on: session(on: lost))
         #expect(document.failedResult != nil && document.errorMark == nil)
+    }
 
-        let stuck = HeldStatement(), held = failing(hold: stuck)
-        document.text = "SELECT nmae"
-        document.run(.all, on: held)
+    /// Also one that may have been carried out.
+    @Test(arguments: ["SELECT nmae", "UPDATE t SET nmae = 1"])
+    func aStoppedStatementIsNotMarked(sql: String) async throws {
+        let stuck = HeldStatement(), document = EditorDocument(title: "Stopped", text: sql)
+        document.run(.all, on: failing(hold: stuck), presenter: GateTestPrompter(.approve))
         await wait { await !document.results.isEmpty }
-        document.cancel(session: held)
+        document.cancel()
         stuck.release()
         await wait { await !document.isRunning }
-        #expect(document.errorMark == nil)
+        #expect(document.results.map(\.buffer.state) == [.cancelled] && document.errorMark == nil)
     }
 
     @Test(arguments: [
@@ -160,8 +163,8 @@ extension FailedStatementTests {
     @Test(arguments: [
         ("SELECT 1", "SELECT 10", 1), ("SELECT 1;", "", -9), ("SELECT 2", "SELECT 20", 0), ("SELECT 2;", "", 0),
         ("SELECT 1;SELECT nmae", "SELECT 1;SELECT name", 0), ("SELECT nmae;SELECT 2", "SELECT nmae, 5;SELECT 2", 0),
-        // As long as the copies.
-        ("SELECT 1;", "SELECT 1;SELECT nmae;", 12), ("SELECT 2;", "SELECT 2;SELECT nmae;", 0),
+        // One copy more, and which of them is new cannot be told.
+        ("SELECT 1;", "SELECT 1;SELECT nmae;", 0), ("SELECT 2;", "SELECT 2;SELECT nmae;", 0),
     ])
     func theMarkStaysWithItsCopy(old: String, new: String, change: Int) throws {
         let text = "SELECT 1;SELECT nmae;SELECT nmae;SELECT nmae;SELECT 2;"
