@@ -4,8 +4,8 @@ import AppKit
 /// Escape closes it, and so does a click anywhere else.
 @MainActor
 final class GoToLineBox: NSView, NSTextFieldDelegate {
-    var onGo: ((Int) -> Void)?
-    var onCancel: (() -> Void)?
+    /// Gets the line after Return and nothing after Escape.
+    var onDone: ((Int?) -> Void)?
     /// The keyboard went elsewhere, where it has to stay.
     var onLeave: (() -> Void)?
     let field = NSTextField()
@@ -83,10 +83,10 @@ final class GoToLineBox: NSView, NSTextFieldDelegate {
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
         case #selector(insertNewline(_:)):
-            if let line = Self.line(from: field.stringValue) { onGo?(line) } else { NSSound.beep() }
+            if let line = Self.line(from: field.stringValue) { onDone?(line) } else { NSSound.beep() }
             return true
         case #selector(cancelOperation(_:)):
-            onCancel?()
+            onDone?(nil)
             return true
         default:
             return false

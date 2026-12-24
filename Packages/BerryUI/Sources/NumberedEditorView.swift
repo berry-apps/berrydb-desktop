@@ -217,11 +217,10 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     func showGoToLine() {
         if goToLineBox == nil {
             let box = GoToLineBox()
-            box.onGo = { [weak self] line in
+            box.onDone = { [weak self] line in
                 self?.hideGoToLine()
-                self?.goToLine(line)
+                line.map { self?.goToLine($0) }
             }
-            box.onCancel = { [weak self] in self?.hideGoToLine() }
             box.onLeave = { [weak self] in self?.removeGoToLine() }
             goToLineBox = box
             addSubview(box)
