@@ -18,10 +18,10 @@ Table "right_b" {
   "left_a_id" INTEGER [not null]
 }
 
-Ref: "left_a"."id" <? "right_a"."left_a_id" [delete: no action]
+Ref: "left_a"."id" <? "right_a"."left_a_id"
 
-Ref: "left_b"."id" <? "right_a"."left_b_id" [delete: no action]
+Ref: "left_b"."id" <? "right_a"."left_b_id"
 
-Ref: "left_a"."id" <? "right_b"."left_a_id" [delete: no action]
+Ref: "left_a"."id" <? "right_b"."left_a_id"
 
-Ref: "left_b"."id" <? "right_b"."left_b_id" [delete: no action]
+Ref: "left_b"."id" <? "right_b"."left_b_id"

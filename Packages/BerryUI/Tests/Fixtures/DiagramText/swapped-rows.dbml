@@ -11,8 +11,8 @@ Table "readings" {
   "device_id" INTEGER [not null]
 }
 
-Ref: "devices"."id" <? "readings"."device_id" [delete: no action]
+Ref: "devices"."id" <? "readings"."device_id"
 
-Ref: "devices"."label" <? "readings"."device_label" [delete: no action]
+Ref: "devices"."label" <? "readings"."device_label"
 
-Ref: "devices"."serial" <? "readings"."device_serial" [delete: no action]
+Ref: "devices"."serial" <? "readings"."device_serial"

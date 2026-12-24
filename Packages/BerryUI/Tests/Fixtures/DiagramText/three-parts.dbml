@@ -25,8 +25,8 @@ Table "settings" {
   "id" INTEGER [pk, not null]
 }
 
-Ref: "rooms"."id" <? "bookings"."rooms_id" [delete: no action]
+Ref: "rooms"."id" <? "bookings"."rooms_id"
 
-Ref: "authors"."id" <? "books"."authors_id" [delete: no action]
+Ref: "authors"."id" <? "books"."authors_id"
 
-Ref: "books"."id" <? "loans"."books_id" [delete: no action]
+Ref: "books"."id" <? "loans"."books_id"

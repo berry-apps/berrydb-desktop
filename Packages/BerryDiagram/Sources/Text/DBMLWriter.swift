@@ -149,8 +149,10 @@ public enum DBMLWriter {
     private static func settings(of key: TextContent.Key, losses: inout TextLosses) -> [String] {
         let constraint = key.constraint
         var settings: [String] = []
-        if let action = constraint.onDelete { settings.append("delete: " + action.rawValue.lowercased()) }
-        if let action = constraint.onUpdate { settings.append("update: " + action.rawValue.lowercased()) }
+        // What a server does without being told to is not worth a word.
+        for (event, action) in [("delete", constraint.onDelete), ("update", constraint.onUpdate)] {
+            if let action, action != .noAction { settings.append(event + ": " + action.rawValue.lowercased()) }
+        }
         var notes: [String] = []
         // `inactive` draws the line dotted. It is in the grammar and not in
         // the documentation (https://github.com/holistics/dbml/pull/901).

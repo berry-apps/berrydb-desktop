@@ -218,90 +218,90 @@ Table "zero" {
   "zero" zero [not null]
 }
 
-Ref "Enum": "indexes"."id" <? "Enum"."Enum" [delete: no action, update: no action]
+Ref "Enum": "indexes"."id" <? "Enum"."Enum"
 
-Ref "Indexes": "note"."id" <? "Indexes"."Indexes" [delete: no action, update: no action]
+Ref "Indexes": "note"."id" <? "Indexes"."Indexes"
 
-Ref "Note": "Project"."id" <? "Note"."Note" [delete: no action, update: no action]
+Ref "Note": "Project"."id" <? "Note"."Note"
 
-Ref "PK": "pk"."id" <? "PK"."PK" [delete: no action, update: no action]
+Ref "PK": "pk"."id" <? "PK"."PK"
 
-Ref "Project": "TableGroup"."id" <? "Project"."Project" [delete: no action, update: no action]
+Ref "Project": "TableGroup"."id" <? "Project"."Project"
 
-Ref "Records": "checks"."id" <? "Records"."Records" [delete: no action, update: no action]
+Ref "Records": "checks"."id" <? "Records"."Records"
 
-Ref "Ref": "ref"."id" <? "Ref"."Ref" [delete: no action, update: no action]
+Ref "Ref": "ref"."id" <? "Ref"."Ref"
 
-Ref "TB": "click"."id" <? "TB"."TB" [delete: no action, update: no action]
+Ref "TB": "click"."id" <? "TB"."TB"
 
-Ref "Table": "table"."id" <? "Table"."Table" [delete: no action, update: no action]
+Ref "Table": "table"."id" <? "Table"."Table"
 
-Ref "TableGroup": "TablePartial"."id" <? "TableGroup"."TableGroup" [delete: no action, update: no action]
+Ref "TableGroup": "TablePartial"."id" <? "TableGroup"."TableGroup"
 
-Ref "TablePartial": "Records"."id" <? "TablePartial"."TablePartial" [delete: no action, update: no action]
+Ref "TablePartial": "Records"."id" <? "TablePartial"."TablePartial"
 
-Ref "accDescr": "accTitle"."id" <? "accDescr"."accDescr" [delete: no action, update: no action]
+Ref "accDescr": "accTitle"."id" <? "accDescr"."accDescr"
 
-Ref "accTitle": "class"."id" <? "accTitle"."accTitle" [delete: no action, update: no action]
+Ref "accTitle": "class"."id" <? "accTitle"."accTitle"
 
-Ref "as": "constructor"."id" <? "as"."as" [delete: no action, update: no action]
+Ref "as": "constructor"."id" <? "as"."as"
 
-Ref "checks": "null"."id" <? "checks"."checks" [delete: no action, update: no action]
+Ref "checks": "null"."id" <? "checks"."checks"
 
-Ref "class": "classDef"."id" <? "class"."class" [delete: no action, update: no action]
+Ref "class": "classDef"."id" <? "class"."class"
 
-Ref "classDef": "direction"."id" <? "classDef"."classDef" [delete: no action, update: no action]
+Ref "classDef": "direction"."id" <? "classDef"."classDef"
 
-Ref "click": "accDescr"."id" <? "click"."click" [delete: no action, update: no action]
+Ref "click": "accDescr"."id" <? "click"."click"
 
-Ref "constructor": "TB"."id" <? "constructor"."constructor" [delete: no action, update: no action]
+Ref "constructor": "TB"."id" <? "constructor"."constructor"
 
-Ref "default": "as"."id" <? "default"."default" [delete: no action, update: no action]
+Ref "default": "as"."id" <? "default"."default"
 
-Ref "direction": "end"."id" <? "direction"."direction" [delete: no action, update: no action]
+Ref "direction": "end"."id" <? "direction"."direction"
 
-Ref "end": "erDiagram"."id" <? "end"."end" [delete: no action, update: no action]
+Ref "end": "erDiagram"."id" <? "end"."end"
 
-Ref "erDiagram": "many"."id" <? "erDiagram"."erDiagram" [delete: no action, update: no action]
+Ref "erDiagram": "many"."id" <? "erDiagram"."erDiagram"
 
-Ref "fk": "uk"."id" <? "fk"."fk" [delete: no action, update: no action]
+Ref "fk": "uk"."id" <? "fk"."fk"
 
-Ref "indexes": "Indexes"."id" <? "indexes"."indexes" [delete: no action, update: no action]
+Ref "indexes": "Indexes"."id" <? "indexes"."indexes"
 
-Ref "many": "one"."id" <? "many"."many" [delete: no action, update: no action]
+Ref "many": "one"."id" <? "many"."many"
 
-Ref "not null": "default"."id" <? "not null"."not null" [delete: no action, update: no action]
+Ref "not null": "default"."id" <? "not null"."not null"
 
-Ref "note": "Note"."id" <? "note"."note" [delete: no action, update: no action]
+Ref "note": "Note"."id" <? "note"."note"
 
-Ref "null": "not null"."id" <? "null"."null" [delete: no action, update: no action]
+Ref "null": "not null"."id" <? "null"."null"
 
-Ref "o": "zero"."id" <? "o"."o" [delete: no action, update: no action]
+Ref "o": "zero"."id" <? "o"."o"
 
-Ref "one": "only"."id" <? "one"."one" [delete: no action, update: no action]
+Ref "one": "only"."id" <? "one"."one"
 
-Ref "only": "optionally"."id" <? "only"."only" [delete: no action, update: no action]
+Ref "only": "optionally"."id" <? "only"."only"
 
-Ref "optionally": "style"."id" <? "optionally"."optionally" [delete: no action, update: no action]
+Ref "optionally": "style"."id" <? "optionally"."optionally"
 
-Ref "pk": "fk"."id" <? "pk"."pk" [delete: no action, update: no action]
+Ref "pk": "fk"."id" <? "pk"."pk"
 
-Ref "pk-id": "Table"."id" <? "pk-id"."pk-id" [delete: no action, update: no action]
+Ref "pk-id": "Table"."id" <? "pk-id"."pk-id"
 
-Ref "ref": "Enum"."id" <? "ref"."ref" [delete: no action, update: no action]
+Ref "ref": "Enum"."id" <? "ref"."ref"
 
-Ref "style": "subgraph"."id" <? "style"."style" [delete: no action, update: no action]
+Ref "style": "subgraph"."id" <? "style"."style"
 
-Ref "subgraph": "title"."id" <? "subgraph"."subgraph" [delete: no action, update: no action]
+Ref "subgraph": "title"."id" <? "subgraph"."subgraph"
 
-Ref "table": "Ref"."id" <? "table"."table" [delete: no action, update: no action]
+Ref "table": "Ref"."id" <? "table"."table"
 
-Ref "title": "to"."id" <? "title"."title" [delete: no action, update: no action]
+Ref "title": "to"."id" <? "title"."title"
 
-Ref "to": "u"."id" <? "to"."to" [delete: no action, update: no action]
+Ref "to": "u"."id" <? "to"."to"
 
-Ref "u": "o"."id" <? "u"."u" [delete: no action, update: no action]
+Ref "u": "o"."id" <? "u"."u"
 
-Ref "uk": "pk-id"."id" <? "uk"."uk" [delete: no action, update: no action]
+Ref "uk": "pk-id"."id" <? "uk"."uk"
 
-Ref "zero": "PK"."id" <? "zero"."zero" [delete: no action, update: no action]
+Ref "zero": "PK"."id" <? "zero"."zero"

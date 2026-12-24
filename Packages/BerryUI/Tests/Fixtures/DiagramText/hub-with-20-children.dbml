@@ -144,42 +144,42 @@ Table "hub" {
   "note" TEXT
 }
 
-Ref: "hub"."id" <? "child_00"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_00"."hub_id"
 
-Ref: "hub"."id" <? "child_01"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_01"."hub_id"
 
-Ref: "hub"."id" <? "child_02"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_02"."hub_id"
 
-Ref: "hub"."id" <? "child_03"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_03"."hub_id"
 
-Ref: "hub"."id" <? "child_04"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_04"."hub_id"
 
-Ref: "hub"."id" <? "child_05"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_05"."hub_id"
 
-Ref: "hub"."id" <? "child_06"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_06"."hub_id"
 
-Ref: "hub"."id" <? "child_07"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_07"."hub_id"
 
-Ref: "hub"."id" <? "child_08"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_08"."hub_id"
 
-Ref: "hub"."id" <? "child_09"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_09"."hub_id"
 
-Ref: "hub"."id" <? "child_10"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_10"."hub_id"
 
-Ref: "hub"."id" <? "child_11"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_11"."hub_id"
 
-Ref: "hub"."id" <? "child_12"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_12"."hub_id"
 
-Ref: "hub"."id" <? "child_13"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_13"."hub_id"
 
-Ref: "hub"."id" <? "child_14"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_14"."hub_id"
 
-Ref: "hub"."id" <? "child_15"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_15"."hub_id"
 
-Ref: "hub"."id" <? "child_16"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_16"."hub_id"
 
-Ref: "hub"."id" <? "child_17"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_17"."hub_id"
 
-Ref: "hub"."id" <? "child_18"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_18"."hub_id"
 
-Ref: "hub"."id" <? "child_19"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_19"."hub_id"

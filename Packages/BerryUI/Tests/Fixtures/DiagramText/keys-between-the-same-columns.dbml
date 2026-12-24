@@ -12,11 +12,11 @@ Table "b" {
 
 // "a"."id" refers to itself.
 
-Ref "one": "b"."id" -? "a"."id" [delete: no action, update: no action]
+Ref "one": "b"."id" -? "a"."id"
 
 // "a"."id" refers to "b"."id" once more.
 
-Ref "pair": "b".("x", "y") <? "a".("x", "y") [delete: no action, update: no action]
+Ref "pair": "b".("x", "y") <? "a".("x", "y")
 
 // "a".("y", "x") refers to "b".("y", "x") once more.
 

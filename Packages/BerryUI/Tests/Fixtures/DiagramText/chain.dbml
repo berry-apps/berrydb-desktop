@@ -22,10 +22,10 @@ Table "e" {
   "d_id" INTEGER [not null]
 }
 
-Ref: "a"."id" <? "b"."a_id" [delete: no action]
+Ref: "a"."id" <? "b"."a_id"
 
-Ref: "b"."id" <? "c"."b_id" [delete: no action]
+Ref: "b"."id" <? "c"."b_id"
 
-Ref: "c"."id" <? "d"."c_id" [delete: no action]
+Ref: "c"."id" <? "d"."c_id"
 
-Ref: "d"."id" <? "e"."d_id" [delete: no action]
+Ref: "d"."id" <? "e"."d_id"

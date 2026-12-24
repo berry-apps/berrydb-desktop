@@ -25,20 +25,20 @@ Table "app"."parents" {
   }
 }
 
-Ref "code_fk": "app"."parents"."code" <? "app"."children"."code" [delete: no action, update: cascade]
+Ref "code_fk": "app"."parents"."code" <? "app"."children"."code" [update: cascade]
 
 // "app"."children"."elsewhere" refers to "other"."elsewhere"."id", which is not in this file.
 
 // "app"."children"."hidden" refers to a table that is not known.
 
-Ref "off_fk": "app"."parents"."id" ?<? "app"."children"."off" [delete: cascade, update: no action, inactive, note: 'Not enforced.']
+Ref "off_fk": "app"."parents"."id" ?<? "app"."children"."off" [delete: cascade, inactive, note: 'Not enforced.']
 
-Ref "part_fk": "app"."parents".("id", "day") ?<? "app"."children".("part", "tenant") [delete: set null, update: no action, note: 'ON DELETE sets only part.']
+Ref "part_fk": "app"."parents".("id", "day") ?<? "app"."children".("part", "tenant") [delete: set null, note: 'ON DELETE sets only part.']
 
 // "app"."children".("tenant", "during") refers to "app"."parents".("id", "day") by period, which can be several rows.
 
-Ref "unchecked_fk": "app"."parents"."id" ?<? "app"."children"."unchecked" [delete: no action, update: no action, note: 'Existing rows not checked.']
+Ref "unchecked_fk": "app"."parents"."id" ?<? "app"."children"."unchecked" [note: 'Existing rows not checked.']
 
-Ref: "app"."parents"."id" ?<? "app"."children"."unknown" [delete: set null, update: no action]
+Ref: "app"."parents"."id" ?<? "app"."children"."unknown" [delete: set null]
 
 // "app"."children"."vague" refers to "app"."parents", whose columns are not all known.

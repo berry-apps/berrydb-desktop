@@ -173,84 +173,84 @@ Table "warehouses" {
   "regions_id" INTEGER [not null]
 }
 
-Ref: "customers"."id" <? "addresses"."customers_id" [delete: no action]
+Ref: "customers"."id" <? "addresses"."customers_id"
 
-Ref: "regions"."id" <? "addresses"."regions_id" [delete: no action]
+Ref: "regions"."id" <? "addresses"."regions_id"
 
-Ref: "carts"."id" <? "cart_items"."carts_id" [delete: no action]
+Ref: "carts"."id" <? "cart_items"."carts_id"
 
-Ref: "product_variants"."id" <? "cart_items"."product_variants_id" [delete: no action]
+Ref: "product_variants"."id" <? "cart_items"."product_variants_id"
 
-Ref: "customers"."id" <? "carts"."customers_id" [delete: no action]
+Ref: "customers"."id" <? "carts"."customers_id"
 
-Ref: "categories"."id" ?<? "categories"."parent_id" [delete: no action]
+Ref: "categories"."id" ?<? "categories"."parent_id"
 
-Ref: "addresses"."id" ?<? "customers"."default_address_id" [delete: no action]
+Ref: "addresses"."id" ?<? "customers"."default_address_id"
 
-Ref: "customer_groups"."id" <? "customers"."group_id" [delete: no action]
+Ref: "customer_groups"."id" <? "customers"."group_id"
 
-Ref: "employees"."id" ?<? "employees"."manager_id" [delete: no action]
+Ref: "employees"."id" ?<? "employees"."manager_id"
 
-Ref: "warehouses"."id" <? "employees"."warehouse_id" [delete: no action]
+Ref: "warehouses"."id" <? "employees"."warehouse_id"
 
-Ref: "coupons"."id" <? "order_coupons"."coupons_id" [delete: no action]
+Ref: "coupons"."id" <? "order_coupons"."coupons_id"
 
-Ref: "orders"."id" <? "order_coupons"."orders_id" [delete: no action]
+Ref: "orders"."id" <? "order_coupons"."orders_id"
 
-Ref: "orders"."id" <? "order_items"."orders_id" [delete: no action]
+Ref: "orders"."id" <? "order_items"."orders_id"
 
-Ref: "product_variants"."id" <? "order_items"."product_variants_id" [delete: no action]
+Ref: "product_variants"."id" <? "order_items"."product_variants_id"
 
-Ref: "addresses"."id" ?<? "orders"."billing_id" [delete: no action]
+Ref: "addresses"."id" ?<? "orders"."billing_id"
 
-Ref: "customers"."id" <? "orders"."customer_id" [delete: no action]
+Ref: "customers"."id" <? "orders"."customer_id"
 
-Ref: "addresses"."id" <? "orders"."shipping_id" [delete: no action]
+Ref: "addresses"."id" <? "orders"."shipping_id"
 
-Ref: "orders"."id" <? "payments"."orders_id" [delete: no action]
+Ref: "orders"."id" <? "payments"."orders_id"
 
-Ref: "price_lists"."id" <? "price_list_items"."price_lists_id" [delete: no action]
+Ref: "price_lists"."id" <? "price_list_items"."price_lists_id"
 
-Ref: "product_variants"."id" <? "price_list_items"."product_variants_id" [delete: no action]
+Ref: "product_variants"."id" <? "price_list_items"."product_variants_id"
 
-Ref: "customer_groups"."id" <? "price_lists"."customer_groups_id" [delete: no action]
+Ref: "customer_groups"."id" <? "price_lists"."customer_groups_id"
 
-Ref: "products"."id" <? "product_images"."products_id" [delete: no action]
+Ref: "products"."id" <? "product_images"."products_id"
 
-Ref: "products"."id" <? "product_suppliers"."products_id" [delete: no action]
+Ref: "products"."id" <? "product_suppliers"."products_id"
 
-Ref: "suppliers"."id" <? "product_suppliers"."suppliers_id" [delete: no action]
+Ref: "suppliers"."id" <? "product_suppliers"."suppliers_id"
 
-Ref: "products"."id" <? "product_variants"."products_id" [delete: no action]
+Ref: "products"."id" <? "product_variants"."products_id"
 
-Ref: "brands"."id" <? "products"."brands_id" [delete: no action]
+Ref: "brands"."id" <? "products"."brands_id"
 
-Ref: "categories"."id" <? "products"."categories_id" [delete: no action]
+Ref: "categories"."id" <? "products"."categories_id"
 
-Ref: "payments"."id" <? "refunds"."payments_id" [delete: no action]
+Ref: "payments"."id" <? "refunds"."payments_id"
 
-Ref: "countries"."id" <? "regions"."countries_id" [delete: no action]
+Ref: "countries"."id" <? "regions"."countries_id"
 
-Ref: "customers"."id" <? "reviews"."customers_id" [delete: no action]
+Ref: "customers"."id" <? "reviews"."customers_id"
 
-Ref: "products"."id" <? "reviews"."products_id" [delete: no action]
+Ref: "products"."id" <? "reviews"."products_id"
 
-Ref: "order_items"."id" <? "shipment_items"."order_items_id" [delete: no action]
+Ref: "order_items"."id" <? "shipment_items"."order_items_id"
 
-Ref: "shipments"."id" <? "shipment_items"."shipments_id" [delete: no action]
+Ref: "shipments"."id" <? "shipment_items"."shipments_id"
 
-Ref: "carriers"."id" <? "shipments"."carriers_id" [delete: no action]
+Ref: "carriers"."id" <? "shipments"."carriers_id"
 
-Ref: "orders"."id" <? "shipments"."orders_id" [delete: no action]
+Ref: "orders"."id" <? "shipments"."orders_id"
 
-Ref: "warehouses"."id" <? "shipments"."warehouses_id" [delete: no action]
+Ref: "warehouses"."id" <? "shipments"."warehouses_id"
 
-Ref: "product_variants"."id" <? "stock_levels"."product_variants_id" [delete: no action]
+Ref: "product_variants"."id" <? "stock_levels"."product_variants_id"
 
-Ref: "warehouses"."id" <? "stock_levels"."warehouses_id" [delete: no action]
+Ref: "warehouses"."id" <? "stock_levels"."warehouses_id"
 
-Ref: "countries"."id" <? "suppliers"."countries_id" [delete: no action]
+Ref: "countries"."id" <? "suppliers"."countries_id"
 
-Ref: "regions"."id" <? "tax_rates"."regions_id" [delete: no action]
+Ref: "regions"."id" <? "tax_rates"."regions_id"
 
-Ref: "regions"."id" <? "warehouses"."regions_id" [delete: no action]
+Ref: "regions"."id" <? "warehouses"."regions_id"

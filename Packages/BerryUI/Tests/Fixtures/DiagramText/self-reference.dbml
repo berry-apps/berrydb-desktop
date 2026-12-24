@@ -9,8 +9,8 @@ Table "employees" {
   "mentor_id" INTEGER
 }
 
-Ref: "employees"."id" <? "badges"."employees_id" [delete: no action]
+Ref: "employees"."id" <? "badges"."employees_id"
 
-Ref: "employees"."id" ?<? "employees"."manager_id" [delete: no action]
+Ref: "employees"."id" ?<? "employees"."manager_id"
 
-Ref: "employees"."id" ?<? "employees"."mentor_id" [delete: no action]
+Ref: "employees"."id" ?<? "employees"."mentor_id"

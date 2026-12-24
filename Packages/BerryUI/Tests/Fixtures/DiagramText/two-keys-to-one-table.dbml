@@ -8,6 +8,6 @@ Table "orders" {
   "billing_id" INTEGER
 }
 
-Ref: "addresses"."id" ?<? "orders"."billing_id" [delete: no action]
+Ref: "addresses"."id" ?<? "orders"."billing_id"
 
-Ref: "addresses"."id" <? "orders"."shipping_id" [delete: no action]
+Ref: "addresses"."id" <? "orders"."shipping_id"

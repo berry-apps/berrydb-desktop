@@ -16,6 +16,6 @@ Table "sales"."users" {
   "user_id" int [not null]
 }
 
-Ref "c_fk": "a.b"."c"."id" <? "a"."b.c"."c_id" [delete: no action, update: no action]
+Ref "c_fk": "a.b"."c"."id" <? "a"."b.c"."c_id"
 
-Ref "users_fk": "public"."users"."id" <? "sales"."users"."user_id" [delete: no action, update: no action]
+Ref "users_fk": "public"."users"."id" <? "sales"."users"."user_id"

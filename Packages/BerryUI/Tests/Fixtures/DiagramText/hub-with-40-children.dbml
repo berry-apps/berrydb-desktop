@@ -284,82 +284,82 @@ Table "hub" {
   "note" TEXT
 }
 
-Ref: "hub"."id" <? "child_00"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_00"."hub_id"
 
-Ref: "hub"."id" <? "child_01"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_01"."hub_id"
 
-Ref: "hub"."id" <? "child_02"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_02"."hub_id"
 
-Ref: "hub"."id" <? "child_03"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_03"."hub_id"
 
-Ref: "hub"."id" <? "child_04"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_04"."hub_id"
 
-Ref: "hub"."id" <? "child_05"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_05"."hub_id"
 
-Ref: "hub"."id" <? "child_06"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_06"."hub_id"
 
-Ref: "hub"."id" <? "child_07"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_07"."hub_id"
 
-Ref: "hub"."id" <? "child_08"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_08"."hub_id"
 
-Ref: "hub"."id" <? "child_09"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_09"."hub_id"
 
-Ref: "hub"."id" <? "child_10"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_10"."hub_id"
 
-Ref: "hub"."id" <? "child_11"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_11"."hub_id"
 
-Ref: "hub"."id" <? "child_12"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_12"."hub_id"
 
-Ref: "hub"."id" <? "child_13"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_13"."hub_id"
 
-Ref: "hub"."id" <? "child_14"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_14"."hub_id"
 
-Ref: "hub"."id" <? "child_15"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_15"."hub_id"
 
-Ref: "hub"."id" <? "child_16"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_16"."hub_id"
 
-Ref: "hub"."id" <? "child_17"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_17"."hub_id"
 
-Ref: "hub"."id" <? "child_18"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_18"."hub_id"
 
-Ref: "hub"."id" <? "child_19"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_19"."hub_id"
 
-Ref: "hub"."id" <? "child_20"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_20"."hub_id"
 
-Ref: "hub"."id" <? "child_21"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_21"."hub_id"
 
-Ref: "hub"."id" <? "child_22"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_22"."hub_id"
 
-Ref: "hub"."id" <? "child_23"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_23"."hub_id"
 
-Ref: "hub"."id" <? "child_24"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_24"."hub_id"
 
-Ref: "hub"."id" <? "child_25"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_25"."hub_id"
 
-Ref: "hub"."id" <? "child_26"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_26"."hub_id"
 
-Ref: "hub"."id" <? "child_27"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_27"."hub_id"
 
-Ref: "hub"."id" <? "child_28"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_28"."hub_id"
 
-Ref: "hub"."id" <? "child_29"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_29"."hub_id"
 
-Ref: "hub"."id" <? "child_30"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_30"."hub_id"
 
-Ref: "hub"."id" <? "child_31"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_31"."hub_id"
 
-Ref: "hub"."id" <? "child_32"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_32"."hub_id"
 
-Ref: "hub"."id" <? "child_33"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_33"."hub_id"
 
-Ref: "hub"."id" <? "child_34"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_34"."hub_id"
 
-Ref: "hub"."id" <? "child_35"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_35"."hub_id"
 
-Ref: "hub"."id" <? "child_36"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_36"."hub_id"
 
-Ref: "hub"."id" <? "child_37"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_37"."hub_id"
 
-Ref: "hub"."id" <? "child_38"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_38"."hub_id"
 
-Ref: "hub"."id" <? "child_39"."hub_id" [delete: no action]
+Ref: "hub"."id" <? "child_39"."hub_id"

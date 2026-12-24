@@ -111,13 +111,13 @@ Ref: "categories"."id" ?<? "categories"."parent_id" [delete: set null]
 
 Ref: "orders"."id" <? "order_items"."order_id" [delete: cascade]
 
-Ref: "products"."id" <? "order_items"."product_id" [delete: no action]
+Ref: "products"."id" <? "order_items"."product_id"
 
-Ref: "addresses"."id" ?<? "orders"."billing_address_id" [delete: no action]
+Ref: "addresses"."id" ?<? "orders"."billing_address_id"
 
-Ref: "customers"."id" <? "orders"."customer_id" [delete: no action]
+Ref: "customers"."id" <? "orders"."customer_id"
 
-Ref: "addresses"."id" <? "orders"."shipping_address_id" [delete: no action]
+Ref: "addresses"."id" <? "orders"."shipping_address_id"
 
 Ref: "orders"."id" -? "payments"."order_id" [delete: cascade]
 
@@ -125,13 +125,13 @@ Ref: "products"."id" <? "product_suppliers"."product_id" [delete: cascade]
 
 Ref: "suppliers"."id" <? "product_suppliers"."supplier_id" [delete: cascade]
 
-Ref: "categories"."id" <? "products"."category_id" [delete: no action]
+Ref: "categories"."id" <? "products"."category_id"
 
 Ref: "customers"."id" ?<? "reviews"."customer_id" [delete: set null]
 
 Ref: "products"."id" <? "reviews"."product_id" [delete: cascade]
 
-Ref: "order_items".("order_id", "product_id") <? "shipment_items".("order_id", "product_id") [delete: no action]
+Ref: "order_items".("order_id", "product_id") <? "shipment_items".("order_id", "product_id")
 
 Ref: "shipments"."id" <? "shipment_items"."shipment_id" [delete: cascade]
 

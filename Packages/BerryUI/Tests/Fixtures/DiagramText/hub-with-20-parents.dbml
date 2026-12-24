@@ -122,42 +122,42 @@ Table "parent_19" {
   "name" TEXT [not null]
 }
 
-Ref: "parent_00"."id" <? "hub"."parent_00_id" [delete: no action]
+Ref: "parent_00"."id" <? "hub"."parent_00_id"
 
-Ref: "parent_01"."id" <? "hub"."parent_01_id" [delete: no action]
+Ref: "parent_01"."id" <? "hub"."parent_01_id"
 
-Ref: "parent_02"."id" <? "hub"."parent_02_id" [delete: no action]
+Ref: "parent_02"."id" <? "hub"."parent_02_id"
 
-Ref: "parent_03"."id" <? "hub"."parent_03_id" [delete: no action]
+Ref: "parent_03"."id" <? "hub"."parent_03_id"
 
-Ref: "parent_04"."id" <? "hub"."parent_04_id" [delete: no action]
+Ref: "parent_04"."id" <? "hub"."parent_04_id"
 
-Ref: "parent_05"."id" <? "hub"."parent_05_id" [delete: no action]
+Ref: "parent_05"."id" <? "hub"."parent_05_id"
 
-Ref: "parent_06"."id" <? "hub"."parent_06_id" [delete: no action]
+Ref: "parent_06"."id" <? "hub"."parent_06_id"
 
-Ref: "parent_07"."id" <? "hub"."parent_07_id" [delete: no action]
+Ref: "parent_07"."id" <? "hub"."parent_07_id"
 
-Ref: "parent_08"."id" <? "hub"."parent_08_id" [delete: no action]
+Ref: "parent_08"."id" <? "hub"."parent_08_id"
 
-Ref: "parent_09"."id" <? "hub"."parent_09_id" [delete: no action]
+Ref: "parent_09"."id" <? "hub"."parent_09_id"
 
-Ref: "parent_10"."id" <? "hub"."parent_10_id" [delete: no action]
+Ref: "parent_10"."id" <? "hub"."parent_10_id"
 
-Ref: "parent_11"."id" <? "hub"."parent_11_id" [delete: no action]
+Ref: "parent_11"."id" <? "hub"."parent_11_id"
 
-Ref: "parent_12"."id" <? "hub"."parent_12_id" [delete: no action]
+Ref: "parent_12"."id" <? "hub"."parent_12_id"
 
-Ref: "parent_13"."id" <? "hub"."parent_13_id" [delete: no action]
+Ref: "parent_13"."id" <? "hub"."parent_13_id"
 
-Ref: "parent_14"."id" <? "hub"."parent_14_id" [delete: no action]
+Ref: "parent_14"."id" <? "hub"."parent_14_id"
 
-Ref: "parent_15"."id" <? "hub"."parent_15_id" [delete: no action]
+Ref: "parent_15"."id" <? "hub"."parent_15_id"
 
-Ref: "parent_16"."id" <? "hub"."parent_16_id" [delete: no action]
+Ref: "parent_16"."id" <? "hub"."parent_16_id"
 
-Ref: "parent_17"."id" <? "hub"."parent_17_id" [delete: no action]
+Ref: "parent_17"."id" <? "hub"."parent_17_id"
 
-Ref: "parent_18"."id" <? "hub"."parent_18_id" [delete: no action]
+Ref: "parent_18"."id" <? "hub"."parent_18_id"
 
-Ref: "parent_19"."id" <? "hub"."parent_19_id" [delete: no action]
+Ref: "parent_19"."id" <? "hub"."parent_19_id"

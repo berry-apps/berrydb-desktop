@@ -15,4 +15,4 @@ Table "seats" {
   "flight_day" TEXT [not null]
 }
 
-Ref: "flights".("number", "day") <? "seats".("flight_number", "flight_day") [delete: no action]
+Ref: "flights".("number", "day") <? "seats".("flight_number", "flight_day")

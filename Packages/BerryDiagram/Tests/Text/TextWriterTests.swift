@@ -131,7 +131,7 @@ struct TextWriterTests {
         let model = DiagramSample.severalSchemas.model
         #expect(lines(MermaidWriter.text(of: model, detail: .all), with: "c_id\"") == [##""#34;a.b#34;.c" ||--o{ "a.#34;b.c#34;" : "c_id""##])
         #expect(lines(DBMLWriter.text(of: model, detail: .all), with: "c_fk") == [
-            #"Ref "c_fk": "a.b"."c"."id" <? "a"."b.c"."c_id" [delete: no action, update: no action]"#,
+            #"Ref "c_fk": "a.b"."c"."id" <? "a"."b.c"."c_id""#,
         ])
     }
 }
@@ -349,11 +349,11 @@ struct DBMLWriterTests {
 
             Ref: "orders"."id" <? "order_items"."order_id" [delete: cascade]
 
-            Ref: "products"."id" <? "order_items"."product_id" [delete: no action]
+            Ref: "products"."id" <? "order_items"."product_id"
 
             // "orders"."billing_address_id" refers to "addresses"."id", which is not in this file.
 
-            Ref: "customers"."id" <? "orders"."customer_id" [delete: no action]
+            Ref: "customers"."id" <? "orders"."customer_id"
 
             // "orders"."shipping_address_id" refers to "addresses"."id", which is not in this file.
 
@@ -363,11 +363,11 @@ struct DBMLWriterTests {
     @Test func everyKindOfKey() {
         let text = DBMLWriter.text(of: DiagramSample.keyStates.model, detail: .all)
         #expect(lines(text, with: "Ref") == [
-            #"Ref "code_fk": "app"."parents"."code" <? "app"."children"."code" [delete: no action, update: cascade]"#,
-            #"Ref "off_fk": "app"."parents"."id" ?<? "app"."children"."off" [delete: cascade, update: no action, inactive, note: 'Not enforced.']"#,
-            #"Ref "part_fk": "app"."parents".("id", "day") ?<? "app"."children".("part", "tenant") [delete: set null, update: no action, note: 'ON DELETE sets only part.']"#,
-            #"Ref "unchecked_fk": "app"."parents"."id" ?<? "app"."children"."unchecked" [delete: no action, update: no action, note: 'Existing rows not checked.']"#,
-            #"Ref: "app"."parents"."id" ?<? "app"."children"."unknown" [delete: set null, update: no action]"#,
+            #"Ref "code_fk": "app"."parents"."code" <? "app"."children"."code" [update: cascade]"#,
+            #"Ref "off_fk": "app"."parents"."id" ?<? "app"."children"."off" [delete: cascade, inactive, note: 'Not enforced.']"#,
+            #"Ref "part_fk": "app"."parents".("id", "day") ?<? "app"."children".("part", "tenant") [delete: set null, note: 'ON DELETE sets only part.']"#,
+            #"Ref "unchecked_fk": "app"."parents"."id" ?<? "app"."children"."unchecked" [note: 'Existing rows not checked.']"#,
+            #"Ref: "app"."parents"."id" ?<? "app"."children"."unknown" [delete: set null]"#,
         ])
         #expect(lines(text, with: "//") == [
             "// Keys as declared. Whether every row follows them is not known.",

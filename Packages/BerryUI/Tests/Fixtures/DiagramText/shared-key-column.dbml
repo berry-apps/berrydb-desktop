@@ -32,14 +32,14 @@ Table "tenants" {
   "id" INTEGER [pk, not null]
 }
 
-Ref: "tenants"."id" <? "customers"."tenant_id" [delete: no action]
+Ref: "tenants"."id" <? "customers"."tenant_id"
 
-Ref: "customers".("tenant_id", "id") ?<? "customers".("tenant_id", "referrer_id") [delete: no action]
+Ref: "customers".("tenant_id", "id") ?<? "customers".("tenant_id", "referrer_id")
 
-Ref: "tenants"."id" <? "orders"."tenant_id" [delete: no action]
+Ref: "tenants"."id" <? "orders"."tenant_id"
 
-Ref: "customers".("tenant_id", "id") <? "orders".("tenant_id", "customer_id") [delete: no action]
+Ref: "customers".("tenant_id", "id") <? "orders".("tenant_id", "customer_id")
 
-Ref: "products".("tenant_id", "id") <? "orders".("tenant_id", "product_id") [delete: no action]
+Ref: "products".("tenant_id", "id") <? "orders".("tenant_id", "product_id")
 
-Ref: "tenants"."id" <? "products"."tenant_id" [delete: no action]
+Ref: "tenants"."id" <? "products"."tenant_id"
