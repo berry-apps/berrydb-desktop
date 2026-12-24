@@ -114,7 +114,7 @@ struct SQLServerPlanReaderTests {
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/showplan-logical-and-physical-operators-reference).
     @Test(arguments: [("Aggregate", true), ("Flow Distinct", false)])
     func aReadBelowALimit(logical: String, isWhole: Bool) throws {
-        let scan = Self.step("Table Scan", "Table Scan", #"<Object Schema="[dbo]" Table="[t]" IndexKind="Heap"></Object>"#)
+        let scan = Self.step("Table Scan", "Table Scan", Self.object)
         let limit = #"<TopExpression><ScalarOperator ScalarString="(10)"></ScalarOperator></TopExpression>"#
         let plan = Self.step("Top", "Top", limit + Self.step("Hash Match", logical, scan))
         guard case .plan(let graph, _) = read(xml: Self.document(plan)) else {
@@ -123,6 +123,17 @@ struct SQLServerPlanReaderTests {
         }
         #expect(graph.steps.map(\.depth) == [0, 1, 2])
         #expect(graph.steps[2].isCountedWhole == isWhole)
+    }
+
+    /// The steps do not say that a part of the table is read.
+    @Test func aSampleIsNotTheWholeTable() throws {
+        let plan = try answer("scan").document
+            .replacingOccurrences(of: "SELECT * FROM orders", with: "SELECT * FROM orders tablesample (1 percent)")
+        guard case .plan(let graph, _) = read(xml: plan) else {
+            Issue.record("not read")
+            return
+        }
+        #expect(graph.steps[0].mayStopEarly)
     }
 
     /// The rows of a clustered index come in the order of the key.
@@ -188,15 +199,79 @@ struct SQLServerPlanReaderTests {
         #expect(statements.map(\.nativeName) == ["SELECT", "SELECT", "SELECT"])
     }
 
+    /// An `IF` around it can keep it from running at all.
+    @Test func aProcedureWithOneQuery() throws {
+        let query = Self.statement(Self.step("Table Scan", "Table Scan", Self.object))
+        let plan = Self.whole("""
+            <StmtSimple StatementText="EXEC p" StatementType="EXECUTE PROC"><StoredProc ProcName="p"><Statements>\
+            <StmtCond StatementText="IF @a = 1" StatementType="COND"><Condition></Condition><Then><Statements>\(query)</Statements>\
+            </Then></StmtCond></Statements></StoredProc></StmtSimple>
+            """)
+        guard case .plan(let graph, let summary) = read(xml: plan) else {
+            Issue.record("not read")
+            return
+        }
+        #expect(graph.weights == .severalStatements)
+        #expect(graph.steps.map(\.depth) == [0, 1])
+        #expect(graph.steps.last?.mayStopEarly == true)
+        #expect(summary.cautions.isEmpty)
+    }
+
+    /// The server lists what the function does and gives no cost for it.
+    @Test func aFunctionWithoutAQuery() throws {
+        let plan = Self.whole("""
+            <StmtSimple StatementText="SELECT dbo.f(id) FROM t" StatementType="SELECT"><QueryPlan>\
+            \(Self.step("Table Scan", "Table Scan", Self.object))</QueryPlan><UDF ProcName="f"><Statements>\
+            <StmtSimple StatementText="RETURN @a + 1" StatementType="RETURN"></StmtSimple></Statements></UDF></StmtSimple>
+            """)
+        guard case .plan(let graph, let summary) = read(xml: plan) else {
+            Issue.record("not read")
+            return
+        }
+        #expect(graph.steps.count == 1 && graph.weights.weights != nil && !graph.steps[0].mayStopEarly)
+        #expect(summary.cautions == [.leavesOutFunctions])
+    }
+
+    // MARK: What the server warns about
+
+    @Test func anIndexThatTheServerSuggests() throws {
+        let (graph, summary) = try read("scan-filter")
+        #expect(summary.suggestedIndex == .init(table: "orders", columns: ["product_id"]))
+        #expect(graph.attributes.first { $0.name == "MissingIndexes" }?.values
+            == ["orders (product_id) INCLUDE (customer_id, status, total, note), Impact 99.4768"])
+        #expect(try read("scan").summary.suggestedIndex == nil)
+        // Of the statements in a procedure, which one runs is not known.
+        #expect(try read("procedure").summary.suggestedIndex == nil)
+    }
+
+    @Test func aConversionAndAJoinWithoutACondition() throws {
+        #expect(try read("converted").summary.cautions == [.convertsValues])
+        let join = Self.step("Nested Loops", "Inner Join")
+            .replacingOccurrences(of: "<Op>", with: #"<Warnings NoJoinPredicate="true"></Warnings><Op>"#)
+        guard case .plan(_, let summary) = read(xml: Self.document(join)) else {
+            Issue.record("not read")
+            return
+        }
+        #expect(summary.cautions == [.joinsWithoutCondition])
+        #expect(try read("join-of-three-tables").summary.cautions.isEmpty)
+    }
+
     // MARK: Documents
 
     private func read(xml: String) -> PlanReading { SQLServerPlanReader.read(SQLServerPlanFixture.raw(xml)) }
 
-    private static func document(_ inner: String) -> String {
+    private static let object = #"<Object Schema="[dbo]" Table="[t]" IndexKind="Heap"></Object>"#
+
+    private static func document(_ inner: String) -> String { whole(statement(inner)) }
+
+    private static func statement(_ inner: String) -> String {
+        "<StmtSimple StatementText=\"SELECT 1\" StatementType=\"SELECT\"><QueryPlan>\(inner)</QueryPlan></StmtSimple>"
+    }
+
+    private static func whole(_ statements: String) -> String {
         """
         <ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.564"><BatchSequence><Batch>\
-        <Statements><StmtSimple StatementText="SELECT 1" StatementType="SELECT"><QueryPlan>\(inner)</QueryPlan></StmtSimple>\
-        </Statements></Batch></BatchSequence></ShowPlanXML>
+        <Statements>\(statements)</Statements></Batch></BatchSequence></ShowPlanXML>
         """
     }
 

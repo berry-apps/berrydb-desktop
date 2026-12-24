@@ -40,7 +40,7 @@ struct SQLServerPlanServerTests {
             let version = try await rows("SELECT CAST(SERVERPROPERTY('ProductVersion') AS varchar(40))", on: connection)
                 .first?.first?.displayString ?? ""
             var fixture = SQLServerPlanFixture(version: version)
-            for statement in SQLServerPlanWorkload.statements {
+            for statement in SQLServerPlanWorkload.statements + SQLServerPlanWorkload.withoutFixture {
                 let steps = try SQLServerDialect().planSteps(for: PlanRequest(statement: statement.sql, kind: .estimated))
                 let plan = try await capturing.capturePlan(steps, in: nil)
                 #expect(PlanReader.isPlan(plan.columns, plan.rows, of: statement.sql, driver: .sqlserver), "\(statement.name)")
@@ -60,7 +60,17 @@ struct SQLServerPlanServerTests {
                 #expect(answer.contradictions == [], "\(statement.name)")
                 #expect(!(answer.graph?.steps ?? []).contains { $0.operation == .unknown }, "\(statement.name)")
             }
+            func cautions(_ name: String) throws -> [PlanSummary.Caution] {
+                let document = try #require(fixture.answers[name]).document
+                guard case .plan(_, let summary) = SQLServerPlanReader.read(SQLServerPlanFixture.raw(document)) else { return [] }
+                return summary.cautions
+            }
+            #expect(try cautions("function-plain") == [.leavesOutFunctions])
+            #expect(try cautions("join-without-condition") == [.joinsWithoutCondition])
+            #expect(try cautions("converted") == [.convertsValues])
+            #expect(fixture.answers["procedure-one"]?.graph?.weights == .severalStatements)
             #expect(fixture.answers.values.reduce(0) { $0 + $1.wholeReads.count } >= 25)
+            // `write` keeps those of `statements`.
             if Self.records, version.hasPrefix("16.") { try fixture.write() }
         }
     }

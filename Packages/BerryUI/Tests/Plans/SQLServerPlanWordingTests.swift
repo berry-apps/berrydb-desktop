@@ -88,6 +88,38 @@ struct SQLServerPlanWordingTests {
         #expect(!outline.hasShares && outline.totalCost == nil)
     }
 
+    /// What to do next, and what the numbers do not tell.
+    @Test func whatTheServerWarnsAbout() async throws {
+        let join = step("Nested Loops", "Inner Join", "<Warnings NoJoinPredicate=\"1\"></Warnings><NestedLoops></NestedLoops>")
+        let function = "</QueryPlan><UDF><Statements><StmtSimple StatementType=\"RETURN\"></StmtSimple></Statements></UDF><QueryPlan>"
+        let both = try await read(join + function).words
+        #expect(both.notes == [
+            "A join has no condition, so it pairs every row of one side with every row of the other.",
+            "The cost leaves out the work of the functions that the statement calls.",
+        ])
+        #expect(both.advice == nil)
+        #expect(try await words(of: "converted").notes
+            == ["A value is converted before it is compared, which can keep the server from searching an index."])
+        #expect(try await words(of: "scan-filter").advice
+            == "SQL Server suggests an index on orders (product_id). Each index makes writing a little slower.")
+    }
+
+    private func words(of name: String) async throws -> PlanSummaryText {
+        let raw = RawPlan(
+            format: .sqlServerShowplanXML, columns: [ColumnMeta(name: "plan", declaredType: "")],
+            rows: [[.text(try PlanPicture.document(name, in: "mssql2022"))]]
+        )
+        guard case .plan(let summary, _) = await PlanResult.read(raw, statement: "SELECT", objects: [], driver: .sqlserver)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        return PlanSummaryText(summary, engine: "SQL Server")
+    }
+
+    /// A text view takes seconds to lay out one long line.
+    @Test func theOriginalIsShownInLines() {
+        #expect(PlanDocumentView.lines(of: "<ShowPlanXML><a b=\"1\"/></ShowPlanXML>") == "<ShowPlanXML>\n<a b=\"1\"/>\n</ShowPlanXML>")
+        #expect(PlanDocumentView.lines(of: "{\"a\": \"><\"}") == "{\"a\": \"><\"}")
+    }
+
     /// Every operator has words of its own.
     @Test func everyStepHasWords() async throws {
         let operators = """
@@ -127,6 +159,7 @@ struct SQLServerPlanWordingTests {
         for (name, statement) in [
             ("join-of-three-tables", "SELECT c.name, o.id, p.name FROM orders o JOIN customers c ON c.id = o.customer_id"),
             ("apply-top", "SELECT c.name, o.id FROM customers c CROSS APPLY …"), ("procedure", "EXEC late_report 5"),
+            ("converted", "SELECT * FROM visits WHERE page = 7"),
         ] {
             let document = try PlanPicture.document(name, in: "mssql2022")
             try await PlanPicture.write(

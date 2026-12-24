@@ -87,6 +87,20 @@ struct PlanSummaryText: Equatable {
                 notes.append(text("Triggers are not part of this plan."))
             }
         }
+        for caution in summary.cautions {
+            let note = switch caution {
+            case .convertsValues:
+                text("A value is converted before it is compared, which can keep the server from searching an index.")
+            case .joinsWithoutCondition:
+                text("A join has no condition, so it pairs every row of one side with every row of the other.")
+            case .leavesOutFunctions: text("The cost leaves out the work of the functions that the statement calls.")
+            }
+            notes.append(note)
+        }
+        if let index = summary.suggestedIndex {
+            let columns = index.columns.joined(separator: ", ")
+            advice = text("\(engine) suggests an index on \(index.table) (\(columns)). Each index makes writing a little slower.")
+        }
         if let column = summary.advice?.column {
             advice = text("Fine for a small table. For a large one, an index on \(column) can avoid it.")
         }

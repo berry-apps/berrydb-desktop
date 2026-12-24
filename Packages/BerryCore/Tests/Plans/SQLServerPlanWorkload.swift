@@ -63,12 +63,22 @@ enum SQLServerPlanWorkload {
         CREATE FUNCTION best_customers (@least int) RETURNS @found TABLE (id int, orders int) AS BEGIN INSERT \
         INTO @found SELECT customer_id, count(*) FROM orders GROUP BY customer_id HAVING count(*) >= @least; \
         RETURN END
+        CREATE FUNCTION with_tax (@price decimal(10, 2)) RETURNS decimal(10, 2) WITH INLINE = OFF AS BEGIN RETURN \
+        @price * 1.2 END
+        CREATE PROCEDURE one_report @kind int AS IF @kind = 1 SELECT * FROM orders WHERE status = 'late'
         UPDATE STATISTICS orders WITH FULLSCAN
         UPDATE STATISTICS customers WITH FULLSCAN
         """)
 
-    /// A name, then the statement.
-    static let statements = lines("""
+    /// Run on a server only: their answers are not kept.
+    static let withoutFixture = named("""
+        function-plain: SELECT id, dbo.with_tax(total) FROM orders
+        procedure-one: EXEC one_report 2
+        sample: SELECT * FROM orders TABLESAMPLE (5 PERCENT)
+        join-without-condition: SELECT count(*) FROM customers c CROSS JOIN products p
+        """)
+
+    static let statements = named("""
         scan: SELECT * FROM orders
         scan-filter: SELECT * FROM orders WHERE product_id = 7
         scan-top: SELECT TOP (10) * FROM orders
@@ -147,9 +157,14 @@ enum SQLServerPlanWorkload {
         insert-references: INSERT INTO deliveries VALUES (1, 5)
         merge: MERGE products AS t USING (SELECT id, name FROM customers WHERE id < 900) AS s ON t.id = s.id \
         WHEN MATCHED THEN UPDATE SET name = s.name WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.name, 1);
-        """).map { line in
-        let parts = line.split(separator: ":", maxSplits: 1)
-        return Statement(name: String(parts[0]), sql: parts[1].trimmingCharacters(in: .whitespaces))
+        """)
+
+    /// Each line has a name, then the statement.
+    private static func named(_ text: String) -> [Statement] {
+        lines(text).map { line in
+            let parts = line.split(separator: ":", maxSplits: 1)
+            return Statement(name: String(parts[0]), sql: parts[1].trimmingCharacters(in: .whitespaces))
+        }
     }
 
     private static func lines(_ text: String) -> [String] { text.split(separator: "\n").map(String.init) }

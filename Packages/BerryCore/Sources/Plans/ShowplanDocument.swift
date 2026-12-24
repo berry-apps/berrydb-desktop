@@ -13,6 +13,30 @@ struct ShowplanDocument {
         var attributes: [PlanAttribute]
         var text: String
         var type: String
+        /// Whether a procedure or a function runs it.
+        var isNested: Bool
+        var suggestedIndexes: [SuggestedIndex] = []
+
+        /// Whether the server says that converting a value can keep it from
+        /// searching an index
+        /// (https://learn.microsoft.com/en-us/sql/relational-databases/event-classes/plan-affecting-convert-event-class).
+        var mayLoseAnIndex: Bool {
+            attributes.first { $0.name == "Warnings" }?.values
+                .contains { $0.hasPrefix("PlanAffectingConvert, ConvertIssue Seek Plan") } == true
+        }
+    }
+
+    struct SuggestedIndex {
+        /// By how many percent the server expects the cost to fall.
+        var impact: String
+        var table: String
+        var columns: [String] = []
+        var included: [String] = []
+
+        var text: String {
+            let include = included.isEmpty ? "" : " INCLUDE (\(included.joined(separator: ", ")))"
+            return "\(table) (\(columns.joined(separator: ", ")))\(include), Impact \(impact)"
+        }
     }
 
     /// A `RelOp` with the element in it that is named after the operator.
@@ -93,6 +117,8 @@ private final class ShowplanParser: NSObject, XMLParserDelegate {
     private var openOperators: [OpenOperator] = []
     /// Where the warnings about a whole statement began.
     private var warnings: Int?
+    private var impact = ""
+    private var columnUsage: String?
 
     private struct OpenOperator {
         var id: Int
@@ -142,14 +168,37 @@ private final class ShowplanParser: NSObject, XMLParserDelegate {
                 attributes: ShowplanDocument.attributes(
                     attributes, without: ["StatementText", "StatementType", "StatementId", "StatementCompId"]
                 ),
-                text: attributes["StatementText"] ?? "", type: attributes["StatementType"] ?? ""
+                text: attributes["StatementText"] ?? "", type: attributes["StatementType"] ?? "",
+                isNested: openStatements.count > 1
             ))
         } else if let statement = openStatements.last?.id {
             if name == "QueryPlan" { statements[statement].attributes += ShowplanDocument.attributes(attributes) }
+            startInSuggestion(name, attributes, statement)
             if name == "Warnings" { warnings = depth }
             if name == "Warnings" || warnings == depth - 1 {
                 statements[statement].attributes.add(Self.warnings(name, attributes), to: "Warnings")
             }
+        }
+    }
+
+    /// `MissingIndexes`, where the columns to search by come before the ones
+    /// to include.
+    private func startInSuggestion(_ name: String, _ attributes: [String: String], _ statement: Int) {
+        let last = statements[statement].suggestedIndexes.count - 1
+        switch name {
+        case "MissingIndexGroup": impact = attributes["Impact"] ?? ""
+        case "MissingIndex":
+            let table = ShowplanDocument.unquoted(attributes["Table"] ?? "")
+            statements[statement].suggestedIndexes.append(.init(impact: impact, table: table))
+        case "ColumnGroup": columnUsage = attributes["Usage"]
+        case "Column" where last >= 0:
+            let column = ShowplanDocument.unquoted(attributes["Name"] ?? "")
+            if columnUsage == "INCLUDE" {
+                statements[statement].suggestedIndexes[last].included.append(column)
+            } else {
+                statements[statement].suggestedIndexes[last].columns.append(column)
+            }
+        default: break
         }
     }
 
@@ -183,7 +232,10 @@ private final class ShowplanParser: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
         defer { depth -= 1 }
         if warnings == depth { warnings = nil }
-        if openStatements.last?.depth == depth { openStatements.removeLast() }
+        if let open = openStatements.last, open.depth == depth {
+            openStatements.removeLast()
+            statements[open.id].attributes.add(statements[open.id].suggestedIndexes.map(\.text), to: "MissingIndexes")
+        }
         guard var open = openOperators.popLast(), open.depth != depth else { return }
         if depth - open.depth == 2, let section = open.section {
             operators[open.id].sections.add(section.finished, to: section.name)

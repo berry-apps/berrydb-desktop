@@ -11,8 +11,8 @@ enum SQLServerPlanReader {
 
     static func read(_ plan: RawPlan) -> PlanReading {
         do {
-            let graph = try graph(of: plan)
-            return graph.steps.isEmpty ? .noSteps : .plan(graph, .make(ofNumbersIn: graph, countsWrites: true))
+            let document = try ShowplanDocument(plan), graph = try graph(of: document)
+            return graph.steps.isEmpty ? .noSteps : .plan(graph, summary(of: graph, document))
         } catch {
             return .unreadable(error)
         }
@@ -20,24 +20,44 @@ enum SQLServerPlanReader {
 
     /// Without a step for a statement such as `SELECT 1`, of which the server
     /// says that it has no query.
-    static func graph(of plan: RawPlan) throws(PlanReadFailure) -> PlanGraph {
-        let document = try ShowplanDocument(plan)
+    private static func graph(of document: ShowplanDocument) throws(PlanReadFailure) -> PlanGraph {
         let planned = Set(document.operators.map(\.statement))
+        // Also a single one can stand behind an IF or in a loop.
+        let runsOthers = planned.count > 1 || planned.contains { document.statements[$0].isNested }
         var tree = SQLServerPlanTree()
         for (id, step) in document.operators.enumerated() {
-            if planned.count > 1, id == 0 || step.statement != document.operators[id - 1].statement {
+            if runsOthers, id == 0 || step.statement != document.operators[id - 1].statement {
                 tree.add(document.statements[step.statement])
             }
             try tree.add(step)
         }
         try PlanReadFailure.checkCancellation()
-        tree.markReads()
+        // The steps do not tell a sample from the whole table.
+        let isSampled = document.statements.contains { $0.text.range(of: "tablesample", options: .caseInsensitive) != nil }
+        tree.markReads(isSampled: isSampled)
         var graph = PlanGraph(
-            kind: .estimated, steps: tree.steps, weights: planned.count > 1 ? .severalStatements : tree.weigh(),
-            attributes: planned.count == 1 ? document.statements[document.operators[0].statement].attributes : []
+            kind: .estimated, steps: tree.steps, weights: runsOthers ? .severalStatements : tree.weigh(),
+            attributes: runsOthers ? [] : planned.flatMap { document.statements[$0].attributes }
         )
         graph.smallCost = smallCost
         return graph
+    }
+
+    private static func summary(of graph: PlanGraph, _ document: ShowplanDocument) -> PlanSummary {
+        var summary = PlanSummary.make(ofNumbersIn: graph, countsWrites: true)
+        if document.statements.contains(where: \.mayLoseAnIndex) { summary.cautions.append(.convertsValues) }
+        if document.operators.contains(where: { $0.warnings.contains("NoJoinPredicate") }) {
+            summary.cautions.append(.joinsWithoutCondition)
+        }
+        guard graph.weights != .severalStatements else { return summary }
+        // A function without a query of its own has no steps.
+        if document.statements.count > 1 { summary.cautions.append(.leavesOutFunctions) }
+        if summary.isWorthALook {
+            let suggested = document.statements.flatMap(\.suggestedIndexes)
+            summary.suggestedIndex = suggested.max { Double($0.impact) ?? 0 < Double($1.impact) ?? 0 }
+                .map { PlanSummary.SuggestedIndex(table: $0.table, columns: $0.columns) }
+        }
+        return summary
     }
 }
 
@@ -182,7 +202,7 @@ private struct SQLServerPlanTree {
     /// Marks the reads that go on to the end. The plan does not state it, so
     /// only operators that are known to take all of their input count, and
     /// the others leave it open.
-    mutating func markReads() {
+    mutating func markReads(isSampled: Bool) {
         var demands = Array(repeating: Demand(), count: steps.count)
         for id in steps.indices {
             guard let source = operators[id] else { continue }
@@ -196,7 +216,7 @@ private struct SQLServerPlanTree {
             // there are can be all that is asked for, and a columnstore
             // passes over groups of rows.
             let rows = source["EstimateRows"], hasGoal = source["EstimateRowsWithoutRowGoal"] ?? rows != rows
-            let isWhole = demands[id].isTakenWhole && !hasGoal && !source.has("SeekPredicates")
+            let isWhole = !isSampled && demands[id].isTakenWhole && !hasGoal && !source.has("SeekPredicates")
                 && source["Storage"] != "ColumnStore"
             steps[id].mayStopEarly = !isWhole || demands[id].start != .always
             steps[id].isWholeUnlessEmpty = isWhole && demands[id].start == .unlessEmpty

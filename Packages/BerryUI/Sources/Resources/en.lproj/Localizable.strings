@@ -1494,6 +1494,10 @@
 "Keeps rows to give them again" = "Keeps rows to give them again";
 "Takes the rows of parallel workers" = "Takes the rows of parallel workers";
 "Puts several results together" = "Puts several results together";
+"A value is converted before it is compared, which can keep the server from searching an index." = "A value is converted before it is compared, which can keep the server from searching an index.";
+"A join has no condition, so it pairs every row of one side with every row of the other." = "A join has no condition, so it pairs every row of one side with every row of the other.";
+"The cost leaves out the work of the functions that the statement calls." = "The cost leaves out the work of the functions that the statement calls.";
+"%@ suggests an index on %@ (%@). Each index makes writing a little slower." = "%@ suggests an index on %@ (%@). Each index makes writing a little slower.";
 "This statement runs others. The plan does not tell which of them run, or how often." = "This statement runs others. The plan does not tell which of them run, or how often.";
 "Building a temporary index on %@" = "Building a temporary index on %@";
 "Joins, in a way chosen while it runs" = "Joins, in a way chosen while it runs";

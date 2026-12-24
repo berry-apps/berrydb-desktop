@@ -1494,9 +1494,13 @@
 "Keeps rows to give them again" = "Giữ các dòng để dùng lại";
 "Takes the rows of parallel workers" = "Nhận dòng từ các tiến trình song song";
 "Puts several results together" = "Ghép nhiều kết quả lại";
+"A value is converted before it is compared, which can keep the server from searching an index." = "Một giá trị bị chuyển kiểu trước khi so sánh, nên server có thể không tìm được bằng index.";
+"A join has no condition, so it pairs every row of one side with every row of the other." = "Có phép nối không có điều kiện, nên mỗi dòng của bên này được ghép với mọi dòng của bên kia.";
+"The cost leaves out the work of the functions that the statement calls." = "Chi phí này chưa tính phần việc của các hàm mà câu lệnh gọi.";
+"%@ suggests an index on %@ (%@). Each index makes writing a little slower." = "%@ gợi ý tạo index trên %@ (%@). Mỗi index làm việc ghi chậm đi một chút.";
 "This statement runs others. The plan does not tell which of them run, or how often." = "Câu lệnh này chạy các câu lệnh khác. Kế hoạch không cho biết câu nào sẽ chạy và chạy bao nhiêu lần.";
 "Building a temporary index on %@" = "Việc tạo index tạm trên %@";
-"Joins, in a way chosen while it runs" = "Ghép nối theo cách được chọn khi chạy";
+"Joins, in a way chosen while it runs" = "Nối theo cách được chọn khi chạy";
 "Reads the columns it needs" = "Đọc các cột cần dùng";
 "One of the statements" = "Một trong các câu lệnh";
 "Works out values" = "Tính các giá trị";
