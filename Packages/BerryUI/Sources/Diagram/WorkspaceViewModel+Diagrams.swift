@@ -70,11 +70,10 @@ extension WorkspaceViewModel {
         return table.catalog ?? session.config.database ?? session.displayName
     }
 
-    /// Opens the rows of a table on a diagram, also of one that the sidebar
-    /// does not list, such as one in another database of a MySQL server.
-    func openData(of id: DiagramNodeID, from diagram: DiagramTabState) {
-        guard let table = Self.table(id, besides: diagram.table, in: objects) ?? diagram.readTable(id) else { return }
-        select(table)
+    /// The table of a card, also of one that the sidebar does not list, such
+    /// as one in another database of a MySQL server.
+    func table(_ id: DiagramNodeID, on diagram: DiagramTabState) -> SchemaObject? {
+        Self.table(id, besides: diagram.table, in: objects) ?? diagram.readTable(id)
     }
 
     /// The table of a card, in the database of the table the diagram was

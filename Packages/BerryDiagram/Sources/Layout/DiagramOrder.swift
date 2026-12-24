@@ -1,4 +1,5 @@
-/// Which layer each card of a layout is in, and the order from top to bottom.
+/// Which layer each card of a layout is in, the order from top to bottom, and
+/// the heights.
 ///
 /// A new layout can keep it when the cards list other columns or a few tables
 /// have come or gone, so every table is still about where the reader last saw
@@ -7,24 +8,23 @@ public struct DiagramOrder: Sendable, Equatable {
     private struct Place: Sendable, Equatable {
         let layer: Int
         let position: Int
+        let top: Int
     }
 
     private var cards: [DiagramNodeID: Place] = [:]
-    /// By relationship, the position of its line in each layer it passes,
-    /// from the parent outwards.
-    private var lines: [String: [Int]] = [:]
+    /// By relationship, the place of its line in each layer it passes, from
+    /// the parent outwards.
+    private var lines: [String: [Place]] = [:]
 
-    mutating func add(_ graph: LayoutGraph, _ layered: LayeredGraph) {
-        var positions = [Int](repeating: 0, count: layered.heights.count)
+    mutating func add(_ graph: LayoutGraph, _ layered: LayeredGraph, tops: [Int]) {
+        var places: [Int: Place] = [:]
         for (rank, layer) in layered.layers.enumerated() {
-            for (position, node) in layer.enumerated() {
-                positions[node] = position
-                if !layered.isBend(node) { cards[graph.ids[node]] = Place(layer: rank, position: position) }
-            }
+            for (position, node) in layer.enumerated() { places[node] = Place(layer: rank, position: position, top: tops[node]) }
         }
+        for (card, id) in graph.ids.enumerated() { cards[id] = places[card] }
         for (index, edge) in graph.edges.enumerated() {
             guard let count = passedLayers(edge, in: graph) else { continue }
-            lines[edge.id] = layered.trunkBends[layered.edgeTrunks[index]].prefix(count).map { positions[$0] }
+            lines[edge.id] = layered.trunkBends[layered.edgeTrunks[index]].prefix(count).compactMap { places[$0] }
         }
     }
 
@@ -36,9 +36,24 @@ public struct DiagramOrder: Sendable, Equatable {
         for edge in graph.edges { lines[edge.id] = earlier.lines[edge.id] }
     }
 
-    /// Whether nothing in the graph is new.
-    func covers(_ graph: LayoutGraph) -> Bool {
-        graph.ids.allSatisfy { cards[$0] != nil } && graph.edges.allSatisfy { lines[$0.id] != nil }
+    /// The heights in the earlier layout, for a graph in the order that
+    /// `applied` gave it. What a card that has grown would cover moves down,
+    /// and nothing else moves. Nil when something in the graph is new, or a
+    /// key of the same name goes to a table in another layer.
+    func tops(of graph: LayoutGraph, _ layered: LayeredGraph) -> [Int]? {
+        guard graph.ids.allSatisfy({ cards[$0] != nil }), graph.edges.allSatisfy({ lines[$0.id]?.count == passedLayers($0, in: graph) }) else { return nil }
+        var tops = graph.ids.map { cards[$0]?.top ?? .min } + layered.bendTrunks.map { _ in Int.min }
+        for (index, edge) in graph.edges.enumerated() {
+            for (bend, place) in zip(layered.trunkBends[layered.edgeTrunks[index]], lines[edge.id] ?? []) {
+                tops[bend] = max(tops[bend], place.top)
+            }
+        }
+        for layer in layered.layers {
+            for (above, node) in zip(layer, layer.dropFirst()) {
+                tops[node] = max(tops[node], tops[above] + layered.heights[above] + layered.gap(above, node))
+            }
+        }
+        return tops
     }
 
     /// The graph in this order. A new card or line comes last in its layer,
@@ -53,8 +68,8 @@ public struct DiagramOrder: Sendable, Equatable {
         var layered = LayeredGraph(graph, ranks: layers)
         var positions = graph.ids.map { cards[$0]?.position ?? Int.max } + layered.bendTrunks.map { _ in Int.max }
         for (index, edge) in graph.edges.enumerated() {
-            for (bend, position) in zip(layered.trunkBends[layered.edgeTrunks[index]], lines[edge.id] ?? []) {
-                positions[bend] = min(positions[bend], position)
+            for (bend, place) in zip(layered.trunkBends[layered.edgeTrunks[index]], lines[edge.id] ?? []) {
+                positions[bend] = min(positions[bend], place.position)
             }
         }
         layered.layers = layered.layers.map { layer in

@@ -2640,12 +2640,7 @@ public struct WorkspaceView: View {
                 onSave: { viewModel.saveActiveElasticsearchQuery() }
             )
         case .diagram(let state):
-            DiagramTabView(
-                state: state,
-                isProduction: viewModel.isProductionSession,
-                isConnectionLost: viewModel.isConnectionLost,
-                onOpen: { viewModel.openData(of: $0, from: state) }
-            )
+            WorkspaceDiagramTab(viewModel: viewModel, state: state)
         case .mermaidDiagram(let state):
             MermaidTabView(source: state.source)
         case nil:

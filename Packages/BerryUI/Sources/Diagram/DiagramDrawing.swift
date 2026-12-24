@@ -24,30 +24,44 @@ struct DiagramDrawing: Sendable, Identifiable {
 
     let id = UUID()
     let scene: DiagramScene
+    /// What is drawn, for what is said about it.
+    let model: DiagramModel
     /// The cards with their places, sorted by id.
     let cards: [DiagramLayoutResult.Card]
     let root: DiagramNodeID
     /// Whether it takes the place of one that shows about the same.
     let isReloaded: Bool
+    /// The card whose columns were opened or folded to make this one of the
+    /// one before.
+    let toggled: DiagramNodeID?
     private let order: DiagramOrder
 
     /// Lays out what was read. Not for the main thread. Throws only when the
     /// task is cancelled.
-    /// - Parameter earlier: the diagram that this one takes the place of. The
-    ///   tables that are on both stay about where they are.
-    init(_ reading: DiagramReading, after earlier: DiagramDrawing? = nil, bundle: Bundle = berryModuleBundle) throws {
+    /// - Parameters:
+    ///   - expanded: the tables whose cards list every column.
+    ///   - earlier: the diagram that this one takes the place of. The tables
+    ///     that are on both stay about where they are.
+    init(
+        _ reading: DiagramReading, expanded: Set<DiagramNodeID> = [], after earlier: DiagramDrawing? = nil,
+        toggled: DiagramNodeID? = nil, bundle: Bundle = berryModuleBundle
+    ) throws {
         var model = reading.model
         if let more = Self.cardForOmittedTables(of: reading, bundle: bundle) { model.tables.append(more) }
         let layout = try DiagramLayout.arrange(
-            model, options: .init(content: CardContent(root: reading.root), timeLimit: Self.timeLimit, order: earlier?.order),
+            model, options: .init(
+                content: CardContent(root: reading.root, expanded: expanded), timeLimit: Self.timeLimit, order: earlier?.order
+            ),
             measuring: DiagramFonts.app
         )
         scene = DiagramScene(
             layout, of: model, root: reading.root, labels: DiagramText.labels(for: reading, bundle: bundle), measuring: DiagramFonts.app
         )
+        self.model = model
         cards = layout.cards
         root = reading.root
         isReloaded = earlier != nil
+        self.toggled = toggled
         order = layout.order
     }
 
@@ -70,7 +84,21 @@ struct DiagramDrawing: Sendable, Identifiable {
         cards.first { $0.id != Self.omittedTables && $0.frame.contains(point) }?.id
     }
 
-    var rootFrame: CGRect? { cards.first { $0.id == root }?.frame }
+    func frame(of table: DiagramNodeID) -> CGRect? { cards.first { $0.id == table }?.frame }
+    var rootFrame: CGRect? { frame(of: root) }
+
+    /// What a click selects.
+    func target(at point: CGPoint, zoom: CGFloat) -> DiagramTarget? {
+        let target = scene.target(at: point, zoom: zoom)
+        return target == .table(Self.omittedTables) ? nil : target
+    }
+
+    func contains(_ target: DiagramTarget) -> Bool {
+        switch target {
+        case .table(let id): frame(of: id) != nil
+        case .keys(let ids): Set(ids).isSubset(of: model.relationships.map(\.id))
+        }
+    }
 
     /// What to show of this diagram in place of `viewport` on `earlier`: the
     /// table nearest the middle of the window stays where it is.
@@ -106,7 +134,7 @@ struct DiagramViewport: Equatable {
     /// scene. Below 35 percent only the tables' names are drawn, in one size
     /// on the screen, and those at the edge reach past their cards.
     static func margin(at zoom: CGFloat) -> CGFloat {
-        zoom < 0.35 ? max(48 / zoom, DiagramPicture.margin) : DiagramPicture.margin
+        zoom < DiagramScene.namesOnlyZoom ? max(48 / zoom, DiagramPicture.margin) : DiagramPicture.margin
     }
 
     /// All of the scene, and never larger than its real size.
@@ -117,7 +145,7 @@ struct DiagramViewport: Equatable {
             )
         }
         var fit = zoom(margin: DiagramPicture.margin, on: 0)
-        if fit < 0.35 { fit = zoom(margin: 0, on: 2 * 48) }
+        if fit < DiagramScene.namesOnlyZoom { fit = zoom(margin: 0, on: 2 * 48) }
         return DiagramViewport(
             zoom: min(max(fit, zooms.lowerBound), 1), center: CGPoint(x: scene.width / 2, y: scene.height / 2)
         )

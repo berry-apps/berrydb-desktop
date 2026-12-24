@@ -49,7 +49,7 @@ struct WindowPicture {
     ///   window. Nil for the middle of the scene.
     init(
         _ scene: DiagramScene, size: CGSize, zoom: CGFloat, center: CGPoint? = nil, palette: DiagramPalette = .light,
-        painter: DiagramPainter = DiagramPainter(fonts: .system)
+        painter: DiagramPainter = DiagramPainter(fonts: .system), aids: DiagramAids? = nil
     ) throws {
         self.zoom = zoom
         let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
@@ -61,7 +61,7 @@ struct WindowPicture {
         context.translateBy(x: size.width, y: size.height)
         context.scaleBy(x: 2 * zoom, y: -2 * zoom)
         context.translateBy(x: -center.x, y: -center.y)
-        painter.draw(scene, in: context, palette: palette, zoom: zoom)
+        painter.draw(scene, in: context, palette: palette, zoom: zoom, aids: aids)
     }
 
     /// How the app opens a diagram: all of it, unless that makes the text of

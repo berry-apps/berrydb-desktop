@@ -2,6 +2,29 @@ import BerryDiagram
 import BerryDriverKit
 import SwiftUI
 
+/// A diagram with what the workspace does for the tables on it.
+struct WorkspaceDiagramTab: View {
+    let viewModel: WorkspaceViewModel
+    let state: DiagramTabState
+    @State private var ddlObject: SchemaObject?
+
+    var body: some View {
+        DiagramTabView(
+            state: state, isProduction: viewModel.isProductionSession, isConnectionLost: viewModel.isConnectionLost
+        ) { action, id in
+            guard let table = viewModel.table(id, on: state) else { return }
+            switch action {
+            case .openData: viewModel.select(table)
+            case .openDiagram: viewModel.openDiagram(of: table)
+            case .showDDL: ddlObject = table
+            }
+        }
+        .sheet(item: $ddlObject) { table in
+            DDLSheet(session: viewModel.session, object: table, load: { await viewModel.ddl(of: table) })
+        }
+    }
+}
+
 /// The diagram of a table: a bar with what can be done with it, the canvas,
 /// and a line that says what was read and when.
 struct DiagramTabView: View {
@@ -9,10 +32,11 @@ struct DiagramTabView: View {
     let isProduction: Bool
     /// Nothing tells the app that the tables changed after this.
     let isConnectionLost: Bool
-    let onOpen: (DiagramNodeID) -> Void
+    let onTable: (DiagramTableAction, DiagramNodeID) -> Void
 
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = true
-    @State private var zoomControls = DiagramZoomControls()
+    @State private var controls = DiagramCanvasControls()
+    @State private var showsLegend = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,23 +50,26 @@ struct DiagramTabView: View {
                 noticeRow(notice, interruption: reading.interruption)
                 Divider()
             }
-            DiagramCanvas(state: state, controls: zoomControls, onOpen: onOpen)
+            DiagramCanvas(state: state, controls: controls, onReload: canReload ? { state.load() } : nil, onTable: onTable)
                 // Two diagrams of one pane are shown in the same place, and
                 // the second would get the canvas of the first with its
                 // picture and without the keyboard.
                 .id(ObjectIdentifier(state))
+                .overlay { DiagramNoteView(controls: controls) }
             Divider()
             statusBar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private var canReload: Bool { state.reading != nil && !isConnectionLost }
+
     private var headerBar: some View {
         HStack(spacing: 4) {
             ReloadButton { state.load() }
             .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
-            .disabled(state.reading == nil || isConnectionLost)
+            .disabled(!canReload)
             Menu {
                 ForEach(DiagramCopyFormat.allCases, id: \.self) { format in
                     Button(format.title) { state.copy(as: format) }
@@ -100,6 +127,7 @@ struct DiagramTabView: View {
                 facts
             }
             Spacer(minLength: 0)
+            legendButton
             zoomButtons
         }
         .font(.caption)
@@ -137,11 +165,20 @@ struct DiagramTabView: View {
         }
     }
 
+    private var legendButton: some View {
+        Button { showsLegend = true } label: { Image(systemName: "questionmark.circle") }
+            .buttonStyle(.plain)
+            .help(L("Legend"))
+            .accessibilityLabel(L("Legend"))
+            .popover(isPresented: $showsLegend, arrowEdge: .top) { DiagramLegend() }
+            .layoutPriority(2)
+    }
+
     private var zoomButtons: some View {
         HStack(spacing: 6) {
             zoomButton(L("Zoom Out"), "minus.magnifyingglass", "⌘−") { $0.zoomOut() }
-            Button { zoomControls.view?.zoomToActualSize() } label: {
-                Text(verbatim: "\(Int((zoomControls.zoom * 100).rounded()))%")
+            Button { controls.view?.zoomToActualSize() } label: {
+                Text(verbatim: "\(Int((controls.zoom * 100).rounded()))%")
                     .monospacedDigit()
                     .frame(minWidth: 34)
             }
@@ -159,7 +196,7 @@ struct DiagramTabView: View {
         _ title: String, _ image: String, _ keys: String, action: @escaping (DiagramScrollView) -> Void
     ) -> some View {
         Button {
-            if let view = zoomControls.view { action(view) }
+            if let view = controls.view { action(view) }
         } label: {
             Image(systemName: image)
         }

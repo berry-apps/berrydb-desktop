@@ -278,6 +278,39 @@ struct DiagramTabTests {
         state.cancel()
     }
 
+    // MARK: Columns of a card
+
+    /// What a person opened stays open when the tables are read again, and a
+    /// copied text lists what the cards do.
+    @Test func aCardThatWasOpenedStaysOpen() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let state = try await state(Server.shop(), of: "orders", on: pasteboard)
+        let customers = DiagramNodeID(TableRef(database: "public", name: "customers"))
+        func isOpen() -> Bool? { state.drawing?.scene.isExpanded(customers) }
+        #expect(isOpen() == false)
+
+        state.toggleColumns(of: customers)
+        try await wait { isOpen() == true }
+        let open = state.drawing?.id
+        state.load()
+        try await wait { state.drawing?.id != open }
+        #expect(isOpen() == true)
+
+        state.copy(as: .mermaid)
+        try await wait { state.message?.hasPrefix("Copied") == true }
+        let text = try #require(pasteboard.string(forType: .string))
+        #expect(text.contains("integer name"))
+
+        // Before what was read again is on the screen, too.
+        let readAt = state.reading?.readAt
+        state.load()
+        try await wait { !state.isReading }
+        state.toggleColumns(of: customers)
+        try await wait { isOpen() == false && state.reading?.readAt != readAt }
+        state.cancel()
+    }
+
     // MARK: Commands
 
     /// What a person does in the first minute, with the real driver.
@@ -310,7 +343,7 @@ struct DiagramTabTests {
         #expect(vm.diagramTarget?.name == "customers")
 
         let payments = try #require(state.reading?.model.tables.first { $0.ref.name == "payments" })
-        vm.openData(of: payments.id, from: state)
+        vm.select(try #require(vm.table(payments.id, on: state)))
         #expect(vm.activeTab?.id == WorkspaceTab.tableID(of: try object("payments")))
 
         // The screen without a tab offers it for the table still selected.
@@ -368,8 +401,7 @@ struct DiagramTabTests {
         try await wait { state.reading != nil }
         #expect(vm.objects.isEmpty)
 
-        vm.openData(of: DiagramNodeID(TableRef(database: "public", name: "customers")), from: state)
-        #expect(vm.activeTab?.id == WorkspaceTab.tableID(of: Server.object("customers")))
+        #expect(vm.table(DiagramNodeID(TableRef(database: "public", name: "customers")), on: state) == Server.object("customers"))
         vm.disconnect()
     }
 
@@ -381,8 +413,7 @@ struct DiagramTabTests {
         let state = try diagram(vm)
         try await wait { state.reading != nil }
 
-        vm.openData(of: DiagramNodeID(TableRef(database: "public", name: "customers")), from: state)
-        #expect(try diagram(vm) === state)
+        #expect(vm.table(DiagramNodeID(TableRef(database: "public", name: "customers")), on: state) == nil)
         vm.disconnect()
     }
 
@@ -550,7 +581,7 @@ private struct PaneView: View {
     let pane: Pane
 
     var body: some View {
-        DiagramTabView(state: pane.front, isProduction: false, isConnectionLost: false, onOpen: { _ in })
+        DiagramTabView(state: pane.front, isProduction: false, isConnectionLost: false, onTable: { _, _ in })
     }
 }
 

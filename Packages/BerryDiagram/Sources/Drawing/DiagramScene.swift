@@ -39,9 +39,14 @@ public struct DiagramScene: Sendable, Equatable {
         /// Whether a table of another schema has the same name.
         let isNameShared: Bool
         let rows: [Row]
-        /// Why there are no columns, or how many are left out.
+        /// Why there are no columns, how many are left out, or how to fold
+        /// the card again.
         let footnote: Text?
+        /// What the footnote does. Nil when it only says something.
+        let columnsToggle: ColumnsToggle?
     }
+
+    enum ColumnsToggle: Sendable { case more, fewer }
 
     /// The mark at one end of a line.
     struct Mark: Sendable, Equatable {
@@ -94,10 +99,22 @@ public struct DiagramScene: Sendable, Equatable {
         let strikes: [CGPoint]
     }
 
+    /// One foreign key with all that belongs to it.
+    struct Link: Sendable, Equatable {
+        /// Nil for a key whose parent is not on the diagram.
+        let line: Trunk?
+        /// Its child and its parent.
+        let ends: Set<DiagramNodeID>
+        /// The rows of its columns on the cards at both ends.
+        let rows: [DiagramNodeID: Set<Int>]
+    }
+
     public let size: CGSize
     /// Sorted by id.
     let cards: [Card]
     let trunks: [Trunk]
+    /// By the id of the relationship.
+    let links: [String: Link]
     /// The indexes of the cards, the one with the most relationships first.
     let cardsByImportance: [Int]
     let gridTitle: Text?

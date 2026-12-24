@@ -196,6 +196,72 @@ struct DiagramLayoutTests {
         #expect(try sample.arranged(keeping: other.order) == first)
     }
 
+    /// The reader opens a card: what is under it in its layer makes room, and
+    /// every other table stays at its height.
+    @Test func aCardThatIsOpenedMovesOnlyWhatIsBelowIt() throws {
+        // In one part, since a part that grows can change places with others.
+        let samples = (DiagramSample.all.filter { $0.details.count <= 30 } + (0..<100).map { DiagramSample.random(seed: $0) }).filter {
+            LayoutGraph($0.model, measuring: FixedWidthText()).components().count { !$0.edges.isEmpty || !$0.selfReferences.isEmpty } == 1
+        }
+        var opened = 0
+        for sample in samples {
+            let first = try sample.arranged()
+            for card in first.cards.filter({ $0.hiddenColumnCount > 0 }).prefix(6) {
+                let open = try sample.arranged(CardContent(expanded: [card.id]), keeping: first.order)
+                try check(open, of: sample)
+                let places = Dictionary(uniqueKeysWithValues: open.cards.map { ($0.id, $0.frame) })
+                let isAlone = first.unrelatedFrame?.contains(card.frame) == true
+                let grid = first.unrelatedFrame ?? .null
+                for other in first.cards where !isAlone && !grid.contains(other.frame) {
+                    let isBelow = other.frame.minX == card.frame.minX && other.frame.minY > card.frame.minY
+                    let moved = try #require(places[other.id]).minY - other.frame.minY
+                    #expect(isBelow ? moved >= 0 : moved == 0, "\(sample.name) \(card.id) \(other.id)")
+                }
+                #expect(open.cards.first { $0.id == card.id }?.isExpanded == true)
+                #expect(try sample.arranged(keeping: open.order) == first)
+                opened += 1
+            }
+        }
+        #expect(opened > 50)
+    }
+
+    /// The tables without a relationship are below everything else.
+    @Test func aCardThatIsOpenedPushesTheLoneTablesDown() throws {
+        let columns = ["id*", "a_id"] + (0..<198).map { "c\($0)" }
+        let key = SampleTable.Key(columns: ["a_id"], parent: "a", parentColumns: ["id"])
+        let sample = DiagramSample("long", [SampleTable("a", ["id*"]), SampleTable("long", columns, keys: [key]), SampleTable("lone", ["id*"])])
+        let first = try sample.arranged()
+        let long = try #require(first.cards.first { $0.hiddenColumnCount == 198 })
+        let open = try sample.arranged(CardContent(expanded: [long.id]), keeping: first.order)
+        let frame = try #require(open.cards.first { $0.id == long.id }).frame
+        #expect(frame.height > 200 * 22)
+        #expect(try #require(open.unrelatedFrame).minY > frame.maxY)
+        try check(open, of: sample)
+    }
+
+    /// A key can be dropped and made again under its name for another table,
+    /// here together with the table that was alone in its layer. Only the
+    /// line is left there, and the earlier diagram has no height for it.
+    @Test func aKeyThatNowPassesALayerGetsRoomThere() throws {
+        func sample(_ tables: [String], parent: String) -> DiagramSample {
+            func key(_ child: String, to parent: String) -> ForeignKeyConstraint {
+                ForeignKeyConstraint(
+                    source: TableRef(name: child), target: TableRef(name: parent), name: child + "_key", ordinal: 0,
+                    pairs: [.init(column: "p_id", referencedColumn: "id")], isEnforced: true, isValidated: true
+                )
+            }
+            return DiagramSample(
+                "remade", details: tables.map { SampleTable($0, ["id*", "p_id"]).detail },
+                constraints: [key("b", to: "a"), key("c", to: "b"), key("d", to: parent)].filter { tables.contains($0.source.name) }
+            )
+        }
+        let order = try sample(["a", "b", "c", "d"], parent: "c").arranged().order
+        let remade = sample(["a", "b", "d"], parent: "a")
+        let result = try remade.arranged(keeping: order)
+        try check(result, of: remade)
+        #expect(result.size.height < 1_000)
+    }
+
     /// Without columns, lines that left a card from different rows leave it
     /// as one. Their order comes back with the columns.
     @Test func theOrderOfTheLinesSurvivesADetailWithoutColumns() throws {
