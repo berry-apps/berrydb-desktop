@@ -1522,10 +1522,10 @@
 "Diagram of %@ and %lld related tables" = "Sơ đồ của %1$@ và %2$lld bảng liên quan";
 "No foreign keys to tables on this diagram" = "Không có khóa ngoại tới bảng nào trên sơ đồ này";
 "%@ has no tables." = "%@ chưa có bảng nào.";
+"%@ has %lld tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram." = "%1$@ có %2$lld bảng, quá nhiều cho một sơ đồ. Chọn bảng để bắt đầu, rồi có thể thêm các bảng liên quan vào sơ đồ đó.";
 "%@ has no foreign keys, so no lines are drawn between the tables. Their keys and columns are shown." = "%@ không có khóa ngoại nên không có đường nối giữa các bảng. Sơ đồ vẫn hiện khóa và cột của từng bảng.";
 "This account can see no foreign keys in %@, so no lines are drawn between the tables. Their keys and columns are shown." = "Tài khoản này không thấy khóa ngoại nào trong %@ nên không có đường nối giữa các bảng. Sơ đồ vẫn hiện khóa và cột của từng bảng.";
 "Diagram of %@ with 1 table" = "Sơ đồ của %@ gồm 1 bảng";
-"%@ has %lld tables, too many for one diagram. Choose the table to start with. Others can be added to its diagram." = "%1$@ có %2$lld bảng, quá nhiều cho một sơ đồ. Chọn bảng để bắt đầu, rồi có thể thêm bảng khác vào sơ đồ đó.";
 "Table name" = "Tên bảng";
 "Reading table %lld of %lld…" = "Đang đọc bảng %1$lld trên %2$lld…";
 "Diagram of %@ with %lld tables" = "Sơ đồ của %1$@ gồm %2$lld bảng";
@@ -1564,6 +1564,7 @@
 "One row or none" = "Một dòng hoặc không có dòng nào";
 "Any number of rows" = "Số dòng bất kỳ";
 "Key the database does not enforce" = "Khóa mà database không kiểm tra";
+"Table not on the diagram, click to add" = "Bảng không có trên sơ đồ, nhấn để thêm";
 "table in schema %@" = "bảng trong schema %@";
 "1 column" = "1 cột";
 "%lld columns" = "%lld cột";
@@ -1586,5 +1587,6 @@
 "1 more table refers to %@." = "Còn 1 bảng nữa trỏ tới %@.";
 "%lld more tables refer to %@." = "Còn %1$lld bảng nữa trỏ tới %2$@.";
 "No other table refers to %@." = "Không còn bảng nào khác trỏ tới %@.";
+"No other table that this account can see refers to %@." = "Tài khoản này không thấy bảng nào khác trỏ tới %@.";
 "%@ taken off the diagram." = "Đã bỏ %@ khỏi sơ đồ.";
 "No tables were added. %@" = "Chưa thêm được bảng nào. %@";

@@ -105,6 +105,9 @@ struct DiagramSentenceTests {
         }
         #expect(first(berryModuleBundle) == "accounts is not on this diagram. Click the plus to add it.")
         #expect(first(vi) == "accounts không có trên sơ đồ này. Nhấn dấu cộng để thêm.")
+        // Beside a plus, only what helps to decide whether to add the table.
+        #expect(DiagramText.note(for: .keys(model.relationships.map(\.id)), in: model, hasPlus: true)?.sentences.count == 2)
+        #expect(elsewhere.sentences.count > 2)
         let unknown = try note(Self.key(to: ForeignKeyConstraint.unknownTarget))
         #expect(unknown == DiagramNote(title: "orders.customer_id → a table this account cannot see"))
     }

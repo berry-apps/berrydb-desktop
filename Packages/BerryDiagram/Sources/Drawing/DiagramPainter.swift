@@ -444,7 +444,7 @@ private struct Drawing {
         context.fillPath()
     }
 
-    private func strokeSymbol() {
+    func strokeSymbol() {
         context.setLineWidth(1.25)
         context.setStrokeColor(palette.secondaryText.cgColor)
         context.strokePath()
@@ -523,7 +523,7 @@ private struct Drawing {
 
 /// What a legend explains.
 public enum DiagramSymbol: CaseIterable, Sendable {
-    case primaryKey, foreignKey, primaryAndForeignKey, exactlyOne, zeroOrOne, zeroOrMany, notEnforced
+    case primaryKey, foreignKey, primaryAndForeignKey, exactlyOne, zeroOrOne, zeroOrMany, notEnforced, missingTable
 }
 
 extension DiagramPainter {
@@ -560,6 +560,9 @@ extension DiagramPainter {
         case .zeroOrOne: drawing.drawLineEnd(line(.parent(.zeroOrOne)))
         case .zeroOrMany: drawing.drawLineEnd(line(.child(.zeroOrMany)))
         case .notEnforced: drawing.drawLineEnd(line(nil, strikes: [CGPoint(x: Self.symbolSize.width / 2, y: middle)]))
+        case .missingTable:
+            KeySymbols.addPlus(to: context, at: CGPoint(x: 31, y: middle))
+            drawing.strokeSymbol()
         }
     }
 }

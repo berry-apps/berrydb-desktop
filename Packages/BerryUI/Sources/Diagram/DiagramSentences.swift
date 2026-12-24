@@ -15,6 +15,7 @@ extension DiagramText {
     /// What a line or a column means. For a card it is the table's name, and
     /// only where the zoom leaves the names out.
     /// - Parameter hasPlus: whether a click on a plus adds the missing table.
+    ///   Then the note is short and leaves the diagram in sight.
     static func note(
         for target: DiagramTarget, in model: DiagramModel, zoom: CGFloat = 1, hasPlus: Bool = false, bundle: Bundle = berryModuleBundle
     ) -> DiagramNote? {
@@ -27,7 +28,7 @@ extension DiagramText {
             guard let first = keys.first else { return nil }
             if keys.count == 1 {
                 let sentences = sentences(on: first, in: model, hasPlus: hasPlus, bundle: bundle)
-                return DiagramNote(title: columns(of: first, in: model, bundle: bundle), sentences: sentences)
+                return DiagramNote(title: columns(of: first, in: model, bundle: bundle), sentences: hasPlus ? Array(sentences.prefix(2)) : sentences)
             }
             var lines = keys.prefix(listedKeys).map { key in
                 [columns(of: key, in: model, bundle: bundle), key.constraint.onDelete.map { "ON DELETE \($0.rawValue)" }]

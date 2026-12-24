@@ -172,7 +172,7 @@ public final class DiagramTabState {
             let known = Set((self.reading?.model.tables ?? []).map(\.id))
             let new = reading.model.tables.map(\.id).filter { !known.contains($0) }
             focus = (new.count == 1 ? new[0] : addition.table).map { .table($0) }
-            text = addition.table.flatMap(ref).map { DiagramText.added(new.count, further: reading.furtherChildCount, to: $0.name) }
+            text = addition.table.flatMap(ref).map { DiagramText.added(new.count, further: reading.furtherChildCount, to: $0.name, on: driver) }
                 ?? DiagramText.putBack(new.count)
         }
         show(reading, after: earlier, anchor: addition?.table, focus: focus) { [self] drawing in

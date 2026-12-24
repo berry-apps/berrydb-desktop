@@ -178,7 +178,7 @@ struct DiagramPictures {
         try await finish(shop)
         try await write(shop, "point-line-postgres", prepare: point(at: "order_id", of: "order_items", on: shop))
         try await write(shop, "point-not-enforced", prepare: point(at: "customer_id", of: "addresses", on: shop))
-        try await ViewSnapshot.write("legend", size: CGSize(width: 320, height: 260), DiagramLegend())
+        try await ViewSnapshot.write("legend", size: CGSize(width: 340, height: 290), DiagramLegend())
     }
 
     /// A person opens a whole schema: the sample database, and larger ones.

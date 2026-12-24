@@ -410,8 +410,14 @@ struct DiagramTabTests {
 
     @Test func theNumberOfAddedTablesIsSaid() throws {
         let vi = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj").flatMap(Bundle.init(path:)))
-        #expect(DiagramText.added(40, further: 220, to: "hub") == "40 tables added. 220 more tables refer to hub.")
-        #expect(DiagramText.added(40, further: 220, to: "hub", bundle: vi) == "Đã thêm 40 bảng. Còn 220 bảng nữa trỏ tới hub.")
+        #expect(DiagramText.added(40, further: 220, to: "hub", on: .postgres) == "40 tables added. 220 more tables refer to hub.")
+        #expect(DiagramText.added(40, further: 220, to: "hub", on: .postgres, bundle: vi) == "Đã thêm 40 bảng. Còn 220 bảng nữa trỏ tới hub.")
+    }
+
+    /// MySQL, MariaDB and SQL Server leave out keys without a sign.
+    @Test func aTableIsNotSaidToHaveNoOthersWhereTheServerHidesThem() {
+        #expect(DiagramText.added(0, further: 0, to: "hub", on: .postgres) == "No other table refers to hub.")
+        #expect(DiagramText.added(0, further: 0, to: "hub", on: .mysql) == "No other table that this account can see refers to hub.")
     }
 
     // MARK: Columns of a card
@@ -518,7 +524,7 @@ struct DiagramTabTests {
         #expect(notice(Server.shopTables)?.hasPrefix("public has no foreign keys, so no lines") == true)
         #expect(notice(Server.shopTables, on: .mysql)?.hasPrefix("This account can see no foreign keys in public") == true)
         #expect(notice([]) == "public has no tables.")
-        #expect(notice([], toChoose: (0..<5_120).map { TableRef(name: "t\($0)") })?.contains("\(5_120.formatted()) tables") == true)
+        #expect(notice([], toChoose: (0..<5_120).map { TableRef(name: "t\($0)") })?.hasSuffix("\(5_120.formatted()) tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram.") == true)
         #expect(DiagramText.progress(.portion(50, of: 120), of: "public", bundle: vi) == "Đang đọc bảng 51 trên 120…")
         #expect(DiagramText.summary(ofSchema: "public", tableCount: 30) == "Diagram of public with 30 tables")
     }

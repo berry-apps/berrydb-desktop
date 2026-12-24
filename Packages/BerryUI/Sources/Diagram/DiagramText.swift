@@ -73,7 +73,7 @@ enum DiagramText {
         case nil: break
         }
         if !reading.tablesToChoose.isEmpty {
-            return localized("\(table) has \(reading.tablesToChoose.count) tables, too many for one diagram. Choose the table to start with. Others can be added to its diagram.", bundle)
+            return localized("\(table) has \(reading.tablesToChoose.count) tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram.", bundle)
         }
         if reading.root == nil, reading.choice.removed.isEmpty, reading.model.tables.isEmpty { return localized("\(table) has no tables.", bundle) }
         guard hasNoKeys(reading) else { return nil }
@@ -98,8 +98,12 @@ enum DiagramText {
     // MARK: Below the canvas
 
     /// - Parameter further: how many tables more refer to `table`.
-    static func added(_ count: Int, further: Int, to table: String, bundle: Bundle = berryModuleBundle) -> String {
-        if count == 0 { return localized("No other table refers to \(table).", bundle) }
+    static func added(_ count: Int, further: Int, to table: String, on driver: DriverID, bundle: Bundle = berryModuleBundle) -> String {
+        if count == 0 {
+            return hidesKeys(driver)
+                ? localized("No other table that this account can see refers to \(table).", bundle)
+                : localized("No other table refers to \(table).", bundle)
+        }
         let added = count == 1 ? localized("1 table added.", bundle) : localized("\(count) tables added.", bundle)
         guard further > 0 else { return added }
         return added + " " + (further == 1
