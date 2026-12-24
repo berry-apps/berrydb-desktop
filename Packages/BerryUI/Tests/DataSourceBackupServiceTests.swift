@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDataSourceKit
+import BerryDriverElasticsearch
 import BerryDriverKit
 import BerryDriverQdrant
 import BerryDriverTestKit
@@ -258,6 +259,33 @@ struct DataSourceBackupServiceTests {
         }
 
         #expect(restored == DataSourceBackupService.RestoreResult(collections: 1, documents: 1))
+    }
+
+    /// Elasticsearch answers 200 with the documents of the other shards when
+    /// one shard fails, which ends the scroll like its last page does.
+    @Test(arguments: [
+        #""timed_out":false,"_shards":{"total":2,"successful":1,"failed":1,"failures":[{"shard":0,"index":"things","reason":{"type":"no_shard_available_action_exception","reason":"no copy of the shard"}}]}"#,
+        #""timed_out":true,"_shards":{"total":2,"successful":2,"failed":0}"#,
+    ])
+    func aBackupWithMissingDocumentsFails(status: String) async throws {
+        let server = try LoopbackHTTPStub { request in
+            if request.line.contains("/_resolve/") { return .answer(#"{"indices":[{"name":"things"}]}"#) }
+            if request.line.contains("/_pit") { return .answer(#"{"id":"p"}"#) }
+            return .answer(#"{\#(status),"hits":{"hits":[{"_id":"1","_source":{"a":1},"sort":[1]}]}}"#)
+        }
+        defer { server.stop() }
+        let bundle = FileManager.default.temporaryDirectory
+            .appendingPathComponent("berry-bundle-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let connection = try await ElasticsearchDriver().connect(ConnectionConfig(
+            driver: .elasticsearch, name: "test", host: "127.0.0.1", port: server.port, tlsMode: .disable
+        ))
+        let session = GateTestSessions.dataSource(connection, isProduction: false, kind: .search)
+
+        await #expect(throws: MissingResults.self) {
+            try await within { try await DataSourceBackupService.backup(session: session, to: bundle, createdAt: "") }
+        }
+        #expect(!FileManager.default.fileExists(atPath: bundle.path))
     }
 
     /// A backup that fails leaves the bundle of the same name as it was, and
