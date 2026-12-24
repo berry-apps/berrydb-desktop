@@ -13,6 +13,12 @@ struct DataSourceResultBufferTests {
         AsyncThrowingStream { continuation in build(continuation) }
     }
 
+    /// Every driver that hands out pages says so with the next one.
+    @Test func aPageWithAnotherBehindItIsCutShort() {
+        #expect(DataSourceStats(itemsReturned: 500, duration: .zero, nextPageToken: "next").isCutShort)
+        #expect(!DataSourceStats(itemsReturned: 500, duration: .zero).isCutShort)
+    }
+
     @Test func columnsComeOnlyFromTheFirstNonEmptyBatch() async {
         let buffer = DataSourceResultBuffer()
         buffer.consume(stream { continuation in

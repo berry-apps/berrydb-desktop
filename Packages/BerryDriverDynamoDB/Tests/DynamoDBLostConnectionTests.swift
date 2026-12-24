@@ -42,7 +42,9 @@ struct DynamoDBLostConnectionTests {
         #"INSERT INTO "T" VALUE {'id':'1'}"#, #"UPDATE "T" SET n = n + 1 WHERE id = '1'"#,
     ])
     func writeIsSentOnce(sql: String) async throws {
-        let server = try LoopbackHTTPStub.droppingReusedConnections(answering: #"{"TableNames":[]}"#)
+        let server = try LoopbackHTTPStub {
+            $0.head.contains("ExecuteStatement") ? .close : .answer(#"{"TableNames":[]}"#)
+        }
         defer { server.stop() }
         let connection = try await connection(to: server)
 

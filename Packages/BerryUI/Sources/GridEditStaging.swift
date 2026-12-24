@@ -116,7 +116,8 @@ final class GridEditStaging {
 
     private var bufferRowCount: Int { buffer?.rowCount ?? 0 }
 
-    private func isInsertedRow(_ row: Int) -> Bool { row >= bufferRowCount }
+    /// Without a buffer nothing was opened for editing, so no row was added.
+    private func isInsertedRow(_ row: Int) -> Bool { buffer != nil && row >= bufferRowCount }
 
     func displayValue(row: Int, column: Int) -> BerryValue? {
         if isInsertedRow(row) {

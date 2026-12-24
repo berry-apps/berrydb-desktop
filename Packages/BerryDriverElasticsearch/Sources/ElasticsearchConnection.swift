@@ -25,6 +25,8 @@ public actor ElasticsearchConnection: DataSourceConnection {
     /// Batch/page size for `.esScroll` and for chunking `.esSearch` results —
     /// the low end of the 500-1000 items per batch a result stream carries.
     static let batchSize = 500
+    /// The documents of an `.esSearch` that names no size.
+    static let searchSize = 50
 
     /// `session` is a test's stub; without one the client makes its own.
     init(config: ConnectionConfig, session: URLSession? = nil) throws {
@@ -78,19 +80,22 @@ public actor ElasticsearchConnection: DataSourceConnection {
     }
 
     private func runSearch(
-        index: String, query: BerryDocument, from: Int, size: Int,
+        index: String, query: BerryDocument, from: Int, size: Int?,
         continuation: AsyncThrowingStream<DataSourceEvent, Error>.Continuation
     ) async {
         let clock = ContinuousClock()
         let started = clock.now
         do {
-            let hits = try await client.search(index: index, query: query, from: from, size: size)
+            let hits = try await client.search(index: index, query: query, from: from, size: size ?? Self.searchSize)
             let docs = hits.map(ElasticsearchWire.document(fromHitJSON:))
             for chunk in docs.chunked(into: Self.batchSize) {
                 continuation.yield(.items(chunk))
             }
             continuation.yield(.complete(
-                DataSourceStats(itemsReturned: docs.count, duration: clock.now - started, missing: hits.missing)
+                DataSourceStats(
+                    itemsReturned: docs.count, duration: clock.now - started, isCutShort: size == nil && hits.hasMore,
+                    missing: hits.missing
+                )
             ))
             continuation.finish()
         } catch {
@@ -130,6 +135,7 @@ public actor ElasticsearchConnection: DataSourceConnection {
 
     public func write(_ change: DataSourceChangeSet) async throws -> DataSourceWriteResult {
         guard !isClosed else { throw DataSourceError.notConnected }
+        try DataSourceDangerGuard.requireDocumentID(change)
         switch change {
         case .insert(let index, let document):
             return try await insert(index: index, document: document)
@@ -188,15 +194,7 @@ public actor ElasticsearchConnection: DataSourceConnection {
         return DataSourceWriteResult(affectedCount: 1)
     }
 
-    /// An empty id is the delete with no filter that
-    /// `DataSourceDangerGuard.isUnfiltered` describes: it deletes every
-    /// document of the index by query, where any other id deletes one
-    /// document. The caller has confirmed the write before it gets here.
     private func delete(index: String, id: BerryDocument) async throws -> DataSourceWriteResult {
-        if DataSourceDangerGuard.isUnfiltered(.delete(collection: index, id: id)) {
-            let deleted = try await client.deleteByQuery(index: index, query: .null)
-            return DataSourceWriteResult(affectedCount: deleted)
-        }
         guard case .string(let docID) = id else {
             throw DataSourceError.queryFailed("Delete requires a document _id")
         }

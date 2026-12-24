@@ -17,7 +17,7 @@ public enum DataSourceDangerGuard {
         case .update:
             effect = .dataWrite(.update, hasTopLevelWhere: true)
         case .delete:
-            effect = .dataWrite(.delete, hasTopLevelWhere: !isUnfiltered(change))
+            effect = .dataWrite(.delete, hasTopLevelWhere: true)
         case .updateByFilter:
             effect = .dataWrite(.update, hasTopLevelWhere: !isUnfiltered(change))
         case .deleteByFilter:
@@ -91,24 +91,29 @@ public enum DataSourceDangerGuard {
         [ClassifiedOperation(effect: .schemaChange, display: display)]
     }
 
-    /// True for a delete or an update that names no document: an empty id
-    /// or an empty filter matches every document in the collection, the
-    /// same risk as a SQL `DELETE` or `UPDATE` without `WHERE`. The drivers
-    /// read this to choose between deleting one document and deleting all.
+    /// True for a delete or an update whose filter is empty: it matches
+    /// every document in the collection, the same risk as a SQL `DELETE` or
+    /// `UPDATE` without `WHERE`.
     public static func isUnfiltered(_ change: DataSourceChangeSet) -> Bool {
         switch change {
-        case .delete(_, let id):
-            return isEmptyDocument(id)
         case .deleteByFilter(_, let filter, _), .updateByFilter(_, let filter, _, _):
             return isEmptyDocument(filter)
-        case .insert, .update, .dropCollection, .createIndex, .dropIndex, .renameCollection:
+        case .insert, .update, .delete, .dropCollection, .createIndex, .dropIndex, .renameCollection:
             return false
         }
     }
 
+    /// Throws for a delete by an id that is missing, null or empty. Such a
+    /// delete names no document, and must never become one of all documents:
+    /// that is a `.deleteByFilter` with an empty filter. Every driver calls
+    /// this before it writes, and a caller that asks for a confirmation calls
+    /// it for the whole batch before it asks.
+    public static func requireDocumentID(_ change: DataSourceChangeSet) throws {
+        if case .delete(_, let id) = change, isEmptyDocument(id) { throw DataSourceError.deleteWithoutID }
+    }
+
     /// `.null`, an empty object and an empty string all stand for "no
-    /// filter". A `.delete` carries only an id, so an empty id is its
-    /// no-filter case.
+    /// filter", and for no id.
     private static func isEmptyDocument(_ document: BerryDocument) -> Bool {
         switch document {
         case .null: return true

@@ -28,6 +28,8 @@ public struct PlanRouter: Sendable {
         case plain(database: String?)
     }
 
+    private typealias Surroundings = ReadOnlyConnections.Surroundings
+
     /// Plans that the server makes on a read-only connection.
     let readOnly: ReadOnlyConnections
     /// The others.
@@ -109,10 +111,13 @@ public struct PlanRouter: Sendable {
     /// runs nothing while a session answers with plans.
     ///
     /// An open transaction does not keep the plan from being made on the
-    /// other connection, which does not see its uncommitted changes. Anything
-    /// else that connection reads differently refuses the plan, since a name
-    /// can mean another table there. Throws `SidePlanRefused` then, and
-    /// `PlanRefusedOnSessionState` as `capture` does.
+    /// other connection, which does not see its uncommitted changes. On MySQL
+    /// and MariaDB that connection goes to the database that a `USE` chose,
+    /// when the session's connection knows it for certain, and runs the
+    /// session's `SET NAMES utf8mb4`. Anything else that it reads differently
+    /// refuses the plan, since a name can mean another table there. Throws
+    /// `SidePlanRefused` then, and `PlanRefusedOnSessionState` as `capture`
+    /// does.
     public func captureForAssistant(
         _ steps: PlanSteps, on session: Session, authorization: WriteAuthorization? = nil
     ) async throws -> RawPlan {
@@ -120,9 +125,9 @@ public struct PlanRouter: Sendable {
             return try await capture(steps, on: session, authorization: authorization)
         }
         do {
+            let (place, surroundings) = try assistantPlace(for: steps, on: session)
             return try await capture(
-                steps, on: session, at: assistantPlace(for: steps, on: session), timeout: Self.timeout,
-                authorization: authorization
+                steps, on: session, at: place, in: surroundings, timeout: Self.timeout, authorization: authorization
             )
         } catch {
             throw Self.asRefusal(error)
@@ -138,8 +143,30 @@ public struct PlanRouter: Sendable {
         return false
     }
 
-    private func assistantPlace(for steps: PlanSteps, on session: Session) throws -> SidePlace {
-        try sidePlace(for: steps, on: session, mindingSettings: true, mindingTransaction: false)
+    private func assistantPlace(for steps: PlanSteps, on session: Session) throws -> (SidePlace, Surroundings) {
+        let surroundings = try surroundings(of: session)
+        let place = try sidePlace(
+            for: steps, on: session, mindingSettings: true, mindingTransaction: false, following: surroundings
+        )
+        return (place, surroundings ?? Surroundings())
+    }
+
+    /// What another connection has to take over to read a statement as the
+    /// session does, on MySQL and MariaDB. Nil on the other engines. Throws
+    /// when the session holds more than that.
+    private func surroundings(of session: Session) throws -> Surroundings? {
+        guard session.config.driver == .mysql else { return nil }
+        guard !tracker.holdsMoreThanItsDatabase(sessionID: session.id),
+              !tracker.hasChangedOtherSettings(sessionID: session.id)
+        else { throw SidePlanRefused.sessionState }
+        var surroundings = Surroundings(names: tracker.names(sessionID: session.id))
+        if tracker.state(for: session.id).hasSessionLocalState {
+            guard let database = (session.connection as? any CurrentDatabaseAnnouncing)?.announcedDatabase else {
+                throw SidePlanRefused.sessionState
+            }
+            surroundings.database = database
+        }
+        return surroundings
     }
 
     /// The plan of a statement that nobody asked for, made on a connection
@@ -189,7 +216,9 @@ public struct PlanRouter: Sendable {
     package func captureAside(
         of statement: String, rowLimit: Int?, mayMeasure: Bool, on session: Session
     ) async throws -> (plan: RawPlan, kind: PlanKind) {
-        let text = QueryService.applyAutoLimitIfNeeded(statement, dialect: session.dialect, limit: rowLimit)
+        let text = QueryService.applyAutoLimitIfNeeded(
+            statement, dialect: session.dialect, driver: session.config.driver, limit: rowLimit
+        )
         let estimate = try QueryService.planSteps(for: text, on: session)
         do {
             let place = try sidePlace(for: estimate, on: session, mindingSettings: true)
@@ -239,17 +268,19 @@ public struct PlanRouter: Sendable {
     /// `Self.timeout`). An error for which `neverAsked` is true means that no
     /// connection was there to send the request on.
     private func capture(
-        _ steps: PlanSteps, on session: Session, at place: SidePlace, timeout: Duration,
-        authorization: WriteAuthorization? = nil, isBackground: Bool = false
+        _ steps: PlanSteps, on session: Session, at place: SidePlace, in surroundings: Surroundings = Surroundings(),
+        timeout: Duration, authorization: WriteAuthorization? = nil, isBackground: Bool = false
     ) async throws -> RawPlan {
         switch place {
         case .readOnly:
             return try await captureReadOnly(
-                steps, on: session, timeout: timeout, authorization: authorization, isBackground: isBackground
+                steps, on: session, in: surroundings, timeout: timeout, authorization: authorization,
+                isBackground: isBackground
             )
         case .plain(let database):
             return try await plain.withLease(for: session) { connection in
-                try await QueryService.capturePlan(
+                try await Self.bring(connection, to: surroundings)
+                return try await QueryService.capturePlan(
                     steps, of: session, onSide: connection, database: database, authorization: authorization,
                     isBackground: isBackground
                 )
@@ -257,11 +288,29 @@ public struct PlanRouter: Sendable {
         }
     }
 
+    /// Prepares a connection of `PlanConnections`, which one plan has to
+    /// itself. It stays in the last session database it was brought to: once
+    /// a session has changed its database, each of its plans names one.
+    private static func bring(_ connection: any DriverConnection, to surroundings: Surroundings) async throws {
+        do {
+            if let database = surroundings.database,
+               (connection as? any CurrentDatabaseAnnouncing)?.announcedDatabase != database {
+                try await connection.setDatabase(database)
+            }
+            if let names = surroundings.names { for try await _ in connection.execute(names) {} }
+            try Task.checkCancellation()
+        } catch {
+            throw error.isCancellation ? error : PlanConnectionUnavailable(reason: error)
+        }
+    }
+
     private func captureReadOnly(
-        _ steps: PlanSteps, on session: Session, timeout: Duration, authorization: WriteAuthorization?,
-        isBackground: Bool
+        _ steps: PlanSteps, on session: Session, in surroundings: Surroundings, timeout: Duration,
+        authorization: WriteAuthorization?, isBackground: Bool
     ) async throws -> RawPlan {
-        let lease = try await readOnly.lease(for: session)
+        var surroundings = surroundings
+        if surroundings.database == session.config.database { surroundings.database = nil }
+        let lease = try await readOnly.lease(for: session, in: surroundings)
         do {
             try Task.checkCancellation()
             let plan = try await QueryService.capturePlan(
@@ -309,17 +358,22 @@ public struct PlanRouter: Sendable {
     /// whose changed settings can change the plan. Without
     /// `mindingTransaction`, an open transaction or autocommit off alone
     /// refuses nothing; SQL Server's session is not asked in one either way.
-    func sidePlace(
-        for steps: PlanSteps, on session: Session, mindingSettings: Bool, mindingTransaction: Bool = true
+    /// With `following` the other connection takes that over from the
+    /// session, which holds nothing more (`surroundings(of:)`).
+    private func sidePlace(
+        for steps: PlanSteps, on session: Session, mindingSettings: Bool, mindingTransaction: Bool = true,
+        following surroundings: Surroundings? = nil
     ) throws -> SidePlace {
         if steps.switchesSession { return try sidePlaceOfSwitching(session, mindingSettings: mindingSettings) }
-        let state = tracker.state(for: session.id)
-        if mindingTransaction ? state.isHiddenFromOtherConnections : state.hasSessionLocalState {
-            throw SidePlanRefused.sessionState
+        if surroundings == nil {
+            let state = tracker.state(for: session.id)
+            if mindingTransaction ? state.isHiddenFromOtherConnections : state.hasSessionLocalState {
+                throw SidePlanRefused.sessionState
+            }
+            if mindingSettings, tracker.hasChangedSettings(sessionID: session.id) { throw SidePlanRefused.sessionState }
         }
-        if mindingSettings, tracker.hasChangedSettings(sessionID: session.id) { throw SidePlanRefused.sessionState }
         let driver = session.config.driver
-        if let database = session.requiredDatabase, database != session.config.database {
+        if let database = session.requiredDatabase, database != surroundings?.database ?? session.config.database {
             throw SidePlanRefused.noConnection
         }
         if driver == .sqlite, Self.isPrivateDatabase(session.config.filePath) { throw SidePlanRefused.noConnection }

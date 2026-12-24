@@ -194,7 +194,7 @@ struct DynamoDBBulkIntrospectionTests {
             _ = try await introspector.tableDetails(refs(names))
             Issue.record("a table that stays throttled must fail the batch")
         } catch let error as DriverError {
-            guard case .queryFailed(let message, _) = error else {
+            guard case .queryFailed(let message, _, _) = error else {
                 Issue.record("unexpected driver error \(error)")
                 return
             }
@@ -217,7 +217,7 @@ struct DynamoDBBulkIntrospectionTests {
             _ = try await introspector.tableDetails(refs(names))
             Issue.record("an access error must fail the batch")
         } catch let error as DriverError {
-            guard case .queryFailed(let message, _) = error else {
+            guard case .queryFailed(let message, _, _) = error else {
                 Issue.record("unexpected driver error \(error)")
                 return
             }

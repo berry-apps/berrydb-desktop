@@ -105,15 +105,17 @@ public final class MySQLStatementStubServer: Sendable {
 
     /// With `refusesPrepare` every prepare fails with error 1295, as for a
     /// statement the prepared-statement protocol does not support.
-    /// `maxAllowedPacket` is only what the server says when asked.
+    /// `maxAllowedPacket` and `version` are only what the server says when
+    /// asked.
     public init(
-        refusesPrepare: Bool = false, manyRows: Int = 0, maxAllowedPacket: Int = 64 << 20
+        refusesPrepare: Bool = false, manyRows: Int = 0, maxAllowedPacket: Int = 64 << 20,
+        version: String = "8.4.13"
     ) async throws {
         // One loop for every connection, so the model needs no lock.
         let loop = MultiThreadedEventLoopGroup.singleton.next()
         let model = StubModel(
             loop: loop, refusesPrepare: refusesPrepare, manyRows: manyRows,
-            maxAllowedPacket: maxAllowedPacket)
+            maxAllowedPacket: maxAllowedPacket, version: version)
         self.model = model
         channel = try await ServerBootstrap(group: loop)
             .childChannelInitializer { channel in
@@ -180,6 +182,7 @@ private final class StubModel: @unchecked Sendable {
     let refusesPrepare: Bool
     let manyRows: Int
     let maxAllowedPacket: Int
+    let version: String
     var observed = MySQLStatementStubServer.Observed()
     var loginsToRefuse = 0
     private var draining = false
@@ -187,11 +190,12 @@ private final class StubModel: @unchecked Sendable {
     private var sessions: [Int: StubSession] = [:]
     private var lastID = 0
 
-    init(loop: EventLoop, refusesPrepare: Bool, manyRows: Int, maxAllowedPacket: Int) {
+    init(loop: EventLoop, refusesPrepare: Bool, manyRows: Int, maxAllowedPacket: Int, version: String) {
         self.loop = loop
         self.refusesPrepare = refusesPrepare
         self.manyRows = manyRows
         self.maxAllowedPacket = maxAllowedPacket
+        self.version = version
     }
 
     func open(_ session: StubSession) -> Int {
@@ -428,7 +432,7 @@ private final class StubSession: ChannelInboundHandler {
         } else if sql == "SELECT DATABASE()" {
             model.reach(.currentDatabase) { [self] in send(Self.row("berry")) }
         } else if sql == "SELECT VERSION()" {
-            send(Self.row("8.4.13"))
+            send(Self.row(model.version))
         } else if sql == "SELECT @@max_allowed_packet" {
             send(Self.row(String(model.maxAllowedPacket)))
         } else if ["SET ", "START ", "COMMIT", "ROLLBACK"].contains(where: sql.hasPrefix) {

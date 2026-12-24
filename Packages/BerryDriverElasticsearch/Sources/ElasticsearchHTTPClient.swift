@@ -178,6 +178,8 @@ struct ElasticsearchHTTPClient: Sendable {
         typealias Index = Int
 
         let hits: [[String: Any]]
+        /// More documents match after these.
+        let hasMore: Bool
         let missing: MissingResults?
 
         var startIndex: Int { hits.startIndex }
@@ -190,8 +192,10 @@ struct ElasticsearchHTTPClient: Sendable {
         let req = try request(method: "POST", path: "\(index)/_search", jsonBody: body)
         let json = try await send(req, .reads)
         let hitsWrapper = json["hits"] as? [String: Any]
+        let hits = (hitsWrapper?["hits"] as? [[String: Any]]) ?? []
         return ElasticsearchSearchResults(
-            hits: (hitsWrapper?["hits"] as? [[String: Any]]) ?? [],
+            hits: hits,
+            hasMore: !hits.isEmpty && ElasticsearchWire.matchesMore(than: from + hits.count, inSearchJSON: json) == true,
             missing: ElasticsearchWire.missingResults(fromSearchJSON: json)
         )
     }
@@ -225,7 +229,10 @@ struct ElasticsearchHTTPClient: Sendable {
 
         let missing = ElasticsearchWire.missingResults(fromSearchJSON: json)
 
-        guard hits.count >= size, let lastSort = hits.last.flatMap(ElasticsearchWire.sortValues(fromHitJSON:)) else {
+        // The count is of the whole scroll, so it tells only on the first page
+        // that nothing follows.
+        let isWhole = pageToken == nil && ElasticsearchWire.matchesMore(than: hits.count, inSearchJSON: json) == false
+        guard hits.count >= size, !isWhole, let lastSort = hits.last.flatMap(ElasticsearchWire.sortValues(fromHitJSON:)) else {
             await closePIT(pitID)
             return ElasticsearchScrollPage(hits: hits, nextPageToken: nil, missing: missing)
         }

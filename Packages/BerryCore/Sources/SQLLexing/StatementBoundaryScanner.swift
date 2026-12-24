@@ -355,6 +355,9 @@ struct StatementBoundaryScanner {
             // `DECLARE c CURSOR FOR SELECT … FOR UPDATE`
             // (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/declare-cursor-transact-sql).
             if word == "UPDATE", previous == "FOR" { return .continuation }
+            // `a INNER MERGE JOIN b`
+            // (https://learn.microsoft.com/en-us/sql/t-sql/queries/hints-transact-sql-join).
+            if word == "MERGE", next == "JOIN" { return .continuation }
         } else if let decision = otherEngineContinuation(word, at: position, in: open) {
             return decision
         }

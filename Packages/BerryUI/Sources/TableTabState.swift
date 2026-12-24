@@ -11,6 +11,7 @@ import Observation
 public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     public let object: SchemaObject
     public let buffer = ResultBuffer()
+    var isRowInspectorOpen = false
 
     public var pkColumns: [String] { staging.pkColumns }
  /// Foreign keys of this table — drives the grid's "jump to

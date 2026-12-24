@@ -47,6 +47,17 @@ enum ElasticsearchWire {
         return json["timed_out"] as? Bool == true ? .timedOut : nil
     }
 
+    /// Whether more documents match a search than its first `count`. By
+    /// default the server counts to 10,000 and says when it stopped there
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-search,
+    /// `track_total_hits`). Nil for an answer without a count.
+    static func matchesMore(than count: Int, inSearchJSON json: [String: Any]) -> Bool? {
+        guard let total = (json["hits"] as? [String: Any])?["total"] as? [String: Any],
+              let value = (total["value"] as? NSNumber)?.intValue
+        else { return nil }
+        return value > count || total["relation"] as? String == "gte"
+    }
+
     /// `query.jsonObject` as an ES Query DSL body — `.null`/empty means "match
     /// everything", same empty-means-match-all convention as `.mongoFind`'s
     /// filter (unlike Qdrant's `filter: BerryDocument?`, this case's `query`

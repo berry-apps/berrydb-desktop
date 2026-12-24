@@ -145,7 +145,7 @@ public struct DynamoDBIntrospector: Introspector {
     /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Programming.Errors.html).
     private static func isMissingTable(_ error: Error) -> Bool {
         guard let driverError = error as? DriverError,
-              case .queryFailed(let message, _) = driverError
+              case .queryFailed(let message, _, _) = driverError
         else { return false }
         return message.hasPrefix("ResourceNotFoundException:")
     }
@@ -158,7 +158,7 @@ public struct DynamoDBIntrospector: Introspector {
     /// because a proxy in front of the endpoint may answer with it instead.
     private static func isThrottled(_ error: Error) -> Bool {
         guard let driverError = error as? DriverError,
-              case .queryFailed(let message, let code) = driverError
+              case .queryFailed(let message, let code, _) = driverError
         else { return false }
         return code == 429
             || message.hasPrefix("ProvisionedThroughputExceededException:")

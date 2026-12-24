@@ -82,7 +82,8 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
         let started = clock.now
         let db = handle.db
 
-        var remaining: UnsafePointer<CChar>? = (sql as NSString).utf8String
+        let text = (sql as NSString).utf8String
+        var remaining = text
         // Run each statement in the SQL string in turn (split via the tail pointer).
         while let cursor = remaining, cursor.pointee != 0 {
             var stmt: OpaquePointer?
@@ -91,7 +92,7 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
             remaining = tail
 
             guard rc == SQLITE_OK else {
-                continuation.finish(throwing: currentError(db))
+                continuation.finish(throwing: currentError(db, compiling: strlen(cursor), at: text.map { cursor - $0 } ?? 0))
                 return
             }
             guard let stmt else { continue }   // whitespace/comment
@@ -177,11 +178,25 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
     }
 
     /// SQLITE_INTERRUPT → `.cancelled` so the conformance suite can classify it.
-    private func currentError(_ db: OpaquePointer) -> DriverError {
+    /// `length` bytes did not compile, `offset` bytes into the text given.
+    private func currentError(_ db: OpaquePointer, compiling length: Int? = nil, at offset: Int = 0) -> DriverError {
         let code = sqlite3_errcode(db)
         let message = String(cString: sqlite3_errmsg(db))
         if code == SQLITE_INTERRUPT { return .cancelled }
-        return .queryFailed(message: message, code: code)
+        var fields = ServerErrorFields()
+        fields.code = SQLiteErrorName.name(ofExtendedCode: sqlite3_extended_errcode(db))
+        if let length { fields.place = Self.place(of: message, inTextOf: length, at: offset, db) }
+        return .queryFailed(message: message, code: code, fields: fields)
+    }
+
+    /// SQLite knows the place of most errors in a text it could not compile,
+    /// but not of a missing table or of a column that is only written to
+    /// (https://www.sqlite.org/c3ref/errcode.html). Those it names.
+    private static func place(of message: String, inTextOf length: Int, at offset: Int, _ db: OpaquePointer) -> ErrorPlace? {
+        let found = sqlite3_error_offset(db)
+        if found >= 0 { return .utf8(offset + Int(found)) }
+        if message == "incomplete input" { return .utf8(offset + length) }
+        return ErrorPlace(sqliteMessage: message)
     }
 
     // MARK: - Control
@@ -312,7 +327,7 @@ extension SQLiteConnection: ReadOnlyExecuting {
         let (stmt, hasMore, rc) = Self.compileWithCurrentSchema(sql, in: db)
         defer { sqlite3_finalize(stmt) }
         guard rc == SQLITE_OK else {
-            continuation.finish(throwing: currentError(db))
+            continuation.finish(throwing: currentError(db, compiling: sql.utf8.count))
             return
         }
         guard !hasMore else {

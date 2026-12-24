@@ -30,6 +30,9 @@ public enum PartialFile {
         let partial = folder.appendingPathComponent(".\(UUID().uuidString).partial")
         defer { try? files.removeItem(at: partial) }
         let result = try await body(partial)
+        // A stream that is read in a cancelled task ends early without an
+        // error, so the part can look complete.
+        try Task.checkCancellation()
         if files.fileExists(atPath: url.path) {
             _ = try files.replaceItemAt(url, withItemAt: partial)
         } else {

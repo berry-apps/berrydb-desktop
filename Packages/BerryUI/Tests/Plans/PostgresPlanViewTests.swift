@@ -345,19 +345,19 @@ struct PostgresPlanViewTests {
     }
 
     @Test func aFailureSaysWhatCanBeDone() {
-        func title(_ statement: String, _ message: String) -> String {
+        func title(_ statement: String, _ message: String) -> String? {
             PlanResult(statement: statement, session: session()).failureTitle(for: message)
         }
         let unbound = "bind message supplies 0 parameters, but prepared statement \"\" requires 1"
-        #expect(title("SELECT $1", unbound).hasPrefix("This statement has parameters such as $1."))
-        #expect(title("SELECT $1", "Connection lost: reset by peer") == "No plan")
-        #expect(title("SELECT 1", unbound) == "No plan")
-        #expect(title("explain SELECT 1", "syntax error at or near \"explain\"").hasPrefix("This text already starts with EXPLAIN."))
+        #expect(title("SELECT $1", unbound)?.hasPrefix("This statement has parameters such as $1.") == true)
+        #expect(title("SELECT $1", "Connection lost: reset by peer") == nil)
+        #expect(title("SELECT 1", unbound) == nil)
+        #expect(title("explain SELECT 1", "syntax error at or near \"explain\"")?.hasPrefix("This text already starts with EXPLAIN.") == true)
         for word in ["VACUUM", "SELCT"] {
-            #expect(title("\(word) a", "syntax error at or near \"\(word)\"").hasPrefix("Only statements such as SELECT"))
+            #expect(title("\(word) a", "syntax error at or near \"\(word)\"")?.hasPrefix("Only statements such as SELECT") == true)
         }
-        #expect(title("VACUUM", "Connection lost: reset by peer") == "No plan")
-        #expect(title("SELECT 1 FORM t", "syntax error at or near \"t\"") == "No plan")
+        #expect(title("VACUUM", "Connection lost: reset by peer") == nil)
+        #expect(title("SELECT 1 FORM t", "syntax error at or near \"t\"") == nil)
     }
 
     /// A document as PostgreSQL 16 and 19 send it for `DO INSTEAD NOTHING`.

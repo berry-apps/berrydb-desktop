@@ -15,7 +15,6 @@ struct CollectionTabView: View {
 
     @State private var viewerTarget: DocumentTarget?
     @State private var showInsertSheet = false
-    @State private var writeError: String?
 
  /// Label mode for the exec cluster — shared app-wide setting,
     /// matches `EditorTabView`/`MongoShellTabView`'s toolbar.
@@ -94,42 +93,20 @@ struct CollectionTabView: View {
         } else {
             DocumentGridView(
                 buffer: state.buffer,
-                onViewDocument: { row in
-                    guard row < state.buffer.items.count else { return }
-                    let doc = state.buffer.items[row]
+                onViewDocument: { document in
                     viewerTarget = DocumentTarget(
-                        id: CollectionTabState.id(of: doc, kind: state.kind),
-                        document: doc,
-                        editable: canWrite
+                        id: CollectionTabState.id(of: document, kind: state.kind), document: document, editable: canWrite
                     )
                 },
-                onDeleteRows: { rows in
-                    // The write model carries one id per `.delete`, so the
-                    // selected rows become one change each, approved
-                    // together: one confirmation for the selection, not one
-                    // per row.
-                    Task {
-                        let deletes = rows.sorted(by: >).filter { $0 < state.buffer.items.count }.map { row in
-                            DataSourceChangeSet.delete(
-                                collection: state.ref.name,
-                                id: CollectionTabState.id(of: state.buffer.items[row], kind: state.kind)
-                            )
-                        }
-                        guard !deletes.isEmpty else { return }
-                        if case .failed(let message) = await onWrite(deletes).outcome {
-                            writeError = message
-                        } else {
-                            writeError = nil
-                        }
-                        state.run()
-                    }
-                }
+                onDelete: { documents in Task { await state.delete(documents, write: onWrite) } }
             )
         }
     }
 
     private var statusBar: some View {
-        DataSourceStatusBar(buffer: state.buffer, showsProductionBadge: isProduction, writeError: writeError)
+        DataSourceStatusBar(
+            buffer: state.buffer, showsProductionBadge: isProduction, writeError: state.writeError, isBrowsing: true
+        )
     }
 }
 

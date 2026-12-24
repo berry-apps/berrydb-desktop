@@ -412,7 +412,7 @@ struct ImportSQLSheetTests {
 
         var called = false
         let dummyURL = URL(fileURLWithPath: "/tmp/dummy.sql")
-        let sheet = ImportSQLSheet(session: session, initialFileURL: dummyURL, onDismiss: {}, onSuccess: { called = true })
+        let sheet = ImportSQLSheet(session: session, running: RunningWorkList(), initialFileURL: dummyURL, onDismiss: {}, onSuccess: { called = true })
         sheet.onSuccess?()
         #expect(called == true)
     }

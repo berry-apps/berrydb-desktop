@@ -271,7 +271,7 @@ struct DynamoDBConformanceTests {
         do {
             try await body()
             return nil
-        } catch DriverError.queryFailed(let message, _) {
+        } catch DriverError.queryFailed(let message, _, _) {
             return String(message.prefix { $0 != ":" })
         } catch {
             return "\(error)"

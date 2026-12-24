@@ -124,6 +124,8 @@ struct SQLSecretRedactorTests {
             "SET PASSWORD FOR 'a'@'%' = PASSWORD('x') REPLACE \"y\" /* c */ -- d",
             "CREATE USER a IDENTIFIED WITH `p` BY _utf8mb4'mật khẩu', b IDENTIFIED BY U&\"x\"",
             "CREATE LOGIN a WITH PASSWORD = 0x02AB HASHED; UPDATE t SET password = f(g('x'))",
+            "SELECT dblink('host=db password=''x'''), 'a://b:x@c' /* PASSWORD 'x' */ -- ;pwd = x",
+            "SELECT 'a' PASSWORD 'x';pwd=y, $$password=z$$, $p$ Pwd=q",
         ]
         for statement in statements {
             for length in 0...statement.count {
@@ -175,7 +177,10 @@ struct SQLSecretRedactorTests {
             ("SELECT * FROM users WHERE name = 'ann' AND password IS NOT NULL", .postgres),
             ("INSERT INTO users (name, password) VALUES ('ann', 'x')", .mysql),
             ("SELECT 'IDENTIFIED BY ''hunter2''', note FROM t", .mysql),
-            ("SELECT 1 -- PASSWORD 'hunter2'", .postgres),
+            ("SELECT 1 -- the password of 'ann' is old", .postgres),
+            ("SELECT secret, pwd FROM users WHERE secret = 'x' AND pwd = 'y'", .sqlserver),
+            ("SELECT * FROM log WHERE line LIKE '%password=x%' OR line = 'reset the password = now'", .postgres),
+            ("SELECT 'https://db.example/reset?user=a@b', 'password'", .postgres),
             ("SELECT password AS \"Password\" FROM t", .postgres),
             ("SELECT * FROM users WHERE password IN ('x') OR lower(name) = 'ann'", .postgres),
             ("SELECT identified, kind AS 'flag' FROM t", .mysql),
@@ -189,6 +194,39 @@ struct SQLSecretRedactorTests {
         // Only the literal after the word is a password.
         #expect(redact("UPDATE users SET name = 'ann', password = 'hunter2' WHERE id = 1", .postgres)
             == "UPDATE users SET name = 'ann', password = '\(mask)' WHERE id = 1")
+    }
+
+    @Test(arguments: [
+        ("SELCT 1; -- ALTER ROLE ann PASSWORD '‹hunter2›'", .postgres),
+        ("/* ALTER LOGIN a WITH PASSWORD = N'‹hunter2›' */ SELECT 'x' -- don't", .sqlserver),
+        ("SELECT 1 # SET PASSWORD = '‹hunter2›'\n, 2", .mysql),
+        ("SELECT 1 -- CONNECTION 'host=db password=‹hunter2›'", .postgres),
+        ("SELECT 1 -- Server=db;Pwd=‹hunter2›", .sqlserver),
+        ("CREATE SUBSCRIPTION s CONNECTION 'host=db password=‹hunter2 dbname=x›' PUBLICATION p", .postgres),
+        ("CREATE SUBSCRIPTION s CONNECTION 'host=db password = ‹''hunter 2''›' PUBLICATION p", .postgres),
+        ("CREATE SUBSCRIPTION s CONNECTION $$host=db password=‹hunter2›$$ PUBLICATION p", .postgres),
+        ("CREATE SUBSCRIPTION s CONNECTION 'postgresql://ann:‹hunter2›@db/x' PUBLICATION p", .postgres),
+        ("SELECT * FROM dblink('\n password=‹hunter2›', 'SELECT 1') AS t (a int)", .postgres),
+        ("DO $$ BEGIN PERFORM dblink_connect('host=db password=‹hunter2›'); END $$", .postgres),
+        ("SELECT 'a\\', dblink('host=db password=‹hunter2›')", nil),
+        ("SELECT * FROM OPENROWSET('MSOLEDBSQL', 'Server=db;UID=sa;Pwd=‹{hunter;2}›', 'SELECT 1')", .sqlserver),
+        ("SELECT * FROM OPENDATASOURCE('MSOLEDBSQL', 'Data Source=db;User ID=sa;Password=‹hunter2›').x.dbo.t", .sqlserver),
+        ("CREATE CREDENTIAL c WITH IDENTITY = 'ann', SECRET = '‹hunter2›'", .sqlserver),
+        ("ALTER DATABASE SCOPED CREDENTIAL c WITH IDENTITY = 'ann', SECRET = N'‹hunter2›'", .sqlserver),
+        ("EXEC sp_addlinkedsrvlogin @rmtsrvname = 'db', @rmtuser = 'sa', @rmtpassword = N'‹hunter2›'", .sqlserver),
+        ("EXEC sp_addlinkedserver @server = 'db', @provstr = 'Server=db;Pwd=‹hunter2›'", .sqlserver),
+        ("EXEC ('EXEC sp_addlogin @loginame = ''ann'', @passwd = ''‹hunter2›''')", .sqlserver),
+    ] as [(String, DriverID?)])
+    func masksEveryFormOfASecret(marked: String, driver: DriverID?) throws {
+        let sql = marked.filter { !"‹›".contains($0) }
+        let open = try #require(marked.firstIndex(of: "‹")), close = try #require(marked.firstIndex(of: "›"))
+        let expected = "\(marked[..<open])\(mask)\(marked[marked.index(after: close)...])"
+        #expect(redact(sql, driver) == expected)
+        #expect(!redact(sql, nil).contains("hunter"))
+        #expect(redact(redact(sql, driver), driver) == expected)
+        // The write prompt shows the text from the first token to the last.
+        #expect(DangerGuard.classify(sql, driver: driver).allSatisfy { !$0.display.contains("hunter") })
+        #expect(SQLSecretRedactor.showsPassword(in: NSRange(sql.startIndex..., in: sql), of: sql, driver: driver))
     }
 
     @Test func redactingTwiceChangesNothingMore() {

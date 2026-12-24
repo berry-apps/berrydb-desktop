@@ -38,8 +38,8 @@ public struct DataGridView: NSViewRepresentable {
     var sortedBy: (column: String, ascending: Bool)?
  /// Column-header sort: (columnName, ascending).
     var onSort: ((String, Bool) -> Void)?
- /// Cell viewer, opened from the context menu.
-    var onViewCell: ((Int, Int) -> Void)?
+    /// Cell viewer, opened from the context menu on the value the cell shows.
+    var onViewCell: ((CellTarget) -> Void)?
     var onViewRow: ((Int) -> Void)?
     var onSelectRow: ((Int?) -> Void)?
     /// By column name. When there is one, the last column takes the rest of
@@ -71,7 +71,7 @@ public struct DataGridView: NSViewRepresentable {
         appendedRowCount: Int = 0,
         sortedBy: (column: String, ascending: Bool)? = nil,
         onSort: ((String, Bool) -> Void)? = nil,
-        onViewCell: ((Int, Int) -> Void)? = nil,
+        onViewCell: ((CellTarget) -> Void)? = nil,
         foreignKeyTarget: ((Int) -> String?)? = nil,
         onJumpToReference: ((Int, Int) -> Void)? = nil
     ) {
@@ -93,6 +93,10 @@ public struct DataGridView: NSViewRepresentable {
         self.onViewCell = onViewCell
         self.foreignKeyTarget = foreignKeyTarget
         self.onJumpToReference = onJumpToReference
+    }
+
+    func cellTarget(row: Int, column: Int) -> CellTarget? {
+        CellTarget.from(buffer: buffer, row: row, column: column, overlayValue: overlay?(row, column))
     }
 
     func inspectingRows(isOpen: Binding<Bool>) -> some View {
@@ -461,7 +465,8 @@ extension DataGridView.Coordinator: NSMenuDelegate {
 
     @objc private func viewCellAction() {
         guard let tableView, tableView.clickedRow >= 0, tableView.clickedColumn >= 0 else { return }
-        parent?.onViewCell?(tableView.clickedRow, tableView.clickedColumn)
+        guard let target = parent?.cellTarget(row: tableView.clickedRow, column: tableView.clickedColumn) else { return }
+        parent?.onViewCell?(target)
     }
 
     @objc private func jumpToReferenceAction() {

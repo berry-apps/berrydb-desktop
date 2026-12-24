@@ -1,5 +1,6 @@
 @testable import BerryCore
 import BerryDriverKit
+import BerryDriverMySQL
 import BerryDriverPostgres
 import BerryDriverTestKit
 import BerryStore
@@ -110,6 +111,32 @@ struct WorkspaceCSVImportTests {
         #expect(vm.transaction.isActive)
     }
 
+    /// The rows that the refused statement stored are to be seen, although
+    /// none is known to be there.
+    @Test func anOpenTableIsReadAgainWhenRowsMayHaveStayed() async throws {
+        let myISAM = TableStats(
+            estimatedRowCount: 0, sizeBytes: 0, engine: "MyISAM", engineSupportsTransactions: false, comment: nil
+        )
+        let connection = RecordedConnection(
+            matching: .contains, replies: [.noTransactionIsOpen(.mysql), .fails(Self.value, with: Self.duplicate)],
+            tableStats: myISAM
+        )
+        let vm = try WorkspaceViewModel(storePath: NSTemporaryDirectory() + "berry-csv-\(UUID().uuidString).sqlite")
+        let session = Session(
+            id: UUID(), profileID: UUID(), isProduction: false, config: ConnectionConfig(driver: .mysql, name: "Shop"),
+            connection: connection, capabilities: Capabilities(transactions: true), dialect: MySQLDialect(),
+            driverDisplayName: "MySQL", tunnel: nil, recordHistory: false
+        )
+        vm.session = session
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        vm.openTab(.table(TableTabState(object: SchemaObject(kind: .table, name: "people", database: "public"))))
+
+        let outcome = await importTwoRows(vm, presenter: nil)
+
+        #expect(outcome.kind == .failed)
+        try await until { connection.statements.contains { $0.hasPrefix("SELECT * FROM") } }
+    }
+
     @Test func logEntryTellsWhatStaysInTheTable() {
         func entry(_ outcome: Result<CSVImporter.Result, any Error>, isUncommitted: Bool = false) -> String {
             let text = WorkspaceViewModel.importLogEntry(
@@ -125,12 +152,21 @@ struct WorkspaceCSVImportTests {
 
         #expect(entry(.success(.init(insertedRows: 300, failure: nil)), isUncommitted: true)
             == "rows imported: 300 (not committed yet)")
+        // A ROLLBACK does not take these out of the table.
+        #expect(entry(.success(.init(insertedRows: 300, failure: nil, mayOutliveRollback: true)), isUncommitted: true)
+            == "rows imported: 300")
         #expect(entry(.success(.init(insertedRows: 100, failure: batch)))
             == "failed between lines 102 and 201, rows imported: 100")
+        let partway = CSVImporter.Failure(
+            line: 102, lastLine: 201, message: Self.value, cause: .failedPartway(maximum: 99)
+        )
+        #expect(entry(.success(.init(insertedRows: 100, failure: partway)))
+            == "failed between lines 102 and 201, rows imported: 100 to 199")
+        #expect(!entry(.success(.init(insertedRows: 100, failure: partway)), isUncommitted: true).contains("not committed"))
         let unknown = CSVImporter.Failure(line: nil, message: Self.value, cause: .unanswered)
-        #expect(entry(.success(.init(insertedRows: 0, failure: unknown))) == "no answer, rows imported: unknown")
+        #expect(entry(.success(.init(insertedRows: 0, failure: unknown))) == "result unknown, rows imported: unknown")
         let sent = CSVImporter.Failure(line: 102, message: Self.value, cause: .unanswered)
-        #expect(entry(.success(.init(insertedRows: 100, failure: sent))) == "no answer at line 102, rows imported: 100")
+        #expect(entry(.success(.init(insertedRows: 100, failure: sent))) == "result unknown at line 102, rows imported: 100")
         let stopped = CSVImporter.Failure(line: nil, message: Self.value, cause: .stopped)
         #expect(entry(.success(.init(insertedRows: 100, failure: stopped))) == "stopped, rows imported: 100")
         #expect(entry(.failure(Self.duplicate), isUncommitted: true) == "failed, rows imported: 0")

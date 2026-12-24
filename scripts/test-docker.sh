@@ -108,6 +108,7 @@ Backup round trip
 Client tools sign in with a password read from a file
 CSV file into DynamoDB
 CSV file into libSQL
+CSV file into MySQL and MariaDB
 Diagram loading on libSQL
 Diagram loading on MySQL and MariaDB
 Diagram loading on Postgres
@@ -122,6 +123,9 @@ Editor routines on MySQL
 Editor routines on SQL Server
 Elasticsearch driver conformance
 Elasticsearch family smoke
+Errors of MySQL and MariaDB in an editor tab
+Errors of PostgreSQL in an editor tab
+Errors of SQL Server in an editor tab
 Explain side effects on MySQL
 Explain side effects on Postgres
 Harvest on Postgres
@@ -187,7 +191,11 @@ Process monitor on SQL Server
 Qdrant driver conformance
 Qdrant family smoke
 Query plans on servers with EXPLAIN
+Quitting during a statement
 Redis driver conformance
+Row limit on MySQL
+Row limit on Postgres
+Row limit on SQL Server
 RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
 SQL Server app transactions

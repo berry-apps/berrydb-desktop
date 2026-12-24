@@ -407,7 +407,7 @@ struct ProcessMonitorSQLServerTests {
 
     private static func readALockedTable(_ config: ConnectionConfig) async throws {
         let table = TableRef(database: "dbo", name: "held")
-        let manager = ConnectionManager(), catalog = MetadataConnections()
+        let manager = ConnectionManager(), catalog = MetadataConnections(), monitor = MetadataConnections(purpose: .monitor)
         let session = try await manager.open(config)
         let holder = try await SQLServerDriver().connect(config)
         var failure: (any Error)?
@@ -422,6 +422,17 @@ struct ProcessMonitorSQLServerTests {
                 try await Task.sleep(nanoseconds: 40_000_000_000)
                 _ = try await ProcessMonitorScenario.rows(holder.execute("ROLLBACK"))
             }
+            // The session list meets the lock at the same time, through a
+            // list of its own that reads the held table.
+            let watched = Session(
+                id: UUID(), profileID: nil, isProduction: false, config: config, connection: session.connection,
+                capabilities: session.capabilities, dialect: TestSQLDialect(processList: "SELECT id FROM dbo.held"),
+                driverDisplayName: "SQL Server", tunnel: nil, recordHistory: false
+            )
+            async let listed: DriverError? = {
+                do { _ = try await ServerActivityMonitor(connections: monitor).listing(for: watched) } catch { return error as? DriverError }
+                return nil
+            }()
             let started = ContinuousClock.now
             var refusal: (any Error)?
             do {
@@ -432,6 +443,7 @@ struct ProcessMonitorSQLServerTests {
                 refusal = error
             }
             let waited = ContinuousClock.now - started
+            let unlisted = await listed
             release.cancel()
             _ = await release.result
 
@@ -439,6 +451,7 @@ struct ProcessMonitorSQLServerTests {
             // The message of error 1222 on a login whose language is English.
             #expect(error.localizedDescription.contains("Lock request time out period exceeded"), "\(error)")
             #expect(waited > .seconds(14) && waited < .seconds(35), "\(waited)")
+            #expect(unlisted?.localizedDescription.contains("Lock request time out period exceeded") == true, "\(String(describing: unlisted))")
 
             // The next pass opens another connection and reads the table.
             _ = try await ProcessMonitorScenario.rows(holder.execute("ROLLBACK"))
@@ -450,6 +463,7 @@ struct ProcessMonitorSQLServerTests {
         }
         await holder.close()
         await catalog.closeAll()
+        await monitor.closeAll()
         await manager.close(session.id)
         if let failure { throw failure }
     }

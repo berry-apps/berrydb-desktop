@@ -13,6 +13,9 @@ public final class LoopbackHTTPStub: @unchecked Sendable {
         public let connection: Int
         /// Its place among the requests of that connection, counted from 1.
         public let turn: Int
+        /// How many requests with the same line came before it, on any
+        /// connection: URLSession does not always use an open one again.
+        public let earlier: Int
 
         public var line: String { head.components(separatedBy: "\r\n")[0] }
     }
@@ -124,8 +127,12 @@ public final class LoopbackHTTPStub: @unchecked Sendable {
             while unread.count - end.upperBound < length { guard readMore() else { return } }
             let body = Data(unread[end.upperBound..<(end.upperBound + length)])
             unread = Data(unread[(end.upperBound + length)...])
-            let request = Request(head: head, body: body, connection: connection, turn: turn)
-            lock.withLock { received.append(request) }
+            let line = head.components(separatedBy: "\r\n")[0]
+            let request = lock.withLock {
+                let earlier = received.count { $0.line == line }
+                received.append(Request(head: head, body: body, connection: connection, turn: turn, earlier: earlier))
+                return received[received.count - 1]
+            }
             switch reply(request) {
             case .answer(let json, let status):
                 let response = "HTTP/1.1 \(status) Stub\r\nContent-Type: application/json\r\n"

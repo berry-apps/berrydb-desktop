@@ -1,8 +1,6 @@
 import AppKit
 import BerryDriverKit
 import BerryDriverSQLite
-import BerryLicense
-import BerryStore
 import SwiftUI
 import Testing
 
@@ -14,16 +12,6 @@ import Testing
 @MainActor
 @Suite("Focused pane", .serialized)
 struct PaneFocusTests {
-    /// Takes clicks as the window in front does.
-    private final class FrontWindow: NSWindow {
-        override var isKeyWindow: Bool { true }
-    }
-
-    private struct Panes: View {
-        let workspace: WorkspaceView
-        var body: some View { workspace.paneContainer }
-    }
-
     @MainActor
     private struct Desk {
         let vm: WorkspaceViewModel
@@ -110,19 +98,7 @@ struct PaneFocusTests {
         let group = try #require(vm.groups.first)
         vm.dropTab("\(group.id)::\(try #require(vm.activeTabID))", onto: group.id, zone: .right)
 
-        let url = try #require(URL(string: "https://example.invalid"))
-        let license = LicenseManager(client: LicenseClient(baseURL: url))
-        let ai = AIPanelController(license: license, backendURL: url, store: try BerryStore(path: ":memory:"))
-        let workspace = WorkspaceView(viewModel: vm, license: license, aiController: ai)
-        let window = FrontWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 1_200, height: 500), styleMask: [.titled], backing: .buffered, defer: false
-        )
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: Panes(workspace: workspace))
-        // A window that is not there gets no clicks. This one cannot be seen.
-        window.alphaValue = 0
-        window.setFrameOrigin(CGPoint(x: -20_000, y: -20_000))
-        window.orderBack(nil)
+        let (workspace, window) = try WorkspacePanes.open(vm)
         defer {
             window.orderOut(nil)
             window.contentView = nil

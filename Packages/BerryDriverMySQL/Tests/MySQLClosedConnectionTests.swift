@@ -54,6 +54,51 @@ struct MySQLClosedConnectionTests {
         #expect(detail.contains("errno: \(ETIMEDOUT)"), "\(detail)")
     }
 
+    /// A limit set on the server and a KILL by somebody else end a statement
+    /// with the numbers a cancel or the app's own limit does.
+    @Test(arguments: [1317, 3024, 1969] as [UInt16])
+    func onlyAStopFromHereIsACancel(number: UInt16) throws {
+        var payload = ByteBuffer(bytes: [0xFF])
+        payload.writeInteger(number, endianness: .little)
+        payload.writeString("#70100Query execution was interrupted")
+        var packet = MySQLPacket(payload: payload)
+        let error = MySQLError.server(try .decode(from: &packet, capabilities: .clientDefault))
+        guard case .cancelled = MySQLDriverConnection.mapError(error),
+              case .queryFailed(let message, _, _) = MySQLDriverConnection.mapError(error, isOwnStop: false) else {
+            Issue.record("mapped otherwise")
+            return
+        }
+        #expect(message.contains("Query execution was interrupted"))
+    }
+
+    /// A wait for a lock that ran out is a limit of the server; a deadlock is not.
+    @Test(arguments: [(1205, true), (1213, false)] as [(UInt16, Bool)])
+    func aLockWaitThatRanOutIsAStop(number: UInt16, isStop: Bool) throws {
+        var payload = ByteBuffer(bytes: [0xFF])
+        payload.writeInteger(number, endianness: .little)
+        payload.writeString("#HY000Try restarting transaction")
+        var packet = MySQLPacket(payload: payload)
+        let error = MySQLError.server(try .decode(from: &packet, capabilities: .clientDefault))
+        #expect(MySQLDriverConnection.mapError(error).isStopByServer == isStop)
+    }
+
+    /// MySQLNIO has kinds of its own for two errors and drops their numbers.
+    @Test(arguments: [
+        (MySQLError.duplicateEntry("Duplicate entry '7' for key 'PRIMARY'"), 1062, "23000", nil),
+        (.invalidSyntax("You have an error … near 'WHER name = 'x' LIMIT 1000' at line 12"), 1064, "42000",
+         .rest("WHER name = 'x' LIMIT 1000", line: 12)),
+        (.invalidSyntax("… near '' at line 1"), 1064, "42000", .rest("", line: 1)),
+        (.invalidSyntax("Query was empty"), 1064, "42000", nil),
+    ] as [(MySQLError, Int32, String, ErrorPlace?)])
+    func aFailureHasItsNumberAndPlace(error: MySQLError, number: Int32, state: String, place: ErrorPlace?) {
+        guard case .queryFailed(let message, let code, let fields?) = MySQLDriverConnection.mapError(error) else {
+            Issue.record("no fields")
+            return
+        }
+        #expect(!message.hasPrefix("MySQL error"))
+        #expect(code == number && fields.sqlState == state && fields.place == place)
+    }
+
     @Test func anErrorOfAnOpenConnectionIsAFailedStatement() {
         let errors: [any Error] = [
             MySQLError.invalidSyntax("near 'uncleanShutdown'"), MySQLError.duplicateEntry("closed"), MySQLError.protocolError,

@@ -776,6 +776,16 @@ struct HarvestCoordinatorTests {
         statementTimeout.tokenError = DriverError.queryFailed(message: "canceling statement due to statement timeout", code: nil)
         #expect(try await code(introspector: { _ in statementTimeout }) == .failed(.timeout))
 
+        // The number says it on a server that answers in another language,
+        // and the name of a table does not.
+        for (isStop, expected) in [(true, HarvestErrorCode.timeout), (false, .introspectionFailed)] {
+            var fields = ServerErrorFields()
+            (fields.isStop, fields.table) = (isStop, isStop ? nil : "session_timeouts")
+            let answered = ScriptedIntrospector()
+            answered.tokenError = DriverError.queryFailed(message: "refused", code: nil, fields: fields)
+            #expect(try await code(introspector: { _ in answered }) == .failed(expected))
+        }
+
         let httpTimeout = ScriptedIntrospector()
         httpTimeout.tokenError = URLError(.timedOut)
         #expect(try await code(introspector: { _ in httpTimeout }) == .failed(.timeout))

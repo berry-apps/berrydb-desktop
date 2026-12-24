@@ -258,6 +258,7 @@ public struct WorkspaceView: View {
             if let session = viewModel.session {
                 ImportSQLSheet(
                     session: session,
+                    running: viewModel.runningWork,
                     transaction: viewModel.transaction,
                     initialFileURL: importSQLInitialURL,
                     onDismiss: {
@@ -274,6 +275,7 @@ public struct WorkspaceView: View {
             RestoreDumpSheet(
                 session: viewModel.session,
                 dataSourceSession: viewModel.dataSourceSession,
+                running: viewModel.runningWork,
                 onDismiss: { showRestoreDumpSheet = false },
                 onSuccess: {
                     viewModel.refreshSchema(harvestReason: .ownDDL)
@@ -1912,7 +1914,9 @@ public struct WorkspaceView: View {
                 // has no separate "drop vs. clear" pair of its own commands.
                 Button(L("Truncate Collection…"), role: .destructive) {
                     Task {
-                        if let error = await viewModel.applyDataSourceWrite(.delete(collection: ref.name, id: .null)) {
+                        if let error = await viewModel.applyDataSourceWrite(
+                            .deleteByFilter(collection: ref.name, filter: .object([]), multi: true)
+                        ) {
                             viewModel.quickActionError = error
                         }
                     }
@@ -2588,6 +2592,11 @@ public struct WorkspaceView: View {
                 confirmReread: { viewModel.confirmingReread(of: .table(state), then: $0) },
                 onOpenDiagram: { viewModel.openDiagram(of: state.object) }
             )
+            // Each table and collection has a grid of its own. In one that
+            // tabs share, the selection and the text typed into a cell go to
+            // the rows of the next tab. The editors do share theirs, which
+            // keeps the caret and what it is given apart by document.
+            .id(ObjectIdentifier(state))
             .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .editor(let document):
             EditorTabView(
@@ -2626,6 +2635,7 @@ public struct WorkspaceView: View {
                 isProduction: viewModel.isProductionSession,
                 onWrite: { changes in await viewModel.applyCollectionWrites(changes) }
             )
+            .id(ObjectIdentifier(state))
         case .mongoShell(let state):
             MongoShellTabView(
                 state: state,

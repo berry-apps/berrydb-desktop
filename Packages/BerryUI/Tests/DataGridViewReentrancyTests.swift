@@ -229,15 +229,14 @@ struct DataGridViewReentrancyTests {
         let tableView = TrackingTableView()
         coordinator.tableView = tableView
 
-        let buffer = DataSourceResultBuffer()
-        let columns = ["key", "value"]
+        let buffers = (0..<3).map { _ in DataSourceResultBuffer() }
 
         tableView.onReload = {
-            coordinator.sync(buffer: buffer, columns: columns, rowCount: 15)
-            coordinator.sync(buffer: buffer, columns: columns, rowCount: 25)
+            coordinator.sync(buffer: buffers[1])
+            coordinator.sync(buffer: buffers[2])
         }
 
-        coordinator.sync(buffer: buffer, columns: columns, rowCount: 5)
+        coordinator.sync(buffer: buffers[0])
 
         #expect(!tableView.detectedReentrancy)
         #expect(tableView.reloadCount == 1)

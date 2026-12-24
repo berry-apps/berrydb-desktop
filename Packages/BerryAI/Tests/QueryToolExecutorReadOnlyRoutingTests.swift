@@ -231,15 +231,20 @@ struct QueryToolExecutorReadOnlyRoutingTests {
     @Test func aWriteTheServerRefusedIsNeverRetriedOnTheSessionConnection() async {
         let main = RecordingConnection()
         let gate = RoutingGate(approves: true)
+        var fields = ServerErrorFields()
+        fields.code = "25006"
+        fields.detail = "Failing row contains (7, ann@example.com)."
         let refusing = RecordingConnection(readOnlyFailure: .queryFailed(
-            message: "cannot execute INSERT in a read-only transaction", code: nil
+            message: "cannot execute INSERT in a read-only transaction", code: nil, fields: fields
         ))
         let routing = Routing(.readOnly, readOnly: refusing)
 
         let outcome = await runSQL(executor(session(main: main), gate: gate, routing: routing), "SELECT write_audit_row()")
 
         #expect(outcome.status == "error")
-        #expect(outcome.resultJSON?.contains("read-only transaction") == true)
+        #expect(outcome.resultJSON?.contains("(25006): cannot execute INSERT in a read-only transaction") == true)
+        // The model does not get the row the server names.
+        #expect(outcome.resultJSON?.contains("example.com") == false)
         #expect(gate.cards.isEmpty)
         #expect(await main.onSessionPath.isEmpty)
     }

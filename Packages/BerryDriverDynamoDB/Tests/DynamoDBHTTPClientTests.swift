@@ -109,7 +109,7 @@ struct DynamoDBHTTPClientTests {
         do {
             _ = try await client.executeStatement("SELECT * FROM \"Ghost\"", nextToken: nil, limit: nil, effect: .reads)
             Issue.record("expected throw")
-        } catch let DriverError.queryFailed(message, code) {
+        } catch let DriverError.queryFailed(message, code, _) {
             #expect(message.contains("ResourceNotFoundException"))
             #expect(message.contains("non-existent table"))
             #expect(code == 400)
@@ -337,7 +337,7 @@ struct DynamoDBHTTPClientTests {
         do {
             try await client.nativeWrite(request)
             Issue.record("expected ConditionalCheckFailedException")
-        } catch DriverError.queryFailed(let message, _) {
+        } catch DriverError.queryFailed(let message, _, _) {
             #expect(message.hasPrefix("ConditionalCheckFailedException:"))
         }
     }

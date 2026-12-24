@@ -273,12 +273,13 @@ struct ResultBufferTests {
 
     // MARK: - Size
 
-    /// Each row holds 10 bytes: the third reaches the limit of 25 and is the
-    /// last one kept.
+    /// Each row holds a value of 10 bytes: the third reaches the limit and is
+    /// the last one kept.
+    private static let threeRows = (MemoryLayout<BerryValue>.stride + 10) * 5 / 2
     private static let tenByteRows: [[BerryValue]] = (0..<5).map { [.text("row \($0) long")] }
 
     @Test func rowsPastTheByteLimitAreLeftOutAndMarked() async {
-        let buffer = ResultBuffer(byteLimit: 25)
+        let buffer = ResultBuffer(byteLimit: Self.threeRows)
         buffer.consume(stream(rows: Self.tenByteRows, resumeAt: 5))
         await buffer.waitUntilFinished()
         #expect(buffer.state == .complete)
@@ -297,7 +298,7 @@ struct ResultBufferTests {
     /// A batch of statements shows its last result set. That one is whole,
     /// even with no row to say so.
     @Test func aCutShortResultDoesNotMarkTheNextOne() async {
-        let buffer = ResultBuffer(byteLimit: 25)
+        let buffer = ResultBuffer(byteLimit: Self.threeRows)
         buffer.consume(AsyncThrowingStream { continuation in
             continuation.yield(.columns(Self.columns))
             continuation.yield(.rows(Self.tenByteRows))
@@ -311,16 +312,45 @@ struct ResultBufferTests {
     }
 
     @Test func aValueLargerThanTheByteLimitIsKeptWhole() async {
-        let long = BerryValue.bytes(Data(repeating: 1, count: 100))
-        let buffer = ResultBuffer(byteLimit: 25)
+        let long = BerryValue.bytes(Data(repeating: 1, count: 1000))
+        let buffer = ResultBuffer(byteLimit: Self.threeRows)
         buffer.consume(stream(rows: [[long]]))
         await buffer.waitUntilFinished()
         #expect(buffer.rows == [[long]])
         #expect(!buffer.isCutShort)
     }
 
+    /// They hold nothing outside the row.
+    @Test func rowsOfNumbersCountTowardsTheByteLimit() async {
+        let buffer = ResultBuffer(byteLimit: MemoryLayout<BerryValue>.stride * 4)
+        buffer.consume(stream(rows: (0..<5).map { [.int($0), .int($0)] }))
+        await buffer.waitUntilFinished()
+        #expect(buffer.rowCount == 2)
+        #expect(buffer.isCutShort)
+    }
+
+    /// A refresh reads the statement again, after rows a save may have added.
+    @Test func rowsPastTheRowLimitAreLeftOutAndMarked() async {
+        let buffer = ResultBuffer()
+        buffer.consume(stream(rows: Self.tenByteRows), rowLimit: 5)
+        await buffer.waitUntilFinished()
+        #expect(buffer.rowCount == 5)
+        #expect(!buffer.isCutShort)
+
+        buffer.consume(stream(rows: Self.tenByteRows), rowLimit: 2)
+        await buffer.waitUntilFinished()
+        #expect(buffer.rows == Array(Self.tenByteRows.prefix(2)))
+        #expect(buffer.isCutShort)
+
+        buffer.merge(changed: [:], removed: [], added: [[.text("added")]])
+        buffer.refresh(stream(rows: Self.tenByteRows)) {}
+        await buffer.waitUntilFinished()
+        #expect(buffer.rows == Array(Self.tenByteRows.prefix(3)))
+        #expect(buffer.isCutShort)
+    }
+
     @Test func aRefreshKeepsToTheByteLimit() async {
-        let buffer = ResultBuffer(byteLimit: 25)
+        let buffer = ResultBuffer(byteLimit: Self.threeRows)
         buffer.consume(stream(rows: [[.int(1)]]))
         await buffer.waitUntilFinished()
         buffer.refresh(stream(rows: Self.tenByteRows)) {}

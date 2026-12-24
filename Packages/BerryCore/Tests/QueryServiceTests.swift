@@ -11,7 +11,7 @@ struct QueryServiceAutoLimitTests {
     private let dialect = TestSQLDialect()
 
     private func apply(_ sql: String, limit: Int? = 1000) -> String {
-        QueryService.applyAutoLimitIfNeeded(sql, dialect: dialect, limit: limit)
+        QueryService.applyAutoLimitIfNeeded(sql, dialect: dialect, driver: nil, limit: limit)
     }
 
     @Test func appendsLimitToBareSelect() {
@@ -321,8 +321,12 @@ struct QueryServicePasswordTests {
 
     @Test func historyErrorMessageIsRedacted() async throws {
         let failing = "CREATE USER app IDENTIFIED 'hunter2'"
+        var fields = ServerErrorFields()
+        fields.detail = "Failing row contains (7, ann@example.com)."
         let connection = RecordedConnection(matching: .contains, replies: [
-            .fails(failing, with: DriverError.queryFailed(message: "syntax to use near ''hunter2'' at line 1", code: 1064)),
+            .fails(failing, with: DriverError.queryFailed(
+                message: "syntax to use near ''hunter2'' at line 1", code: 1064, fields: fields
+            )),
         ])
         let session = session(on: connection)
         let recorded = try await RecordedHistory.statements(of: session) {
@@ -334,8 +338,10 @@ struct QueryServicePasswordTests {
         #expect(entry.status == .failed)
         #expect(!entry.sql.contains("hunter2"))
         let message = try #require(entry.errorMessage)
-        #expect(message.contains("syntax to use near"))
+        #expect(message.contains("(1064): syntax to use near"))
         #expect(!message.contains("hunter2"))
+        // Nor a row of the user's, which the server names in the detail.
+        #expect(!message.contains("example.com"))
     }
 
     /// A literal behind SQL Server's `N` prefix and one inside a DO block

@@ -7,7 +7,7 @@ public enum MongoShellAction: Sendable {
     case write(DataSourceChangeSet)
     /// `insertMany([...])` — applied as N sequential `.insert` writes by the
     /// caller (mirrors the existing "delete N selected rows" loop in
-    /// `CollectionTabView.grid.onDeleteRows`, which already applies one
+    /// `CollectionTabState.delete`, which also applies one
     /// `DataSourceChangeSet` at a time in sequence).
     case writeMany([DataSourceChangeSet])
 }

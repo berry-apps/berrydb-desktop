@@ -71,6 +71,16 @@ public struct MySQLDialect: SQLDialect, BitLiteralWriting {
         "LIMIT \(limit)"
     }
 
+    /// The locking clauses, INTO and MariaDB's PROCEDURE come after the limit
+    /// (https://dev.mysql.com/doc/refman/8.4/en/select.html,
+    /// https://mariadb.com/kb/en/select/).
+    public var limitBlockers: Set<String> {
+        [
+            "LIMIT", "INTO", "FETCH FIRST", "FETCH NEXT", "OFFSET ROW", "OFFSET ROWS",
+            "FOR UPDATE", "FOR SHARE", "LOCK", "PROCEDURE",
+        ]
+    }
+
     public func boolLiteral(_ value: Bool) -> String {
         value ? "1" : "0"
     }

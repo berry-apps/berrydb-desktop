@@ -647,22 +647,34 @@ final class LibSQLHTTPClient: Sendable {
         session.invalidateAndCancel()
     }
 
+    /// The server ends a message with the place, in bytes, when SQLite knows it
+    /// (https://github.com/tursodatabase/libsql/blob/main/libsql-server/src/hrana/stmt.rs).
+    private static func place(in message: String) -> ErrorPlace? {
+        guard message.hasSuffix(")"), let start = message.range(of: " (at offset ", options: .backwards)?.upperBound,
+              let offset = Int(message[start...].dropLast())
+        else { return ErrorPlace(sqliteMessage: message) }
+        return .utf8(offset)
+    }
+
     static func mapHranaError(_ payload: HranaErrorPayload) -> DriverError {
         if isStreamExpiredError(code: payload.code, message: payload.message) {
             return streamExpiredError()
         }
+        var fields = ServerErrorFields()
+        fields.code = payload.code
+        fields.place = place(in: payload.message)
         let rawCode = payload.code?.uppercased() ?? ""
         let lowerMsg = payload.message.lowercased()
         if rawCode.contains("READONLY")
             || lowerMsg.contains("readonly")
             || lowerMsg.contains("read-only")
             || lowerMsg.contains("unauthorized") && rawCode == "AUTHORIZATION" {
-            return .queryFailed(message: payload.message, code: 8)
+            return .queryFailed(message: payload.message, code: 8, fields: fields)
         }
         if rawCode == "SQL_AUTH_ERROR" || rawCode == "AUTH_ERROR" {
             return .connectionFailed("Authentication failed: \(payload.message)")
         }
-        return .queryFailed(message: payload.message, code: nil)
+        return .queryFailed(message: payload.message, code: nil, fields: fields)
     }
 
     static func isStreamError(code: String?, message: String) -> Bool {

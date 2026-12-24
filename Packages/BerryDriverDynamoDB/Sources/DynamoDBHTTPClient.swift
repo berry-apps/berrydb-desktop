@@ -121,7 +121,9 @@ struct DynamoDBHTTPClient: Sendable {
         let exceptionType = (json?["__type"] as? String)?.split(separator: "#").last.map(String.init)
         let message = (json?["Message"] as? String) ?? (json?["message"] as? String) ?? "HTTP \(status)"
         let label = exceptionType ?? "HTTP \(status)"
-        return .queryFailed(message: "\(label): \(message)", code: Int32(status))
+        var fields = ServerErrorFields()
+        fields.code = exceptionType
+        return .queryFailed(message: "\(label): \(message)", code: Int32(status), fields: fields)
     }
 
  // MARK: - ExecuteStatement

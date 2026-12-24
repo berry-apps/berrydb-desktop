@@ -29,12 +29,135 @@ struct PostgresClientErrorTests {
 
     @Test func anyOtherCodeIsAFailedStatementThatNamesTheCode() {
         for code in [PSQLError.Code.tooManyParameters, .messageDecodingFailure, .unexpectedBackendMessage, .invalidCommandTag] {
-            guard case .queryFailed(let message, nil) = PostgresDriverConnection.clientError(code) else {
+            guard case .queryFailed(let message, nil, _) = PostgresDriverConnection.clientError(code) else {
                 Issue.record("\(code): \(PostgresDriverConnection.clientError(code))")
                 continue
             }
             #expect(message == "PostgreSQL client error: \(code)")
         }
+    }
+}
+
+@Suite("Postgres server errors")
+struct PostgresServerErrorTests {
+    private func error(_ values: [PSQLError.ServerInfo.Field: String]) -> DriverError {
+        PostgresDriverConnection.serverError { values[$0] }
+    }
+
+    @Test func everyPartOfTheErrorIsKept() {
+        let mapped = error([
+            .message: "m", .sqlState: "23505", .detail: "d", .hint: "h", .locationContext: "w", .internalQuery: "q",
+            .schemaName: "s", .tableName: "t", .columnName: "c", .constraintName: "n", .dataTypeName: "y", .position: "15",
+        ])
+        guard case .queryFailed("m", nil, let fields?) = mapped else {
+            Issue.record("\(mapped)")
+            return
+        }
+        #expect([
+            fields.code, fields.detail, fields.hint, fields.context, fields.internalQuery, fields.schema, fields.table,
+            fields.column, fields.constraint, fields.dataType,
+        ] == ["23505", "d", "h", "w", "q", "s", "t", "c", "n", "y"])
+        #expect(fields.place == .scalar(15))
+    }
+
+    @Test func anErrorWithoutAMessageNamesItsCode() {
+        guard case .queryFailed("PostgreSQL server error XX000", nil, _?) = error([.sqlState: "XX000"]),
+              case .cancelled = error([.sqlState: "57014"]) else {
+            Issue.record("mapped otherwise")
+            return
+        }
+    }
+
+    /// The server's `statement_timeout` and a cancel from another session
+    /// come with the SQLSTATE of a cancel.
+    @Test func aStopNobodyAskedForHereIsAFailure() {
+        let reason = "canceling statement due to statement timeout"
+        let mapped = PostgresDriverConnection.serverError(isOwnStop: false) { [.sqlState: "57014", .message: reason][$0] }
+        guard case .queryFailed(reason, nil, let fields?) = mapped else {
+            Issue.record("\(mapped)")
+            return
+        }
+        #expect(fields.code == "57014")
+        #expect(mapped.isStopByServer)
+        #expect(error([.sqlState: "55P03"]).isStopByServer)
+    }
+
+    /// The code is also that of a function that does not exist.
+    @Test(arguments: [("getTypeBinaryOutputInfo", true), ("array_send", true), ("ParseFuncOrColumn", false)])
+    func aTypeWithoutABinaryFormIsToldFromAMissingFunction(routine: String, needsTextCast: Bool) {
+        guard case .queryFailed(_, nil, let fields?) = error([.sqlState: "42883", .routine: routine, .message: "m"]) else {
+            Issue.record("mapped otherwise")
+            return
+        }
+        #expect(fields.needsTextCast == needsTextCast)
+    }
+
+    /// Terminated by an administrator, and a shutdown. Another error of a
+    /// statement leaves the session open.
+    @Test(arguments: [("57P01", "FATAL", true), ("57P02", "PANIC", true), ("42P01", "ERROR", false)])
+    func theServerEndsTheSessionAfterAFatalError(code: String, severity: String, isLost: Bool) {
+        let mapped = error([.sqlState: code, .severity: severity, .message: "m"])
+        let detail: String? = if case .connectionLost(let detail) = mapped { detail } else { nil }
+        #expect(detail == (isLost ? "m" : nil))
+    }
+
+    private func makeBox(pid: Int32? = 7) -> PostgresCancelBox {
+        let box = PostgresCancelBox(config: ConnectionConfig(driver: .postgres, name: "cancel-box"))
+        box.backendPID = pid
+        return box
+    }
+
+    @Test func aCancelIsSentOnceForTheStatementsThatRunThen() async throws {
+        #expect(makeBox().startCancel() == nil)
+        let unknown = makeBox(pid: nil)
+        _ = await unknown.started("SELECT 0")
+        #expect(unknown.startCancel() == nil)
+
+        let box = makeBox()
+        let stopped = await box.started("SELECT 1")
+        let target = try #require(box.startCancel())
+        #expect(target.pid == 7 && target.statements == [stopped])
+        #expect(box.startCancel() == nil)
+        // Given up, as when no second connection opens.
+        box.cancelFinished(for: target.statements)
+        #expect(box.startCancel()?.statements == [stopped])
+        #expect(await box.ended(stopped))
+        #expect(box.sendCancel(for: target.statements) == nil)
+        let next = await box.started("SELECT 1")
+        #expect(await !box.ended(next))
+    }
+
+    /// Two runs of one text, the first of them stopped.
+    @Test func theNextStatementWaitsForTheCancelOfTheLastOne() async throws {
+        let box = makeBox(), order = Order()
+        let first = await box.started("SELECT 1")
+        let target = try #require(box.startCancel())
+        let second = Task {
+            let id = await box.started("SELECT 1")
+            order.add("second started")
+            return id
+        }
+        let cancel = try #require(box.sendCancel(for: target.statements))
+        #expect(cancel.texts == ["SELECT 1"])
+        let end = Task {
+            _ = await box.ended(first)
+            order.add("first ended")
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(order.steps.isEmpty)
+        order.add("answered")
+        box.cancelAnswered(cancel.id)
+        await end.value
+        let id = await second.value
+        #expect(order.steps.first == "answered" && order.steps.count == 3)
+        #expect(await !box.ended(id))
+    }
+
+    private final class Order: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _steps: [String] = []
+        var steps: [String] { lock.withLock { _steps } }
+        func add(_ step: String) { lock.withLock { _steps.append(step) } }
     }
 }
 
@@ -185,6 +308,48 @@ struct PostgresClientErrorLiveTests {
         #expect(answered == false)
     }
 
+    @Test func aLimitOfTheServerAndACancelByAnotherSessionAreFailures() async throws {
+        let connection = try await PostgresDriverConnection(config: config())
+        let other = try await PostgresDriverConnection(config: config())
+        defer { Task { await connection.close(); await other.close() } }
+        let pid = try #require(connection.debugBackendPID)
+        let sleeping = Task { try await drain(connection.execute("SELECT pg_sleep(60)")) }
+        try await until {
+            (try? await drain(other.execute(
+                "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = \(pid) AND query LIKE 'SELECT pg_sleep%' AND state = 'active'"
+            )))?.isEmpty == false
+        }
+        let cancelled = await #expect(throws: DriverError.self) { try await sleeping.value }
+        try await drain(connection.execute("SET statement_timeout = '200ms'"))
+        let executed = await #expect(throws: DriverError.self) { try await drain(connection.execute("SELECT pg_sleep(60)")) }
+        let listed = await #expect(throws: DriverError.self) { try await connection.queryAll("SELECT pg_sleep(60)") }
+        for (path, error) in [("cancelled by another session", cancelled), ("execute", executed), ("queryAll", listed)] {
+            guard case .queryFailed(_, nil, let fields?)? = error, fields.code == "57014" else {
+                Issue.record("\(path): \(String(describing: error))")
+                continue
+            }
+        }
+    }
+
+    @Test func aDuplicateKeyNamesItsConstraintAndTable() async throws {
+        let connection = try await PostgresDriverConnection(config: config())
+        defer { Task { await connection.close() } }
+        try await drain(connection.execute("CREATE TEMP TABLE twice (email text CONSTRAINT one_each UNIQUE)"))
+        try await drain(connection.execute("INSERT INTO twice VALUES ('ann@example.com')"))
+        let error = await #expect(throws: DriverError.self) {
+            try await drain(connection.execute("INSERT INTO twice VALUES ('ann@example.com')"))
+        }
+        guard case .queryFailed(_, nil, let fields?)? = error else {
+            Issue.record("\(String(describing: error))")
+            return
+        }
+        #expect(fields.code == "23505")
+        #expect(fields.detail?.contains("ann@example.com") == true)
+        #expect(fields.table == "twice")
+        #expect(fields.constraint == "one_each")
+        #expect(error?.localizedDescription.contains("example.com") == false)
+    }
+
     /// The extended query protocol counts parameters in 16 bits
     /// (https://www.postgresql.org/docs/16/protocol-message-formats.html,
     /// Bind), and PostgresNIO 1.33.0 refuses a query with more than 65535
@@ -200,7 +365,7 @@ struct PostgresClientErrorLiveTests {
             try await drain(readOnly.executeReadOnly("SELECT '\(Self.probe)'", parameters: parameters, timeout: .seconds(30)))
         }
 
-        guard case .queryFailed(let message, nil)? = error else {
+        guard case .queryFailed(let message, nil, _)? = error else {
             Issue.record("not a failed query: \(String(describing: error))")
             return
         }

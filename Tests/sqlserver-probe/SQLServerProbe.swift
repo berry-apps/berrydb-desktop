@@ -75,7 +75,7 @@ enum SQLServerProbe {
         switch error as? DriverError {
         case .connectionFailed(let text): "connectionFailed|\(text)"
         case .connectionLost(let text): "connectionLost|\(text)"
-        case .queryFailed(let text, _): "queryFailed|\(text)"
+        case .queryFailed(let text, _, _): "queryFailed|\(text)"
         case .notConnected: "notConnected|"
         default: "other|\(error)"
         }

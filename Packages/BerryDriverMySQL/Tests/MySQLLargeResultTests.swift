@@ -203,9 +203,8 @@ struct MySQLLargeResultTests {
             let reader = try await stall(connection)
             try await within { await connection.close() }
 
-            let seen = try await fixture.stub.observed()
-            #expect(seen.killed == 1)
-            #expect(seen.statementsClosed == 1)
+            // The server can read what was sent before the close after it.
+            try await fixture.stub.wait { $0.killed == 1 && $0.statementsClosed == 1 }
             do {
                 try await within { try await reader.takeRest() }
                 Issue.record("the statement was not cancelled")

@@ -31,12 +31,18 @@ public enum StatementSplitter {
         let part = text.substring(with: selection)
         let before = text.substring(to: selection.location)
         let line = before.utf8.reduce(1) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
-        let plain = Reading(part, driver: driver, firstLine: line)
-        guard driver == .mysql, let delimiter = delimiter(after: before) else { return try plain.allStatements() }
-        let marked = Reading(part, driver: driver, firstLine: line, delimiter: delimiter)
-        if marked.hasReadOtherDelimiter { return try marked.allStatements() }
-        if case .unmarkedBody? = plain.refusal { return try marked.allStatements() }
-        return try plain.allStatements()
+        var reading = Reading(part, driver: driver, firstLine: line)
+        if driver == .mysql, let delimiter = delimiter(after: before) {
+            let marked = Reading(part, driver: driver, firstLine: line, delimiter: delimiter)
+            if marked.hasReadOtherDelimiter {
+                reading = marked
+            } else if case .unmarkedBody? = reading.refusal {
+                reading = marked
+            }
+        }
+        return try reading.allStatements().map {
+            Statement(sql: $0.sql, range: NSRange(location: selection.location + $0.range.location, length: $0.range.length))
+        }
     }
 
     /// The statement at the cursor. Falls back to the last statement before

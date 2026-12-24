@@ -110,7 +110,7 @@ struct SQLiteReadOnlyTests {
                 try await drain(readOnly.executeReadOnly(Self.write(2), timeout: .seconds(5)))
             }
 
-            guard case let .queryFailed(_, code)? = error else {
+            guard case let .queryFailed(_, code, _)? = error else {
                 Issue.record("expected queryFailed, got \(String(describing: error))")
                 return
             }
@@ -132,7 +132,7 @@ struct SQLiteReadOnlyTests {
                 let error = await #expect(throws: DriverError.self, "\(sql)") {
                     try await drain(readOnly.executeReadOnly(sql, timeout: .seconds(5)))
                 }
-                guard case let .queryFailed(message, code)? = error else {
+                guard case let .queryFailed(message, code, _)? = error else {
                     Issue.record("\(sql): expected queryFailed, got \(String(describing: error))")
                     continue
                 }
@@ -156,7 +156,7 @@ struct SQLiteReadOnlyTests {
                 try await drain(readOnly.executeReadOnly(Self.write(3), timeout: .seconds(5)))
             }
 
-            guard case let .queryFailed(_, code)? = error else {
+            guard case let .queryFailed(_, code, _)? = error else {
                 Issue.record("expected queryFailed, got \(String(describing: error))")
                 return
             }

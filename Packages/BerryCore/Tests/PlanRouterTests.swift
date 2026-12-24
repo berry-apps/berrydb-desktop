@@ -235,6 +235,8 @@ struct PlanRouterTests {
         (DriverID.postgres, ["CREATE TEMP TABLE t (id INT)"], SidePlanRefused.sessionState),
         (.postgres, ["BEGIN", "SET search_path = app"], .sessionState),
         (.postgres, ["SET enable_seqscan = off"], .sessionState), (.mysql, ["USE shop"], .sessionState),
+        (.mysql, ["SET NAMES latin1"], .sessionState), (.mysql, ["SET NAMES utf8mb4", "SET sql_mode = ''"], .sessionState),
+        (.mysql, ["/*!80000 SET NAMES utf8mb4 */"], .sessionState),
         (.sqlite, [], .noConnection),
     ])
     func theAssistantsPlanIsRefusedWhereAnotherConnectionReadsDifferently(
@@ -253,6 +255,112 @@ struct PlanRouterTests {
 
         #expect(!main.statements.contains { $0.contains("EXPLAIN") })
         #expect(script.configs.isEmpty)
+    }
+
+    /// `USE` on the session's connection, which then says where it is.
+    private func use(_ database: String, on session: Session) async throws {
+        try await run("USE \(database)", on: session)
+        (session.connection as? RecordedConnection)?.announceDatabase(database)
+    }
+
+    @Test func theAssistantsPlanIsMadeInTheDatabaseTheSessionChose() async throws {
+        let main = recorded(.mysql), first = recorded(.mysql), second = recorded(.mysql), writes = recorded(.mysql)
+        let script = PlanScript(connections: [first, second, writes])
+        let session = await script.session(.mysql, on: main)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let router = router()
+        func plan(_ statement: String) async throws {
+            _ = try await router.captureForAssistant(QueryService.planSteps(for: statement, on: session), on: session)
+        }
+
+        try await use("shop", on: session)
+        try await plan("SELECT * FROM t")
+        try await use("archive", on: session)
+        try await plan("SELECT * FROM t")
+        // The read-only connection is opened where it is to read, and the
+        // other one is moved.
+        #expect(script.configs.map(\.database) == ["shop", "archive"])
+        try await plan("DELETE FROM t")
+        try await use("shop", on: session)
+        try await plan("DELETE FROM t")
+        try await plan("SELECT 2 FROM t")
+
+        #expect(script.configs.map(\.database) == ["shop", "archive", nil])
+        #expect(first.statements == ["EXPLAIN SELECT * FROM t", "EXPLAIN SELECT 2 FROM t"])
+        #expect(second.statements == ["EXPLAIN SELECT * FROM t"])
+        #expect(writes.statements.filter { !$0.hasPrefix("SET") }
+            == ["USE archive", "EXPLAIN DELETE FROM t", "USE shop", "EXPLAIN DELETE FROM t"])
+        #expect(!main.statements.contains { $0.contains("EXPLAIN") })
+        await router.closeAll()
+    }
+
+    /// More than the database is lost to another connection.
+    @Test(arguments: [
+        "CREATE TEMPORARY TABLE x (id INT)", "PREPARE s FROM 'SELECT 1'", "LOCK TABLES t READ", "SET sql_mode = ''",
+        "EXECUTE IMMEDIATE 'CREATE TEMPORARY TABLE x (id INT)'",
+    ])
+    func aChosenDatabaseDoesNotHideWhatElseTheSessionHolds(held: String) async throws {
+        let session = await PlanScript(connections: [recorded(.mysql)]).session(.mysql, on: recorded(.mysql))
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let router = router()
+        try await run(held, on: session)
+        try await use("shop", on: session)
+        let steps = try QueryService.planSteps(for: "SELECT * FROM t", on: session)
+
+        await #expect(throws: SidePlanRefused.sessionState) { try await router.captureForAssistant(steps, on: session) }
+    }
+
+    /// A statement bound to one database is not planned in another.
+    @Test func aStatementBoundToAnotherDatabaseIsNotPlanned() async throws {
+        let session = await PlanScript(connections: [recorded(.mysql)]).session(.mysql, on: recorded(.mysql))
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let router = router()
+        try await use("shop", on: session)
+        let steps = try QueryService.planSteps(for: "SELECT * FROM t", on: session)
+
+        await #expect(throws: SidePlanRefused.noConnection) {
+            try await router.captureForAssistant(steps, on: session.requiring(database: "archive"))
+        }
+        _ = try await router.captureForAssistant(steps, on: session.requiring(database: "shop"))
+        await router.closeAll()
+    }
+
+    /// The same statement makes the other connection read literals as the
+    /// session does, also on a server whose default is another character set.
+    @Test(arguments: [
+        ("set names utf8mb4", "SET NAMES utf8mb4"),
+        ("SET NAMES 'utf8mb4' COLLATE 'utf8mb4_bin'", "SET NAMES utf8mb4 COLLATE utf8mb4_bin"),
+    ])
+    func theAssistantsPlanTakesOverTheCharacterSet(typed: String, names: String) async throws {
+        let reads = recorded(.mysql), writes = recorded(.mysql)
+        let session = await PlanScript(connections: [reads, writes]).session(.mysql, on: recorded(.mysql))
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let router = router()
+        try await run(typed, on: session)
+        for statement in ["SELECT * FROM t", "DELETE FROM t"] {
+            _ = try await router.captureForAssistant(QueryService.planSteps(for: statement, on: session), on: session)
+        }
+
+        #expect(reads.calls.map(\.entryPoint) == [.execute, .prepareReadOnly, .executeReadOnly])
+        #expect(reads.statements == [names, "EXPLAIN SELECT * FROM t"])
+        #expect(writes.statements.suffix(2) == [names, "EXPLAIN DELETE FROM t"])
+        await router.closeAll()
+    }
+
+    /// Only the assistant's plan follows the session. The others go to its
+    /// own connection, or are not made.
+    @Test func otherPlansStillStayAwayFromAChangedSession() async throws {
+        for change in ["USE shop", "SET NAMES utf8mb4"] {
+            let main = recorded(.mysql)
+            let session = await PlanScript(connections: []).session(.mysql, on: main)
+            defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+            try await run(change, on: session)
+            main.announceDatabase("shop")
+            #expect(try place("SELECT * FROM t", on: session) == .ownConnection)
+            await #expect(throws: SidePlanRefused.sessionState) {
+                try await router().captureAside(of: "SELECT * FROM t", rowLimit: nil, mayMeasure: false, on: session)
+            }
+        }
     }
 
     @Test func theAssistantsPlanIsRefusedWhenNoOtherConnectionOpens() async throws {

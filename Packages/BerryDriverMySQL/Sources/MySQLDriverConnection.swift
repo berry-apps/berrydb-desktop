@@ -5,6 +5,7 @@ import NIOCore
 import NIOPosix
 import NIOSSL
 import MySQLNIO
+import struct os.OSAllocatedUnfairLock
 
 /// What a cancel needs from outside the actor: MySQL cancels a statement
 /// with `KILL QUERY <connection_id>` sent on a second connection, so the box
@@ -162,7 +163,7 @@ final class MySQLCancelBox: @unchecked Sendable {
 }
 
 public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionIdentifying, DatabaseSwitching,
-    TransactionStateProbing {
+    CurrentDatabaseAnnouncing, TransactionStateProbing {
     public nonisolated let id = UUID()
 
     private var connection: MySQLConnection
@@ -176,6 +177,10 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     private var perStatementForm: PerStatementForm?
     /// Set by `boundEachStatement(by:)`.
     private var statementTimeout: Duration?
+    /// The app limits the time of the statements here, by itself or, on an
+    /// old server, with a setting of the session, so running into a limit is
+    /// no failure the server decided on.
+    private var isLimitedByApp = false
     /// What the read-only path's placeholder count knows of the session, as
     /// `prepareReadOnly()` read it. A connection never prepared counts as
     /// the server's default session reads.
@@ -215,7 +220,8 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
 
     /// The current database, so that a result can say where it was read
     /// without a round trip for each statement.
-    private var current: CurrentDatabase
+    private var current: CurrentDatabase { didSet { announce() } }
+    private nonisolated let announced = OSAllocatedUnfairLock<String?>(initialState: nil)
     /// Whether names that differ in case are one database, once read.
     private var ignoresDatabaseCase: Bool?
 
@@ -247,6 +253,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         self.loop = connection.eventLoop
         await Self.shareLoop(connection, gate: readGate)
         await refreshConnectionID()
+        announce()
     }
 
     /// Connections, and the SSH tunnel, share the event loops of one group,
@@ -680,17 +687,19 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                     throw error
                 }
             }
-            if !Self.keepsDatabase.contains(lead) { current = .unknown }
+            if Self.mayChangeDatabase(statement) { current = .unknown }
             var stats = try await stream(
                 bounded(statement), owner: statementTurn, clock: clock, started: started, into: writer
             )
             await cancelBox.ended(by: statementTurn)
-            if Self.reads.contains(lead) { stats.database = await databaseOfLastStatement() }
+            let database = Self.reads.contains(lead) || lead == "USE" ? await databaseOfLastStatement() : nil
+            if lead != "USE" { stats.database = database }
             writer.yield(.complete(stats))
             writer.finish()
         } catch {
+            let isOwnStop = isLimitedByApp || isCancelled(statementTurn)
             await cancelBox.ended(by: statementTurn)
-            writer.finish(throwing: Self.mapError(error))
+            writer.finish(throwing: Self.mapError(error, isOwnStop: isOwnStop))
         }
     }
 
@@ -699,7 +708,11 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// not have yet (verified against MySQL 8.4.11 and MariaDB 11.8.9 for a
     /// cancel during the read-only preamble).
     private func requireNotCancelled(_ owner: StatementTurn) throws {
-        guard !Task.isCancelled, !cancelBox.isCancelAsked(of: owner) else { throw DriverError.cancelled }
+        if isCancelled(owner) { throw DriverError.cancelled }
+    }
+
+    private func isCancelled(_ owner: StatementTurn) -> Bool {
+        Task.isCancelled || cancelBox.isCancelAsked(of: owner)
     }
 
     /// Streams the rows of `sql` into `writer` and returns the statement's
@@ -876,14 +889,19 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         return .null
     }
 
-    /// Server errors that end a statement because it was stopped, not
-    /// because it failed: 1317 ER_QUERY_INTERRUPTED, raised by KILL QUERY on
+    /// Server errors that end a statement because it was stopped: 1317 ER_QUERY_INTERRUPTED, raised by KILL QUERY on
     /// both servers; 3024 ER_QUERY_TIMEOUT, MySQL's `MAX_EXECUTION_TIME`;
     /// 1969 ER_STATEMENT_TIMEOUT, MariaDB's `max_statement_time`. Verified
     /// against MySQL 8.4.11 and MariaDB 11.8.9, where MySQLNIO 1.9.1 delivers
     /// each as `MySQLError.server`. MySQL has no error 1969 and MariaDB lists
     /// 3024 as ER_UNUSED_1, so one list serves both.
-    static let cancelErrorCodes: [MySQLProtocol.ErrorCode] = [.QUERY_INTERRUPTED, .QUERY_TIMEOUT, 1969]
+    static let cancelErrorCodes: [MySQLProtocol.ErrorCode] = [.QUERY_INTERRUPTED] + timeLimitErrorCodes
+    private static let timeLimitErrorCodes: [MySQLProtocol.ErrorCode] = [.QUERY_TIMEOUT, 1969]
+
+    private static func isPastTimeLimit(_ error: any Error) -> Bool {
+        guard case MySQLError.server(let packet) = error else { return false }
+        return timeLimitErrorCodes.contains(packet.errorCode)
+    }
 
     /// A cancel is decided by the server's error number. The text cannot
     /// decide it: a syntax error quotes the statement, so `SELECT 1317 1317`
@@ -891,17 +909,52 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// message the same way.
     ///
     /// An error of `lostConnection(_:)` is a lost connection; every other one
-    /// is a failed statement.
-    static func mapError(_ error: Error) -> DriverError {
+    /// is a failed statement. So is one that was stopped while `isOwnStop` is
+    /// false: nothing here can have stopped it, but a limit set on the server
+    /// or a KILL by somebody else did.
+    static func mapError(_ error: Error, isOwnStop: Bool = true) -> DriverError {
         if let driverError = error as? DriverError { return driverError }
-        if case MySQLError.server(let packet) = error, cancelErrorCodes.contains(packet.errorCode) {
+        if isOwnStop, case MySQLError.server(let packet) = error, cancelErrorCodes.contains(packet.errorCode) {
             return .cancelled
         }
         if case MySQLError.server(let packet) = error, packet.errorCode == MySQLLongPackets.payloadTooLong {
             return .rowTooLong(limit: MySQLLongPackets.longestPayload)
         }
         if let detail = lostConnection(error) { return .connectionLost(detail) }
-        return .queryFailed(message: describe(error), code: nil)
+        // MySQLNIO keeps only the message of these two.
+        let (number, state): (UInt16, String?) = switch error {
+        case MySQLError.server(let packet): (packet.errorCode.rawValue, packet.sqlState)
+        case MySQLError.duplicateEntry: (1062, "23000")
+        case MySQLError.invalidSyntax: (1064, "42000")
+        default: (0, nil)
+        }
+        let message = describe(error)
+        guard number > 0 else { return .queryFailed(message: message, code: nil) }
+        var fields = ServerErrorFields()
+        fields.sqlState = state
+        // 1205 is a wait for a lock past `innodb_lock_wait_timeout`.
+        fields.isStop = cancelErrorCodes.contains { $0.rawValue == number } || number == 1205
+        fields.place = place(of: number, in: message)
+        return .queryFailed(message: message, code: Int32(number), fields: fields)
+    }
+
+    /// Both servers name the rest of the text and its line for a syntax error
+    /// (1064), and the column (1054) or the table (1146) that does not exist,
+    /// in single quotes in every language.
+    private static func place(of number: UInt16, in message: String) -> ErrorPlace? {
+        guard let open = message.firstIndex(of: "'") else { return nil }
+        let quoted = message[message.index(after: open)...]
+        switch number {
+        case 1064:
+            // The text can hold quotes of its own.
+            guard let close = quoted.lastIndex(of: "'"),
+                  let line = quoted[close...].split(whereSeparator: { !$0.isNumber }).last.flatMap({ Int($0) }) else { return nil }
+            return .rest(String(quoted[..<close]), line: line)
+        case 1054, 1146:
+            return quoted.firstIndex(of: "'").map { .name(String(quoted[..<$0])) }
+        default:
+            return nil
+        }
     }
 
     /// What to say of the lost connection a statement failed with; nil when
@@ -942,8 +995,11 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     }
 
     private static func describe(_ error: Error) -> String {
-        if let mysqlError = error as? MySQLError {
-            return String(reflecting: mysqlError)
+        switch error as? MySQLError {
+        case .server(let packet)?: return packet.errorMessage
+        case .duplicateEntry(let message)?, .invalidSyntax(let message)?: return message
+        case let error?: return String(reflecting: error)
+        case nil: break
         }
         // Their localizedDescription is only "NIOSSLExtraError error 1";
         // the description names the failure and the host name checked.
@@ -1089,6 +1145,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         } catch {
             throw Self.mapError(error)
         }
+        _ = await databaseOfLastStatement()
     }
 
     public nonisolated var introspector: any Introspector {
@@ -1102,6 +1159,15 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     public func currentDatabase() async throws -> String? {
         guard case .text(let name)? = try await queryAll("SELECT DATABASE()").first?.first else { return nil }
         return name
+    }
+
+    // MARK: - CurrentDatabaseAnnouncing
+
+    public nonisolated var announcedDatabase: String? { announced.withLock { $0 } }
+
+    private func announce() {
+        let name: String? = if case .known(let name) = current, !isClosed { name } else { nil }
+        announced.withLock { $0 = name }
     }
 
     /// Every read names its database, so none depends on the current one.
@@ -1135,14 +1201,36 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// again when a result needs it.
     private static let keepsDatabase: Set<String> = [
         "SELECT", "WITH", "TABLE", "SHOW", "EXPLAIN", "INSERT", "UPDATE", "DELETE", "REPLACE",
-        "START", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "CREATE", "ALTER",
+        "START", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "ALTER",
+        "TRUNCATE", "DESCRIBE", "DESC", "ANALYZE",
+    ]
+    /// The same for statements that only their second word tells. The others
+    /// that begin so can change it: `DROP DATABASE`, MariaDB's
+    /// `BEGIN NOT ATOMIC`, which can hold one, and its
+    /// `SET STATEMENT ... FOR`, which runs another statement
+    /// (https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/set-commands/set-statement).
+    private static let keepsDatabaseBefore: [String: Set<String>] = [
+        "BEGIN": ["WORK"], "DROP": ["TABLE", "TEMPORARY", "VIEW", "INDEX", "TRIGGER", "PROCEDURE", "FUNCTION"],
+        "SET": ["NAMES", "AUTOCOMMIT"],
     ]
     /// First words of statements whose rows can be edited, and the empty
     /// word of a text that starts with something else, such as a comment.
     private static let reads: Set<String> = ["SELECT", "WITH", "TABLE", ""]
 
-    private static func leadingWord(of sql: String) -> String {
+    private static func leadingWord(of sql: some StringProtocol) -> String {
         sql.drop(while: \.isWhitespace).prefix(while: \.isLetter).uppercased()
+    }
+
+    static func mayChangeDatabase(_ sql: String) -> Bool {
+        let lead = leadingWord(of: sql)
+        guard !keepsDatabase.contains(lead) else { return false }
+        let rest = sql.drop(while: \.isWhitespace).dropFirst(lead.count)
+        if lead == "BEGIN", rest.allSatisfy({ $0.isWhitespace || $0 == ";" }) { return false }
+        let second = leadingWord(of: rest)
+        // MariaDB's CREATE OR REPLACE DATABASE drops the database first
+        // (https://mariadb.com/docs/server/reference/sql-statements/data-definition/create/create-database).
+        if lead == "CREATE" { return second.isEmpty || second == "OR" }
+        return keepsDatabaseBefore[lead]?.contains(second) != true
     }
 
     /// For a statement that did not change it. Nil when it cannot be read.
@@ -1184,6 +1272,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     public func close() async {
         guard !isClosed else { return }
         isClosed = true
+        announce()
         if await (try? loop.submit({ [readGate] in readGate.hasShut }).get()) ?? false { cancelCurrentQuery() }
         await cancelBox.cancelSettled(within: Self.closeWaitsForCancel)
         cancelBox.markClosed()
@@ -1220,7 +1309,10 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             let rows = try await connection.simpleQuery(sql).get()
             return rows.map(Self.berryValues(from:))
         } catch {
-            throw Self.mapError(error)
+            // Interrupted, it may have met the KILL sent for the statement
+            // before it (`sendCancel(to:)`).
+            let isOwnStop = isLimitedByApp || Task.isCancelled || !Self.isPastTimeLimit(error)
+            throw Self.mapError(error, isOwnStop: isOwnStop)
         }
     }
 
@@ -1281,6 +1373,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// `SET STATEMENT max_statement_time` interrupts it with error 1969; on
     /// both the session's own setting reads 0 afterwards.
     public func boundEachStatement(by timeout: Duration) async -> Bool {
+        isLimitedByApp = true
         guard await serverForm() != .none else { return false }
         statementTimeout = timeout
         return true
@@ -1579,9 +1672,10 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
             writer.yield(.complete(stats))
             writer.finish()
         } catch {
+            let isOwnStop = isCancelled(statementTurn) || Self.isPastTimeLimit(error)
             await cancelBox.ended(by: statementTurn)
             _ = try? await connection.simpleQuery("ROLLBACK").get()
-            writer.finish(throwing: Self.mapError(error))
+            writer.finish(throwing: Self.mapError(error, isOwnStop: isOwnStop))
         }
     }
 

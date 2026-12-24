@@ -585,7 +585,7 @@ public struct MCPPartitionQueryService: Sendable {
             switch error {
             case .connectionFailed, .connectionLost, .notConnected, .sshHostKeyChanged, .sshLegacyAlgorithmsRequired:
                 return MCPPartitionQueryError.connectionFailed
-            case .queryFailed(let message, _) where wasRead:
+            case .queryFailed(let message, _, _) where wasRead:
                 return classified(message)
             case .unsupported(let message) where wasRead:
                 // The driver's own refusal of a key or condition this

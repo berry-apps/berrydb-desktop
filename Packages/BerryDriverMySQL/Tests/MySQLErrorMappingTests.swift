@@ -250,4 +250,22 @@ struct MySQLErrorMappingTests {
         #expect(isCancel(executed), "bounded: \(String(describing: executed))")
         #expect(isCancel(read), "read-only: \(String(describing: read))")
     }
+
+    /// A limit the user or the server's owner set stops the statement with
+    /// the same numbers, but nobody asked for that here.
+    @Test func aStatementPastALimitOfTheSessionIsAFailure() async throws {
+        let connection = try await Self.open()
+        defer { Task { await connection.close() } }
+        let version = try await drain(connection.execute("SELECT VERSION()"))
+        let isMariaDB = version.first?.first?.displayString?.contains("MariaDB") == true
+        try await drain(connection.execute(
+            isMariaDB ? "SET SESSION max_statement_time = 0.2" : "SET SESSION max_execution_time = 200"
+        ))
+
+        let executed = await #expect(throws: DriverError.self) { try await drain(connection.execute(Self.heavyQuery)) }
+        let listed = await #expect(throws: DriverError.self) { try await connection.queryAll(Self.heavyQuery) }
+
+        #expect(isFailure(executed), "execute: \(String(describing: executed))")
+        #expect(isFailure(listed), "queryAll: \(String(describing: listed))")
+    }
 }

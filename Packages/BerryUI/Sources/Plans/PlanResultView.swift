@@ -7,6 +7,8 @@ import SwiftUI
 struct PlanResultView: View {
     let plan: PlanResult
     let buffer: ResultBuffer
+    private let failurePlace: ErrorExcerpt?
+    private let failureNotes: [String]
     /// Shows the rows as the server sent them instead of the steps.
     let showsOriginal: Bool
     let onStop: () -> Void
@@ -15,11 +17,13 @@ struct PlanResultView: View {
     @State private var selected: PlanOutline.Item?
 
     init(
-        plan: PlanResult, buffer: ResultBuffer, showsOriginal: Bool, showsDetails: Bool? = nil,
-        onStop: @escaping () -> Void = {}
+        plan: PlanResult, buffer: ResultBuffer, failurePlace: ErrorExcerpt? = nil, failureNotes: [String] = [],
+        showsOriginal: Bool, showsDetails: Bool? = nil, onStop: @escaping () -> Void = {}
     ) {
         self.plan = plan
         self.buffer = buffer
+        self.failurePlace = failurePlace
+        self.failureNotes = failureNotes
         self.showsOriginal = showsOriginal
         self.onStop = onStop
         _showsDetails = State(initialValue: showsDetails)
@@ -30,7 +34,10 @@ struct PlanResultView: View {
         case .running: PlanWaitingView(since: plan.requestedAt, onStop: onStop)
         case .cancelled: stopped
         case .failed(let message):
-            QueryErrorView(message: message, title: plan.failureTitle(for: message))
+            QueryErrorView(
+                failure: buffer.failure ?? QueryFailure(message: message), place: failurePlace,
+                title: plan.failureTitle(for: message), notes: failureNotes
+            )
         case .complete:
             switch plan.reading {
             case nil: PlanWaitingView(since: plan.requestedAt, onStop: onStop)
@@ -181,7 +188,8 @@ struct PlanResultView: View {
             }
         )
         grid.columnWidths = Self.widths
-        return grid
+        // Two plans of one engine can have the same columns and as many rows.
+        return grid.id(ObjectIdentifier(buffer))
     }
 }
 

@@ -5,6 +5,29 @@ import Testing
 
 @testable import BerryDriverMySQL
 
+@Suite("MySQL statements that can change the database")
+struct MySQLDatabaseChangeTests {
+    @Test(arguments: [
+        "BEGIN", " begin ; ", "BEGIN WORK", "TRUNCATE TABLE t", "DESCRIBE t", "desc t", "ANALYZE TABLE t",
+        "DROP TABLE IF EXISTS t", "drop  view v", "DROP TEMPORARY TABLE t", "SET NAMES utf8mb4", "SET autocommit = 0",
+        "CREATE TABLE t (id INT)", "CREATE DATABASE shop",
+    ])
+    func keepsIt(statement: String) {
+        #expect(!MySQLDriverConnection.mayChangeDatabase(statement))
+    }
+
+    /// Among them the forms that hide another statement.
+    @Test(arguments: [
+        "USE shop", "DROP DATABASE shop", "drop schema shop", "DROP /* x */ DATABASE shop", "/* x */ USE shop",
+        "BEGIN NOT ATOMIC DROP DATABASE shop; END", "BEGIN /* x */ NOT ATOMIC DROP DATABASE shop; END",
+        "SET STATEMENT max_statement_time = 1 FOR DROP DATABASE shop", "CALL p()", "EXECUTE s",
+        "CREATE OR REPLACE DATABASE shop", "CREATE /*! OR REPLACE */ DATABASE shop", "EXECUTE IMMEDIATE 'USE shop'",
+    ])
+    func mayChangeIt(statement: String) {
+        #expect(MySQLDriverConnection.mayChangeDatabase(statement))
+    }
+}
+
 @Suite("MySQL current database", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
 struct MySQLCurrentDatabaseTests {
     /// Runs `body` on a connection to the first of two databases that exist
@@ -64,6 +87,50 @@ struct MySQLCurrentDatabaseTests {
             try await run("DROP DATABASE \(second)", on: connection)
             #expect(try await run("SELECT 1", on: connection) == nil)
             #expect(try await connection.currentDatabase() == nil)
+        }
+    }
+
+    /// Read without asking the connection, so it must be known as soon as the
+    /// statement ends, and not be given while it is in doubt.
+    @Test(arguments: TestServer.mysqlFamily)
+    func theDatabaseIsAnnouncedAfterEachStatement(server: TestServer) async throws {
+        try await withDatabases(server) { connection, first, second in
+            #expect(connection.announcedDatabase == first)
+            try await run("USE \(second)", on: connection)
+            #expect(connection.announcedDatabase == second)
+            try await run("SET NAMES utf8mb4", on: connection)
+            #expect(connection.announcedDatabase == second)
+            for statement in [
+                "BEGIN", "COMMIT", "CREATE TABLE kept (id INT)", "TRUNCATE TABLE kept", "DESCRIBE kept", "DROP TABLE kept",
+            ] {
+                try await run(statement, on: connection)
+                #expect(connection.announcedDatabase == second, "\(statement)")
+            }
+            _ = try? await run("USE berry_no_such_database", on: connection)
+            #expect(connection.announcedDatabase == nil)
+            try await run("SELECT 1", on: connection)
+            #expect(connection.announcedDatabase == second)
+            try await connection.setDatabase(first)
+            #expect(connection.announcedDatabase == first)
+            try await run("DROP DATABASE \(first)", on: connection)
+            #expect(connection.announcedDatabase == nil)
+            await connection.close()
+            #expect(connection.announcedDatabase == nil)
+        }
+    }
+
+    /// The driver does not take the database for known after either.
+    @Test(arguments: [TestServer.mariadb].compactMap(\.self))
+    func mariaDBChangesTheDatabaseInTwoMoreWays(server: TestServer) async throws {
+        try await withDatabases(server) { connection, first, second in
+            try await run("EXECUTE IMMEDIATE 'USE \(second)'", on: connection)
+            #expect(connection.announcedDatabase == nil)
+            try await run("SELECT 1", on: connection)
+            #expect(connection.announcedDatabase == second)
+            try await run("CREATE OR REPLACE DATABASE \(second)", on: connection)
+            #expect(connection.announcedDatabase == nil)
+            try await run("SELECT 1", on: connection)
+            #expect(connection.announcedDatabase == nil)
         }
     }
 

@@ -82,7 +82,7 @@ actor DiagramReader {
         }
         do {
             try await switching.setDatabase(database)
-        } catch DriverError.queryFailed(let message, _) {
+        } catch DriverError.queryFailed(let message, _, _) {
             throw Failure.databaseRefused(database, reason: message)
         }
         return switching.introspector(in: database)

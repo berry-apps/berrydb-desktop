@@ -145,6 +145,7 @@ public actor QdrantConnection: DataSourceConnection {
 
     public func write(_ change: DataSourceChangeSet) async throws -> DataSourceWriteResult {
         guard !isClosed else { throw DataSourceError.notConnected }
+        try DataSourceDangerGuard.requireDocumentID(change)
         switch change {
         case .insert(let collection, let document):
             return try await insert(collection: collection, document: document)
@@ -154,6 +155,8 @@ public actor QdrantConnection: DataSourceConnection {
             return try await delete(collection: collection, id: id)
         case .updateByFilter:
             throw DataSourceError.unsupported("Qdrant does not support filter-based bulk update — use the point's id.")
+        case .deleteByFilter(let collection, _, _) where DataSourceDangerGuard.isUnfiltered(change):
+            return try await deleteAll(collection: collection)
         case .deleteByFilter:
             throw DataSourceError.unsupported("Qdrant does not support filter-based bulk delete — use the point's id.")
         case .dropCollection:
@@ -199,17 +202,14 @@ public actor QdrantConnection: DataSourceConnection {
         return DataSourceWriteResult(affectedCount: 1)
     }
 
-    /// An empty id is the delete with no filter that
-    /// `DataSourceDangerGuard.isUnfiltered` describes: it deletes every
-    /// point of the collection by an empty filter, where any other id
-    /// deletes one point. The caller has confirmed the write before it gets
-    /// here.
+    /// The caller has confirmed the write before it gets here.
+    private func deleteAll(collection: String) async throws -> DataSourceWriteResult {
+        let countBefore = try? await client.collectionInfo(name: collection).pointsCount
+        try await client.deleteByFilter(collection: collection, filter: [:])
+        return DataSourceWriteResult(affectedCount: countBefore ?? 0)
+    }
+
     private func delete(collection: String, id: BerryDocument) async throws -> DataSourceWriteResult {
-        if DataSourceDangerGuard.isUnfiltered(.delete(collection: collection, id: id)) {
-            let countBefore = try? await client.collectionInfo(name: collection).pointsCount
-            try await client.deleteByFilter(collection: collection, filter: [:])
-            return DataSourceWriteResult(affectedCount: countBefore ?? 0)
-        }
         let pointID = QdrantWire.pointID(from: id)
         try await client.deleteByIDs(collection: collection, ids: [pointID])
         return DataSourceWriteResult(affectedCount: 1)

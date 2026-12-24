@@ -131,9 +131,7 @@ struct QdrantConformanceTests {
             _ = try await connection.write(.insert(collection: name, document: document))
         }
 
- // an empty/missing id means "no filter" -> delete everything,
-        // the same structural risk SQL DangerGuard flags for DELETE w/o WHERE.
-        let result = try await connection.write(.delete(collection: name, id: .null))
+        let result = try await connection.write(.deleteByFilter(collection: name, filter: .object([]), multi: true))
         #expect(result.affectedCount == 2)
 
         let remaining = try await scrollAll(connection, collection: name)
@@ -236,12 +234,12 @@ struct QdrantConformanceTests {
         }
     }
 
-    @Test func deleteByFilterIsRejectedAsUnsupported() async throws {
+    @Test func deleteByAFilterWithConditionsIsUnsupported() async throws {
         let connection = try makeConnection()
         defer { Task { await connection.close() } }
         await #expect(throws: DataSourceError.self) {
             _ = try await connection.write(.deleteByFilter(
-                collection: "test_collection", filter: .object([]), multi: true
+                collection: "test_collection", filter: .object([("city", .string("Hanoi"))]), multi: true
             ))
         }
     }

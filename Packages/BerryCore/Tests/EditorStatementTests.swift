@@ -153,6 +153,15 @@ struct EditorStatementTests {
         #expect(error != reason)
     }
 
+    @Test(arguments: [DriverID.sqlite, .mysql])
+    func aStatementOfASelectionKeepsItsPlaceInTheScript(driver: DriverID) throws {
+        let script = "SELECT 'é😀'; SELECT 2;\n SELECT 3; SELECT 4"
+        let selection = (script as NSString).range(of: "2;\n SELECT 3; SELECT")
+        let found = try StatementSplitter.split(selection: selection, of: script, driver: driver)
+        #expect(found.map(\.sql) == ["2", "SELECT 3", "SELECT"])
+        #expect(found.map { (script as NSString).substring(with: $0.range) } == found.map(\.sql))
+    }
+
     @Test func aColumnNamedDelimiterIsNoCommand() throws {
         let script = "SELECT a AS\ndelimiter FROM t; SELECT b,\ndelimiter , c,\ndelimiter\nFROM t"
         #expect(try split(script, .mysql).count == 2)

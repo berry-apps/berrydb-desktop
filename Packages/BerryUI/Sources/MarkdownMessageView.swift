@@ -260,6 +260,8 @@ struct CopyButton: View {
     /// The text carries `CSVFormulaProtection`; the clipboard says so, and a
     /// paste into a grid removes it (`GridCopy.pasteText`).
     var formulaProtected = false
+    /// Shown beside the symbol, where the button stands on its own.
+    var title: String?
     @State private var copied = false
 
     var body: some View {
@@ -274,7 +276,10 @@ struct CopyButton: View {
                 copied = false
             }
         } label: {
-            Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 10))
+            HStack(spacing: BerryTheme.Space.xs) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 10))
+                if let title { Text(title).font(.caption) }
+            }
         }
         .buttonStyle(.plain)
         .foregroundStyle(copied ? Color.green : .secondary)
