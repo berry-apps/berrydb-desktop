@@ -30,15 +30,6 @@ struct SQLServerPlanConnectionTests {
         if let failure { throw failure }
     }
 
-    @discardableResult
-    private func rows(_ sql: String, on connection: any DriverConnection) async throws -> [[BerryValue]] {
-        var rows: [[BerryValue]] = []
-        for try await event in connection.execute(sql) {
-            if case .rows(let batch) = event { rows += batch }
-        }
-        return rows
-    }
-
     private func plan(_ sql: String, on session: Session, through router: PlanRouter) async throws -> String {
         let plan = try await router.capture(QueryService.planSteps(for: sql, on: session), on: session)
         guard case .text(let xml)? = plan.rows.first?.first else { return "" }

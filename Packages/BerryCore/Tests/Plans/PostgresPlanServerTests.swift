@@ -50,15 +50,6 @@ struct PostgresPlanServerTests {
         if let failure { throw failure }
     }
 
-    @discardableResult
-    private func rows(_ sql: String, on connection: any DriverConnection) async throws -> [[BerryValue]] {
-        var rows: [[BerryValue]] = []
-        for try await event in connection.execute(sql) {
-            if case .rows(let batch) = event { rows += batch }
-        }
-        return rows
-    }
-
     /// The document for `statement`. A measured statement runs, so whatever
     /// it writes is rolled back.
     private func document(

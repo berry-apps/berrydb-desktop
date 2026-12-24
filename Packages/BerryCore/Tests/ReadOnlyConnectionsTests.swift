@@ -560,7 +560,7 @@ struct ReadOnlyConnectionsTests {
             #expect(lease.connection.id != session.connection.id)
             #expect(error?.detail.contains("readonly") == true)
             #expect(await pool.cachedSessionCount == 1)
-            #expect(try await Self.rows("SELECT count(*) FROM t", on: session.connection) == [[.int(0)]])
+            #expect(try await rows("SELECT count(*) FROM t", on: session.connection) == [[.int(0)]])
         }
     }
 
@@ -651,14 +651,6 @@ struct ReadOnlyConnectionsTests {
         } catch {
             return (error as? ReadOnlyConnectionUnavailable)?.reason
         }
-    }
-
-    static func rows(_ sql: String, on connection: any DriverConnection) async throws -> [[BerryValue]] {
-        var rows: [[BerryValue]] = []
-        for try await event in connection.execute(sql) {
-            if case let .rows(batch) = event { rows += batch }
-        }
-        return rows
     }
 
     /// A lease asked for on a task of its own, its outcome kept as a value
