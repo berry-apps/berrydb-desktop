@@ -19,6 +19,9 @@ public final class ResultBuffer {
     public private(set) var rows: [[BerryValue]] = []
     public private(set) var stats: QueryStats?
     public private(set) var state: State = .running
+    /// What is known of the stopped statement while `state` is `.cancelled`.
+    public private(set) var cancellation = ExecutedStatement.Status.cancelled
+    @ObservationIgnored private var run: StatementRun?
     /// The parts of the error while `state` is `.failed`.
     public package(set) var failure: QueryFailure?
 
@@ -71,11 +74,15 @@ public final class ResultBuffer {
  /// rows; one MainActor hop per batch — keeps 60fps.
     /// Keeps the first `rowLimit` rows, for a query that the server was not
     /// told to limit. Once no more rows are kept, `enough` is made, so that
-    /// the server need not send them (`QueryService.execute`).
+    /// the server need not send them (`QueryService.execute`), which also
+    /// takes the same `run`. Without one, a stopped statement counts as a
+    /// read.
     public func consume(
-        _ stream: AsyncThrowingStream<ResultEvent, Error>, rowLimit: Int? = nil, until enough: StopRequest? = nil
+        _ stream: AsyncThrowingStream<ResultEvent, Error>, rowLimit: Int? = nil, until enough: StopRequest? = nil,
+        run: StatementRun? = nil
     ) {
         task?.cancel()
+        self.run = run
         self.rowLimit = rowLimit
         columns = []
         rows = []
@@ -127,7 +134,7 @@ public final class ResultBuffer {
                 self?.state = .complete
             } catch let error as DriverError where isCancellation(error) {
                 guard !Task.isCancelled else { return }
-                self?.state = .cancelled
+                self?.markCancelled()
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.failure = QueryFailure(error)
@@ -303,9 +310,14 @@ public final class ResultBuffer {
     /// Stops the read in progress. Rows received by `consume` stay; an
     /// `append` or a `refresh` leaves the result as it was before it.
     public func cancel() {
+        if state == .running { markCancelled() }
         task?.cancel()
         isAppending = false
-        if state == .running { state = .cancelled }
+    }
+
+    private func markCancelled() {
+        cancellation = run?.stop() ?? .cancelled
+        state = .cancelled
     }
 
     /// Awaits stream completion, of `append` and `refresh` too — the editor runs statements sequentially

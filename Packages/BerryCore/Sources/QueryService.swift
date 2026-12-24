@@ -63,6 +63,9 @@ public enum QueryService {
     /// `enough` tells that the caller keeps no more rows. A connection that
     /// can (`EarlyEnding`) then ends the statement on the server, if it is a
     /// single query; any other one is read to its end.
+    ///
+    /// `run` is what the caller stops the statement by, and says afterwards
+    /// what became of it.
     public static func execute(
         _ sql: String,
         on session: Session,
@@ -72,6 +75,7 @@ public enum QueryService {
         isBackground: Bool = false,
         countingRows: Bool = false,
         until enough: StopRequest? = nil,
+        run: StatementRun? = nil,
         via runner: StatementRunner? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let effectiveSQL = applyAutoLimitIfNeeded(
@@ -79,7 +83,7 @@ public enum QueryService {
         )
         return instrumented(
             sql: effectiveSQL, approvalSQL: sql, session: session, recordHistory: recordHistory,
-            authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil
+            authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil, run: run
         ) {
             if countingRows, let counting = session.connection as? any AffectedRowCounting {
                 return counting.executeCountingRows(effectiveSQL, in: session.requiredDatabase)
@@ -249,7 +253,7 @@ public enum QueryService {
         _ sql: String, on session: Session, limit: Int?, until enough: StopRequest?
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         if let enough, let ending = session.connection as? any EarlyEnding,
-           SingleQuery(sql, driver: session.config.driver) != nil {
+           SingleQuery(sql, driver: session.config.driver)?.mayLeadOn == false {
             return ending.execute(sql, in: session.requiredDatabase, until: enough)
         }
         if let database = session.requiredDatabase, let switching = session.connection as? any DatabaseSwitching {
@@ -294,12 +298,14 @@ public enum QueryService {
         authorization: WriteAuthorization? = nil,
         isBackground: Bool = false,
         tracksSessionState: Bool = true,
+        run: StatementRun? = nil,
         check: (@Sendable () async throws -> Void)? = nil,
         makeInner: @escaping @Sendable () -> AsyncThrowingStream<ResultEvent, Error>
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let profileID = session.profileID
         let sessionID = session.id
         let driver = session.config.driver
+        let run = run ?? StatementRun(sql, driver: driver)
  // also honor the connection's history switch, not just the
         // per-call opt-out used by background harvesters.
         let shouldRecord = recordHistory && session.recordHistory
@@ -360,7 +366,7 @@ public enum QueryService {
                 }
 
                 guard await isApproved(approvalSQL, on: session, authorization: authorization) else {
-                    report(.cancelled)
+                    report(run.stop())
                     continuation.finish(throwing: DriverError.cancelled)
                     return
                 }
@@ -371,7 +377,7 @@ public enum QueryService {
                         ? try await session.enter(.statement, alone: check != nil, quietly: isBackground) : nil
                 } catch {
                     if error.isCancellation {
-                        report(.cancelled)
+                        report(run.stop())
                     } else {
                         report(.failed, error: error.localizedDescription)
                     }
@@ -392,6 +398,11 @@ public enum QueryService {
                     if check != nil, Task.isCancelled { throw DriverError.cancelled }
                 } catch {
                     finish(throwing: error)
+                    return
+                }
+                guard run.begin() else {
+                    report(run.stop())
+                    finish(throwing: DriverError.cancelled)
                     return
                 }
                 // The history ranks statements by how long the server took.
@@ -435,7 +446,7 @@ public enum QueryService {
                     finish()
                 } catch let error as DriverError {
                     if case .cancelled = error {
-                        report(.cancelled)
+                        report(run.stop())
                     } else {
                         report(.failed, error: error.localizedDescription)
                     }
@@ -459,6 +470,7 @@ public enum QueryService {
             }
             continuation.onTermination { termination in
                 if case .cancelled = termination {
+                    _ = run.stop()
                     task.cancel()
                 }
             }
@@ -566,6 +578,15 @@ private struct SingleQuery {
         else { return nil }
         lastWordEnd = last.range.upperBound
     }
+
+    /// Whether a T-SQL statement may follow the query that marks no boundary.
+    /// Most of these words are not reserved there and can be names as well.
+    var mayLeadOn: Bool { !Self.unclearLeads.isDisjoint(with: words) }
+
+    private static let unclearLeads: Set<String> = [
+        "THROW", "SEND", "RECEIVE", "GET", "MOVE", "CONVERSATION", "ENABLE", "DISABLE", "BREAK", "CONTINUE", "LINENO",
+        "DUMP", "LOAD",
+    ]
 
     /// The words outside parentheses, uppercased, without those that can only
     /// be names: after a dot or an AS. A comma stays, so that no pair of words

@@ -21,7 +21,10 @@ public final class DroppingRelay: @unchecked Sendable {
     /// Touched on `queue` only.
     private var carried: [NWConnection] = []
     /// Touched on `queue` only.
-    private var answerDelay = 0.0
+    private var requests = 0
+    /// What the server has sent and the client has not got, nil while
+    /// everything is handed on. Touched on `queue` only.
+    private var heldAnswers: [@Sendable () -> Void]?
 
     public init(host: String, port: Int) throws {
         let parameters = NWParameters.tcp
@@ -59,11 +62,21 @@ public final class DroppingRelay: @unchecked Sendable {
         }
     }
 
-    /// Hands on what the server sends from now on only after `delay`, as a
-    /// slow network does.
-    public func delayAnswers(by delay: Duration) {
-        queue.sync { answerDelay = delay / .seconds(1) }
+    /// Keeps what the server sends from now on until `releaseAnswers()`, as
+    /// a slow network does for a while.
+    public func holdAnswers() {
+        queue.sync { heldAnswers = heldAnswers ?? [] }
     }
+
+    public func releaseAnswers() {
+        queue.sync {
+            for send in heldAnswers ?? [] { send() }
+            heldAnswers = nil
+        }
+    }
+
+    /// How often clients have sent something.
+    public var requestCount: Int { queue.sync { requests } }
 
     public func stop() {
         drop(.close)
@@ -89,11 +102,8 @@ public final class DroppingRelay: @unchecked Sendable {
         source.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [self] data, _, isComplete, error in
             if let data, !data.isEmpty {
                 let send: @Sendable () -> Void = { sink.send(content: data, completion: .contentProcessed { _ in }) }
-                if isAnswer, answerDelay > 0 {
-                    queue.asyncAfter(deadline: .now() + answerDelay, execute: send)
-                } else {
-                    send()
-                }
+                if !isAnswer { requests += 1 }
+                if isAnswer, heldAnswers != nil { heldAnswers?.append(send) } else { send() }
             }
             guard !isComplete, error == nil else {
                 sink.cancel()

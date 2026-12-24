@@ -441,7 +441,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         do {
             if isStopped {
                 handle.end()
-                totalAffected = try Self.end(dbproc, for: stop, readsCount: readsCount)
+                totalAffected = try Self.end(dbproc, for: stop, of: sql, readsCount: readsCount)
             }
             if let error = Self.lateFailure(dbproc) { throw error }
         } catch {
@@ -735,28 +735,31 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// that. `dbcancel` returns once the server has answered, and does nothing
     /// when the command was over. Throws when it was asked to stop, and only
     /// returns when its reader has enough or when the server carried the
-    /// write out all the same, with its count.
+    /// write out all the same, with its count where that is known. An error
+    /// the server sent before is thrown in any case, since it can have undone
+    /// the transaction.
     ///
     /// The end of a write and the attention can cross on the network. The
     /// server confirms both, and DB-Library hands on neither, so the server is
     /// asked: a statement that was ended leaves a count of 0, also behind
     /// others in its batch that changed rows (observed on SQL Server 2022).
     /// A finished one that changed no row looks the same, and counts as
-    /// stopped. A query has a count too, but its rows are gone.
+    /// stopped. A query has a count too, but its rows are gone. So are those
+    /// of a write that returns rows, which is over all the same.
     private static func end(
-        _ dbproc: OpaquePointer, for stop: SQLServerStop, readsCount: Bool
+        _ dbproc: OpaquePointer, for stop: SQLServerStop, of sql: String, readsCount: Bool
     ) throws -> Int64? {
         dbcancel(dbproc)
         guard !isLost(dbproc) else { throw unreadResults(dbproc) }
-        let refusal = SQLServerErrorBox.shared.takeServerError(dbproc: dbproc)
+        if let refusal = SQLServerErrorBox.shared.takeServerError(dbproc: dbproc) { throw refusal.error }
         guard stop.asked.isMade else { return nil }
-        if let refusal { throw refusal.error }
-        let isQuery = dbnumcols(dbproc) > 0
-        guard !isQuery || readsCount, let count = try queryAll(dbproc, "SELECT ROWCOUNT_BIG()").first?.first,
+        let returnsRows = dbnumcols(dbproc) > 0
+        guard !returnsRows || readsCount || sql.contains(#/(?i)\b(?:insert|update|delete|merge|exec|execute)\b/#),
+              let count = try queryAll(dbproc, "SELECT ROWCOUNT_BIG()").first?.first,
               case .int(let changed) = count, changed > 0
         else { throw DriverError.cancelled }
-        // Behind the query for the count, it is that of its one row.
-        return isQuery ? nil : changed
+        // Behind a query, such as the one for the count, it is that of its rows.
+        return returnsRows ? nil : changed
     }
 
     /// Reads past the rest of the current result set and of the batch, for a

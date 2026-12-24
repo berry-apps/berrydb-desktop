@@ -517,11 +517,11 @@ public final class EditorDocument: Identifiable {
                     sessionID: session.id, rowLimit: limited.addedLimit
                 )
                 self.results.append(result)
-                let enough = StopRequest()
+                let (enough, run) = (StopRequest(), StatementRun(statement, driver: session.config.driver))
                 buffer.consume(QueryService.execute(
                     statement, on: session, autoLimit: autoLimit,
-                    authorization: authorization, until: enough
-                ), rowLimit: limited.rowsToKeep, until: enough)
+                    authorization: authorization, until: enough, run: run
+                ), rowLimit: limited.rowsToKeep, until: enough, run: run)
                 await buffer.waitUntilFinished()
                 if result.failure != nil {
                     self.findPlace(of: source, sent: limited.sql, in: script, on: session)
@@ -541,14 +541,11 @@ public final class EditorDocument: Identifiable {
         }
     }
 
-    public func cancel(session: Session?) {
+    public func cancel() {
         stops += 1
-        // An idle tab has nothing on the connection to stop. While a scope
-        // has it, what runs is another tab's import or edits, for which this
-        // tab's statement waits. This tab's own EXPLAIN ends when its result
-        // is cancelled below, on whichever connection it is made; what runs
-        // on the session's may be another tab's statement.
-        if isRunning, !isExplaining, let session, session.gate.running == nil { session.connection.cancelCurrentQuery() }
+        // Not `cancelCurrentQuery()`, which ends what runs on the connection:
+        // that can be another tab's statement, for which this one waits. The
+        // driver stops the statement whose reader leaves.
         for result in results { result.buffer.cancel() }
         for reading in planReadings.values { reading.cancel() }
     }
