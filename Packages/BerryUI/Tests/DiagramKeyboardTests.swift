@@ -122,7 +122,8 @@ struct DiagramKeyboardTests {
         #expect(Set([first, second]) == own)
         try canvas.press(.downArrow)
         #expect(canvas.selected == second)
-        try canvas.press(.upArrow)
+        // Option is often still down from the step onto the line.
+        try canvas.press(.upArrow, .option)
         #expect(canvas.selected == first)
 
         try canvas.press(.leftArrow, .option)
@@ -303,6 +304,26 @@ struct DiagramKeyboardTests {
         #expect(more.accessibilityRole() == .button && more.accessibilityLabel() == "1 more column")
         #expect(more.accessibilityPerformPress())
         #expect(toggled == [Self.id("addresses")])
+    }
+
+    /// Otherwise Return would go to the editor or to the other pane.
+    @Test func theKeyboardFollowsVoiceOverAndTheMenu() throws {
+        let canvas = Canvas(try Self.drawing())
+        let field = NSTextField(frame: CGRect(x: 0, y: 0, width: 100, height: 20))
+        canvas.window.contentView?.addSubview(field)
+        let elements = try elements(of: canvas)
+        let (card, line) = (elements[0], try #require(elements.last))
+        let steps: [() -> Void] = [
+            { card.setAccessibilityFocused(true) }, { _ = line.accessibilityPerformPress() },
+            { canvas.view.menu(for: line.target).performActionForItem(at: 0) },
+        ]
+        for step in steps {
+            #expect(canvas.window.makeFirstResponder(field))
+            #expect(!elements.contains { $0.isAccessibilityFocused() })
+            step()
+            #expect(canvas.window.firstResponder === canvas.view)
+            #expect(elements.count { $0.isAccessibilityFocused() } == 1)
+        }
     }
 
     @Test func theDescriptionsAreThereInVietnamese() throws {

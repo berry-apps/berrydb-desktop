@@ -179,6 +179,25 @@ struct DiagramCanvasTests {
         #expect(isClose(canvas.visible.minY, before.y + 45 / 0.75))
     }
 
+    /// A hand that clicks a trackpad often slips a little.
+    @Test func aClickThatSlipsStillSelects() throws {
+        let (canvas, line) = try shopCanvas()
+        let view = canvas.scroll.canvas
+        func event(_ type: NSEvent.EventType, _ distance: CGFloat) throws -> NSEvent {
+            let place = canvas.place(of: line)
+            return try #require(NSEvent.mouseEvent(
+                with: type, location: CGPoint(x: place.x + distance, y: place.y), modifierFlags: [], timestamp: 0,
+                windowNumber: canvas.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+        for (distance, selected) in [(CGFloat(30), DiagramTarget?.none), (2, .keys([Self.ordersKey]))] {
+            view.mouseDown(with: try event(.leftMouseDown, 0))
+            view.mouseDragged(with: try event(.leftMouseDragged, distance))
+            view.mouseUp(with: try event(.leftMouseUp, distance))
+            #expect(view.aids.selected == selected)
+        }
+    }
+
     // MARK: Keys
 
     @Test func theZoomKeysWorkOnlyWithFocus() throws {
@@ -246,6 +265,28 @@ struct DiagramCanvasTests {
         #expect(canvas.scroll.canvas.aids.pointed == nil)
         for _ in 0..<150_000 where notes.count < 2 { try await Task.sleep(for: .milliseconds(2)) }
         #expect(notes.count == 2 && notes[1] == nil)
+    }
+
+    /// Also when its tab is left with the keyboard: the next diagram of the
+    /// pane is shown with the same note view.
+    @Test func aNoteEndsWithAClickElsewhereAndWithItsCanvas() async throws {
+        let (canvas, _) = try shopCanvas()
+        let view = canvas.scroll.canvas
+        var notes: [DiagramNote?] = []
+        view.onNote = { notes.append($0?.text) }
+        func waitForNotes(_ count: Int) async throws {
+            for _ in 0..<2_000 where notes.count < count { try await Task.sleep(for: .milliseconds(2)) }
+            try #require(notes.count == count)
+        }
+        view.go(to: .keys([Self.ordersKey]))
+        try await waitForNotes(1)
+        try canvas.click(CGPoint(x: -20, y: -20))
+        try await waitForNotes(2)
+        view.go(to: .keys([Self.ordersKey]))
+        try await waitForNotes(3)
+        canvas.scroll.removeFromSuperview()
+        try await waitForNotes(4)
+        #expect(notes.map { $0 == nil } == [false, true, false, true])
     }
 
     @Test func aClickSelectsUntilOneBesideItOrEscape() throws {

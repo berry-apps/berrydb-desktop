@@ -11,8 +11,9 @@ enum DiagramStep {
         let isFollowing = event.modifierFlags.contains(.option)
         guard event.modifierFlags.isDisjoint(with: [.command, .shift, .control]) else { return nil }
         switch event.specialKey {
-        case .upArrow? where !isFollowing: self = .up
-        case .downArrow? where !isFollowing: self = .down
+        // Option is often still down after the step onto a line.
+        case .upArrow?: self = .up
+        case .downArrow?: self = .down
         case .leftArrow?: self = isFollowing ? .toParent : .left
         case .rightArrow?: self = isFollowing ? .toChild : .right
         default: return nil

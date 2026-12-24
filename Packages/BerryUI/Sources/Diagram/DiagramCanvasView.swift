@@ -350,7 +350,8 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     private var resting: Task<Void, Never>?
 
     private var wantsFocus = false
-    /// Where the pointer was at the last event of a drag, in the window.
+    /// Where the button was pressed, or the pointer was at the last event of a
+    /// drag, in the window.
     private var dragged: CGPoint?
     private var isDragging = false
     /// Whether the first click of two opened or folded a card. The second one
@@ -463,9 +464,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         // A drag does so here with and without it, so it only must not beep.
         switch event.charactersIgnoringModifiers {
         case " ": break
-        case "\u{1B}" where aids.selected != nil:
-            select(nil)
-            say(nil, at: .zero)
+        case "\u{1B}" where aids.selected != nil: select(nil)
         case "\r" where isPlain, "\u{3}" where isPlain:
             if case .table(let id)? = aids.selected, isRead(id) { onTable(.openData, id) }
         // Not to the next table: out of a large diagram it would take as many
@@ -492,7 +491,8 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     // MARK: Menu
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        menu(for: drawing?.target(at: convert(event.locationInWindow, from: nil), zoom: zoom))
+        say(nil)
+        return menu(for: drawing?.target(at: convert(event.locationInWindow, from: nil), zoom: zoom))
     }
 
     /// Also for the keyboard and VoiceOver: below the name of the selected
@@ -536,7 +536,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
             var known: Set<DiagramNodeID> = []
             for id in keys.map(\.child) + keys.map(\.parent) where known.insert(id).inserted {
                 guard let table = drawing.model.tables.first(where: { $0.id == id }) else { continue }
-                add(L("Go to \(DiagramText.name(of: table.ref, in: drawing.model))")) { [weak self] in self?.go(to: .table(id)) }
+                add(L("Go to \(DiagramText.name(of: table.ref, in: drawing.model))")) { [weak self] in self?.focus(on: .table(id)) }
             }
         case nil:
             for format in DiagramCopyFormat.allCases {
@@ -560,7 +560,10 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     }
 
     override func mouseMoved(with event: NSEvent) { point(at: convert(event.locationInWindow, from: nil)) }
-    override func mouseExited(with event: NSEvent) { point(at: nil) }
+    override func mouseExited(with event: NSEvent) {
+        point(at: nil)
+        NSCursor.arrow.set()
+    }
 
     /// Lights what is under the pointer, and says what it means once the
     /// pointer rests there: on its way across the diagram it passes many
@@ -573,7 +576,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
             let isToggle = place.flatMap { drawing.scene.columnsToggle(at: $0, zoom: zoom) } != nil
             (isToggle ? NSCursor.pointingHand : .arrow).set()
         }
-        if target != aids.pointed || place == nil { say(nil, at: .zero) }
+        if target != aids.pointed || place == nil { say(nil) }
         guard target != aids.pointed else { return }
         change { $0.pointed = target }
         guard let target, let place else { return }
@@ -583,29 +586,37 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         }
     }
 
-    private func say(_ target: DiagramTarget?, at place: CGPoint) {
+    private func say(_ target: DiagramTarget?, at place: CGPoint = .zero) {
         resting?.cancel()
         let note = target.flatMap { target in drawing.flatMap { DiagramText.note(for: target, in: $0.model, zoom: zoom) } }
         guard note != nil || hasNote else { return }
         hasNote = note != nil
         let place = scrollView.map { convert(place, to: $0) } ?? place
-        // Not at once: this can run while SwiftUI updates its views.
-        DispatchQueue.main.async { [weak self] in self?.onNote(note.map { ($0, place) }) }
+        // Not at once: this can run while SwiftUI updates its views. It holds
+        // on to a canvas that goes, whose note has to go too.
+        DispatchQueue.main.async { self.onNote(note.map { (text: $0, place: place) }) }
     }
 
     /// Selects a table or keys, and makes the rest of the diagram fainter.
     func select(_ target: DiagramTarget?) {
+        say(nil)
         guard target != aids.selected else { return }
         trail = nil
         change { $0.selected = target }
         onSelect(target)
     }
 
+    /// Goes to it with the keyboard, which another view can have when the
+    /// command comes from VoiceOver or a menu.
+    func focus(on target: DiagramTarget) {
+        window?.makeFirstResponder(self)
+        go(to: target)
+    }
+
     /// Selects it, scrolls there, and says what a line means.
     func go(to target: DiagramTarget, on trail: DiagramTrail? = nil) {
         select(target)
         self.trail = trail
-        say(nil, at: .zero)
         switch target {
         case .table(let id):
             if let frame = drawing?.frame(of: id) { scrollView?.reveal(frame) }
@@ -657,12 +668,14 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
 
     override func mouseDragged(with event: NSEvent) {
         guard let last = dragged else { return }
+        let place = event.locationInWindow
         if !isDragging {
+            // A click can slip a little.
+            guard hypot(place.x - last.x, place.y - last.y) >= 4 else { return }
             isDragging = true
             point(at: nil)
             NSCursor.closedHand.push()
         }
-        let place = event.locationInWindow
         dragged = place
         // The y of a window runs up.
         scrollView?.pan(by: CGVector(dx: place.x - last.x, dy: last.y - place.y))
@@ -686,8 +699,10 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
+        guard newWindow == nil else { return }
         // A closed tab gets no mouse-up, and its cursor would stay.
-        if newWindow == nil { endDrag() }
+        endDrag()
+        say(nil)
     }
 
     private func endDrag() {

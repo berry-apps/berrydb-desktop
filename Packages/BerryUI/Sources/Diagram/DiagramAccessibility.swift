@@ -33,12 +33,15 @@ final class DiagramElement: NSAccessibilityElement, @unchecked Sendable {
     }
 
     override func isAccessibilityFocused() -> Bool {
-        MainActor.assumeIsolated { [canvas, target] in target != nil && canvas?.aids.selected == target }
+        MainActor.assumeIsolated { [canvas, target] in
+            guard let canvas, let target else { return false }
+            return canvas.aids.selected == target && canvas.window?.firstResponder === canvas
+        }
     }
 
     override func setAccessibilityFocused(_ isFocused: Bool) {
         MainActor.assumeIsolated { [canvas, target] in
-            if isFocused, let target { canvas?.go(to: target) }
+            if isFocused, let target { canvas?.focus(on: target) }
         }
     }
 
@@ -50,7 +53,7 @@ final class DiagramElement: NSAccessibilityElement, @unchecked Sendable {
     override func accessibilityPerformShowMenu() -> Bool {
         guard let target else { return false }
         MainActor.assumeIsolated { [canvas] in
-            canvas?.go(to: target)
+            canvas?.focus(on: target)
             // The menu stays open until something is chosen, and VoiceOver
             // waits for this to return.
             DispatchQueue.main.async { canvas?.showContextMenuForSelection(nil) }
@@ -79,7 +82,7 @@ extension DiagramDrawing {
             let target = DiagramTarget.table(id)
             let card = DiagramElement(
                 .group, DiagramText.description(of: table, in: model), target: target, area: frame, in: canvas, parent: canvas
-            ) { [weak canvas] in canvas?.go(to: target) }
+            ) { [weak canvas] in canvas?.focus(on: target) }
             let lines = scene.lines(of: id)
             let columns = lines.columns.compactMap { name, area in
                 table.columns.first { $0.name == name }.map {
@@ -100,7 +103,7 @@ extension DiagramDrawing {
                 // A level line has no height, and nothing to put a frame around.
                 .staticText, DiagramText.description(of: key, in: model), help: DiagramText.sentences(on: key, in: model).joined(separator: " "),
                 target: target, area: place.area.insetBy(dx: -3, dy: -3), in: canvas, parent: canvas
-            ) { [weak canvas] in canvas?.go(to: target) }
+            ) { [weak canvas] in canvas?.focus(on: target) }
         }
         return cards + keys
     }
