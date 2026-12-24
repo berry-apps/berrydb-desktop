@@ -52,6 +52,7 @@ struct CommandPaletteEntryTests {
             runAll: {},
             format: {},
             toggleComment: {},
+            goToLine: { didRun.append("goToLine") },
             save: {},
             splitEditor: {},
             warnsOnDataDeletion: true,
@@ -90,6 +91,12 @@ struct CommandPaletteEntryTests {
         #expect(openDiagram?.isEnabled == true)
         openDiagram?.perform()
         #expect(didRun == ["newSQLTab", "openDiagram"])
+
+        // No editor is in front -> "Go to Line…" is disabled, but there.
+        let goToLine = built.first { $0.action == "go_to_line" }
+        #expect(goToLine?.isEnabled == false)
+        goToLine?.perform()
+        #expect(didRun == ["newSQLTab", "openDiagram", "goToLine"])
 
         // hasSession is false -> "New Table…" is disabled.
         #expect(built.first { $0.title == "New Table…" }?.isEnabled == false)

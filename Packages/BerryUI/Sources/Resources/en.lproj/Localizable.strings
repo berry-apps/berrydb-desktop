@@ -725,6 +725,10 @@
 "Client certificate (optional)" = "Client certificate (optional)";
 "Client key" = "Client key";
 "Toggle Comment" = "Toggle Comment";
+"Go to Line…" = "Go to Line…";
+"Move to a line in the SQL editor" = "Move to a line in the SQL editor";
+"Go to Line" = "Go to Line";
+"of %@" = "of %@";
 "Keyboard Shortcuts" = "Keyboard Shortcuts";
 "Press keys…" = "Press keys…";
 "Reset to default" = "Reset to default";

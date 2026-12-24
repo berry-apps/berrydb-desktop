@@ -10,6 +10,7 @@ public enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     case format
     case saveSQL
     case toggleComment
+    case goToLine
     case newSQLTab
     case splitEditor
     case history
@@ -28,6 +29,7 @@ public enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .format: L("Format")
         case .saveSQL: L("Save SQL")
         case .toggleComment: L("Toggle Comment")
+        case .goToLine: L("Go to Line…")
         case .newSQLTab: L("New SQL Tab")
         case .splitEditor: L("Split Editor")
         case .history: L("History")
@@ -46,6 +48,7 @@ public enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .format: StoredShortcut(key: "f", modifiers: ["cmd", "ctrl"])
         case .saveSQL: StoredShortcut(key: "s", modifiers: ["cmd"])
         case .toggleComment: StoredShortcut(key: "/", modifiers: ["cmd"])
+        case .goToLine: StoredShortcut(key: "l", modifiers: ["cmd"])
         case .newSQLTab: StoredShortcut(key: "t", modifiers: ["cmd"])
         case .splitEditor: StoredShortcut(key: "\\", modifiers: ["cmd"])
         case .history: StoredShortcut(key: "y", modifiers: ["cmd"])

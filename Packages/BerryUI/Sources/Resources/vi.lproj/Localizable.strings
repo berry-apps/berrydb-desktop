@@ -725,6 +725,10 @@
 "Client certificate (optional)" = "Chứng chỉ client (tùy chọn)";
 "Client key" = "Khóa client";
 "Toggle Comment" = "Bật/tắt comment";
+"Go to Line…" = "Đi đến dòng…";
+"Move to a line in the SQL editor" = "Chuyển đến một dòng trong trình soạn thảo SQL";
+"Go to Line" = "Đi đến dòng";
+"of %@" = "trên %@";
 "Keyboard Shortcuts" = "Phím tắt";
 "Press keys…" = "Nhấn tổ hợp phím…";
 "Reset to default" = "Về mặc định";

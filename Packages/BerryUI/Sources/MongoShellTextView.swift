@@ -28,19 +28,7 @@ struct MongoShellTextView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let textView = RunnableTextView()
-        textView.isRichText = false
-        textView.allowsUndo = true
-        textView.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        textView.isAutomaticQuoteSubstitutionEnabled = false
-        textView.isAutomaticDashSubstitutionEnabled = false
-        textView.isAutomaticSpellingCorrectionEnabled = false
-        textView.isAutomaticTextReplacementEnabled = false
-        textView.textContainerInset = NSSize(width: 6, height: 8)
-        textView.autoresizingMask = [.width]
-        // Don't accept drops — otherwise dragging a workspace tab over the editor
-        // gets inserted as text; the pane's SwiftUI drop handles tab moves/splits
- // The editor never needs drag-in text.
-        textView.unregisterDraggedTypes()
+        textView.setUpForCode()
         textView.delegate = context.coordinator
         context.coordinator.wireCallbacks(textView)
         context.coordinator.textView = textView

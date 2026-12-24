@@ -74,6 +74,7 @@ public struct WorkspaceMenuActions {
     public var runAll: () -> Void
     public var format: () -> Void
     public var toggleComment: () -> Void
+    public var goToLine: () -> Void
     /// Carries out `saveCommand`.
     public var save: () -> Void
     public var splitEditor: () -> Void
@@ -135,6 +136,7 @@ public struct WorkspaceMenuActions {
         runAll: @escaping () -> Void,
         format: @escaping () -> Void,
         toggleComment: @escaping () -> Void,
+        goToLine: @escaping () -> Void = {},
         save: @escaping () -> Void,
         splitEditor: @escaping () -> Void,
         warnsOnDataDeletion: Bool,
@@ -181,6 +183,7 @@ public struct WorkspaceMenuActions {
         self.runAll = runAll
         self.format = format
         self.toggleComment = toggleComment
+        self.goToLine = goToLine
         self.save = save
         self.splitEditor = splitEditor
         self.warnsOnDataDeletion = warnsOnDataDeletion
@@ -297,6 +300,9 @@ public struct WorkspaceCommands: Commands {
                 .disabled(actions?.focusedTabIsEditor != true)
             Button(L("Toggle Comment")) { actions?.toggleComment() }
                 .keyboardShortcut(combo(.toggleComment))
+                .disabled(actions?.focusedTabIsEditor != true)
+            Button(L("Go to Line…")) { actions?.goToLine() }
+                .keyboardShortcut(combo(.goToLine))
                 .disabled(actions?.focusedTabIsEditor != true)
             Button((actions?.saveCommand ?? .saveSQL(isEnabled: false)).title) { actions?.save() }
                 .keyboardShortcut(combo(.saveSQL))

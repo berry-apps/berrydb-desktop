@@ -208,6 +208,7 @@ struct EditorTabView: View {
 
             SQLEditorTextView(
                 text: $document.text,
+                documentID: document.id,
                 onCursorMove: { document.cursorLocation = $0 },
                 onSelectionChange: { document.selectedRange = $0 },
                 // Execution rule: ⌘R/⌘↩ run the selection if there is
@@ -220,6 +221,7 @@ struct EditorTabView: View {
                 // must not change.
                 onFormat: { refusal in DispatchQueue.main.async { document.formatRefusal = refusal } },
                 commentToggleRequestID: document.commentToggleRequestID,
+                goToLineRequestID: document.goToLineRequestID,
                 completionItems: { script, cursor in
                     let dialect = session?.dialect
                     let builtins = session.map { SQLBuiltins.functions(for: $0.config.driver) } ?? []
