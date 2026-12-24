@@ -170,9 +170,11 @@ struct SQLServerSessionStateTests {
             read: for try await event in QueryService.execute(Self.longRead, on: session, autoLimit: nil, recordHistory: false) {
                 if case .rows = event { break read }
             }
-            // Runs once the stopped one has left.
+            // Its answer can come before that to the question what the stopped
+            // one has left.
             try await run("SELECT 1", on: session)
-            #expect(state(session) == State(hasOpenTransaction: !abortsOnError))
+            let id = session.id
+            try await until { SessionStateTracker.shared.state(for: id) == State(hasOpenTransaction: !abortsOnError) }
             let count = try await SQLServerAppTransaction.count("SELECT COUNT(*) FROM \(table)", on: session)
             #expect(count == (abortsOnError ? 0 : 1))
         }
