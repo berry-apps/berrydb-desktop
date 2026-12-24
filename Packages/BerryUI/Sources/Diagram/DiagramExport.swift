@@ -1,11 +1,13 @@
+import BerryCore
 import BerryDiagram
+import BerryDriverKit
 import Foundation
 import Observation
 import UniformTypeIdentifiers
 
 /// What a diagram can be saved as, in the order of the dialog.
 enum DiagramFileFormat: String, CaseIterable, Sendable {
-    case png, pdf, svg, mermaid, dbml
+    case png, pdf, svg, mermaid, dbml, sql
 
     var title: String { self == .mermaid ? "Mermaid" : rawValue.uppercased() }
     var fileExtension: String { self == .mermaid ? "mmd" : rawValue }
@@ -15,6 +17,7 @@ enum DiagramFileFormat: String, CaseIterable, Sendable {
         case .png, .pdf, .svg: L("Sharp at any size, with text that can be searched")
         case .mermaid: L("Text that GitHub and GitLab draw in a README")
         case .dbml: L("Text for dbdiagram.io and other DBML tools")
+        case .sql: L("Statements that make the tables, read from the server")
         }
     }
     var type: UTType { UTType(filenameExtension: fileExtension) ?? .data }
@@ -26,9 +29,13 @@ struct DiagramFileContent: Sendable {
     var title = ""
     let picture: DiagramPicture
     var texts: [DiagramFileFormat: WrittenDiagram] = [:]
+    /// A diagram does not hold all that makes a table: no default, no check
+    /// and no index. So the server is asked for the statements.
+    var statements: (@Sendable () async throws -> BackupService.Structure)?
 
     var formats: [DiagramFileFormat] {
         [.png, .pdf] + (picture.hasSVG ? [.svg] : []) + DiagramFileFormat.allCases.filter { texts[$0] != nil }
+            + (statements == nil ? [] : [.sql])
     }
 
     func data(as format: DiagramFileFormat, scale: Int) throws -> Data {
@@ -36,7 +43,7 @@ struct DiagramFileContent: Sendable {
         case .png: picture.png(scale: CGFloat(scale))
         case .pdf: picture.pdf()
         case .svg: picture.svg().map { Data($0.utf8) }
-        case .mermaid, .dbml: texts[format].map { Data($0.text.utf8) }
+        case .mermaid, .dbml, .sql: texts[format].map { Data($0.text.utf8) }
         }
         guard let data else { throw DiagramExportError.notDrawn }
         return data
@@ -101,6 +108,7 @@ final class DiagramExportOptions {
 
     /// What is on the diagram and will not be in the file.
     var note: String? {
+        if format == .sql { return L("With columns, keys, checks and indexes. Without triggers and rows.") }
         let missing = content.texts[format].map { DiagramText.notIncluded($0.losses) } ?? []
         return missing.isEmpty ? nil : missing.joined(separator: " ")
     }
@@ -110,15 +118,17 @@ final class DiagramExportOptions {
 @MainActor
 @Observable
 final class DiagramExporter {
-    struct Failure: Equatable {
+    struct Notice: Equatable {
         let title: String
-        let reason: String
+        let detail: String
     }
 
     typealias Dialog = @MainActor (_ options: DiagramExportOptions, _ name: String) async -> URL?
 
     /// Stays until a person has read it.
-    var failure: Failure?
+    var notice: Notice?
+    /// The name of the file that is being made.
+    private(set) var file: String?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let dialog: Dialog
 
@@ -128,31 +138,45 @@ final class DiagramExporter {
     }
 
     /// Asks for the format and the place.
-    /// - Returns: the name of the file. Nil when none was written.
+    /// - Returns: the name of the file. Nil when none was written, or when
+    ///   `notice` says more about it.
     func save(_ contents: [DiagramFileContent], named name: String) async -> String? {
         let options = DiagramExportOptions(contents, defaults: defaults)
         guard let url = await dialog(options, name), options.problem == nil else { return nil }
         options.keep()
+        file = url.lastPathComponent
+        defer { file = nil }
         do {
-            try await Self.write(options.content, as: options.format, scale: options.scale, to: url)
-            return url.lastPathComponent
+            let missing = try await Self.write(options.content, as: options.format, scale: options.scale, to: url)
+            guard !missing.isEmpty else { return url.lastPathComponent }
+            notice = Notice(title: L("“\(url.lastPathComponent)” is saved, but it is not complete."), detail: Self.list(missing))
+            return nil
         } catch {
             if !(error is CancellationError) { fail(url.lastPathComponent, error) }
             return nil
         }
     }
 
+    private static func list(_ missing: [SchemaDump.LeftOut]) -> String {
+        // An alert does not scroll.
+        let shown = missing.prefix(6).map { "\($0.kind) \($0.name): \(BackupSheet.reason($0))" }
+        let more = missing.count > shown.count ? [L("The file names all \(missing.count).")] : []
+        return (shown + more).joined(separator: "\n")
+    }
+
     /// Off the main actor: a large picture takes a while.
     private nonisolated static func write(
         _ content: DiagramFileContent, as format: DiagramFileFormat, scale: Int, to url: URL
-    ) async throws {
-        let data = try content.data(as: format, scale: scale)
+    ) async throws -> [SchemaDump.LeftOut] {
+        let made = format == .sql ? try await content.statements?() : nil
+        let data = try made.map { Data($0.sql.utf8) } ?? content.data(as: format, scale: scale)
         try Task.checkCancellation()
         try DiagramFileContent.write(data, to: url)
+        return made?.leftOut ?? []
     }
 
     private func fail(_ file: String, _ error: any Error) {
-        failure = Failure(title: L("“\(file)” was not saved."), reason: error.localizedDescription)
+        notice = Notice(title: L("“\(file)” was not saved."), detail: error.localizedDescription)
     }
 
     /// The picture for another app to take: in the format that was saved

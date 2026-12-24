@@ -64,7 +64,7 @@ struct DiagramTabView: View {
             statusBar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .exportFailure(of: state.exporter)
+        .exportNotice(of: state.exporter)
     }
 
     private func search(_ tables: [TableRef]) -> some View {
@@ -147,7 +147,7 @@ struct DiagramTabView: View {
     private var statusBar: some View {
         HStack(spacing: 12) {
             if isProduction { ProductionBadge() }
-            if let message = state.message {
+            if let message = state.message ?? state.exporter.file.map({ L("Saving \($0)…") }) {
                 // All of it, in a narrow pane too: nothing else says what a
                 // copied text lacks.
                 Text(verbatim: message)

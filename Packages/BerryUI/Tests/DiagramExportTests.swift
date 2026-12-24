@@ -4,6 +4,7 @@ import Foundation
 import PDFKit
 import Testing
 
+@testable import BerryCore
 @testable import BerryDiagram
 @testable import BerryUI
 
@@ -54,13 +55,13 @@ struct DiagramExportTests {
 
     private func save(_ state: DiagramTabState) async throws {
         state.export()
-        try await Server.wait { state.message != nil || state.exporter.failure != nil }
+        try await Server.wait { state.message != nil || state.exporter.notice != nil }
     }
 
     // MARK: Files
 
     @Test func everyFormatHasEveryTable() async throws {
-        for format in DiagramFileFormat.allCases {
+        for format in DiagramFileFormat.allCases where format != .sql {
             let place = try Place()
             let state = try await state(in: place) { $0.format = format }
             try await save(state)
@@ -79,7 +80,7 @@ struct DiagramExportTests {
             case .pdf:
                 let document = try #require(PDFDocument(data: data))
                 for table in tables { #expect(!document.findString(table, withOptions: []).isEmpty) }
-            case .svg, .mermaid, .dbml:
+            case .svg, .mermaid, .dbml, .sql:
                 let text = String(decoding: data, as: UTF8.self)
                 for table in tables { #expect(text.contains(table)) }
             }
@@ -149,12 +150,48 @@ struct DiagramExportTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: place.folder.path)
         let state = try await state(in: place)
         try await save(state)
-        let failure = try #require(state.exporter.failure)
+        let failure = try #require(state.exporter.notice)
         #expect(failure.title == "“orders.png” was not saved.")
-        #expect(failure.reason.contains("permission"))
+        #expect(failure.detail.contains("permission"))
         #expect(place.files == ["orders.png"])
         #expect(try place.data("orders.png") == Data("before".utf8))
         state.cancel()
+    }
+
+    // MARK: SQL
+
+    private func save(_ made: @escaping @Sendable () async throws -> BackupService.Structure, in place: Place) async throws -> (String?, DiagramExporter) {
+        let content = DiagramFileContent(picture: DiagramPicture(size: .zero) { _, _ in }, statements: made)
+        let exporter = DiagramExporter(defaults: place.defaults) { options, _ in
+            #expect(options.formats == [.png, .pdf, .sql])
+            options.format = .sql
+            return place.folder.appendingPathComponent("shop.sql")
+        }
+        return (await exporter.save([content], named: "shop"), exporter)
+    }
+
+    @Test func statementsAreMadeByTheServer() async throws {
+        let place = try Place()
+        let (file, exporter) = try await save({ .init(sql: "CREATE TABLE a (id int);", leftOut: []) }, in: place)
+        #expect(file == "shop.sql" && exporter.notice == nil && exporter.file == nil)
+        #expect(try place.data("shop.sql") == Data("CREATE TABLE a (id int);".utf8))
+    }
+
+    @Test func whatTheStatementsLackIsNamed() async throws {
+        let place = try Place()
+        let missing = (1...8).map { SchemaDump.LeftOut(kind: "table", name: "t\($0)", reason: .needs("orders")) }
+        let (file, exporter) = try await save({ .init(sql: "", leftOut: missing) }, in: place)
+        let notice = try #require(exporter.notice)
+        #expect(file == nil && place.files == ["shop.sql"])
+        #expect(notice.title == "“shop.sql” is saved, but it is not complete.")
+        #expect(notice.detail.hasPrefix("table t1: It was not chosen, and orders needs it.\n"))
+        #expect(notice.detail.hasSuffix("\nThe file names all 8."))
+    }
+
+    @Test func noFileIsLeftWhenTheServerDoesNotAnswer() async throws {
+        let place = try Place()
+        let (file, exporter) = try await save({ throw DriverError.notConnected }, in: place)
+        #expect(file == nil && place.files == [] && exporter.notice?.detail == DriverError.notConnected.localizedDescription)
     }
 
     // MARK: The dialog
@@ -186,7 +223,9 @@ struct DiagramExportTests {
             }
         }
         try await save(state)
-        #expect(notes == [.mermaid: "Not included: the schema name, 4 key names."])
+        #expect(notes == [
+            .mermaid: "Not included: the schema name, 4 key names.", .sql: "With columns, keys, checks and indexes. Without triggers and rows.",
+        ])
         state.cancel()
     }
 
@@ -219,7 +258,7 @@ struct DiagramExportTests {
             promise.filePromiseProvider(promise, writePromiseTo: url) { done.resume(returning: $0 != nil) }
         }
         #expect(hasFailed)
-        try await Server.wait { state.exporter.failure != nil }
+        try await Server.wait { state.exporter.notice != nil }
         #expect(place.files == [])
         state.cancel()
     }

@@ -932,7 +932,7 @@
 "New Backup" = "Tạo backup";
 "The backup is saved, but it is not complete" = "Backup đã lưu nhưng không đầy đủ";
 "The backup file names these, too." = "File backup cũng ghi tên các mục này.";
-"This app cannot write it to a backup." = "Ứng dụng không ghi được mục này vào backup.";
+"This app cannot write it." = "Ứng dụng không ghi được mục này.";
 "Its definition can hold a password or a key." = "Định nghĩa của mục này có thể chứa mật khẩu hoặc khoá.";
 "It was not found, or its definition cannot be read." = "Không tìm thấy mục này, hoặc không đọc được định nghĩa.";
 "It was not chosen, and %@ needs it." = "Mục này không được chọn, nhưng %@ cần đến.";
@@ -1926,3 +1926,8 @@
 "%@ are too many for one picture. Choose PDF, which is sharp at any size, or select a table first to save only the tables around it." = "%@ là quá lớn cho một ảnh. Hãy chọn PDF để hình nét ở mọi cỡ, hoặc chọn một bảng trước để chỉ lưu các bảng quanh nó.";
 "%@ are too many for one picture. Choose PDF, which is sharp at any size." = "%@ là quá lớn cho một ảnh. Hãy chọn PDF để hình nét ở mọi cỡ.";
 "Save as a picture or as text. Drag this button to the Finder or into a document to take the picture along." = "Lưu thành ảnh hoặc dạng chữ. Kéo nút này vào Finder hoặc vào một tài liệu để lấy ảnh.";
+"Statements that make the tables, read from the server" = "Các câu lệnh tạo bảng, đọc từ máy chủ";
+"With columns, keys, checks and indexes. Without triggers and rows." = "Gồm cột, khoá, ràng buộc và chỉ mục. Không gồm trigger và dữ liệu.";
+"“%@” is saved, but it is not complete." = "Đã lưu “%@”, nhưng tệp chưa đầy đủ.";
+"The file names all %lld." = "Tệp ghi tên đủ %lld mục.";
+"Saving %@…" = "Đang lưu %@…";

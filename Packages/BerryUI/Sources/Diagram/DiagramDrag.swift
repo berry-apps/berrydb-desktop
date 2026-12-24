@@ -92,11 +92,11 @@ struct DiagramExportButton: View {
 }
 
 extension View {
-    /// Says why a diagram was not saved.
-    func exportFailure(of exporter: DiagramExporter) -> some View {
+    /// Says why a diagram was not saved, or what the file lacks.
+    func exportNotice(of exporter: DiagramExporter) -> some View {
         alert(
-            exporter.failure?.title ?? "", isPresented: Binding(get: { exporter.failure != nil }, set: { if !$0 { exporter.failure = nil } }),
-            presenting: exporter.failure, actions: { _ in Button(L("OK")) {} }, message: { Text(verbatim: $0.reason) }
+            exporter.notice?.title ?? "", isPresented: Binding(get: { exporter.notice != nil }, set: { if !$0 { exporter.notice = nil } }),
+            presenting: exporter.notice, actions: { _ in Button(L("OK")) {} }, message: { Text(verbatim: $0.detail) }
         )
     }
 }

@@ -357,7 +357,7 @@ public final class DiagramTabState {
         let (expanded, selection) = (expanded, selection)
         saving = Task {
             defer { saving = nil }
-            let contents = await Self.contents(of: drawing, reading, expanded: expanded, selection: selection)
+            let contents = await Self.contents(of: drawing, reading, expanded: expanded, selection: selection, from: loader)
             guard !Task.isCancelled, let file = await exporter.save(contents, named: subject.name) else { return }
             announce(DiagramText.saved(file), for: Self.messageDuration)
         }
@@ -372,13 +372,15 @@ public final class DiagramTabState {
     /// Off the main actor: the tables that are selected are laid out again,
     /// or they would stand as far apart as they do between the others.
     private nonisolated static func contents(
-        of drawing: DiagramDrawing, _ reading: DiagramReading, expanded: Set<DiagramNodeID>, selection: DiagramTarget?
+        of drawing: DiagramDrawing, _ reading: DiagramReading, expanded: Set<DiagramNodeID>, selection: DiagramTarget?,
+        from loader: DiagramLoader
     ) async -> [DiagramFileContent] {
         func content(_ reading: DiagramReading, _ drawing: DiagramDrawing, title: String) async -> DiagramFileContent {
             var content = DiagramFileContent(title: title, picture: drawing.picture)
             guard reading.groups.isEmpty else { return content }
             let expanded = expanded.union([reading.root].compactMap { $0 })
             content.texts[.mermaid] = await text(of: reading, expanded: expanded, as: .mermaid)
+            content.statements = await loader.statements(making: reading.model.tables.map(\.ref))
             content.texts[.dbml] = await text(of: reading, expanded: expanded, as: .dbml)
             return content
         }

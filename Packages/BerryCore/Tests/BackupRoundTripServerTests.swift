@@ -82,6 +82,61 @@ struct BackupRoundTripServerTests {
         }
     }
 
+    /// The statements alone make the tables again, also those that reference
+    /// each other or themselves, and each comes after the ones it needs.
+    @Test(arguments: [
+        (DriverID.postgres, TestServer.postgresFamily, "public"), (.mysql, TestServer.mysqlFamily, nil),
+        (.sqlserver, TestServer.sqlServerFamily, "dbo"),
+    ].flatMap { driver, servers, schema in servers.map { StructureTarget(driver: driver, server: $0, schema: schema) } })
+    func structureOfTablesReferencedOnesFirst(_ target: StructureTarget) async throws {
+        try await BackupRoundTrip.run(
+            target.driver, target.server, setup: [
+                "CREATE TABLE a_items (id int NOT NULL PRIMARY KEY, order_id int NOT NULL)",
+                "CREATE TABLE b_orders (id int NOT NULL PRIMARY KEY, customer_id int NOT NULL)",
+                "CREATE TABLE c_customers (id int NOT NULL PRIMARY KEY, last_order int, friend int)",
+                "CREATE TABLE regions (id int NOT NULL PRIMARY KEY)",
+                "ALTER TABLE a_items ADD CONSTRAINT of_order FOREIGN KEY (order_id) REFERENCES b_orders (id)",
+                "ALTER TABLE b_orders ADD CONSTRAINT of_customer FOREIGN KEY (customer_id) REFERENCES c_customers (id)",
+                "ALTER TABLE c_customers ADD CONSTRAINT last_order FOREIGN KEY (last_order) REFERENCES b_orders (id)",
+                "ALTER TABLE c_customers ADD CONSTRAINT friend FOREIGN KEY (friend) REFERENCES c_customers (id)",
+                "ALTER TABLE a_items ADD region int", "ALTER TABLE a_items ADD CONSTRAINT of_region FOREIGN KEY (region) REFERENCES regions (id)",
+            ],
+            copy: { source, empty in
+                let schema = target.schema ?? source.config.database
+                func structure(_ names: String...) async throws -> BackupService.Structure {
+                    try await BackupService.structure(of: names.map { SchemaObject(kind: .table, name: $0, database: schema) }, in: source)
+                }
+                let part = try await structure("a_items", "b_orders", "c_customers")
+                #expect(part.leftOut.count == 1 && part.leftOut.first?.name.hasSuffix("regions") == true)
+                #expect(part.sql.hasPrefix("-- Not in this file: table "))
+
+                let all = try await structure("a_items", "b_orders", "c_customers", "regions")
+                #expect(all.leftOut.isEmpty)
+                for statement in try StatementSplitter.split(all.sql, driver: target.driver) {
+                    _ = try await BackupRoundTrip.rows(statement.sql, on: empty)
+                }
+                return all.sql
+            }
+        ) { trip in
+            let places = ["c_customers", "b_orders", "a_items"].map { trip.text.range(of: "-- TABLE: \($0)\n")?.lowerBound }
+            #expect(places.allSatisfy { $0 != nil } && places.compactMap { $0 } == places.compactMap { $0 }.sorted())
+            let region = try #require(trip.text.range(of: "-- TABLE: regions\n")?.lowerBound)
+            #expect(region < places[2] ?? region)
+            let keys = "SELECT constraint_name FROM information_schema.table_constraints WHERE constraint_type = 'FOREIGN KEY'"
+                + " AND table_name IN ('a_items', 'b_orders', 'c_customers') ORDER BY constraint_name"
+            let own = target.driver == .mysql ? keys.replacingOccurrences(of: " AND table_name", with: " AND table_schema = DATABASE() AND table_name") : keys
+            #expect(try await trip.target(own).count == 5)
+        }
+    }
+
+    struct StructureTarget: Sendable, CustomTestStringConvertible {
+        let driver: DriverID
+        let server: TestServer
+        let schema: String?
+
+        var testDescription: String { server.label }
+    }
+
     /// A table brings the types, sequences, functions and extensions it
     /// needs, and nothing else.
     @Test(arguments: TestServer.postgresFamily)

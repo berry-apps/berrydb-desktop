@@ -188,6 +188,31 @@ struct BackupServiceTests {
         #expect(!text.localizedCaseInsensitiveContains("INSERT INTO"))
     }
 
+    /// SQLite takes a key to a table that comes later, but a person reads the
+    /// file from the top, and another database may take it.
+    @Test func structureOfTablesStartsWithTheReferencedOnes() async throws {
+        let (source, sp) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: sp) }
+        for sql in [
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, order_id INTEGER REFERENCES orders)",
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, \"by\" INTEGER REFERENCES CUSTOMERS (id), region INTEGER REFERENCES regions)",
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, last INTEGER REFERENCES orders, friend INTEGER REFERENCES customers)",
+            "CREATE TABLE regions (id INTEGER PRIMARY KEY)", "CREATE INDEX of_order ON items (order_id)",
+            "INSERT INTO regions VALUES (7)",
+        ] { try await exec(sql, on: source) }
+        let tables = ["items", "orders", "customers"].map { SchemaObject(kind: .table, name: $0) }
+        let made = try await BackupService.structure(of: tables, in: source)
+        #expect(made.leftOut == [.init(kind: "table", name: "regions", reason: .needs("orders"))])
+        #expect(made.sql.hasPrefix("-- Not in this file: table regions (orders needs it)\n"))
+        #expect(!made.sql.contains("INSERT") && !made.sql.contains("backup"))
+
+        let (target, tp) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: tp) }
+        for statement in try StatementSplitter.split(made.sql, driver: .sqlite) { try await exec(statement.sql, on: target) }
+        #expect(try await exec("SELECT name FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid", on: target)
+            == ["customers", "orders", "items", "of_order"].map { [.text($0)] })
+    }
+
     @Test func dataOnlyOmitsStructure() async throws {
         let (source, sp) = try await makeSession()
         defer { try? FileManager.default.removeItem(atPath: sp) }

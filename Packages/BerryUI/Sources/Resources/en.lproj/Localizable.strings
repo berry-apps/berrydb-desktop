@@ -932,7 +932,7 @@
 "New Backup" = "New Backup";
 "The backup is saved, but it is not complete" = "The backup is saved, but it is not complete";
 "The backup file names these, too." = "The backup file names these, too.";
-"This app cannot write it to a backup." = "This app cannot write it to a backup.";
+"This app cannot write it." = "This app cannot write it.";
 "Its definition can hold a password or a key." = "Its definition can hold a password or a key.";
 "It was not found, or its definition cannot be read." = "It was not found, or its definition cannot be read.";
 "It was not chosen, and %@ needs it." = "It was not chosen, and %@ needs it.";
@@ -1926,3 +1926,8 @@
 "%@ are too many for one picture. Choose PDF, which is sharp at any size, or select a table first to save only the tables around it." = "%@ are too many for one picture. Choose PDF, which is sharp at any size, or select a table first to save only the tables around it.";
 "%@ are too many for one picture. Choose PDF, which is sharp at any size." = "%@ are too many for one picture. Choose PDF, which is sharp at any size.";
 "Save as a picture or as text. Drag this button to the Finder or into a document to take the picture along." = "Save as a picture or as text. Drag this button to the Finder or into a document to take the picture along.";
+"Statements that make the tables, read from the server" = "Statements that make the tables, read from the server";
+"With columns, keys, checks and indexes. Without triggers and rows." = "With columns, keys, checks and indexes. Without triggers and rows.";
+"“%@” is saved, but it is not complete." = "“%@” is saved, but it is not complete.";
+"The file names all %lld." = "The file names all %lld.";
+"Saving %@…" = "Saving %@…";
