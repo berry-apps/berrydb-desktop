@@ -49,12 +49,15 @@ enum DiagramText {
     /// or the card that counts the tables left out. For a table without keys,
     /// `notice` says so.
     private static func titleOfUnconnectedCard(in reading: DiagramReading, bundle: Bundle) -> String {
+        // After that, there can be cards of any kind.
+        guard reading.choice.removed.isEmpty else { return "" }
         if let whole = reading.partitionedRoot { return localized("Partition of \(whole)", bundle) }
         return reading.omittedTableCount > 0 ? localized("Also related", bundle) : ""
     }
 
     private static func hasNoKeys(_ reading: DiagramReading) -> Bool {
-        reading.interruption == nil && reading.model.relationships.isEmpty && reading.model.tables.allSatisfy { $0.state == .loaded }
+        reading.interruption == nil && reading.choice.removed.isEmpty && reading.model.relationships.isEmpty
+            && reading.model.tables.allSatisfy { $0.state == .loaded }
     }
 
     // MARK: Above the canvas
@@ -78,7 +81,24 @@ enum DiagramText {
         localized("The diagram was not reloaded. \(reason)", bundle)
     }
 
+    static func notAdded(_ reason: String, bundle: Bundle = berryModuleBundle) -> String {
+        localized("No tables were added. \(reason)", bundle)
+    }
+
     // MARK: Below the canvas
+
+    /// - Parameter further: how many tables more refer to `table`.
+    static func added(_ count: Int, further: Int, to table: String, bundle: Bundle = berryModuleBundle) -> String {
+        if count == 0 { return localized("No other table refers to \(table).", bundle) }
+        let added = count == 1 ? localized("1 table added.", bundle) : localized("\(count) tables added.", bundle)
+        guard further > 0 else { return added }
+        return added + " " + (further == 1
+            ? localized("1 more table refers to \(table).", bundle) : localized("\(further) more tables refer to \(table).", bundle))
+    }
+
+    static func removed(_ table: String, bundle: Bundle = berryModuleBundle) -> String {
+        localized("\(table) taken off the diagram.", bundle)
+    }
 
     /// Whether the server can leave out a key without a sign. MySQL, MariaDB
     /// and SQL Server list a key only for an account that may see the table

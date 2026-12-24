@@ -354,7 +354,7 @@ struct DiagramCanvasTests {
 
         _ = try click(folded)
         let top = canvas.place(of: try #require(folded.frame(of: hub)).origin)
-        let open = try DiagramDrawing(reading, expanded: [hub], after: folded, toggled: hub)
+        let open = try DiagramDrawing(reading, expanded: [hub], after: folded, anchor: hub)
         let before = canvas.place(of: CGPoint(x: 0, y: try #require(folded.frame(of: hub)).maxY))
         canvas.scroll.show(open, restoring: nil)
         // Its name is above the window, so the line that was clicked stays.
@@ -362,7 +362,7 @@ struct DiagramCanvasTests {
         #expect(isClose(canvas.place(of: CGPoint(x: 0, y: try #require(open.frame(of: hub)).maxY)).y, before.y))
 
         let place = try click(open)
-        let again = try DiagramDrawing(reading, after: open, toggled: hub)
+        let again = try DiagramDrawing(reading, after: open, anchor: hub)
         canvas.scroll.show(again, restoring: nil)
         let frame = try #require(again.frame(of: hub))
         #expect(isClose(canvas.place(of: CGPoint(x: frame.midX, y: frame.maxY - 8)).y, place.y))
@@ -376,8 +376,11 @@ struct DiagramCanvasTests {
         let view = canvas.scroll.canvas
         func titles(_ target: DiagramTarget?) -> [String] { view.menu(for: target).items.filter { !$0.isSeparatorItem }.map(\.title) }
         // The diagram of the root is this one.
-        #expect(titles(.table(Self.orders)) == ["Open Data", "Copy Name", "Show DDL"])
-        #expect(titles(.table(Self.id("addresses"))) == ["Open Data", "Open Diagram", "Show All Columns", "Copy Name", "Show DDL"])
+        #expect(titles(.table(Self.orders)) == ["Open Data", "Add Tables It Refers To", "Add Tables That Refer to It", "Copy Name", "Show DDL"])
+        #expect(titles(.table(Self.id("addresses"))) == [
+            "Open Data", "Open Diagram", "Show All Columns", "Add Tables It Refers To", "Add Tables That Refer to It",
+            "Remove from Diagram", "Copy Name", "Show DDL",
+        ])
         #expect(titles(.keys([Self.ordersKey])) == ["Go to orders", "Go to customers"])
 
         var actions: [DiagramTableAction] = []
@@ -388,11 +391,69 @@ struct DiagramCanvasTests {
         var toggled = 0
         view.onToggleColumns = { _ in toggled += 1 }
         let menu = view.menu(for: .table(Self.id("addresses")))
-        for index in [0, 1, 2, 5] { menu.performActionForItem(at: index) }
+        for index in [0, 1, 2, 9] { menu.performActionForItem(at: index) }
         #expect(actions == [.openData, .openDiagram, .showDDL] && toggled == 1)
 
         view.menu(for: .keys([Self.ordersKey])).performActionForItem(at: 1)
         #expect(view.aids.selected == .table(Self.id("customers")))
+    }
+
+    /// `orders` with everything but `customers`, and two more that are only
+    /// counted.
+    @Test func whatIsNotOnTheDiagramCanBeAddedFromWhereItIsMissing() throws {
+        let customers = TableRef(database: "public", name: "customers")
+        let more = ["a", "b"].map { TableRef(database: "public", name: $0) }
+        var reading = DiagramReading(
+            root: Self.orders, model: DiagramModel(details: Server.shopTables.filter { $0.ref != customers }, constraints: Server.shopKeys)
+        )
+        reading.omittedTables = more
+        let canvas = Canvas(size: CGSize(width: 2_000, height: 1_400))
+        canvas.scroll.show(try DiagramDrawing(reading), restoring: nil)
+        let (view, drawing) = (canvas.scroll.canvas, try #require(canvas.scroll.canvas.drawing))
+        let key = view.menu(for: .keys([Self.ordersKey]))
+        try #require(key.items.map(\.title) == ["Go to orders", "Add customers"])
+        // Nothing can be read, so nothing is offered.
+        #expect(!key.items[1].isEnabled)
+        #expect(view.menu(for: .table(Self.id("addresses"))).items.first { $0.title == "Remove from Diagram" }?.isEnabled == false)
+
+        var added: [DiagramAddition] = []
+        view.onAdd = { added.append($0) }
+        let end = try #require(drawing.scene.openEnds(of: Self.orders).first).area
+        try canvas.click(CGPoint(x: end.midX, y: end.midY))
+        view.menu(for: .keys([Self.ordersKey])).performActionForItem(at: 1)
+        let menu = view.menu(for: .table(Self.orders))
+        func perform(_ title: String) throws { menu.performActionForItem(at: try #require(menu.items.firstIndex { $0.title == title })) }
+        try perform("Add Tables It Refers To")
+        try perform("Add Tables That Refer to It")
+        let list = try #require(menu.items.first { $0.title == "2 more tables" }?.submenu)
+        #expect(list.items.map(\.title) == ["a", "b"])
+        list.performActionForItem(at: 1)
+        let parent = DiagramAddition.tables([customers], nextTo: Self.orders)
+        #expect(added == [parent, parent, parent, .children(of: Self.orders), .tables([more[1]], nextTo: Self.orders)])
+        #expect(view.menu(for: .table(Self.id("products"))).items.first { $0.title == "Add Tables It Refers To" }?.isEnabled == false)
+    }
+
+    /// The table it was added to is where it was on the screen, in a window
+    /// that does not show all of them. The new one is selected and shown.
+    @Test func anAddedTableIsShownWithoutMovingTheOther() throws {
+        func reading(_ names: Set<String>) -> DiagramReading {
+            DiagramReading(root: Self.orders, model: DiagramModel(details: Server.shopTables.filter { names.contains($0.ref.name) }, constraints: Server.shopKeys))
+        }
+        let before = try DiagramDrawing(reading(["orders", "order_items"]))
+        let (items, all) = (Self.id("order_items"), reading(["orders", "order_items", "products"]))
+        let canvas = Canvas(size: CGSize(width: 300, height: 120))
+        canvas.scroll.show(before, restoring: nil)
+        canvas.scroll.reveal(try #require(before.frame(of: items)))
+        let place = canvas.place(of: try #require(before.frame(of: items)).origin)
+        let still = try DiagramDrawing(all, after: before, anchor: items)
+        canvas.scroll.show(still, restoring: nil)
+        let now = canvas.place(of: try #require(still.frame(of: items)).origin)
+        #expect(isClose(now.x, place.x) && isClose(now.y, place.y))
+
+        let after = try DiagramDrawing(all, after: still, anchor: items, focus: .table(Self.id("products")))
+        canvas.scroll.show(after, restoring: nil)
+        #expect(canvas.scroll.canvas.aids.selected == .table(Self.id("products")))
+        #expect(canvas.visible.contains(try #require(after.frame(of: Self.id("products"))).origin))
     }
 
     @Test func goingToATableScrollsToIt() throws {

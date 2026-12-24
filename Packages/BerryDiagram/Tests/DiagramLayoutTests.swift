@@ -19,8 +19,9 @@ struct DiagramLayoutTests {
         let tables = Dictionary(uniqueKeysWithValues: model.tables.map { ($0.id, $0) })
         let cards = Dictionary(uniqueKeysWithValues: result.cards.map { ($0.id, $0) })
         #expect(result.cards.count == model.tables.count)
-        #expect(result.routes.map(\.id) == model.relationships.map(\.id).sorted())
-        let relationships = Dictionary(uniqueKeysWithValues: model.relationships.map { ($0.id, $0) })
+        let drawn = model.relationships.filter { tables[$0.parent] != nil }
+        #expect(result.routes.map(\.id) == drawn.map(\.id).sorted())
+        let relationships = Dictionary(uniqueKeysWithValues: drawn.map { ($0.id, $0) })
         for route in result.routes {
             let relationship = try #require(relationships[route.id])
             let pairs = relationship.constraint.pairs
@@ -308,14 +309,81 @@ struct DiagramLayoutTests {
         #expect(layers(shrunk) == layers(before))
     }
 
+    /// The heights of the cards that `before` has too, measured from the
+    /// first of them, for each part of it. A card that lists more columns now
+    /// may push others down, so its part has none.
+    private func heights(_ result: DiagramLayoutResult, of parts: [LayoutGraph], unlessGrownFrom before: DiagramLayoutResult) -> [[CGFloat]?] {
+        let frames = Dictionary(uniqueKeysWithValues: result.cards.map { ($0.id, $0.frame) })
+        let old = Dictionary(uniqueKeysWithValues: before.cards.map { ($0.id, $0.frame) })
+        return parts.map { part in
+            guard part.ids.allSatisfy({ frames[$0]?.height == old[$0]?.height }) else { return nil }
+            return part.ids.map { frames[$0]!.minY - frames[part.ids[0]]!.minY }
+        }
+    }
+
+    private func related(_ model: DiagramModel) -> [LayoutGraph] {
+        LayoutGraph(model, measuring: FixedWidthText()).components().filter { !$0.edges.isEmpty }
+    }
+
+    /// With one table more, every line keeps clear, and the tables of each
+    /// part stay where they were to each other.
     @Test func linesKeepClearWhenARandomDiagramGrows() throws {
+        var compared = 0
         for seed in 0..<400 {
             let sample = DiagramSample.random(seed: UInt64(seed))
             var model = sample.model
             let last = model.tables.removeLast().id
             model.relationships.removeAll { $0.parent == last || $0.child == last }
             let before = try DiagramLayout.arrange(model, measuring: FixedWidthText())
-            try check(sample.arranged(keeping: before.order), of: sample)
+            let after = try sample.arranged(keeping: before.order)
+            try check(after, of: sample)
+            let parts = related(model)
+            for (now, earlier) in zip(heights(after, of: parts, unlessGrownFrom: before), heights(before, of: parts, unlessGrownFrom: before)) {
+                guard let now else { continue }
+                compared += 1
+                #expect(now == earlier, "\(sample.name)")
+            }
+        }
+        #expect(compared > 200)
+    }
+
+    /// Two tables, one of which gets thirty more beside it: far more is new
+    /// than known.
+    @Test func manyNewNeighboursGoAroundWhatIsThere() throws {
+        func hub(_ children: Int) -> DiagramSample {
+            DiagramSample("hub", [
+                SampleTable("owner", ["id*"]),
+                SampleTable("hub", ["id*", "owner_id"], keys: [.init(columns: ["owner_id"], parent: "owner", parentColumns: ["id"])]),
+            ] + (0..<children).map {
+                SampleTable("t\(10 + $0)", ["id*", "hub_id"], keys: [.init(columns: ["hub_id"], parent: "hub", parentColumns: ["id"])])
+            })
+        }
+        let before = try hub(0).arranged(), grown = hub(30)
+        let after = try grown.arranged(keeping: before.order)
+        try check(after, of: grown)
+        let parts = related(hub(0).model)
+        #expect(heights(after, of: parts, unlessGrownFrom: before) == heights(before, of: parts, unlessGrownFrom: before))
+        // Not all in one column, which would be a window wide and thirty high.
+        #expect(Set(after.cards.map(\.frame.minX)).count >= 4)
+        #expect(after.size.height < 1.5 * after.size.width)
+    }
+
+    /// Without the table in the middle, two parts are left. Both are as they
+    /// were, and it finds its place between them again.
+    @Test func aTableThatComesBackJoinsItsPartsAgain() throws {
+        let sample = DiagramSample.shop
+        let whole = try sample.arranged()
+        for table in sample.model.tables {
+            var model = sample.model
+            model.remove(table.id)
+            let without = DiagramSample("without \(table.ref.name)", details: sample.details.filter { $0.ref != table.ref }, constraints: model.relationships.map(\.constraint))
+            let less = try without.arranged(keeping: whole.order)
+            try check(less, of: without)
+            let parts = related(model)
+            #expect(heights(less, of: parts, unlessGrownFrom: whole) == heights(whole, of: parts, unlessGrownFrom: whole), "\(table.ref.name)")
+            let again = try sample.arranged(keeping: less.order)
+            try check(again, of: sample)
+            #expect(heights(again, of: parts, unlessGrownFrom: less) == heights(less, of: parts, unlessGrownFrom: less), "\(table.ref.name)")
         }
     }
 

@@ -1564,3 +1564,14 @@
 "required" = "bắt buộc";
 "many to one" = "nhiều dòng tới một dòng";
 "one to one" = "một dòng tới một dòng";
+"Add %@" = "Thêm %@";
+"Add Tables It Refers To" = "Thêm các bảng mà bảng này trỏ tới";
+"Add Tables That Refer to It" = "Thêm các bảng trỏ tới bảng này";
+"Remove from Diagram" = "Bỏ khỏi sơ đồ";
+"1 table added." = "Đã thêm 1 bảng.";
+"%lld tables added." = "Đã thêm %lld bảng.";
+"1 more table refers to %@." = "Còn 1 bảng nữa trỏ tới %@.";
+"%lld more tables refer to %@." = "Còn %1$lld bảng nữa trỏ tới %2$@.";
+"No other table refers to %@." = "Không còn bảng nào khác trỏ tới %@.";
+"%@ taken off the diagram." = "Đã bỏ %@ khỏi sơ đồ.";
+"No tables were added. %@" = "Chưa thêm được bảng nào. %@";

@@ -13,11 +13,15 @@ struct DiagramReading: Sendable, Equatable {
     }
 
     let root: DiagramNodeID
-    /// The table and its neighbours. A table that was not read has a card
-    /// that says so, so that no part of an unfinished diagram looks finished.
+    var choice = DiagramChoice()
+    /// The table, its neighbours and what was added, without what was taken
+    /// off. A table that was not read has a card that says so, so that no part
+    /// of an unfinished diagram looks finished.
     var model: DiagramModel
     /// The tables next to the root that are left out, beyond the limit.
-    var omittedTableCount = 0
+    var omittedTables: [TableRef] = []
+    /// How many more tables refer to the one whose children were asked for.
+    var furtherChildCount = 0
     /// The keys on the diagram whose parent the server does not name.
     var unnamedParentCount = 0
     /// The table the root is a partition of, when the keys that lead to the
@@ -26,6 +30,37 @@ struct DiagramReading: Sendable, Equatable {
     var readAt = Date()
     /// Why the reading ended early. Nil when it is complete.
     var interruption: Interruption?
+
+    var omittedTableCount: Int { omittedTables.count }
+
+    /// Takes a table off the diagram, also for the next reading.
+    mutating func remove(_ table: DiagramNodeID) {
+        model.remove(table)
+        choice.added.removeAll { DiagramNodeID($0) == table }
+        choice.removed.insert(table)
+        unnamedParentCount = model.unnamedParentCount
+    }
+}
+
+/// What a person changed about the tables on a diagram. It holds for every
+/// later reading of the diagram too.
+struct DiagramChoice: Sendable, Equatable {
+    fileprivate(set) var added: [TableRef] = []
+    fileprivate(set) var removed: Set<DiagramNodeID> = []
+
+    mutating func add(_ tables: [TableRef]) {
+        added += tables
+        removed.subtract(tables.map { DiagramNodeID($0) })
+    }
+
+    /// `first` and the added tables, each once, without the removed ones.
+    func tables(after first: [TableRef]) -> [TableRef] {
+        (first + DiagramModelBuilder.tables(added, besides: first)).filter { !removed.contains(DiagramNodeID($0)) }
+    }
+}
+
+extension DiagramModel {
+    fileprivate var unnamedParentCount: Int { relationships.count { !$0.constraint.isTargetKnown } }
 }
 
 /// Reads the diagram of one table. The state changes on the main actor; the
@@ -79,7 +114,8 @@ final class DiagramLoader {
     }
 
     /// Reads from the beginning, unless a reading is under way.
-    func start() {
+    /// - Parameter parent: a table whose children are added.
+    func start(_ choice: DiagramChoice = DiagramChoice(), addingChildrenOf parent: TableRef? = nil) {
         guard progress == nil else { return }
         progress = .keys
         latest = Self.nothingRead(of: table)
@@ -87,7 +123,7 @@ final class DiagramLoader {
         work = Task { [weak self] in
             await release?.value
             do {
-                let reading = try await Self.read(table, for: session, with: reader) { reading, progress in
+                let reading = try await Self.read(table, choice, addingChildrenOf: parent, for: session, with: reader) { reading, progress in
                     self?.note(reading, progress)
                 }
                 self?.end(reading)
@@ -150,7 +186,7 @@ final class DiagramLoader {
     /// without all of its lines never has columns on its cards that make it
     /// look complete.
     private nonisolated static func read(
-        _ table: SchemaObject, for session: Session, with reader: DiagramReader,
+        _ table: SchemaObject, _ choice: DiagramChoice, addingChildrenOf parent: TableRef?, for session: Session, with reader: DiagramReader,
         report: @escaping @MainActor @Sendable (DiagramReading, Progress) -> Void
     ) async throws -> DiagramReading {
         func keys(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
@@ -158,48 +194,51 @@ final class DiagramLoader {
         }
         let root = DiagramModelBuilder.ref(of: table)
         let rootID = DiagramNodeID(root)
-        let touching = try await keys(.touching([root]))
+        let touching = try await keys(.touching([root] + DiagramModelBuilder.tables([parent].compactMap { $0 }, besides: [root])))
         let neighbours = DiagramModelBuilder.neighbours(of: root, in: touching)
-        let nearest = [root] + neighbours.prefix(DiagramModelBuilder.neighbourLimit)
-        let omitted = neighbours.count + 1 - nearest.count
-        await report(
-            reading(of: nearest, root: rootID, omitting: omitted, keys: touching, unread: .loading), .columns(tableCount: nearest.count)
-        )
+        // The limit first: one taken off makes no room for another.
+        let first = [root] + neighbours.prefix(DiagramModelBuilder.neighbourLimit)
+        var choice = choice
+        var furtherChildCount = 0
+        if let parent {
+            let children = DiagramModelBuilder.tables(
+                DiagramModelBuilder.children(of: parent, in: touching), besides: choice.tables(after: first)
+            )
+            choice.add(Array(children.prefix(DiagramModelBuilder.neighbourLimit)))
+            furtherChildCount = max(children.count - DiagramModelBuilder.neighbourLimit, 0)
+        }
+        let nearest = choice.tables(after: first)
+        let omitted = DiagramModelBuilder.tables(neighbours, besides: first + nearest)
+        func reading(of tables: [TableRef], keys: [ForeignKeyConstraint], details: [TableDetail] = [], unread: DiagramTableState) -> DiagramReading {
+            let model = DiagramModelBuilder.model(of: tables, details: details, keys: keys, unread: unread)
+            return DiagramReading(
+                root: rootID, choice: choice, model: model, omittedTables: omitted, furtherChildCount: furtherChildCount,
+                unnamedParentCount: model.unnamedParentCount
+            )
+        }
+        await report(reading(of: nearest, keys: touching, unread: .loading), .columns(tableCount: nearest.count))
 
         let own = try await keys(.from(nearest))
         let merged = DiagramModelBuilder.merge(touching: touching, own: own)
         // The parent of a key that led here through a copy on a partition.
         let parents = DiagramModelBuilder.tables(merged.partitionedParents.values, besides: nearest)
+            .filter { !choice.removed.contains(DiagramNodeID($0)) }
         let shown = nearest + parents
         let ofParents = parents.isEmpty ? [] : try await keys(.from(parents))
-        var result = reading(of: shown, root: rootID, omitting: omitted, keys: merged.keys + ofParents, unread: .loading)
+        var result = reading(of: shown, keys: merged.keys + ofParents, unread: .loading)
         result.partitionedRoot = merged.partitionedParents[rootID]?.name
         await report(result, .columns(tableCount: shown.count))
 
         var details = try await reader.read(for: session, database: table.catalog) { try await $0.tableDetails(shown) }
         if [.sqlite, .libsql].contains(session.config.driver) { details = details.map(DiagramModelBuilder.markingRowID) }
         let partitionedRoot = result.partitionedRoot
-        result = reading(
-            of: shown, root: rootID, omitting: omitted, keys: merged.keys + ofParents, details: details,
-            unread: absence(on: session.config.driver)
-        )
+        result = reading(of: shown, keys: merged.keys + ofParents, details: details, unread: absence(on: session.config.driver))
         result.partitionedRoot = partitionedRoot
         // The table was listed, so the account could see it a moment ago.
         if let index = result.model.tables.firstIndex(where: { $0.id == rootID }), result.model.tables[index].state == .noAccess {
             result.model.tables[index].state = .missing
         }
         return result
-    }
-
-    private nonisolated static func reading(
-        of tables: [TableRef], root: DiagramNodeID, omitting omitted: Int, keys: [ForeignKeyConstraint],
-        details: [TableDetail] = [], unread: DiagramTableState
-    ) -> DiagramReading {
-        let model = DiagramModelBuilder.model(of: tables, details: details, keys: keys, unread: unread)
-        return DiagramReading(
-            root: root, model: model, omittedTableCount: omitted,
-            unnamedParentCount: model.relationships.count(where: { !$0.constraint.isTargetKnown })
-        )
     }
 
     /// Why a table that a key names has no columns. MySQL and MariaDB name

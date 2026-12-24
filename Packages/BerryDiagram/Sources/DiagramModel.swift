@@ -84,6 +84,20 @@ public struct DiagramModel: Sendable, Equatable {
             )
         }
     }
+
+    /// Takes a table off, with the keys that it has. A key that refers to it
+    /// stays with its own table, as one to a table that is not shown.
+    public mutating func remove(_ table: DiagramNodeID) {
+        tables.removeAll { $0.id == table }
+        relationships.removeAll { $0.child == table }
+    }
+
+    /// The tables that these keys refer to and that are not on the diagram,
+    /// each once. Without those that the server does not name.
+    public func absentParents(of keys: some Sequence<DiagramRelationship>) -> [TableRef] {
+        var known = Set(tables.map(\.id))
+        return keys.filter { $0.constraint.isTargetKnown && known.insert($0.parent).inserted }.map(\.constraint.target)
+    }
 }
 
 public struct DiagramTable: Sendable, Equatable {

@@ -15,10 +15,16 @@ extension DiagramScene {
 
         let names = Dictionary(grouping: tables.values, by: \.ref.name.spelledOut)
 
+        // Where a line starts too, there is no room for the mark.
+        let drawn = Set(layout.routes.compactMap { relationships[$0.id].map(FirstColumn.init) })
+        let open = Dictionary(grouping: model.relationships.filter {
+            tables[$0.parent] == nil && $0.constraint.isTargetKnown && !drawn.contains(FirstColumn($0))
+        }, by: \.child)
+
         cards = layout.cards.compactMap { card in
             tables[card.id].map { table in
                 Card(
-                    card, table, isRoot: card.id == root,
+                    card, table, open: open[card.id] ?? [], isRoot: card.id == root,
                     group: schemas.count > 1 ? schemas.firstIndex(of: (table.ref.database ?? "").spelledOut) : nil,
                     isNameShared: (names[table.ref.name.spelledOut] ?? []).count > 1, labels: labels, measuring: measuring
                 )
@@ -56,9 +62,20 @@ extension DiagramScene {
     }
 }
 
+/// Where the line of a key starts at its child.
+private struct FirstColumn: Hashable {
+    let table: DiagramNodeID
+    let column: String?
+
+    init(_ key: DiagramRelationship) {
+        table = key.child
+        column = key.constraint.pairs.first?.column.spelledOut
+    }
+}
+
 extension DiagramScene.Card {
     fileprivate init(
-        _ card: DiagramLayoutResult.Card, _ table: DiagramTable, isRoot: Bool, group: Int?, isNameShared: Bool,
+        _ card: DiagramLayoutResult.Card, _ table: DiagramTable, open: [DiagramRelationship], isRoot: Bool, group: Int?, isNameShared: Bool,
         labels: DiagramLabels, measuring: some DiagramTextMeasuring
     ) {
         let margin = CGFloat(CardShape.margin), rowHeight = CGFloat(CardShape.rowHeight)
@@ -101,6 +118,11 @@ extension DiagramScene.Card {
                 symbol: Self.symbol(of: column),
                 isListedForKey: column.isPrimaryKey || column.isForeignKey
             )
+        }
+
+        openEnds = rows.compactMap { row in
+            let keys = open.filter { FirstColumn($0).column == row.name.string.spelledOut }.map(\.id)
+            return keys.isEmpty ? nil : .init(middle: row.name.middle, keys: keys.sorted())
         }
 
         let note: String? = switch table.state {

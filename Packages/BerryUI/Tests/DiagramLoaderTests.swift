@@ -77,6 +77,76 @@ struct DiagramLoaderTests {
         #expect(reading.omittedTableCount == 260)
     }
 
+    // MARK: Tables that a person chose
+
+    private func reading(_ loader: DiagramLoader, _ choice: DiagramChoice, childrenOf parent: TableRef? = nil) async throws -> DiagramReading {
+        let (ended, end) = AsyncStream.makeStream(of: DiagramReading.self)
+        loader.onEnd = { end.yield($0) }
+        loader.start(choice, addingChildrenOf: parent)
+        return try await within { await ended.first { _ in true } }!
+    }
+
+    /// Nothing else is read of the server, and nothing at all of a table that
+    /// was taken off.
+    @Test func whatWasAddedIsReadAndWhatWasTakenOffIsNot() async throws {
+        let server = Server.shop()
+        let loader = DiagramLoader(
+            table: Server.object("orders"), session: server.session(isProduction: true),
+            reader: DiagramReader(connections: Server.connections())
+        )
+        var first = try await reading(loader)
+        first.remove(DiagramNodeID(TableRef(database: "public", name: "addresses")))
+        #expect(names(first) == ["orders", "customers", "order_items"])
+        #expect(lines(first) == ["order_items > orders", "orders > customers"])
+
+        var choice = first.choice
+        choice.add([TableRef(database: "public", name: "products")])
+        let calls = server.reads.count
+        let second = try await reading(loader, choice)
+        let shown = ["orders", "customers", "order_items", "products"].map { TableRef(database: "public", name: $0) }
+        #expect(names(second) == shown.map(\.name))
+        #expect(lines(second) == ["order_items > orders", "order_items > products", "orders > customers"])
+        #expect(Array(server.reads.dropFirst(calls)) == [
+            .keys(.touching([shown[0]]), database: "shop"), .keys(.from(shown), database: "shop"), .details(shown, database: "shop"),
+        ])
+        #expect(second.choice == choice && second.omittedTables.isEmpty)
+        // Chosen again, it is back.
+        choice.add([TableRef(database: "public", name: "addresses")])
+        #expect(names(try await reading(loader, choice)) == ["orders", "addresses", "customers", "order_items", "products"])
+    }
+
+    @Test func theTablesThatReferToAnotherOneAreFound() async throws {
+        let server = Server.shop()
+        let loader = loader(server, Server.object("orders"))
+        let products = TableRef(database: "public", name: "products")
+        var choice = DiagramChoice()
+        choice.add([products])
+        #expect(names(try await reading(loader, choice, childrenOf: products)) == ["orders", "addresses", "customers", "order_items", "products"])
+
+        let other = self.loader(server, Server.object("products"))
+        let items = TableRef(database: "public", name: "order_items")
+        #expect(names(try await reading(other)) == ["products", "order_items"])
+        // `order_items` refers to `orders`, and nothing refers to it.
+        let none = try await reading(other, DiagramChoice(), childrenOf: items)
+        #expect(names(none) == ["products", "order_items"] && none.furtherChildCount == 0)
+    }
+
+    @Test func fortyMoreAreAddedAtATime() async throws {
+        let server = Server.hub(children: 100)
+        let loader = loader(server, Server.object("hub"))
+        let hub = TableRef(database: "public", name: "hub")
+        var reading = try await reading(loader, DiagramChoice(), childrenOf: hub)
+        #expect(reading.model.tables.count == 81)
+        #expect(reading.omittedTables.map(\.name) == (81...100).map { "child_" + String(format: "%03d", $0) })
+        #expect(reading.furtherChildCount == 20)
+        // One that is taken off makes no room for another.
+        reading.remove(DiagramNodeID(TableRef(database: "public", name: "child_001")))
+        reading = try await self.reading(loader, reading.choice)
+        #expect(reading.model.tables.count == 80 && reading.omittedTableCount == 20)
+        reading = try await self.reading(loader, reading.choice, childrenOf: hub)
+        #expect(reading.model.tables.count == 101 && reading.omittedTableCount == 0 && reading.furtherChildCount == 0)
+    }
+
     @Test func parentsComeBeforeChildrenAndNoTableTwice() {
         let keys = [
             Server.key("a_child", "t_id", to: "t"), Server.key("t", "z_id", to: "z_parent"),

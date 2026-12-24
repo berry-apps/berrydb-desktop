@@ -181,6 +181,49 @@ struct DiagramPictures {
         try await ViewSnapshot.write("legend", size: CGSize(width: 320, height: 260), DiagramLegend())
     }
 
+    /// Before and after tables were added and taken off.
+    @Test func changedDiagram() async throws {
+        let large = CGSize(width: 1_000, height: 640)
+        func change(_ state: DiagramTabState, _ body: () -> Void) async throws {
+            let shown = state.drawing?.id
+            body()
+            try await within { while await state.drawing?.id == shown { try await Task.sleep(for: .milliseconds(5)) } }
+        }
+        func id(_ name: String, in state: DiagramTabState) throws -> DiagramNodeID {
+            try #require(state.reading?.model.tables.first { $0.ref.name == name }).id
+        }
+        func canvas(_ view: NSView) throws -> DiagramCanvasView { try #require(Self.scrollView(in: view)).canvas }
+        try await withSample { vm in
+            let orders = try await diagram(of: "orders", in: vm)
+            let items = try id("order_items", in: orders)
+            try await write(orders, "add-point", size: large) { view in
+                let (canvas, end) = (try canvas(view), try #require(orders.drawing?.scene.openEnds(of: items).first).area)
+                canvas.point(at: CGPoint(x: end.midX, y: end.midY))
+                try await Task.sleep(for: .milliseconds(900))
+            }
+            for (step, addition) in [
+                ("parent", DiagramAddition.tables([TableRef(name: "products")], nextTo: items)), ("children", .children(of: try id("customers", in: orders))),
+            ] {
+                try await write(orders, "add-" + step, size: large, looks: [.light]) { view in
+                    try await change(orders) { orders.add(addition) }
+                    view.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(400))
+                }
+                orders.selection = nil
+                try await write(orders, "add-" + step + "-then", size: large)
+            }
+            let customers = try id("customers", in: orders)
+            try await change(orders) { orders.remove(customers) }
+            try await write(orders, "removed", size: large)
+            try await write(orders, "removed-320", size: CGSize(width: 320, height: 460), looks: [.light])
+        }
+        let hub = state(Server.hub(children: 300), of: "hub")
+        try await finish(hub)
+        try await change(hub) { hub.add(.children(of: hub.reading!.root)) }
+        try await write(hub, "add-forty-more")
+        try await write(hub, "add-forty-more-all", looks: [.light]) { try #require(Self.scrollView(in: $0)).zoomToFit() }
+    }
+
     @Test func manyNeighbours() async throws {
         for count in [20, 300] {
             let state = state(Server.hub(children: count), of: "hub")

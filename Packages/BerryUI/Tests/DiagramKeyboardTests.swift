@@ -18,7 +18,7 @@ struct DiagramKeyboardTests {
         omitted: Int = 0
     ) throws -> DiagramDrawing {
         var reading = DiagramReading(root: id(root), model: DiagramModel(details: tables, constraints: keys))
-        reading.omittedTableCount = omitted
+        reading.omittedTables = (0..<omitted).map { TableRef(database: "public", name: "more_\($0)") }
         return try DiagramDrawing(reading)
     }
 
@@ -101,7 +101,7 @@ struct DiagramKeyboardTests {
     @Test func theCardOfTablesLeftOutIsPassed() throws {
         let drawing = try Self.drawing(omitted: 3)
         #expect(drawing.cards.count == drawing.tablesInOrder.count + 1)
-        #expect(!drawing.tablesInOrder.contains(DiagramDrawing.omittedTables))
+        #expect(!drawing.tablesInOrder.contains(DiagramDrawing.omittedCard))
     }
 
     // MARK: Along the keys
@@ -177,6 +177,30 @@ struct DiagramKeyboardTests {
         try canvas.press(.carriageReturn, .control)
         try canvas.press(.carriageReturn)
         #expect(opened == [Self.id("orders")])
+    }
+
+    /// The root stays: the diagram is about it.
+    @Test func deleteTakesATableOffAndReturnAddsTheOtherEndOfAKey() throws {
+        let canvas = Canvas(try Self.drawing(Server.shopTables.filter { $0.ref.name != "customers" }))
+        var (removed, added) = ([DiagramNodeID](), [DiagramAddition]())
+        canvas.view.onRemove = { removed.append($0) }
+        canvas.view.onAdd = { added.append($0) }
+        canvas.view.select(.table(Self.id("addresses")))
+        for key in [NSEvent.SpecialKey.delete, .deleteForward] { try canvas.press(key) }
+        try canvas.press(.delete, .command)
+        #expect(removed == [Self.id("addresses"), Self.id("addresses")])
+        canvas.view.select(.table(canvas.scroll.canvas.drawing!.root))
+        try canvas.press(.delete)
+        #expect(removed.count == 2)
+
+        for index in [0, 2] {
+            canvas.view.select(.keys([DiagramRelationship.id(of: Server.shopKeys[index])]))
+            try canvas.press(.carriageReturn)
+        }
+        #expect(added == [.tables([TableRef(database: "public", name: "customers")], nextTo: Self.id("addresses"))])
+        let button = try #require(elements(of: canvas).first { $0.target == .table(Self.id("addresses")) }?.accessibilityChildren() as? [DiagramElement])
+            .first { $0.accessibilityLabel() == "Add customers" }
+        #expect(try #require(button).accessibilityPerformPress() && added.count == 2)
     }
 
     @Test func theMenuOpensAtWhatIsSelected() throws {

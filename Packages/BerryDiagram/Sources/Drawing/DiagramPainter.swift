@@ -95,7 +95,8 @@ private struct Drawing {
 
     private func drawCards(_ cards: [Int], _ names: [(card: Int, label: NameLabel)], withTitle: Bool = true) {
         var ink = Ink()
-        for index in cards where scene.cards[index].frame.intersects(clip) { draw(scene.cards[index], &ink) }
+        let near = clip.insetBy(dx: -DiagramScene.OpenEnd.width, dy: 0)
+        for index in cards where scene.cards[index].frame.intersects(near) { draw(scene.cards[index], &ink) }
         if withTitle, let title = scene.gridTitle, closeness != .names { write(title, palette.secondaryText, &ink) }
         context.setFillColor(palette.bar.cgColor)
         fill(ink.bars)
@@ -328,6 +329,11 @@ private struct Drawing {
         for row in highlight.rows[card.id] ?? [] { light(card.rows[row], of: card) }
         writeHeader(of: card, &ink)
         for row in card.rows where row.name.middle + 11 > clip.minY && row.name.middle - 11 < clip.maxY { draw(row, &ink) }
+        // There is nothing to click on a picture.
+        for end in card.openEnds where aids != nil {
+            KeySymbols.addPlus(to: context, at: grid.middle(CGPoint(x: card.frame.minX, y: end.middle), width: 0))
+            strokeSymbol()
+        }
         // A picture says how many columns are left out, and not how to fold.
         guard let footnote = card.footnote, aids != nil || card.columnsToggle != .fewer else { return }
         guard closeness == .everything else { return addBar(for: footnote, &ink) }

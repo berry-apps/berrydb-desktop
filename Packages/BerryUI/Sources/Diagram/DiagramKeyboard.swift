@@ -32,7 +32,7 @@ extension DiagramDrawing {
     /// The tables as up and down pass them: each layer from top to bottom,
     /// then the next one, so that every table can be reached.
     var tablesInOrder: [DiagramNodeID] {
-        cards.filter { $0.id != Self.omittedTables }
+        cards.filter { $0.id != Self.omittedCard }
             .sorted { ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY) }.map(\.id)
     }
 

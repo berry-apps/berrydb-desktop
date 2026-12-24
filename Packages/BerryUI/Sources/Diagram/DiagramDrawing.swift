@@ -1,5 +1,6 @@
 import AppKit
 import BerryDiagram
+import BerryDriverKit
 
 extension DiagramFonts {
     static let app = DiagramFonts { role in
@@ -31,9 +32,12 @@ struct DiagramDrawing: Sendable, Identifiable {
     let root: DiagramNodeID
     /// Whether it takes the place of one that shows about the same.
     let isReloaded: Bool
-    /// The card whose columns were opened or folded to make this one of the
-    /// one before.
-    let toggled: DiagramNodeID?
+    /// The card that a person changed, or added tables to, to make this one
+    /// of the one before. It stays where it is on the screen.
+    let anchor: DiagramNodeID?
+    /// What is selected and shown when it appears.
+    let focus: DiagramTarget?
+    let omittedTables: [TableRef]
     private let order: DiagramOrder
 
     /// Lays out what was read. Not for the main thread. Throws only when the
@@ -44,7 +48,7 @@ struct DiagramDrawing: Sendable, Identifiable {
     ///     that are on both stay about where they are.
     init(
         _ reading: DiagramReading, expanded: Set<DiagramNodeID> = [], after earlier: DiagramDrawing? = nil,
-        toggled: DiagramNodeID? = nil, bundle: Bundle = berryModuleBundle
+        anchor: DiagramNodeID? = nil, focus: DiagramTarget? = nil, bundle: Bundle = berryModuleBundle
     ) throws {
         var model = reading.model
         if let more = Self.cardForOmittedTables(of: reading, bundle: bundle) { model.tables.append(more) }
@@ -61,11 +65,13 @@ struct DiagramDrawing: Sendable, Identifiable {
         cards = layout.cards
         root = reading.root
         isReloaded = earlier != nil
-        self.toggled = toggled
+        self.anchor = anchor
+        self.focus = focus
+        omittedTables = reading.omittedTables
         order = layout.order
     }
 
-    static let omittedTables = DiagramNodeID(rawValue: "\u{1F}omitted tables")
+    static let omittedCard = DiagramNodeID(rawValue: "\u{1F}omitted tables")
 
     /// Stands on the diagram, so that a copied picture does not look complete
     /// either. It has the schema of the root, or it would count as a second
@@ -73,7 +79,7 @@ struct DiagramDrawing: Sendable, Identifiable {
     private static func cardForOmittedTables(of reading: DiagramReading, bundle: Bundle) -> DiagramTable? {
         guard reading.omittedTableCount > 0, let root = reading.model.tables.first(where: { $0.id == reading.root }) else { return nil }
         return DiagramTable(
-            id: omittedTables,
+            id: omittedCard,
             ref: .init(database: root.ref.database, name: DiagramText.moreTables(reading.omittedTableCount, bundle: bundle)),
             state: .loaded
         )
@@ -85,7 +91,7 @@ struct DiagramDrawing: Sendable, Identifiable {
     /// What a click selects.
     func target(at point: CGPoint, zoom: CGFloat) -> DiagramTarget? {
         let target = scene.target(at: point, zoom: zoom)
-        return target == .table(Self.omittedTables) ? nil : target
+        return target == .table(Self.omittedCard) ? nil : target
     }
 
     func contains(_ target: DiagramTarget) -> Bool {

@@ -42,15 +42,18 @@ struct DiagramTabView: View {
         VStack(spacing: 0) {
             headerBar
             Divider()
-            if let reason = state.reloadFailure {
-                noticeRow(DiagramText.notReloaded(reason), interruption: .failed(reason))
+            if let notice = state.reloadFailure {
+                noticeRow(notice, interruption: .failed(notice))
                 Divider()
             } else if let reading = state.reading,
                let notice = DiagramText.notice(for: reading, of: state.table.name, on: state.driver) {
                 noticeRow(notice, interruption: reading.interruption)
                 Divider()
             }
-            DiagramCanvas(state: state, controls: controls, onReload: canReload ? { state.load() } : nil, onTable: onTable)
+            DiagramCanvas(
+                state: state, controls: controls, onReload: canReload ? { state.load() } : nil,
+                onAdd: canReload && state.canChange ? { state.add($0) } : nil, onTable: onTable
+            )
                 // Two diagrams of one pane are shown in the same place, and
                 // the second would get the canvas of the first with its
                 // picture and without the keyboard.
@@ -101,7 +104,7 @@ struct DiagramTabView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             if interruption != nil {
-                Button(L("Try Again")) { state.load() }
+                Button(L("Try Again")) { state.tryAgain() }
                     .disabled(state.isReading)
             }
         }

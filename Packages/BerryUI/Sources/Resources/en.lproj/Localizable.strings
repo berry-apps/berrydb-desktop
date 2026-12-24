@@ -1564,3 +1564,14 @@
 "required" = "required";
 "many to one" = "many to one";
 "one to one" = "one to one";
+"Add %@" = "Add %@";
+"Add Tables It Refers To" = "Add Tables It Refers To";
+"Add Tables That Refer to It" = "Add Tables That Refer to It";
+"Remove from Diagram" = "Remove from Diagram";
+"1 table added." = "1 table added.";
+"%lld tables added." = "%lld tables added.";
+"1 more table refers to %@." = "1 more table refers to %@.";
+"%lld more tables refer to %@." = "%lld more tables refer to %@.";
+"No other table refers to %@." = "No other table refers to %@.";
+"%@ taken off the diagram." = "%@ taken off the diagram.";
+"No tables were added. %@" = "No tables were added. %@";
