@@ -241,6 +241,45 @@ struct PostgresPlanViewTests {
         #expect(parts.output == ["id", "note"])
     }
 
+    // MARK: Copy and save
+
+    /// The columns of the table with their numbers, steps in branches that
+    /// start closed, and what stands above them.
+    @Test func thePlanIsCopiedAsMarkdown() async throws {
+        let document = #"""
+        [{"Plan": {"Node Type": "Hash Join", "Startup Cost": 1, "Total Cost": 100, "Plan Rows": 5, "Plans": [
+        {"Node Type": "Seq Scan", "Relation Name": "a|b", "Alias": "a|b", "Startup Cost": 0, "Total Cost": 90, "Plan Rows": 1200, "Parent Relationship": "Outer"},
+        {"Node Type": "Hash", "Startup Cost": 1, "Total Cost": 1, "Plan Rows": 9, "Parent Relationship": "Inner", "Plans": [
+        {"Node Type": "Seq Scan", "Relation Name": "c", "Alias": "c", "Startup Cost": 0, "Total Cost": 1, "Parent Relationship": "Outer"}]}]}}]
+        """#
+        let (summary, outline) = try await read(document)
+        let plan = PlanResult(statement: "SELECT 1", session: session(), missingRowLimit: 500)
+        let words = PlanSummaryText(summary, engine: "PostgreSQL")
+        let text = plan.markdown(summary, outline)
+        let lines = text.components(separatedBy: "\n")
+
+        #expect(lines.first == words.headline)
+        #expect(text.contains("\n\nEstimated, not run · cost 100 · PostgreSQL · Run adds LIMIT 500\n\n| What it does |"))
+        #expect(!text.contains("shop"))
+        let table = Array(lines.drop { !$0.hasPrefix("|") }.dropLast())
+        #expect(table.count == 2 + outline.items.count)
+        #expect(table[0] == "| What it does | On | Est. rows | Cost | % of cost | PostgreSQL |")
+        #expect(table[1] == "|---|---|---|---|---|---|")
+        #expect(table[3].hasPrefix("| \u{2003}└ Reads every row | a\\|b | "))
+        #expect(table[3].contains("| 90 | ▲ "))
+        #expect(table[3].hasSuffix(" | `Seq Scan` |"))
+        #expect(table[5].hasPrefix("| \u{2003}\u{2003}└ "))
+        // The server left out how many rows.
+        #expect(table[5].contains(" | c | – | "))
+    }
+
+    @Test func theDocumentOfTheServerIsSavedAsItCame() async throws {
+        let document = "[\n  {\"Plan\": {\"Node Type\": \"Result\", \"Total Cost\": 1.10}}\n]"
+        let buffer = await buffer(document)
+        #expect(buffer.originalPlan?.text == document)
+        #expect(buffer.originalPlan?.fileExtension == "json")
+    }
+
     // MARK: In the editor
 
     private func finish(_ document: EditorDocument) async throws -> EditorResult {
@@ -349,12 +388,7 @@ struct PostgresPlanViewTests {
         #expect(wide.shown < .seconds(2))
     }
 
-    // MARK: Pictures
-
-    private func view(
-        _ statement: String, _ document: String, missingRowLimit: Int? = 1_000, original: Bool = false,
-        showsDetails: Bool? = nil
-    ) async throws -> PlanResultView {
+    private func buffer(_ document: String) async -> ResultBuffer {
         let buffer = ResultBuffer()
         buffer.consume(AsyncThrowingStream { continuation in
             continuation.yield(.columns([ColumnMeta(name: "QUERY PLAN", declaredType: "json")]))
@@ -363,6 +397,16 @@ struct PostgresPlanViewTests {
             continuation.finish()
         })
         await buffer.waitUntilFinished()
+        return buffer
+    }
+
+    // MARK: Pictures
+
+    private func view(
+        _ statement: String, _ document: String, missingRowLimit: Int? = 1_000, original: Bool = false,
+        showsDetails: Bool? = nil
+    ) async throws -> PlanResultView {
+        let buffer = await buffer(document)
         var plan = PlanResult(statement: statement, session: session(), missingRowLimit: missingRowLimit)
         let (summary, outline) = try await read(document)
         plan.reading = .plan(summary, outline)
@@ -390,6 +434,10 @@ struct PostgresPlanViewTests {
         try await write("measured", width: 1_100, view("SELECT 1", Self.document("large-sort", measured: true), missingRowLimit: nil))
         try await write("turned-off", view("SELECT 1", Self.document("step-turned-off")))
         try await write("original", view("SELECT 1", Self.document("one-step"), original: true))
+        let steps = try await view("SELECT 1", Self.document("one-step"))
+        try await write("actions", width: 360, height: 40, HStack(spacing: 6) {
+            PlanActions(plan: steps.plan, buffer: steps.buffer, showsOriginal: .constant(false))
+        })
         let scans = (0..<999).map { index in
             #"""
             {"Node Type": "Seq Scan", "Relation Name": "events_\#(index)", "Startup Cost": 0, "Total Cost": \#(20 + index % 7), \#

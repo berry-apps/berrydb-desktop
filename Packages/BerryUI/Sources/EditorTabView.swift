@@ -401,11 +401,10 @@ struct EditorTabView: View {
                 Group {
                     if case .result(let id) = effectiveResultTab,
                        let result = document.results.first(where: { $0.id == id }) {
-                        if result.plan == nil {
+                        if let plan = result.plan {
+                            PlanActions(plan: plan, buffer: result.buffer, showsOriginal: $showPlanGrid)
+                        } else {
                             resultActions(result)
-                            Divider().frame(height: 14)
-                        } else if case .plan = result.plan?.reading {
-                            planForm
                             Divider().frame(height: 14)
                         }
                     }
@@ -461,18 +460,6 @@ struct EditorTabView: View {
             )
         }
         .buttonStyle(.plain)
-    }
-
-    /// The steps of a plan, or the rows it came in.
-    private var planForm: some View {
-        Picker(L("Show the plan as"), selection: $showPlanGrid) {
-            Text(L("Steps")).tag(false)
-            Text(L("Original")).tag(true)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .controlSize(.small)
-        .fixedSize()
     }
 
     /// Data | Info toggle plus the grid actions, contextual to a result tab.

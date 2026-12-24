@@ -30,7 +30,7 @@ struct PlanOutlineView: NSViewRepresentable {
         view.columnAutoresizingStyle = .noColumnAutoresizing
         for column in Column.shown(for: outline) {
             let tableColumn = NSTableColumn(identifier: column.identifier)
-            tableColumn.title = title(of: column)
+            tableColumn.title = column.title(in: outline, engineName: engineName)
             tableColumn.headerToolTip = help(for: column)
             // Without numbers there is room for the engine's own line.
             tableColumn.width = column == .native && outline.basis == nil ? 195 : column.width(for: outline)
@@ -64,19 +64,6 @@ struct PlanOutlineView: NSViewRepresentable {
         context.coordinator.show(outline, in: view)
     }
 
-    private func title(of column: Column) -> String {
-        // A measurement without a clock has rows, but only costs to share.
-        let hasTimes = outline.basis == .time
-        return switch column {
-        case .action: L("What it does")
-        case .target: L("On")
-        case .rows: outline.isMeasured ? L("Rows") : L("Est. rows")
-        case .amount: hasTimes ? L("Time") : L("Cost")
-        case .share: hasTimes ? L("% of time") : L("% of cost")
-        case .native: outline.basis == nil ? L("\(engineName) step") : engineName
-        }
-    }
-
     private func help(for column: Column) -> String? {
         let hasTimes = outline.basis == .time
         return switch column {
@@ -106,6 +93,30 @@ struct PlanOutlineView: NSViewRepresentable {
                 case .rows, .amount: outline.basis != nil
                 case .share: outline.hasShares
                 }
+            }
+        }
+
+        func title(in outline: PlanOutline, engineName: String) -> String {
+            // A measurement without a clock has rows, but only costs to share.
+            let hasTimes = outline.basis == .time
+            return switch self {
+            case .action: L("What it does")
+            case .target: L("On")
+            case .rows: outline.isMeasured ? L("Rows") : L("Est. rows")
+            case .amount: hasTimes ? L("Time") : L("Cost")
+            case .share: hasTimes ? L("% of time") : L("% of cost")
+            case .native: outline.basis == nil ? L("\(engineName) step") : engineName
+            }
+        }
+
+        func text(of item: PlanOutline.Item) -> String {
+            switch self {
+            case .action: item.text.action
+            case .target: item.text.target
+            case .rows: item.numbers?.rows ?? ""
+            case .amount: item.numbers?.amount ?? ""
+            case .share: (item.numbers?.isHeaviest == true ? "▲ " : "") + (item.numbers?.shareText ?? "")
+            case .native: item.text.native
             }
         }
 
@@ -286,8 +297,7 @@ final class CopyingOutlineView: NSOutlineView, NSMenuItemValidation {
 
     @objc func copy(_ sender: Any?) {
         guard let text = copiedText?(rowsToCopy) else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        GridCopy.write(text, formulaProtected: false)
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -391,19 +401,14 @@ private final class PlanCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("not used from a nib") }
 
     func show(_ item: PlanOutline.Item, column: PlanOutlineView.Column) {
-        let text = item.text
         let isHeaviest = item.numbers?.isHeaviest ?? false
+        textField?.stringValue = column.text(of: item)
         switch column {
         case .action:
-            textField?.stringValue = text.action
             textField?.font = isHeaviest ? Self.heaviestFont : .systemFont(ofSize: 12)
-            imageView?.image = NSImage(systemSymbolName: text.symbolName, accessibilityDescription: nil)
-        case .target: textField?.stringValue = text.target
-        case .native: textField?.stringValue = text.native
-        case .rows: textField?.stringValue = item.numbers?.rows ?? ""
-        case .amount: textField?.stringValue = item.numbers?.amount ?? ""
+            imageView?.image = NSImage(systemSymbolName: item.text.symbolName, accessibilityDescription: nil)
+        case .target, .native, .rows, .amount: break
         case .share:
-            textField?.stringValue = (isHeaviest ? "▲ " : "") + (item.numbers?.shareText ?? "")
             textField?.font = .monospacedDigitSystemFont(ofSize: 12, weight: isHeaviest ? .semibold : .regular)
             bar?.share = item.numbers?.share ?? 0
             bar?.isHeaviest = isHeaviest

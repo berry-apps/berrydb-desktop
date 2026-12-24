@@ -1,0 +1,105 @@
+import AppKit
+import BerryCore
+import BerryDriverKit
+import SwiftUI
+
+/// What can be done with the plan in the results pane: shown as steps or as
+/// the server sent it, copied and saved.
+struct PlanActions: View {
+    let plan: PlanResult
+    let buffer: ResultBuffer
+    @Binding var showsOriginal: Bool
+
+    var body: some View {
+        if case .plan(let summary, let outline) = plan.reading {
+            Picker(L("Show the plan as"), selection: $showsOriginal) {
+                Text(L("Steps")).tag(false)
+                Text(L("Original")).tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
+            action(L("Copy as Markdown"), systemImage: "doc.on.doc") {
+                GridCopy.write(plan.markdown(summary, outline), formulaProtected: false)
+            }
+        }
+        // Also for a plan that could not be read, which is the one to send
+        // to somebody else.
+        if plan.reading != nil, let original = buffer.originalPlan {
+            action(L("Save Original…"), systemImage: "square.and.arrow.down") { Self.save(original) }
+            Divider().frame(height: 14)
+        }
+    }
+
+    private func action(_ title: String, systemImage: String, _ perform: @escaping () -> Void) -> some View {
+        Button(action: perform) { Image(systemName: systemImage) }
+            .buttonStyle(.iconAction)
+            .help(title)
+            .accessibilityLabel(title)
+    }
+
+    private static func save(_ original: (text: String, fileExtension: String)) {
+        guard let url = ExportPanel.chooseFile(named: "plan", fileExtension: original.fileExtension) else { return }
+        do {
+            try Data(original.text.utf8).write(to: url, options: .atomic)
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+    }
+}
+
+extension ResultBuffer {
+    /// The plan when the server sent it as one document.
+    var planDocument: String? {
+        guard columns.count == 1, case .json(let text)? = rows.first?.first else { return nil }
+        return text
+    }
+
+    /// The plan as the server sent it: its document, or its rows on an engine
+    /// that has no file format for a plan. Nil when it sent none.
+    var originalPlan: (text: String, fileExtension: String)? {
+        if let planDocument { return (planDocument, "json") }
+        guard !rows.isEmpty else { return nil }
+        return (ClipboardFormatter.csv(columns: columns, rows: rows, formulaProtection: false), "csv")
+    }
+}
+
+extension PlanOutline {
+    var kind: String { isMeasured ? L("Measured") : L("Estimated, not run") }
+
+    var costText: String? {
+        isMeasured ? nil : totalCost.map { L("cost \(PlanNumberText.cost($0))") }
+    }
+}
+
+extension PlanResult {
+    /// The plan is for every row, and Run asks for fewer.
+    var rowLimitText: String? { missingRowLimit.map { L("Run adds LIMIT \(String($0))") } }
+
+    /// What the tab says about the plan and all of its steps, to paste where
+    /// others read it. So the connection is not named.
+    func markdown(_ summary: PlanSummary, _ outline: PlanOutline) -> String {
+        let words = PlanSummaryText(summary, engine: engineName)
+        let source = [outline.kind, outline.costText, engineName, rowLimitText].compactMap(\.self).joined(separator: " · ")
+        let columns = PlanOutlineView.Column.shown(for: outline)
+        let table = ClipboardFormatter.markdown(
+            columns: columns.map { ColumnMeta(name: $0.title(in: outline, engineName: engineName), declaredType: "") },
+            rows: outline.items.map { item in columns.map { .text(Self.cell($0, item)) } }
+        )
+        let paragraphs = [words.headline, words.notes.joined(separator: " "), words.advice ?? "", source, table]
+        return paragraphs.filter { !$0.isEmpty }.joined(separator: "\n\n") + "\n"
+    }
+
+    private static func cell(_ column: PlanOutlineView.Column, _ item: PlanOutline.Item) -> String {
+        let text = column.text(of: item)
+        switch column {
+        // Markdown drops ordinary spaces at the start of a cell.
+        case .action where item.step.depth > 0:
+            return String(repeating: "\u{2003}", count: item.step.depth) + "└ " + text
+        // As code, or `count(*)` and `_` change the type.
+        case .native where !text.contains("`"): return "`\(text)`"
+        default: return text
+        }
+    }
+}

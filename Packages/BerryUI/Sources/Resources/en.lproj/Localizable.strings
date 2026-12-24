@@ -1428,6 +1428,7 @@
 "Show the plan as" = "Show the plan as";
 "Requested at %@" = "Requested at %@";
 "On" = "On";
+"Save Original…" = "Save Original…";
 "Copy Step" = "Copy Step";
 "Plan steps" = "Plan steps";
 "Removes duplicates" = "Removes duplicates";

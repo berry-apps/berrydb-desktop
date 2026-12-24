@@ -111,11 +111,7 @@ struct PlanResultView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
-            if outline.isMeasured {
-                source(mark: .measured, L("Measured"))
-            } else {
-                source(mark: .estimated, L("Estimated, not run"), cost: outline.totalCost)
-            }
+            source(mark: outline.isMeasured ? .measured : .estimated, outline.kind, cost: outline.costText)
         }
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
@@ -135,14 +131,13 @@ struct PlanResultView: View {
 
     /// Where the plan comes from. The statement and the time are in the help
     /// text, since they matter only once there is doubt.
-    private func source(mark: EvidenceMark, _ kind: String, cost: Double? = nil) -> some View {
+    private func source(mark: EvidenceMark, _ kind: String, cost: String? = nil) -> some View {
         HStack(spacing: 0) {
             EvidenceLabel(mark: mark, text: kind)
-            if let cost { Text(verbatim: " · " + L("cost \(PlanNumberText.cost(cost))")) }
+            if let cost { Text(verbatim: " · " + cost) }
             Text(verbatim: " · \(plan.engineName) · \(plan.connectionName)").lineLimit(1).truncationMode(.middle)
-            // The plan is for every row, and Run asks for fewer.
-            if let missingRowLimit = plan.missingRowLimit {
-                Text(verbatim: " · " + L("Run adds LIMIT \(String(missingRowLimit))")).lineLimit(1).layoutPriority(1)
+            if let rowLimit = plan.rowLimitText {
+                Text(verbatim: " · " + rowLimit).lineLimit(1).layoutPriority(1)
             }
         }
         .font(.caption)
@@ -160,7 +155,7 @@ struct PlanResultView: View {
             // `DELETE FROM t` without a condition gives no step on SQLite and
             // empties the table. PostgreSQL answers with an empty list for a
             // statement that a rule takes away.
-            description: Text(document.map(PlanResult.isEmptyList) == true
+            description: Text(buffer.planDocument.map(PlanResult.isEmptyList) == true
                 ? L("A rule of the table replaces it with nothing, so running it does nothing.")
                 : L("That does not mean the statement does little: it can still write or delete rows."))
         )
@@ -171,7 +166,7 @@ struct PlanResultView: View {
 
     @ViewBuilder
     private var original: some View {
-        if let document {
+        if let document = buffer.planDocument {
             PlanDocumentView(text: document)
         } else {
             grid
@@ -187,12 +182,6 @@ struct PlanResultView: View {
         )
         grid.columnWidths = Self.widths
         return grid
-    }
-
-    /// The plan when the server sent it as one document.
-    private var document: String? {
-        guard buffer.columns.count == 1, case .json(let text)? = buffer.rows.first?.first else { return nil }
-        return text
     }
 }
 

@@ -1428,6 +1428,7 @@
 "Show the plan as" = "Xem kế hoạch dưới dạng";
 "Requested at %@" = "Yêu cầu lúc %@";
 "On" = "Trên";
+"Save Original…" = "Lưu bản gốc…";
 "Copy Step" = "Sao chép bước";
 "Plan steps" = "Các bước của kế hoạch";
 "Removes duplicates" = "Loại dòng trùng";

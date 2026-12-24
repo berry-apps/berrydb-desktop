@@ -87,6 +87,29 @@ struct EditorPlanTests {
         #expect(result.buffer.rows == [[.int(2), .int(9), .int(0), .text("SCAN c")]])
     }
 
+    /// SQLite has no numbers and no file format for a plan.
+    @Test func aPlanOfSQLiteIsCopiedAndSavedWithItsRows() async throws {
+        let document = EditorDocument(title: "Plan", text: "SELECT * FROM customers c")
+        document.explain(on: sqlite(on: answering([[.int(2), .int(0), .int(0), .text("SCAN c")]])), objects: objects)
+        let result = try await finish(document)
+        guard let plan = result.plan, case .plan(let summary, let outline) = plan.reading else {
+            Issue.record("not read")
+            return
+        }
+        #expect(plan.markdown(summary, outline) == """
+            Reads every row of customers.
+
+            Estimated, not run · SQLite · Run adds LIMIT \(QueryService.defaultAutoLimit)
+
+            | What it does | On | SQLite step |
+            |---|---|---|
+            | Reads every row | customers | `SCAN c` |
+
+            """)
+        #expect(result.buffer.originalPlan?.fileExtension == "csv")
+        #expect(result.buffer.originalPlan?.text.split(whereSeparator: \.isNewline) == ["id,parent,notused,detail", "2,0,0,SCAN c"])
+    }
+
     @Test func readingEndsWithTheTaskThatWaitsForIt() async {
         let rows: [[BerryValue]] = (1...5_000).map { [.int($0), .int(0), .int(0), .text("SCAN customers")] }
         let columns = ["id", "parent", "notused", "detail"].map { ColumnMeta(name: $0, declaredType: "") }
