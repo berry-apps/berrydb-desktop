@@ -142,7 +142,7 @@ struct EditorRoutineTests {
         document.cursorLocation = 3
         document.explain(on: session, presenter: Approving())
         try await until { await !document.isRunning }
-        #expect(connection.statements.last == "EXPLAIN SELECT 1")
+        #expect(connection.statements.last == "EXPLAIN FORMAT=JSON SELECT 1")
     }
 
     /// Creating a routine is asked about no less than running the parts of
