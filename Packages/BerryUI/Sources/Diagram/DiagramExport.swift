@@ -83,8 +83,9 @@ final class DiagramExportOptions {
     @ObservationIgnored private let defaults: UserDefaults
 
     init(_ contents: [DiagramFileContent], defaults: UserDefaults = .standard) {
+        let formats = contents[0].formats
         self.contents = contents
-        formats = contents[0].formats
+        self.formats = formats
         self.defaults = defaults
         let kept = defaults.string(forKey: Self.formatKey).flatMap(DiagramFileFormat.init)
         format = kept.flatMap { formats.contains($0) ? $0 : nil } ?? formats[0]
@@ -173,7 +174,7 @@ final class DiagramExporter {
     private nonisolated static func write(
         _ content: DiagramFileContent, as format: DiagramFileFormat, scale: Int, to url: URL
     ) async throws -> [SchemaDump.LeftOut] {
-        let made = format == .sql ? try await content.statements?() : nil
+        let made = try await format == .sql ? content.statements?() : nil
         let data = try made.map { Data($0.sql.utf8) } ?? content.data(as: format, scale: scale)
         try Task.checkCancellation()
         try DiagramFileContent.write(data, to: url)

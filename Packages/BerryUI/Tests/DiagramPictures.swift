@@ -77,9 +77,9 @@ struct DiagramPictures {
             try await finish(asking)
             asking.selection = state.selection
             asking.export()
-            try await within { while await contents.isEmpty { try await Task.sleep(for: .milliseconds(5)) } }
+            try await Server.wait { !contents.isEmpty }
 
-            func write(_ name: String, _ contents: [DiagramFileContent], _ choose: (DiagramExportOptions) -> Void) async throws {
+            @MainActor func write(_ name: String, _ contents: [DiagramFileContent], _ choose: (DiagramExportOptions) -> Void) async throws {
                 let options = DiagramExportOptions(contents, defaults: defaults)
                 choose(options)
                 try await ViewSnapshot.write(

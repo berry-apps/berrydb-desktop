@@ -244,7 +244,8 @@ struct DiagramExportTests {
         let error: (any Error)? = await withCheckedContinuation { done in
             promise.filePromiseProvider(promise, writePromiseTo: url) { done.resume(returning: $0) }
         }
-        #expect(error == nil && NSBitmapImageRep(data: try place.data("orders.png")) != nil)
+        #expect(error == nil)
+        #expect(NSBitmapImageRep(data: try place.data("orders.png")) != nil)
         #expect(promise.preview(longestSide: 180).map { max($0.size.width, $0.size.height) <= 181 } == true)
         state.cancel()
     }
