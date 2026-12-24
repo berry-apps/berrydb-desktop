@@ -78,8 +78,10 @@ enum DiagramText {
     // MARK: Above the canvas
 
     /// What has to be said about a diagram that is not what a person expects.
+    /// - Parameter isGroup: The tables are one group of a schema. They can
+    ///   have keys to the other groups.
     static func notice(
-        for reading: DiagramReading, of table: String, on driver: DriverID, bundle: Bundle = berryModuleBundle
+        for reading: DiagramReading, of table: String, isGroup: Bool = false, on driver: DriverID, bundle: Bundle = berryModuleBundle
     ) -> String? {
         switch reading.interruption {
         case .stopped: return localized("Stopped before everything was read.", bundle)
@@ -89,11 +91,15 @@ enum DiagramText {
         if !reading.groups.isEmpty {
             return localized("\(table) has \(reading.tablesToChoose.count) tables, too many for one diagram. Open a group to see its tables, or type the name of a table.", bundle)
         }
+        if isGroup, !reading.tablesToChoose.isEmpty {
+            return localized("These are \(reading.tablesToChoose.count) tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram.", bundle)
+        }
         if !reading.tablesToChoose.isEmpty {
             return localized("\(table) has \(reading.tablesToChoose.count) tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram.", bundle)
         }
         if reading.root == nil, reading.choice.removed.isEmpty, reading.model.tables.isEmpty { return localized("\(table) has no tables.", bundle) }
         guard hasNoKeys(reading) else { return nil }
+        if isGroup { return localized("No foreign key was found between these tables, so no lines are drawn. Their keys and columns are shown.", bundle) }
         if reading.root == nil {
             return hidesKeys(driver)
                 ? localized("This account can see no foreign keys in \(table), so no lines are drawn between the tables. Their keys and columns are shown.", bundle)

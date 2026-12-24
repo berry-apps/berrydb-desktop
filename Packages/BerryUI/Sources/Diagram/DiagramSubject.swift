@@ -16,6 +16,8 @@ enum DiagramSubject: Hashable, Sendable {
         }
     }
 
+    var isGroup: Bool { if case .group = self { true } else { false } }
+
     /// The database that its tables are read from, on a server where one
     /// connection can change to another.
     var catalog: String? {

@@ -1522,6 +1522,8 @@
 "Diagram of %@ and %lld related tables" = "Diagram of %@ and %lld related tables";
 "Open Group" = "Open Group";
 "Other tables" = "Other tables";
+"These are %lld tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram." = "These are %lld tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram.";
+"No foreign key was found between these tables, so no lines are drawn. Their keys and columns are shown." = "No foreign key was found between these tables, so no lines are drawn. Their keys and columns are shown.";
 "No foreign keys to other groups" = "No foreign keys to other groups";
 "%@ has %lld tables, too many for one diagram. Open a group to see its tables, or type the name of a table." = "%@ has %lld tables, too many for one diagram. Open a group to see its tables, or type the name of a table.";
 "Diagram of %@ with %lld groups of tables" = "Diagram of %@ with %lld groups of tables";

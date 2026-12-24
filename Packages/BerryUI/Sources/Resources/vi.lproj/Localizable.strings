@@ -1522,6 +1522,8 @@
 "Diagram of %@ and %lld related tables" = "Sơ đồ của %1$@ và %2$lld bảng liên quan";
 "Open Group" = "Mở nhóm";
 "Other tables" = "Các bảng khác";
+"These are %lld tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram." = "Có %lld bảng, quá nhiều cho một sơ đồ. Chọn bảng để bắt đầu, rồi có thể thêm các bảng liên quan vào sơ đồ đó.";
+"No foreign key was found between these tables, so no lines are drawn. Their keys and columns are shown." = "Không tìm thấy khóa ngoại giữa các bảng này nên không có đường nối. Khóa và cột của từng bảng vẫn hiển thị.";
 "No foreign keys to other groups" = "Không có khóa ngoại tới nhóm khác";
 "%@ has %lld tables, too many for one diagram. Open a group to see its tables, or type the name of a table." = "%1$@ có %2$lld bảng, quá nhiều cho một sơ đồ. Mở một nhóm để xem các bảng trong đó, hoặc nhập tên bảng.";
 "Diagram of %@ with %lld groups of tables" = "Sơ đồ của %1$@ gồm %2$lld nhóm bảng";

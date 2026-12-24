@@ -25,7 +25,7 @@ struct QuickOpenView: View {
     @FocusState private var searchFocused: Bool
 
     private var items: [QuickOpenItem] {
-        QuickOpenItem.filter(objects: objects, collections: collections, query: query)
+        isCompact && query.isEmpty ? [] : QuickOpenItem.filter(objects: objects, collections: collections, query: query)
     }
 
     var body: some View {

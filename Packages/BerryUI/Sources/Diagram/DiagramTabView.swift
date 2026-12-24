@@ -47,7 +47,7 @@ struct DiagramTabView: View {
                 noticeRow(notice, interruption: .failed(notice))
                 Divider()
             } else if let reading = state.reading,
-               let notice = DiagramText.notice(for: reading, of: state.subject.name, on: state.driver) {
+               let notice = DiagramText.notice(for: reading, of: state.subject.name, isGroup: state.subject.isGroup, on: state.driver) {
                 noticeRow(notice, interruption: reading.interruption)
                 Divider()
             }

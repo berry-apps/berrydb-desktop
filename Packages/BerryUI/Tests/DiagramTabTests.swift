@@ -533,6 +533,10 @@ struct DiagramTabTests {
         overview.groups = [DiagramNodeID(rawValue: "g"): DiagramGrouping(tables: overview.tablesToChoose, keys: [], largest: 200, count: 60).groups[0]]
         #expect(DiagramText.notice(for: overview, of: "public", on: .postgres)
             == "public has 2 tables, too many for one diagram. Open a group to see its tables, or type the name of a table.")
+        // They can have keys to the tables of other groups.
+        let group = DiagramReading(root: nil, model: DiagramModel(details: Server.shopTables, constraints: []))
+        #expect(DiagramText.notice(for: group, of: "shop_*", isGroup: true, on: .mysql)
+            == "No foreign key was found between these tables, so no lines are drawn. Their keys and columns are shown.")
         #expect(DiagramText.progress(.portion(50, of: 120), of: "public", bundle: vi) == "Đang đọc bảng 51 trên 120…")
         #expect(DiagramText.summary(ofSchema: "public", tableCount: 30) == "Diagram of public with 30 tables")
     }
@@ -552,6 +556,28 @@ struct DiagramTabTests {
         try await wait { table.reading != nil }
         #expect(vm.tabs.count == 2 && table.subject.name == names[7].name)
         #expect(table.reading?.model.tables.first?.state == .loaded)
+        vm.disconnect()
+    }
+
+    /// The tables that are left over can again be too many. They are not
+    /// grouped a second time.
+    @Test func manyOtherTablesAreAListOfNames() async throws {
+        let vm = try workspace(Server.large(tables: 2_000))
+        vm.openDiagram(.schema("public", name: "public", catalog: nil))
+        let schema = try diagram(vm)
+        try await wait { schema.reading != nil }
+        let card = try #require(schema.reading?.model.tables.last).id
+        vm.openDiagram(try #require(schema.group(card)))
+        let others = try diagram(vm)
+        try await wait { others.reading != nil }
+        let reading = try #require(others.reading)
+        #expect(others.subject.name == "Other tables" && reading.tablesToChoose.count == 525 && !others.hasGroups)
+        #expect(DiagramText.notice(for: reading, of: others.subject.name, isGroup: true, on: .postgres)?.hasPrefix("These are 525 tables, too many") == true)
+        let name = try #require(reading.tablesToChoose.last)
+        vm.openDiagram(of: try #require(vm.table(DiagramNodeID(name), on: others)))
+        let table = try diagram(vm)
+        try await wait { table.reading != nil }
+        #expect(vm.tabs.count == 3 && table.subject.name == name.name)
         vm.disconnect()
     }
 
@@ -580,7 +606,7 @@ struct DiagramTabTests {
         vm.disconnect()
     }
 
-    /// Return and the menu open a group. It has no rows, and nothing is added
+    /// Return, a double click and the menu open a group. It has no rows, and nothing is added
     /// to it or taken off.
     @Test func theOverviewOffersOnlyWhatAGroupHas() async throws {
         // A menu sends its actions through the application.
@@ -605,7 +631,13 @@ struct DiagramTabTests {
             charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
         ))
         canvas.keyDown(with: press)
-        #expect(opened == [.openDiagram, .openDiagram])
+        let place = try #require(drawing.scene.cards.first { $0.id == card }).frame
+        let click = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: canvas.convert(CGPoint(x: place.midX, y: place.midY), to: nil), modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 2, pressure: 1
+        ))
+        canvas.mouseDown(with: click)
+        #expect(opened == [.openDiagram, .openDiagram, .openDiagram])
 
         // The line to the next area can be reached and says how many keys.
         let key = try #require(drawing.model.relationships.first { $0.child == card })

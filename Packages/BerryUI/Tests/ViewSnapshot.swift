@@ -50,6 +50,14 @@ enum ViewSnapshot {
         return bitmap
     }
 
+    /// Puts the keyboard into the first text field of a view.
+    static func editor(in view: NSView) throws -> NSTextView {
+        func fields(_ view: NSView) -> [NSTextField] { [view as? NSTextField].compactMap { $0 } + view.subviews.flatMap(fields) }
+        let field = try #require(fields(view).first { $0.isEditable })
+        view.window?.makeFirstResponder(field)
+        return try #require(field.currentEditor() as? NSTextView)
+    }
+
     /// Draws `view` in each look, and saves the pictures when there is a
     /// folder.
     static func write(

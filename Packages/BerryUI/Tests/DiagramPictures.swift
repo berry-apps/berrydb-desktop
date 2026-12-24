@@ -193,6 +193,13 @@ struct DiagramPictures {
             state.load()
             return state
         }
+        func openGroup(_ id: DiagramNodeID, of state: DiagramTabState, _ server: Server) async throws -> DiagramTabState {
+            let loader = DiagramLoader(try #require(state.group(id)), session: server.session(driver: .postgres), reader: DiagramReader(connections: Server.connections()))
+            let group = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName())
+            group.load()
+            try await finish(group)
+            return group
+        }
         try await withSample { vm in
             vm.openDiagram(try #require(vm.diagramSchema))
             guard case .diagram(let state)? = vm.activeTab else { return }
@@ -200,15 +207,13 @@ struct DiagramPictures {
             try await write(state, "schema-sample", size: large)
         }
         for count in [30, 60, 120, 200, 2_000] {
-            let state = open(Server.large(tables: count))
+            let server = Server.large(tables: count)
+            let state = open(server)
             try await finish(state)
             try await write(state, "schema-\(count)", size: large)
             guard count < 2_000 else {
                 try await write(state, "groups-search", size: large, prepare: { view in
-                    func fields(_ view: NSView) -> [NSTextField] { [view as? NSTextField].compactMap { $0 } + view.subviews.flatMap(fields) }
-                    let field = try #require(fields(view).first { $0.isEditable })
-                    view.window?.makeFirstResponder(field)
-                    field.currentEditor()?.insertText("bill")
+                    try ViewSnapshot.editor(in: view).insertText("bill", replacementRange: NSRange(location: 0, length: 0))
                     try await Task.sleep(for: .milliseconds(400))
                 })
                 try await write(state, "groups-point", size: large, prepare: { view in
@@ -218,6 +223,8 @@ struct DiagramPictures {
                     canvas.point(at: CGPoint(x: line.x - 6, y: line.y))
                     try await Task.sleep(for: .milliseconds(900))
                 })
+                let groups = try #require(state.reading?.model.tables)
+                try await write(try await openGroup(try #require(groups.last).id, of: state, server), "groups-other", size: large)
                 continue
             }
             try await write(state, "schema-\(count)-fit", size: large, looks: [.light]) { try #require(Self.scrollView(in: $0)).zoomToFit() }
