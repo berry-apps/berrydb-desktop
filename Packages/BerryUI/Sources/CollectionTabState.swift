@@ -31,8 +31,8 @@ public final class CollectionTabState: @preconcurrency Identifiable {
 
     /// Whether the document sheet holds text that was not saved.
     var isEditingDocument = false
-    /// Why the last delete failed. It is kept here because the view goes away
-    /// with the tab.
+    /// Why the last delete failed, until the collection is read again. It is
+    /// kept here because the view goes away with the tab.
     private(set) var writeError: String?
     /// The `_id` of the MongoDB document being inserted. It is chosen before
     /// the first attempt: one that the connection was lost on may have
@@ -51,6 +51,7 @@ public final class CollectionTabState: @preconcurrency Identifiable {
     }
 
     public func run() {
+        writeError = nil
         let query = currentQuery()
         let startedAt = Date()
         let clock = ContinuousClock()
@@ -172,8 +173,8 @@ public final class CollectionTabState: @preconcurrency Identifiable {
     func delete(_ documents: [BerryDocument], write: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome) async {
         guard !documents.isEmpty else { return }
         let batch = await write(documents.map { .delete(collection: ref.name, id: Self.id(of: $0, kind: kind)) })
-        writeError = if case .failed(let message) = batch.outcome { message } else { nil }
         run()
+        if case .failed(let message) = batch.outcome { writeError = message }
     }
 
     func documentSheetClosed() {
