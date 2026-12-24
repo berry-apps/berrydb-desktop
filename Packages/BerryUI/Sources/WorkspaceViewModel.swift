@@ -3218,6 +3218,13 @@ public final class WorkspaceViewModel {
         }
     }
 
+    /// Opens the Go to Line box in the focused editor.
+    public func goToLineInFocusedEditor() {
+        if case .editor(let document) = activeTab {
+            document.goToLineRequestID += 1
+        }
+    }
+
     /// Whether the focused pane currently shows an editor (menu-item gating).
     public var focusedTabIsEditor: Bool {
         if case .editor = activeTab { return true }

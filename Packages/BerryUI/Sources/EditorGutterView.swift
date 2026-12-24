@@ -1,0 +1,216 @@
+import AppKit
+
+/// The line numbers of a `NumberedEditorView`, drawn for the lines on screen
+/// only. They are no part of the text, so copying never picks them up.
+@MainActor
+class EditorGutterView: NSView {
+    /// Kept free in front of the numbers for a mark that belongs to a line.
+    private static let markWidth: CGFloat = 16
+    private static let trailingSpace: CGFloat = 4
+    /// Room for this many digits from the start, so the text of a short
+    /// script keeps its place while the script grows.
+    private static let fewestDigits = 3
+
+    weak var editor: NumberedEditorView?
+    /// The font of the text. The numbers are a little smaller.
+    var textFont: NSFont? {
+        didSet {
+            digitLines = Self.digitLines(for: textFont)
+            digitWidth = CTLineGetTypographicBounds(digitLines[0], nil, nil, nil)
+            needsDisplay = true
+        }
+    }
+    /// The digits 0 to 9, laid out once. Every new line and every scrolling
+    /// changes all numbers on screen, and laying each of them out as a string
+    /// takes longer than everything else a key does here.
+    private var digitLines = EditorGutterView.digitLines(for: nil)
+    private var digitWidth: CGFloat = 0
+    private var digits = EditorGutterView.fewestDigits
+    private(set) var lines: [EditorLine] = []
+    private(set) var current = 1...1
+
+    /// The width that fits every number.
+    var width: CGFloat {
+        (Self.markWidth + CGFloat(digits) * digitWidth + Self.trailingSpace).rounded(.up)
+    }
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        // Since macOS 14 a view may draw outside its bounds, which here is
+        // over the text.
+        clipsToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    private static func digitLines(for textFont: NSFont?) -> [CTLine] {
+        let size = textFont?.pointSize ?? NSFont.systemFontSize
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: max((size * 0.85).rounded(), 9), weight: .regular),
+            // The color is set when a number is drawn.
+            NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
+        ]
+        return (0...9).map {
+            CTLineCreateWithAttributedString(NSAttributedString(string: String($0), attributes: attributes))
+        }
+    }
+
+    /// Makes room for the numbers up to `lineCount` and reports whether the
+    /// width changed. It never gets narrower, so deleting and undoing around
+    /// a power of ten does not move the text back and forth.
+    @discardableResult
+    func fit(lineCount: Int) -> Bool {
+        let needed = max(String(lineCount).utf8.count, digits)
+        guard needed != digits else { return false }
+        digits = needed
+        return true
+    }
+
+    func show(_ lines: [EditorLine], current: ClosedRange<Int>) {
+        guard lines != self.lines || current != self.current else { return }
+        self.lines = lines
+        self.current = current
+        needsDisplay = true
+    }
+
+    // MARK: Drawing
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.textBackgroundColor.setFill()
+        dirtyRect.fill()
+        guard let editor, let context = NSGraphicsContext.current?.cgContext else { return }
+        // Core Text draws upwards, this view counts downwards.
+        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        // Scrolling moves the lines without a new text layout in between, so
+        // what `show` was given last can be out of date.
+        lines = editor.visibleLines()
+        let textView = editor.textView
+        let hasCaret = textView.selectedRange().length == 0
+        for line in lines {
+            let y = convert(NSPoint(x: 0, y: line.minY), from: textView).y
+            let band = NSRect(x: 0, y: y, width: bounds.width, height: line.height)
+            guard band.intersects(dirtyRect) else { continue }
+            let isCurrent = current.contains(line.number)
+            if isCurrent, hasCaret {
+                EditorColors.currentLine.setFill()
+                band.fill(using: .sourceOver)
+            }
+            (isCurrent ? EditorColors.currentLineNumber : EditorColors.lineNumber).setFill()
+            var x = bounds.width - Self.trailingSpace
+            var rest = line.number
+            while rest > 0 {
+                x -= digitWidth
+                context.textPosition = CGPoint(x: x, y: y + line.baseline - line.minY)
+                CTLineDraw(digitLines[rest % 10], context)
+                rest /= 10
+            }
+        }
+    }
+
+    // MARK: Selecting lines
+
+    /// The lines a drag started from, or a Shift-click extends.
+    private var anchor: ClosedRange<Int>?
+    /// What the last click or drag selected. Another selection since then
+    /// means that the anchor is no longer what the user extends.
+    private var ownSelection: NSRange?
+    private var autoscroll: Timer?
+    private var lastDrag: NSEvent?
+
+    /// The line at `point` of this view. Above the first and below the last
+    /// one on screen, that line.
+    private func line(at point: NSPoint) -> Int? {
+        guard let editor else { return nil }
+        let y = editor.textView.convert(point, from: self).y
+        let lines = editor.visibleLines()
+        return (lines.last { $0.minY <= y } ?? lines.first)?.number
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let editor, let line = line(at: convert(event.locationInWindow, from: nil)) else { return }
+        editor.textView.completionPopup?.hide()
+        window?.makeFirstResponder(editor.textView)
+        if event.modifierFlags.contains(.shift) {
+            if anchor == nil || ownSelection != editor.textView.selectedRange() { anchor = editor.currentLines }
+        } else {
+            anchor = line...line
+        }
+        select(to: line, stillSelecting: true)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        lastDrag = event
+        let y = convert(event.locationInWindow, from: nil).y
+        if y < 0 || y > bounds.height {
+            startAutoscroll()
+        } else {
+            stopAutoscroll()
+            line(at: NSPoint(x: 0, y: y)).map { select(to: $0, stillSelecting: true) }
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        stopAutoscroll()
+        guard let line = line(at: convert(event.locationInWindow, from: nil)) else { return }
+        select(to: line, stillSelecting: false)
+    }
+
+    private func select(to line: Int, stillSelecting: Bool) {
+        guard let editor, let anchor else { return }
+        editor.selectLines(from: anchor, to: line, stillSelecting: stillSelecting)
+        ownSelection = editor.textView.selectedRange()
+    }
+
+    /// Scrolls on while the pointer rests above or below the numbers, when no
+    /// further event arrives.
+    private func startAutoscroll() {
+        guard autoscroll == nil else { return }
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scrollOn() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        autoscroll = timer
+        scrollOn()
+    }
+
+    private func scrollOn() {
+        guard let lastDrag, let editor, window != nil else { return stopAutoscroll() }
+        editor.textView.autoscroll(with: lastDrag)
+        editor.layoutSubtreeIfNeeded()
+        line(at: convert(lastDrag.locationInWindow, from: nil)).map { select(to: $0, stillSelecting: true) }
+    }
+
+    private func stopAutoscroll() {
+        autoscroll?.invalidate()
+        autoscroll = nil
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        editor?.scrollView.scrollWheel(with: event)
+    }
+}
+
+/// The colors of the numbers and of the line that holds the caret.
+enum EditorColors {
+    static let lineNumber = NSColor(name: nil) { appearance in
+        let names: [NSAppearance.Name] = [
+            .aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua,
+        ]
+        switch appearance.bestMatch(from: names) ?? .aqua {
+        case .darkAqua: return NSColor(srgbRed: 0.60, green: 0.60, blue: 0.60, alpha: 1)
+        case .accessibilityHighContrastAqua: return NSColor(srgbRed: 0.25, green: 0.25, blue: 0.25, alpha: 1)
+        case .accessibilityHighContrastDarkAqua: return NSColor(srgbRed: 0.80, green: 0.80, blue: 0.80, alpha: 1)
+        default: return NSColor(srgbRed: 0.42, green: 0.42, blue: 0.42, alpha: 1)
+        }
+    }
+    static let currentLineNumber = NSColor.labelColor
+    static let currentLine = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.07)
+            : NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.045)
+    }
+}

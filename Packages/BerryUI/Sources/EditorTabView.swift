@@ -223,6 +223,7 @@ struct EditorTabView: View {
                 // must not change.
                 onFormat: { refusal in DispatchQueue.main.async { document.formatRefusal = refusal } },
                 commentToggleRequestID: document.commentToggleRequestID,
+                goToLineRequestID: document.goToLineRequestID,
                 completionItems: { script, cursor in
                     let dialect = session?.dialect
                     let builtins = session.map { SQLBuiltins.functions(for: $0.config.driver) } ?? []

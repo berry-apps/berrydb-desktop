@@ -1,0 +1,250 @@
+import AppKit
+
+/// A line of the text as it stands on screen, in the coordinates of the text
+/// view. One that wraps is as high as all of its rows.
+struct EditorLine: Equatable {
+    /// Counted from 1.
+    let number: Int
+    let minY: CGFloat
+    let height: CGFloat
+    /// The baseline of its first row.
+    let baseline: CGFloat
+
+    var maxY: CGFloat { minY + height }
+}
+
+/// A text view with line numbers beside it and the Go to Line box above it.
+///
+/// Everything here reads the text layout TextKit 2 already made for what is
+/// on screen. `NSTextView.layoutManager` must not be touched: reading it once
+/// turns the view into a TextKit 1 view for good, which lays out the whole
+/// text.
+@MainActor
+final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
+    let textView: RunnableTextView
+    let scrollView = NSScrollView()
+    let gutter: EditorGutterView
+    private(set) var goToLineBox: GoToLineBox?
+    private(set) var lineStarts = LineStartIndex()
+    /// Between an edit and the layout that follows it, the text layout does
+    /// not describe the text.
+    private var isAwaitingLayout = false
+
+    init(textView: RunnableTextView, gutter: EditorGutterView = EditorGutterView()) {
+        self.textView = textView
+        self.gutter = gutter
+        super.init(frame: .zero)
+        lineStarts = LineStartIndex(textView.string as NSString)
+        scrollView.documentView = textView
+        scrollView.hasVerticalScroller = true
+        gutter.editor = self
+        addSubview(scrollView)
+        addSubview(gutter)
+        gutter.textFont = textView.font
+        gutter.fit(lineCount: lineStarts.lineCount)
+
+        textView.textStorage?.delegate = self
+        textView.onLayout = { [weak self] in
+            self?.isAwaitingLayout = false
+            self?.updateLines()
+        }
+        textView.onFontChange = { [weak self] in
+            guard let self else { return }
+            gutter.textFont = self.textView.font
+            gutter.fit(lineCount: lineStarts.lineCount)
+            needsLayout = true
+        }
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(textDidScroll),
+            name: NSView.boundsDidChangeNotification, object: scrollView.contentView
+        )
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        let width = min(gutter.width, bounds.width)
+        let place = scrollView.frame.minX == width ? nil : placeOnScreen()
+        gutter.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
+        scrollView.frame = NSRect(x: width, y: 0, width: bounds.width - width, height: bounds.height)
+        if let place { restore(place) }
+        goToLineBox?.place(in: scrollView.frame)
+    }
+
+    /// The line to keep in place when a wider gutter makes the text narrower:
+    /// the one with the caret, or the first on screen when the caret is
+    /// elsewhere. Without it, every line above that now wraps once more
+    /// would push the text down.
+    private func placeOnScreen() -> (line: Int, distanceFromTop: CGFloat)? {
+        guard scrollView.frame.width > 0 else { return nil }
+        scrollView.layoutSubtreeIfNeeded()
+        let lines = visibleLines()
+        let caretLine = currentLines.lowerBound
+        guard let line = lines.first(where: { $0.number == caretLine }) ?? lines.first else { return nil }
+        return (line.number, line.minY - textView.visibleRect.minY)
+    }
+
+    private func restore(_ place: (line: Int, distanceFromTop: CGFloat)) {
+        // The height of what is not on screen is an estimate that scrolling
+        // there corrects, so one step can end a little beside the place.
+        for _ in 0..<3 {
+            scrollView.layoutSubtreeIfNeeded()
+            guard let line = visibleLines().first(where: { $0.number == place.line }) else {
+                textView.scrollRangeToVisible(NSRange(location: lineStarts.start(ofLine: place.line), length: 0))
+                continue
+            }
+            let distance = line.minY - textView.visibleRect.minY - place.distanceFromTop
+            guard abs(distance) >= 0.5 else { return }
+            let y = textView.visibleRect.minY + distance
+            textView.scroll(backingAlignedRect(NSRect(x: 0, y: y, width: 1, height: 1), options: .alignAllEdgesNearest).origin)
+        }
+        scrollView.layoutSubtreeIfNeeded()
+    }
+
+    @objc private func textDidScroll() {
+        gutter.needsDisplay = true
+    }
+
+    // MARK: Lines
+
+    func textStorage(
+        _ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+        range editedRange: NSRange, changeInLength delta: Int
+    ) {
+        // Coloring changes attributes only, over the whole text.
+        guard editedMask.contains(.editedCharacters) else { return }
+        // `mutableString` reads the characters in place; `string` can copy them.
+        lineStarts.textChanged(in: editedRange, changeInLength: delta, of: textStorage.mutableString)
+        isAwaitingLayout = true
+        textView.needsLayout = true
+        if gutter.fit(lineCount: lineStarts.lineCount) { needsLayout = true }
+    }
+
+    /// The lines the selection touches. A line whose first place is only
+    /// where the selection ends is not one of them.
+    var currentLines: ClosedRange<Int> {
+        let selection = textView.selectedRange()
+        let first = lineStarts.line(at: selection.location)
+        guard selection.length > 0 else { return first...first }
+        return first...lineStarts.line(at: NSMaxRange(selection) - 1)
+    }
+
+    /// Draws the numbers and the band of the current line again if either
+    /// changed. Costs as much as there are lines on screen.
+    func updateLines() {
+        guard !isAwaitingLayout else { return }
+        let lines = visibleLines()
+        let current = currentLines
+        gutter.show(lines, current: current)
+        let caretLine = textView.selectedRange().length == 0 ? lines.first { $0.number == current.lowerBound } : nil
+        textView.currentLineBand = caretLine.map {
+            NSRect(x: 0, y: $0.minY, width: textView.bounds.width, height: $0.height)
+        }
+    }
+
+    /// The lines at least partly on screen, from the layout that is there.
+    func visibleLines() -> [EditorLine] {
+        guard let layout = textView.textLayoutManager, let content = layout.textContentManager else { return [] }
+        let visible = textView.visibleRect
+        let origin = textView.textContainerOrigin.y
+        guard textView.textStorage?.length != 0 else {
+            // No text has no layout fragment, but it has a first line.
+            let font = textView.font ?? .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+            let height = (font.ascender - font.descender + font.leading).rounded(.up)
+            return [EditorLine(number: 1, minY: origin, height: height, baseline: origin + font.ascender.rounded(.up))]
+        }
+        guard let start = layout.textViewportLayoutController.viewportRange?.location else { return [] }
+        var lines: [EditorLine] = []
+        layout.enumerateTextLayoutFragments(from: start, options: []) { fragment in
+            let frame = fragment.layoutFragmentFrame.offsetBy(dx: 0, dy: origin)
+            guard frame.minY < visible.maxY else { return false }
+            guard frame.maxY > visible.minY, let first = fragment.textLineFragments.first else { return true }
+            let location = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+            let number = lineStarts.line(at: location)
+            // A text that ends with a line break has one more line. TextKit
+            // puts it into the last fragment as an empty row.
+            let last = fragment.textLineFragments.last.flatMap {
+                $0.characterRange.length == 0 && fragment.textLineFragments.count > 1 ? $0 : nil
+            }
+            func line(_ number: Int, _ row: NSTextLineFragment, to maxY: CGFloat) -> EditorLine {
+                let minY = frame.minY + row.typographicBounds.minY
+                return EditorLine(
+                    number: number, minY: minY, height: maxY - minY, baseline: minY + row.glyphOrigin.y
+                )
+            }
+            lines.append(line(number, first, to: last.map { frame.minY + $0.typographicBounds.minY } ?? frame.maxY))
+            if let last { lines.append(line(number + 1, last, to: frame.maxY)) }
+            return true
+        }
+        return lines
+    }
+
+    // MARK: Selecting by number
+
+    /// Selects whole lines with their line breaks, from the line of `anchor`
+    /// to `line` or the other way round.
+    func selectLines(from anchor: ClosedRange<Int>, to line: Int, stillSelecting: Bool) {
+        let lines = min(anchor.lowerBound, line)...max(anchor.upperBound, line)
+        let range = lineStarts.range(ofLines: lines)
+        textView.setSelectedRange(
+            range, affinity: line < anchor.lowerBound ? .upstream : .downstream, stillSelecting: stillSelecting
+        )
+        // The text view does not tell its delegate about a selection that
+        // is still being dragged.
+        updateLines()
+    }
+
+    // MARK: Go to Line
+
+    func showGoToLine() {
+        if goToLineBox == nil {
+            let box = GoToLineBox()
+            box.onGo = { [weak self] line in
+                self?.hideGoToLine()
+                self?.goToLine(line)
+            }
+            box.onCancel = { [weak self] in self?.hideGoToLine() }
+            box.onLeave = { [weak self] in self?.removeGoToLine() }
+            goToLineBox = box
+            addSubview(box)
+        }
+        goToLineBox?.open(line: currentLines.lowerBound, of: lineStarts.lineCount)
+        goToLineBox?.place(in: scrollView.frame)
+    }
+
+    /// Takes the box away and gives the keyboard back to the text.
+    private func hideGoToLine() {
+        removeGoToLine()
+        window?.makeFirstResponder(textView)
+    }
+
+    private func removeGoToLine() {
+        let box = goToLineBox
+        goToLineBox = nil
+        box?.removeFromSuperview()
+    }
+
+    /// Puts the caret in front of the first character of `line`, or of the
+    /// last line when there are fewer. Selects nothing, because Run would
+    /// then send only the selection.
+    func goToLine(_ line: Int) {
+        let target = min(max(line, 1), lineStarts.lineCount)
+        let place = NSRange(location: lineStarts.start(ofLine: target), length: 0)
+        textView.setSelectedRange(place)
+        guard !isOnScreen(target) else { return }
+        textView.scrollRangeToVisible(place)
+        layoutSubtreeIfNeeded()
+        textView.centerSelectionInVisibleArea(nil)
+        layoutSubtreeIfNeeded()
+    }
+
+    private func isOnScreen(_ line: Int) -> Bool {
+        let visible = textView.visibleRect
+        return visibleLines().contains { $0.number == line && $0.minY >= visible.minY && $0.maxY <= visible.maxY }
+    }
+}

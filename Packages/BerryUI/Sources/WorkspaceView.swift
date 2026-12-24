@@ -860,6 +860,7 @@ public struct WorkspaceView: View {
             },
             format: { viewModel.formatFocusedEditor() },
             toggleComment: { viewModel.toggleCommentFocusedEditor() },
+            goToLine: { viewModel.goToLineInFocusedEditor() },
             save: {
                 if case .table(let state) = viewModel.activeTab {
                     guard let session = viewModel.session else { return }

@@ -3,10 +3,8 @@ import BerryCore
 import BerryDriverKit
 import SwiftUI
 
-/// SQL editor text view — M2 slice: NSTextView with a lightweight
-/// lexical highlighter. The view is deliberately isolated behind this file so
-/// the CodeEditSourceEditor/tree-sitter upgrade
-/// swaps one representable without touching the rest of the editor UI.
+/// The SQL editor: an `NSTextView` with a lightweight lexical highlighter and
+/// line numbers.
 struct SQLEditorTextView: NSViewRepresentable {
     @Binding var text: String
     let onCursorMove: (Int) -> Void
@@ -24,6 +22,8 @@ struct SQLEditorTextView: NSViewRepresentable {
     var onFormat: ((SQLFormatter.Refusal?) -> Void)?
  /// One-shot ⌘/ trigger — toggles line comments on the selection.
     var commentToggleRequestID: Int = 0
+    /// Opens the Go to Line box when this value changes.
+    var goToLineRequestID: Int = 0
  /// Completion source: (script, utf16Cursor) → popup rows, already
     /// ranked and dialect-quoted by the caller.
     var completionItems: ((String, Int) -> [CompletionItem])?
@@ -42,8 +42,12 @@ struct SQLEditorTextView: NSViewRepresentable {
         Coordinator(self)
     }
 
-    func makeNSView(context: Context) -> NSScrollView {
-        let textView = RunnableTextView()
+    func makeNSView(context: Context) -> NumberedEditorView {
+        makeEditor(context.coordinator)
+    }
+
+    func makeEditor(_ coordinator: Coordinator) -> NumberedEditorView {
+        let textView = RunnableTextView(usingTextLayoutManager: true)
         textView.isRichText = false
         textView.allowsUndo = true
         textView.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
@@ -57,23 +61,23 @@ struct SQLEditorTextView: NSViewRepresentable {
         // gets inserted as text; the pane's SwiftUI drop handles tab moves/splits
  // The editor never needs drag-in text.
         textView.unregisterDraggedTypes()
-        textView.delegate = context.coordinator
+        textView.delegate = coordinator
         wireCallbacks(textView)
-        context.coordinator.textView = textView
-        context.coordinator.wirePopup(into: textView)
+        coordinator.textView = textView
+        coordinator.wirePopup(into: textView)
 
-        let scrollView = NSScrollView()
-        scrollView.documentView = textView
-        scrollView.hasVerticalScroller = true
         textView.string = text
-        context.coordinator.lastFormatID = formatRequestID
-        context.coordinator.lastTextLength = (text as NSString).length
-        context.coordinator.highlight(textView)
+        let editor = NumberedEditorView(textView: textView)
+        coordinator.editor = editor
+        coordinator.lastFormatID = formatRequestID
+        coordinator.lastGoToLineID = goToLineRequestID
+        coordinator.lastTextLength = (text as NSString).length
+        coordinator.highlight(textView)
         grabFocusIfNeeded(textView)
-        return scrollView
+        return editor
     }
 
-    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+    func updateNSView(_ editor: NumberedEditorView, context: Context) {
         context.coordinator.parent = self
         guard let textView = context.coordinator.textView as? RunnableTextView else { return }
         // Re-wire every update: the run closures capture `session`, which is nil
@@ -99,10 +103,16 @@ struct SQLEditorTextView: NSViewRepresentable {
             context.coordinator.lastCommentToggleID = commentToggleRequestID
             context.coordinator.performToggleComment()
         }
+        if context.coordinator.lastGoToLineID != goToLineRequestID {
+            context.coordinator.lastGoToLineID = goToLineRequestID
+            // Moves the keyboard focus, which SwiftUI must not see change
+            // while it updates its views.
+            DispatchQueue.main.async { [weak editor] in editor?.showGoToLine() }
+        }
         grabFocusIfNeeded(textView)
     }
 
-    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+    static func dismantleNSView(_ editor: NumberedEditorView, coordinator: Coordinator) {
         coordinator.popup.hide()
     }
 
@@ -140,6 +150,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         // never go stale (e.g. suggestions captured before the schema loaded).
         fileprivate var parent: SQLEditorTextView
         weak var textView: NSTextView?
+        weak var editor: NumberedEditorView?
         /// Coalesces re-highlighting: re-lexing the whole document on every
         /// keystroke stalls typing, so we debounce until the user pauses.
         private var highlightTask: Task<Void, Never>?
@@ -147,6 +158,8 @@ struct SQLEditorTextView: NSViewRepresentable {
         var lastFormatID = 0
  /// Last-seen value of the ⌘/ trigger.
         var lastCommentToggleID = 0
+        /// Last-seen value of the Go to Line trigger.
+        var lastGoToLineID = 0
         /// Previous document length, to tell insertion from deletion for
  /// auto-completion.
         var lastTextLength = 0
@@ -256,6 +269,7 @@ struct SQLEditorTextView: NSViewRepresentable {
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard let textView else { return }
+            editor?.updateLines()
             parent.onCursorMove(textView.selectedRange().location)
             parent.onSelectionChange?(textView.selectedRange())
         }
@@ -367,6 +381,33 @@ final class RunnableTextView: NSTextView {
  /// one, which a SwiftUI tap gesture can't see through the
     /// AppKit text view.
     var onBecomeFirstResponder: (() -> Void)?
+    /// Runs after every text layout, which is when lines have a place on
+    /// screen. TextKit 2 lays out what is visible in `layout()`.
+    var onLayout: (() -> Void)?
+    var onFontChange: (() -> Void)?
+    /// The place of the line that holds the caret, filled behind the text.
+    var currentLineBand: NSRect? {
+        didSet {
+            guard currentLineBand != oldValue else { return }
+            for band in [oldValue, currentLineBand].compactMap({ $0 }) { setNeedsDisplay(band) }
+        }
+    }
+
+    override var font: NSFont? {
+        didSet { if font != oldValue { onFontChange?() } }
+    }
+
+    override func layout() {
+        super.layout()
+        onLayout?()
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        guard let currentLineBand, currentLineBand.intersects(rect) else { return }
+        EditorColors.currentLine.setFill()
+        currentLineBand.intersection(rect).fill(using: .sourceOver)
+    }
 
     override func becomeFirstResponder() -> Bool {
         let became = super.becomeFirstResponder()
