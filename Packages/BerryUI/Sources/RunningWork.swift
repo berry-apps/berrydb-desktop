@@ -24,9 +24,9 @@ final class RunningWorkList {
 
     private(set) var works: [Work] = []
 
-    /// What a step would stop. Work that was stopped before and still cleans
-    /// up needs no question.
-    var items: [UnsavedWork.Item] { works.filter { !$0.isStopped }.map(\.item) }
+    /// What a step would stop, or leave behind. Work that was stopped before
+    /// and still cleans up needs no question; a client runs on all the same.
+    var items: [UnsavedWork.Item] { works.filter { !$0.isStopped || $0.item.outlivesApp }.map(\.item) }
 
     /// Runs `body` and lists it as `item` until it ends.
     @discardableResult

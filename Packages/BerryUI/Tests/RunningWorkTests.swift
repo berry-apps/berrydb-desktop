@@ -301,7 +301,7 @@ struct RunningWorkTests {
             await Task.detached { for await _ in released {} }.value
         }
         await list.stopAndWait(atMost: hangLimit)
-        #expect(list.works.count == 1)
+        #expect(list.items.count == 1)
         release.finish()
         try await until { await list.works.isEmpty }
     }

@@ -1854,6 +1854,7 @@ public final class WorkspaceViewModel {
     public func disconnect() {
         // Access to the files stays open until the closes below finish.
         let tokens = fileAccessTokens
+        cancelRunningWork(on: session)
         if let old = session {
             stopGraphWork(sessionID: old.id, profileID: activeProfileID)
             // An open manual transaction is rolled back before the socket
@@ -1892,7 +1893,6 @@ public final class WorkspaceViewModel {
         objects = []
         listedDatabase = nil
         collections = []
-        cancelRunningWork(on: session)
         dropTabs()
         activeProfileID = nil
         selectedObjectID = nil
