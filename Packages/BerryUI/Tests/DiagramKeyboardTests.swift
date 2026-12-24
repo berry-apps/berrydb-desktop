@@ -41,6 +41,7 @@ struct DiagramKeyboardTests {
             let frame = CGRect(x: 0, y: 0, width: 700, height: 460)
             window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
+            scroll.takeOffScrollers()
             scroll.frame = frame
             window.contentView?.addSubview(scroll)
             scroll.show(drawing, restoring: nil)

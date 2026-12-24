@@ -34,6 +34,7 @@ struct DiagramCanvasTests {
         init(size: CGSize = CGSize(width: 700, height: 460)) {
             window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
+            scroll.takeOffScrollers()
             scroll.frame = CGRect(origin: .zero, size: size)
             window.contentView?.addSubview(scroll)
         }
@@ -149,8 +150,10 @@ struct DiagramCanvasTests {
         canvas.scroll.show(drawing, restoring: nil)
         canvas.scroll.zoom(to: 1.5)
         canvas.scroll.pan(by: CGVector(dx: -60, dy: -90))
+        try await Server.wait {
+            left.map { isClose($0.center.x, canvas.visible.midX) && isClose($0.center.y, canvas.visible.midY) } ?? false
+        }
         let visible = canvas.visible
-        for _ in 0..<50 where left?.center != CGPoint(x: visible.midX, y: visible.midY) { try await Task.sleep(for: .milliseconds(2)) }
 
         // SwiftUI makes the view first and gives it its size later.
         let again = Canvas(size: CGSize(width: 700, height: 460))
