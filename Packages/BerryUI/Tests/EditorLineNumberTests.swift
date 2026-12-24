@@ -278,9 +278,13 @@ struct EditorLineNumberTests {
         window.contentView = editor
         window.orderBack(nil)
         defer { window.orderOut(nil) }
-        func draws(after change: () -> Void) async throws -> Int {
+        // Waits for the first drawing for as long as it takes, then a little
+        // longer for one too many. Where none belongs there is only the
+        // short wait.
+        func draws(expected: Bool = true, after change: () -> Void) async throws -> Int {
             let before = gutter.draws
             change()
+            for _ in 0..<500 where expected && gutter.draws == before { try await Task.sleep(nanoseconds: 10_000_000) }
             try await Task.sleep(nanoseconds: 100_000_000)
             return gutter.draws - before
         }
@@ -290,7 +294,14 @@ struct EditorLineNumberTests {
             textView.setSelectedRange(NSRange(location: 5, length: 0))
             editor.updateLines()
         } == 1)
-        for _ in 0..<5 { #expect(try await draws { type("x") } == 0) }
+        for _ in 0..<5 { #expect(try await draws(expected: false) { type("x") } == 0) }
+        // A selection within the line takes the band away, a caret brings it back.
+        for length in [3, 0] {
+            #expect(try await draws {
+                textView.setSelectedRange(NSRange(location: 5, length: length))
+                editor.updateLines()
+            } == 1)
+        }
         #expect(try await draws { type("\n") } == 1)
         #expect(try await draws { textView.scroll(NSPoint(x: 0, y: 300)) } == 1)
         #expect(gutter.lines == editor.visibleLines())
@@ -488,6 +499,20 @@ struct EditorLineNumberTests {
             charactersIgnoringModifiers: "l", isARepeat: false, keyCode: 37
         ))
         #expect(!host.textView.performKeyEquivalent(with: event))
+    }
+
+    @Test func theBoxAndTheCommandAreTranslated() throws {
+        func texts(_ language: String) throws -> [String] {
+            let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+            let bundle = try #require(Bundle(path: path))
+            return ["Go to Line…", "Go to Line", "of %@", "Move to a line in the SQL editor"].map {
+                bundle.localizedString(forKey: $0, value: "missing", table: nil)
+            }
+        }
+        let english = try texts("en"), vietnamese = try texts("vi")
+        #expect(!english.contains("missing"))
+        #expect(!vietnamese.contains("missing"))
+        #expect(Set(english).isDisjoint(with: vietnamese))
     }
 
     @Test func aWordIsNoLineNumber() {

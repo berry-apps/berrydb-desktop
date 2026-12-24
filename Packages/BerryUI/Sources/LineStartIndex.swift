@@ -81,8 +81,10 @@ struct LineStartIndex {
                 var offset = 0
                 while offset < count {
                     let next = units[offset]
-                    if previous == 0x0A || previous == 0x2029 || (previous == 0x0D && next != 0x0A) {
-                        before.append(location + offset)
+                    switch previous {
+                    case 0x0A, 0x2029: before.append(location + offset)
+                    case 0x0D: if next != 0x0A { before.append(location + offset) }
+                    default: break
                     }
                     previous = next
                     offset += 1

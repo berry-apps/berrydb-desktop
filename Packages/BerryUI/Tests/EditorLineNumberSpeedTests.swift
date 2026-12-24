@@ -60,32 +60,33 @@ struct EditorLineNumberSpeedTests {
         return (sorted[sorted.count / 2], sorted[sorted.count * 95 / 100])
     }
 
-    private func typing(
-        in textView: NSTextView, _ window: NSWindow, _ text: (Int) -> String, draw: (String) -> Void
-    ) -> (median: Double, p95: Double) {
-        let middle = (textView.string as NSString).length / 2
-        textView.setSelectedRange(NSRange(location: middle, length: 0))
-        textView.scrollRangeToVisible(textView.selectedRange())
-        window.layoutIfNeeded()
-        return summary((0..<200).map { key in
-            let typed = text(key)
-            return milliseconds {
-                textView.insertText(typed, replacementRange: textView.selectedRange())
-                window.layoutIfNeeded()
-                draw(typed)
-            }
-        })
-    }
-
     /// A letter moves no line, so only a new line includes drawing the
-    /// numbers. `EditorLineNumberTests` checks that this is so.
+    /// numbers. `EditorLineNumberTests` checks that this is so. The keys go
+    /// to both editors in turn, so that other work on the machine slows both.
     @Test(arguments: [("letters", 0), ("every fifth key a new line", 5)])
     func typingInFiftyThousandLines(_ name: String, _ lineEvery: Int) {
-        let text = { (key: Int) in lineEvery > 0 && key % lineEvery == 0 ? "\n" : "x" }
         let plain = plainEditor(Self.script)
-        let before = typing(in: plain.textView, plain.window, text) { _ in }
         let host = EditorHost(Self.script, width: 900, height: 700)
-        let after = typing(in: host.textView, host.window, text) { if $0 == "\n" { host.drawGutter() } }
+        for (textView, window) in [(plain.textView, plain.window), (host.textView, host.window)] {
+            textView.setSelectedRange(NSRange(location: (textView.string as NSString).length / 2, length: 0))
+            textView.scrollRangeToVisible(textView.selectedRange())
+            window.layoutIfNeeded()
+        }
+        var without: [Double] = [], with: [Double] = []
+        for key in 0..<200 {
+            let isNewLine = lineEvery > 0 && key % lineEvery == 0
+            let typed = isNewLine ? "\n" : "x"
+            without.append(milliseconds {
+                plain.textView.insertText(typed, replacementRange: plain.textView.selectedRange())
+                plain.window.layoutIfNeeded()
+            })
+            with.append(milliseconds {
+                host.textView.insertText(typed, replacementRange: host.textView.selectedRange())
+                host.window.layoutIfNeeded()
+                if isNewLine { host.drawGutter() }
+            })
+        }
+        let before = summary(without), after = summary(with)
         print("typing, \(name), median and p95 in ms: without numbers \(before), with numbers \(after)")
         #expect(after.p95 - before.p95 < 6)
     }

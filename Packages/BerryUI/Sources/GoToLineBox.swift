@@ -75,7 +75,7 @@ final class GoToLineBox: NSView, NSTextFieldDelegate {
     /// "50.000". One too long for an integer counts as the largest, which
     /// leads to the last line.
     static func line(from text: String) -> Int? {
-        let digits = text.filter { !$0.isWhitespace && $0 != "," && $0 != "." }
+        let digits = text.filter { !($0.isWhitespace || ",.".contains($0)) }
         guard !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
         return Int(digits) ?? .max
     }

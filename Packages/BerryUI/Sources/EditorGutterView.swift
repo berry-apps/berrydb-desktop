@@ -21,13 +21,15 @@ class EditorGutterView: NSView {
         }
     }
     /// The digits 0 to 9, laid out once. Every new line and every scrolling
-    /// changes all numbers on screen, and laying each of them out as a string
-    /// takes longer than everything else a key does here.
+    /// changes all numbers on screen, and drawing 45 of them as strings took
+    /// 2 ms instead of 1.
     private var digitLines = EditorGutterView.digitLines(for: nil)
     private var digitWidth: CGFloat = 0
     private var digits = EditorGutterView.fewestDigits
     private(set) var lines: [EditorLine] = []
     private(set) var current = 1...1
+    /// Whether the band of the current line goes on behind its number.
+    private var hasBand = false
 
     /// The width that fits every number.
     var width: CGFloat {
@@ -70,10 +72,11 @@ class EditorGutterView: NSView {
         return true
     }
 
-    func show(_ lines: [EditorLine], current: ClosedRange<Int>) {
-        guard lines != self.lines || current != self.current else { return }
+    func show(_ lines: [EditorLine], current: ClosedRange<Int>, band: Bool) {
+        guard lines != self.lines || current != self.current || band != hasBand else { return }
         self.lines = lines
         self.current = current
+        hasBand = band
         needsDisplay = true
     }
 
@@ -89,13 +92,12 @@ class EditorGutterView: NSView {
         // what `show` was given last can be out of date.
         lines = editor.visibleLines()
         let textView = editor.textView
-        let hasCaret = textView.selectedRange().length == 0
         for line in lines {
             let y = convert(NSPoint(x: 0, y: line.minY), from: textView).y
             let band = NSRect(x: 0, y: y, width: bounds.width, height: line.height)
             guard band.intersects(dirtyRect) else { continue }
             let isCurrent = current.contains(line.number)
-            if isCurrent, hasCaret {
+            if isCurrent, hasBand {
                 EditorColors.currentLine.setFill()
                 band.fill(using: .sourceOver)
             }

@@ -140,8 +140,9 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
         guard !isAwaitingLayout else { return }
         let lines = visibleLines()
         let current = currentLines
-        gutter.show(lines, current: current)
-        let caretLine = textView.selectedRange().length == 0 ? lines.first { $0.number == current.lowerBound } : nil
+        let hasCaret = textView.selectedRange().length == 0
+        gutter.show(lines, current: current, band: hasCaret)
+        let caretLine = hasCaret ? lines.first { $0.number == current.lowerBound } : nil
         textView.currentLineBand = caretLine.map {
             NSRect(x: 0, y: $0.minY, width: textView.bounds.width, height: $0.height)
         }
