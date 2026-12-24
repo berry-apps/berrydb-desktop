@@ -1141,7 +1141,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// word of a text that starts with something else, such as a comment.
     private static let reads: Set<String> = ["SELECT", "WITH", "TABLE", ""]
 
-    static func leadingWord(of sql: String) -> String {
+    private static func leadingWord(of sql: String) -> String {
         sql.drop(while: \.isWhitespace).prefix(while: \.isLetter).uppercased()
     }
 
@@ -1333,16 +1333,20 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             ].first(where: {
                 head.hasPrefix($0) && head.dropFirst($0.count).first?.isLetter != true
             }) else { return sql }
+            let rest = trimmed.dropFirst(lead.count), own = rest.drop { $0.isWhitespace }
+            let ownHints = own.hasPrefix("/*+") ? own.dropFirst(3) : ""
             var hints: [String] = []
-            if let seconds { hints.append("MAX_EXECUTION_TIME(\(Int((seconds * 1_000).rounded())))") }
+            // The server takes the first of two limits.
+            if let limit = seconds.map({ Int(($0 * 1_000).rounded()) }), limit < Self.timeLimit(in: ownHints) ?? .max {
+                hints.append("MAX_EXECUTION_TIME(\(limit))")
+            }
             if let groupConcatMaxLength { hints.append("SET_VAR(group_concat_max_len = \(groupConcatMaxLength))") }
             guard !hints.isEmpty else { return sql }
             // MySQL 8.4.11 ignored the hints of a second comment without a
             // warning, so every hint goes in one, those of the statement too:
             // without them the plan could be another one.
-            let rest = trimmed.dropFirst(lead.count), own = rest.drop { $0.isWhitespace }
             let comment = "\(lead) /*+ \(hints.joined(separator: " "))"
-            return own.hasPrefix("/*+") ? comment + " " + own.dropFirst(3) : comment + " */" + rest
+            return ownHints.isEmpty ? comment + " */" + rest : comment + " " + ownHints
         case .setStatement:
             guard ["SELECT", "SHOW", "EXPLAIN"].contains(keyword) else { return sql }
             var settings: [String] = []
@@ -1353,6 +1357,14 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         case .none:
             return sql
         }
+    }
+
+    /// The limit in milliseconds that the hints at the start of `text` set;
+    /// nil without one. Zero sets none.
+    private static func timeLimit(in text: Substring) -> Int? {
+        let hints = text.range(of: "*/").map { text[..<$0.lowerBound] } ?? text
+        let limit = hints.range(of: #"\bMAX_EXECUTION_TIME\s*\(\s*\d+"#, options: [.regularExpression, .caseInsensitive])
+        return limit.flatMap { Int(hints[$0].filter(\.isNumber)) }.flatMap { $0 > 0 ? $0 : nil }
     }
 }
 

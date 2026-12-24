@@ -49,6 +49,21 @@ struct MySQLStatementSettingsTests {
         ) == "SELECTED")
     }
 
+    /// The server takes the first limit of a comment and ignores the others.
+    @Test(arguments: [
+        ("MAX_EXECUTION_TIME(1000)", "MAX_EXECUTION_TIME(1000)"),
+        ("NO_INDEX(t) max_execution_time ( 1000 ) ", "NO_INDEX(t) max_execution_time ( 1000 ) "),
+        (" MAX_EXECUTION_TIME(90000) ", " MAX_EXECUTION_TIME(15000)  MAX_EXECUTION_TIME(90000) "),
+        // Zero is no limit.
+        (" MAX_EXECUTION_TIME(0) ", " MAX_EXECUTION_TIME(15000)  MAX_EXECUTION_TIME(0) "),
+    ])
+    func theShorterOfTwoLimitsIsInForce(own: String, sent: String) {
+        #expect(MySQLDriverConnection.statement(
+            "SELECT /*+\(own)*/ a FROM t /* MAX_EXECUTION_TIME(1) */", form: .optimizerHints, timeout: .seconds(15),
+            groupConcatMaxLength: nil
+        ) == "SELECT /*+\(sent)*/ a FROM t /* MAX_EXECUTION_TIME(1) */")
+    }
+
     @Test func mariaDBGetsOneSetStatementBeforeAReadOrAPlan() {
         #expect(MySQLDriverConnection.statement(
             "SELECT a FROM t", form: .setStatement, timeout: .seconds(15), groupConcatMaxLength: 1_048_576
@@ -109,11 +124,26 @@ struct MySQLBoundedStatementTests {
         started = ContinuousClock.now
         do { for try await _ in connection.execute("SELECT SLEEP(3)") {} } catch {}
         #expect(ContinuousClock.now - started < .seconds(2))
-        // One hint of the statement and the limit in the same comment.
-        started = ContinuousClock.now
-        _ = try? await connection.queryAll("SELECT /*+SET_VAR(sort_buffer_size = 65536)*/ SLEEP(3)")
-        #expect(ContinuousClock.now - started < .seconds(2))
         #expect(try await value("SELECT 1", on: connection) == "1")
+    }
+
+    /// A hint of the statement and the limit in one comment. MariaDB reads
+    /// the comment as one.
+    @Test func theHintsOfABoundedStatementAreInForce() async throws {
+        let connection = try await openConnection()
+        defer { Task { await connection.close() } }
+        guard try await !isMariaDB(connection) else { return }
+        #expect(await connection.boundEachStatement(by: .seconds(15)))
+        #expect(try await value("SELECT @@sort_buffer_size", on: connection) != "65536")
+        #expect(try await value("SELECT /*+SET_VAR(sort_buffer_size = 65536)*/ @@sort_buffer_size", on: connection) == "65536")
+
+        // 1 when it was interrupted.
+        let own = "SELECT /*+ MAX_EXECUTION_TIME(200) */ SLEEP(10)"
+        let started = ContinuousClock.now
+        #expect(try await value(own, on: connection) == "1")
+        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(await connection.boundEachStatement(by: .milliseconds(200)))
+        #expect(try await value(own.replacingOccurrences(of: "200", with: "60000"), on: connection) == "1")
     }
 
     /// The bound is the statement's own; the server session's setting stays
