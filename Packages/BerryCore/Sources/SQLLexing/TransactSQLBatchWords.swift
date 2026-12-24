@@ -8,7 +8,9 @@
 /// that share nothing but the session, so this is a list of what is known to
 /// be independent: a batch with anything else in it stays whole.
 struct TransactSQLBatchWords {
-    private var words = ScriptWordReader()
+    private var words: ScriptWordReader
+    /// Followed for the text of an editor only.
+    fileprivate var links: TransactSQLStatementLinks?
     private var isAtStatementStart = true
     private var previous = ""
     /// Every statement so far can be sent on its own.
@@ -24,6 +26,13 @@ struct TransactSQLBatchWords {
     private(set) var definesModule = false
     /// The current statement has the word MERGE in it.
     private(set) var hasMerge = false
+
+    init(links: TransactSQLStatementLinks? = nil) {
+        self.links = links
+        // The links compare names, which have up to 128 characters
+        // (https://learn.microsoft.com/en-us/sql/relational-databases/databases/database-identifiers).
+        words = links == nil ? ScriptWordReader() : ScriptWordReader(longest: 128)
+    }
 
     /// Statements that work the same alone as in a batch. A statement needs no
     /// `;` before it, so the words that make a batch more than a list of
@@ -65,6 +74,7 @@ struct TransactSQLBatchWords {
 
     private mutating func read(word: String) {
         defer { previous = word }
+        links?.read(word, after: previous, opensStatement: isAtStatementStart)
         if isAtStatementStart {
             isAtStatementStart = false
             if word != "begin", !Self.independentLeads.contains(word) { isIndependent = false }
@@ -92,6 +102,134 @@ struct TransactSQLBatchWords {
     }
 }
 
+/// Which statements of a T-SQL batch in an editor have to be sent together.
+///
+/// The editor shows one result for each text it sends and stops at the first
+/// that fails, so it sends every statement on its own, except where one means
+/// something only next to an earlier one: a variable ends with its batch, and
+/// a block, or the body of a routine, is one statement whatever `;` it holds.
+/// A file shows no results, so `TransactSQLBatchWords.isIndependent` can keep
+/// a batch whole on less than that.
+///
+/// `joinsOnlySyntax` is for the one statement at the caret: only a block, an
+/// `ELSE` and the body of a routine are then kept together. Explain refuses a
+/// text of several statements, and a run of one `SELECT` must not bring along
+/// the `DELETE` between it and the variable it reads.
+struct TransactSQLStatementLinks {
+    private let joinsOnlySyntax: Bool
+
+    init(joinsOnlySyntax: Bool = false) { self.joinsOnlySyntax = joinsOnlySyntax }
+
+    private enum Module {
+        /// A procedure or a trigger, whose body is all of the batch after it
+        /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-procedure-transact-sql).
+        case endsWithBatch
+        /// A function or a view, whose body is one block or one statement.
+        case endsWithStatement
+    }
+
+    /// The first statement that has to be sent with the current one, which
+    /// is the current one itself when it needs none.
+    private(set) var firstNeeded = 0
+    private var current = 0
+    /// The statement that declares each variable.
+    private var variables: [String: Int] = [:]
+    private var isDeclaring = false
+    /// `GRANT CREATE PROCEDURE TO …` names a permission.
+    private var namesPermissions = false
+    /// Every BEGIN and CASE that no END has closed yet.
+    private var openBlocks = 0
+    /// The last END closed a block.
+    private var closedBlock = false
+    private var blockStart = 0
+    private var module: Module?
+    private var moduleStart = 0
+    private var lastInsert: Int?
+    /// Every later statement has to be sent with this one.
+    private var keepsFrom: Int?
+
+    /// What follows BEGIN where it opens no block
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/begin-transaction-transact-sql,
+    /// https://learn.microsoft.com/en-us/sql/t-sql/statements/begin-dialog-conversation-transact-sql).
+    private static let beginsWithoutBlock: Set<String> = ["tran", "transaction", "distributed", "dialog", "conversation"]
+
+    mutating func read(_ word: String, after previous: String, opensStatement: Bool) {
+        guard module != .endsWithBatch else { return }
+        if opensStatement { namesPermissions = ["grant", "revoke", "deny"].contains(word) }
+        switch word {
+        case "begin", "case":
+            if openBlocks == 0 { blockStart = current }
+            openBlocks += 1
+        case "end":
+            closedBlock = openBlocks > 0
+            openBlocks = max(0, openBlocks - 1)
+        case "conversation" where previous == "end":
+            // `END CONVERSATION` is a statement and closes no block
+            // (https://learn.microsoft.com/en-us/sql/t-sql/statements/end-conversation-transact-sql).
+            if closedBlock { openBlocks += 1 }
+        case _ where previous == "begin" && Self.beginsWithoutBlock.contains(word):
+            openBlocks = max(0, openBlocks - 1)
+        case "procedure", "proc", "trigger", "function", "view":
+            guard previous == "create" || previous == "alter", !namesPermissions else { return }
+            module = word == "function" || word == "view" ? .endsWithStatement : .endsWithBatch
+            moduleStart = current
+        default:
+            if module == nil { readOutsideModule(word, after: previous, opensStatement: opensStatement) }
+        }
+    }
+
+    private mutating func readOutsideModule(_ word: String, after previous: String, opensStatement: Bool) {
+        if word == "else", opensStatement { need(current - 1) }
+        guard !joinsOnlySyntax else { return }
+        switch word {
+        case "declare":
+            isDeclaring = true
+        case "insert", "merge":
+            lastInsert = current
+        case "scope_identity":
+            // NULL in the next batch
+            // (https://learn.microsoft.com/en-us/sql/t-sql/functions/scope-identity-transact-sql).
+            // @@ROWCOUNT and @@ERROR belong to the session and stay.
+            if let lastInsert { need(lastInsert) }
+        case "local" where previous == "cursor":
+            keepAll(from: current)
+        case "return":
+            keepAll(from: current)
+        case "goto":
+            // The label can stand anywhere in the batch.
+            keepAll(from: 0)
+        default:
+            guard word.hasPrefix("@"), !word.hasPrefix("@@") else { return }
+            // A name that no statement declares is a parameter's.
+            if let declaration = variables[word] {
+                need(declaration)
+            } else if isDeclaring {
+                variables[word] = current
+            }
+        }
+    }
+
+    /// Goes on to the statement with this number in the batch.
+    mutating func begin(statement number: Int) {
+        if openBlocks == 0, module == .endsWithStatement { module = nil }
+        current = number
+        firstNeeded = number
+        isDeclaring = false
+        if openBlocks > 0 { need(blockStart) }
+        if module != nil { need(moduleStart) }
+        if let keepsFrom { need(keepsFrom) }
+    }
+
+    private mutating func need(_ statement: Int) {
+        firstNeeded = max(0, min(firstNeeded, statement))
+    }
+
+    private mutating func keepAll(from statement: Int) {
+        keepsFrom = min(keepsFrom ?? statement, statement)
+        need(statement)
+    }
+}
+
 /// The batch of a T-SQL script that `SQLScriptSplitter` is reading, with the
 /// statements in it that could be sent one by one.
 struct TransactSQLBatch {
@@ -99,9 +237,12 @@ struct TransactSQLBatch {
         /// In the text of the batch, without the `;` that ends it unless the
         /// statement needs one.
         var range: Range<Int>
+        let endWithTerminator: Int
         /// Of its first word, after any comment.
         let line: Int
         let byteOffset: Int
+        /// The first statement of the batch to be sent with this one.
+        let firstNeeded: Int
     }
 
     /// How much of a batch is held to see whether its statements are
@@ -109,13 +250,33 @@ struct TransactSQLBatch {
     /// rows must not be read into memory whole.
     static let heldBytes = 1 << 20
 
-    var words = TransactSQLBatchWords()
+    var words: TransactSQLBatchWords
     var pieces: [Piece] = []
     /// Its first statements have been handed out.
     var isStreamed = false
     private var start: (index: Int, byteOffset: Int)?
     /// The first line of the statement being read, after any comment.
     private(set) var line: Int?
+
+    init(links: TransactSQLStatementLinks? = nil) {
+        words = TransactSQLBatchWords(links: links)
+    }
+
+    /// The pieces in the groups that have to be sent together.
+    var linkedPieces: [Range<Int>] {
+        var groups: [Range<Int>] = []
+        var end = pieces.count
+        while end > 0 {
+            var start = end - 1, index = end - 1
+            while index >= start {
+                start = min(start, pieces[index].firstNeeded)
+                index -= 1
+            }
+            groups.append(start..<end)
+            end = start
+        }
+        return groups.reversed()
+    }
 
     /// The statement being read is more than comments so far.
     var hasCode: Bool { line != nil }
@@ -134,8 +295,12 @@ struct TransactSQLBatch {
         if let start, let line {
             // MERGE is refused without its `;`
             // (https://learn.microsoft.com/en-us/sql/t-sql/statements/merge-transact-sql).
-            let end = hasTerminator && !words.hasMerge ? end - 1 : end
-            pieces.append(Piece(range: start.index..<end, line: line, byteOffset: start.byteOffset))
+            let pieceEnd = hasTerminator && !words.hasMerge ? end - 1 : end
+            pieces.append(Piece(
+                range: start.index..<pieceEnd, endWithTerminator: end, line: line, byteOffset: start.byteOffset,
+                firstNeeded: words.links?.firstNeeded ?? pieces.count
+            ))
+            words.links?.begin(statement: pieces.count)
         }
         words.endStatement()
         start = nil

@@ -6,11 +6,11 @@ import Testing
 @Suite("KeyValueCommandPreview")
 struct KeyValueCommandPreviewTests {
     @Test func setWithNoTTL() {
-        #expect(KeyValueCommandPreview.render(.set(key: "foo", value: "bar", ttl: nil)) == "SET foo bar")
+        #expect(KeyValueCommandPreview.render(.create(key: "foo", value: "bar", ttl: nil)) == "SET foo bar NX")
     }
 
     @Test func setWithTTLAppendsEX() {
-        #expect(KeyValueCommandPreview.render(.set(key: "foo", value: "bar", ttl: 120)) == "SET foo bar EX 120")
+        #expect(KeyValueCommandPreview.render(.create(key: "foo", value: "bar", ttl: 120)) == "SET foo bar NX EX 120")
     }
 
     @Test func delete() {
@@ -38,7 +38,13 @@ struct KeyValueCommandPreviewTests {
     }
 
     @Test func listRemove() {
-        #expect(KeyValueCommandPreview.render(.listRemove(key: "l", value: "v")) == "LREM l 0 v")
+        #expect(KeyValueCommandPreview.render(.listRemove(key: "l", index: 2, value: "v")) == """
+        # l[2] = v
+        MULTI
+        LSET l 2 <mark>
+        LREM l 1 <mark>
+        EXEC
+        """)
     }
 
     @Test func setAdd() {

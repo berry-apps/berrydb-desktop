@@ -55,4 +55,19 @@ struct PostgresDecodeTests {
         let expected = Date(timeIntervalSince1970: 946_684_800 + 1.5)
         #expect(PostgresDriverConnection.berryValue(from: cell) == .timestamp(expected, hasTimezone: false))
     }
+
+    /// The number of bits, then the bits from the left, the last byte filled
+    /// up with zeros (`bit_send` in PostgreSQL's `src/backend/utils/adt/varbit.c`).
+    @Test(arguments: [
+        (Int32(4), [UInt8(0x50)], "0101"), (Int32(9), [0xFF, 0x80], "111111111"), (Int32(0), [], ""),
+    ])
+    func bitsDecodeAsTheirDigits(count: Int32, bytes: [UInt8], digits: String) {
+        for type in [PostgresDataType.bit, .varbit] {
+            var buffer = ByteBuffer()
+            buffer.writeInteger(count)
+            buffer.writeBytes(bytes)
+            let cell = PostgresCell(bytes: buffer, dataType: type, format: .binary, columnName: "b", columnIndex: 0)
+            #expect(PostgresDriverConnection.berryValue(from: cell) == .text(digits))
+        }
+    }
 }

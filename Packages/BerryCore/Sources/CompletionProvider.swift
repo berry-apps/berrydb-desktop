@@ -177,7 +177,8 @@ public enum CompletionProvider {
         tableDetails: [TableRef: TableDetail] = [:],
         columnsByTable: [String: [String]] = [:],
         builtins: [String] = [],
-        statements: [String] = []
+        statements: [String] = [],
+        driver: DriverID? = nil
     ) -> [Suggestion] {
         suggestions(
             script: script,
@@ -186,7 +187,8 @@ public enum CompletionProvider {
             columnsByTable: columnsByTable,
             tableDetails: tableDetails,
             builtins: builtins,
-            statements: statements
+            statements: statements,
+            driver: driver
         )
     }
 
@@ -197,9 +199,10 @@ public enum CompletionProvider {
         columnsByTable: [String: [String]] = [:],
         tableDetails: [TableRef: TableDetail] = [:],
         builtins: [String] = [],
-        statements: [String] = []
+        statements: [String] = [],
+        driver: DriverID? = nil
     ) -> [Suggestion] {
-        let statement = StatementSplitter.statement(at: utf16Cursor, in: script)
+        let statement = StatementSplitter.statementBeingTyped(at: utf16Cursor, in: script, driver: driver)
         let statementText = statement?.sql ?? script
         let prefix = currentTokenPrefix(script: script, utf16Cursor: utf16Cursor)
         let relationalObjects = objects.filter { $0.kind.isRelational }

@@ -29,6 +29,14 @@ public final class CollectionTabState: @preconcurrency Identifiable {
     /// and `.qdrantScroll` — blank text means "no filter" (`nil`).
     public var payloadFilterText: String = ""
 
+    /// Whether the document sheet holds text that was not saved.
+    var isEditingDocument = false
+    /// The `_id` of the MongoDB document being inserted. It is chosen before
+    /// the first attempt: one that the connection was lost on may have
+    /// reached the server, and with an `_id` of its own each further attempt
+    /// would insert the document again.
+    private var newDocumentID = BerryDocument.newObjectID()
+
     private let connection: any DataSourceConnection
 
     public var id: String { ref.id }
@@ -155,16 +163,78 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         }
     }
 
+    func documentSheetClosed() {
+        isEditingDocument = false
+        newDocumentID = .newObjectID()
+    }
+
+    /// Writes what a person typed in the document sheet: `edited` as a new
+    /// document, or as the new state of `opened`. Nil when there is nothing
+    /// more to do; otherwise why the document was not saved.
+    func save(
+        _ edited: BerryDocument, opened: BerryDocument?,
+        write: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
+    ) async -> String? {
+        let change: DataSourceChangeSet
+        do {
+            guard let changed = try self.change(to: edited, from: opened) else { return nil }
+            change = changed
+        } catch {
+            return error.localizedDescription
+        }
+        let batch = await write([change])
+        switch batch.outcome {
+        case .cancelled:
+            return WriteNotApprovedError().localizedDescription
+        case .failed(let message):
+            return insertsSecondTime(change, refusal: message)
+                ? L("An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it.")
+                : message
+        case .succeeded:
+            run()
+            guard kind == .document, opened != nil, batch.affected == 0 else { return nil }
+            return L("This document was changed or deleted on the server after you opened it, so nothing was saved. Copy the part you edited, close this window and open the document again. Pasting the whole text back would undo the other change.")
+        }
+    }
+
+    /// Nil when a MongoDB document was not changed.
+    private func change(to edited: BerryDocument, from opened: BerryDocument?) throws -> DataSourceChangeSet? {
+        guard let opened else {
+            guard kind == .document, case .object(let fields) = edited, edited["_id"] == nil else {
+                return .insert(collection: ref.name, document: edited)
+            }
+            return .insert(collection: ref.name, document: .object([("_id", newDocumentID)] + fields))
+        }
+        if kind == .document {
+            return try MongoDocumentEdit.change(collection: ref.name, opened: opened, edited: edited)
+        }
+        return .update(
+            collection: ref.name, id: Self.id(of: opened, kind: kind), patch: Self.patch(from: edited, kind: kind)
+        )
+    }
+
+    /// Whether the server refused an insert because it holds a document with
+    /// the `_id` made for this one. 11000 is the server's code for a
+    /// duplicate key
+    /// (https://www.mongodb.com/docs/manual/reference/error-codes/), and its
+    /// message names the key.
+    private func insertsSecondTime(_ change: DataSourceChangeSet, refusal: String) -> Bool {
+        guard case .insert(_, let document) = change, document["_id"] == newDocumentID,
+              case .objectID(let id) = newDocumentID
+        else { return false }
+        return refusal.contains("E11000") && refusal.contains(id)
+    }
+
     /// Builds an `.update` patch from a fully-edited document, stripping
-    /// fields the write model doesn't accept as part of a patch: Mongo's
-    /// immutable `_id`, and Qdrant's server-computed `score` (present on
-    /// search results, never settable — `QdrantConnection.update` only reads
-    /// `vector`/`payload`).
+    /// fields the write model doesn't accept as part of a patch, such as
+    /// Qdrant's server-computed `score` (present on search results, never
+    /// settable — `QdrantConnection.update` only reads `vector`/`payload`).
+    /// A MongoDB edit is a `MongoDocumentEdit` instead.
     static func patch(from edited: BerryDocument, kind: DataSourceKind) -> BerryDocument {
         guard case .object(let fields) = edited else { return edited }
         switch kind {
         case .document:
-            return .object(fields.filter { $0.0 != "_id" })
+            return edited
         case .vector:
             return .object(fields.filter { $0.0 != "id" && $0.0 != "score" })
         case .search:

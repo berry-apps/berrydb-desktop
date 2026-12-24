@@ -111,6 +111,11 @@ actor GateTestDataSourceConnection: DataSourceConnection {
 actor GateTestKeyValueConnection: KeyValueConnection {
     nonisolated let id = UUID()
     private(set) var writes: [KeyValueChangeSet] = []
+    private let failure: KeyValueWriteError?
+
+    init(failure: KeyValueWriteError? = nil) {
+        self.failure = failure
+    }
 
     func selectDatabase(_ index: Int) async throws {}
 
@@ -125,6 +130,7 @@ actor GateTestKeyValueConnection: KeyValueConnection {
     func ttl(_ key: String) async throws -> TimeInterval? { nil }
 
     func write(_ change: KeyValueChangeSet) async throws {
+        if let failure { throw failure }
         writes.append(change)
     }
 

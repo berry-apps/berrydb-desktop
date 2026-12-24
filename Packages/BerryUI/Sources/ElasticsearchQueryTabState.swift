@@ -43,7 +43,14 @@ public final class ElasticsearchQueryTabState: Identifiable {
         } else {
             self.rawJSON = rawJSON
         }
+        initialText = self.rawJSON
     }
+
+    /// The text as a saved query or an artifact holds it, or as the tab was
+    /// opened with.
+    var initialText = ""
+    /// Whether closing the tab loses text: nothing else keeps it.
+    var isDirty: Bool { rawJSON != initialText && !rawJSON.allSatisfy(\.isWhitespace) }
 
     // MARK: - Run
 

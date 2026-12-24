@@ -549,7 +549,7 @@ struct BackupRoundTrip: Sendable {
         for object in objects {
             let definition = try await SchemaCatalog(session: source).ddl(of: object)
             text += definition + "\n"
-            for statement in StatementSplitter.split(definition) { _ = try await rows(statement.sql, on: target) }
+            for statement in try StatementSplitter.split(definition, driver: target.config.driver) { _ = try await rows(statement.sql, on: target) }
         }
         return text
     }

@@ -5,6 +5,9 @@ public struct SQLStreamStatement: Sendable, Equatable {
     public let sql: String
     public let lineNumber: Int
     public let byteOffset: Int
+    /// Where the comments before the statement start, for the text of an
+    /// editor in a syntax whose reader leaves them out of `sql`.
+    var commentOffset: Int?
 
     public init(sql: String, lineNumber: Int, byteOffset: Int) {
         self.sql = sql
@@ -29,6 +32,10 @@ public enum SQLStreamError: Error, LocalizedError, Sendable, Equatable {
     /// it were written for the new one.
     case delimiterWithoutString(lineNumber: Int)
     case delimiterWithBackslash(lineNumber: Int)
+    /// A `DELIMITER` line in the middle of a statement of an editor. The
+    /// statement before it has no terminator, and the line would be sent to
+    /// the server as part of it.
+    case delimiterInsideStatement(lineNumber: Int)
     /// The script ends inside a string, a quoted name, a comment or a body.
     /// What it holds of the statement may read as something else than what
     /// was written, so it is not sent.
@@ -64,6 +71,8 @@ public enum SQLStreamError: Error, LocalizedError, Sendable, Equatable {
             return "Line \(lineNumber): DELIMITER needs the new delimiter after it."
         case .delimiterWithBackslash(let lineNumber):
             return "Line \(lineNumber): a delimiter set with DELIMITER cannot hold a backslash."
+        case .delimiterInsideStatement(let lineNumber):
+            return "Line \(lineNumber): the statement before this DELIMITER line is not ended."
         case .unfinishedStatement(let lineNumber):
             return "Line \(lineNumber): the file ends in the middle of this statement. It may have been cut off."
         case .unmarkedBody(let lineNumber):
@@ -258,13 +267,31 @@ struct SQLScriptSplitter {
         case dollarQuote(tag: [UInt8], bodyStart: Int)
     }
 
+    /// What the statements are split for.
+    enum Purpose {
+        /// To run a file as it is read.
+        case file
+        /// To count the statements of a file.
+        case count
+        /// To run the text of an editor, which is held whole. A comment
+        /// before a statement belongs to it, a text that ends inside a token
+        /// is handed out for the server to refuse, and a T-SQL batch is cut
+        /// as `TransactSQLStatementLinks` says.
+        case editor
+        /// To find the statement being typed in an editor. A body is cut
+        /// into its statements as well.
+        case completion
+    }
+
     let syntax: SQLStreamReader.Syntax
-    /// Set when the statements are only counted, never run. What a client
+    private let purpose: Purpose
+    /// Set when the statements are never run. What a client
     /// would supply or act on is then passed over instead of ending the
     /// split: the rows after `COPY … FROM stdin` are skipped up to the line
     /// that ends them, and a psql meta-command is handed out as a statement
     /// of its own.
-    let skipsClientInput: Bool
+    private var skipsClientInput: Bool { purpose == .count || purpose == .completion }
+    private var isEditorText: Bool { purpose == .editor || purpose == .completion }
     /// Inside the rows that follow `COPY … FROM stdin`. A line holding only
     /// `\.` ends them
     /// (https://www.postgresql.org/docs/current/sql-copy.html).
@@ -274,11 +301,18 @@ struct SQLScriptSplitter {
     private var pendingOffset = 0
     private var statement: [UInt8] = []
     private var state: State = .normal
-    private var delimiter: [UInt8] = [Byte.semicolon]
+    /// What ends a statement, which `DELIMITER` changes in MySQL syntax.
+    private(set) var delimiter: [UInt8] = [Byte.semicolon]
+    /// Whether a delimiter other than `;` has ended a statement.
+    private(set) var hasReadOtherDelimiter = false
+    /// Whether the whole text ended inside a quoted string.
+    private(set) var endedInsideString = false
     private var atStatementStart = true
     /// A comment before a statement's first token, which MySQL syntax does
     /// not keep, so a `DELIMITER` command after it is still recognized.
     private var inLeadingComment = false
+    /// Where the comments before the next statement start.
+    private var commentOffset: Int?
     /// Block comments open inside the current one, which only PostgreSQL
     /// (https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-COMMENTS)
     /// and SQL Server syntax nest.
@@ -302,10 +336,15 @@ struct SQLScriptSplitter {
     private var sqlMode = MySQLSQLMode()
     private var routine = RoutineBodyWords()
     private var batch = TransactSQLBatch()
+    /// What each batch of an editor starts with, nil when its statements are
+    /// not sent.
+    private let links: TransactSQLStatementLinks?
     /// Reads the routines of a backup in the first format, from the first
     /// one to the end of the file.
     private var format1Modules: Format1BackupModules?
     private let isFormat1Backup: Bool
+    /// Whether a backslash escapes in a string of `Syntax.standard`.
+    private let standardStringsTakeEscapes: Bool
     /// Something other than whitespace came before on the current line.
     private var lineHasText = false
     private var isAtFileStart = true
@@ -319,7 +358,29 @@ struct SQLScriptSplitter {
     init(syntax: SQLStreamReader.Syntax, skipsClientInput: Bool = false, isFormat1Backup: Bool = false) {
         self.syntax = syntax
         self.isFormat1Backup = isFormat1Backup && (syntax == .mysql || syntax == .sqlserver)
-        self.skipsClientInput = skipsClientInput
+        purpose = skipsClientInput ? .count : .file
+        links = nil
+        standardStringsTakeEscapes = true
+    }
+
+    /// Reads the text of an editor, or a part of it that starts on
+    /// `firstLine` with `delimiter` in force. `backslashEscapes` is about
+    /// strings in the MySQL and the standard syntax, and `isForCaret` about a
+    /// T-SQL batch, see `TransactSQLStatementLinks`.
+    init(
+        editorText syntax: SQLStreamReader.Syntax, isTyping: Bool = false, isForCaret: Bool = false,
+        backslashEscapes: Bool = true, delimiter: [UInt8] = [UInt8(ascii: ";")], firstLine: Int = 1
+    ) {
+        self.syntax = syntax
+        purpose = isTyping ? .completion : .editor
+        isFormat1Backup = false
+        standardStringsTakeEscapes = backslashEscapes
+        sqlMode = MySQLSQLMode(noBackslashEscapes: !backslashEscapes)
+        self.delimiter = delimiter
+        lineNumber = firstLine
+        statementLine = firstLine
+        links = isTyping ? nil : TransactSQLStatementLinks(joinsOnlySyntax: isForCaret)
+        batch = TransactSQLBatch(links: links)
     }
 
     mutating func feed(_ data: Data, into output: inout [SQLStreamStatement]) throws {
@@ -333,7 +394,8 @@ struct SQLScriptSplitter {
             try format1Modules?.finish(into: &output)
             return
         }
-        guard skipsClientInput || !isUnfinished else {
+        endedInsideString = state == .singleQuote || state == .doubleQuote
+        guard skipsClientInput || isEditorText || !isUnfinished else {
             throw SQLStreamError.unfinishedStatement(
                 lineNumber: atStatementStart ? lineNumber : syntax == .sqlserver ? batch.line ?? lineNumber : statementLine
             )
@@ -473,9 +535,11 @@ struct SQLScriptSplitter {
                 case .undecided:
                     break scanning
                 case .refused where !skipsClientInput:
+                    try endBatchBeforeRefusal(into: &output)
                     throw SQLStreamError.batchSeparatorLine(lineNumber: lineNumber)
                 case .separator(let batchCount, let lineEnd):
                     if let batchCount, !skipsClientInput {
+                        try endBatchBeforeRefusal(into: &output)
                         throw SQLStreamError.batchCount(batchCount, lineNumber: lineNumber)
                     }
                     try endBatch(into: &output)
@@ -499,12 +563,21 @@ struct SQLScriptSplitter {
                 if isDelimiter {
                     index += delimiter.count
                     lineHasText = true
+                    commentOffset = nil
                     continue
                 }
                 if byte == Byte.semicolon {
                     index += 1
                     lineHasText = true
+                    commentOffset = nil
                     continue
+                }
+                if isEditorText, byte >= 0x80 {
+                    guard let length = Self.unicodeSpace(in: bytes, at: index, isFinal: isFinal) else { break scanning }
+                    if length > 0 {
+                        index += length
+                        continue
+                    }
                 }
                 if syntax == .mysql || syntax == .postgres {
                     switch leadingComment(in: bytes, at: index, isFinal: isFinal) {
@@ -512,6 +585,7 @@ struct SQLScriptSplitter {
                         break scanning
                     case .comment(let length, let newState):
                         inLeadingComment = true
+                        if isEditorText, commentOffset == nil { commentOffset = pendingOffset + index }
                         state = newState
                         index += length
                         continue
@@ -534,6 +608,7 @@ struct SQLScriptSplitter {
                         ))
                     }
                     index = lineEnd
+                    commentOffset = nil
                     continue
                 }
                 if syntax == .mysql {
@@ -542,6 +617,7 @@ struct SQLScriptSplitter {
                         break scanning
                     case .command(let newDelimiter, let lineEnd):
                         delimiter = newDelimiter
+                        commentOffset = nil
                         index = lineEnd
                         continue
                     case .notACommand:
@@ -555,14 +631,32 @@ struct SQLScriptSplitter {
 
             switch state {
             case .normal:
-                if syntax == .mysql && delimiter != [Byte.semicolon] {
+                if isEditorText, byte >= 0x80 {
+                    guard let length = Self.unicodeSpace(in: bytes, at: index, isFinal: isFinal) else { break scanning }
+                    if length > 0 {
+                        endWords()
+                        if syntax == .sqlite { sqliteStatement.read(.whitespace) }
+                        if syntax == .postgres { postgresWords.endWord() }
+                        statement.append(contentsOf: bytes[index..<(index + length)])
+                        index += length
+                        continue
+                    }
+                }
+                if purpose == .editor, syntax == .mysql, !lineHasText, byte | 0x20 == UInt8(ascii: "d") {
+                    guard let isCommand = isDelimiterLine(in: bytes, at: index, isFinal: isFinal) else { break scanning }
+                    if isCommand { throw SQLStreamError.delimiterInsideStatement(lineNumber: lineNumber) }
+                }
+                let hasOtherDelimiter = syntax == .mysql && delimiter != [Byte.semicolon]
+                if hasOtherDelimiter {
                     guard let isDelimiter = hasPrefix(delimiter, at: index) else { break scanning }
                     if isDelimiter {
                         index += delimiter.count
+                        hasReadOtherDelimiter = true
                         try flush(into: &output)
                         continue
                     }
-                } else if byte == Byte.semicolon {
+                }
+                if byte == Byte.semicolon, !hasOtherDelimiter || purpose == .completion {
                     index += 1
                     if syntax == .sqlserver {
                         append(byte)
@@ -571,14 +665,15 @@ struct SQLScriptSplitter {
                     }
                     if syntax == .sqlite {
                         sqliteStatement.read(.semicolon)
-                        if !sqliteStatement.isComplete {
+                        if !sqliteStatement.isComplete, purpose != .completion {
                             statement.append(byte)
                             continue
                         }
                     }
                     if syntax == .postgres {
                         postgresWords.endWord()
-                        if postgresWords.isInsideRoutineBody || postgresWords.isInsideParentheses {
+                        let isInside = postgresWords.isInsideRoutineBody || postgresWords.isInsideParentheses
+                        if isInside, purpose != .completion {
                             routine.endWord()
                             statement.append(byte)
                             continue
@@ -754,7 +849,7 @@ struct SQLScriptSplitter {
     private func singleQuoteTakesEscapes() -> Bool {
         switch syntax {
         case .standard:
-            return true
+            return standardStringsTakeEscapes
         case .mysql:
             return !sqlMode.noBackslashEscapes
         case .sqlite, .sqlserver:
@@ -772,7 +867,7 @@ struct SQLScriptSplitter {
         if byte == Byte.newline {
             lineNumber += 1
             lineHasText = false
-        } else if syntax == .sqlserver, !lineHasText, !Byte.isWhitespace(byte) {
+        } else if !lineHasText, syntax == .sqlserver || syntax == .mysql, !Byte.isWhitespace(byte) {
             lineHasText = true
         }
         statement.append(byte)
@@ -852,24 +947,36 @@ struct SQLScriptSplitter {
     /// Call after the `;` has been added to `statement`.
     private mutating func endStatementInBatch(into output: inout [SQLStreamStatement]) throws {
         batch.endPiece(at: statement.count, hasTerminator: true)
-        guard batch.words.isIndependent, batch.isStreamed || statement.count > TransactSQLBatch.heldBytes else { return }
+        switch purpose {
+        case .editor: return
+        case .completion: break
+        case .file, .count:
+            guard batch.words.isIndependent, batch.isStreamed || statement.count > TransactSQLBatch.heldBytes else { return }
+        }
         try handOutPieces(into: &output)
         batch.isStreamed = true
         statement.removeAll(keepingCapacity: true)
         atStatementStart = true
     }
 
+    /// The batch before a `GO` that is refused is whole. An editor can still
+    /// take the statement at the caret from it; a file stops before it.
+    private mutating func endBatchBeforeRefusal(into output: inout [SQLStreamStatement]) throws {
+        if isEditorText { try endBatch(into: &output) }
+    }
+
     private mutating func endBatch(into output: inout [SQLStreamStatement]) throws {
         guard syntax == .sqlserver else { return }
         defer {
             statement.removeAll(keepingCapacity: true)
-            batch = TransactSQLBatch()
+            batch = TransactSQLBatch(links: links)
             atStatementStart = true
         }
         batch.words.endWord()
         batch.endPiece(at: statement.count, hasTerminator: false)
         guard let first = batch.pieces.first else { return }
-        if batch.words.isIndependent { return try handOutPieces(into: &output) }
+        if purpose == .editor { return try handOutLinkedPieces(into: &output) }
+        if purpose == .completion || batch.words.isIndependent { return try handOutPieces(into: &output) }
         if batch.isStreamed, batch.words.definesModule || batch.words.readsWhatCameBefore {
             throw SQLStreamError.batchTooLong(lineNumber: first.line)
         }
@@ -891,6 +998,19 @@ struct SQLScriptSplitter {
         }
     }
 
+    private func handOutLinkedPieces(into output: inout [SQLStreamStatement]) throws {
+        for group in batch.linkedPieces {
+            let first = batch.pieces[group.lowerBound]
+            // A `;` inside the text of a routine is kept, so its last one is.
+            let end = group.count == 1 ? first.range.upperBound : batch.pieces[group.upperBound - 1].endWithTerminator
+            var range = first.range.lowerBound..<end
+            while let last = range.last, Byte.isWhitespace(statement[last]) { range.removeLast() }
+            output.append(SQLStreamStatement(
+                sql: try batchText(statement[range], at: first.byteOffset), lineNumber: first.line, byteOffset: first.byteOffset
+            ))
+        }
+    }
+
     private func batchText(_ bytes: ArraySlice<UInt8>, at offset: Int) throws -> String {
         guard let text = String(validating: bytes, as: UTF8.self) else {
             throw SQLStreamError.invalidEncoding(byteOffset: offset + (MySQLBinaryLiterals.firstInvalidUTF8Index(bytes) ?? 0))
@@ -901,6 +1021,22 @@ struct SQLScriptSplitter {
     private mutating func endComment() {
         state = .normal
         inLeadingComment = false
+    }
+
+    /// The length of the white space outside ASCII at `index`, such as the
+    /// no-break space of a text copied from a web page; 0 for any other
+    /// character, nil when more bytes decide it.
+    private static func unicodeSpace(in bytes: [UInt8], at index: Int, isFinal: Bool) -> Int? {
+        let length: Int
+        switch bytes[index] {
+        case 0xC2: length = 2
+        case 0xE1...0xE3: length = 3
+        default: return 0
+        }
+        guard index + length <= bytes.count else { return isFinal ? 0 : nil }
+        let character = String(decoding: bytes[index..<(index + length)], as: UTF8.self).unicodeScalars
+        guard character.count == 1, let scalar = character.first else { return 0 }
+        return CharacterSet.whitespacesAndNewlines.contains(scalar) ? length : 0
     }
 
     private enum LeadingComment {
@@ -1021,6 +1157,21 @@ struct SQLScriptSplitter {
         return .command(delimiter: Array(token), lineEnd: lineEnd)
     }
 
+    /// Whether the line at `index`, inside a statement, can only be meant as
+    /// a `DELIMITER` command: a column can be named `delimiter`, but nothing
+    /// that follows a name is made of these characters alone. Nil when more
+    /// bytes decide it.
+    private func isDelimiterLine(in bytes: [UInt8], at index: Int, isFinal: Bool) -> Bool? {
+        guard let command = try? delimiterCommand(in: bytes, at: index, isFinal: isFinal) else { return false }
+        switch command {
+        case .undecided: return nil
+        case .notACommand: return false
+        case .command(let token, let lineEnd):
+            let argument = bytes[(index + Self.delimiterCommand.count)..<lineEnd].filter { !Byte.isWhitespace($0) }
+            return argument == token && token.allSatisfy { Array(";/$|&!~^%@#:".utf8).contains($0) }
+        }
+    }
+
     private mutating func flush(into output: inout [SQLStreamStatement]) throws {
         defer {
             statement.removeAll(keepingCapacity: true)
@@ -1031,6 +1182,7 @@ struct SQLScriptSplitter {
             state = .normal
             commentDepth = 0
             inLeadingComment = false
+            commentOffset = nil
         }
         guard !atStatementStart else { return }
         var end = statement.count
@@ -1040,7 +1192,9 @@ struct SQLScriptSplitter {
         let sql: String
         if let decoded = String(validating: bytes, as: UTF8.self) {
             sql = decoded
-            if syntax == .mysql {
+            // Looking for a setting in every statement took most of the time
+            // of a script of short ones.
+            if syntax == .mysql, Self.mayBeMySQLSet(bytes) {
                 if let charset = Self.namesCharset(of: sql) {
                     namesAreUTF8 = charset.hasPrefix("utf8")
                 }
@@ -1070,7 +1224,17 @@ struct SQLScriptSplitter {
         } else {
             throw SQLStreamError.invalidEncoding(byteOffset: statementOffset + (MySQLBinaryLiterals.firstInvalidUTF8Index(bytes) ?? 0))
         }
-        output.append(SQLStreamStatement(sql: sql, lineNumber: statementLine, byteOffset: statementOffset))
+        var read = SQLStreamStatement(sql: sql, lineNumber: statementLine, byteOffset: statementOffset)
+        read.commentOffset = commentOffset
+        output.append(read)
+    }
+
+    /// Whether a statement starts with `SET` or an executable comment, which
+    /// is where `namesCharset` and `MySQLSQLMode` find a setting.
+    private static func mayBeMySQLSet(_ statement: ArraySlice<UInt8>) -> Bool {
+        if statement.starts(with: "/*!".utf8) { return true }
+        let lowercased = statement.prefix(3).map { $0 | 0x20 }
+        return lowercased == Array("set".utf8)
     }
 
     /// The value a `SET standard_conforming_strings` statement chooses, in
@@ -1128,10 +1292,14 @@ struct SQLScriptSplitter {
 /// taken to be without NO_BACKSLASH_ESCAPES, as it is in MySQL 8.4 and
 /// MariaDB 11.8.
 struct MySQLSQLMode {
-    private(set) var noBackslashEscapes = false
+    private(set) var noBackslashEscapes: Bool
     /// User variables, lowercased as MySQL compares them, that hold a copy
     /// of the mode, and whether that copy has NO_BACKSLASH_ESCAPES.
     private var savedModes: [String: Bool] = [:]
+
+    init(noBackslashEscapes: Bool = false) {
+        self.noBackslashEscapes = noBackslashEscapes
+    }
 
     mutating func read(_ sql: String) {
         // Every statement passes through here, including multi-megabyte

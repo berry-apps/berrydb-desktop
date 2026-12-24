@@ -74,12 +74,6 @@ struct CollectionTabStateTests {
         #expect(CollectionTabState.id(of: doc, kind: .vector) == .int(7))
     }
 
-    @Test func patchStripsMongoImmutableID() {
-        let edited = BerryDocument.object([("_id", .string("abc")), ("name", .string("y"))])
-        let patch = CollectionTabState.patch(from: edited, kind: .document)
-        #expect(patch == .object([("name", .string("y"))]))
-    }
-
     @Test func patchStripsQdrantIDAndScoreKeepingVectorAndPayload() {
         let edited = BerryDocument.object([
             ("id", .int(1)),
@@ -92,6 +86,111 @@ struct CollectionTabStateTests {
             ("vector", .vector([1, 0])),
             ("payload", .object([("label", .string("x"))])),
         ]))
+    }
+
+    // MARK: - Editing one field of a MongoDB document
+
+    private static let opened = BerryDocument.object([
+        ("_id", .objectID("56e1fc72e0c917e9c4714161")),
+        ("name", .string("ann")),
+        ("createdAt", .date(milliseconds: 1_356_351_330_501)),
+        ("owner", .objectID("56e1fc72e0c917e9c4714162")),
+        ("photo", .binary(Data([0xFF, 0xFF]))),
+    ])
+
+    /// Saves `edited` the way the document sheet does and returns what the
+    /// sheet shows, with the changes that reached the server.
+    private func save(
+        _ edited: BerryDocument, opened: BerryDocument? = opened, kind: DataSourceKind = .document,
+        answer: DataSourceBatchOutcome = DataSourceBatchOutcome(succeeded: 1, affected: 1, outcome: .succeeded)
+    ) async -> (problem: String?, changes: [DataSourceChangeSet]) {
+        let state = CollectionTabState(ref: CollectionRef(name: "users"), kind: kind, connection: RecordingConnection())
+        var sent: [DataSourceChangeSet] = []
+        let problem = await state.save(edited, opened: opened) { changes in
+            sent += changes
+            return answer
+        }
+        return (problem, sent)
+    }
+
+    private func edited(replacing text: String, with new: String) throws -> BerryDocument {
+        let typed = DocumentCellViewerSheet.text(of: Self.opened, kind: .document).replacingOccurrences(of: text, with: new)
+        return try DocumentCellViewerSheet.parse(typed, kind: .document, replacing: Self.opened)
+    }
+
+    /// The date, the ObjectId and the bytes beside a changed name are not
+    /// part of the update, and so cannot come back as strings.
+    @Test func editingOneFieldSendsOnlyThatField() async throws {
+        let result = await save(try edited(replacing: "ann", with: "bob"))
+        #expect(result.problem == nil)
+        guard case .updateByFilter("users", let filter, let update, multi: false)? = result.changes.first else {
+            Issue.record("expected an update of one document")
+            return
+        }
+        #expect(filter["_id"] == .objectID("56e1fc72e0c917e9c4714161"))
+        #expect(update == .object([("$set", .object([("name", .string("bob"))]))]))
+    }
+
+    @Test func aDateIsEditedAsADate() async throws {
+        let result = await save(try edited(replacing: "2012-12-24T12:15:30.501Z", with: "2026-01-31T09:30:00Z"))
+        guard case .updateByFilter(_, _, let update, _)? = result.changes.first else {
+            Issue.record("expected an update")
+            return
+        }
+        #expect(update["$set"]?["createdAt"] == .date(milliseconds: 1_769_851_800_000))
+    }
+
+    @Test func savingAnUntouchedDocumentWritesNothing() async throws {
+        let result = await save(try edited(replacing: "nothing in it", with: ""))
+        #expect(result.problem == nil)
+        #expect(result.changes.isEmpty)
+    }
+
+    /// Each of these keeps the sheet open with the typed text.
+    @Test func whatWasNotSavedIsSaid() async throws {
+        let bob = try edited(replacing: "ann", with: "bob")
+        let conflict = await save(bob, answer: DataSourceBatchOutcome(succeeded: 1, affected: 0, outcome: .succeeded))
+        #expect(conflict.problem?.contains("changed or deleted on the server") == true)
+        let refused = await save(bob, answer: DataSourceBatchOutcome(succeeded: 0, outcome: .failed("no")))
+        #expect(refused.problem == "no")
+        let declined = await save(bob, answer: DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled))
+        #expect(declined.problem == WriteNotApprovedError().localizedDescription)
+        let otherID = await save(try edited(replacing: "56e1fc72e0c917e9c4714161", with: "56e1fc72e0c917e9c4714169"))
+        #expect(otherID.problem?.contains("_id") == true)
+        #expect(otherID.changes.isEmpty)
+    }
+
+    @Test func aNewDocumentIsInsertedWithItsTypes() async throws {
+        let document = try DocumentCellViewerSheet.parse(
+            #"{"at": {"$date": "2026-01-31T09:30:00Z"}}"#, kind: .document, replacing: .object([])
+        )
+        let result = await save(document, opened: nil)
+        guard case .insert("users", let inserted)? = result.changes.first else {
+            Issue.record("expected an insert")
+            return
+        }
+        guard case .object(let fields) = inserted, case .objectID? = inserted["_id"] else {
+            Issue.record("expected a document with an _id")
+            return
+        }
+        #expect(fields.map(\.0) == ["_id", "at"])
+        #expect(inserted["at"] == .date(milliseconds: 1_769_851_800_000))
+    }
+
+    /// Qdrant and Elasticsearch hold plain JSON, where `$date` is a name.
+    @Test func otherStoresStayPlainJSON() async throws {
+        let opened = BerryDocument.object([("id", .int(1)), ("payload", .object([("$date", .string("x"))]))])
+        let typed = DocumentCellViewerSheet.text(of: opened, kind: .vector)
+        let parsed = try DocumentCellViewerSheet.parse(typed, kind: .vector, replacing: opened)
+        let result = await save(parsed, opened: opened, kind: .vector)
+        guard case .update("users", .int(1), let patch)? = result.changes.first else {
+            Issue.record("expected an update by id")
+            return
+        }
+        #expect(patch == .object([("payload", .object([("$date", .string("x"))]))]))
+        #expect(throws: ExtendedJSONError.notADocument) {
+            try DocumentCellViewerSheet.parse("[1]", kind: .vector, replacing: opened)
+        }
     }
 
     // MARK: - parseOptionalFilter (Qdrant payload filter)

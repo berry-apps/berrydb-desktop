@@ -312,6 +312,84 @@ struct MongoWireClientTests {
         #expect(insertedID == .int(7))
     }
 
+    /// Reading only one width would take the other for 0, the end of the
+    /// results, and a find or a backup would stop after its first batch.
+    @Test(arguments: [BerryDocument.int64(42), .int(42), .int(9_000_000_000)])
+    func aCursorIsFollowedWhateverTheWidthOfItsID(id: BerryDocument) async throws {
+        let reply: MongoStubTransport.Handler = { _ in
+            okReply([("cursor", .object([("id", id), ("firstBatch", .array([]))]))])
+        }
+        let client = try MongoWireClient(
+            config: makeConfig(), transport: MongoStubTransport(handlers: [helloHandler, reply])
+        )
+        try await client.connect()
+        let page = try await client.find(
+            database: "db", collection: "c", filter: .object([]), projection: nil, limit: nil, batchSize: 1
+        )
+        #expect(page.cursorID == id.integer)
+    }
+
+    /// The server answers `ok: 1` to a write command it could carry out and
+    /// lists the documents it refused in `writeErrors`
+    /// (https://www.mongodb.com/docs/manual/reference/command/insert/#output).
+    @Test func aRefusedWriteIsAnErrorWithTheServersReason() async throws {
+        let refusal: MongoStubTransport.Handler = { _ in
+            okReply([
+                ("n", .int(0)),
+                ("writeErrors", .array([.object([
+                    ("index", .int(0)), ("code", .int(121)), ("errmsg", .string("Document failed validation")),
+                ])])),
+            ])
+        }
+        let client = try MongoWireClient(
+            config: makeConfig(), transport: MongoStubTransport(handlers: [helloHandler, refusal])
+        )
+        try await client.connect()
+        let document = BerryDocument.object([("_id", .int(1))])
+        let filter = BerryDocument.object([("_id", .int(1))])
+
+        func expectRefused(_ write: () async throws -> Void) async {
+            do {
+                try await write()
+                Issue.record("a refused write was reported as done")
+            } catch {
+                #expect(error.localizedDescription.contains("Document failed validation"))
+            }
+        }
+        await expectRefused { _ = try await client.insert(database: "db", collection: "c", document: document) }
+        await expectRefused {
+            _ = try await client.update(database: "db", collection: "c", filter: filter, update: document, multi: false)
+        }
+        await expectRefused {
+            _ = try await client.delete(database: "db", collection: "c", filter: filter, multi: false)
+        }
+    }
+
+    /// The server applied the write but the members asked for did not
+    /// confirm it, so a change of primary can undo it
+    /// (https://www.mongodb.com/docs/manual/reference/write-concern/).
+    @Test func aWriteThatWasNotConfirmedIsAnError() async throws {
+        let unconfirmed: MongoStubTransport.Handler = { _ in
+            okReply([
+                ("n", .int(1)),
+                ("writeConcernError", .object([
+                    ("code", .int(64)), ("errmsg", .string("waiting for replication timed out")),
+                ])),
+            ])
+        }
+        let client = try MongoWireClient(
+            config: makeConfig(), transport: MongoStubTransport(handlers: [helloHandler, unconfirmed])
+        )
+        try await client.connect()
+        do {
+            _ = try await client.insert(database: "db", collection: "c", document: .object([("_id", .int(1))]))
+            Issue.record("a write that was not confirmed was reported as done")
+        } catch {
+            #expect(error.localizedDescription.contains("waiting for replication timed out"))
+            #expect(error.localizedDescription.contains("applied"))
+        }
+    }
+
     @Test func updateSendsQAndUAndMultiFlag() async throws {
         let transport = MongoStubTransport(handlers: [
             helloHandler,

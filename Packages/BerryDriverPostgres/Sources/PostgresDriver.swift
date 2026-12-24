@@ -28,7 +28,7 @@ public struct PostgresDriver: DatabaseDriver {
     }
 }
 
-public struct PostgresDialect: SQLDialect {
+public struct PostgresDialect: SQLDialect, BitLiteralWriting {
     public init() {}
 
     public var transactions: TransactionDialect { .postgres }
@@ -68,6 +68,12 @@ public struct PostgresDialect: SQLDialect {
     /// (https://www.postgresql.org/docs/current/runtime-config-compatible.html#GUC-STANDARD-CONFORMING-STRINGS).
     public func stringLiteral(_ s: String) -> String {
         SQLQuoting.quoted(s, open: "'", close: "'")
+    }
+
+    /// A `bit` column takes digits in a string and refuses a number
+    /// (PostgreSQL 16.16).
+    public func bitLiteral(_ value: BerryValue) -> String {
+        if case .int(let digits) = value { stringLiteral(String(digits)) } else { literal(value) }
     }
 
     /// The same form as `stringLiteral`, which is already a plain quoted

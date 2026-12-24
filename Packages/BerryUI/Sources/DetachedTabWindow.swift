@@ -14,7 +14,8 @@ public final class DetachedWorkspace {
 
 /// One tab moved into its own independent window (D1). The content
 /// is backed by the SAME document/session as the main window — it's the tab
-/// relocated, not a copy. Closing the window closes the tab.
+/// relocated, not a copy. Closing the window closes the tab, after the same
+/// question about unsaved work.
 public struct DetachedTabWindow: View {
     public let tabID: String
 
@@ -29,6 +30,9 @@ public struct DetachedTabWindow: View {
                 .connectionWaitBanner(viewModel.session)
                 .navigationTitle(tab.title)
                 .frame(minWidth: 640, minHeight: 420)
+                .background(WindowCloseObserver(mayClose: { window, close in
+                    viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs, window: window, then: close)
+                }))
                 .onDisappear {
                     viewModel.closeDetachedTab(tabID)
                 }
@@ -57,7 +61,9 @@ public struct DetachedTabWindow: View {
                 listedDatabase: viewModel.listedDatabase,
                 onDatabaseMayHaveChanged: { viewModel.refreshAfterDatabaseChange() },
                 availableProfiles: viewModel.profiles,
-                onAttachProfile: { profile in Task { await viewModel.connect(profile: profile) } },
+                onAttachProfile: { profile in
+                    viewModel.confirmingConnect { await viewModel.connect(profile: profile, alreadyBegun: true) }
+                },
                 onSaveQueryReplay: { sql, durationMS, origin, rowLimit in
                     await viewModel.saveQueryReplay(
                         sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit
@@ -73,29 +79,8 @@ public struct DetachedTabWindow: View {
                 reviewsWithShortcut: true
             )
             .openTransactionBanner(viewModel.transaction, session: viewModel.session)
-        case .alterTable(let original):
-            TableDesignerSheet(
-                review: { edited, onApplied in
-                    viewModel.reviewAlteration(original: original, edited: edited, onApplied: onApplied)
-                },
-                hasStatements: { edited in
-                    !viewModel.plannedAlteration(original: original, edited: edited).isEmpty
-                },
-                onClose: {
-                    viewModel.closeDetachedTab(WorkspaceTab.alterTable(original).id)
-                },
-                editingExisting: original,
-                alterReview: { edited in
-                    viewModel.alterReview(original: original, edited: edited)
-                },
-                migrationPreview: { edited in
-                    await viewModel.migrationPreview(editing: edited)
-                },
-                referenceableTables: viewModel.referenceableTables,
-                columnsProvider: { await viewModel.columns(ofReferenced: $0) },
-                driver: viewModel.session?.config.driver ?? .sqlite
-            )
-            .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
+        case .alterTable(let draft):
+            AlterTableTabView(viewModel: viewModel, draft: draft, onClose: { viewModel.closeDetachedTab(tab.id) })
         case .tool:
             // Tools are singleton tabs tied to the main window's chrome.
             ContentUnavailableView(
@@ -107,7 +92,7 @@ public struct DetachedTabWindow: View {
                 state: state,
                 session: viewModel.dataSourceSession,
                 isProduction: viewModel.isProductionSession,
-                onWrite: { changes in await viewModel.applyDataSourceWrite(changes) }
+                onWrite: { changes in await viewModel.applyCollectionWrites(changes) }
             )
         case .mongoShell(let state):
             MongoShellTabView(

@@ -20,13 +20,14 @@ import Valkey
 @Suite("Redis driver conformance", .enabled(if: RedisTestServer.redis != nil))
 struct RedisConformanceTests {
     @available(macOS 15, *)
-    private func makeConnection() async throws -> RedisConnection {
+    private func makeConnection(database: String? = nil) async throws -> RedisConnection {
         let server = RedisTestServer.redis!
         return try await RedisConnection(config: ConnectionConfig(
             driver: .redis,
             name: "test",
             host: server.host,
             port: server.port,
+            database: database,
             // The conformance container has no TLS listener — ConnectionConfig's
             // default (.prefer) would otherwise try a TLS handshake and fail,
             // since Redis's wire protocol has no Postgres-style "try TLS, fall
@@ -45,28 +46,36 @@ struct RedisConformanceTests {
     /// failure is rethrown naming the command, so a missing fixture fails the
     /// test at the seed instead of surfacing later as a confusing read.
     @available(macOS 15, *)
-    private func seed(_ commands: [String]...) async throws {
+    @discardableResult
+    private func seed(_ commands: [String]...) async throws -> [RESPToken] {
         let server = RedisTestServer.redis!
         let address = "\(server.host):\(server.port)"
         let logger = Logger(label: "berrydb.test.redis-seed", factory: { _ in SwiftLogNoOpLogHandler() })
         do {
-            try await ValkeyConnection.withConnection(
+            return try await ValkeyConnection.withConnection(
                 address: .hostname(server.host, port: server.port),
                 logger: logger
             ) { connection in
+                var replies: [RESPToken] = []
                 for arguments in commands {
                     do {
-                        _ = try await connection.execute(RawSeedCommand(arguments: arguments))
+                        replies.append(try await connection.execute(RawSeedCommand(arguments: arguments)))
                     } catch {
                         throw SeedFailure(step: arguments.first ?? "(empty command)", server: address, underlying: error)
                     }
                 }
+                return replies
             }
         } catch let failure as SeedFailure {
             throw failure
         } catch {
             throw SeedFailure(step: "connect", server: address, underlying: error)
         }
+    }
+
+    /// The order of a hash's fields is up to the server.
+    private static func byName(_ fields: [KeyValueField]) -> [String: String] {
+        Dictionary(fields.map { ($0.name, $0.value) }) { first, _ in first }
     }
 
     @Test func pingSucceeds() async throws {
@@ -82,7 +91,7 @@ struct RedisConformanceTests {
         defer { Task { await conn.close() } }
         let key = "berry:conformance:string:\(UUID().uuidString)"
 
-        try await conn.write(.set(key: key, value: "xin chào", ttl: nil))
+        try await conn.write(.create(key: key, value: "xin chào", ttl: nil))
         let value = try await conn.get(key)
         #expect(value == .string("xin chào"))
 
@@ -97,7 +106,7 @@ struct RedisConformanceTests {
         defer { Task { await conn.close() } }
         let key = "berry:conformance:ttl:\(UUID().uuidString)"
 
-        try await conn.write(.set(key: key, value: "v", ttl: nil))
+        try await conn.write(.create(key: key, value: "v", ttl: nil))
         #expect(try await conn.ttl(key) == nil, "a key with no TTL must report nil")
 
         try await conn.write(.expire(key: key, ttl: 120))
@@ -113,7 +122,7 @@ struct RedisConformanceTests {
         defer { Task { await conn.close() } }
         let unique = UUID().uuidString
         let key = "berry:conformance:scan:\(unique)"
-        try await conn.write(.set(key: key, value: "v", ttl: nil))
+        try await conn.write(.create(key: key, value: "v", ttl: nil))
 
         var found = false
         var cursor: String?
@@ -164,7 +173,7 @@ struct RedisConformanceTests {
         guard case .hash(let hash) = try await conn.get(hashKey) else {
             Issue.record("expected .hash"); return
         }
-        #expect(hash == ["field1": "value1", "field2": "value2"])
+        #expect(Self.byName(hash) == ["field1": "value1", "field2": "value2"])
 
         guard case .list(let list) = try await conn.get(listKey) else {
             Issue.record("expected .list"); return
@@ -185,7 +194,7 @@ struct RedisConformanceTests {
             Issue.record("expected .stream"); return
         }
         #expect(entries.count == 1)
-        #expect(entries.first?.fields == ["field": "streamvalue"])
+        #expect(entries.first?.fields == [KeyValueField(name: "field", value: "streamvalue")])
     }
 
     /// A driver must never buffer a full
@@ -247,7 +256,7 @@ struct RedisConformanceTests {
             }
         }
 
-        try await conn.write(.set(key: stringKey, value: "v", ttl: nil))
+        try await conn.write(.create(key: stringKey, value: "v", ttl: nil))
         try await seed(
             ["HSET", hashKey, "f", "v"],
             ["RPUSH", listKey, "a"],
@@ -270,6 +279,174 @@ struct RedisConformanceTests {
         #expect(typeByKey[zsetKey] == .sortedSet)
     }
 
+    /// The client keeps a pool of connections, which the first round of reads
+    /// fills, so a database chosen on one of them would answer only some of
+    /// the second round.
+    @Test func selectingADatabaseMovesEveryRead() async throws {
+        guard #available(macOS 15, *) else { return }
+        let conn = try await makeConnection()
+        let key = "berry:conformance:select:\(UUID().uuidString)"
+        try await seed(["SELECT", "5"], ["SET", key, "five"])
+        func readAtOnce() async throws -> [KeyValueValue] {
+            try await withThrowingTaskGroup(of: KeyValueValue.self) { group in
+                for _ in 0..<50 { group.addTask { try await conn.get(key) } }
+                return try await group.reduce(into: []) { $0.append($1) }
+            }
+        }
+        #expect(try await readAtOnce().allSatisfy { $0 == .none })
+        try await conn.selectDatabase(5)
+        #expect(try await readAtOnce().allSatisfy { $0 == .string("five") })
+        await #expect(throws: (any Error).self) { try await conn.selectDatabase(9999) }
+        #expect(try await conn.get(key) == .string("five"), "a refused number changes nothing")
+        try await conn.write(.delete(key: key))
+        await conn.close()
+    }
+
+    /// Without an error the window would name a database that it is not on:
+    /// everything would go to database 0.
+    @Test(arguments: ["9999", "-1"])
+    func aRefusedDatabaseFailsTheConnect(_ database: String) async throws {
+        guard #available(macOS 15, *) else { return }
+        await #expect(throws: (any Error).self) {
+            let conn = try await makeConnection(database: database)
+            await conn.close()
+        }
+    }
+
+    /// The server closes every connection the client has, as a restart or an
+    /// idle timeout does, and the ones opened after that have to be on the
+    /// chosen database too.
+    @Test func connectionsOpenedAgainAreOnTheChosenDatabase() async throws {
+        guard #available(macOS 15, *) else { return }
+        let conn = try await makeConnection()
+        let key = "berry:conformance:reconnect:\(UUID().uuidString)"
+        try await seed(["SELECT", "6"], ["SET", key, "six"], ["SELECT", "0"], ["SET", key, "zero"])
+        try await conn.selectDatabase(6)
+        #expect(try await conn.get(key) == .string("six"))
+        let killed = try await seed(["CLIENT", "KILL", "DB", "6", "SKIPME", "yes"])
+        #expect(try #require(killed.first).decode(as: Int.self) > 0)
+        var answers: [KeyValueValue] = []
+        for _ in 0..<40 {
+            // A read on a connection the server has just closed fails.
+            if let value = try? await conn.get(key) { answers.append(value) }
+        }
+        #expect(answers.count > 20)
+        #expect(answers.allSatisfy { $0 == .string("six") })
+        try? await conn.write(.delete(key: key))
+        #expect(try await conn.get(key) == .none)
+        try await conn.selectDatabase(0)
+        #expect(try await conn.get(key) == .string("zero"))
+        try await conn.write(.delete(key: key))
+        await conn.close()
+    }
+
+    /// Equal elements stay, before and after the chosen one.
+    @Test func removingAListElementLeavesItsEquals() async throws {
+        guard #available(macOS 15, *) else { return }
+        let conn = try await makeConnection()
+        let key = "berry:conformance:list-remove:\(UUID().uuidString)"
+        try await seed(["RPUSH", key, "a", "b", "a", "c", "a"])
+        try await conn.write(.listRemove(key: key, index: 2, value: "a"))
+        #expect(try await conn.get(key) == .list(["a", "b", "c", "a"]))
+        try await conn.write(.listRemove(key: key, index: 3, value: "a"))
+        #expect(try await conn.get(key) == .list(["a", "b", "c"]))
+        try await conn.write(.delete(key: key))
+        await conn.close()
+    }
+
+    /// An index means the element that was shown there, so it is worth
+    /// nothing once the list has changed.
+    @Test func aChangedListLosesNothing() async throws {
+        guard #available(macOS 15, *) else { return }
+        let conn = try await makeConnection()
+        let key = "berry:conformance:list-changed:\(UUID().uuidString)"
+        try await seed(["RPUSH", key, "a", "b"], ["LPUSH", key, "new"])
+        await #expect(throws: KeyValueWriteError.listChanged) {
+            try await conn.write(.listRemove(key: key, index: 0, value: "a"))
+        }
+        await #expect(throws: KeyValueWriteError.listChanged) {
+            try await conn.write(.listRemove(key: key, index: 9, value: "a"))
+        }
+        #expect(try await conn.get(key) == .list(["new", "a", "b"]))
+        try await conn.write(.delete(key: key))
+        await conn.close()
+    }
+
+    /// Removals that meet in the middle: each one takes a single element or
+    /// says that the list changed, and none leaves its mark behind.
+    @Test func removalsAtTheSameTimeTakeOneEach() async throws {
+        guard #available(macOS 15, *) else { return }
+        let conn = try await makeConnection()
+        let key = "berry:conformance:list-race:\(UUID().uuidString)"
+        try await seed(["RPUSH", key] + Array(repeating: "a", count: 30))
+        let removed = try await withThrowingTaskGroup(of: Int.self) { group in
+            for _ in 0..<20 {
+                group.addTask {
+                    do {
+                        try await conn.write(.listRemove(key: key, index: 0, value: "a"))
+                        return 1
+                    } catch KeyValueWriteError.listChanged {
+                        return 0
+                    }
+                }
+            }
+            return try await group.reduce(0, +)
+        }
+        #expect(removed > 0)
+        #expect(try await conn.get(key) == .list(Array(repeating: "a", count: 30 - removed)))
+        try await conn.write(.delete(key: key))
+        await conn.close()
+    }
+
+    @Test func aNewKeyReplacesNone() async throws {
+        guard #available(macOS 15, *) else { return }
+        let conn = try await makeConnection()
+        let key = "berry:conformance:create:\(UUID().uuidString)"
+        try await conn.write(.create(key: key, value: "first", ttl: 100))
+        #expect(try await conn.ttl(key) != nil)
+        await #expect(throws: KeyValueWriteError.keyExists(key)) {
+            try await conn.write(.create(key: key, value: "second", ttl: nil))
+        }
+        #expect(try await conn.get(key) == .string("first"))
+        try await conn.write(.delete(key: key))
+
+        try await seed(["RPUSH", key, "a"])
+        await #expect(throws: KeyValueWriteError.keyExists(key)) {
+            try await conn.write(.create(key: key, value: "second", ttl: nil))
+        }
+        #expect(try await conn.get(key) == .list(["a"]))
+        try await conn.write(.delete(key: key))
+        await conn.close()
+    }
+
+    /// Redis stores bytes, and names that are not UTF-8 can read alike. A
+    /// stream entry can hold one field twice.
+    @Test func aRepeatedHashFieldNameKeepsBothValues() async throws {
+        guard #available(macOS 15, *) else { return }
+        let conn = try await makeConnection()
+        let key = "berry:conformance:repeated-hash:\(UUID().uuidString)"
+        try await seed(["EVAL", "return redis.call('HSET', KEYS[1], '\\255', 'a', '\\254', 'b')", "1", key])
+        guard case .hash(let fields) = try await conn.get(key) else {
+            Issue.record("expected .hash"); return
+        }
+        #expect(fields.map(\.value).sorted() == ["a", "b"])
+        try await conn.write(.delete(key: key))
+        await conn.close()
+    }
+
+    @Test func aRepeatedStreamFieldKeepsBothValues() async throws {
+        guard #available(macOS 15, *) else { return }
+        let conn = try await makeConnection()
+        let key = "berry:conformance:repeated-stream:\(UUID().uuidString)"
+        try await seed(["XADD", key, "*", "f", "1", "f", "2"])
+        guard case .stream(let entries) = try await conn.get(key) else {
+            Issue.record("expected .stream"); return
+        }
+        #expect(entries.first?.fields == [KeyValueField(name: "f", value: "1"), KeyValueField(name: "f", value: "2")])
+        try await conn.write(.delete(key: key))
+        await conn.close()
+    }
+
     /// Every non-string `write()` case, round-tripped through `get()` —
     /// mirrors `getDecodesEveryNonStringType`'s per-type coverage, but for
     /// the write path this driver had none of until now (v1 was
@@ -286,12 +463,12 @@ struct RedisConformanceTests {
         guard case .hash(let hashAfterAdd) = try await conn.get(hashKey) else {
             Issue.record("expected .hash"); return
         }
-        #expect(hashAfterAdd == ["f1": "v1", "f2": "v2"])
+        #expect(Self.byName(hashAfterAdd) == ["f1": "v1", "f2": "v2"])
         try await conn.write(.hashFieldDelete(key: hashKey, field: "f1"))
         guard case .hash(let hashAfterDelete) = try await conn.get(hashKey) else {
             Issue.record("expected .hash"); return
         }
-        #expect(hashAfterDelete == ["f2": "v2"])
+        #expect(hashAfterDelete == [KeyValueField(name: "f2", value: "v2")])
         try await conn.write(.delete(key: hashKey))
 
         let listKey = "berry:conformance:write:list:\(suffix)"
@@ -301,7 +478,7 @@ struct RedisConformanceTests {
             Issue.record("expected .list"); return
         }
         #expect(listAfterPush == ["a", "b"])
-        try await conn.write(.listRemove(key: listKey, value: "a"))
+        try await conn.write(.listRemove(key: listKey, index: 0, value: "a"))
         guard case .list(let listAfterRemove) = try await conn.get(listKey) else {
             Issue.record("expected .list"); return
         }
@@ -342,7 +519,7 @@ struct RedisConformanceTests {
             Issue.record("expected .stream"); return
         }
         #expect(streamAfterAdd.count == 1)
-        #expect(streamAfterAdd.first?.fields == ["field": "streamvalue"])
+        #expect(streamAfterAdd.first?.fields == [KeyValueField(name: "field", value: "streamvalue")])
         try await conn.write(.delete(key: streamKey))
     }
 }

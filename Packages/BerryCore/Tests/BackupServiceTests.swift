@@ -56,6 +56,52 @@ struct BackupServiceTests {
         ])
     }
 
+    /// The database file is damaged past its first pages, so the backup starts
+    /// and then fails while it reads the rows.
+    @Test func aFailedBackupLeavesTheEarlierFile() async throws {
+        let (writer, path) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        try await exec("CREATE TABLE people (name TEXT)", on: writer)
+        try await exec(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000) INSERT INTO people SELECT hex(randomblob(40)) FROM n",
+            on: writer
+        )
+        await writer.connection.close()
+        let file = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+        try file.seek(toOffset: 200_000)
+        try file.write(contentsOf: Data(repeating: 0xFF, count: 100_000))
+        try file.close()
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("berry-dumps-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let dump = folder.appendingPathComponent("shop.sql")
+        try Data("earlier backup".utf8).write(to: dump)
+
+        let damaged = try await ConnectionManager().open(.sqlite(path: path))
+        await #expect(throws: (any Error).self) {
+            try await BackupService.backupSQL(session: damaged, to: dump)
+        }
+        #expect(try String(contentsOf: dump, encoding: .utf8) == "earlier backup")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["shop.sql"])
+    }
+
+    @Test func aFinishedBackupReplacesTheEarlierFile() async throws {
+        let (source, path) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        try await exec("CREATE TABLE people (name TEXT)", on: source)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("berry-dumps-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let dump = folder.appendingPathComponent("shop.sql")
+        try Data("earlier backup".utf8).write(to: dump)
+
+        try await BackupService.backupSQL(session: source, to: dump)
+        let text = try String(contentsOf: dump, encoding: .utf8)
+        #expect(text.contains("CREATE TABLE") && !text.contains("earlier backup"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["shop.sql"])
+    }
+
     @Test func indexesViewsAndPositionsComeBack() async throws {
         let (source, sp) = try await makeSession()
         defer { try? FileManager.default.removeItem(atPath: sp) }

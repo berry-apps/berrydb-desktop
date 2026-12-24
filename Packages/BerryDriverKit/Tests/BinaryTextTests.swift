@@ -32,12 +32,12 @@ struct BinaryTextTests {
     /// The type decides, as the catalogs of the servers name it.
     @Test func onlyABinaryColumnTakesBytes() {
         for type in ["bytea", "varbinary(300)", "binary(16)", "VARBINARY", "image", "BLOB", "blob(10)", "longblob"] {
-            #expect(BinaryText.value(of: "0x41", forColumnOfType: type) == .bytes(Data([0x41])), "\(type)")
-            #expect(BinaryText.value(of: "0x4", forColumnOfType: type) == nil, "\(type)")
-            #expect(BinaryText.value(of: "A", forColumnOfType: type) == .text("A"), "\(type)")
+            #expect(ColumnText(catalogType: type).imported("0x41") == .bytes(Data([0x41])), "\(type)")
+            #expect(ColumnText(catalogType: type).imported("0x4") == nil, "\(type)")
+            #expect(ColumnText(catalogType: type).imported("A") == .text("A"), "\(type)")
         }
         for type in [nil, "", "text", "varchar(20)", "bytea[]", "jsonb"] {
-            #expect(BinaryText.value(of: "0x4", forColumnOfType: type) == .text("0x4"), "\(type ?? "nil")")
+            #expect(ColumnText(catalogType: type).imported("0x4") == .text("0x4"), "\(type ?? "nil")")
         }
     }
 

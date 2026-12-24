@@ -105,6 +105,7 @@ m_local_script()   {
 }
 # Any failure after deploy.sh has rewritten the pages.
 m_deploy_fails_late(){ perl -pi -e 'print "exit 1\n" if /^# .* 3\. Deploy & Validate Nginx/' "$SANDBOX/webapp/deploy/deploy.sh"; }
+m_unused_image()   { cp "$SANDBOX/webapp/public/images/favicon.png" "$SANDBOX/webapp/public/images/forgotten.png"; }
 m_relative_img()   { perl -pi -e 's{src="/public/images/}{src="public/images/}' "$SANDBOX/webapp/index.html"; }
 m_relative_icon()  { perl -pi -e 's{(rel="icon"[^>]*href=")/public/}{$1public/}' "$SANDBOX/webapp/docs.html"; }
 m_relative_js_path(){ perl -pi -e "s{openLightbox\\('/public/}{openLightbox('public/}" "$SANDBOX/webapp/index.html"; }
@@ -145,6 +146,7 @@ expect_fail "script loaded by a relative path"               "$ROOT" m_relative_
 expect_fail "image loaded by a relative path"                "$ROOT" m_relative_img
 expect_fail "icon linked by a relative path"                 "$ROOT" m_relative_icon
 expect_fail "image path in a script relative to the page"    "$ROOT" m_relative_js_path
+expect_fail "image that nothing on the site uses"             "every image under public/images is used by the site" m_unused_image
 expect_fail "vendored script missing" \
     "every recorded third-party file has its recorded sha256" m_missing_vendor
 expect_fail "page the URL scanner cannot read" \

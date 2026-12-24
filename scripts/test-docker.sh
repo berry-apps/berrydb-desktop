@@ -112,6 +112,8 @@ Drop object on libSQL
 Drop object on MySQL
 Drop object on Postgres
 Drop object on SQL Server
+Editor routines on MySQL
+Editor routines on SQL Server
 Elasticsearch driver conformance
 Elasticsearch family smoke
 Explain side effects on MySQL
@@ -138,6 +140,7 @@ Mongo driver conformance
 Mongo family smoke
 Mongo replica-set conformance (v1)
 Mongo sign-in mechanisms
+MongoDB value types on servers
 MySQL backslash literal reproduction
 MySQL backslash write paths
 MySQL bulk introspection

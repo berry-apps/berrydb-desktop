@@ -131,7 +131,7 @@ struct CurrentDatabaseEditingTests {
                 WorkspaceTab.table(TableTabState(
                     object: SchemaObject(kind: .table, name: "t", database: "dbo", catalog: catalog)
                 )).id,
-                WorkspaceTab.alterTable(TableDesign(name: "t", database: "dbo", catalog: catalog)).id,
+                WorkspaceTab.alterTable(TableDesignDraft(TableDesign(name: "t", database: "dbo", catalog: catalog))).id,
             ]
         }
         #expect(Set(ids("a") + ids("b")).count == 4)

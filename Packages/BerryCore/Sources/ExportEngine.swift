@@ -265,13 +265,25 @@ struct CSVRowEncoder: RowEncoder {
     /// the spreadsheet.
     private func escape(_ field: String, isNumber: Bool) -> String {
         if formulaProtection, !isNumber, CSVFormulaProtection.needsProtection(field) {
-            return "\"" + ("'" + field).replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            return quoted("'" + field)
         }
-        if field.contains(delimiter) || field.contains("\"") || field.contains("\n")
-            || field.contains("\r") || field.isEmpty {
-            return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        return field.isEmpty || needsQuotes(field) ? quoted(field) : field
+    }
+
+    /// Compared by code point, as a reader does. Swift joins CR LF, and a
+    /// delimiter or quote with a combining mark behind it, into one
+    /// `Character` that equals neither, and the field would break its row.
+    private func needsQuotes(_ field: String) -> Bool {
+        field.utf8.contains { byte in
+            switch byte {
+            case UInt8(ascii: "\""), UInt8(ascii: "\n"), UInt8(ascii: "\r"): true
+            default: delimiter.utf8.contains(byte)
+            }
         }
-        return field
+    }
+
+    private func quoted(_ field: String) -> String {
+        "\"" + field.replacingOccurrences(of: "\"", with: "\"\"", options: .literal) + "\""
     }
 }
 

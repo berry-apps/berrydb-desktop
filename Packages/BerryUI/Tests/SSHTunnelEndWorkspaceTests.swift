@@ -365,10 +365,10 @@ struct SSHTunnelEndWorkspaceTests {
             return
         }
         await state.buffer.waitUntilFinished()
-        #expect(vm.tabsLosingChangesOnReconnect == 0)
+        #expect(vm.unsavedWork(before: .reconnecting).items.isEmpty)
         state.pasteRows("2\tb")
         #expect(state.pendingCount == 1)
-        #expect(vm.tabsLosingChangesOnReconnect == 1)
+        #expect(vm.unsavedWork(before: .reconnecting).items == [.rowChanges(count: 1, in: "t")])
         vm.disconnect()
     }
 
@@ -383,9 +383,9 @@ struct SSHTunnelEndWorkspaceTests {
         try "SELECT 1;".write(to: file, atomically: true, encoding: .utf8)
 
         let document = try #require(try await vm.openSQLFile(at: file, bypassLargeCheck: true))
-        #expect(vm.tabsLosingChangesOnReconnect == 0)
+        #expect(vm.unsavedWork(before: .reconnecting).items.isEmpty)
         document.text = "SELECT 2;"
-        #expect(vm.tabsLosingChangesOnReconnect == 1)
+        #expect(vm.unsavedWork(before: .reconnecting).items == [.text(of: file.lastPathComponent)])
     }
 }
 
@@ -484,7 +484,7 @@ struct SSHTunnelEndConnectPathTests {
                 return
             }
             scratch.text = "SELECT 1;"
-            #expect(vm.tabsLosingChangesOnReconnect == 0)
+            #expect(vm.unsavedWork(before: .reconnecting).items.isEmpty)
         } afterReconnect: { vm in
             // The editor saves its text only 800 ms after the last change,
             // and nothing waited for that here.
