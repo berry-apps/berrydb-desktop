@@ -1324,11 +1324,13 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         let seconds = timeout.map { Double($0.components.seconds) + Double($0.components.attoseconds) / 1e18 }
         switch form {
         case .optimizerHints:
-            // The hint ends the plan of a SELECT as well, where the server
-            // runs a subquery to plan around it (observed on MySQL 8.4.13,
-            // 9.7.4 and 26.10.0).
+            // The hint ends the plan of a SELECT as well, measured or not:
+            // the server can run a subquery to plan around it (observed on
+            // MySQL 8.4.13, 9.7.4 and 26.10.0).
             let head = trimmed.prefix(27).uppercased()
-            guard let lead = ["SELECT", "EXPLAIN SELECT", "EXPLAIN FORMAT=JSON SELECT"].first(where: {
+            guard let lead = [
+                "SELECT", "EXPLAIN SELECT", "EXPLAIN FORMAT=JSON SELECT", "EXPLAIN ANALYZE SELECT",
+            ].first(where: {
                 head.hasPrefix($0) && head.dropFirst($0.count).first?.isLetter != true
             }) else { return sql }
             var hints: [String] = []
@@ -1340,7 +1342,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             // without them the plan could be another one.
             let rest = trimmed.dropFirst(lead.count), own = rest.drop { $0.isWhitespace }
             let comment = "\(lead) /*+ \(hints.joined(separator: " "))"
-            return own.hasPrefix("/*+") ? comment + own.dropFirst(3) : comment + " */" + rest
+            return own.hasPrefix("/*+") ? comment + " " + own.dropFirst(3) : comment + " */" + rest
         case .setStatement:
             guard ["SELECT", "SHOW", "EXPLAIN"].contains(keyword) else { return sql }
             var settings: [String] = []

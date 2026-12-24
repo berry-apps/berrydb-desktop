@@ -224,6 +224,7 @@ struct MySQLPlanReaderTests {
         #expect(finding(table: scan, of: "SELECT * FROM shop.orders") == Self.rowByRow("orders"))
         #expect(finding(table: scan, of: "SELECT DISTINCT 1 FROM orders") == Self.rowByRow("orders"))
         #expect(finding(table: scan, of: "SELECT * FROM orders WHERE RAND() < 0") == Self.rowByRow("orders"))
+        #expect(finding(table: scan, of: "SELECT * FROM orders PARTITION (p1)") == Self.rowByRow("orders"))
         // All partitions can be left out, or some of them.
         #expect(finding(table: scan.replacingOccurrences(of: "900", with: "1")) == Self.rowByRow("orders"))
         #expect(finding(table: scan + #", "partitions": ["p1"]"#) == Self.rowByRow("orders"))

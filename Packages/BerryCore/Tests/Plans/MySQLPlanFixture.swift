@@ -76,9 +76,7 @@ struct MySQLPlanFixture: Sendable {
     }
 
     private func finding(_ statement: MySQLPlanWorkload.Statement) -> PlanSummary.Finding? {
-        guard let answer = answers[statement.name],
-              case .plan(_, let summary)? = MySQLPlanWorkload.read(answer.plan, of: statement.sql) else { return nil }
-        return summary.finding
+        answers[statement.name].flatMap { MySQLPlanWorkload.finding($0.plan, of: statement.sql) }
     }
 
     /// The statements whose summary says more than the server did when it ran
@@ -153,5 +151,10 @@ extension MySQLPlanWorkload {
 
     static func read(_ plan: RawPlan, of statement: String) -> PlanReading? {
         PlanReader.read(plan, statement: statement, objects: objects, schema: schema, driver: .mysql)
+    }
+
+    static func finding(_ plan: RawPlan, of statement: String) -> PlanSummary.Finding? {
+        guard case .plan(_, let summary)? = read(plan, of: statement) else { return nil }
+        return summary.finding
     }
 }

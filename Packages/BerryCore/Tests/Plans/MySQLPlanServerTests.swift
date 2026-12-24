@@ -85,10 +85,20 @@ struct MySQLPlanServerTests {
                 try await rows(statement.sql, on: connection)
                 let after = try await rowsRead(on: connection)
                 try await rows("ROLLBACK", on: connection)
-                fixture.answers[statement.name] = MySQLPlanFixture.Answer(
+                let answer = MySQLPlanFixture.Answer(
                     plan, readInTable: after.table - before.table - (second.table - first.table),
                     readInIndex: after.index - before.index - (second.index - first.index)
                 )
+                fixture.answers[statement.name] = answer
+                // The rows as the driver gives them, not as a file keeps them.
+                #expect(MySQLPlanWorkload.finding(plan, of: statement.sql) != nil, "\(statement.name)")
+                #expect(
+                    MySQLPlanWorkload.finding(plan, of: statement.sql) == MySQLPlanWorkload.finding(answer.plan, of: statement.sql),
+                    "\(statement.name)"
+                )
+                if plan.columns.count == 1 {
+                    #expect(PlanReader.isPlan(plan.columns, plan.rows, of: "EXPLAIN FORMAT=JSON \(statement.sql)", driver: .mysql))
+                }
             }
             #expect(fixture.contradictions == [])
             #expect(fixture.wholeReads >= 4)
@@ -108,12 +118,16 @@ struct MySQLPlanServerTests {
         defer { Task { await connection.close() } }
         let readOnly = try #require(connection as? any ReadOnlyExecuting)
         try await readOnly.prepareReadOnly()
-        let started = ContinuousClock.now
-        do {
-            for try await _ in readOnly.executeReadOnly(
-                "EXPLAIN FORMAT=JSON SELECT * FROM (SELECT SLEEP(2)) AS d", timeout: .milliseconds(200)
-            ) {}
-        } catch {}
-        #expect(ContinuousClock.now - started < .milliseconds(1_500))
+        let isMariaDB = try await rows("SELECT VERSION()", on: connection).first?.first?.displayString?.contains("MariaDB")
+        // MariaDB has no `EXPLAIN ANALYZE`.
+        for form in ["FORMAT=JSON"] + (isMariaDB == true ? [] : ["ANALYZE"]) {
+            let started = ContinuousClock.now
+            do {
+                for try await _ in readOnly.executeReadOnly(
+                    "EXPLAIN \(form) SELECT * FROM (SELECT SLEEP(2)) AS d", timeout: .milliseconds(200)
+                ) {}
+            } catch {}
+            #expect(ContinuousClock.now - started < .milliseconds(1_500), "\(form)")
+        }
     }
 }

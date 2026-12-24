@@ -29,11 +29,14 @@ struct MySQLStatementSettingsTests {
         ) == "SELECT /*+ MAX_EXECUTION_TIME(250) SET_VAR(group_concat_max_len = 1048576) */ a FROM t")
         // The hints of the statement stay in force.
         #expect(MySQLDriverConnection.statement(
-            "select /*+ NO_INDEX(t) */ a FROM t", form: .optimizerHints, timeout: .seconds(15), groupConcatMaxLength: nil
+            "select /*+NO_INDEX(t) */ a FROM t", form: .optimizerHints, timeout: .seconds(15), groupConcatMaxLength: nil
         ) == "SELECT /*+ MAX_EXECUTION_TIME(15000) NO_INDEX(t) */ a FROM t")
         #expect(MySQLDriverConnection.statement(
             "EXPLAIN FORMAT=JSON select a FROM t", form: .optimizerHints, timeout: .seconds(60), groupConcatMaxLength: nil
         ) == "EXPLAIN FORMAT=JSON SELECT /*+ MAX_EXECUTION_TIME(60000) */ a FROM t")
+        #expect(MySQLDriverConnection.statement(
+            "EXPLAIN ANALYZE SELECT 1", form: .optimizerHints, timeout: .seconds(60), groupConcatMaxLength: nil
+        ) == "EXPLAIN ANALYZE SELECT /*+ MAX_EXECUTION_TIME(60000) */ 1")
         #expect(MySQLDriverConnection.statement(
             "EXPLAIN FORMAT=JSON DELETE FROM t", form: .optimizerHints, timeout: .seconds(60), groupConcatMaxLength: nil
         ) == "EXPLAIN FORMAT=JSON DELETE FROM t")
@@ -105,6 +108,10 @@ struct MySQLBoundedStatementTests {
         #expect(ContinuousClock.now - started < .seconds(2))
         started = ContinuousClock.now
         do { for try await _ in connection.execute("SELECT SLEEP(3)") {} } catch {}
+        #expect(ContinuousClock.now - started < .seconds(2))
+        // One hint of the statement and the limit in the same comment.
+        started = ContinuousClock.now
+        _ = try? await connection.queryAll("SELECT /*+SET_VAR(sort_buffer_size = 65536)*/ SLEEP(3)")
         #expect(ContinuousClock.now - started < .seconds(2))
         #expect(try await value("SELECT 1", on: connection) == "1")
     }
