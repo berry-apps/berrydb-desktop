@@ -84,6 +84,37 @@ struct MySQLStatementSettingsTests {
             "SELECT 1", form: .none, timeout: .seconds(15), groupConcatMaxLength: 1_048_576
         ) == "SELECT 1")
     }
+
+    /// The server ends the statement itself. There the caller limits the
+    /// session instead, so that limit is the app's all the same.
+    @Test func aStopOnAnOlderServerIsTheAppsOnlyWhereTheAppLimits() async throws {
+        let stub = try await MySQLStatementStubServer(version: "5.7.44")
+        let connection = try await MySQLDriverConnection(config: ConnectionConfig(
+            driver: .mysql, name: "older", host: "127.0.0.1", port: stub.port,
+            username: "berry", password: "secret", database: "berry", tlsMode: .disable
+        ))
+        let sql = MySQLStatementStubServer.longRow(payload: 100, interrupted: true)
+        @Sendable func stop(_ stream: AsyncThrowingStream<ResultEvent, Error>) async throws -> DriverError? {
+            try await within {
+                do { for try await _ in stream {} } catch { return error as? DriverError }
+                return nil
+            }
+        }
+        let bySomebody = try await stop(connection.execute(sql))
+        let readOnly = try await stop(connection.executeReadOnly(sql, timeout: .seconds(60)))
+        let isBounded = await connection.boundEachStatement(by: .seconds(15))
+        let byTheLimit = try await stop(connection.execute(sql))
+        await connection.close()
+        try await stub.stop()
+
+        #expect(bySomebody?.isStopByServer == true)
+        #expect(readOnly?.isStopByServer == true)
+        #expect(!isBounded)
+        guard case .cancelled? = byTheLimit else {
+            Issue.record("\(String(describing: byTheLimit))")
+            return
+        }
+    }
 }
 
 /// Runs against a real server from `BERRYDB_TEST_MYSQL`, MySQL or MariaDB;

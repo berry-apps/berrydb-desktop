@@ -750,10 +750,11 @@ private struct HarvestPass: Sendable {
     }
 
     /// Cancellation wins over whatever error it surfaced as, since a driver
-    /// interrupted mid-statement may report the interruption its own way. A
-    /// driver error counts as a timeout by its text, because drivers report
-    /// statement and network timeouts as ordinary query or connection
-    /// failures.
+    /// interrupted mid-statement may report the interruption its own way.
+    /// Other errors of a driver count as a timeout by their text, because
+    /// drivers report network timeouts as ordinary failures, but not one that
+    /// has the fields of a server's answer: that one quotes names, such as a
+    /// table `session_timeouts`.
     static func code(for error: any Error) -> HarvestErrorCode {
         if error is CancellationError || Task.isCancelled { return .cancelled }
         if (error as? StoreFailure)?.underlying is ScopeChanged { return .cancelled }
@@ -764,6 +765,10 @@ private struct HarvestPass: Sendable {
             return .storeWriteFailed
         case let error as URLError where error.code == .timedOut:
             return .timeout
+        case let error as DriverError where error.isStopByServer:
+            return .timeout
+        case DriverError.queryFailed(_, _, _?):
+            return .introspectionFailed
         case is DriverError:
             let text = String(describing: error).lowercased()
             return text.contains("timeout") || text.contains("timed out") ? .timeout : .introspectionFailed

@@ -176,6 +176,10 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     private var perStatementForm: PerStatementForm?
     /// Set by `boundEachStatement(by:)`.
     private var statementTimeout: Duration?
+    /// The app limits the time of the statements here, by itself or, on an
+    /// old server, with a setting of the session, so running into a limit is
+    /// no failure the server decided on.
+    private var isLimitedByApp = false
     /// What the read-only path's placeholder count knows of the session, as
     /// `prepareReadOnly()` read it. A connection never prepared counts as
     /// the server's default session reads.
@@ -689,7 +693,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             writer.yield(.complete(stats))
             writer.finish()
         } catch {
-            let isOwnStop = statementTimeout != nil || isCancelled(statementTurn)
+            let isOwnStop = isLimitedByApp || isCancelled(statementTurn)
             await cancelBox.ended(by: statementTurn)
             writer.finish(throwing: Self.mapError(error, isOwnStop: isOwnStop))
         }
@@ -913,7 +917,12 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             return .rowTooLong(limit: MySQLLongPackets.longestPayload)
         }
         if let detail = lostConnection(error) { return .connectionLost(detail) }
-        return .queryFailed(message: describe(error), code: nil)
+        guard case MySQLError.server(let packet) = error, cancelErrorCodes.contains(packet.errorCode) else {
+            return .queryFailed(message: describe(error), code: nil)
+        }
+        var fields = ServerErrorFields()
+        fields.isStop = true
+        return .queryFailed(message: describe(error), code: nil, fields: fields)
     }
 
     /// What to say of the lost connection a statement failed with; nil when
@@ -1234,7 +1243,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         } catch {
             // Interrupted, it may have met the KILL sent for the statement
             // before it (`sendCancel(to:)`).
-            let isOwnStop = statementTimeout != nil || Task.isCancelled || !Self.isPastTimeLimit(error)
+            let isOwnStop = isLimitedByApp || Task.isCancelled || !Self.isPastTimeLimit(error)
             throw Self.mapError(error, isOwnStop: isOwnStop)
         }
     }
@@ -1296,6 +1305,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// `SET STATEMENT max_statement_time` interrupts it with error 1969; on
     /// both the session's own setting reads 0 afterwards.
     public func boundEachStatement(by timeout: Duration) async -> Bool {
+        isLimitedByApp = true
         guard await serverForm() != .none else { return false }
         statementTimeout = timeout
         return true
@@ -1594,9 +1604,10 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
             writer.yield(.complete(stats))
             writer.finish()
         } catch {
+            let isOwnStop = isCancelled(statementTurn) || Self.isPastTimeLimit(error)
             await cancelBox.ended(by: statementTurn)
             _ = try? await connection.simpleQuery("ROLLBACK").get()
-            writer.finish(throwing: Self.mapError(error))
+            writer.finish(throwing: Self.mapError(error, isOwnStop: isOwnStop))
         }
     }
 

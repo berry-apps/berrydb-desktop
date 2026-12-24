@@ -18,6 +18,9 @@ public struct ServerErrorFields: Sendable, Equatable {
     public var column: String?
     public var constraint: String?
     public var dataType: String?
+    /// The server stopped the statement, for a time limit of its own or for
+    /// somebody else, and found nothing wrong with it.
+    public var isStop = false
 
     public init() {}
 }

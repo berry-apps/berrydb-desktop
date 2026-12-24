@@ -77,19 +77,75 @@ struct PostgresServerErrorTests {
             return
         }
         #expect(fields.code == "57014")
+        #expect(mapped.isStopByServer)
     }
 
-    @Test func aCancelCountsForTheStatementsThatRunThen() {
+    /// Terminated by an administrator, and a shutdown. Another error of a
+    /// statement leaves the session open.
+    @Test(arguments: [("57P01", "FATAL", true), ("57P02", "PANIC", true), ("42P01", "ERROR", false)])
+    func theServerEndsTheSessionAfterAFatalError(code: String, severity: String, isLost: Bool) {
+        let mapped = error([.sqlState: code, .severity: severity, .message: "m"])
+        let detail: String? = if case .connectionLost(let detail) = mapped { detail } else { nil }
+        #expect(detail == (isLost ? "m" : nil))
+    }
+
+    private func box(pid: Int32? = 7) -> PostgresCancelBox {
         let box = PostgresCancelBox(config: ConnectionConfig(driver: .postgres, name: "cancel-box"))
-        let unknown = box.started("SELECT 0")
+        box.backendPID = pid
+        return box
+    }
+
+    @Test func aCancelIsSentOnceForTheStatementsThatRunThen() async throws {
+        #expect(box().startCancel() == nil)
+        let unknown = box(pid: nil)
+        _ = await unknown.started("SELECT 0")
+        #expect(unknown.startCancel() == nil)
+
+        let box = box()
+        let stopped = await box.started("SELECT 1")
+        let target = try #require(box.startCancel())
+        #expect(target.pid == 7 && target.statements == [stopped])
         #expect(box.startCancel() == nil)
-        #expect(!box.ended(unknown))
-        box.backendPID = 7
-        let stopped = box.started("SELECT 1")
-        #expect(box.startCancel()?.statements == ["SELECT 1"])
-        let next = box.started("SELECT 2")
-        #expect(box.ended(stopped))
-        #expect(!box.ended(next))
+        // Given up, as when no second connection opens.
+        box.cancelFinished(for: target.statements)
+        #expect(box.startCancel()?.statements == [stopped])
+        #expect(await box.ended(stopped))
+        #expect(box.sendCancel(for: target.statements) == nil)
+        let next = await box.started("SELECT 1")
+        #expect(await !box.ended(next))
+    }
+
+    /// Two runs of one text, the first of them stopped.
+    @Test func theNextStatementWaitsForTheCancelOfTheLastOne() async throws {
+        let box = box(), order = Order()
+        let first = await box.started("SELECT 1")
+        let target = try #require(box.startCancel())
+        let second = Task {
+            let id = await box.started("SELECT 1")
+            order.add("second started")
+            return id
+        }
+        let cancel = try #require(box.sendCancel(for: target.statements))
+        #expect(cancel.texts == ["SELECT 1"])
+        let end = Task {
+            _ = await box.ended(first)
+            order.add("first ended")
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(order.steps.isEmpty)
+        order.add("answered")
+        box.cancelAnswered(cancel.id)
+        await end.value
+        let id = await second.value
+        #expect(order.steps.first == "answered" && order.steps.count == 3)
+        #expect(await !box.ended(id))
+    }
+
+    private final class Order: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _steps: [String] = []
+        var steps: [String] { lock.withLock { _steps } }
+        func add(_ step: String) { lock.withLock { _steps.append(step) } }
     }
 }
 

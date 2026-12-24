@@ -192,6 +192,22 @@ struct CSVImporterTests {
         ])
     }
 
+    /// The replay would wait for the limit again and blame the first line.
+    @Test func aLimitOfTheServerIsNoLinesFault() async throws {
+        var fields = ServerErrorFields()
+        fields.isStop = true
+        let limit = DriverError.queryFailed(message: "statement timeout", code: nil, fields: fields)
+        let connection = RecordedConnection(matching: .contains, replies: [Self.tableHoldsRows, .fails("('4')", with: limit)])
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let result = try await importFiveRows(on: session, presenter: RecordingPrompter(.typeExpectedName))
+
+        #expect(result.insertedRows == 0)
+        #expect(result.failure == CSVImporter.Failure(line: 4, lastLine: 5, message: limit.localizedDescription))
+        #expect(inserts(connection).count == 2)
+    }
+
     /// It ends with the import, whether that succeeds, fails or throws.
     @Test(arguments: [nil, "('4')", "COMMIT"])
     func theApprovalEndsWithTheImport(failing: String?) async throws {

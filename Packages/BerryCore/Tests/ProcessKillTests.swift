@@ -326,7 +326,7 @@ struct ProcessKillTests {
         let fixture = await Self.fixture(lists: [])
         defer { Task { await fixture.pool.closeAll() } }
         var fields = ServerErrorFields()
-        fields.code = "57014"
+        fields.isStop = true
         await fixture.script.failList(with: DriverError.queryFailed(message: "statement timeout", code: nil, fields: fields))
 
         let error = await #expect(throws: DriverError.self) { _ = try await fixture.monitor.listing(for: fixture.session) }

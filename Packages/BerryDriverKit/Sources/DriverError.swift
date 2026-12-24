@@ -220,6 +220,13 @@ extension DriverError: LocalizedError {
 }
 
 extension DriverError {
+    /// Whether the server stopped the statement on its own, see
+    /// `ServerErrorFields.isStop`. `cancelled` is a stop of the app.
+    public var isStopByServer: Bool {
+        if case .queryFailed(_, _, let fields?) = self { return fields.isStop }
+        return false
+    }
+
     /// The server's or the driver's own words, without the localized wrapper
     /// `errorDescription` adds, for an error that carries another error's
     /// reason, such as `readOnlyUnavailable`.
