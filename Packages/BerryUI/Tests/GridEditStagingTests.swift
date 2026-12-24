@@ -56,6 +56,23 @@ struct GridEditStagingTests {
         return (state, buffer)
     }
 
+    /// Nothing can be staged on the rows of a join, so the grid shows them as
+    /// they were read.
+    @Test func aResultThatCannotBeEditedHasNoStagedValues() async {
+        let session = session()
+        let sql = "SELECT a.* FROM t a JOIN t b ON a.id = b.id"
+        let buffer = ResultBuffer()
+        buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil))
+        let state = ResultEditState()
+        await state.resolve(sql: sql, buffer: buffer, objects: [], catalog: SchemaCatalog(session: session))
+        #expect(state.readOnlyReason != nil)
+        #expect(buffer.rowCount == 2)
+        for row in 0..<2 {
+            #expect(state.displayValue(row: row, column: 1) == nil)
+            #expect(!state.isUnset(row: row, column: 1))
+        }
+    }
+
     /// What is staged on a grid is written by `ChangeSet` alone, changed and
     /// deleted rows first and new rows after them.
     @Test func statementsMatchChangeSet() async {
