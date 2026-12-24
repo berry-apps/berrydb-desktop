@@ -1432,6 +1432,7 @@
 "The connection was closed." = "Kết nối đã đóng.";
 "Columns not read" = "Chưa đọc được cột";
 "Open Diagram" = "Mở sơ đồ";
+"Open Diagram of %@" = "Mở sơ đồ của %@";
 "Tables connected to the open or selected one" = "Các bảng nối với bảng đang mở hoặc đang chọn";
 "Show the tables that foreign keys connect to this one" = "Xem các bảng có khóa ngoại nối với bảng này";
 "%@ – Diagram" = "%@ – Sơ đồ";
@@ -1463,6 +1464,7 @@
 "Reading 1 table…" = "Đang đọc 1 bảng…";
 "Reading %lld tables…" = "Đang đọc %lld bảng…";
 "This diagram is too large to copy as a picture. Open fewer tables." = "Sơ đồ này quá lớn để sao chép thành ảnh. Hãy mở ít bảng hơn.";
+"Copied as PDF only. The diagram is too large for a PNG picture." = "Chỉ sao chép dạng PDF. Sơ đồ quá lớn cho ảnh PNG.";
 "Picture of 1 table copied." = "Đã sao chép ảnh của 1 bảng.";
 "Picture of %lld tables copied." = "Đã sao chép ảnh của %lld bảng.";
 "Diagram of %@" = "Sơ đồ của %@";

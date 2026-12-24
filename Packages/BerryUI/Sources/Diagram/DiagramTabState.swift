@@ -41,7 +41,7 @@ public final class DiagramTabState {
     /// goes before them would only flicker.
     private let patience: Duration
     private let pasteboard: NSPasteboard
-    private let picture: @Sendable (DiagramDrawing) -> Picture?
+    private let picture: @Sendable (DiagramDrawing) -> Picture
     @ObservationIgnored private var waiting: Task<Void, Never>?
     @ObservationIgnored private var arranging: Task<Void, Never>?
     @ObservationIgnored private var copying: Task<Void, Never>?
@@ -50,7 +50,7 @@ public final class DiagramTabState {
     init(
         loader: DiagramLoader, database: String, driver: DriverID, patience: Duration = .milliseconds(300),
         pasteboard: NSPasteboard = .general,
-        picture: @escaping @Sendable (DiagramDrawing) -> Picture? = { DiagramTabState.picture(of: $0) }
+        picture: @escaping @Sendable (DiagramDrawing) -> Picture = { DiagramTabState.picture(of: $0) }
     ) {
         self.loader = loader
         self.database = database
@@ -164,12 +164,12 @@ public final class DiagramTabState {
     // MARK: Copying
 
     /// In pixels and in shapes; an app that is pasted into takes the one it
-    /// prefers. Nil for a diagram too large for a picture.
-    typealias Picture = (png: Data, pdf: Data?)
+    /// prefers. A very large diagram has no pixels.
+    typealias Picture = (png: Data?, pdf: Data?)
 
-    nonisolated static func picture(of drawing: DiagramDrawing) -> Picture? {
+    nonisolated static func picture(of drawing: DiagramDrawing) -> Picture {
         let picture = DiagramPicture(drawing.scene, painter: DiagramDrawing.painter)
-        return picture.png().map { ($0, picture.pdf()) }
+        return (picture.png(), picture.pdf())
     }
 
     /// False for the card that stands in while the tables are read.
@@ -183,22 +183,20 @@ public final class DiagramTabState {
         copying = Task {
             let made = await Self.make(picture, of: drawing)
             guard !Task.isCancelled else { return }
-            if let made {
-                pasteboard.clearContents()
-                pasteboard.setData(made.png, forType: .png)
-                if let pdf = made.pdf { pasteboard.setData(pdf, forType: .pdf) }
-            }
+            if made.png != nil || made.pdf != nil { pasteboard.clearContents() }
+            if let png = made.png { pasteboard.setData(png, forType: .png) }
+            if let pdf = made.pdf { pasteboard.setData(pdf, forType: .pdf) }
             announce(
-                DiagramText.copied(tableCount: made == nil ? nil : reading.model.tables.count),
-                for: made == nil ? Self.errorDuration : Self.messageDuration
+                DiagramText.copied(tableCount: reading.model.tables.count, hasPNG: made.png != nil, hasPDF: made.pdf != nil),
+                for: made.png == nil ? Self.errorDuration : Self.messageDuration
             )
         }
     }
 
     /// Off the main actor: a large picture takes a while.
     private nonisolated static func make(
-        _ picture: @Sendable (DiagramDrawing) -> Picture?, of drawing: DiagramDrawing
-    ) async -> Picture? {
+        _ picture: @Sendable (DiagramDrawing) -> Picture, of drawing: DiagramDrawing
+    ) async -> Picture {
         picture(drawing)
     }
 

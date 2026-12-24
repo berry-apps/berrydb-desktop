@@ -390,7 +390,7 @@ struct DiagramTabTests {
 
     private func state(
         _ server: Server, of table: String, on pasteboard: NSPasteboard,
-        picture: @escaping @Sendable (DiagramDrawing) -> DiagramTabState.Picture? = { DiagramTabState.picture(of: $0) }
+        picture: @escaping @Sendable (DiagramDrawing) -> DiagramTabState.Picture = { DiagramTabState.picture(of: $0) }
     ) async throws -> DiagramTabState {
         let loader = DiagramLoader(
             table: Server.object(table), session: server.session(), reader: DiagramReader(connections: Server.connections())
@@ -425,12 +425,26 @@ struct DiagramTabTests {
         try await wait { state.message == nil }
     }
 
-    @Test func aDiagramTooLargeForAPictureLeavesThePasteboardAlone() async throws {
+    @Test func aDiagramTooLargeForAPNGIsCopiedAsPDF() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let state = try await state(Server.shop(), of: "orders", on: pasteboard) { (nil, DiagramTabState.picture(of: $0).pdf) }
+
+        state.copyPicture()
+        try await wait { state.message != nil }
+
+        #expect(state.message == "Copied as PDF only. The diagram is too large for a PNG picture.")
+        #expect(pasteboard.data(forType: .pdf).flatMap(PDFDocument.init(data:))?.pageCount == 1)
+        #expect(pasteboard.data(forType: .png) == nil)
+        state.cancel()
+    }
+
+    @Test func aPictureThatCannotBeMadeLeavesThePasteboardAlone() async throws {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         pasteboard.clearContents()
         pasteboard.setString("before", forType: .string)
-        let state = try await state(Server.shop(), of: "orders", on: pasteboard) { _ in nil }
+        let state = try await state(Server.shop(), of: "orders", on: pasteboard) { _ in (nil, nil) }
 
         state.copyPicture()
         try await wait { state.message != nil }

@@ -130,10 +130,11 @@ enum DiagramText {
         }
     }
 
-    /// - Parameter tableCount: nil when the picture was too large.
-    static func copied(tableCount: Int?, bundle: Bundle = berryModuleBundle) -> String {
-        guard let count = tableCount else {
-            return localized("This diagram is too large to copy as a picture. Open fewer tables.", bundle)
+    static func copied(tableCount count: Int, hasPNG: Bool, hasPDF: Bool, bundle: Bundle = berryModuleBundle) -> String {
+        guard hasPNG else {
+            return hasPDF
+                ? localized("Copied as PDF only. The diagram is too large for a PNG picture.", bundle)
+                : localized("This diagram is too large to copy as a picture. Open fewer tables.", bundle)
         }
         return count == 1 ? localized("Picture of 1 table copied.", bundle) : localized("Picture of \(count) tables copied.", bundle)
     }

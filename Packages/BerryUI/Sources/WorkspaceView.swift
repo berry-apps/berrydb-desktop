@@ -2216,7 +2216,7 @@ public struct WorkspaceView: View {
             } actions: {
                 // For the table that is still selected after its tab is closed.
                 if let table = viewModel.diagramTarget {
-                    Button(L("Open Diagram")) { viewModel.openDiagram(of: table) }
+                    Button(L("Open Diagram of \(table.name)")) { viewModel.openDiagram(of: table) }
                 }
             }
         }

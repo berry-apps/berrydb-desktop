@@ -1432,6 +1432,7 @@
 "The connection was closed." = "The connection was closed.";
 "Columns not read" = "Columns not read";
 "Open Diagram" = "Open Diagram";
+"Open Diagram of %@" = "Open Diagram of %@";
 "Tables connected to the open or selected one" = "Tables connected to the open or selected one";
 "Show the tables that foreign keys connect to this one" = "Show the tables that foreign keys connect to this one";
 "%@ – Diagram" = "%@ – Diagram";
@@ -1463,6 +1464,7 @@
 "Reading 1 table…" = "Reading 1 table…";
 "Reading %lld tables…" = "Reading %lld tables…";
 "This diagram is too large to copy as a picture. Open fewer tables." = "This diagram is too large to copy as a picture. Open fewer tables.";
+"Copied as PDF only. The diagram is too large for a PNG picture." = "Copied as PDF only. The diagram is too large for a PNG picture.";
 "Picture of 1 table copied." = "Picture of 1 table copied.";
 "Picture of %lld tables copied." = "Picture of %lld tables copied.";
 "Diagram of %@" = "Diagram of %@";
