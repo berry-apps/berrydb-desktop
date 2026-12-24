@@ -141,13 +141,7 @@ extension TextContent.Table {
         let marked = table.columns.filter(\.isPrimaryKey).map(\.name)
         listedPrimaryKey = marked
         // The columns that take part in a key are those of a card.
-        columns = table.columns.map { column in
-            var column = column
-            if DiagramCardinality.isRowID(type: column.type, isPrimaryKey: column.isPrimaryKey, primaryKeyCount: marked.count) {
-                column.isNullable = false
-            }
-            return column
-        }.filter { column in
+        columns = table.columns.filter { column in
             switch detail {
             case .names: false
             case .keys: column.isInKey(referenced: referenced)

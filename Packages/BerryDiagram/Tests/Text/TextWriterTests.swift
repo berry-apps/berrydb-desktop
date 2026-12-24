@@ -98,22 +98,6 @@ struct TextWriterTests {
         #expect(subjects(.uniqueKeys, of: MermaidWriter.text(of: model(keys), detail: .all)) == ["t.(b, a)"])
     }
 
-    /// SQLite says that the column of an `INTEGER PRIMARY KEY` may be null.
-    @Test func aRowIDIsNotSaidToBeNull() {
-        func column(_ name: String, _ type: String, isPrimaryKey: Bool) -> ColumnInfo {
-            ColumnInfo(name: name, declaredType: type, isNullable: true, defaultValue: nil, isPrimaryKey: isPrimaryKey)
-        }
-        let details = [("a", "INTEGER"), ("b", "TEXT")].map { name, type in
-            TableDetail(
-                ref: TableRef(name: name), columns: [column("id", type, isPrimaryKey: true), column("x", "INTEGER", isPrimaryKey: false)],
-                indexes: [], foreignKeys: [], uniqueKeys: []
-            )
-        }
-        let model = DiagramModel(details: details, constraints: [])
-        #expect(subjects(.nullability, of: MermaidWriter.text(of: model, detail: .all)) == ["a.x", "b.id", "b.x"])
-        #expect(lines(DBMLWriter.text(of: model, detail: .all), with: "\"id\"") == [#""id" INTEGER [pk, not null]"#, #""id" TEXT [pk]"#])
-    }
-
     @Test func aModelWithoutTablesIsAnEmptyDiagram() {
         let model = DiagramModel(tables: [], relationships: [])
         #expect(MermaidWriter.text(of: model, detail: .all) == WrittenDiagram(text: "erDiagram\n", losses: []))
