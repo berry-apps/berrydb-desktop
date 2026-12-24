@@ -113,11 +113,17 @@ public final class TransactionController {
         let buffer = ResultBuffer()
         buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil))
         await buffer.waitUntilFinished()
-        if case .failed(let message) = buffer.state {
+        switch buffer.state {
+        case .failed(let message):
             lastError = message
             return false
+        case .cancelled:
+            // Stopped on the server, so it opened or ended nothing.
+            lastError = DriverError.cancelled.localizedDescription
+            return false
+        case .running, .complete:
+            lastError = nil
         }
-        lastError = nil
         isActive = activeAfter
         return true
     }

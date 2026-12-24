@@ -85,6 +85,35 @@ struct TransactionControllerTests {
         let rows = try await exec("SELECT id FROM t", on: session)
         #expect(rows == [[.int(5)]], "switching to auto-commit must commit, not roll back")
     }
+
+    private func session(on connection: RecordedConnection) -> Session {
+        Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlite, name: "shop"),
+            connection: connection, capabilities: Capabilities(transactions: true), dialect: SQLiteDialect(),
+            driverDisplayName: "SQLite", tunnel: nil, recordHistory: false
+        )
+    }
+
+    /// Stop reaches the server while it opens the transaction: none is open,
+    /// so a run after it would commit each statement on its own.
+    @Test func aStoppedBeginOpensNoTransaction() async {
+        let session = session(on: RecordedConnection(matching: .contains, replies: [.fails("BEGIN", with: DriverError.cancelled)]))
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let tx = TransactionController()
+        tx.autoCommit = false
+        #expect(await !tx.beginIfNeeded(session: session))
+        #expect(!tx.isActive)
+    }
+
+    @Test func aStoppedCommitIsNotShownAsCommitted() async {
+        let session = session(on: RecordedConnection(matching: .contains, replies: [.fails("COMMIT", with: DriverError.cancelled)]))
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let tx = TransactionController()
+        #expect(await tx.begin(session: session))
+        #expect(await !tx.commit(session: session))
+        #expect(tx.isActive)
+        #expect(tx.lastError != nil)
+    }
 }
 
 /// A server can end a transaction on its own, as SQL Server does when an
