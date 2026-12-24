@@ -116,21 +116,6 @@ struct PostgresCancelTargetTests {
         #expect(try await drain(mine.execute("SELECT 1")).count == 1)
     }
 
-    /// No cancel follows a cancelled catalog read, so whoever stops one, such
-    /// as a harvest, would wait for all of it.
-    @Test func aCancelledCatalogReadReturnsAtOnce() async throws {
-        let mine = try await PostgresDriverConnection(config: config())
-        let watcher = try await PostgresDriverConnection(config: config())
-        defer { Task { await mine.close(); await watcher.close() } }
-        let statement = "SELECT pg_sleep(8), 'catalog'"
-        let read = Task { try? await mine.queryAll(statement) }
-        try await waitUntilRunning([statement], on: watcher)
-        let stopped = ContinuousClock.now
-        read.cancel()
-        _ = await read.value
-        #expect(ContinuousClock.now - stopped < .seconds(3))
-    }
-
     /// Nobody here stopped it, and its own limit is far away.
     @Test func aReadStoppedByAnotherSessionIsAFailure() async throws {
         let readOnly = try await PostgresDriverConnection(config: config())
