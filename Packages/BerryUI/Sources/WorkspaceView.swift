@@ -471,6 +471,7 @@ public struct WorkspaceView: View {
             aiController.readOpenTabs = { viewModel.openTabsSnapshot() }
             aiController.activeTabStatements = { which in try viewModel.activeEditorStatements(for: which) }
             aiController.readOnlyRoute = { session in await viewModel.readOnlyRoute(for: session) }
+            aiController.planRouter = viewModel.planRouter
             aiController.resolveArtifactID = { tabID in viewModel.artifactID(forTab: tabID) }
             aiController.linkArtifact = { tabID, artifactID in viewModel.setArtifactID(artifactID, forTab: tabID) }
             aiController.openArtifact = { artifactID in viewModel.openArtifact(id: artifactID) }

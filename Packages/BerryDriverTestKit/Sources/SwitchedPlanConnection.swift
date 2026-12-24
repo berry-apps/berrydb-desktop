@@ -6,7 +6,7 @@ import Foundation
 /// `failing`. It runs `PlanSteps` by the same rules as the driver, and is
 /// broken after a cleanup that failed.
 public actor SwitchedPlanConnection: PlanCapturing, TransactionStateReporting, CurrentDatabaseAnnouncing {
-    /// The one cell of the plan it answers with.
+    /// The one cell of the plan it answers with when it is given no other.
     public static let planXML = "<ShowPlanXML/>"
 
     private final class State: @unchecked Sendable {
@@ -33,6 +33,7 @@ public actor SwitchedPlanConnection: PlanCapturing, TransactionStateReporting, C
 
     public nonisolated let id = UUID()
     private nonisolated let state = State()
+    private let plan: String
     private let failing: [String]
     private let hold: (@Sendable (String) async -> Void)?
     private var isBroken = false
@@ -41,8 +42,10 @@ public actor SwitchedPlanConnection: PlanCapturing, TransactionStateReporting, C
     /// statement. `database` is the current database until `setDatabase`
     /// succeeds; with nil the connection does not say which one it is.
     public init(
-        failing: [String] = [], database: String? = nil, hold: (@Sendable (String) async -> Void)? = nil
+        plan: String = SwitchedPlanConnection.planXML, failing: [String] = [], database: String? = nil,
+        hold: (@Sendable (String) async -> Void)? = nil
     ) {
+        self.plan = plan
         self.failing = failing
         self.hold = hold
         state.database = database
@@ -68,7 +71,7 @@ public actor SwitchedPlanConnection: PlanCapturing, TransactionStateReporting, C
                 try send(statement)
                 return RawPlan(
                     format: steps.format, columns: [ColumnMeta(name: "plan", declaredType: "text")],
-                    rows: [[.text(Self.planXML)]]
+                    rows: [[.text(plan)]]
                 )
             }
         } catch let error as PlanCleanupFailed {

@@ -542,6 +542,9 @@ public final class AIPanelController {
     /// Where a statement the assistant runs without a card goes. Set by the
     /// workspace, which owns the read-only connections.
     public var readOnlyRoute: (@MainActor (Session) async -> ReadOnlyRoute)?
+    /// Makes the assistant's query plans. Set by the workspace, which owns
+    /// the connections they are made on.
+    public var planRouter: PlanRouter?
     /// Live tab/pane/action-log snapshot for `get_ui_state`/`query_ui_graph`
  /// unlike `readOpenTabs`, carries every tab in
     /// each pane, not just the active one.
@@ -619,7 +622,7 @@ public final class AIPanelController {
     public private(set) var aiSession: AISession?
     /// The session of the latest command palette query, while it runs.
     @ObservationIgnored private weak var paletteSession: AISession?
-    private var executor: QueryToolExecutor?
+    private(set) var executor: QueryToolExecutor?
 
     /// Local chat history and sqlite-vec RAG, on a connection independent of
     /// `WorkspaceViewModel`'s own `BerryStore` (GRDB/SQLite is fine with multiple
@@ -1318,7 +1321,8 @@ public final class AIPanelController {
                 profileID: currentProfileID,
                 resolveArtifactID: { [weak self] tabID in self?.resolveArtifactID?(tabID) },
                 linkArtifact: { [weak self] tabID, artifactID in self?.linkArtifact?(tabID, artifactID) },
-                readOnlyRoute: routeAutomaticRuns
+                readOnlyRoute: routeAutomaticRuns,
+                planRouter: { [weak self] in self?.planRouter }
             )
             self.executor = executor
         } else {
