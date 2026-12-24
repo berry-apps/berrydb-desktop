@@ -33,6 +33,7 @@ struct CollectionTabView: View {
                 title: state.ref.name,
                 document: target.document,
                 kind: state.kind,
+                collection: state,
                 onSave: target.editable ? { edited in
                     await state.save(edited, opened: target.document, write: onWrite)
                 } : nil
@@ -43,6 +44,7 @@ struct CollectionTabView: View {
                 title: L("Insert Document"),
                 document: .object([]),
                 kind: state.kind,
+                collection: state,
                 onSave: { document in await state.save(document, opened: nil, write: onWrite) }
             )
         }

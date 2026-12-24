@@ -22,11 +22,9 @@ public enum KeyValueDangerGuard {
             typedName = key
         case .hashFieldDelete, .listRemove, .setRemove, .sortedSetRemove:
             effect = .dataWrite(.delete, hasTopLevelWhere: true)
-        case .set:
-            effect = .dataWrite(.replace, hasTopLevelWhere: true)
         case .hashFieldSet:
             effect = .dataWrite(.update, hasTopLevelWhere: true)
-        case .listPush, .setAdd, .sortedSetAdd, .streamAdd:
+        case .create, .listPush, .setAdd, .sortedSetAdd, .streamAdd:
             effect = .dataWrite(.insert, hasTopLevelWhere: true)
         }
         return [ClassifiedOperation(effect: effect, display: display, typedName: typedName)]

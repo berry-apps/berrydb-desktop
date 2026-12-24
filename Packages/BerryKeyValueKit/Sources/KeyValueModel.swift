@@ -43,12 +43,25 @@ public struct SortedSetMember: Sendable, Equatable {
     }
 }
 
+/// One field of a hash or of a stream entry. A list of them, not a
+/// dictionary: a stream entry can hold a field twice, and two hash fields
+/// whose names are not UTF-8 can read alike.
+public struct KeyValueField: Sendable, Equatable {
+    public let name: String
+    public let value: String
+
+    public init(name: String, value: String) {
+        self.name = name
+        self.value = value
+    }
+}
+
 /// One stream entry (`XRANGE`) — an append-only log record.
 public struct KeyValueStreamEntry: Sendable, Equatable {
     public let id: String
-    public let fields: [String: String]
+    public let fields: [KeyValueField]
 
-    public init(id: String, fields: [String: String]) {
+    public init(id: String, fields: [KeyValueField]) {
         self.id = id
         self.fields = fields
     }
@@ -61,7 +74,7 @@ public enum KeyValueValue: Sendable, Equatable {
     /// The key does not exist (`GET` returned nil / `TYPE` returned "none").
     case none
     case string(String)
-    case hash([String: String])
+    case hash([KeyValueField])
     case list([String])
     case set([String])
     case sortedSet([SortedSetMember])
@@ -72,16 +85,17 @@ public enum KeyValueValue: Sendable, Equatable {
 /// `DataSourceChangeSet`) — one field/member/element at a time, mirroring
 /// `NewKeyValueSheet`'s own one-value-at-a-time scope for the string case.
 public enum KeyValueChangeSet: Sendable, Equatable {
-    case set(key: String, value: String, ttl: TimeInterval?)
+    /// A new string. Refused with `KeyValueWriteError.keyExists` where a key
+    /// of that name exists, whatever its type.
+    case create(key: String, value: String, ttl: TimeInterval?)
     case delete(key: String)
     case expire(key: String, ttl: TimeInterval)
     case hashFieldSet(key: String, field: String, value: String)
     case hashFieldDelete(key: String, field: String)
     case listPush(key: String, value: String, end: ListEnd)
-    /// `LREM key 0 value` — removes every occurrence, not just one; matches
-    /// the "remove this item" affordance a browser row offers (no index/count
-    /// picker in v1).
-    case listRemove(key: String, value: String)
+    /// Removes the element at `index`, which must still be `value`;
+    /// otherwise refused with `KeyValueWriteError.listChanged`.
+    case listRemove(key: String, index: Int, value: String)
     case setAdd(key: String, member: String)
     case setRemove(key: String, member: String)
     case sortedSetAdd(key: String, member: String, score: Double)
@@ -95,4 +109,10 @@ public enum KeyValueChangeSet: Sendable, Equatable {
 /// Which end of a list to push a new element onto (`LPUSH`/`RPUSH`).
 public enum ListEnd: String, Sendable, Equatable {
     case head, tail
+}
+
+/// Why a write that would have changed something else was not made.
+public enum KeyValueWriteError: Error, Equatable {
+    case keyExists(String)
+    case listChanged
 }

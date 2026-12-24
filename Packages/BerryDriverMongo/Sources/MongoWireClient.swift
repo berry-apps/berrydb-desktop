@@ -49,7 +49,6 @@ actor MongoWireClient {
     private var roundTripInFlight = false
     private var roundTripWaiters: [CheckedContinuation<Void, Never>] = []
     private var isConnected = false
-    private var objectIDCounter = UInt32.random(in: 0...0xFFFFFF)
 
     init(
         config: ConnectionConfig, transport: MongoTransport? = nil,
@@ -548,7 +547,7 @@ actor MongoWireClient {
         if let existing = document["_id"] {
             insertedID = existing
         } else {
-            let generated = BerryDocument.objectID(generateObjectIDHex())
+            let generated = BerryDocument.newObjectID()
             docFields.append(("_id", generated))
             insertedID = generated
         }
@@ -692,27 +691,5 @@ actor MongoWireClient {
             }
             return "\(key)_\(direction)"
         }.joined(separator: "_")
-    }
-
-    // MARK: - ObjectId generation (insert without a caller-supplied `_id`)
-
-    /// A best-effort 12-byte ObjectId (4-byte unix-seconds timestamp + 5
-    /// random bytes + 3-byte rolling counter) — not the exact MongoDB
-    /// driver-spec algorithm (which also mixes in a process identifier), but
-    /// globally-unique enough for a client-generated `_id`; same pragmatic
- /// bar as Qdrant's UUID-when-missing.
-    /// `objectIDCounter` is actor-isolated state, so no separate lock is
-    /// needed for the rolling counter.
-    private func generateObjectIDHex() -> String {
-        var bytes = [UInt8]()
-        bytes.reserveCapacity(12)
-        let seconds = UInt32(Date().timeIntervalSince1970)
-        bytes.append(contentsOf: withUnsafeBytes(of: seconds.bigEndian) { Array($0) })
-        for _ in 0..<5 { bytes.append(UInt8.random(in: 0...255)) }
-        objectIDCounter = (objectIDCounter + 1) & 0xFFFFFF
-        bytes.append(UInt8((objectIDCounter >> 16) & 0xFF))
-        bytes.append(UInt8((objectIDCounter >> 8) & 0xFF))
-        bytes.append(UInt8(objectIDCounter & 0xFF))
-        return bytes.map { String(format: "%02x", $0) }.joined()
     }
 }

@@ -221,7 +221,7 @@ public struct ShortcutSettingsView: View {
             Button(L("Reset & Quit"), role: .destructive) { resetLocalData() }
             Button(L("Cancel"), role: .cancel) {}
         } message: {
-            Text(L("This permanently deletes all saved queries, connection profiles, and AI chat history on this Mac. This cannot be undone."))
+            Text(L("This permanently deletes all saved queries, the text of query tabs, connection profiles, and AI chat history on this Mac. This cannot be undone."))
         }
     }
 
@@ -231,7 +231,11 @@ public struct ShortcutSettingsView: View {
     /// `store.sqlite` is created the next time the app launches
     /// (`BerryStore.open()`). Does not touch `known_hosts`, `license.blob`,
     /// `backups/`, or Keychain secrets — those are separate concerns.
+    ///
+    /// Asked about unsaved work first: after a Cancel the app would go on
+    /// with a store that no longer has a file.
     private func resetLocalData() {
+        guard WorkspaceViewModel.mayReset() else { return }
         do {
             let storeURL = try BerryStore.defaultStoreURL()
             let fm = FileManager.default
@@ -241,7 +245,10 @@ public struct ShortcutSettingsView: View {
                     try fm.removeItem(atPath: path)
                 }
             }
+            WorkspaceViewModel.quitIsApproved = true
             NSApplication.shared.terminate(nil)
+            // Reached only when the app did not quit, as while a sheet is open.
+            WorkspaceViewModel.quitIsApproved = false
         } catch {
             resetDataError = error.localizedDescription
         }
