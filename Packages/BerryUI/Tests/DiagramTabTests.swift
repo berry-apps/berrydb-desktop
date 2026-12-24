@@ -28,8 +28,8 @@ struct DiagramTabTests {
         return state
     }
 
-    private func wait(_ condition: @escaping @MainActor () -> Bool) async throws {
-        try await within { while await !condition() { try await Task.sleep(for: .milliseconds(2)) } }
+    private func wait(_ location: SourceLocation = #_sourceLocation, until isTrue: () -> Bool) async throws {
+        try await Server.wait(location, until: isTrue)
     }
 
     // MARK: Opening

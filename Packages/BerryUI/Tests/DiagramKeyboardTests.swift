@@ -115,7 +115,7 @@ struct DiagramKeyboardTests {
         let own = Set([1, 2].map { DiagramTarget.keys([DiagramRelationship.id(of: Server.shopKeys[$0])]) })
         try canvas.press(.leftArrow, .option)
         let first = try #require(canvas.selected)
-        for _ in 0..<150_000 where note == nil { try await Task.sleep(for: .milliseconds(2)) }
+        try await Server.wait { note != nil }
         #expect(note?.title.hasPrefix("orders.") == true)
         try canvas.press(.downArrow)
         let second = try #require(canvas.selected)
@@ -200,7 +200,7 @@ struct DiagramKeyboardTests {
         )
         let state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: pasteboard)
         state.load()
-        for _ in 0..<150_000 where state.drawing == nil || state.isReading { try await Task.sleep(for: .milliseconds(2)) }
+        try await Server.wait { state.drawing != nil && !state.isReading }
         let host = NSHostingView(rootView: VStack {
             TextField("before", text: .constant(""))
             DiagramTabView(state: state, isProduction: false, isConnectionLost: false, onTable: { _, _ in })
@@ -218,12 +218,8 @@ struct DiagramKeyboardTests {
             }
             return nil
         }
-        var found = canvas(in: host)
-        for _ in 0..<150_000 where found?.drawing == nil {
-            try await Task.sleep(for: .milliseconds(2))
-            found = canvas(in: host)
-        }
-        let view = try #require(found)
+        try await Server.wait { canvas(in: host)?.drawing != nil }
+        let view = try #require(canvas(in: host))
         for key in [NSEvent.SpecialKey.tab, .backTab] {
             #expect(window.makeFirstResponder(view))
             view.keyDown(with: try Self.event(key, key == .backTab ? .shift : [], in: window))

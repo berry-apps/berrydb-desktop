@@ -72,6 +72,8 @@ final class DiagramScrollView: NSScrollView {
     /// What to show, also after the window has changed its size.
     private var aim = Aim.opening
     private var drawnZoom: CGFloat = 0
+    /// Where the diagram was when the pointer last left what it was over.
+    private var pointedOrigin = CGPoint.zero
     private var isPlacing = false
 
     init() {
@@ -109,6 +111,7 @@ final class DiagramScrollView: NSScrollView {
         let kept = drawing.toggled.flatMap { self.viewport(keeping: $0, on: drawing) }
         let selection = canvas.aids.selected ?? selection
         canvas.drawing = drawing
+        canvas.point(at: nil)
         canvas.select(selection.flatMap { drawing.contains($0) ? $0 : nil })
         if let kept {
             aim = .chosen(kept)
@@ -204,8 +207,13 @@ final class DiagramScrollView: NSScrollView {
 
     @objc private func boundsChanged() {
         guard !isPlacing, canvas.drawing != nil else { return }
-        // Something else is under the pointer now.
-        canvas.point(at: nil)
+        let origin = contentView.bounds.origin
+        // Something else is under the pointer now, unless a pass of the
+        // layout has only put the diagram on whole pixels.
+        if magnification != drawnZoom || hypot(origin.x - pointedOrigin.x, origin.y - pointedOrigin.y) * magnification >= 1 {
+            pointedOrigin = origin
+            canvas.point(at: nil)
+        }
         if magnification != drawnZoom {
             drawnZoom = magnification
             canvas.updateFrame(zoom: magnification)
