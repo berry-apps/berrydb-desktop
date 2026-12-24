@@ -37,11 +37,6 @@ public final class MongoShellTabState: Identifiable {
     public var savedQueryID: UUID?
  /// Linked artifact, mirrors `EditorDocument.artifactID`.
     public var artifactID: UUID?
-    /// Set when this tab was opened by double-clicking a collection in the
-    /// sidebar (`WorkspaceViewModel.openCollection`) so re-clicking the same
-    /// collection re-focuses this tab instead of duplicating it. `nil` for a
-    /// blank "New Query" tab.
-    public var sourceCollectionName: String?
     /// The session passed to the most recent `run(session:applyWrites:)` call,
     /// kept only so `cancel()` can also tell the connection to abort the
     /// in-flight request server-side (`DataSourceConnection.cancelCurrentQuery()`)

@@ -59,8 +59,7 @@ struct WorkspaceMongoDataSourceTests {
         // once by the time `openCollection` returns control here.
         vm.openCollection(ref)
         // openCollection appends a collection tab for every data-source
-        // kind, so no Mongo shell tab becomes active here; the private
-        // openMongoShellTab(for:session:) has no caller.
+        // kind, so no Mongo shell tab becomes active here.
         guard let shell = mongoShellTabState(vm) else {
             withKnownIssue("openCollection opens a collection tab, not a Mongo shell tab") {
                 Issue.record("No Mongo shell tab is active after openCollection")
@@ -206,8 +205,7 @@ struct WorkspaceMongoDataSourceTests {
         let ref = CollectionRef(database: server.database, name: name)
         vm.openCollection(ref)
         // openCollection appends a collection tab for every data-source
-        // kind, so no Mongo shell tab becomes active here; the private
-        // openMongoShellTab(for:session:) has no caller.
+        // kind, so no Mongo shell tab becomes active here.
         guard let shell = mongoShellTabState(vm) else {
             withKnownIssue("openCollection opens a collection tab, not a Mongo shell tab") {
                 Issue.record("No Mongo shell tab is active after openCollection")
@@ -263,8 +261,7 @@ struct WorkspaceMongoDataSourceTests {
         let ref = CollectionRef(database: server.database, name: name)
         vm.openCollection(ref)
         // openCollection appends a collection tab for every data-source
-        // kind, so no Mongo shell tab becomes active here; the private
-        // openMongoShellTab(for:session:) has no caller.
+        // kind, so no Mongo shell tab becomes active here.
         guard let shell = mongoShellTabState(vm) else {
             withKnownIssue("openCollection opens a collection tab, not a Mongo shell tab") {
                 Issue.record("No Mongo shell tab is active after openCollection")
