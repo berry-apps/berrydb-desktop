@@ -17,7 +17,8 @@ import Foundation
 /// { "op": "delete_by_query", "index": "logs", "query": { "term": { "level": "debug" } } }     // deleteByFilter
 /// ```
 public enum ElasticsearchQuery: Sendable, Equatable {
-    case search(index: String, query: BerryDocument, from: Int, size: Int)
+    /// `size` is nil when the script names none.
+    case search(index: String, query: BerryDocument, from: Int, size: Int?)
     case scroll(index: String, query: BerryDocument)
     case index(index: String, document: BerryDocument)
     case update(index: String, id: String, doc: BerryDocument)
@@ -129,8 +130,7 @@ public enum ElasticsearchQueryScript {
 
         case "search", nil:
             let from = intValue(dict["from"]) ?? 0
-            let size = intValue(dict["size"]) ?? 50
-            return .search(index: index, query: query ?? .null, from: from, size: size)
+            return .search(index: index, query: query ?? .null, from: from, size: intValue(dict["size"]))
 
         default:
             throw ElasticsearchQueryError.invalidOp(op ?? "")
@@ -145,7 +145,7 @@ public enum ElasticsearchQueryScript {
             dict["index"] = index
             if query != .null { dict["query"] = query.jsonObject }
             dict["from"] = from
-            dict["size"] = size
+            if let size { dict["size"] = size }
         case let .scroll(index, query):
             dict["op"] = "scroll"
             dict["index"] = index
