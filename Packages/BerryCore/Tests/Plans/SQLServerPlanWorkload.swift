@@ -75,7 +75,7 @@ enum SQLServerPlanWorkload {
         function-plain: SELECT id, dbo.with_tax(total) FROM orders
         procedure-one: EXEC one_report 2
         sample: SELECT * FROM orders TABLESAMPLE (5 PERCENT)
-        join-without-condition: SELECT count(*) FROM customers c CROSS JOIN products p
+        join-without-condition: SELECT c.name, p.name FROM customers c, products p WHERE c.id <= 20
         """)
 
     static let statements = named("""
