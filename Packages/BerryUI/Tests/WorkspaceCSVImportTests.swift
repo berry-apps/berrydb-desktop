@@ -152,6 +152,9 @@ struct WorkspaceCSVImportTests {
 
         #expect(entry(.success(.init(insertedRows: 300, failure: nil)), isUncommitted: true)
             == "rows imported: 300 (not committed yet)")
+        // A ROLLBACK does not take these out of the table.
+        #expect(entry(.success(.init(insertedRows: 300, failure: nil, mayOutliveRollback: true)), isUncommitted: true)
+            == "rows imported: 300")
         #expect(entry(.success(.init(insertedRows: 100, failure: batch)))
             == "failed between lines 102 and 201, rows imported: 100")
         let partway = CSVImporter.Failure(
@@ -159,6 +162,7 @@ struct WorkspaceCSVImportTests {
         )
         #expect(entry(.success(.init(insertedRows: 100, failure: partway)))
             == "failed between lines 102 and 201, rows imported: 100 to 199")
+        #expect(!entry(.success(.init(insertedRows: 100, failure: partway)), isUncommitted: true).contains("not committed"))
         let unknown = CSVImporter.Failure(line: nil, message: Self.value, cause: .unanswered)
         #expect(entry(.success(.init(insertedRows: 0, failure: unknown))) == "no answer, rows imported: unknown")
         let sent = CSVImporter.Failure(line: 102, message: Self.value, cause: .unanswered)

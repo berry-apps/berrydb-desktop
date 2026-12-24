@@ -186,6 +186,23 @@ struct WriteFailureMessageTests {
         #expect(lines[2].contains("nhiều nhất là 99 dòng"))
     }
 
+    /// Neither says that nothing was imported or that all was undone, next to
+    /// rows that stay.
+    @Test func importMessageTranslatesWhatEndedAnImportThatKeepsRows() throws {
+        func text(_ failure: CSVImporter.Failure) throws -> String {
+            WorkspaceViewModel.importMessage(for: .init(insertedRows: 100, failure: failure), bundle: try vietnamese())
+        }
+        #expect(try text(.init(line: nil, message: "changed", kind: .fileChanged)) == """
+            Nhập thất bại: Tệp đã thay đổi sau khi được chọn. Hãy chọn lại tệp để nhập.
+            Số dòng đã nhập trước đó và vẫn còn trong bảng: 100
+            """)
+        #expect(try text(.init(line: 102, message: "deadlock", kind: .endedOpenTransaction)) == """
+            Nhập thất bại tại dòng 102: deadlock
+            Số dòng đã nhập trước đó và vẫn còn trong bảng: 100
+            Giao dịch đang mở đã kết thúc, nên các thay đổi của giao dịch đó trong những bảng hỗ trợ giao dịch đã bị hoàn tác.
+            """)
+    }
+
     @Test func importMessageNamesTheOneLineOfARolledBackImport() throws {
         let bundle = try vietnamese()
         let failure = CSVImporter.Failure(line: 5, message: "refused")

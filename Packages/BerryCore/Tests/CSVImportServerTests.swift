@@ -1,6 +1,7 @@
 import BerryDriverDynamoDB
 import BerryDriverKit
 import BerryDriverLibSQL
+import BerryDriverMySQL
 import BerryDriverSQLite
 import BerryDriverTestKit
 import Foundation
@@ -78,6 +79,33 @@ struct LibSQLCSVImportTests {
         try await CSVImportCheck.check(.libsql(
             host: "http://\(server.host):\(server.port)", port: server.port, authToken: server.authToken, tlsMode: .disable
         ))
+    }
+}
+
+/// What the server keeps, against what the import says.
+@Suite("CSV file into MySQL and MariaDB", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
+struct MySQLCSVImportTests {
+    @Test(arguments: TestServer.mysqlFamily)
+    func theEngineDecidesWhichRowsStay(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        for (engine, inserted, stored) in [("MyISAM", 3, 5), ("MEMORY", 3, 5), ("InnoDB", 0, 1)] {
+            try await GridFilterCheck.withTable(
+                GridFilterCheck.config(.mysql, server), type: "VARCHAR(191), id INT UNIQUE", options: " ENGINE = \(engine)"
+            ) { session, table in
+                try await GridFilterCheck.run("INSERT INTO \(table.name) (id) VALUES (5)", on: session)
+                let file = "id,v\n1,a\n2,b\n3,c\n4,d\n5,e\n6,f\n"
+
+                // The second statement stores 4 and is refused at 5.
+                let result = try await CSVImportCheck.importing(file, batchSize: 3, into: table, on: session)
+
+                #expect(result.insertedRows == inserted, "\(engine)")
+                let isKept = inserted > 0
+                #expect(result.failure?.cause == (isKept ? .failedPartway(maximum: 2) : .failed), "\(engine)")
+                #expect(result.failure?.line == (isKept ? 5 : 6), "\(engine)")
+                let ids = try await CSVImportCheck.rows("SELECT id FROM \(table.name) WHERE id IS NOT NULL", on: session)
+                #expect(ids.count == stored, "\(engine)")
+            }
+        }
     }
 }
 

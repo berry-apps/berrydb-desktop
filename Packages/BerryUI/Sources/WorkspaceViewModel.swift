@@ -2755,10 +2755,13 @@ public final class WorkspaceViewModel {
         outcome: Result<CSVImporter.Result, any Error>, isUncommitted: Bool
     ) -> String {
         let result: String
-        var insertedRows = 0
+        var insertedRows = 0, isUncommitted = isUncommitted
         switch outcome {
         case .success(let imported):
             insertedRows = imported.insertedRows
+            // The rows left by a failure stay whatever becomes of the
+            // transaction.
+            isUncommitted = isUncommitted && imported.failure == nil && !imported.mayOutliveRollback
             if let failure = imported.failure {
                 let place = switch (failure.line, failure.lastLine) {
                 case (let first?, let last?) where last > first: " between lines \(first) and \(last)"
@@ -2798,16 +2801,19 @@ public final class WorkspaceViewModel {
         guard let failure = result.failure else {
             return String(localized: "Imported \(result.insertedRows) rows", bundle: bundle)
         }
+        let reason = failure.kind == .fileChanged
+            ? String(localized: "The file has changed since it was chosen. Choose it again to import it.", bundle: bundle)
+            : failure.message
         var lines: [String] = []
         switch (failure.cause, failure.line, failure.lastLine) {
         case (.stopped, _, _):
             lines.append(String(localized: "Import stopped.", bundle: bundle))
         case (_, let first?, let last?) where last > first:
-            lines.append(String(localized: "Import failed between lines \(first) and \(last): \(failure.message)", bundle: bundle))
+            lines.append(String(localized: "Import failed between lines \(first) and \(last): \(reason)", bundle: bundle))
         case (_, let line?, _):
-            lines.append(String(localized: "Import failed at line \(line): \(failure.message)", bundle: bundle))
+            lines.append(String(localized: "Import failed at line \(line): \(reason)", bundle: bundle))
         case (_, nil, _):
-            lines.append(String(localized: "Import failed: \(failure.message)", bundle: bundle))
+            lines.append(String(localized: "Import failed: \(reason)", bundle: bundle))
         }
         if result.insertedRows > 0 {
             lines.append(String(localized: "Rows imported before it that stay in the table: \(result.insertedRows)", bundle: bundle))
@@ -2828,6 +2834,12 @@ public final class WorkspaceViewModel {
         default:
             lines.append(String(
                 localized: "No answer came while the rows were being saved, so the table may hold all of them or none. Check before you import the file again.",
+                bundle: bundle
+            ))
+        }
+        if failure.kind == .endedOpenTransaction {
+            lines.append(String(
+                localized: "The transaction that was open has ended, so its changes in tables that support transactions were undone.",
                 bundle: bundle
             ))
         }
