@@ -41,8 +41,8 @@ struct DataSourceCommandPreviewTests {
         #expect(preview.hasPrefix("db.users.deleteOne("))
     }
 
-    @Test func mongoDeleteWithEmptyIDRendersDeleteManyEverything() {
-        let change = DataSourceChangeSet.delete(collection: "users", id: .null)
+    @Test func mongoDeleteWithEmptyFilterRendersDeleteManyEverything() {
+        let change = DataSourceChangeSet.deleteByFilter(collection: "users", filter: .object([]), multi: true)
         let preview = DataSourceCommandPreview.render(change, kind: .document)
         #expect(preview == "db.users.deleteMany({})")
     }
@@ -62,8 +62,8 @@ struct DataSourceCommandPreviewTests {
         #expect(preview.contains("\"points\""))
     }
 
-    @Test func qdrantDeleteWithEmptyIDRendersFilterDeleteEverything() {
-        let change = DataSourceChangeSet.delete(collection: "vecs", id: .object([]))
+    @Test func qdrantDeleteWithEmptyFilterRendersFilterDeleteEverything() {
+        let change = DataSourceChangeSet.deleteByFilter(collection: "vecs", filter: .object([]), multi: true)
         let preview = DataSourceCommandPreview.render(change, kind: .vector)
         #expect(preview.contains("\"filter\": {}"))
     }

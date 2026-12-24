@@ -98,6 +98,22 @@ struct DataSourceWriteGateTests {
         #expect(await connection.writes.isEmpty)
     }
 
+    /// Three rows chosen for deletion, one of them without an id: nothing is
+    /// deleted, nobody is asked, and the reason is given.
+    @Test(arguments: [BerryDocument.null, .string(""), .object([])])
+    func aDeleteWithoutAnIDRefusesTheBatch(_ empty: BerryDocument) async {
+        let connection = GateTestDataSourceConnection()
+        let session = GateTestSessions.dataSource(connection, isProduction: true)
+        let prompter = GateTestPrompter(.approve)
+        let changes = [BerryDocument.int(1), empty, .int(3)].map { DataSourceChangeSet.delete(collection: "users", id: $0) }
+
+        let batch = await DataSourceWriteGate.apply(changes, on: session, presenter: prompter)
+
+        #expect(batch.outcome == .failed(DataSourceError.deleteWithoutID.localizedDescription))
+        #expect(prompter.prompts.isEmpty)
+        #expect(await connection.writes.isEmpty)
+    }
+
     @Test func droppingACollectionOnProductionAsksForItsName() async {
         let connection = GateTestDataSourceConnection()
         let session = GateTestSessions.dataSource(connection, isProduction: true)

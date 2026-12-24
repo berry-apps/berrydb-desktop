@@ -130,9 +130,7 @@ struct ElasticsearchConformanceTests {
             _ = try await connection.write(.insert(collection: name, document: .object([("n", .int(Int64(i)))])))
         }
 
-        // An empty/missing id means "no filter" -> delete everything, same
-        // structural risk SQL DangerGuard flags for DELETE without WHERE.
-        let result = try await connection.write(.delete(collection: name, id: .null))
+        let result = try await connection.write(.deleteByFilter(collection: name, filter: .object([]), multi: true))
         #expect(result.affectedCount == 2)
 
         let remaining = try await scrollAll(connection, index: name)

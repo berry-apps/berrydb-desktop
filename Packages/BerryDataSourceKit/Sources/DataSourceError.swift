@@ -26,6 +26,8 @@ public enum DataSourceError: Error, Sendable {
     case cancelled
     case notConnected
     case unsupported(String)
+    /// A delete by an id that is missing or empty, which names no document.
+    case deleteWithoutID
 }
 
 extension DataSourceError {
@@ -56,6 +58,11 @@ extension DataSourceError: LocalizedError {
             return String(localized: "Not connected", bundle: dataSourceKitModuleBundle)
         case .unsupported(let detail):
             return String(localized: "Unsupported: \(detail)", bundle: dataSourceKitModuleBundle)
+        case .deleteWithoutID:
+            return String(
+                localized: "Nothing was deleted. A document whose id is missing or empty cannot be deleted by its id.",
+                bundle: dataSourceKitModuleBundle
+            )
         }
     }
 }

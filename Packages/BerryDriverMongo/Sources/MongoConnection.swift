@@ -183,6 +183,7 @@ public actor MongoConnection: DataSourceConnection {
 
     public func write(_ change: DataSourceChangeSet) async throws -> DataSourceWriteResult {
         guard !isClosed else { throw DataSourceError.notConnected }
+        try DataSourceDangerGuard.requireDocumentID(change)
         switch change {
         case .insert(let collection, let document):
             return try await insert(collection: collection, document: document)
@@ -226,16 +227,10 @@ public actor MongoConnection: DataSourceConnection {
         return DataSourceWriteResult(affectedCount: count)
     }
 
-    /// An empty id is the delete with no filter that
-    /// `DataSourceDangerGuard.isUnfiltered` describes: it deletes every
-    /// document with `{}`, where any other id deletes the one document
-    /// with that `_id`. The caller has confirmed the write before it gets
-    /// here.
     private func delete(collection: String, id: BerryDocument) async throws -> DataSourceWriteResult {
-        let unfiltered = DataSourceDangerGuard.isUnfiltered(.delete(collection: collection, id: id))
-        let filter: BerryDocument = unfiltered ? .object([]) : .object([("_id", id)])
-        let multi = unfiltered
-        let count = try await client.delete(database: database, collection: collection, filter: filter, multi: multi)
+        let count = try await client.delete(
+            database: database, collection: collection, filter: .object([("_id", id)]), multi: false
+        )
         return DataSourceWriteResult(affectedCount: count)
     }
 

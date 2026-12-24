@@ -37,3 +37,17 @@ enum WorkspacePanes {
         return (workspace, window)
     }
 }
+
+extension NSTableView {
+    /// The context menu that a right click on `row` opens.
+    func menu(rightClicking row: Int) throws -> NSMenu {
+        let place = convert(NSPoint(x: 5, y: rect(ofRow: row).midY), to: nil)
+        let click = try #require(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: place, modifierFlags: [], timestamp: 0,
+            windowNumber: window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+        let menu = try #require(menu(for: click))
+        menu.delegate?.menuNeedsUpdate?(menu)
+        return menu
+    }
+}

@@ -72,4 +72,17 @@ struct ElasticsearchLostConnectionTests {
         }
         #expect(server.requests(to: " /i").count == 1)
     }
+
+    /// A document without an id is never taken for all documents.
+    @Test(arguments: [BerryDocument.null, .string(""), .object([])])
+    func deleteWithoutAnIDSendsNothing(_ empty: BerryDocument) async throws {
+        let server = try LoopbackHTTPStub.droppingReusedConnections(answering: Self.answer)
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+        do {
+            _ = try await within { try await connection.write(.delete(collection: "i", id: empty)) }
+            Issue.record("expected an error")
+        } catch DataSourceError.deleteWithoutID {}
+        #expect(server.requests(to: " /i").isEmpty)
+    }
 }

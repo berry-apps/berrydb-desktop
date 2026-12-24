@@ -147,6 +147,7 @@ enum AIDataSourceStatement {
         card: AIApprovalCardPrompter, onRefreshSchema: @MainActor () -> Void
     ) async throws -> AIDirectStatementResult {
         guard lease.isValid else { return .denied }
+        try changes.forEach(DataSourceDangerGuard.requireDocumentID)
         guard let authorization = await DataSourceWriteGate.authorize(changes, on: session, presenter: card) else {
             return .failed(notApprovedMessage)
         }

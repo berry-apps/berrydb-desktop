@@ -269,8 +269,7 @@ struct QdrantHTTPClient: Sendable {
         _ = try await send(req, .writesTheSame)
     }
 
-    /// An empty filter `{}` matches every point: the delete with no id
-    /// that `DataSourceDangerGuard.isUnfiltered` describes. Not sent again:
+    /// An empty filter `{}` matches every point. Not sent again:
     /// it would also delete the points added since the first request.
     func deleteByFilter(collection: String, filter: [String: Any]) async throws {
         let req = try request(

@@ -6,6 +6,7 @@
 "Query cancelled" = "Đã hủy truy vấn";
 "Not connected" = "Chưa kết nối";
 "Unsupported: %@" = "Không hỗ trợ: %@";
+"Nothing was deleted. A document whose id is missing or empty cannot be deleted by its id." = "Chưa xóa gì. Không thể xóa theo id một document có id bị thiếu hoặc để trống.";
 
 /* Editing a MongoDB document as text */
 "Line %lld is not valid JSON. Check its quotes, commas and brackets." = "Dòng %lld không phải JSON hợp lệ. Hãy kiểm tra dấu nháy, dấu phẩy và dấu ngoặc ở dòng đó.";

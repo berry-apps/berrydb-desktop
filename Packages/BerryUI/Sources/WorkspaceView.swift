@@ -1914,7 +1914,9 @@ public struct WorkspaceView: View {
                 // has no separate "drop vs. clear" pair of its own commands.
                 Button(L("Truncate Collection…"), role: .destructive) {
                     Task {
-                        if let error = await viewModel.applyDataSourceWrite(.delete(collection: ref.name, id: .null)) {
+                        if let error = await viewModel.applyDataSourceWrite(
+                            .deleteByFilter(collection: ref.name, filter: .object([]), multi: true)
+                        ) {
                             viewModel.quickActionError = error
                         }
                     }

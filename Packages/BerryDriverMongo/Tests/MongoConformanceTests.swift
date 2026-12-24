@@ -165,9 +165,7 @@ struct MongoConformanceTests {
             _ = try await connection.write(.insert(collection: name, document: .object([("i", .int(Int64(i)))])))
         }
 
- // an empty/null id means "no filter" -> deleteMany({}), the
-        // same structural risk SQL DangerGuard flags for DELETE w/o WHERE.
-        let result = try await connection.write(.delete(collection: name, id: .null))
+        let result = try await connection.write(.deleteByFilter(collection: name, filter: .object([]), multi: true))
         #expect(result.affectedCount == 4)
 
         let remaining = try await findAll(connection, collection: name)
