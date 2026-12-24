@@ -398,7 +398,7 @@
 "Import stopped." = "Import stopped.";
 "Import failed: %@" = "Import failed: %@";
 "Nothing was imported." = "Nothing was imported.";
-"The server did not confirm the rows from line %lld to line %lld, so they may be in the table too. Check before you import the file again." = "The server did not confirm the rows from line %lld to line %lld, so they may be in the table too. Check before you import the file again.";
+"The rows from line %lld to line %lld may be in the table too. Check before you import the file again." = "The rows from line %lld to line %lld may be in the table too. Check before you import the file again.";
 "This table's storage engine keeps the rows of a statement that fails partway, so the rows from line %lld to line %lld may be in the table too, at most %lld of them. Check before you import the file again." = "This table's storage engine keeps the rows of a statement that fails partway, so the rows from line %lld to line %lld may be in the table too, at most %lld of them. Check before you import the file again.";
 "No answer came while the rows were being saved, so the table may hold all of them or none. Check before you import the file again." = "No answer came while the rows were being saved, so the table may hold all of them or none. Check before you import the file again.";
 "Import cancelled. Nothing was imported." = "Import cancelled. Nothing was imported.";

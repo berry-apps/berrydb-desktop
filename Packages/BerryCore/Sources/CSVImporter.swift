@@ -130,7 +130,8 @@ public enum CSVImporter {
             case stopped
             /// No answer came, as after a lost connection, so the rows
             /// between the lines can be in the table. Without lines it was
-            /// the answer to the COMMIT.
+            /// the answer to the COMMIT. Also used when nothing says whether
+            /// the table's engine undid the rows.
             case unanswered
         }
 

@@ -2774,7 +2774,7 @@ public final class WorkspaceViewModel {
                     "failed\(place), rows imported: \(insertedRows) to \(insertedRows + maximum)"
                 case .stopped: "stopped\(place), rows imported: \(insertedRows)"
                 case .unanswered:
-                    "no answer\(place), rows imported: " + (failure.line == nil ? "unknown" : "\(insertedRows)")
+                    "result unknown\(place), rows imported: " + (failure.line == nil ? "unknown" : "\(insertedRows)")
                 }
             } else {
                 result = "rows imported: \(insertedRows)"
@@ -2828,7 +2828,7 @@ public final class WorkspaceViewModel {
             ))
         case (_, let first?, let last?):
             lines.append(String(
-                localized: "The server did not confirm the rows from line \(first) to line \(last), so they may be in the table too. Check before you import the file again.",
+                localized: "The rows from line \(first) to line \(last) may be in the table too. Check before you import the file again.",
                 bundle: bundle
             ))
         default:
