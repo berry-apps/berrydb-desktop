@@ -303,9 +303,9 @@ struct AITurnStopTransportTests {
         /// Waits until `condition` holds; the limit only turns a hang into a
         /// failure.
         func saw(_ condition: () -> Bool) async -> Bool {
-            let deadline = ContinuousClock.now + .seconds(300)
+            let deadline = ContinuousClock.now + .seconds(150)
             while !condition() {
-                guard ContinuousClock.now < deadline else { return false }
+                guard ContinuousClock.now < deadline, !Task.isCancelled else { return false }
                 try? await Task.sleep(nanoseconds: 1_000_000)
             }
             return true

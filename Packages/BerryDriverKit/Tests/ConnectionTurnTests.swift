@@ -27,7 +27,7 @@ struct ConnectionTurnTests {
             await body()
             done.raise()
         }
-        let deadline = ContinuousClock.now + .seconds(300)
+        let deadline = ContinuousClock.now + .seconds(150)
         while !done.isRaised, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(10))
         }

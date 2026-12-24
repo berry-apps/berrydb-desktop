@@ -934,7 +934,7 @@ struct WorkspaceGraphTests {
         #expect(store.releaseCount > releases)
         // Minutes, not seconds: a parallel run on a three-core CI runner left
         // awaiting tests unscheduled for over a minute.
-        let deadline = ContinuousClock.now + .seconds(300)
+        let deadline = ContinuousClock.now + .seconds(150)
         while vm.graphLoads == loaded, ContinuousClock.now < deadline {
             _ = await vm.harvestedTableNames()
             try await Task.sleep(for: .milliseconds(5))

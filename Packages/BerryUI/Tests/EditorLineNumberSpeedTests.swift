@@ -133,7 +133,7 @@ struct EditorLineNumberSpeedTests {
             }).p95
         }
         let short = cost(50), long = cost(500_000)
-        print("line index, p95 of a key in ms: 50 lines \(short), 500,000 lines \(long)")
+        print("BENCH line index, p95 of a key in ms: 50 lines \(short), 500,000 lines \(long)")
         #expect(long < 0.1)
     }
 }

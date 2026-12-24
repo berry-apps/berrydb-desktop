@@ -119,7 +119,7 @@ private struct TwoDatabases {
     }
 
     func until(_ what: String, _ condition: () async throws -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(300)
+        let deadline = ContinuousClock.now + .seconds(150)
         while try await !condition() {
             guard ContinuousClock.now < deadline else { throw ConformanceFailure("never happened: \(what)") }
             try await Task.sleep(for: .milliseconds(20))

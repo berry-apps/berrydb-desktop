@@ -68,7 +68,7 @@ struct AIPanelControllerRunAllSafeTests {
     }
 
     /// Starts `sql` as a `run_sql` call and returns once it either shows a
-    /// card or finishes without one, waiting up to five minutes.
+    /// card or finishes without one, waiting up to 150 seconds.
     private func start(
         _ sql: String, on executor: QueryToolExecutor, controller: AIPanelController
     ) async throws -> Task<String, Never> {
@@ -78,7 +78,7 @@ struct AIPanelControllerRunAllSafeTests {
             finished.value = true
             return outcome.status
         }
-        let deadline = ContinuousClock.now + .seconds(300)
+        let deadline = ContinuousClock.now + .seconds(150)
         while controller.pendingApproval == nil, !finished.value, ContinuousClock.now < deadline {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
@@ -200,7 +200,7 @@ struct AIPanelControllerRunAllSafeTests {
         let pending = Task { @MainActor in
             await controller.requestApproval(sql: "SELECT 1", danger: .safe, readOnly: true, timeoutSeconds: 120)
         }
-        let deadline = ContinuousClock.now + .seconds(300)
+        let deadline = ContinuousClock.now + .seconds(150)
         while controller.pendingApproval == nil, ContinuousClock.now < deadline {
             try await Task.sleep(nanoseconds: 1_000_000)
         }

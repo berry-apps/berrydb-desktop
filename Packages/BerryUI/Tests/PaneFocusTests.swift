@@ -35,7 +35,7 @@ struct PaneFocusTests {
             return (view as? V).map { [$0] } ?? view.subviews.flatMap { views(type, in: $0) }
         }
 
-        /// The one whose left edge is in the pane at `index` of two.
+        /// The one whose middle is in the pane at `index` of two.
         func view<V: NSView>(_ type: V.Type, inPane index: Int) -> V? {
             let middle = window.frame.width / 2
             return views(type).first { ($0.shownRectInWindow.midX > middle) == (index == 1) }
@@ -74,8 +74,7 @@ struct PaneFocusTests {
                     view(PaneKeyboard.PaneView.self, inPane: index)?.looksFocused == (group.id == vm.focusedGroupID)
                 }
             }
-            for _ in 0..<400 where !isDrawn() { try await Task.sleep(for: .milliseconds(10)) }
-            try #require(isDrawn(), "The focused pane is drawn as focused")
+            try await wait("The focused pane is drawn as focused", until: isDrawn)
             window.contentView?.layoutSubtreeIfNeeded()
             sendCommandR(to: workspace.menuActions)
         }
@@ -87,11 +86,6 @@ struct PaneFocusTests {
             ) else { return }
             if !window.performKeyEquivalent(with: event), menu.focusedTabIsQueryable { menu.runAll() }
         }
-    }
-
-    private func wait(_ what: Comment, until isTrue: () -> Bool) async throws {
-        for _ in 0..<400 where !isTrue() { try await Task.sleep(for: .milliseconds(10)) }
-        try #require(isTrue(), what)
     }
 
     /// Two panes side by side: `first`, and to the right of it `second`.
@@ -324,4 +318,13 @@ struct PaneFocusTests {
             try await wait("The editor has the keyboard again") { desk.window.firstResponder === text }
         }
     }
+}
+
+/// The limit only ends a test that would hang. CI stops a run that prints
+/// nothing for three minutes, so it is shorter than that.
+@MainActor
+private func wait(_ what: Comment, until isTrue: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(150)
+    while !isTrue(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(isTrue(), what)
 }
