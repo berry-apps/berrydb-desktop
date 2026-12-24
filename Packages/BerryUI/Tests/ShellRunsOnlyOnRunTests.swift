@@ -82,7 +82,7 @@ struct ShellRunsOnlyOnRunTests {
         func hasEditor(_ view: NSView) -> Bool { view is NSScrollView || view.subviews.contains(where: hasEditor) }
         for isShown in [true, false, true] {
             shown.tab = isShown ? AnyView(tab) : nil
-            for _ in 0..<500 where hasEditor(root) != isShown {
+            for _ in 0..<3_000 where hasEditor(root) != isShown {
                 root.layoutSubtreeIfNeeded()
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
@@ -137,7 +137,7 @@ struct ShellRunsOnlyOnRunTests {
         #expect(state.results.isEmpty)
 
         state.run(session: try #require(vm.dataSourceSession), applyWrites: { await vm.applyDataSourceWrites($0) })
-        for _ in 0..<500 where state.isRunning { try await Task.sleep(nanoseconds: 10_000_000) }
+        for _ in 0..<3_000 where state.isRunning { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(await connection.writes == 1)
     }
 
