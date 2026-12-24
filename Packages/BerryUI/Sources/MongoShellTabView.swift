@@ -22,6 +22,7 @@ struct MongoShellTabView: View {
             VSplitView {
                 MongoShellTextView(
                     text: $state.text,
+                    documentID: state.id,
                     onCursorMove: { state.cursorLocation = $0 },
                     onRun: run,
                     completionItems: { script, cursor in
