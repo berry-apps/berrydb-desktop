@@ -112,10 +112,9 @@ public struct PlanStep: Sendable, Equatable, Identifiable {
     public var mayStopEarly: Bool
     /// Why a full read starts over; nil when it is not known to.
     public var repetition: PlanRepetition?
-    /// Whether only an input without rows elsewhere, or a condition that is
-    /// false from the outset, keeps this from going on to the end. Such a
-    /// step may stop early as well, but the server's costs reckon with all of
-    /// it.
+    /// Whether only an input without rows elsewhere keeps this from going on
+    /// to the end. Such a step may stop early as well, but the server's costs
+    /// reckon with all of it.
     public var isWholeUnlessEmpty: Bool
     /// Whether the server was told not to use such a step and used it all the
     /// same, for want of another way.

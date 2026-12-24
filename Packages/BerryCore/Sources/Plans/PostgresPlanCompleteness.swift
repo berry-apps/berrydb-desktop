@@ -13,7 +13,7 @@ extension PostgresPlanTree {
         let certain = certainties(whateverIsEmpty: true), expected = certainties(whateverIsEmpty: false)
         for id in steps.indices {
             // A sample is a part of the table by its nature.
-            guard nodes[id].type != "Sample Scan", expected[id].ends else {
+            guard nodes[id].type != "Sample Scan", expected[id] == Certainty(runs: true, ends: true) else {
                 updateStep(id) { $0.mayStopEarly = true }
                 continue
             }
@@ -26,8 +26,8 @@ extension PostgresPlanTree {
     }
 
     /// By step. With `whateverIsEmpty` this holds also when some inputs have
-    /// no rows and conditions turn out to be false; without it only `ends`
-    /// counts, for a run in which none does.
+    /// no rows; without it a step that needs a row from elsewhere to run has
+    /// one.
     private func certainties(whateverIsEmpty: Bool) -> [Certainty] {
         var certainties = Array(repeating: Certainty(), count: steps.count)
         // A shared result is read as far as the steps that name it want, and
@@ -43,7 +43,6 @@ extension PostgresPlanTree {
             let known = certainties[id]
             var now = Certainty(runs: known.runs || found.runs, ends: known.ends || found.ends)
             if let measured = steps[id].measured { now.runs = measured.runs > 0 }
-            if !whateverIsEmpty { now.runs = true }
             guard now != known else { continue }
             certainties[id] = now
             for child in nodes[id].children {
@@ -61,8 +60,8 @@ extension PostgresPlanTree {
         switch steps[id].role {
         // One row is asked for, or a look whether there is any, and only when
         // a row above needs it.
-        case .valueBefore: return Certainty()
-        case .expression: return Certainty(runs: false, ends: isHashed(id, in: parent))
+        case .valueBefore: return Certainty(runs: !whateverIsEmpty, ends: false)
+        case .expression: return Certainty(runs: above.runs && !whateverIsEmpty, ends: isHashed(id, in: parent))
         case .child, .outer, .inner, .sharedResult: break
         }
         let isInner = steps[id].role == .inner
@@ -84,13 +83,13 @@ extension PostgresPlanTree {
             guard isInner else { return above }
             let endsAtFirstMatch = value("Inner Unique", of: parent) == "true"
                 || ["Semi", "Anti"].contains(value("Join Type", of: parent) ?? "")
-            return Certainty(runs: false, ends: above.ends && !endsAtFirstMatch)
+            return Certainty(runs: above.runs && !whateverIsEmpty, ends: above.ends && !endsAtFirstMatch)
         case "Hash Join" where whateverIsEmpty: return certainty(belowHashJoin: parent, isInner: isInner, above)
         case "SetOp" where nodes[parent].children.count > 1:
             // A hashed one gives up only when the first input is empty.
             let ends = !whateverIsEmpty && value("Strategy", of: parent) == "Hashed"
-            return Certainty(runs: above.runs && !isInner, ends: ends)
-        case "Recursive Union" where isInner: return Certainty(runs: false, ends: above.ends)
+            return Certainty(runs: above.runs && !(isInner && whateverIsEmpty), ends: ends)
+        case "Recursive Union" where isInner: return Certainty(runs: above.runs && !whateverIsEmpty, ends: above.ends)
         case "Append", "Merge Append":
             // Partitions are left out when a value that is only known during
             // the run rules them out.

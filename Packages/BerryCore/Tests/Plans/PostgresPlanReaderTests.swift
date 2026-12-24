@@ -490,6 +490,12 @@ struct PostgresPlanReaderTests {
         #expect(try marks(step("Limit", [:], [join])) == [false, true])
         #expect(try marks(step("Merge Join", [:], [scan("a", outer), scan("b", inner)])) == [false, false])
         #expect(try marks(step("Sort", [:], [scan("a", outer)])) == [false])
+        // These can leave out a table that has rows, and a sort with it.
+        let sorted = step("Sort", outer, [scan("a", outer)])
+        #expect(try marks(step("Result", ["One-Time Filter": "$0"], [scan("a", outer)])) == [false])
+        #expect(try marks(step("Result", ["One-Time Filter": "$0"], [sorted])) == [false])
+        #expect(try marks(step("Append", [:], [scan("a", ["Filter": "(month = $0)"])])) == [false])
+        #expect(try marks(step("Nested Loop", [:], [scan("a", outer), scan("b", inner)])) == [false, true])
         // A subquery that adds up takes every row each time it runs.
         let subquery: [String: Any] = ["Parent Relationship": "SubPlan", "Subplan Name": "SubPlan 1", "Strategy": "Plain"]
         #expect(try marks(step("Result", ["Output": "(SubPlan 1)"], [step("Aggregate", subquery, [scan("a", outer)])])) == [true])
