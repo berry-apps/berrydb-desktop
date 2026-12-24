@@ -27,6 +27,16 @@ struct MySQLStatementSettingsTests {
         #expect(MySQLDriverConnection.statement(
             "\n  select a FROM t", form: .optimizerHints, timeout: .milliseconds(250), groupConcatMaxLength: 1_048_576
         ) == "SELECT /*+ MAX_EXECUTION_TIME(250) SET_VAR(group_concat_max_len = 1048576) */ a FROM t")
+        // The hints of the statement stay in force.
+        #expect(MySQLDriverConnection.statement(
+            "select /*+ NO_INDEX(t) */ a FROM t", form: .optimizerHints, timeout: .seconds(15), groupConcatMaxLength: nil
+        ) == "SELECT /*+ MAX_EXECUTION_TIME(15000) NO_INDEX(t) */ a FROM t")
+        #expect(MySQLDriverConnection.statement(
+            "EXPLAIN FORMAT=JSON select a FROM t", form: .optimizerHints, timeout: .seconds(60), groupConcatMaxLength: nil
+        ) == "EXPLAIN FORMAT=JSON SELECT /*+ MAX_EXECUTION_TIME(60000) */ a FROM t")
+        #expect(MySQLDriverConnection.statement(
+            "EXPLAIN FORMAT=JSON DELETE FROM t", form: .optimizerHints, timeout: .seconds(60), groupConcatMaxLength: nil
+        ) == "EXPLAIN FORMAT=JSON DELETE FROM t")
         // A hint applies to SELECT alone.
         #expect(MySQLDriverConnection.statement(
             "SHOW DATABASES", form: .optimizerHints, timeout: .seconds(15), groupConcatMaxLength: nil
@@ -36,13 +46,16 @@ struct MySQLStatementSettingsTests {
         ) == "SELECTED")
     }
 
-    @Test func mariaDBGetsOneSetStatementBeforeSelectOrShow() {
+    @Test func mariaDBGetsOneSetStatementBeforeAReadOrAPlan() {
         #expect(MySQLDriverConnection.statement(
             "SELECT a FROM t", form: .setStatement, timeout: .seconds(15), groupConcatMaxLength: 1_048_576
         ) == "SET STATEMENT max_statement_time=15, group_concat_max_len=1048576 FOR SELECT a FROM t")
         #expect(MySQLDriverConnection.statement(
             "SHOW DATABASES", form: .setStatement, timeout: .milliseconds(250), groupConcatMaxLength: nil
         ) == "SET STATEMENT max_statement_time=0.25 FOR SHOW DATABASES")
+        #expect(MySQLDriverConnection.statement(
+            "EXPLAIN FORMAT=JSON SELECT 1", form: .setStatement, timeout: .seconds(60), groupConcatMaxLength: nil
+        ) == "SET STATEMENT max_statement_time=60 FOR EXPLAIN FORMAT=JSON SELECT 1")
         #expect(MySQLDriverConnection.statement(
             "SET SESSION sql_mode = ''", form: .setStatement, timeout: .seconds(15), groupConcatMaxLength: nil
         ) == "SET SESSION sql_mode = ''")
