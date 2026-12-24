@@ -374,7 +374,7 @@ struct RunningWorkTests {
         let script = UnsavedWork(step: .quitting, items: [.runningScript(in: "query 1")], mayFinishOnServer: true)
         #expect(UnsavedWorkAlert.make(for: script, bundle: english).informativeText == """
             Still running:
-            • Statements in “query 1”: they stop, and only what is already committed stays
+            • Statements in “query 1”: they stop, and what is already committed stays
 
             The server may still finish what it is working on now.
             """)
