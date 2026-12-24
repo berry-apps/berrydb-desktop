@@ -391,6 +391,8 @@
 "%lld of %lld rows" = "%lld trên %lld dòng";
 "Choose a file and a target table to map their columns" = "Chọn tệp và bảng đích để ghép các cột";
 "Not imported from the file: %@. To import a column, choose where it goes." = "Các cột của tệp không được nhập: %@. Muốn nhập cột nào, hãy chọn cột đích cho cột đó.";
+"Stored as text, numbers too, since the table defines no type for them: %@." = "Được lưu thành chữ, kể cả số, vì bảng không quy định kiểu cho các cột: %@.";
+"The row that starts on line %lld is longer than 256 MB, so a quote probably opens there and is never closed. Correct the line and choose the file again." = "Hàng bắt đầu ở dòng %lld dài hơn 256 MB, có lẽ do dấu ngoặc kép mở ở đó không được đóng. Hãy sửa dòng đó rồi chọn lại tệp.";
 "The missing values count as empty fields. If that is not right, correct the file and choose it again." = "Các giá trị thiếu được coi là ô trống. Nếu không đúng, hãy sửa tệp rồi chọn lại.";
 "Line %lld cannot be read with this encoding. Choose another one." = "Không đọc được dòng %lld với bảng mã này. Hãy chọn bảng mã khác.";
 "Import stopped." = "Đã dừng nhập.";

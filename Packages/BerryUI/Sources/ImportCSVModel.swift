@@ -67,6 +67,7 @@ final class ImportCSVModel {
         /// `line` is the first that cannot be read.
         case notUTF8(line: Int)
         case notInChosenEncoding(line: Int)
+        case rowTooLong(line: Int)
         case unreadable(String)
     }
 
@@ -111,10 +112,11 @@ final class ImportCSVModel {
                 failure = nil
             case .failure(let error):
                 file = nil
-                failure = if let undecodable = error as? CSVFile.UndecodableText {
-                    encoding == .utf8 ? .notUTF8(line: undecodable.line) : .notInChosenEncoding(line: undecodable.line)
-                } else {
-                    .unreadable(error.localizedDescription)
+                failure = switch error {
+                case let text as CSVFile.UndecodableText:
+                    encoding == .utf8 ? .notUTF8(line: text.line) : .notInChosenEncoding(line: text.line)
+                case let row as CSVFile.RecordTooLong: .rowTooLong(line: row.line)
+                default: .unreadable(error.localizedDescription)
                 }
             }
             if columns != sourceColumns || targets.isEmpty { matchColumns() }
@@ -135,11 +137,14 @@ final class ImportCSVModel {
         file?.rows(hasHeader: hasHeader, removesFormulaProtection: removesFormulaProtection)
     }
 
+    /// The names of the columns, or their places where the file has none.
     var sourceColumns: [String] {
-        guard let first = file?.head.first else { return [] }
-        if hasHeader { return shown(first).fields }
-        return first.fields.indices.map { L("Column \($0 + 1)") }
+        firstRow.enumerated().map { index, name in
+            hasHeader && !name.allSatisfy(\.isWhitespace) ? name : L("Column \(index + 1)")
+        }
     }
+
+    private var firstRow: [String] { file?.head.first.map { shown($0).fields } ?? [] }
 
     /// The first rows, each field as it is stored: nil for NULL.
     var previewRows: [[String?]] {
@@ -191,32 +196,36 @@ final class ImportCSVModel {
     func choose(target: String?, for column: Int) {
         if let target, let other = targets.firstIndex(of: target) { targets[other] = nil }
         targets[column] = target
+        chosenEmptyFields[column] = nil
     }
 
     /// Finds the table column with the name of each column of the file. A
     /// spreadsheet has “First Name” where a table has `first_name`.
     private func matchColumns() {
         chosenEmptyFields = [:]
-        let names = sourceColumns
+        let names = firstRow
         targets = names.map { _ in nil }
         tableColumns = definedColumns
         guard hasHeader else { return }
         if driver == .dynamodb, !definedColumns.isEmpty {
-            for name in names where !name.isEmpty && !tableColumns.contains(where: { Self.isSame(name, $0.name) }) {
+            for name in names where !name.allSatisfy(\.isWhitespace) && !tableColumns.contains(where: { Self.isSame(name, $0.name) }) {
                 tableColumns.append(
                     ColumnInfo(name: name, declaredType: "", isNullable: true, defaultValue: nil, isPrimaryKey: false)
                 )
             }
         }
         let columns = tableColumns.map(\.name)
-        for isSame in [{ $0.caseInsensitiveCompare($1) == .orderedSame }, Self.isSame] {
+        let ways: [(String, String) -> Bool] = [
+            { $0 == $1 }, { $0.caseInsensitiveCompare($1) == .orderedSame }, Self.isSame,
+        ]
+        for isSame in ways {
             for index in names.indices where targets[index] == nil {
                 targets[index] = columns.first { !targets.contains($0) && isSame(names[index], $0) }
             }
         }
     }
 
-    private static func isSame(_ name: String, _ other: String) -> Bool {
+    private nonisolated static func isSame(_ name: String, _ other: String) -> Bool {
         func plain(_ name: String) -> String {
             name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
                 .filter { $0.isLetter || $0.isNumber }
@@ -225,17 +234,21 @@ final class ImportCSVModel {
         return plainName.isEmpty ? name == other : plainName == plain(other)
     }
 
+    private func tableColumn(for column: Int) -> ColumnInfo? { tableColumns.first { $0.name == targets[column] } }
+
     /// What the empty fields of a column can be stored as, none when it has
     /// no empty field or goes nowhere.
     func emptyFieldChoices(for column: Int) -> [CSVImporter.EmptyFieldValue] {
-        guard targets[column] != nil, let fields = file?.emptyFields(in: column, hasHeader: hasHeader), !fields.isEmpty
+        guard let target = tableColumn(for: column), let fields = file?.emptyFields(in: column, hasHeader: hasHeader),
+              !fields.isEmpty
         else { return [] }
+        guard ColumnText.takesEmptyText(target.declaredType) else { return [.null] }
         return fields == [.bare, .quoted] ? [.asWritten, .null, .text] : [.null, .text]
     }
 
     func emptyFieldValue(for column: Int) -> CSVImporter.EmptyFieldValue {
         if let chosen = chosenEmptyFields[column] { return chosen }
-        guard let file, let target = tableColumns.first(where: { $0.name == targets[column] }) else { return .null }
+        guard let file, let target = tableColumn(for: column) else { return .null }
         return .fitting(target, for: file.emptyFields(in: column, hasHeader: hasHeader))
     }
 
@@ -243,7 +256,7 @@ final class ImportCSVModel {
 
     var mapping: [CSVImporter.ColumnMapping] {
         targets.indices.compactMap { index in
-            tableColumns.first { $0.name == targets[index] }.map {
+            tableColumn(for: index).map {
                 .init(
                     csvIndex: index, tableColumn: $0.name, catalogType: $0.declaredType,
                     emptyFields: emptyFieldValue(for: index)
@@ -334,14 +347,27 @@ final class ImportCSVModel {
             )
             notes.append(Note(text: Self.join(what, short, next, bundle: bundle), isBlocking: false))
         }
-        let left = targets.indices.filter { !definedColumns.isEmpty && targets[$0] == nil }.map { "“\(sourceColumns[$0])”" }
+        guard !definedColumns.isEmpty else { return notes }
+        let left = targets.indices.filter { targets[$0] == nil }
         if !left.isEmpty {
-            let names = left.prefix(10).joined(separator: ", ") + (left.count > 10 ? ", …" : "")
             notes.append(Note(text: String(
-                localized: "Not imported from the file: \(names). To import a column, choose where it goes.", bundle: bundle
+                localized: "Not imported from the file: \(names(of: left)). To import a column, choose where it goes.", bundle: bundle
+            ), isBlocking: false))
+        }
+        let untyped = targets.indices.filter { index in
+            targets[index] != nil && !definedColumns.contains { $0.name == targets[index] }
+        }
+        if !untyped.isEmpty {
+            notes.append(Note(text: String(
+                localized: "Stored as text, numbers too, since the table defines no type for them: \(names(of: untyped)).", bundle: bundle
             ), isBlocking: false))
         }
         return notes
+    }
+
+    private func names(of columns: [Int]) -> String {
+        let names = sourceColumns
+        return columns.prefix(10).map { "“\(names[$0])”" }.joined(separator: ", ") + (columns.count > 10 ? ", …" : "")
     }
 
     private static func join(_ what: String, _ odd: CSVFile.OddRecords, _ next: String, bundle: Bundle) -> String {
@@ -359,6 +385,11 @@ final class ImportCSVModel {
             )
         case .notInChosenEncoding(let line):
             String(localized: "Line \(line) cannot be read with this encoding. Choose another one.", bundle: bundle)
+        case .rowTooLong(let line):
+            String(
+                localized: "The row that starts on line \(line) is longer than 256 MB, so a quote probably opens there and is never closed. Correct the line and choose the file again.",
+                bundle: bundle
+            )
         case .unreadable(let reason):
             String(localized: "The file could not be read: \(reason)", bundle: bundle)
         }

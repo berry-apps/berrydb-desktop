@@ -57,12 +57,11 @@ public enum CSVImporter {
         /// (https://www.postgresql.org/docs/current/sql-copy.html).
         case asWritten
 
-        /// The one that fits `column` when the file has `fields` there. Only
-        /// a column of characters has an empty text, and one without NULL
-        /// takes nothing else.
+        /// The one that fits `column` when the file has `fields` there. A
+        /// column that takes an empty text and no NULL takes nothing else.
         public static func fitting(_ column: ColumnInfo, for fields: CSVFile.EmptyFields) -> EmptyFieldValue {
-            guard ColumnText.holdsCharacters(column.declaredType) else { return .null }
-            guard column.isNullable else { return .text }
+            guard ColumnText.takesEmptyText(column.declaredType) else { return .null }
+            if !column.isNullable || fields == .quoted { return .text }
             return fields.contains(.quoted) ? .asWritten : .null
         }
     }

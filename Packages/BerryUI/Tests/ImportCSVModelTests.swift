@@ -217,6 +217,18 @@ struct ImportCSVModelTests {
         try await open("first name,first_name\n1,2\n", into: [column("first_name"), column("firstName")]) { model in
             #expect(model.targets == ["firstName", "first_name"])
         }
+        // PostgreSQL has room for both.
+        try await open("name,Name\n1,2\n", into: [column("Name"), column("name")]) { model in
+            #expect(model.targets == ["name", "Name"])
+        }
+    }
+
+    @Test func aColumnWithoutANameIsCalledByItsPlace() async throws {
+        let key = ColumnInfo(name: "id", declaredType: "String (S)", isNullable: false, defaultValue: nil, isPrimaryKey: true)
+        try await open("id, \n1,2\n", into: [key], on: .dynamodb) { model in
+            #expect(model.sourceColumns == ["id", L("Column \(2)")])
+            #expect(model.targets == ["id", nil])
+        }
     }
 
     @Test func withoutAMatchNothingCanBeImported() async throws {
@@ -245,7 +257,10 @@ struct ImportCSVModelTests {
         let key = ColumnInfo(name: "orderId", declaredType: "String (S)", isNullable: false, defaultValue: nil, isPrimaryKey: true)
         try await open("Order ID,note\n1,x\n", into: [key], on: .dynamodb) { model in
             #expect(model.targets == ["orderId", "note"])
-            #expect(model.notes() == [])
+            let notes = try model.notes(bundle: english())
+            #expect(notes == [.init(
+                text: "Stored as text, numbers too, since the table defines no type for them: “note”.", isBlocking: false
+            )])
             model.hasHeader = false
             #expect(model.targets == [nil, nil])
         }
@@ -281,7 +296,7 @@ struct ImportCSVModelTests {
         try await open("n,a,b,c\n,,,x\n1,\"\",\"\",\\N\n2\n", into: table) { model in
             #expect(model.nullMarker == "\\N")
             #expect(model.previewRows == [[nil, nil, "", "x"], ["1", "", "", nil], ["2", nil, "", nil]])
-            #expect(model.emptyFieldChoices(for: 0) == [.null, .text])
+            #expect(model.emptyFieldChoices(for: 0) == [.null])
             #expect(model.emptyFieldChoices(for: 1) == [.asWritten, .null, .text])
             #expect(model.emptyFieldChoices(for: 3) == [.null, .text])
             model.choose(emptyFields: .null, for: 1)
@@ -289,6 +304,17 @@ struct ImportCSVModelTests {
             #expect(model.previewRows == [[nil, nil, "", "x"], ["1", nil, "", "\\N"], ["2", nil, "", nil]])
             model.choose(target: nil, for: 0)
             #expect(model.emptyFieldChoices(for: 0) == [])
+        }
+    }
+
+    /// SQL Server stores an empty text as 0 in a column of numbers.
+    @Test func anEmptyTextDoesNotFollowToAColumnOfNumbers() async throws {
+        try await open("a\n\"\"\n", into: [column("a"), column("n", "integer")]) { model in
+            #expect(model.emptyFieldValue(for: 0) == .text)
+            model.choose(emptyFields: .text, for: 0)
+            model.choose(target: "n", for: 0)
+            #expect(model.emptyFieldValue(for: 0) == .null)
+            #expect(model.previewRows == [[nil]])
         }
     }
 
@@ -336,6 +362,8 @@ struct ImportCSVModelTests {
             "Line %lld holds fewer values (%lld) than the first line (%lld).",
             "The missing values count as empty fields. If that is not right, correct the file and choose it again.",
             "Not imported from the file: %@. To import a column, choose where it goes.", "%lld of %lld rows",
+            "Stored as text, numbers too, since the table defines no type for them: %@.",
+            "The row that starts on line %lld is longer than 256 MB, so a quote probably opens there and is never closed. Correct the line and choose the file again.",
             "Empty text", #"NULL, "" as empty text"#, "Empty fields", "In the file", "In the table", "(do not import)", "More options", "Text for NULL", "None",
             "A field with exactly this text is imported as NULL.", "Choose a file and a target table to map their columns",
             "Import cancelled. Nothing was imported.",

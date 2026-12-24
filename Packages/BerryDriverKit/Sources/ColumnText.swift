@@ -50,16 +50,22 @@ public struct ColumnText: Sendable {
         }
     }
 
-    /// Whether a column of the catalog's `catalogType` holds characters, so
-    /// that an empty text is a value of its own in it. A column of SQLite
-    /// without a type takes any value.
-    public static func holdsCharacters(_ catalogType: String) -> Bool {
-        switch ReadValueExactness.typeName(catalogType).split(separator: " ").first ?? "" {
-        case "char", "character", "bpchar", "varchar", "nchar", "nvarchar", "text", "tinytext", "mediumtext", "longtext",
-             "ntext", "citext", "clob", "string", "":
-            true
+    /// Whether an empty text can be a value of a column of the catalog's
+    /// `catalogType`. Elsewhere a server refuses it, or stores what nobody
+    /// wrote: SQL Server has 0 and 1900-01-01 for it. A type with a name that
+    /// is not known here can be one of characters.
+    public static func takesEmptyText(_ catalogType: String) -> Bool {
+        switch kind(of: catalogType) {
+        case .binary, .integer, .number, .unconvertedNumber: return false
+        case .text, .unknown: break
+        }
+        let name = ReadValueExactness.typeName(catalogType)
+        switch name.split(separator: " ").first ?? "" {
+        case "date", "time", "timetz", "datetime", "datetime2", "smalldatetime", "datetimeoffset", "timestamp", "timestamptz",
+             "interval", "bit", "bool", "boolean", "uuid", "uniqueidentifier", "json", "jsonb", "enum":
+            return false
         default:
-            false
+            return !name.hasSuffix("[]")
         }
     }
 

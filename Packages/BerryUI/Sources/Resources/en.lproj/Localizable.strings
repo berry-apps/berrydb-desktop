@@ -391,6 +391,8 @@
 "%lld of %lld rows" = "%lld of %lld rows";
 "Choose a file and a target table to map their columns" = "Choose a file and a target table to map their columns";
 "Not imported from the file: %@. To import a column, choose where it goes." = "Not imported from the file: %@. To import a column, choose where it goes.";
+"Stored as text, numbers too, since the table defines no type for them: %@." = "Stored as text, numbers too, since the table defines no type for them: %@.";
+"The row that starts on line %lld is longer than 256 MB, so a quote probably opens there and is never closed. Correct the line and choose the file again." = "The row that starts on line %lld is longer than 256 MB, so a quote probably opens there and is never closed. Correct the line and choose the file again.";
 "The missing values count as empty fields. If that is not right, correct the file and choose it again." = "The missing values count as empty fields. If that is not right, correct the file and choose it again.";
 "Line %lld cannot be read with this encoding. Choose another one." = "Line %lld cannot be read with this encoding. Choose another one.";
 "Import stopped." = "Import stopped.";

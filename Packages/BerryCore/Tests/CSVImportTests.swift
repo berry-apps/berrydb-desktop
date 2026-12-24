@@ -389,6 +389,11 @@ struct CSVImportTests {
         #expect(fitting("varchar(20)", .bare) == .null)
         #expect(fitting("character varying(20)", [.bare, .quoted]) == .asWritten)
         #expect(fitting("nvarchar(max)", nullable: false, .bare) == .text)
+        #expect(fitting("text", .quoted) == .text)
+        // A type this app does not know can be one of characters, and the
+        // value it had before an export must not become NULL.
+        #expect(fitting("email_address", .quoted) == .text)
+        #expect(fitting("set('x','y')", [.bare, .quoted]) == .asWritten)
     }
 
     /// A field ending in `\` must not swallow the closing quote of its
