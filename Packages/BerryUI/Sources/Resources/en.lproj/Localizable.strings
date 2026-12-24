@@ -791,12 +791,13 @@
 "Data Type" = "Data Type";
 "Copy options" = "Copy options";
 "The connection to the server was lost. Connect again to go on." = "The connection to the server was lost. Connect again to go on.";
-"Line %lld, column %lld" = "Line %lld, column %lld";
-"BerryDB added %@ after this word. To send the statement as you wrote it, choose No limit." = "BerryDB added %@ after this word. To send the statement as you wrote it, choose No limit.";
+"Line %@, column %@" = "Line %@, column %@";
+"The server stopped after this word, so something may be missing here. BerryDB added %@ at the end; choose No limit to send only what you wrote." = "The server stopped after this word, so something may be missing here. BerryDB added %@ at the end; choose No limit to send only what you wrote.";
+"The line is counted in the text as it was run." = "The line is counted in the text as it was run.";
 "Severity" = "Severity";
-"%@, line %lld" = "%@, line %lld";
+"%@, line %@" = "%@, line %@";
 "Procedure" = "Procedure";
-"Line %lld" = "Line %lld";
+"Line %@" = "Line %@";
 "Copy Error and Statement" = "Copy Error and Statement";
 
 /* Working block action status + detail */

@@ -44,11 +44,11 @@ public struct EditorResult: Identifiable {
     var offersSaveForReplay: Bool { origin == .run && buffer.stats != nil }
 
     /// The start of the statement on one line, for the run log and the error
-    /// panel, without the comments before it, which can be the same for many
-    /// statements. A plan is always named as one, also where the text that
+    /// panel, without its passwords and the comments before it, which can be
+    /// the same for many statements. A plan is always named as one, also where the text that
     /// was sent is the statement itself, which would read as if it had run.
     func label(driver: DriverID?) -> String {
-        let start = String(sql.prefix(2_000))
+        let start = SQLSecretRedactor.redact(String(sql.prefix(2_000)), driver: driver)
         let first = SQLLexer.lex(start, driver: driver).statements.first?.tokens.first?.range.lowerBound
         let line = start[(first ?? start.startIndex)...].split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return origin == .plan && !line.lowercased().hasPrefix("explain") ? "EXPLAIN " + line : line
@@ -83,6 +83,8 @@ public final class EditorDocument: Identifiable {
     private(set) var notRunCount = 0
     /// The line the last run failed on, as it was when the run began.
     private(set) var failurePlace: ErrorExcerpt?
+    /// The text it was found in.
+    @ObservationIgnored private(set) var failedText: String?
     /// What is open in the results pane.
     var pane = ResultPaneState()
     /// Whether what runs is a plan, which is usually made on another
@@ -389,7 +391,10 @@ public final class EditorDocument: Identifiable {
     }
 
     /// Names the tab, which need not be the one in front.
-    func announcement(of failure: QueryFailure) -> String { "\(failure.name), \(title): \(failure.message.prefix(200))" }
+    func announcement(of failure: QueryFailure) -> String {
+        let place = failurePlace.map { ". " + $0.place } ?? ""
+        return "\(failure.name), \(title): \(failure.message.prefix(200))\(place)"
+    }
 
     private func refusedLine(of refusal: any Error) -> String {
         let lines = text.components(separatedBy: "\n")
@@ -435,6 +440,7 @@ public final class EditorDocument: Identifiable {
         results = []
         notRunCount = 0
         failurePlace = nil
+        failedText = nil
     }
 
     /// Finds the line of the failure, if `statement` failed. Once, since it
@@ -443,6 +449,7 @@ public final class EditorDocument: Identifiable {
         failurePlace = failedResult?.failure.flatMap {
             ErrorExcerpt($0, of: statement, sent: sent, in: script.text, driver: session.config.driver)
         }
+        failedText = failurePlace.map { _ in script.text }
     }
 
     private func runStatements(

@@ -536,12 +536,9 @@ struct EditorTabView: View {
                     } else {
                         QueryErrorView(
                             failure: failure, place: document.failurePlace,
-                            notes: document.failureNotes(driver: session?.config.driver)
-                        ) {
-                            failure.text(
-                                place: document.failurePlace, withStatement: failed.sql, driver: session?.config.driver, engine: session?.driverDisplayName
-                            )
-                        }
+                            notes: document.failureNotes(driver: session?.config.driver),
+                            statement: (failed.sql, session?.config.driver, session?.driverDisplayName)
+                        )
                     }
                 }
                 .id(failed.id)

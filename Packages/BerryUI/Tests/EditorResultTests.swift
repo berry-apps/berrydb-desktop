@@ -100,7 +100,8 @@ struct FailedStatementTests {
         #expect(document.resultSets.isEmpty)
         #expect(document.failureNotes(driver: .sqlite).isEmpty)
         // It can stand behind another tab.
-        #expect(document.announcement(of: QueryFailure(message: String(repeating: "x", count: 900))) == "Error, One: " + String(repeating: "x", count: 200))
+        let start = String(repeating: "x", count: 200)
+        #expect(document.announcement(of: QueryFailure(message: start + start)) == "Error, One: \(start). Line 1, column 15")
     }
 
     /// The results before it stay, and what is open afterwards is up to the
@@ -183,10 +184,10 @@ struct FailedStatementTests {
             \(L("Constraint")): orders_pkey
             \(L("Code")): 23505
             """
-        #expect(failure.text(withMore: false) == shown)
-        #expect(failure.text(withMore: true) == shown + "\n\(L("Context")): "
+        #expect(QueryErrorView(failure: failure).text(withMore: false) == shown)
+        #expect(QueryErrorView(failure: failure).text(withMore: true) == shown + "\n\(L("Context")): "
             + "SQL statement \"CREATE ROLE bob PASSWORD '\(SQLSecretRedactor.mask)'\"\nPL/pgSQL function f()")
-        let copied = failure.text(withStatement: sql, driver: .postgres, engine: "PostgreSQL")
+        let copied = QueryErrorView(failure: failure, statement: (sql, .postgres, "PostgreSQL")).textWithStatement ?? ""
         #expect(copied.hasPrefix("PostgreSQL\n\nALTER ROLE ann PASSWORD "))
         #expect(copied.contains("orders_pkey") && copied.contains("PL/pgSQL"))
         #expect(!copied.contains("hunter2"))
@@ -198,7 +199,7 @@ struct FailedStatementTests {
         var fields = ServerErrorFields()
         fields.code = "ValidationException"
         let failure = QueryFailure(DriverError.queryFailed(message: "ValidationException: Unexpected token", code: 400, fields: fields))
-        #expect(failure.text(withMore: true) == "Unexpected token\n\(L("Code")): ValidationException")
+        #expect(QueryErrorView(failure: failure).text(withMore: true) == "Unexpected token\n\(L("Code")): ValidationException")
     }
 
     @Test func theGradeOfSQLServerIsBehindMore() {
@@ -206,8 +207,10 @@ struct FailedStatementTests {
         (fields.severity, fields.state, fields.procedure, fields.procedureLine) = (16, 1, "dbo.add_order", 4)
         let failure = QueryFailure(DriverError.queryFailed(message: "m", code: 50000, fields: fields))
         #expect(failure.parts.map { $0.label } == [L("Procedure"), L("Code")])
-        #expect(failure.text(withMore: true) == "m\n\(L("Procedure")): \(L("\("dbo.add_order"), line \(4)"))\n\(L("Code")): 50000"
-            + "\n\(L("Severity")): 16\n\(L("State")): 1")
+        let expected = [
+            "m", "\(L("Procedure")): dbo.add_order, line 4", "\(L("Code")): 50000", "\(L("Severity")): 16", "\(L("State")): 1",
+        ]
+        #expect(QueryErrorView(failure: failure).text(withMore: true) == expected.joined(separator: "\n"))
     }
 
     /// In a statement a function ran, whatever the part that quotes it and
@@ -221,10 +224,18 @@ struct FailedStatementTests {
         (fields.detail, fields.hint, fields.context, fields.internalQuery) = (quoted, quoted, quoted, quoted)
         let failure = QueryFailure(DriverError.queryFailed(message: quoted, code: nil, fields: fields))
             .masked(in: "SELECT add_login('bob')", driver: .postgres)
-        let text = failure.text(withMore: true)
+        let text = QueryErrorView(failure: failure).text(withMore: true)
         #expect(!text.contains("x9"))
         #expect(text.components(separatedBy: SQLSecretRedactor.mask).count == 6)
         #expect(text.contains("bob"))
+    }
+
+    /// Without the word that makes it a password, which another part has.
+    @Test func aPasswordFromAFunctionIsMaskedInTheMessage() {
+        var fields = ServerErrorFields()
+        fields.internalQuery = "CREATE ROLE bob PASSWORD 'x9'"
+        let failure = QueryFailure(DriverError.queryFailed(message: "near 'x9'", code: nil, fields: fields))
+        #expect(failure.masked(in: "SELECT add_login('bob')", driver: .postgres).message == "near '\(SQLSecretRedactor.mask)'")
     }
 
     @Test func aGeneralCodeOfSQLiteIsLeftOut() async throws {
@@ -248,7 +259,9 @@ struct FailedStatementTests {
         ("SELECT 1; SELECT 2;\n\n-- one\nSELECT id\n  FROM t x WHERE x.nmae = 1; SELECT 3", ["5:18", "x.nmae"]),
         ("SELECT * FROM custmers", ["1:15", "custmers"]),
         ("INSERT INTO t (id, nmae) VALUES (1, 2)", ["1:20", "nmae"]),
-        ("UPDATE t SET \"nmae\" = 2", ["1:14", "\"nmae\""]),
+        // SQLite names no place, as for a column missing in a view.
+        ("UPDATE t SET \"nmae\" = 2", []),
+        ("CREATE TABLE u (email); CREATE VIEW list AS SELECT email FROM u; DROP TABLE u; CREATE TABLE u (id); SELECT email FROM list", []),
         // Named twice, so the server's name does not tell which.
         ("SELECT * FROM custmers JOIN main.t ON 1 UNION SELECT * FROM custmers", []),
         ("INSERT INTO t VALUES (1), (1)", []),
@@ -304,15 +317,91 @@ struct FailedStatementTests {
             let statement = try #require(try StatementSplitter.split(sql, driver: .postgres).first)
             return try #require(ErrorExcerpt(failure, of: statement, sent: statement.sql, in: sql, driver: .postgres))
         }
-        let place = L("Line \(2), column \(7)")
-        #expect(try excerpt("SELECT\n\ta,\t+ nmae,\tb", at: 14).text == "\(place)\na, + nmae, b\n     ^^^^")
-        let long = try excerpt("SELECT '" + String(repeating: "x", count: 50_000) + "', nmae, '" + String(repeating: "y", count: 50_000) + "'", at: 50_012)
-        #expect(long.column == 50_012)
+        #expect(try excerpt("SELECT\n\ta,\t+ nmae,\tb", at: 14).text == "a, + nmae, b\n     ^^^^\nLine 2, column 7")
+        let filler = String(repeating: "x", count: 50_000)
+        let long = try excerpt("SELECT '\(filler)', nmae, '\(filler)'", at: 50_012)
+        #expect(long.place == "Line 1, column 50012")
         #expect(long.marked == "nmae")
         #expect((long.before.count, long.after.count) == (61, 61))
         #expect(long.before.hasPrefix("…") && long.after.hasSuffix("…"))
-        #expect(try excerpt("ALTER ROLE ann PASWORD x PASSWORD 'hunter2'", at: 16).text == L("Line \(1), column \(16)"))
+        #expect(try excerpt("ALTER ROLE ann PASWORD x PASSWORD 'hunter2'", at: 16).text == "Line 1, column 16")
         #expect(try excerpt("SELECT 'a\nb", at: 8).marked == "'a")
+    }
+
+    /// A line can hold a part of another statement.
+    @Test(arguments: [
+        ("SELCT 1; ALTER ROLE ann PASSWORD 'hunter2'", false), ("ALTER ROLE ann PASSWORD 'hunter2'; SELCT 1", false),
+        ("ALTER ROLE ann PASSWORD\n'hunter2'; SELCT 1", false), ("ALTER ROLE ann PASSWORD 'hunter2';\nSELCT 1", true),
+    ])
+    func aLineWithThePasswordOfANeighbourIsNotShown(script: String, isShown: Bool) throws {
+        let statement = try #require(try StatementSplitter.split(script, driver: .postgres).first { $0.sql.hasPrefix("SELCT") })
+        var fields = ServerErrorFields()
+        fields.place = .scalar(1)
+        let failure = QueryFailure(DriverError.queryFailed(message: "m", code: nil, fields: fields))
+        let excerpt = try #require(ErrorExcerpt(failure, of: statement, sent: statement.sql, in: script, driver: .postgres))
+        #expect(excerpt.hasLine == isShown && excerpt.marked == (isShown ? "SELCT" : ""))
+        #expect(!excerpt.text.contains("hunter2"))
+    }
+
+    @Test func theNoteOfAStatementHasNoPassword() async throws {
+        let document = EditorDocument(title: "Role")
+        await run("SELECT 1; ALTER ROLE ann PASSWORD 'hunter2'", in: document, on: try await sqlite())
+        #expect(document.failureNotes(driver: .sqlite) == ["Statement 2 of 2: ALTER ROLE ann PASSWORD '\(SQLSecretRedactor.mask)'"])
+    }
+
+    @Test func anEditedTextIsNamed() async throws {
+        let document = EditorDocument(title: "Edited")
+        await run("SELECT * FROM custmers", in: document, on: try await sqlite())
+        #expect(document.failureNotes(driver: .sqlite).isEmpty)
+        document.text = "\n" + document.text
+        #expect(document.failureNotes(driver: .sqlite) == [L("The line is counted in the text as it was run.")])
+    }
+
+    /// Everything on the panel, in its order, is in both copies.
+    @Test func aCopyHoldsAllThatIsShown() async throws {
+        let document = EditorDocument(title: "Copy")
+        await run("SELECT 1; SELECT * FROM custmers; SELECT 2", in: document, on: try await sqlite())
+        var fields = ServerErrorFields()
+        (fields.detail, fields.context) = ("d", "c")
+        let view = QueryErrorView(
+            failure: QueryFailure(DriverError.queryFailed(message: "m", code: nil, fields: fields)), place: document.failurePlace, title: "t",
+            notes: document.failureNotes(driver: .sqlite), statement: ("SELECT 1", .sqlite, "SQLite")
+        )
+        let place = "SELECT 1; SELECT * FROM custmers; SELECT 2\n                        ^^^^^^^^\nLine 1, column 25"
+        let end = "Statement 2 of 3\n1 statement was not run."
+        #expect(view.text(withMore: false) == "t\nm\n\(place)\nDetail: d\n\(end)")
+        #expect(view.textWithStatement == "SQLite\n\nSELECT 1\n\nt\nm\n\(place)\nDetail: d\nContext: c\n\(end)")
+    }
+
+    /// Thousands of characters, first without a space to break at.
+    private func longDetail() -> ServerErrorFields {
+        let unbroken = String(repeating: "abcdefghij", count: 600), words = String(repeating: "words of it ", count: 300)
+        var fields = ServerErrorFields()
+        (fields.code, fields.detail) = ("23505", "Key (note)=(\(unbroken)) already exists. \(words)")
+        return fields
+    }
+
+    private func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+
+    /// It scrolls, can be selected, and leaves the buttons in the pane.
+    @Test func aLongDetailStaysInThePane() async throws {
+        let failure = QueryFailure(DriverError.queryFailed(message: "duplicate key", code: nil, fields: longDetail()))
+        let pane = CGSize(width: 480, height: 200)
+        _ = try await ViewSnapshot.picture(of: QueryErrorView(failure: failure, statement: ("SELECT 1", nil, nil)), size: pane) { view in
+            let scroll = try #require(views(in: view).lazy.compactMap { $0 as? NSScrollView }.first)
+            let content = try #require(scroll.documentView)
+            #expect(content.frame.width <= pane.width && content.frame.height > 10 * pane.height, "\(content.frame)")
+            let shown = views(in: content).filter { !$0.frame.isEmpty }
+            let right = shown.map { $0.convert($0.bounds, to: content).maxX }.max() ?? 0
+            #expect(right <= pane.width, "\(right)")
+            // Seen on macOS 27: a text that can be selected has a view that
+            // takes the keyboard.
+            if #available(macOS 26, *) {
+                #expect(shown.contains { $0.acceptsFirstResponder && $0.frame.height > 10 * pane.height })
+            }
+            content.scroll(NSPoint(x: 0, y: content.bounds.maxY))
+            #expect(scroll.documentVisibleRect.maxY > content.bounds.maxY - 1)
+        }
     }
 
     @Test func aLostConnectionIsNoErrorOfTheStatement() async throws {
@@ -323,7 +412,7 @@ struct FailedStatementTests {
         #expect(failure.isConnectionLost)
         #expect(failure.parts.isEmpty)
         #expect(document.announcement(of: failure) == "\(L("Connection lost")), Lost: closed")
-        #expect(failure.text(withMore: true) == L("The connection to the server was lost. Connect again to go on.") + "\nclosed")
+        #expect(QueryErrorView(failure: failure).text(withMore: true) == L("The connection to the server was lost. Connect again to go on.") + "\nclosed")
     }
 
     @Test func aStoppedStatementHasNoErrorTab() async throws {
@@ -371,8 +460,8 @@ struct FailedStatementTests {
             "Connection lost", "Detail", "Hint",
             "Table", "Column", "Constraint", "Data Type", "Code", "More", "Context", "Internal Query", "Copy Error", "Copy Message",
             "Copy Error and Statement", "Copy options", "The connection to the server was lost. Connect again to go on.",
-            "Line %lld, column %lld", "Line %lld", "Procedure", "%@, line %lld", "Severity", "State",
-            "BerryDB added %@ after this word. To send the statement as you wrote it, choose No limit.",
+            "Line %@, column %@", "Line %@", "Procedure", "%@, line %@", "Severity", "State", "The line is counted in the text as it was run.",
+            "The server stopped after this word, so something may be missing here. BerryDB added %@ at the end; choose No limit to send only what you wrote.",
         ] {
             #expect(strings[key] != nil, "\(key)")
         }
@@ -404,12 +493,14 @@ struct FailedStatementTests {
         try await picture("single", document, on: session, looks: ViewSnapshot.Look.allCases)
         await run("SELECT * FROM customers WHERE", in: document, on: session)
         try await picture("unfinished", document, on: session, looks: ViewSnapshot.Look.allCases)
-        await run("SELECT 'Đặng Thị Hằng', '" + String(repeating: "Hà Nội, ", count: 900) + "' AS city, x.nmae, 1, 2, 3 FROM sqlite_master x "
-            + String(repeating: "JOIN sqlite_master USING (name) ", count: 40), in: document, on: session)
+        let cities = String(repeating: "Hà Nội, ", count: 900), joins = String(repeating: "JOIN sqlite_master USING (name) ", count: 40)
+        await run("SELECT 'Đặng Thị Hằng', '\(cities)' AS city, x.nmae, 1, 2, 3 FROM sqlite_master x \(joins)", in: document, on: session)
         try await picture("long-line", document, on: session)
         await run("SELECT * FROM custmers", in: document, on: session)
         // The smallest pane.
         try await picture("small", document, on: session, height: 240)
+        document.text += " -- edited"
+        try await picture("edited", document, on: session, looks: ViewSnapshot.Look.allCases)
 
         await run("""
             SELECT 1 AS id;
@@ -453,6 +544,7 @@ struct FailedStatementTests {
         var column = ServerErrorFields()
         column.code = "42703"
         column.hint = "Perhaps you meant to reference the column \"customers.name\"."
+        column.place = .scalar(8)
         var inFunction = ServerErrorFields()
         inFunction.code = "22012"
         inFunction.context = "PL/pgSQL function share(integer) line 3 at RETURN"
@@ -467,6 +559,7 @@ struct FailedStatementTests {
             ("in-function", .queryFailed(message: "division by zero", code: nil, fields: inFunction)),
             ("server-line", .queryFailed(message: "Divide by zero error encountered.", code: 8134, fields: graded)),
             ("lost", .connectionLost("PostgreSQL client error: serverClosedConnection")),
+            ("long-detail", .queryFailed(message: "duplicate key value violates unique constraint \"notes_key\"", code: nil, fields: longDetail())),
         ] {
             let connection = RecordedConnection(matching: .contains, replies: [.fails("SELECT", with: error)])
             await run("SELECT 1", in: document, on: self.session(on: connection))
@@ -476,7 +569,7 @@ struct FailedStatementTests {
             "error-more", size: CGSize(width: 700, height: 200),
             QueryErrorView(
                 failure: QueryFailure(DriverError.queryFailed(message: "division by zero", code: nil, fields: inFunction)),
-                textWithStatement: { "" }, showsMore: true
+                statement: ("", nil, nil), showsMore: true
             )
         )
 

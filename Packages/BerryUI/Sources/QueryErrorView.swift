@@ -12,8 +12,8 @@ struct QueryErrorView: View {
     var title: String?
     /// Where in the run it happened, below it, each on one line.
     var notes: [String] = []
-    /// The error together with its statement, for somebody else to look at.
-    var textWithStatement: (() -> String)?
+    /// Copied with the error, for somebody else to look at.
+    var statement: (sql: String, driver: DriverID?, engine: String?)?
     @State var showsMore = false
 
     /// A server can send back a statement of megabytes, which would take
@@ -29,35 +29,59 @@ struct QueryErrorView: View {
         )
     }
 
+    /// What is shown, from top to bottom. A copy is made of the same.
+    enum Row {
+        case title(String), advice(String), message(String), place(ErrorExcerpt), parts([QueryFailure.Part])
+        case more([QueryFailure.Part]), note(String)
+
+        var text: String {
+            switch self {
+            case .title(let text), .advice(let text), .message(let text), .note(let text): text
+            case .place(let excerpt): excerpt.text
+            case .parts(let parts), .more(let parts): parts.map { "\($0.label): \($0.value)" }.joined(separator: "\n")
+            }
+        }
+    }
+
+    var rows: [Row] {
+        var rows: [Row] = []
+        if let title { rows.append(.title(title)) }
+        if let advice = failure.advice { rows.append(.advice(advice)) }
+        rows.append(.message(failure.message))
+        if let place { rows.append(.place(place)) }
+        if !failure.parts.isEmpty { rows.append(.parts(failure.parts)) }
+        if !failure.moreParts.isEmpty { rows.append(.more(failure.moreParts)) }
+        for note in notes { rows.append(.note(note)) }
+        return rows
+    }
+
+    func text(withMore: Bool) -> String {
+        rows.filter { if case .more = $0 { withMore } else { true } }.map(\.text).joined(separator: "\n")
+    }
+
+    /// Every part, with the statement and its engine.
+    var textWithStatement: String? {
+        guard let statement else { return nil }
+        let sql = SQLSecretRedactor.redact(statement.sql, driver: statement.driver)
+        return [statement.engine, sql, text(withMore: true)].compactMap(\.self).joined(separator: "\n\n")
+    }
+
     var body: some View {
-        let shown = Self.shown(of: failure.message)
         ScrollView {
             HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.sm) {
                 Image(systemName: "xmark.octagon.fill")
                     .foregroundStyle(.red)
                     .accessibilityLabel(failure.name)
                 VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
-                    if let title { Text(verbatim: title).font(.headline) }
-                    if let advice = failure.advice { Text(verbatim: advice) }
-                    Text(verbatim: shown.text).foregroundStyle(failure.isConnectionLost ? .secondary : .primary)
-                    if let cut = shown.cut { Text(verbatim: cut).foregroundStyle(.secondary) }
-                    if let place { ErrorExcerptView(excerpt: place) }
-                    rows(failure.parts)
-                    if !failure.moreParts.isEmpty {
-                        DisclosureGroup(L("More"), isExpanded: $showsMore) {
-                            rows(failure.moreParts).frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    ForEach(notes, id: \.self) {
-                        Text(verbatim: $0).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                    }
+                    let shown = rows
+                    ForEach(shown.indices, id: \.self) { view(of: shown[$0]) }
                 }
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                CopyButton(text: errorText, help: L("Copy error"), title: L("Copy"))
+                CopyButton(text: text(withMore: showsMore), help: L("Copy error"), title: L("Copy"))
                     .accessibilityLabel(L("Copy error"))
-                if textWithStatement != nil {
+                if statement != nil {
                     Menu { copyCommands } label: { Image(systemName: "ellipsis.circle").font(.system(size: 11)) }
                         .menuStyle(.button)
                         .buttonStyle(.plain)
@@ -75,34 +99,48 @@ struct QueryErrorView: View {
         .contextMenu { copyCommands }
     }
 
-    private var errorText: String { failure.text(place: place, withMore: showsMore) }
-
     @ViewBuilder
-    private var copyCommands: some View {
-        Button(L("Copy Error")) { GridCopy.write(errorText, formulaProtected: false) }
-        if place != nil || !failure.parts.isEmpty {
-            Button(L("Copy Message")) { GridCopy.write(failure.message, formulaProtected: false) }
-        }
-        if let textWithStatement {
-            Button(L("Copy Error and Statement")) { GridCopy.write(textWithStatement(), formulaProtected: false) }
+    private func view(of row: Row) -> some View {
+        switch row {
+        case .title(let title): Text(verbatim: title).font(.headline)
+        case .advice(let advice): Text(verbatim: advice)
+        case .message(let message):
+            let shown = Self.shown(of: message)
+            Text(verbatim: shown.text).foregroundStyle(failure.isConnectionLost ? .secondary : .primary)
+            if let cut = shown.cut { Text(verbatim: cut).foregroundStyle(.secondary) }
+        case .place(let excerpt): ErrorExcerptView(excerpt: excerpt)
+        case .parts(let parts): grid(of: parts)
+        case .more(let parts):
+            DisclosureGroup(L("More"), isExpanded: $showsMore) {
+                grid(of: parts).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        case .note(let note): Text(verbatim: note).font(.callout).foregroundStyle(.secondary).lineLimit(1)
         }
     }
 
     @ViewBuilder
-    private func rows(_ parts: [QueryFailure.Part]) -> some View {
-        if !parts.isEmpty {
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: BerryTheme.Space.md, verticalSpacing: BerryTheme.Space.xs) {
-                ForEach(parts, id: \.label) { part in
-                    GridRow {
-                        Text(verbatim: part.label)
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                        let shown = Self.shown(of: part.value)
-                        VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
-                            Text(verbatim: shown.text)
-                                .accessibilityLabel(Text(verbatim: "\(part.label): \(shown.text)"))
-                            if let cut = shown.cut { Text(verbatim: cut).foregroundStyle(.secondary) }
-                        }
+    private var copyCommands: some View {
+        Button(L("Copy Error")) { GridCopy.write(text(withMore: showsMore), formulaProtected: false) }
+        if rows.count > 1 {
+            Button(L("Copy Message")) { GridCopy.write(failure.message, formulaProtected: false) }
+        }
+        if let textWithStatement {
+            Button(L("Copy Error and Statement")) { GridCopy.write(textWithStatement, formulaProtected: false) }
+        }
+    }
+
+    private func grid(of parts: [QueryFailure.Part]) -> some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: BerryTheme.Space.md, verticalSpacing: BerryTheme.Space.xs) {
+            ForEach(parts, id: \.label) { part in
+                GridRow {
+                    Text(verbatim: part.label)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    let shown = Self.shown(of: part.value)
+                    VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
+                        Text(verbatim: shown.text)
+                            .accessibilityLabel(Text(verbatim: "\(part.label): \(shown.text)"))
+                        if let cut = shown.cut { Text(verbatim: cut).foregroundStyle(.secondary) }
                     }
                 }
             }
@@ -131,7 +169,7 @@ extension QueryFailure {
         return Self.filled([
             (L("Detail"), fields?.detail), (L("Hint"), fields?.hint), (L("Table"), fields?.table == nil ? nil : table),
             (L("Column"), fields?.column), (L("Constraint"), fields?.constraint), (L("Data Type"), fields?.dataType),
-            (L("Procedure"), fields?.procedure.map { name in fields?.procedureLine.map { L("\(name), line \($0)") } ?? name }),
+            (L("Procedure"), fields?.procedure.map { name in fields?.procedureLine.map { L("\(name), line \(String($0))") } ?? name }),
             (L("Code"), code),
         ])
     }
@@ -146,17 +184,5 @@ extension QueryFailure {
 
     private static func filled(_ parts: [(String, String?)]) -> [Part] {
         parts.compactMap { label, value in value.map { (label, $0) } }
-    }
-
-    func text(place: ErrorExcerpt? = nil, withMore: Bool) -> String {
-        ([advice, message, place?.text].compactMap(\.self) + (parts + (withMore ? moreParts : [])).map { "\($0.label): \($0.value)" })
-            .joined(separator: "\n")
-    }
-
-    /// Every part, with the statement and its engine, for somebody else.
-    func text(place: ErrorExcerpt? = nil, withStatement sql: String, driver: DriverID?, engine: String?) -> String {
-        [
-            engine, SQLSecretRedactor.redact(sql, driver: driver), text(place: place, withMore: true),
-        ].compactMap(\.self).joined(separator: "\n\n")
     }
 }

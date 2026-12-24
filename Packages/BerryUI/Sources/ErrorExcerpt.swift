@@ -3,7 +3,8 @@ import BerryDriverKit
 import SwiftUI
 
 /// The line of the editor a statement failed on, with the word its server
-/// stopped at. The words are empty when the statement holds a password.
+/// stopped at. The words are empty when the statement or the line holds a
+/// password.
 struct ErrorExcerpt: Equatable {
     let line: Int
     /// In characters as the user counts them, from 1. Nil when the server
@@ -35,7 +36,9 @@ struct ErrorExcerpt: Equatable {
         // A string without an end goes on to the end of the statement.
         let rest = whole.substring(with: NSRange(location: start, length: content.upperBound - start))
             .trimmingCharacters(in: .newlines) as NSString
+        // The line can have a part of another statement.
         let isShown = SQLSecretRedactor.redact(statement.sql, driver: driver) == statement.sql
+            && !SQLSecretRedactor.showsPassword(in: content, of: text, driver: driver)
         let length = place.isLine ? 0 : min(place.range.length, rest.length)
         column = place.isLine ? nil : before.count + 1
         let end = before.count > Self.reach ? "…" + before.suffix(Self.reach) : String(before.drop(while: \.isWhitespace))
@@ -52,18 +55,19 @@ struct ErrorExcerpt: Equatable {
     /// A tab is as wide as a space, so that the mark in a copy fits.
     private static func shown(_ text: String) -> String { text.replacingOccurrences(of: "\t", with: " ") }
 
-    var place: String { column.map { L("Line \(line), column \($0)") } ?? L("Line \(line)") }
+    /// As the editor writes its numbers, without a mark between thousands.
+    var place: String { column.map { L("Line \(String(line)), column \(String($0))") } ?? L("Line \(String(line))") }
 
     var hasLine: Bool { !(marked.isEmpty && after.isEmpty) }
 
     var note: String? {
-        addition.map { L("BerryDB added \($0) after this word. To send the statement as you wrote it, choose No limit.") }
+        addition.map { L("The server stopped after this word, so something may be missing here. BerryDB added \($0) at the end; choose No limit to send only what you wrote.") }
     }
 
     /// As it is copied, the word marked below the line.
     var text: String {
         let marks = String(repeating: " ", count: before.count) + String(repeating: "^", count: marked.count)
-        return [place, hasLine ? before + marked + after : nil, marked.isEmpty ? nil : marks, note]
+        return [hasLine ? before + marked + after : nil, marked.isEmpty ? nil : marks, place, note]
             .compactMap(\.self).joined(separator: "\n")
     }
 }
@@ -73,10 +77,11 @@ struct ErrorExcerptView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
+            // First, since the smallest pane has room for little more.
+            if excerpt.hasLine { Text(line).font(.system(.body, design: .monospaced)) }
             Text(verbatim: excerpt.place)
                 .foregroundStyle(.secondary)
                 .accessibilityLabel(Text(verbatim: [excerpt.place, excerpt.marked.isEmpty ? excerpt.after : excerpt.marked].filter { !$0.isEmpty }.joined(separator: ": ")))
-            if excerpt.hasLine { Text(line).font(.system(.body, design: .monospaced)) }
             if let note = excerpt.note { Text(verbatim: note).font(.callout).foregroundStyle(.secondary) }
         }
     }

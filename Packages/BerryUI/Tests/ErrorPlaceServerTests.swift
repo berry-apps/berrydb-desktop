@@ -31,9 +31,12 @@ private struct ErrorOnServer {
         await manager.close(session.id)
         try #require(isDone)
         failure = try #require(document.failedResult?.failure)
-        place = document.failurePlace.map { place in
-            [place.column.map { "\(place.line):\($0)" } ?? "\(place.line)", place.marked] + [place.addition].compactMap(\.self)
-        } ?? []
+        var found: [String] = []
+        if let place = document.failurePlace {
+            found = [place.column.map { "\(place.line):\($0)" } ?? "\(place.line)", place.marked]
+            if let addition = place.addition { found.append(addition) }
+        }
+        place = found
     }
 }
 
@@ -101,6 +104,16 @@ struct MySQLErrorPlaceServerTests {
         let missing = try await error("SELECT 1; SELECT * FROM custmers")
         #expect(missing.place == ["1:25", "custmers"] && missing.failure.code == "1146", "\(missing.place)")
 
+        let made = "berry_made_\(UUID().uuidString.prefix(8))"
+        let inside = try await error("""
+            DELIMITER //
+            CREATE PROCEDURE \(made)() BEGIN SET @s = 'SELECT 1 +'; PREPARE q FROM @s; END//
+            DELIMITER ;
+            CALL \(made)();
+            """)
+        #expect(inside.place.isEmpty && inside.failure.code == "1064", "\(inside.place) \(inside.failure)")
+        _ = try? await error("DROP PROCEDURE \(made); SELECT * FROM custmers")
+
         let duplicate = try await error(table + "INSERT INTO people VALUES (1, 'a'), (1, 'b')")
         #expect(duplicate.place.isEmpty && duplicate.failure.code == "1062" && duplicate.failure.fields?.sqlState == "23000")
     }
@@ -126,6 +139,12 @@ struct SQLServerErrorPlaceServerTests {
         #expect(unfinished.place.prefix(2) == ["1:27", "WHERE"] && unfinished.place.last?.hasPrefix("ORDER BY") == true, "\(unfinished.place)")
         let divided = try await error("SELECT 1;\n\nSELECT 1 / 0")
         #expect(divided.place == ["3", ""] && divided.failure.code == "8134", "\(divided.place)")
+
+        // The line is one of the text that runs, and no procedure is named.
+        for script in ["SELECT 1;\n\nEXEC (N'SELECT 1 / 0')", "EXEC sp_executesql N'\n\nSELECT nmae FROM sys.objects'"] {
+            let inner = try await error(script)
+            #expect(inner.place.isEmpty && inner.failure.fields?.procedure == nil, "\(inner.place) \(inner.failure)")
+        }
     }
 
     /// The reason comes before "See previous errors", and an error in a
