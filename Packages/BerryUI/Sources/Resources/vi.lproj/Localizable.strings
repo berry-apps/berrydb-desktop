@@ -735,7 +735,7 @@
 "Reset Local Data…" = "Xóa dữ liệu cục bộ…";
 "Reset local data?" = "Xóa dữ liệu cục bộ?";
 "Reset & Quit" = "Xóa & Thoát";
-"This permanently deletes all saved queries, connection profiles, and AI chat history on this Mac. This cannot be undone." = "Thao tác này xóa vĩnh viễn toàn bộ query đã lưu, kết nối, và lịch sử chat AI trên máy này. Không thể hoàn tác.";
+"This permanently deletes all saved queries, the text of query tabs, connection profiles, and AI chat history on this Mac. This cannot be undone." = "Thao tác này xóa vĩnh viễn toàn bộ query đã lưu, nội dung các tab query, kết nối, và lịch sử chat AI trên máy này. Không thể hoàn tác.";
 
 /* Result tabs */
 "Message" = "Thông báo";
@@ -1229,6 +1229,7 @@
 "Delete the connection “%@”?" = "Xóa kết nối “%@”?";
 "Its settings, saved passwords and saved queries go with it. The database itself is not changed." = "Cài đặt, mật khẩu đã lưu và truy vấn đã lưu của kết nối sẽ mất theo. Database không bị thay đổi.";
 "Quit BerryDB without saving?" = "Thoát BerryDB mà không lưu?";
+"Delete all local data and quit?" = "Xóa toàn bộ dữ liệu trên máy và thoát?";
 "Discard Changes" = "Bỏ thay đổi";
 "This would be lost:" = "Những phần sau sẽ mất:";
 "And %lld more" = "Và %lld mục khác";

@@ -221,7 +221,7 @@ public struct ShortcutSettingsView: View {
             Button(L("Reset & Quit"), role: .destructive) { resetLocalData() }
             Button(L("Cancel"), role: .cancel) {}
         } message: {
-            Text(L("This permanently deletes all saved queries, connection profiles, and AI chat history on this Mac. This cannot be undone."))
+            Text(L("This permanently deletes all saved queries, the text of query tabs, connection profiles, and AI chat history on this Mac. This cannot be undone."))
         }
     }
 
@@ -235,7 +235,7 @@ public struct ShortcutSettingsView: View {
     /// Asked about unsaved work first: after a Cancel the app would go on
     /// with a store that no longer has a file.
     private func resetLocalData() {
-        guard WorkspaceViewModel.mayQuit() else { return }
+        guard WorkspaceViewModel.mayReset() else { return }
         do {
             let storeURL = try BerryStore.defaultStoreURL()
             let fm = FileManager.default

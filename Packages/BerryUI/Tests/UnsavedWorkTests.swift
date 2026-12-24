@@ -41,6 +41,17 @@ private struct UnsavedWorkFixture {
         return try #require(workspace.profiles.first { $0.id == profile.id })
     }
 
+    /// What another connection finds in the table.
+    func names(in profile: ConnectionProfile) async throws -> [BerryValue] {
+        let other = try await SQLiteDriver().connect(.sqlite(path: try #require(profile.filePath)))
+        var names: [BerryValue] = []
+        for try await event in other.execute("SELECT name FROM t ORDER BY id") {
+            if case .rows(let rows) = event { names += rows.map { $0[0] } }
+        }
+        await other.close()
+        return names
+    }
+
     func connect(_ profile: ConnectionProfile) async throws {
         await workspace.connect(profile: profile)
         try #require(workspace.session != nil, "\(workspace.errorMessage ?? "no session")")
@@ -459,6 +470,106 @@ struct UnsavedWorkQuestionTests {
         }
     }
 
+    /// The rollback is refused while an import runs, and nobody can end the
+    /// transaction once the window is gone.
+    @Test func closingTheWindowEndsATransactionThatAnImportHolds() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            let session = try #require(fixture.workspace.session)
+            #expect(await fixture.workspace.transaction.begin(session: session))
+            for try await _ in session.connection.execute("INSERT INTO t (name) VALUES ('a')") {}
+            let (started, start) = AsyncStream.makeStream(of: Void.self)
+            let (released, release) = AsyncStream.makeStream(of: Void.self)
+            let running = Task {
+                defer { start.finish() }
+                _ = try await TransactionScope.run(on: session, options: .init(work: .csvImport)) { _ in
+                    start.finish()
+                    for await _ in released {}
+                    return ((), .commit)
+                }
+            }
+            for await _ in started {}
+            fixture.workspace.closeWorkspace()
+            await fixture.workspace.closingGraphWork?.value
+
+            let other = try await SQLiteDriver().connect(.sqlite(path: try #require(shop.filePath)))
+            for try await _ in other.execute("INSERT INTO t (name) VALUES ('b')") {}
+            await other.close()
+            release.finish()
+            _ = await running.result
+            #expect(try await fixture.names(in: shop) == [.text("b")])
+        }
+    }
+
+    /// Its statements after the rollback would be saved one by one.
+    @Test func closingTheWindowStopsTheRestOfAScriptInTheTransaction() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            let session = try #require(fixture.workspace.session)
+            #expect(await fixture.workspace.transaction.begin(session: session))
+            // The first statement runs until it is stopped, or for a second.
+            let document = try fixture.newEditor(typing: """
+                INSERT INTO t (name) WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000000)
+                    SELECT 'first' FROM c WHERE x = 5000000;
+                INSERT INTO t (name) VALUES ('second');
+                """)
+            document.run(.all, on: session, presenter: nil)
+            while document.results.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            fixture.workspace.closeWorkspace()
+            await fixture.workspace.closingGraphWork?.value
+            while document.isRunning { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(try await fixture.names(in: shop).isEmpty)
+        }
+    }
+
+    /// With Auto-commit off, a run that was started just before opens one.
+    @Test func aTransactionOpenedWhileTheWindowClosesEndsToo() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            let session = try #require(fixture.workspace.session)
+            let transaction = fixture.workspace.transaction
+            fixture.workspace.beforeClosingConnections = {
+                #expect(await transaction.begin(session: session))
+                let insert = session.connection.execute("INSERT INTO t (name) VALUES ('a')")
+                do { for try await _ in insert {} } catch { Issue.record(error) }
+            }
+            fixture.workspace.closeWorkspace()
+            await fixture.workspace.closingGraphWork?.value
+            #expect(await !session.connection.ping())
+            #expect(try await fixture.names(in: shop).isEmpty)
+        }
+    }
+
+    /// Without a transaction there is nothing to undo, and what was started
+    /// goes on.
+    @Test func closingTheWindowLetsAnImportOfItsOwnFinish() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            let session = try #require(fixture.workspace.session)
+            let (started, start) = AsyncStream.makeStream(of: Void.self)
+            let (released, release) = AsyncStream.makeStream(of: Void.self)
+            let running = Task {
+                defer { start.finish() }
+                _ = try await TransactionScope.run(on: session, options: .init(work: .csvImport)) { scope in
+                    start.finish()
+                    for await _ in released {}
+                    _ = try await scope.run("INSERT INTO t (name) VALUES ('a')")
+                    return ((), .commit)
+                }
+            }
+            for await _ in started {}
+            fixture.workspace.closeWorkspace()
+            await fixture.workspace.closingGraphWork?.value
+            release.finish()
+            try await running.value
+            #expect(try await fixture.names(in: shop) == [.text("a")])
+        }
+    }
+
     /// Its settings and passwords cannot be brought back, so the question
     /// comes for a connection that is not open too, and names its texts.
     @Test func deletingAConnectionAlwaysAsks() async throws {
@@ -599,6 +710,35 @@ struct UnsavedWorkQuestionTests {
         }
     }
 
+    /// Quitting keeps an editor's text in the store. A reset deletes the
+    /// store, and with it a text saved there as a query.
+    @Test func aResetNamesTheTextsThatQuittingKeeps() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            try await fixture.connect(try await fixture.profile("shop"))
+            let document = try fixture.newEditor(typing: "SELECT 1;")
+            let asked = Asked()
+            #expect(WorkspaceViewModel.mayQuit([fixture.workspace], ask: asked.ask))
+            #expect(!WorkspaceViewModel.mayQuit([fixture.workspace], step: .resetting, ask: asked.ask))
+            #expect(asked.works.map(\.items) == [[.text(of: document.title)]])
+            #expect(asked.works.first?.save == nil)
+        }
+    }
+
+    /// A file outlives the reset, a query saved in the store does not. The
+    /// button says what it does: it deletes more than the listed texts.
+    @Test func aResetOffersToSaveIntoAFileOnly() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            try await fixture.connect(try await fixture.profile("shop"))
+            let document = try fixture.newEditor(typing: "SELECT 1;")
+            document.fileURL = fixture.folder.appendingPathComponent("one.sql")
+            let work = fixture.workspace.unsavedWork(before: .resetting)
+            #expect(work.items == [.text(of: document.title)])
+            #expect(work.save != nil)
+            let english = try #require(berryModuleBundle.path(forResource: "en", ofType: "lproj").flatMap(Bundle.init(path:)))
+            #expect(UnsavedWorkAlert.make(for: work, bundle: english).buttons.map(\.title).contains("Reset & Quit"))
+        }
+    }
+
     /// Return and Escape both have to be safe, in a language where AppKit
     /// does not know the Cancel button by its title too.
     @Test(arguments: ["en", "vi"])
@@ -646,6 +786,7 @@ struct UnsavedWorkQuestionTests {
         }
         let steps: [UnsavedWork.Step] = [
             .closingTabs, .closingWindow, .disconnecting, .connecting, .reconnecting, .deletingConnection("x"), .quitting,
+            .resetting,
         ]
         for step in steps {
             let titles = bundles.map { UnsavedWorkAlert.make(for: UnsavedWork(step: step, items: [.newTable]), bundle: $0).messageText }

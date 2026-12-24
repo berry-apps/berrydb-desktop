@@ -14,13 +14,16 @@ struct UnsavedWork {
         /// The name of the connection.
         case deletingConnection(String)
         case quitting
+        /// Quitting after the store with its saved queries and texts is deleted.
+        case resetting
 
         /// Whether an editor's text comes back from the store when the
         /// connection is opened again. A closed tab's stored text is deleted,
-        /// and that of a deleted connection is never read again.
+        /// that of a deleted connection is never read again, and a reset
+        /// deletes the store itself.
         var keepsStoredText: Bool {
             switch self {
-            case .closingTabs, .deletingConnection: false
+            case .closingTabs, .deletingConnection, .resetting: false
             case .closingWindow, .disconnecting, .connecting, .reconnecting, .quitting: true
             }
         }
@@ -30,12 +33,18 @@ struct UnsavedWork {
             if case .deletingConnection = self { true } else { false }
         }
 
+        /// Whether the saved queries go too, so that saving a text as one
+        /// keeps nothing.
+        var deletesStore: Bool {
+            if case .resetting = self { true } else { false }
+        }
+
         /// Whether the server rolls an open transaction back. A tab can close
         /// without ending it, and the one of a dead connection is gone.
         var endsTransaction: Bool {
             switch self {
             case .closingTabs, .reconnecting: false
-            case .closingWindow, .disconnecting, .connecting, .deletingConnection, .quitting: true
+            case .closingWindow, .disconnecting, .connecting, .deletingConnection, .quitting, .resetting: true
             }
         }
     }
@@ -75,7 +84,7 @@ extension WorkspaceViewModel {
         if endsTransaction(step), transaction.isActive { work.items.append(.openTransaction) }
         // Saving into a connection that is about to go keeps nothing.
         if work.items.count == 1, !step.alwaysAsks, let only = affected.first(where: { !$0.items.isEmpty }), case .text = work.items[0] {
-            work.save = savingText(of: only.tab)
+            work.save = savingText(of: only.tab, before: step)
         }
         return work
     }
@@ -86,7 +95,7 @@ extension WorkspaceViewModel {
     private func tabsEnding(with step: UnsavedWork.Step) -> [WorkspaceTab] {
         switch step {
         case .closingWindow: tabs.filter { !detachedTabIDs.contains($0.id) }
-        case .quitting where isClosed: tabs.filter { detachedTabIDs.contains($0.id) }
+        case .quitting where isClosed, .resetting where isClosed: tabs.filter { detachedTabIDs.contains($0.id) }
         default: tabs
         }
     }
@@ -141,7 +150,7 @@ extension WorkspaceViewModel {
     }
 
     /// Nil when the text has no place yet, so that saving asks for a name.
-    private func savingText(of tab: WorkspaceTab) -> (@MainActor () -> Void)? {
+    private func savingText(of tab: WorkspaceTab, before step: UnsavedWork.Step) -> (@MainActor () -> Void)? {
         if case .editor(let document) = tab, document.fileURL != nil {
             return { [weak self] in
                 do {
@@ -151,7 +160,7 @@ extension WorkspaceViewModel {
                 }
             }
         }
-        guard linkedSavedQuery(of: tab) != nil else { return nil }
+        guard !step.deletesStore, linkedSavedQuery(of: tab) != nil else { return nil }
         return { [weak self] in self?.updateLinkedSavedQuery(of: tab) }
     }
 
@@ -234,13 +243,20 @@ extension WorkspaceViewModel {
         quitIsApproved || mayQuit(openWorkspaces.allObjects, windows: NSApp?.windows ?? [], ask: UnsavedWorkAlert.ask)
     }
 
+    /// The same before the store is deleted, which also takes the texts that
+    /// quitting keeps.
+    static func mayReset() -> Bool {
+        mayQuit(openWorkspaces.allObjects, step: .resetting, windows: NSApp?.windows ?? [], ask: UnsavedWorkAlert.ask)
+    }
+
     /// The text of a cell still being edited is named as such: staging it
     /// takes another turn of the main queue, and the app has to know now.
     static func mayQuit(
-        _ workspaces: [WorkspaceViewModel], windows: [NSWindow] = [], ask: UnsavedWork.Asker
+        _ workspaces: [WorkspaceViewModel], step: UnsavedWork.Step = .quitting, windows: [NSWindow] = [],
+        ask: UnsavedWork.Asker
     ) -> Bool {
-        let each = workspaces.map { $0.unsavedWork(before: .quitting) }
-        var work = UnsavedWork(step: .quitting, items: each.flatMap(\.items))
+        let each = workspaces.map { $0.unsavedWork(before: step) }
+        var work = UnsavedWork(step: step, items: each.flatMap(\.items))
         if windows.contains(where: { GridEditStaging.hasUnstagedCellText(in: $0) }) { work.items.append(.cellText) }
         guard !work.items.isEmpty else { return true }
         if work.items.count == 1 { work.save = each.lazy.compactMap(\.save).first }
@@ -252,7 +268,7 @@ extension WorkspaceViewModel {
                 mayQuit = false
             case .save:
                 work.save?()
-                mayQuit = workspaces.allSatisfy { $0.unsavedWork(before: .quitting).items.isEmpty }
+                mayQuit = workspaces.allSatisfy { $0.unsavedWork(before: step).items.isEmpty }
             case .discard:
                 mayQuit = true
             }
@@ -322,6 +338,7 @@ enum UnsavedWorkAlert {
         case .reconnecting: String(localized: "Reconnect without saving?", bundle: bundle)
         case .deletingConnection(let name): String(localized: "Delete the connection “\(name)”?", bundle: bundle)
         case .quitting: String(localized: "Quit BerryDB without saving?", bundle: bundle)
+        case .resetting: String(localized: "Delete all local data and quit?", bundle: bundle)
         }
     }
 
@@ -338,6 +355,7 @@ enum UnsavedWorkAlert {
         switch answer {
         case .save: String(localized: "Save", bundle: bundle)
         case .discard where step.alwaysAsks: String(localized: "Delete", bundle: bundle)
+        case .discard where step.deletesStore: String(localized: "Reset & Quit", bundle: bundle)
         case .discard: String(localized: "Discard Changes", bundle: bundle)
         case .cancel: String(localized: "Cancel", bundle: bundle)
         }

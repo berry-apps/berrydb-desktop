@@ -735,7 +735,7 @@
 "Reset Local Data…" = "Reset Local Data…";
 "Reset local data?" = "Reset local data?";
 "Reset & Quit" = "Reset & Quit";
-"This permanently deletes all saved queries, connection profiles, and AI chat history on this Mac. This cannot be undone." = "This permanently deletes all saved queries, connection profiles, and AI chat history on this Mac. This cannot be undone.";
+"This permanently deletes all saved queries, the text of query tabs, connection profiles, and AI chat history on this Mac. This cannot be undone." = "This permanently deletes all saved queries, the text of query tabs, connection profiles, and AI chat history on this Mac. This cannot be undone.";
 
 /* Result tabs */
 "Message" = "Message";
@@ -1229,6 +1229,7 @@
 "Delete the connection “%@”?" = "Delete the connection “%@”?";
 "Its settings, saved passwords and saved queries go with it. The database itself is not changed." = "Its settings, saved passwords and saved queries go with it. The database itself is not changed.";
 "Quit BerryDB without saving?" = "Quit BerryDB without saving?";
+"Delete all local data and quit?" = "Delete all local data and quit?";
 "Discard Changes" = "Discard Changes";
 "This would be lost:" = "This would be lost:";
 "And %lld more" = "And %lld more";
