@@ -119,10 +119,6 @@ public final class EditorDocument: Identifiable {
     /// By result. Cancelled when the user stops the run or closes the tab: a
     /// large plan takes a while to read.
     @ObservationIgnored private var planReadings: [EditorResult.ID: Task<PlanResult.Reading, Never>] = [:]
-    /// How often `cancel` was called. A run compares it with the count at its
-    /// own start before each thing it sends: between two statements there is
-    /// no result left that `cancel` could end.
-    @ObservationIgnored private var stops = 0
 
     /// Whether a statement is running that was sent without the row limit
     /// that is set.
@@ -137,6 +133,10 @@ public final class EditorDocument: Identifiable {
     /// The results whose Save for Replay has not ended. Kept here because
     /// the view's own state is lost when its tab is left and shown again.
     private(set) var savingForReplay: Set<EditorResult.ID> = []
+    /// How often `cancel` was called. A run compares it with the count at its
+    /// own start before each thing it sends: between two statements there is
+    /// no result left that `cancel` could end.
+    @ObservationIgnored private var stops = 0
     /// UTF-16 cursor location, kept in sync by the editor view (⌘↩ target).
     public var cursorLocation: Int = 0
     /// Current selection, kept in sync by the editor view. Drives the execution
@@ -535,10 +535,11 @@ public final class EditorDocument: Identifiable {
                     sessionID: session.id, rowLimit: limited.addedLimit
                 )
                 self.results.append(result)
+                let (enough, run) = (StopRequest(), StatementRun(statement, driver: session.config.driver))
                 buffer.consume(QueryService.execute(
                     statement, on: session, autoLimit: autoLimit,
-                    authorization: authorization
-                ), rowLimit: limited.rowsToKeep)
+                    authorization: authorization, until: enough, run: run
+                ), rowLimit: limited.rowsToKeep, until: enough, run: run)
                 await buffer.waitUntilFinished()
                 if result.failure != nil {
                     self.findPlace(of: source, sent: limited.sql, in: script, on: session)
@@ -558,14 +559,11 @@ public final class EditorDocument: Identifiable {
         }
     }
 
-    public func cancel(session: Session?) {
+    public func cancel() {
         stops += 1
-        // An idle tab has nothing on the connection to stop. While a scope
-        // has it, what runs is another tab's import or edits, for which this
-        // tab's statement waits. This tab's own EXPLAIN ends when its result
-        // is cancelled below, on whichever connection it is made; what runs
-        // on the session's may be another tab's statement.
-        if isRunning, !isExplaining, let session, session.gate.running == nil { session.connection.cancelCurrentQuery() }
+        // Not `cancelCurrentQuery()`, which ends what runs on the connection:
+        // that can be another tab's statement, for which this one waits. The
+        // driver stops the statement whose reader leaves.
         for result in results { result.buffer.cancel() }
         for reading in planReadings.values { reading.cancel() }
     }

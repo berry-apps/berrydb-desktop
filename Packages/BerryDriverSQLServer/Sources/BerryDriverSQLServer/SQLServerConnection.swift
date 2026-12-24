@@ -6,10 +6,74 @@ import os
 /// The raw `DBPROCESS` pointer, wrapped so it can be stored on a `nonisolated
 /// let` inside the actor below (`OpaquePointer` needs a `Sendable` wrapper to
 /// cross the actor boundary at all — see `SQLServerRuntime.open`'s own doc
-/// comment on why it returns this type instead of a raw pointer).
+/// comment on why it returns this type instead of a raw pointer), and what a
+/// stop needs to reach the statement that runs on it.
+///
+/// A DBPROCESS belongs to one thread at a time: `dbcancel` from a second one
+/// would write to the socket and read the answer while the first does the
+/// same (`tds_send_cancel` and `tds_process_cancel` in FreeTDS 1.6.6
+/// `src/tds`). So whoever wants a statement to end only makes a request, and
+/// the thread that runs the statement sends the attention itself: between two
+/// rows or results, or from the interrupt handler, which DB-Library calls on
+/// that thread once a second while the server sends nothing (`tds_select` in
+/// `src/tds/net.c`). Either way DB-Library then reads up to the server's
+/// answer to the attention before the call returns
+/// (https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/dc28579f-49b1-4a78-9c5f-63fbda002d2e),
+/// so nothing of it is left to reach the next statement.
 final class SQLServerHandle: @unchecked Sendable {
     let dbproc: OpaquePointer
-    init(dbproc: OpaquePointer) { self.dbproc = dbproc }
+    private let lock = NSLock()
+    private var running: SQLServerStop?
+    /// Whether the interrupt handler has asked for the attention. Only the
+    /// thread that runs the statement uses it.
+    private var hasInterrupted = false
+
+    init(dbproc: OpaquePointer) {
+        self.dbproc = dbproc
+        // Not retained: the connection holds the handle as long as it calls
+        // DB-Library, and only such a call calls back.
+        dbsetuserdata(dbproc, Unmanaged.passUnretained(self).toOpaque().assumingMemoryBound(to: UInt8.self))
+        dbsetinterrupt(
+            dbproc, { SQLServerHandle.of($0.map { OpaquePointer($0) })?.isInterruptDue == true ? 1 : 0 }, { _ in INT_CANCEL }
+        )
+    }
+
+    private static func of(_ dbproc: OpaquePointer?) -> SQLServerHandle? {
+        guard let dbproc, let data = dbgetuserdata(dbproc) else { return nil }
+        return Unmanaged.fromOpaque(data).takeUnretainedValue()
+    }
+
+    /// From here to `end()`, a stop reaches this statement.
+    func begin(_ stop: SQLServerStop) {
+        hasInterrupted = false
+        lock.withLock { running = stop }
+    }
+
+    func end() { lock.withLock { running = nil } }
+
+    /// Asks the statement that runs now to end, from any thread.
+    func askToStop() { lock.withLock { running }?.asked.make() }
+
+    private var isInterruptDue: Bool { !hasInterrupted && lock.withLock { running }?.isDue == true }
+
+    /// Whether the timeout DB-Library reports on `dbproc` is the interrupt
+    /// handler's. True once for each statement: from then on the wait is for
+    /// the answer to the attention.
+    static func interrupts(_ dbproc: OpaquePointer?) -> Bool {
+        guard let handle = of(dbproc), handle.isInterruptDue else { return false }
+        handle.hasInterrupted = true
+        return true
+    }
+}
+
+/// Why one statement is to end before the server is done with it.
+struct SQLServerStop: Sendable {
+    /// By the user, or because its reader has gone.
+    let asked = StopRequest()
+    /// Its reader keeps no more rows.
+    var enough: StopRequest?
+
+    var isDue: Bool { asked.isMade || enough?.isMade == true }
 }
 
 /// What the server said of a connection, readable from outside the actor
@@ -32,7 +96,7 @@ private final class SQLServerSessionBox: @unchecked Sendable {
 }
 
 public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdentifying, DatabaseSwitching,
-    AffectedRowCounting, PlanCapturing, CurrentDatabaseAnnouncing {
+    AffectedRowCounting, PlanCapturing, CurrentDatabaseAnnouncing, EarlyEnding {
     public nonisolated let id = UUID()
     nonisolated let handle: SQLServerHandle
     private nonisolated let sessionBox = SQLServerSessionBox()
@@ -64,6 +128,15 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// from the moment a batch that names TEXTSIZE is sent, whether it
     /// succeeds or not, until `askForWholeValues` has read the size back.
     private var mayCutValues = true
+
+    /// Whether the session may have XACT_ABORT on. The server then rolls the
+    /// open transaction back when a statement is stopped
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-xact-abort-transact-sql),
+    /// so a query whose reader has enough is read to its end instead. Read
+    /// once at the start, and true for good once a batch names the option:
+    /// reading it again would change the `@@ROWCOUNT` the user can ask for
+    /// next.
+    private var mayAbortTransaction: Bool
 
     /// Rows per batch: the low end of the 500–1000 rows per batch that
     /// `ResultEvent.rows` specifies.
@@ -107,7 +180,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
             if let database = config.database, !database.isEmpty {
                 try Self.runCommand(dbproc, "USE \(SQLServerDialect().quoteIdentifier(database))")
             }
-            sessionBox.id = try Self.readSessionID(dbproc)
+            (sessionBox.id, mayAbortTransaction) = try Self.readSession(dbproc)
             mayCutValues = try !Self.askForWholeValues(dbproc, textSize)
             sessionBox.database = Self.announcedDatabase(dbproc).flatMap { Self.isWhole($0) ? $0 : nil }
         } catch {
@@ -147,18 +220,23 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     }
 
     /// `@@SPID`, the `session_id` the server lists this connection under
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/spid-transact-sql).
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/spid-transact-sql),
+    /// and whether XACT_ABORT is on, which a server can be configured to turn
+    /// on for every session
+    /// (https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/configure-the-user-options-server-configuration-option).
     /// A read that fails without breaking the connection leaves the id
     /// unknown and the connection usable; unread results break it, as they
     /// do for the version probe.
-    private static func readSessionID(_ dbproc: OpaquePointer) throws -> Int32? {
+    private static func readSession(_ dbproc: OpaquePointer) throws -> (id: Int32?, mayAbortTransaction: Bool) {
         do {
-            return try queryScalarInt(dbproc, "SELECT CAST(@@SPID AS int)")
+            let row = try queryAll(dbproc, "SELECT CAST(@@SPID AS int), @@OPTIONS & 16384").first
+            guard let row, case .int(let id) = row[0] else { return (nil, true) }
+            return (Int32(id), row[1] != .int(0))
         } catch let unread as UnreadResults {
             throw unread
         } catch {
             log.notice("SQL Server session id not read: \(error.localizedDescription, privacy: .public)")
-            return nil
+            return (nil, true)
         }
     }
 
@@ -189,18 +267,24 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
 
     private static let countColumn = "berrydb_affected_rows"
 
+    public nonisolated func execute(
+        _ sql: String, in database: String?, until enough: StopRequest
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        stream(sql, in: database, until: enough)
+    }
+
     private nonisolated func stream(
-        _ sql: String, in database: String?, readsCount: Bool = false
+        _ sql: String, in database: String?, readsCount: Bool = false, until enough: StopRequest? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         AsyncThrowingStream { continuation in
-            let task = Task {
-                await self.run(sql: sql, in: database, readsCount: readsCount, continuation: continuation)
-            }
+            let stop = SQLServerStop(enough: enough)
+            // By then another statement may be the one that runs, so this
+            // asks its own to stop and not the connection.
             continuation.onTermination = { termination in
-                if case .cancelled = termination {
-                    task.cancel()
-                    self.cancelCurrentQuery()
-                }
+                if case .cancelled = termination { stop.asked.make() }
+            }
+            Task {
+                await self.run(sql: sql, in: database, readsCount: readsCount, stop: stop, continuation: continuation)
             }
         }
     }
@@ -209,7 +293,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// on error and when the stream's consumer has gone away, so the next
     /// command never starts behind leftovers of this one.
     private func run(
-        sql: String, in database: String?, readsCount: Bool,
+        sql: String, in database: String?, readsCount: Bool, stop: SQLServerStop,
         continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async {
         await turn.take()
@@ -221,11 +305,20 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         let clock = ContinuousClock()
         let started = clock.now
         let dbproc = handle.dbproc
+        var stop = stop
         do {
             try restoreTextSize(dbproc)
             try Self.requireDatabase(database, dbproc)
         } catch {
             continuation.finish(throwing: reported(error))
+            return
+        }
+        if mayAbortTransaction { stop.enough = nil }
+        handle.begin(stop)
+        defer { handle.end() }
+        // Asked while it waited for its turn.
+        guard !stop.asked.isMade else {
+            continuation.finish(throwing: DriverError.cancelled)
             return
         }
         let startedIn = Self.announcedDatabase(dbproc)
@@ -234,6 +327,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
             cutsValues = cutsValues || textSize.isLowered(by: sql)
             mayCutValues = true
         }
+        if sql.names("xact_abort") { mayAbortTransaction = true }
 
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
         dbcmd(dbproc, sql)
@@ -241,20 +335,29 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         // leaves the later statements' results pending when the server marks
         // more to come (FreeTDS 1.6.5 `src/dblib/dblib.c`), so a failed
         // `dbsqlexec` is drained too.
-        guard dbsqlexec(dbproc) == SUCCEED else {
+        var isStopped = dbsqlexec(dbproc) != SUCCEED
+        guard !isStopped || stop.isDue else {
             continuation.finish(throwing: reported(Self.failure(dbproc)))
             return
         }
 
         // Stays nil when no statement reported a count, as for DDL.
         var totalAffected: Int64?
-        var resultSetIndex: Int32 = 0
-        while true {
-            resultSetIndex = dbresults(dbproc)
-            if resultSetIndex == NO_MORE_RESULTS {
+        var resultCount = 0
+        results: while !isStopped {
+            let result = dbresults(dbproc)
+            if result == NO_MORE_RESULTS {
                 break
             }
-            guard resultSetIndex == SUCCEED else {
+            resultCount += 1
+            // The first result says that a single statement is done. Another
+            // one says that the batch went on, which a loop does without a
+            // pause for the interrupt handler. The count is not such a one.
+            if stop.isDue, result != SUCCEED || resultCount > 1 && !readsCount {
+                isStopped = true
+                break
+            }
+            guard result == SUCCEED else {
                 continuation.finish(throwing: reported(Self.failure(dbproc)))
                 return
             }
@@ -274,6 +377,10 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
                 var batchBytes = 0
                 rowLoop: while true {
                     let rc = dbnextrow(dbproc)
+                    if stop.isDue, rc == Int32(FAIL) || rc == Int32(REG_ROW) && !isCount {
+                        isStopped = true
+                        break results
+                    }
                     switch rc {
                     case Int32(REG_ROW):
                         do {
@@ -331,7 +438,13 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
                 return
             }
         }
-        if let error = Self.lateFailure(dbproc) {
+        do {
+            if isStopped {
+                handle.end()
+                totalAffected = try Self.end(dbproc, for: stop, of: sql, readsCount: readsCount)
+            }
+            if let error = Self.lateFailure(dbproc) { throw error }
+        } catch {
             continuation.finish(throwing: reported(error))
             return
         }
@@ -618,6 +731,37 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         }
     }
 
+    /// Ends the command on the server, unless the interrupt handler has done
+    /// that. `dbcancel` returns once the server has answered, and does nothing
+    /// when the command was over. Throws when it was asked to stop, and only
+    /// returns when its reader has enough or when the server carried the
+    /// write out all the same, with its count where that is known. An error
+    /// the server sent before is thrown in any case, since it can have undone
+    /// the transaction.
+    ///
+    /// The end of a write and the attention can cross on the network. The
+    /// server confirms both, and DB-Library hands on neither, so the server is
+    /// asked: a statement that was ended leaves a count of 0, also behind
+    /// others in its batch that changed rows (observed on SQL Server 2022).
+    /// A finished one that changed no row looks the same, and counts as
+    /// stopped. A query has a count too, but its rows are gone. So are those
+    /// of a write that returns rows, which is over all the same.
+    private static func end(
+        _ dbproc: OpaquePointer, for stop: SQLServerStop, of sql: String, readsCount: Bool
+    ) throws -> Int64? {
+        dbcancel(dbproc)
+        guard !isLost(dbproc) else { throw unreadResults(dbproc) }
+        if let refusal = SQLServerErrorBox.shared.takeServerError(dbproc: dbproc) { throw refusal.error }
+        guard stop.asked.isMade else { return nil }
+        let returnsRows = dbnumcols(dbproc) > 0
+        guard !returnsRows || readsCount || sql.contains(#/(?i)\b(?:insert|update|delete|merge|exec|execute)\b/#),
+              let count = try queryAll(dbproc, "SELECT ROWCOUNT_BIG()").first?.first,
+              case .int(let changed) = count, changed > 0
+        else { throw DriverError.cancelled }
+        // Behind a query, such as the one for the count, it is that of its rows.
+        return returnsRows ? nil : changed
+    }
+
     /// Reads past the rest of the current result set and of the batch, for a
     /// result that is not handed on because of `error`.
     private static func abandon(_ dbproc: OpaquePointer, throwing error: any Error) -> any Error {
@@ -703,32 +847,12 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
 
     // MARK: - Control
 
-    /// No-op — `capabilities.cancelQuery == false` (see `SQLServerDriver`'s
-    /// comment for the full story: a real, reproduced-multiple-times
-    /// deadlock, not a guess). Two candidate mechanisms were tried and
-    /// rejected:
-    /// 1. `dbcancel()`/TDS "attention" on the SAME `DBPROCESS` from a second
-    ///    thread while the actor's task is blocked inside `dbsqlexec()` —
-    ///    DB-Library's own documented contract only guarantees "one thread
-    ///    per DBPROCESS," so this was never attempted.
-    /// 2. A secondary connection issuing `KILL <spid>` (the same pattern
-    ///    `PostgresDriverConnection` uses for `pg_cancel_backend`) — this WAS
-    ///    implemented and tested against a real Dockerized SQL Server, and
-    ///    reproducibly deadlocked the process on every attempt (confirmed via
-    ///    a minimal, dependency-free standalone repro outside Swift Testing,
-    ///    not just inside the test suite) as soon as a second `DBPROCESS` was
-    ///    opened from a different thread while the first was blocked in a
-    ///    long-running query. This driver's `execute()` runs blocking
-    ///    DB-Library calls directly (no async I/O to suspend on), so even a
-    ///    client-side-only `Task.cancel()` (SQLite/DynamoDB's fallback
-    ///    pattern) would not actually interrupt the in-flight blocking call —
-    ///    it would just stop delivering results after the call eventually
-    ///    returns on its own, which is not a real cancel.
-    ///
-    /// Opening a second connection while the first is blocked does not hang
-    /// by itself with FreeTDS 1.6 (`SQLServerSecondConnectionTests`). `KILL`
-    /// was not tried again.
-    public nonisolated func cancelCurrentQuery() {}
+    /// Stops the statement of `execute` that runs now. A catalog read and the
+    /// app's own questions, such as the one for the open transaction, are not
+    /// stopped. While the server sends nothing, the stop takes up to a second
+    /// to reach it (see `SQLServerHandle`), and a write that is stopped is
+    /// over once the server has undone it.
+    public nonisolated func cancelCurrentQuery() { handle.askToStop() }
 
     /// SQL Server can switch databases on the same connection via `USE`,
     /// unlike Postgres (which requires a reconnect — see
@@ -911,6 +1035,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
             try restoreTextSize(dbproc)
             try Self.requireDatabase(database, dbproc)
             if SQLServerTextSize.isNamed(in: steps.plan) { mayCutValues = true }
+            if steps.plan.names("xact_abort") { mayAbortTransaction = true }
             var plan = try Self.run(steps, on: dbproc, leavesResults: &leavesResults)
             plan.duration = clock.now - began
             return plan

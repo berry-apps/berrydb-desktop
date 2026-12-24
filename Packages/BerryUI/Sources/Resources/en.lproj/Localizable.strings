@@ -43,6 +43,8 @@
 "Loading…" = "Loading…";
 "%lld rows" = "%lld rows";
 "Cancelled — kept %lld received rows" = "Cancelled — kept %lld received rows";
+"Cancelled. The statement was not carried out." = "Cancelled. The statement was not carried out.";
+"The statement may have been carried out. Check the data before running it again." = "The statement may have been carried out. Check the data before running it again.";
 "Load %lld more" = "Load %lld more";
 "The read stopped before the end. Continue from there." = "The read stopped before the end. Continue from there.";
 "Apply or discard the pending changes first" = "Apply or discard the pending changes first";

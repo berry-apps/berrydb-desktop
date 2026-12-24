@@ -174,7 +174,7 @@ struct EditorPlanTests {
         document.explain(on: sqlite(on: RecordedConnection(matching: .contains, hold: stuck.hold)))
         try await until { await !document.results.isEmpty }
         #expect(document.results.first?.plan != nil)
-        document.cancel(session: nil)
+        document.cancel()
         stuck.release()
         let result = try await finish(document)
         #expect(result.buffer.state == .cancelled)
@@ -211,7 +211,7 @@ struct EditorPlanTests {
             if byClosingTheTab {
                 fixture.workspace.closeTab(id: try #require(fixture.workspace.activeTabID))
             } else {
-                document.cancel(session: session)
+                document.cancel()
             }
             try await until { await !document.isRunning }
             #expect(!connection.statements.contains { $0.contains("DELETE") })
@@ -228,7 +228,7 @@ struct EditorPlanTests {
         try await until { await !document.results.isEmpty }
         let buffer = try #require(document.results.first?.buffer)
         withObservationTracking { _ = buffer.state } onChange: {
-            Task(priority: .high) { @MainActor in document.cancel(session: nil) }
+            Task(priority: .high) { @MainActor in document.cancel() }
         }
         first.release()
         try await until { await !document.isRunning }
@@ -248,7 +248,7 @@ struct EditorPlanTests {
         let session = sqlite(on: connection)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
         let document = EditorDocument(title: "Write", text: "DELETE FROM t")
-        let presenter = ApprovingPrompter { document.cancel(session: nil) }
+        let presenter = ApprovingPrompter { document.cancel() }
         if inATransaction {
             let transaction = TransactionController()
             transaction.autoCommit = false

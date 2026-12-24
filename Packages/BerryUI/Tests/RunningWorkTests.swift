@@ -156,7 +156,7 @@ struct RunningWorkTests {
             #expect(question(fixture.workspace)?.items == [
                 .runningScript(in: document.title), .openTransaction,
             ])
-            document.cancel(session: session)
+            document.cancel()
             try await until { await !document.isRunning }
         }
     }
@@ -171,7 +171,7 @@ struct RunningWorkTests {
             document.run(.all, on: session, presenter: nil)
             #expect(document.isRunning)
             #expect(question(fixture.workspace) == nil)
-            document.cancel(session: session)
+            document.cancel()
             try await until { await !document.isRunning }
         }
     }

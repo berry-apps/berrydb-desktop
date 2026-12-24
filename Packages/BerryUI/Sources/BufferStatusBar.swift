@@ -66,7 +66,7 @@ struct BufferStatusBar: View {
                     }
                     loadMoreControl
                 case .cancelled:
-                    Text(L("Cancelled — kept \(buffer.rowCount) received rows"))
+                    Text(cancelledText(of: buffer)).lineLimit(1).help(cancelledText(of: buffer))
                 case .failed(let message):
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.red)
@@ -248,5 +248,22 @@ struct ProductionBadge: View {
             .padding(.vertical, 1)
             .background(.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 3))
             .foregroundStyle(.white)
+    }
+}
+
+/// What the tab says of a stopped statement.
+@MainActor
+func cancelledText(of buffer: ResultBuffer) -> String {
+    stopNote(buffer.cancellation) ?? L("Cancelled — kept \(buffer.rowCount) received rows")
+}
+
+/// What a stop can have left behind, for the tab and the history. Nil where
+/// nothing can have changed, and for a statement that was not stopped.
+func stopNote(_ status: ExecutedStatement.Status, bundle: Bundle = berryModuleBundle) -> String? {
+    switch status {
+    case .success, .failed, .cancelled: nil
+    case .notSent: String(localized: "Cancelled. The statement was not carried out.", bundle: bundle)
+    case .unconfirmed:
+        String(localized: "The statement may have been carried out. Check the data before running it again.", bundle: bundle)
     }
 }

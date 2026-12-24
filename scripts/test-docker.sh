@@ -217,6 +217,7 @@ SQL Server session settings
 SQL Server session smoke
 SQL Server session state
 SQL Server statement reproduction
+SQL Server stop
 SQL Server transaction scope
 SQL Server Unicode through FreeTDS
 SQL Server whole table export

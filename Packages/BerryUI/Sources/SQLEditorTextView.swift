@@ -4,7 +4,7 @@ import BerryDriverKit
 import SwiftUI
 
 /// The SQL editor: an `NSTextView` with a lightweight lexical highlighter and
-/// line numbers.
+/// line numbers. `MongoShellTextView` shows it for other languages.
 struct SQLEditorTextView: NSViewRepresentable {
     @Binding var text: String
     /// The tabs of a pane share one view. When this changes, it shows another
@@ -41,6 +41,8 @@ struct SQLEditorTextView: NSViewRepresentable {
     /// query snippet's placeholder instead of just placing the caret.
     var pendingSelection: NSRange?
     var onDidFocus: (() -> Void)?
+    var highlight: @MainActor (NSTextStorage) -> Void = { SQLSyntaxHighlighter.highlight($0) }
+    var showsLineNumbers = true
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -60,6 +62,7 @@ struct SQLEditorTextView: NSViewRepresentable {
 
         textView.string = text
         let editor = NumberedEditorView(textView: textView)
+        editor.gutter.isHidden = !showsLineNumbers
         coordinator.editor = editor
         coordinator.takeOver(self)
         coordinator.lastTextLength = (text as NSString).length
@@ -415,7 +418,7 @@ struct SQLEditorTextView: NSViewRepresentable {
 
         func highlight(_ textView: NSTextView) {
             guard let storage = textView.textStorage else { return }
-            SQLSyntaxHighlighter.highlight(storage)
+            parent.highlight(storage)
         }
     }
 }

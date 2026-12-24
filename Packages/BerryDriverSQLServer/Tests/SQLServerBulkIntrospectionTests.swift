@@ -117,33 +117,39 @@ struct SQLServerBulkIntrospectionTests {
     // MARK: - Fingerprints and the version token
 
     @Test func alterChangesOnlyThatTablesFingerprintAndTheToken() async throws {
-        let drops = ["DROP TABLE IF EXISTS bd_bulk_a", "DROP TABLE IF EXISTS bd_bulk_b"]
+        // In a schema of its own: the token moves with every table that another
+        // suite creates next to these.
+        let schema = "bd_token", scope = SchemaScope.schemas([schema])
+        let drops = [
+            "DROP TABLE IF EXISTS bd_token.bd_bulk_a", "DROP TABLE IF EXISTS bd_token.bd_bulk_b", "DROP SCHEMA IF EXISTS bd_token",
+        ]
         let connection = try await openConnection(dropping: drops)
         defer { closeAfterDropping(drops, on: connection) }
-        try await exec("CREATE TABLE bd_bulk_a (id int PRIMARY KEY, name varchar(20))", on: connection)
-        try await exec("CREATE TABLE bd_bulk_b (id int PRIMARY KEY, name varchar(20))", on: connection)
+        try await exec("CREATE SCHEMA bd_token", on: connection)
+        try await exec("CREATE TABLE bd_token.bd_bulk_a (id int PRIMARY KEY, name varchar(20))", on: connection)
+        try await exec("CREATE TABLE bd_token.bd_bulk_b (id int PRIMARY KEY, name varchar(20))", on: connection)
 
-        let before = try await fingerprints(connection)
-        let a = ref("bd_bulk_a"), b = ref("bd_bulk_b")
+        let before = try await fingerprints(connection, scope: scope)
+        let a = ref("bd_bulk_a", in: schema), b = ref("bd_bulk_b", in: schema)
         let fingerprintA = try fingerprint(of: a, in: before)
         let fingerprintB = try fingerprint(of: b, in: before)
-        let tokenBefore = try await token(connection)
+        let tokenBefore = try await token(connection, scope: scope)
 
         // Rows are not part of the definition, so they must not move either
         // value: one that followed them would send every table to a full
         // re-read after any write.
-        try await exec("INSERT INTO bd_bulk_a (id, name) VALUES (1, 'x'), (2, 'y')", on: connection)
-        let unchanged = try await fingerprints(connection)
+        try await exec("INSERT INTO bd_token.bd_bulk_a (id, name) VALUES (1, 'x'), (2, 'y')", on: connection)
+        let unchanged = try await fingerprints(connection, scope: scope)
         #expect(try fingerprint(of: a, in: unchanged) == fingerprintA)
         #expect(try fingerprint(of: b, in: unchanged) == fingerprintB)
-        #expect(try await token(connection) == tokenBefore)
+        #expect(try await token(connection, scope: scope) == tokenBefore)
 
-        try await change("ALTER TABLE bd_bulk_a ADD extra int", on: connection)
+        try await change("ALTER TABLE bd_token.bd_bulk_a ADD extra int", on: connection)
 
         // Read straight after the statement, with no wait: the value is the
         // catalog's own, not a cache that lags.
-        let tokenAfter = try await token(connection)
-        let after = try await fingerprints(connection)
+        let tokenAfter = try await token(connection, scope: scope)
+        let after = try await fingerprints(connection, scope: scope)
         #expect(tokenAfter != tokenBefore)
         #expect(try fingerprint(of: a, in: after) != fingerprintA)
         #expect(try fingerprint(of: b, in: after) == fingerprintB)

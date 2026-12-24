@@ -125,13 +125,15 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     private func readAgain(session: Session, check: (@Sendable () async throws -> Void)? = nil) {
         readOwedOn = nil
         staging.discard()
+        let enough = StopRequest()
         buffer.consume(QueryService.selectAll(
             table: object.ref,
             on: session,
             whereClause: loadedFilter,
             orderBy: loadedSort,
+            until: enough,
             check: check
-        ))
+        ), until: enough)
         if !detailLoaded, let catalog { readDetail(from: catalog) }
     }
 
@@ -271,7 +273,7 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     /// Opens the SQL of the staged edits for review. Nothing runs before the
     /// sheet's Commit.
     func openReview(session: Session) {
-        staging.openReview(on: session, readAgain: { [weak self] in self?.everyRow(session: session) }, onSaved: { [weak self] in
+        staging.openReview(on: session, readAgain: { [weak self] in self?.everyRow(session: session, until: $0) }, onSaved: { [weak self] in
             self?.awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
         }, onEnded: { [weak self] in self?.payOwedRead() })
     }
@@ -279,14 +281,14 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     /// The table read again as it was loaded, at least as many rows as are
     /// shown; nil when the user's filter is not proven to do nothing but read.
     /// Not recorded in the history, since the user did not ask for it.
-    private func everyRow(session: Session) -> AsyncThrowingStream<ResultEvent, Error>? {
+    private func everyRow(session: Session, until enough: StopRequest) -> AsyncThrowingStream<ResultEvent, Error>? {
         if let loadedFilter {
             let sql = session.dialect.select(from: object.ref, whereClause: loadedFilter, orderBy: nil, limit: nil)
             guard EditableSelect.editableTable(for: sql, driver: session.config.driver) != nil else { return nil }
         }
         return QueryService.selectAll(
             table: object.ref, on: session, whereClause: loadedFilter, orderBy: loadedSort,
-            limit: max(QueryService.defaultAutoLimit, buffer.rowCount), recordHistory: false
+            limit: max(QueryService.defaultAutoLimit, buffer.rowCount), recordHistory: false, until: enough
         )
     }
 }

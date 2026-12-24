@@ -89,7 +89,8 @@ public actor MetadataConnections {
     /// Forgets the session's connection before it returns and closes it in the
     /// background, so the next `connection(for:)` opens another one at once.
     /// For a connection whose statement was given up: closing waits for the
-    /// statement on a driver that cannot cancel it, as on SQL Server.
+    /// statement on a driver that cannot cancel it, as SQL Server's cannot
+    /// for a catalog read.
     public func abandon(sessionID: UUID) {
         guard let task = opening.removeValue(forKey: sessionID) else { return }
         Task { await Self.closeWhenOpened(task) }

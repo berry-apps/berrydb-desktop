@@ -78,7 +78,7 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
 
     override func layout() {
         super.layout()
-        let width = min(gutter.width, bounds.width)
+        let width = gutter.isHidden ? 0 : min(gutter.width, bounds.width)
         let place = scrollView.frame.minX == width ? nil : placeOnScreen()
         gutter.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
         scrollView.frame = NSRect(x: width, y: 0, width: bounds.width - width, height: bounds.height)
@@ -161,7 +161,7 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     /// Draws the numbers and the band of the current line again if either
     /// changed. Costs as much as there are lines on screen.
     func updateLines() {
-        guard !isAwaitingLayout else { return }
+        guard !isAwaitingLayout, !gutter.isHidden else { return }
         let lines = visibleLines()
         let current = currentLines
         let hasCaret = textView.selectedRange().length == 0
