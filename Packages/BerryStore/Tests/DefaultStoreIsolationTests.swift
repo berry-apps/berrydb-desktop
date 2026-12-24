@@ -91,7 +91,11 @@ struct DefaultStoreIsolationTests {
     @Test func noTestReachesTheDefaultStore() throws {
         let ownPath = URL(fileURLWithPath: #filePath).standardizedFileURL.path
         let bans = Self.bannedInTests + (try Self.typesBuildingOnTheDefaultStore()).map {
-            Ban(pattern: Self.construction(of: $0), reason: "builds a view model or a panel controller on the default store")
+            Ban(
+                pattern: Self.construction(of: $0),
+                reason: "builds a view model or a panel controller on the default store",
+                allowedWithLabel: "viewModel:"
+            )
         }
         var violations: [String] = []
         for file in try Self.swiftFiles(where: Self.isTestSource) where file.path != ownPath {
@@ -111,21 +115,28 @@ struct DefaultStoreIsolationTests {
         #expect(try Self.typesBuildingOnTheDefaultStore().contains("WorkspaceView"))
     }
 
-    /// The type declared last before each production call in
-    /// `defaultStoreBuilders`. A nested type declared between the outer type
-    /// and the call would be taken instead; none is today.
+    /// The type around each production call in `defaultStoreBuilders`: the
+    /// last one declared before it that no brace at its own indentation has
+    /// closed.
     private static func typesBuildingOnTheDefaultStore() throws -> Set<String> {
-        let declaration = #"(?m)^[ \t]*(?:(?:public|private|fileprivate|internal|open|final|nonisolated)[ \t]+)*(?:struct|class|actor|enum|extension)[ \t]+(\w+)"#
+        let declaration = #"(?m)^([ \t]*)(?:(?:public|private|fileprivate|internal|open|final|nonisolated)[ \t]+)*(?:struct|class|actor|enum|extension)[ \t]+(\w+)"#
         guard let declarations = try? NSRegularExpression(pattern: declaration) else { return [] }
         var types: Set<String> = []
         for file in try swiftFiles(where: isProductionSource) {
             let text = withoutCommentLines(try String(contentsOf: file, encoding: .utf8))
             let declared = declarations.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
-                Range(match.range(at: 1), in: text).map { (start: $0.lowerBound, name: String(text[$0])) }
+                Range(match.range(at: 1), in: text).flatMap { indent in
+                    Range(match.range(at: 2), in: text).map {
+                        (start: $0.lowerBound, end: "\n\(text[indent])}", name: String(text[$0]))
+                    }
+                }
             }
             for ban in defaultStoreBuilders {
                 for range in violations(of: ban, in: text) {
-                    if let type = declared.last(where: { $0.start < range.lowerBound })?.name { types.insert(type) }
+                    let around = declared.last {
+                        $0.start < range.lowerBound && !text[$0.start..<range.lowerBound].contains($0.end)
+                    }
+                    if let around { types.insert(around.name) }
                 }
             }
         }

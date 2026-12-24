@@ -33,6 +33,9 @@ struct DiagramTextDrawingTests {
         let rendering = try await renderer.render(source: fixture.source, isDark: false)
         #expect(rendering.diagramType == "er")
         #expect(rendering.size.width > MermaidRenderer.minimumSide && rendering.size.height > MermaidRenderer.minimumSide)
-        #expect(!rendering.svg.contains("<img") && !rendering.svg.contains("<script"))
+        // By element: a name in an attribute keeps its "<" on macOS 15.
+        let elements = Set(rendering.svg.matches(of: /<([A-Za-z][\w:-]*)(?:[^">]|"[^"]*")*>/).map { $0.1.lowercased() })
+        #expect(elements.contains("svg"))
+        #expect(elements.isDisjoint(with: ["img", "image", "script", "foreignobject", "iframe"]), "\(elements)")
     }
 }
