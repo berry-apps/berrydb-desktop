@@ -91,8 +91,10 @@ final class DiagramLoader {
         case portion(Int, of: Int)
     }
 
-    /// The most tables of a schema that are shown at once.
+    /// The most tables of a schema that a diagram opens with.
     nonisolated static let schemaLimit = 200
+    /// The most that an open one can grow to when it is read again.
+    nonisolated static let openSchemaLimit = 400
     /// How many tables are asked for at a time. The number that was read is
     /// shown, and a reading that is stopped keeps those.
     private nonisolated static let portion = 50
@@ -136,8 +138,10 @@ final class DiagramLoader {
     }
 
     /// Reads from the beginning, unless a reading is under way.
-    /// - Parameter parent: a table whose children are added.
-    func start(_ choice: DiagramChoice = DiagramChoice(), addingChildrenOf parent: TableRef? = nil) {
+    /// - Parameters:
+    ///   - parent: a table whose children are added.
+    ///   - limit: of a schema with more tables only the names are read.
+    func start(_ choice: DiagramChoice = DiagramChoice(), addingChildrenOf parent: TableRef? = nil, limit: Int = schemaLimit) {
         guard progress == nil else { return }
         progress = .keys
         latest = Self.nothingRead(of: subject)
@@ -153,7 +157,7 @@ final class DiagramLoader {
                 case .table(let table):
                     try await Self.read(table, choice, addingChildrenOf: parent, from: catalog, report: report)
                 case .schema(let schema, _, _):
-                    try await Self.read(schema: schema, choice, addingChildrenOf: parent, from: catalog, report: report)
+                    try await Self.read(schema: schema, limit: limit, choice, addingChildrenOf: parent, from: catalog, report: report)
                 }
                 self?.end(reading)
             } catch {
@@ -234,7 +238,7 @@ final class DiagramLoader {
     /// The names say whether there are too many tables for one diagram. The
     /// keys come before the columns, as for one table.
     private nonisolated static func read(
-        schema: String?, _ choice: DiagramChoice, addingChildrenOf parent: TableRef?, from catalog: Catalog,
+        schema: String?, limit: Int, _ choice: DiagramChoice, addingChildrenOf parent: TableRef?, from catalog: Catalog,
         report: @escaping @MainActor @Sendable (DiagramReading, Progress) -> Void
     ) async throws -> DiagramReading {
         let scope = schema.map { SchemaScope.schemas([$0]) } ?? .allUserSchemas
@@ -243,8 +247,9 @@ final class DiagramLoader {
         )
         var choice = choice
         var result = DiagramReading(root: nil, model: DiagramModel(details: [], constraints: []))
-        guard listed.count <= schemaLimit else {
+        guard listed.count <= limit else {
             result.tablesToChoose = listed
+            result.choice = choice
             return result
         }
         if let parent {

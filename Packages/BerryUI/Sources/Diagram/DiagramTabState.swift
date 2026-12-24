@@ -123,7 +123,10 @@ public final class DiagramTabState {
         if case .tables(let tables, _)? = addition { choice.add(tables) }
         if addition == .takenOff { choice.putBack() }
         let parent: DiagramNodeID? = if case .children(let id)? = addition { id } else { nil }
-        loader.start(choice, addingChildrenOf: parent.flatMap(ref))
+        let isOpen = isComplete && reading?.tablesToChoose.isEmpty == true
+        loader.start(
+            choice, addingChildrenOf: parent.flatMap(ref), limit: isOpen ? DiagramLoader.openSchemaLimit : DiagramLoader.schemaLimit
+        )
         waiting?.cancel()
         waiting = Task {
             await showProgress()
@@ -176,7 +179,7 @@ public final class DiagramTabState {
             reloadFailure = nil
             // The cards stand elsewhere than on one that was not complete.
             viewport = earlier.flatMap { earlier in viewport.map { drawing.viewport($0, after: earlier) } }
-            if earlier != nil { announce(text, for: addition == nil ? Self.messageDuration : Self.errorDuration) }
+            if earlier != nil, reading.tablesToChoose.isEmpty { announce(text, for: addition == nil ? Self.messageDuration : Self.errorDuration) }
         }
     }
 

@@ -531,6 +531,33 @@ struct DiagramTabTests {
         vm.disconnect()
     }
 
+    /// What a person has open does not give way to a list of names because
+    /// the schema has grown.
+    @Test func anOpenSchemaStaysWhenItPassesTheLimit() async throws {
+        let server = Server.large(tables: 200)
+        let vm = try workspace(server)
+        vm.openDiagram(.schema("public", name: "public", catalog: nil))
+        let state = try diagram(vm)
+        try await wait { state.canChange }
+        let first = try #require(state.reading?.model.tables.first?.id)
+        state.remove(first)
+        try await wait { state.canChange }
+        func grow(by count: Int, _ name: String) async throws {
+            for index in 0..<count { server.add(Server.table("\(name)_\(index)"), keys: []) }
+            let readAt = state.reading?.readAt
+            state.load()
+            try await wait { state.canChange && state.reading?.readAt != readAt }
+        }
+        try await grow(by: 1, "new")
+        #expect(state.drawing?.cards.count == 200 && state.reading?.tablesToChoose.isEmpty == true)
+
+        // Far beyond it there is nothing to draw, and no change is forgotten.
+        try await grow(by: 200, "more")
+        #expect(state.reading?.tablesToChoose.count == 401 && state.reading?.choice.removed == [first])
+        #expect(state.message == nil)
+        vm.disconnect()
+    }
+
     /// Tables without a line are under the others and do not make them
     /// smaller when the diagram opens. Where the others alone are too many to
     /// be read, it opens at the table that most keys refer to.
