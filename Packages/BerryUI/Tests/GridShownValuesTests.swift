@@ -14,10 +14,6 @@ import Testing
 @MainActor
 @Suite("Values a grid shows", .serialized)
 struct GridShownValuesTests {
-    private static func views<Found: NSView>(_ type: Found.Type, in view: NSView) -> [Found] {
-        [view as? Found].compactMap { $0 } + view.subviews.flatMap { views(type, in: $0) }
-    }
-
     private func window(_ host: NSView) -> NSWindow {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 700, height: 240), styleMask: [.titled], backing: .buffered, defer: false
@@ -32,10 +28,6 @@ struct GridShownValuesTests {
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(150))
         host.layoutSubtreeIfNeeded()
-    }
-
-    private func drawn(_ table: NSTableView, row: Int) -> String? {
-        (table.view(atColumn: 0, row: row, makeIfNecessary: true) as? NSTextField)?.stringValue
     }
 
     private func documents(_ name: String, count: Int) async -> DataSourceResultBuffer {
@@ -57,14 +49,12 @@ struct GridShownValuesTests {
         let host = NSHostingView(rootView: DocumentGridView(buffer: first))
         let window = self.window(host)
         defer { window.contentView = nil }
-        try await settle(host)
-        let table = try #require(Self.views(NSTableView.self, in: host).first)
-        #expect(drawn(table, row: 1) == "first 1")
+        try await host.waitForCell("first 1", row: 1)
+        let table = host.table
 
         host.rootView = DocumentGridView(buffer: second)
-        try await settle(host)
-        #expect(Self.views(NSTableView.self, in: host).first === table)
-        #expect(drawn(table, row: 1) == "second 1")
+        try await host.waitForCell("second 1", row: 1)
+        #expect(host.table === table)
     }
 
     @Test func documentsReadAgainReplaceThoseShown() async throws {
@@ -72,13 +62,10 @@ struct GridShownValuesTests {
         let host = NSHostingView(rootView: DocumentGridView(buffer: buffer))
         let window = self.window(host)
         defer { window.contentView = nil }
-        try await settle(host)
-        let table = try #require(Self.views(NSTableView.self, in: host).first)
+        try await host.waitForCell("before 1", row: 1)
 
         buffer.consume(stream("after", count: 3))
-        await buffer.waitUntilFinished()
-        try await settle(host)
-        #expect(drawn(table, row: 1) == "after 1")
+        try await host.waitForCell("after 1", row: 1)
     }
 
     /// View and Delete act on what the menu was opened on, whatever is read
@@ -91,8 +78,8 @@ struct GridShownValuesTests {
         ))
         let window = self.window(host)
         defer { window.contentView = nil }
-        try await settle(host)
-        let table = try #require(Self.views(NSTableView.self, in: host).first)
+        try await host.waitForCell("before 1", row: 1)
+        let table = try #require(host.table)
         table.selectRowIndexes([0, 1], byExtendingSelection: false)
 
         #expect(try table.menu(rightClicking: 3).items.last?.title.contains("1") == true)
@@ -100,9 +87,7 @@ struct GridShownValuesTests {
         #expect(menu.items.last?.title.contains("2") == true)
 
         buffer.consume(stream("after", count: 4))
-        await buffer.waitUntilFinished()
-        try await settle(host)
-        #expect(drawn(table, row: 1) == "after 1")
+        try await host.waitForCell("after 1", row: 1)
         menu.performActionForItem(at: 0)
         menu.performActionForItem(at: menu.numberOfItems - 1)
         #expect(viewed.map { $0["name"] } == [.string("before 1")])
@@ -180,9 +165,8 @@ struct GridShownValuesTests {
             let result = try #require(document.results.first)
             while !result.editing.canEdit, ContinuousClock.now < deadline { try await settle(host) }
             result.editing.stageEdit(row: 0, column: 1, text: "staged")
-            try await settle(host)
-            let table = try #require(Self.views(NSTableView.self, in: host).first)
-            let coordinator = try #require(table.delegate as? DataGridView.Coordinator)
+            try await host.waitForCell("staged", row: 0, column: 1)
+            let coordinator = try #require(host.table?.delegate as? DataGridView.Coordinator)
             #expect(coordinator.parent?.cellTarget(row: 0, column: 1)?.value == .text("staged"))
             #expect(coordinator.parent?.cellTarget(row: 0, column: 0)?.value == .int(1))
         }
