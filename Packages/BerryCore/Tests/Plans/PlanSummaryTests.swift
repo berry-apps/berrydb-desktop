@@ -322,8 +322,9 @@ struct PlanSummaryTests {
 
     /// What the summary says for `statement` on a database with views, an
     /// index and a full-text table. Only claims every supported version of
-    /// SQLite gives the same plan for are compared.
-    private func summary(of statement: String) async throws -> PlanSummary? {
+    /// SQLite gives the same plan for are compared. `temporary` is the
+    /// statement that makes an object of this session only.
+    private func summary(of statement: String, with temporary: String? = nil) async throws -> PlanSummary? {
         let path = NSTemporaryDirectory() + "berry-plan-\(UUID().uuidString).sqlite"
         FileManager.default.createFile(atPath: path, contents: nil)
         defer { try? FileManager.default.removeItem(atPath: path) }
@@ -338,7 +339,7 @@ struct PlanSummaryTests {
             "CREATE VIEW misnamed AS SELECT reviews.city FROM customers reviews",
             "CREATE VIEW outer_view AS SELECT * FROM misnamed",
             "CREATE VIRTUAL TABLE fts USING fts5(body)",
-        ] {
+        ] + [temporary].compactMap(\.self) {
             for try await _ in connection.execute(sql) {}
         }
         var columns: [ColumnMeta] = [], rows: [[BerryValue]] = []
@@ -385,6 +386,26 @@ struct PlanSummaryTests {
             == again("reviews", forEachRowOf: "customers"))
         #expect(try await summary(of: "SELECT * FROM customers WHERE city = 'x'")?.advice == .init(table: "customers", column: "city"))
         #expect(try await summary(of: #"SELECT * FROM "order items" WHERE "a b" + 0 = 1 AND "a b" > 1 AND id > 0"#)?.advice == nil)
+    }
+
+    /// A temporary view or table comes before one of the database with the
+    /// same name, and no list of tables shows it.
+    @Test func aNameThatATemporaryViewHidesIsNotSaidToBeReadWhole() async throws {
+        let statement = "SELECT * FROM customers"
+        #expect(try await summary(of: statement)?.finding == .readsEveryRow(of: "customers"))
+        for view in [
+            "SELECT * FROM main.customers LIMIT 3", "SELECT * FROM reviews AS customers LIMIT 3",
+            "SELECT * FROM main.customers WHERE id < 0 AND 0",
+        ] {
+            let hidden = try await summary(of: statement, with: "CREATE TEMP VIEW Customers AS \(view)")
+            // SQLite 3.54.0 writes `main.customers` into such a plan.
+            let name = try #require(hidden?.unmatched.first)
+            #expect(["customers", "main.customers"].contains(name))
+            #expect(hidden?.finding == rowByRow(name, repeats: true), "\(view)")
+            #expect(hidden?.advice == nil)
+        }
+        let other = try await summary(of: statement, with: "CREATE TEMP VIEW other AS SELECT 1")
+        #expect(other?.finding == .readsEveryRow(of: "customers"))
     }
 
     @Test func realPlansOfViews() async throws {

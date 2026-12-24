@@ -33,6 +33,7 @@ struct PlanNames: Sendable {
     private var uses: [String: [Use]] = [:]
     private let tables: [String: String]
     private let views: Set<String>
+    private let temporaryNames: Set<String>
 
     init(statement: String, objects: [SchemaObject], schema: PlanSchema = PlanSchema(), driver: DriverID) {
         tables = Dictionary(
@@ -40,6 +41,7 @@ struct PlanNames: Sendable {
             uniquingKeysWith: { first, _ in first }
         )
         views = Set(objects.filter { $0.kind == .view }.map { $0.name.lowercased() })
+        temporaryNames = schema.temporaryNames
         add(statement, isDefinition: false, driver: driver)
         // A view can read others.
         var known: Set<String> = [], waiting = Array(viewsRead)
@@ -97,7 +99,7 @@ struct PlanNames: Sendable {
         case .function:
             use = .unlisted
         case .object(let schema):
-            let isMain = schema == nil || schema?.lowercased() == "main"
+            let isMain = schema.map { $0.lowercased() == "main" } ?? !temporaryNames.contains(name)
             if isMain, let table = tables[name] {
                 use = .table(table)
             } else if isMain, views.contains(name) {

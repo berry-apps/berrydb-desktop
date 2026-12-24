@@ -28,6 +28,9 @@ public struct PlanSchema: Sendable {
     /// By name in lower case. A table that is missing is one nothing is known
     /// about, and then less is said of it.
     public var tables: [String: Table]
+    /// The tables and views of the session only, in lower case. SQLite takes
+    /// them before those of the database, and no list of objects has them.
+    public var temporaryNames: Set<String> = []
 
     public init(viewDefinitions: [String: String] = [:], tables: [String: Table] = [:]) {
         self.viewDefinitions = viewDefinitions
@@ -79,7 +82,8 @@ public enum PlanReader {
         let known = Dictionary(objects.map { ($0.name.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
         let catalog = SchemaCatalog(session: session)
         var schema = PlanSchema(), failed: Set<String> = []
-        var names = PlanNames(statement: statement, objects: objects, driver: driver)
+        schema.temporaryNames = await temporaryNames(on: session) ?? Set(known.keys)
+        var names = PlanNames(statement: statement, objects: objects, schema: schema, driver: driver)
         while !Task.isCancelled {
             let missing = names.viewsRead.subtracting(schema.viewDefinitions.keys).subtracting(failed)
             if missing.isEmpty { break }
@@ -103,6 +107,20 @@ public enum PlanReader {
             schema.tables[name.lowercased()] = PlanSchema.Table(detail)
         }
         return schema
+    }
+
+    /// Nil when they cannot be had.
+    private static func temporaryNames(on session: Session) async -> Set<String>? {
+        let query = "SELECT name FROM sqlite_temp_master WHERE type IN ('table', 'view')"
+        var names: Set<String> = []
+        do {
+            for try await event in QueryService.execute(query, on: session, autoLimit: nil, recordHistory: false) {
+                if case .rows(let rows) = event {
+                    names.formUnion(rows.compactMap { $0.first?.displayString?.lowercased() })
+                }
+            }
+        } catch { return nil }
+        return names
     }
 
     /// Whether `columns` and `rows` answer an EXPLAIN that was typed and run,
