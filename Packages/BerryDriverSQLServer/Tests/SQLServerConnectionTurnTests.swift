@@ -206,14 +206,15 @@ struct SQLServerConnectionTurnTests {
     /// zero once the user has turned its error off
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-arithabort-transact-sql).
     @Test(arguments: [
-        ("SELECT 1 AS n; RAISERROR('a notice', 9, 1)", BerryValue.int(1)),
-        ("SELECT SUM(v) AS n FROM (VALUES (1), (NULL)) AS t(v)", BerryValue.int(1)),
-        ("SET ANSI_WARNINGS, ARITHABORT OFF; SELECT 1/0 AS n", BerryValue.null),
-        ("SET ANSI_WARNINGS, ARITHABORT OFF; SELECT CONVERT(tinyint, 300) AS n", BerryValue.null),
+        ("ON", "SELECT 1 AS n; RAISERROR('a notice', 9, 1)", BerryValue.int(1)),
+        ("ON", "SELECT SUM(v) AS n FROM (VALUES (1), (NULL)) AS t(v)", BerryValue.int(1)),
+        ("OFF", "SELECT 1/0 AS n", BerryValue.null),
+        ("OFF", "SELECT CONVERT(tinyint, 300) AS n", BerryValue.null),
     ])
-    func aNoticeDoesNotFailAStatement(batch: String, value: BerryValue) async throws {
+    func aNoticeDoesNotFailAStatement(warnings: String, batch: String, value: BerryValue) async throws {
         let connection = try await openConnection()
         defer { Task { await connection.close() } }
+        _ = try await firstColumn(of: connection.execute("SET ANSI_WARNINGS, ARITHABORT \(warnings)"))
 
         #expect(try await firstColumn(of: connection.execute(batch)) == [value])
         #expect(try await firstColumn(of: connection.execute("RAISERROR('a notice', 9, 1); \(batch)")) == [value])
