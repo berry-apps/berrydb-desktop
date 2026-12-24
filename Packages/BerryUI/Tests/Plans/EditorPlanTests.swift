@@ -170,6 +170,85 @@ struct EditorPlanTests {
         #expect(result.plan?.reading == nil)
     }
 
+    private struct ApprovingPrompter: WritePrompter {
+        var whileAsking: @MainActor @Sendable () -> Void = {}
+
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+            await whileAsking()
+            return .approved(typed: prompt.expectedTypedName)
+        }
+    }
+
+    /// The server has answered already, so there is no statement to stop, and
+    /// the one after it is a write.
+    @Test(arguments: [true, false])
+    func nothingRunsAfterAStopWhileAPlanIsRead(byClosingTheTab: Bool) async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let reading = HeldStatement("sqlite_temp_master")
+            let connection = RecordedConnection(
+                matching: .contains,
+                replies: [.rows("EXPLAIN", columns: ["id", "parent", "notused", "detail"], rows: [[.int(2), .int(0), .int(0), .text("SCAN t")]])],
+                hold: reading.hold
+            )
+            let session = sqlite(on: connection)
+            fixture.workspace.session = session
+            let document = try fixture.newEditor(typing: "EXPLAIN QUERY PLAN SELECT * FROM t; DELETE FROM t WHERE id = 1")
+            document.run(.all, on: session, presenter: ApprovingPrompter())
+            try await until { connection.statements.contains { $0.contains("sqlite_temp_master") } }
+            #expect(document.results.first?.buffer.state == .complete)
+
+            if byClosingTheTab {
+                fixture.workspace.closeTab(id: try #require(fixture.workspace.activeTabID))
+            } else {
+                document.cancel(session: session)
+            }
+            try await until { await !document.isRunning }
+            #expect(!connection.statements.contains { $0.contains("DELETE") })
+            fixture.workspace.session = nil
+        }
+    }
+
+    /// The first statement has just ended and the second has not begun.
+    @Test func nothingRunsAfterAStopBetweenTwoStatements() async throws {
+        let first = HeldStatement("SELECT")
+        let connection = RecordedConnection(matching: .contains, hold: first.hold)
+        let document = EditorDocument(title: "Two", text: "SELECT 1; DELETE FROM t WHERE id = 1")
+        document.run(.all, on: sqlite(on: connection), presenter: ApprovingPrompter())
+        try await until { await !document.results.isEmpty }
+        let buffer = try #require(document.results.first?.buffer)
+        withObservationTracking { _ = buffer.state } onChange: {
+            Task(priority: .high) { @MainActor in document.cancel(session: nil) }
+        }
+        first.release()
+        try await until { await !document.isRunning }
+        #expect(buffer.state == .complete)
+        #expect(!connection.statements.contains { $0.contains("DELETE") })
+
+        // The next run is not a stopped one.
+        document.run(.all, on: sqlite(on: connection), presenter: ApprovingPrompter())
+        try await until { await !document.isRunning }
+        #expect(connection.statements.contains { $0.contains("DELETE") })
+    }
+
+    /// The tab can be closed while the approval is asked for.
+    @Test(arguments: [true, false])
+    func nothingRunsAfterAStopBeforeTheFirstStatement(inATransaction: Bool) async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = sqlite(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let document = EditorDocument(title: "Write", text: "DELETE FROM t")
+        let presenter = ApprovingPrompter { document.cancel(session: nil) }
+        if inATransaction {
+            let transaction = TransactionController()
+            transaction.autoCommit = false
+            await document.run(.all, on: session, within: transaction, presenter: presenter)
+        } else {
+            document.run(.all, on: session, presenter: presenter)
+        }
+        try await until { await !document.isRunning }
+        #expect(connection.statements == [])
+    }
+
     @Test func otherEnginesKeepTheirRows() async throws {
         let connection = answering([[.text("Seq Scan on customers")]], columns: ["QUERY PLAN"])
         let document = EditorDocument(title: "Plan", text: "SELECT * FROM customers")

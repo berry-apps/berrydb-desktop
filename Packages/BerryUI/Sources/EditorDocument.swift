@@ -88,6 +88,10 @@ public final class EditorDocument: Identifiable {
     /// By result. Cancelled when the user stops the run or closes the tab: a
     /// large plan takes a while to read.
     @ObservationIgnored private var planReadings: [EditorResult.ID: Task<PlanResult.Reading, Never>] = [:]
+    /// How often `cancel` was called. A run compares it with the count at its
+    /// own start before each thing it sends: between two statements there is
+    /// no result left that `cancel` could end.
+    @ObservationIgnored private var stops = 0
     /// Whether there is nothing but plans, so no run to report on.
     var hasOnlyPlans: Bool {
         !results.isEmpty && results.allSatisfy { $0.plan != nil && $0.origin == .plan }
@@ -206,9 +210,11 @@ public final class EditorDocument: Identifiable {
         do {
             let statements = try statements(for: mode, driver: session.config.driver)
             guard !statements.isEmpty else { return }
+            let stops = self.stops
             // Asked here, so that a declined run has sent nothing yet.
             guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else { return }
-            guard await transaction.beginIfNeeded(session: session), !Task.isCancelled, !isRunning else {
+            guard stops == self.stops, await transaction.beginIfNeeded(session: session),
+                  stops == self.stops, !Task.isCancelled, !isRunning else {
                 return authorization.finish()
             }
             runStatements(
@@ -247,6 +253,7 @@ public final class EditorDocument: Identifiable {
         isExplaining = true
         let plan = planResult(of: statement, on: session)
 
+        let stops = self.stops
         Task { [weak self] in
             guard let self else { return }
             defer {
@@ -267,6 +274,10 @@ public final class EditorDocument: Identifiable {
             if !steps.switchesSession {
                 authorization = await QueryService.authorize([steps.plan], on: session, presenter: presenter)
                 guard authorization != nil else { return }
+            }
+            guard stops == self.stops else {
+                authorization?.finish()
+                return
             }
             await self.showPlan(
                 plan, of: steps.plan, on: session, objects: objects,
@@ -408,6 +419,7 @@ public final class EditorDocument: Identifiable {
 
         startRun()
 
+        let stops = self.stops
         Task { [weak self] in
             guard let self else { return }
 
@@ -425,6 +437,7 @@ public final class EditorDocument: Identifiable {
             defer { authorization.finish() }
 
             for statement in statements {
+                guard stops == self.stops else { break }
                 let buffer = ResultBuffer()
                 let result = EditorResult(
                     sql: statement, buffer: buffer, origin: .run,
@@ -454,6 +467,7 @@ public final class EditorDocument: Identifiable {
     }
 
     public func cancel(session: Session?) {
+        stops += 1
         // An idle tab has nothing on the connection to stop. While a scope
         // has it, what runs is another tab's import or edits, for which this
         // tab's statement waits. This tab's own EXPLAIN ends when its result
