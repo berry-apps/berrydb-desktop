@@ -25,7 +25,7 @@ public enum MermaidWriter {
         let names = content.tables.map { table in
             let name = MermaidText.visible(table.name)
             let written = distinct.distinct(name)
-            if written != table.name { losses.add(.names, table.name) }
+            if written != table.name || !MermaidText.isDrawnAsItIs(table.name) { losses.add(.names, table.name) }
             return MermaidText.entity(written)
         }
         if !content.hasSeveralSchemas, let schema = content.tables.first?.table.ref.database {
@@ -133,7 +133,9 @@ public enum MermaidWriter {
     private static func addLosses(of table: TextContent.Table, to losses: inout TextLosses) {
         for column in table.columns {
             if column.isNullable { losses.add(.nullability, table.name + "." + column.name) }
-            if MermaidText.visible(column.name) != column.name { losses.add(.names, table.name + "." + column.name) }
+            // A column without a type has a word that says so.
+            let isTypeDrawn = column.type.isEmpty || MermaidText.isDrawnAsItIs(column.type)
+            if !isTypeDrawn || !MermaidText.isDrawnAsItIs(column.name) { losses.add(.names, table.name + "." + column.name) }
         }
         for key in table.uniqueKeys where key.columns.count > 1 {
             losses.add(.uniqueKeys, table.name + "." + TextContent.list(key.columns))
@@ -142,7 +144,13 @@ public enum MermaidWriter {
 
     private static func addLosses(of key: TextContent.Key, to losses: inout TextLosses) {
         if key.constraint.pairs.contains(where: { $0.referencedColumn == nil }) { losses.add(.keyColumnsNotKnown, key.name) }
-        if key.constraint.name != nil, key.constraint.pairs.count == 1 { losses.add(.keyNames, key.name) }
+        if let name = key.constraint.name, !name.isEmpty {
+            if key.constraint.pairs.count == 1 {
+                losses.add(.keyNames, key.name)
+            } else if !MermaidText.isDrawnAsItIs(name) {
+                losses.add(.names, key.name)
+            }
+        }
         let actions = [key.constraint.onDelete, key.constraint.onUpdate].compactMap { $0 }
         if actions.contains(where: { $0 != .noAction }) { losses.add(.actions, key.name) }
     }
@@ -190,6 +198,22 @@ enum MermaidText {
             }
         }
         return String(result)
+    }
+
+    /// False for a name that `visible` changes, and for one with a pair of
+    /// letters that Mermaid puts in the place of `&` and `;` while it reads
+    /// the text, and turns back in the drawing
+    /// (https://github.com/mermaid-js/mermaid/blob/mermaid%4011.17.2/packages/mermaid/src/utils.ts,
+    /// `decodeEntities`).
+    static func isDrawnAsItIs(_ name: String) -> Bool {
+        guard visible(name) == name else { return false }
+        let scalars = name.unicodeScalars
+        return !zip(scalars, scalars.dropFirst()).contains { first, second in
+            switch (first, second) {
+            case ("\u{FB02}", "\u{B0}"), ("\u{B6}", "\u{DF}"): true
+            default: false
+            }
+        }
     }
 
     static func quoted(_ text: String) -> String {

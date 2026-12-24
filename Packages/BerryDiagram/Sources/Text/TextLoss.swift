@@ -36,6 +36,8 @@ public struct TextLoss: Sendable, Equatable {
         // What the format has no place for.
         /// DBML needs a column in every table.
         case tablesWithoutColumns
+        /// Names, or the type of a column, that the text or its drawing shows
+        /// in another way.
         case names
         case schemaName
         case nullability

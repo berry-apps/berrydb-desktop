@@ -266,6 +266,23 @@ struct MermaidWriterTests {
         #expect(MermaidText.columnWord("price ($)") == ("price_", "price ($)"))
     }
 
+    /// A control character is drawn as its code, and Mermaid takes two pairs
+    /// of letters for its own placeholders of an entity code.
+    @Test func whatIsDrawnInAnotherWayIsSaid() {
+        let ref = TableRef(name: "a\u{FB02}\u{B0}b")
+        let columns = [("x", "enum('a\nb')"), ("\u{B6}\u{DF}", "int"), ("y", ""), ("\u{B0}\u{FB02}", "int")].map { name, type in
+            ColumnInfo(name: name, declaredType: type, isNullable: false, defaultValue: nil, isPrimaryKey: false)
+        }
+        let detail = TableDetail(ref: ref, columns: columns, indexes: [], foreignKeys: [], uniqueKeys: [])
+        let key = ForeignKeyConstraint(
+            source: ref, target: ref, name: "k\u{7F}", ordinal: 0,
+            pairs: [.init(column: "x", referencedColumn: "y"), .init(column: "y", referencedColumn: "x")],
+            isEnforced: true, isValidated: true
+        )
+        let text = MermaidWriter.text(of: DiagramModel(details: [detail], constraints: [key]), detail: .all)
+        #expect(subjects(.names, of: text) == [ref.name, ref.name + ".x", ref.name + ".\u{B6}\u{DF}", ref.name + ".(x, y)"])
+    }
+
     @Test func aNameIsQuotedWhereItIsNotPlain() {
         #expect(MermaidText.entity("order_items") == "order_items")
         #expect(MermaidText.entity("order items") == #""order items""#)
