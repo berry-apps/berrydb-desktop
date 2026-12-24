@@ -86,25 +86,11 @@ struct TabSwitchTests {
         let window: NSWindow
 
         /// The table view of the tab in front.
-        func grid() throws -> NSTableView {
-            func grids(_ view: NSView) -> [NSTableView] { [view as? NSTableView].compactMap { $0 } + view.subviews.flatMap(grids) }
-            return try #require(window.contentView.flatMap { grids($0).first })
-        }
+        func grid() throws -> NSTableView { try #require(window.contentView?.table) }
 
-        func show(_ tab: WorkspaceTab) async throws {
-            vm.activeTabID = tab.id
-            try await settle()
-        }
-
-        func settle() async throws {
-            for _ in 0..<2 {
-                window.contentView?.layoutSubtreeIfNeeded()
-                try await Task.sleep(for: .milliseconds(100))
-            }
-        }
-
-        func text(row: Int, column: Int = 0) throws -> String? {
-            (try grid().view(atColumn: column, row: row, makeIfNecessary: true) as? NSTextField)?.stringValue
+        /// Waits until the tab in front has `text` in its second row.
+        func waitFor(_ text: String, column: Int = 0) async throws {
+            try await window.contentView?.waitForCell(text, row: 1, column: column)
         }
 
         /// Chooses Delete in the menu of a row.
@@ -130,9 +116,7 @@ struct TabSwitchTests {
             window.orderOut(nil)
             window.contentView = nil
         }
-        let pane = Pane(vm: vm, window: window)
-        try await pane.settle()
-        try await body(pane)
+        try await body(Pane(vm: vm, window: window))
     }
 
     private func withCollections(_ body: (Pane, ShelfConnection, [WorkspaceTab]) async throws -> Void) async throws {
@@ -143,19 +127,21 @@ struct TabSwitchTests {
         let connection = try #require(vm.dataSourceSession?.connection as? ShelfConnection)
         for name in ["books", "films"] { vm.openCollection(CollectionRef(name: name)) }
         for case .collection(let state) in vm.tabs { await state.buffer.waitUntilFinished() }
-        try await withPane(vm) { try await body($0, connection, vm.tabs) }
+        try await withPane(vm) { pane in
+            try await pane.waitFor("films 1")
+            try await body(pane, connection, vm.tabs)
+        }
     }
 
     @Test func aCollectionShowsItsOwnDocumentsAndDeletesTheOneShown() async throws {
         try await withCollections { pane, connection, tabs in
-            #expect(try pane.text(row: 1) == "films 1")
             try pane.grid().selectRowIndexes([1], byExtendingSelection: false)
 
-            try await pane.show(tabs[0])
+            pane.vm.activeTabID = tabs[0].id
+            try await pane.waitFor("books 1")
             #expect(try pane.grid().selectedRowIndexes.isEmpty)
-            #expect(try pane.text(row: 1) == "books 1")
 
-            let shown = try #require(try pane.text(row: 2))
+            let shown = try #require(try pane.grid().text(row: 2))
             try pane.delete(row: 2)
             try await until { await !connection.deleted.isEmpty }
             #expect(await connection.deleted == [shown])
@@ -171,7 +157,8 @@ struct TabSwitchTests {
             await connection.holdWrites()
             try pane.delete(row: 1)
             try await until { await connection.isWriting }
-            try await pane.show(tabs[0])
+            pane.vm.activeTabID = tabs[0].id
+            try await pane.waitFor("books 1")
             await connection.refuse()
             try await until { await films.writeError != nil }
             #expect(films.writeError == "refused by the server")
@@ -192,19 +179,21 @@ struct TabSwitchTests {
             vm.openTab(.table(second))
             vm.openTab(.table(first))
             try await withPane(vm) { pane in
+                try await pane.waitFor("t two", column: 1)
                 try pane.grid().selectRowIndexes([0], byExtendingSelection: false)
                 try pane.type("typed", row: 1, column: 1)
 
-                try await pane.show(.table(second))
+                vm.activeTabID = WorkspaceTab.table(second).id
+                try await pane.waitFor("u two", column: 1)
                 pane.window.makeFirstResponder(nil)
-                try await pane.settle()
+                try await until { @MainActor in !first.pendingDisplay.isEmpty || !second.pendingDisplay.isEmpty }
                 #expect(second.pendingDisplay.isEmpty)
                 #expect(first.pendingDisplay == [1: [1: .text("typed")]])
                 #expect(try pane.grid().selectedRowIndexes.isEmpty)
-                #expect(try pane.text(row: 1, column: 1) == "u two")
+                #expect(try pane.grid().text(row: 1, column: 1) == "u two")
 
-                try await pane.show(.table(first))
-                #expect(try pane.text(row: 1, column: 1) == "typed")
+                vm.activeTabID = WorkspaceTab.table(first).id
+                try await pane.waitFor("typed", column: 1)
             }
         }
     }
@@ -225,13 +214,15 @@ struct TabSwitchTests {
             }
             let second = try #require(documents[0].results.first?.editing), first = try #require(documents[1].results.first?.editing)
             try await withPane(vm) { pane in
+                try await pane.waitFor("t two", column: 1)
                 try pane.type("typed", row: 1, column: 1)
-                try await pane.show(.editor(documents[0]))
+                vm.activeTabID = WorkspaceTab.editor(documents[0]).id
+                try await pane.waitFor("u two", column: 1)
                 pane.window.makeFirstResponder(nil)
-                try await pane.settle()
+                try await until { @MainActor in !first.pendingDisplay.isEmpty || !second.pendingDisplay.isEmpty }
                 #expect(second.pendingDisplay.isEmpty)
                 #expect(first.pendingDisplay == [1: [1: .text("typed")]])
-                #expect(try pane.text(row: 1, column: 1) == "u two")
+                #expect(try pane.grid().text(row: 1, column: 1) == "u two")
             }
         }
     }
