@@ -32,6 +32,13 @@ enum KeySymbols {
         add([(9, 2), (12.5, 2), (12.5, 5.5)], to: context, at: place)
     }
 
+    /// An arrowhead that points down to more columns, or up to fewer. `place`
+    /// is its right end.
+    static func addChevron(to context: CGContext, at place: CGPoint, up: Bool) {
+        let height: CGFloat = up ? -2 : 2
+        add([(-8, -height), (-4, height), (0, -height)], to: context, at: place)
+    }
+
     private static func add(_ points: [(CGFloat, CGFloat)], to context: CGContext, at place: CGPoint) {
         context.addLines(between: points.map { CGPoint(x: place.x + $0.0, y: place.y + $0.1) })
     }

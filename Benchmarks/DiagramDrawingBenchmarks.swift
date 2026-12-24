@@ -65,9 +65,11 @@ private func scene() throws -> DiagramScene {
 
 @Suite("Diagram drawing benchmarks", .serialized, .enabled(if: benchEnabled))
 struct DiagramDrawingBenchmarks {
-    @Test(arguments: [0.1, 0.2, 0.34, 0.35, 0.5, 0.6, 1, 2] as [CGFloat])
-    func frame(zoom: CGFloat) throws {
+    /// With a table selected the cards that belong to it are drawn twice.
+    @Test(arguments: [0.1, 0.2, 0.34, 0.35, 0.5, 0.6, 1, 2] as [CGFloat], [false, true])
+    func frame(zoom: CGFloat, isSelecting: Bool) throws {
         let scene = try scene()
+        let aids = DiagramAids(selected: isSelecting ? .table(DiagramNodeID(TableRef(name: "table_0"))) : nil)
         let painter = DiagramPainter(fonts: fonts)
         let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
         let context = try #require(CGContext(
@@ -86,11 +88,11 @@ struct DiagramDrawingBenchmarks {
             context.scaleBy(x: 2 * zoom, y: -2 * zoom)
             context.translateBy(x: -x, y: -y)
             // The best of three, because other work on the machine only adds.
-            let repeats = (0..<3).map { _ in clock.measure { painter.draw(scene, in: context, palette: .light, zoom: zoom) } }
+            let repeats = (0..<3).map { _ in clock.measure { painter.draw(scene, in: context, palette: .light, zoom: zoom, aids: aids) } }
             return repeats.min() ?? .zero
         }.sorted()
         func milliseconds(_ time: Duration) -> String { String(format: "%.1f", time / .milliseconds(1)) }
-        print("BENCH diagram drawing zoom=\(zoom) \(buildMode): p50 \(milliseconds(times[50])) ms, p95 \(milliseconds(times[95])) ms (budget 8 ms)")
+        print("BENCH diagram drawing zoom=\(zoom)\(isSelecting ? " selecting" : "") \(buildMode): p50 \(milliseconds(times[50])) ms, p95 \(milliseconds(times[95])) ms (budget 8 ms)")
         if buildMode == "release" { #expect(times[95] <= .milliseconds(8), "zoom \(zoom)") }
     }
 }

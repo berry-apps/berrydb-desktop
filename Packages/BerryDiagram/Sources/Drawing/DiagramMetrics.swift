@@ -8,6 +8,10 @@ enum DiagramMetrics {
     static let groupBandHeight: CGFloat = 3
 
     static let lineWidth: CGFloat = 1.5
+    /// Of a line that is pointed at or belongs to what is selected, and of
+    /// the border of a selected card. They differ in more than the colour.
+    static let litLineWidth: CGFloat = 2.5
+    static let selectedBorderWidth: CGFloat = 2.5
     static let bendRadius: CGFloat = 6
     /// How much of a line is left out on either side of one that crosses it.
     static let crossingGap: CGFloat = 3.5
@@ -33,6 +37,12 @@ enum DiagramMetrics {
     static let smallNameSize: CGFloat = 9
 }
 
+extension DiagramScene {
+    /// Below this zoom only the names of the tables are drawn, and not those
+    /// that would run into another one.
+    public static let namesOnlyZoom: CGFloat = 0.35
+}
+
 /// How much a diagram shows at a zoom. No card changes its size with it, so
 /// nothing moves while zooming.
 enum DiagramCloseness: CaseIterable {
@@ -43,6 +53,6 @@ enum DiagramCloseness: CaseIterable {
     case everything
 
     init(zoom: CGFloat) {
-        self = zoom < 0.35 ? .names : zoom < 0.6 ? .keys : .everything
+        self = zoom < DiagramScene.namesOnlyZoom ? .names : zoom < 0.6 ? .keys : .everything
     }
 }

@@ -34,6 +34,8 @@ struct CardShape: Sendable, Equatable {
     /// Indexes into the table's columns, in the table's order.
     let columns: [Int]
     let hiddenColumnCount: Int
+    /// Whether it lists columns only because it was opened by hand.
+    let isExpanded: Bool
     let headerHeight: Int
     let width: Int
     let height: Int
@@ -46,21 +48,22 @@ struct CardShape: Sendable, Equatable {
         measuring: some DiagramTextMeasuring
     ) {
         let all = table.columns.indices
-        let isExpanded = content.expanded.contains(table.id)
         let listsMore = content.detail == .all || content.root == table.id
-        columns = all.filter { index in
-            if isExpanded { return true }
+        let folded = all.filter { index in
             if content.detail == .names, !listsMore { return false }
             if listsMore, index < Self.columnLimit { return true }
             return table.columns[index].isInKey(referenced: referenced)
         }
+        isExpanded = content.expanded.contains(table.id) && folded.count < all.count
+        columns = isExpanded ? Array(all) : folded
         hiddenColumnCount = all.count - columns.count
         headerHeight = showsSchema ? Self.headerHeightWithSchema : Self.headerHeight
 
         // A card whose columns were not read has one line that says why, and
-        // one that leaves columns out has a line that counts them.
+        // one that leaves columns out has a line that counts them. One that was
+        // opened keeps the line, to be folded with.
         let isNamesOnly = content.detail == .names && !listsMore && !isExpanded
-        let hasFootnote = !isNamesOnly && (table.state != .loaded || hiddenColumnCount > 0)
+        let hasFootnote = !isNamesOnly && (table.state != .loaded || hiddenColumnCount > 0 || isExpanded)
         height = headerHeight + Self.rowHeight * (columns.count + (hasFootnote ? 1 : 0))
 
         var widest = measuring.width(of: table.ref.name, as: .tableName)

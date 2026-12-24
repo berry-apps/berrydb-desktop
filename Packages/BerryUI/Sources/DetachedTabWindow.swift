@@ -122,12 +122,7 @@ public struct DetachedTabWindow: View {
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) }
             )
         case .diagram(let state):
-            DiagramTabView(
-                state: state,
-                isProduction: viewModel.isProductionSession,
-                isConnectionLost: viewModel.isConnectionLost,
-                onOpen: { viewModel.openData(of: $0, from: state) }
-            )
+            WorkspaceDiagramTab(viewModel: viewModel, state: state)
         case .mermaidDiagram(let state):
             MermaidTabView(source: state.source)
         }

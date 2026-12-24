@@ -51,6 +51,7 @@ struct DiagramSceneTests {
         #expect(try card("one", in: scene).footnote?.string == "1 more column")
         #expect(try card("several", in: scene).footnote?.string == "2 more columns")
         #expect(try card("none", in: scene).footnote == nil)
+        #expect(try card("one", in: scene).columnsToggle == .more)
         #expect(scene.gridTitle?.string == "No relationships")
     }
 
@@ -66,6 +67,7 @@ struct DiagramSceneTests {
         let layout = try DiagramLayout.arrange(model, measuring: FixedWidthText())
         let scene = DiagramScene(layout, of: model, measuring: FixedWidthText())
         #expect(scene.cards.map(\.footnote?.string) == states.map(\.1))
+        #expect(scene.cards.allSatisfy { $0.columnsToggle == nil })
     }
 
     @Test func aSchemaIsNamedAndNumberedOnlyWhenThereAreSeveral() throws {

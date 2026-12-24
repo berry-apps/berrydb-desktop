@@ -26,26 +26,38 @@ struct TrunkBuilder {
         }
     }
 
+    /// - Returns: what is drawn of all routes, and each one alone by the id
+    ///   of its relationship, to be drawn over the others.
     static func trunks(
         of routes: [DiagramRoute], _ relationships: [String: DiagramRelationship]
-    ) -> [DiagramScene.Trunk] {
+    ) -> (all: [DiagramScene.Trunk], alone: [String: DiagramScene.Trunk]) {
         let groups = Dictionary(grouping: routes, by: \.trunk).sorted { $0.key < $1.key }.map(\.value)
         let reaches = Reaches(routes)
         let built = groups.map { TrunkBuilder($0, relationships, reaches) }
         let gaps = crossings(of: built)
-        return built.indices.map { index in
-            let trunk = built[index]
-            return DiagramScene.Trunk(
-                bounds: trunk.bounds, strokes: trunk.strokes(cutAt: gaps[index]), junctions: trunk.junctions,
-                marks: trunk.marks, strikes: trunk.strikes
-            )
+        var alone: [String: DiagramScene.Trunk] = [:]
+        for (group, trunk) in zip(groups, built) {
+            for route in group {
+                // Struck through where the shared line is.
+                let strikes = trunk.strikes.filter { $0.key == route.id }
+                alone[route.id] = TrunkBuilder([route], relationships, reaches).trunk(cutAt: [], strikes: strikes)
+            }
         }
+        return (zip(built, gaps).map { $0.trunk(cutAt: $1, strikes: $0.strikes) }, alone)
+    }
+
+    private func trunk(cutAt gaps: [Gap], strikes: [String: CGPoint]) -> DiagramScene.Trunk {
+        DiagramScene.Trunk(
+            bounds: bounds, strokes: strokes(cutAt: gaps), junctions: junctions, marks: marks,
+            strikes: strikes.values.sorted(by: Piece.isBefore)
+        )
     }
 
     private var strokes: [DiagramScene.Stroke] = []
     private var junctions: [CGPoint] = []
     private var marks: [DiagramScene.Mark] = []
-    private var strikes: [CGPoint] = []
+    /// By relationship.
+    private var strikes: [String: CGPoint] = [:]
     /// Where the lines of the trunk end, turn or fork.
     private var nodes: Set<CGPoint> = []
     /// Where the branches of keys of several columns meet.
@@ -167,18 +179,19 @@ struct TrunkBuilder {
     /// For each route that `isStruck` holds for, the middle of the longest
     /// part that it has to itself and that is clear of the marks. Routes that
     /// run as one all the way, which only a crowded header has, share it.
-    private func strikePlaces(of routes: [DiagramRoute], where isStruck: (DiagramRoute) -> Bool) -> [CGPoint] {
-        guard routes.contains(where: isStruck) else { return [] }
+    private func strikePlaces(of routes: [DiagramRoute], where isStruck: (DiagramRoute) -> Bool) -> [String: CGPoint] {
+        guard routes.contains(where: isStruck) else { return [:] }
         let nodes = Set(routes.flatMap(\.points))
         let pieces = routes.map { Self.pieces(of: [$0.points], cutAt: nodes) }
         var uses: [Piece: Int] = [:]
         for piece in pieces.joined() { uses[piece, default: 0] += 1 }
-        return zip(routes, pieces).compactMap { route, pieces in
-            guard isStruck(route) else { return nil }
+        var places: [String: CGPoint] = [:]
+        for (route, pieces) in zip(routes, pieces) where isStruck(route) {
             let fewest = pieces.compactMap { uses[$0] }.min()
             let own = pieces.filter { uses[$0] == fewest }.map(clearOfMarks)
-            return own.max { ($0.length, $0.from.x, $0.from.y) < ($1.length, $1.from.x, $1.from.y) }?.middle
+            places[route.id] = own.max { ($0.length, $0.from.x, $0.from.y) < ($1.length, $1.from.x, $1.from.y) }?.middle
         }
+        return places
     }
 
     /// The part of a piece between the marks or the forks at its ends.
