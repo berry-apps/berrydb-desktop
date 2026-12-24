@@ -43,13 +43,12 @@ final class PlanOutline: Sendable {
             if let object = step.object {
                 line += " on \(object.name)" + (object.planName == object.name ? "" : " \(object.planName)")
             }
-            func value(_ name: String) -> String? { step.attributes.first { $0.name == name }?.values.first }
-            if let start = value("Startup Cost"), let total = value("Total Cost"), let rows = value("Plan Rows") {
+            if let start = step.value("Startup Cost"), let total = step.value("Total Cost"), let rows = step.value("Plan Rows") {
                 line += "  (cost=\(start)..\(total) rows=\(rows))"
             }
-            if let rows = value("Actual Rows"), let loops = value("Actual Loops") {
-                let time = value("Actual Startup Time").flatMap { start in
-                    value("Actual Total Time").map { "time=\(start)..\($0) " }
+            if let rows = step.value("Actual Rows"), let loops = step.value("Actual Loops") {
+                let time = step.value("Actual Startup Time").flatMap { start in
+                    step.value("Actual Total Time").map { "time=\(start)..\($0) " }
                 }
                 line += " (actual \(time ?? "")rows=\(rows) loops=\(loops))"
             }

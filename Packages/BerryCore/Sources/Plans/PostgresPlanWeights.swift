@@ -40,7 +40,7 @@ extension PostgresPlanTree {
     /// row.
     private mutating func markStepsTurnedOffByCost() -> Bool {
         // The server says it itself, and its costs are honest.
-        guard !steps.contains(where: { $0.attributes.contains { $0.name == "Disabled" } }) else { return false }
+        guard !steps.contains(where: { $0.value("Disabled") != nil }) else { return false }
         let found = steps.indices.filter(hasCostOfStepTurnedOff)
         for id in found { updateStep(id) { $0.isTurnedOff = true } }
         return !found.isEmpty
@@ -216,21 +216,9 @@ extension PostgresPlanTree {
     /// Up to here a time is the sum of all processes that ran the step. They
     /// ran side by side, and the Gather above waited only once.
     private mutating func spreadTimeOverProcesses() {
-        var processes = Array(repeating: 1.0, count: steps.count)
-        for id in steps.indices {
-            guard let parent = steps[id].parent else { continue }
-            processes[id] = processes[parent]
-            if steps[parent].operation == .gather {
-                let runs = steps[parent].measured?.runs ?? 0
-                switch steps[id].role {
-                // Worked out before the other processes start.
-                case .valueBefore, .sharedResult: processes[id] = 1
-                default: processes[id] = runs > 0 ? max(1, (steps[id].measured?.runs ?? 0) / runs) : 1
-                }
-            }
-            if processes[id] > 1, let time = steps[id].measured?.time {
-                updateStep(id) { $0.measured?.time = time / processes[id] }
-            }
+        for (id, processes) in PlanGraph(kind: .actual, steps: steps).processes.enumerated() where processes > 1 {
+            guard let time = steps[id].measured?.time else { continue }
+            updateStep(id) { $0.measured?.time = time / processes }
         }
     }
 

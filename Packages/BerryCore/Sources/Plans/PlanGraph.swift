@@ -151,6 +151,11 @@ public struct PlanStep: Sendable, Equatable, Identifiable {
         self.measured = measured
         self.attributes = attributes
     }
+
+    /// What the server told under `name`; the first element of a list.
+    public func value(_ name: String) -> String? {
+        attributes.first { $0.name == name }?.values.first
+    }
 }
 
 public enum PlanRepetition: Sendable, Equatable {

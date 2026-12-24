@@ -119,6 +119,6 @@ extension PostgresPlanTree {
     }
 
     func value(_ name: String, of id: Int) -> String? {
-        steps[id].attributes.first { $0.name == name }?.values.first
+        steps[id].value(name)
     }
 }

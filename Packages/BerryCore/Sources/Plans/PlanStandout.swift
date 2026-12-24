@@ -173,7 +173,7 @@ public enum PlanWork: Sendable, Equatable {
     }
 
     private static func rowsFound(by step: PlanStep, processes: Double) -> Double? {
-        guard step.attributes.contains(where: { $0.name == "Filter" }) else { return nil }
+        guard step.value("Filter") != nil else { return nil }
         // Either the processes share the read, or each of them finds the same
         // rows.
         let isShared = step.nativeName.hasPrefix("Parallel ")
@@ -255,8 +255,7 @@ extension PlanGraph {
         if let runs = step.measured?.runs, let above = parent.measured?.runs {
             return above > 0 ? max(1, runs / above) : 1
         }
-        func value(_ name: String) -> String? { parent.attributes.first { $0.name == name }?.values.first }
-        guard value("Single Copy") != "true", let workers = value("Workers Planned").flatMap(Double.init) else { return 1 }
+        guard parent.value("Single Copy") != "true", let workers = parent.value("Workers Planned").flatMap(Double.init) else { return 1 }
         // The process that collects the rows helps, the less the more it has
         // to collect (`get_parallel_divisor` in costsize.c).
         return workers + max(0, 1 - 0.3 * workers)
