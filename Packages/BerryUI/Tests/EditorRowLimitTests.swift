@@ -16,10 +16,9 @@ struct EditorRowLimitTests {
 
     /// The connection answers every statement with five rows.
     @Test(arguments: [
-        ("SELECT * FROM t", 5, "LIMIT 2"), ("SELECT * FROM t FOR UPDATE", 2, L("No limit added")),
-        ("SELECT * FROM t LIMIT 5 FOR UPDATE", 5, L("No limit added")),
-    ])
-    func aStatementSentWithoutTheLimitDoesNotShowIt(_ sql: String, _ rowCount: Int, _ label: String) async throws {
+        ("SELECT * FROM t", 5, 2), ("SELECT * FROM t FOR UPDATE", 2, nil), ("SELECT * FROM t LIMIT 5 FOR UPDATE", 5, nil),
+    ] as [(String, Int, Int?)])
+    func aStatementSentWithoutTheLimitDoesNotShowIt(_ sql: String, _ rowCount: Int, _ addedLimit: Int?) async throws {
         let document = EditorDocument(title: "Query", text: sql)
         document.autoLimit = 2
         let seen = Seen()
@@ -35,11 +34,11 @@ struct EditorRowLimitTests {
             document.run(.all, on: session, presenter: nil) { done.resume() }
         }
         let result = try #require(document.results.first)
-        #expect(seen.labels == [label])
+        #expect(seen.labels == [addedLimit.map { "LIMIT \($0)" } ?? L("No limit added")])
         #expect(document.limitLabel == "LIMIT 2")
         #expect(result.buffer.rowCount == rowCount)
         #expect(result.buffer.isCutShort == (rowCount < 5))
-        #expect(result.rowLimit == (label == "LIMIT 2" ? 2 : nil))
+        #expect(result.rowLimit == addedLimit)
     }
 
     @Test(arguments: ["en", "vi"])

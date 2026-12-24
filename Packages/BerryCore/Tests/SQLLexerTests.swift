@@ -68,6 +68,10 @@ struct SQLLexerTests {
         #expect(Self.marks("SELECT 1 FROM t INNER MERGE JOIN u ON t.a = u.a", driver: .sqlserver).isEmpty)
         #expect(Self.marks("SELECT 1 FROM t LEFT MERGE JOIN u ON t.a = u.a DELETE FROM t", driver: .sqlserver) == ["DELETE"])
         #expect(Self.marks("SELECT 1 FROM t MERGE t USING u ON t.a = u.a WHEN MATCHED THEN DELETE;", driver: .sqlserver) == ["MERGE"])
+        for table in ["[join]", "\"join\"", "dbo.[join]"] {
+            let sql = "SELECT 1 MERGE \(table) USING u ON 1 = 1 WHEN MATCHED THEN DELETE;"
+            #expect(Self.marks(sql, driver: .sqlserver) == ["MERGE"], "\(table)")
+        }
     }
 
     @Test func transactSQLExecAfterReadIsMarked() {
