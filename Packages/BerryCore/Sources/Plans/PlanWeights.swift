@@ -27,6 +27,9 @@ public enum PlanWeighing: Sendable, Equatable {
     /// The server was told not to use a step and used it all the same, which
     /// it marks with a cost so high that no other counts beside it.
     case stepTurnedOff
+    /// The plan has a tree for each of several statements, and not how often
+    /// each of them runs.
+    case severalStatements
     /// The plan has neither cost nor time, or nothing but zeros.
     case noNumbers
 

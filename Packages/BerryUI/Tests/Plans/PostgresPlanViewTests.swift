@@ -259,7 +259,7 @@ struct PostgresPlanViewTests {
         let lines = text.components(separatedBy: "\n")
 
         #expect(lines.first == words.headline)
-        #expect(text.contains("\n\nEstimated, not run · cost 100 · PostgreSQL · Run adds LIMIT 500\n\n| What it does |"))
+        #expect(text.contains("\n\nEstimated, not run · cost 100 · PostgreSQL · Run returns at most 500 rows\n\n| What it does |"))
         #expect(!text.contains("shop"))
         let table = Array(lines.drop { !$0.hasPrefix("|") }.dropLast())
         #expect(table.count == 2 + outline.items.count)

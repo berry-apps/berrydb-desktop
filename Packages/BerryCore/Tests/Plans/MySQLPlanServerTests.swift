@@ -22,32 +22,15 @@ struct MySQLPlanServerTests {
     private func withWorkload(
         on server: TestServer, _ body: (any DriverConnection) async throws -> Void
     ) async throws {
-        func connect(_ database: String?) async throws -> any DriverConnection {
-            try await MySQLDriver().connect(ConnectionConfig(
-                driver: .mysql, name: server.label, host: server.host, port: server.port,
-                username: server.username, password: server.password, database: database
-            ))
-        }
-        let admin = try await connect(server.database)
-        let database = "berry_plans"
-        var failure: (any Error)?
-        do {
-            try await rows("DROP DATABASE IF EXISTS \(database)", on: admin)
-            try await rows("CREATE DATABASE \(database)", on: admin)
-            let connection = try await connect(database)
-            do {
-                for sql in MySQLPlanWorkload.setup { try await rows(sql, on: connection) }
-                try await body(connection)
-            } catch {
-                failure = error
-            }
-            await connection.close()
-        } catch {
-            failure = error
-        }
-        _ = try? await rows("DROP DATABASE IF EXISTS \(database)", on: admin)
-        await admin.close()
-        if let failure { throw failure }
+        try await withPlanDatabase(
+            of: MySQLPlanWorkload.setup, dropping: "DROP DATABASE IF EXISTS", on: server.database,
+            connect: { database in
+                try await MySQLDriver().connect(ConnectionConfig(
+                    driver: .mysql, name: server.label, host: server.host, port: server.port,
+                    username: server.username, password: server.password, database: database
+                ))
+            }, body: body
+        )
     }
 
     private func plan(of statement: String, on connection: any DriverConnection) async throws -> RawPlan {

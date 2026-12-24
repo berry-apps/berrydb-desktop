@@ -92,6 +92,8 @@ public struct PlanSummary: Sendable, Equatable {
     public var temporaryNamesakes: [String] = []
     /// Whether the statement can fire triggers, which no plan shows.
     public var hidesTriggers = false
+    /// Whether the cost is without the work of writing the rows.
+    public var leavesOutWrites = false
     public var advice: Advice?
 
     /// Whether the heaviest step is worth pointing at.
@@ -99,15 +101,18 @@ public struct PlanSummary: Sendable, Equatable {
         if case .standsOut(let standout) = finding { standout.marksHeaviest } else { false }
     }
 
-    /// Of a plan whose steps have a cost or a time.
-    static func make(ofNumbersIn graph: PlanGraph) -> PlanSummary {
+    /// Of a plan whose steps have a cost or a time. `countsWrites` when the
+    /// cost of a step that writes contains the writing.
+    static func make(ofNumbersIn graph: PlanGraph, countsWrites: Bool = false) -> PlanSummary {
         // A measured plan lists the triggers it fired.
         let writes = graph.kind == .estimated
             && graph.steps.contains { $0.operation == .modify && $0.nativeName != "LockRows" }
         if graph.steps.count == 1, graph.steps[0].operation == .constant, graph.steps[0].object == nil {
             return PlanSummary(finding: .readsNoTable)
         }
-        return PlanSummary(finding: .standsOut(PlanStandout.make(of: graph)), hidesTriggers: writes)
+        return PlanSummary(
+            finding: .standsOut(PlanStandout.make(of: graph)), hidesTriggers: writes, leavesOutWrites: writes && !countsWrites
+        )
     }
 
     static func make(

@@ -39,6 +39,8 @@ struct PlanStandoutText: Equatable {
         case .stepTurnedOff:
             headline = text("The costs of this plan cannot be compared.")
             notes = [text("The plan uses a kind of step that is turned off in the settings of the server.")]
+        case .severalStatements:
+            headline = text("This statement runs others. The plan does not tell which of them run, or how often.")
         case .noNumbers:
             headline = text("The server gave no cost for this plan.")
         }
@@ -106,6 +108,7 @@ struct PlanStandoutText: Equatable {
         case .joiningMany(let count): return text("Joining the results of \(count) tables")
         case .sorting(let rows): return text("Sorting \(amount(rows)) rows")
         case .grouping(let rows): return text("Grouping \(amount(rows)) rows")
+        case .indexing(let table): return text("Building a temporary index on \(table)")
         case .writing(let table): return text("Writing to \(table)")
         case .other(let step): return text("The step \(step)")
         }

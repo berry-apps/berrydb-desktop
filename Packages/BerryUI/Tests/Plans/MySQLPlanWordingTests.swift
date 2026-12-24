@@ -125,31 +125,13 @@ struct MySQLPlanWordingTests {
         ])
     }
 
-    private func buffer(_ document: String) async -> ResultBuffer {
-        let buffer = ResultBuffer()
-        buffer.consume(AsyncThrowingStream { continuation in
-            continuation.yield(.columns([ColumnMeta(name: "EXPLAIN", declaredType: "")]))
-            continuation.yield(.rows([[.text(document)]]))
-            continuation.finish()
-        })
-        await buffer.waitUntilFinished()
-        return buffer
-    }
-
     @Test func theDocumentIsSavedAsJSON() async {
-        let plan = await buffer("{\n}").originalPlan
+        let plan = await PlanPicture.buffer("{\n}").originalPlan
         #expect(plan.fileExtension == "json" && plan.text == "{\n}")
     }
 
     /// Saved only on request (`ViewSnapshot`).
     @Test func pictures() async throws {
-        let session = Session(
-            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .mysql, name: "Shop"),
-            connection: RecordedConnection(matching: .contains), capabilities: Capabilities(explain: true),
-            dialect: TestSQLDialect(), driverDisplayName: "MySQL", tunnel: nil, recordHistory: false
-        )
-        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../../BerryCore/Tests/Plans/Fixtures")
         for (server, name, statement) in [
             ("mysql84", "scan-filter", "SELECT * FROM orders WHERE product_id = 7"),
             ("mysql84", "join-of-three-tables", "SELECT * FROM orders o JOIN customers c ON 1 JOIN products p ON 1"),
@@ -158,22 +140,11 @@ struct MySQLPlanWordingTests {
             ("mysql2610", "group", "SELECT product_id FROM orders GROUP BY 1"),
             ("mysql2610", "never", "SELECT * FROM orders WHERE 1 = 0"),
         ] {
-            let answers = try String(contentsOf: fixtures.appendingPathComponent("\(server).txt"), encoding: .utf8)
-                .components(separatedBy: "\n== ")
-            let answer = try #require(answers.first { $0.hasPrefix("\(name) ") })
-            let document = String(answer.drop { $0 != "{" })
-            let raw = RawPlan(
-                format: .mysqlJSON, columns: [ColumnMeta(name: "EXPLAIN", declaredType: "")], rows: [[.text(document)]]
-            )
-            var plan = PlanResult(statement: statement, session: session, missingRowLimit: 1_000)
-            plan.reading = await PlanResult.read(
-                raw, statement: statement,
+            try await PlanPicture.write(
+                "\(server)-\(name)", PlanPicture.document(name, in: server), of: statement, format: .mysqlJSON, driver: .mysql,
+                engine: "MySQL",
                 objects: ["orders", "customers", "products"].map { SchemaObject(kind: .table, name: $0, database: "shop") },
-                schema: PlanSchema(tables: ["orders": .init(columns: ["id", "product_id"], indexedFirst: ["id"])]), driver: .mysql
-            )
-            try await ViewSnapshot.write(
-                "plan-\(server)-\(name)", size: NSSize(width: 1_100, height: 360),
-                PlanResultView(plan: plan, buffer: buffer(document), showsOriginal: false)
+                schema: PlanSchema(tables: ["orders": .init(columns: ["id", "product_id"], indexedFirst: ["id"])])
             )
         }
     }

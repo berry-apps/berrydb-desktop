@@ -40,7 +40,7 @@ struct PlanStandoutTests {
                 .readingManyTimes(let name), .fetching(let name), .fetchingAgain(let name, _), .searchingManyTimes(let name, _),
                 .fetchingManyTimes(let name), .writing(let name):
                 #expect(name == table)
-            case .joining, .joiningMany, .sorting, .grouping: #expect(table == nil)
+            case .joining, .joiningMany, .sorting, .grouping, .indexing: #expect(table == nil)
             case .other(let name): #expect(name == graph.steps[heaviest].nativeName)
             }
         }

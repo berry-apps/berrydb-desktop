@@ -81,7 +81,7 @@ struct PlanSummaryText: Equatable {
         }
         if summary.hidesTriggers {
             // PostgreSQL adds nothing for the rows it writes.
-            if case .standsOut = summary.finding {
+            if summary.leavesOutWrites {
                 notes.append(text("The estimate leaves out the work of writing the rows and of triggers."))
             } else {
                 notes.append(text("Triggers are not part of this plan."))

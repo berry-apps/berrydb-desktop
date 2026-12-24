@@ -59,8 +59,8 @@ extension ResultBuffer {
         guard columns.count == 1 else { return nil }
         switch rows.first?.first {
         case .json(let text): return text
-        // MySQL and MariaDB send it as text.
-        case .text(let text) where text.first == "{": return text
+        // MySQL and MariaDB send it as text, SQL Server as XML.
+        case .text(let text) where text.first == "{" || text.hasPrefix("<ShowPlanXML"): return text
         default: return nil
         }
     }
@@ -68,7 +68,8 @@ extension ResultBuffer {
     /// The plan as the server sent it: its document, or its rows on an engine
     /// that has no file format for a plan.
     var originalPlan: (text: String, fileExtension: String) {
-        if let planDocument { return (planDocument, "json") }
+        // SQL Server's own tools open the file by this name.
+        if let planDocument { return (planDocument, planDocument.first == "<" ? "sqlplan" : "json") }
         return (ClipboardFormatter.csv(columns: columns, rows: rows, formulaProtection: false), "csv")
     }
 }
@@ -83,7 +84,7 @@ extension PlanOutline {
 
 extension PlanResult {
     /// The plan is for every row, and Run asks for fewer.
-    var rowLimitText: String? { missingRowLimit.map { L("Run adds LIMIT \(String($0))") } }
+    var rowLimitText: String? { missingRowLimit.map { L("Run returns at most \($0) rows") } }
 
     /// What the tab says about the plan and all of its steps, to paste where
     /// others read it. So the connection is not named.

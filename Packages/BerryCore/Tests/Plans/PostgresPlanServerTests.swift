@@ -22,32 +22,15 @@ struct PostgresPlanServerTests {
     private func withWorkload(
         on server: TestServer, _ body: (any DriverConnection) async throws -> Void
     ) async throws {
-        func connect(_ database: String?) async throws -> any DriverConnection {
-            try await PostgresDriver().connect(ConnectionConfig(
-                driver: .postgres, name: server.label, host: server.host, port: server.port,
-                username: server.username, password: server.password, database: database
-            ))
-        }
-        let admin = try await connect(server.database)
-        let database = "berry_plans"
-        var failure: (any Error)?
-        do {
-            try await rows("DROP DATABASE IF EXISTS \(database) WITH (FORCE)", on: admin)
-            try await rows("CREATE DATABASE \(database)", on: admin)
-            let connection = try await connect(database)
-            do {
-                for sql in PostgresPlanWorkload.setup { try await rows(sql, on: connection) }
-                try await body(connection)
-            } catch {
-                failure = error
-            }
-            await connection.close()
-        } catch {
-            failure = error
-        }
-        _ = try? await rows("DROP DATABASE IF EXISTS \(database) WITH (FORCE)", on: admin)
-        await admin.close()
-        if let failure { throw failure }
+        try await withPlanDatabase(
+            of: PostgresPlanWorkload.setup, dropping: "DROP DATABASE IF EXISTS", options: " WITH (FORCE)", on: server.database,
+            connect: { database in
+                try await PostgresDriver().connect(ConnectionConfig(
+                    driver: .postgres, name: server.label, host: server.host, port: server.port,
+                    username: server.username, password: server.password, database: database
+                ))
+            }, body: body
+        )
     }
 
     /// The document for `statement`. A measured statement runs, so whatever

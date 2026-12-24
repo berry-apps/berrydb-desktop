@@ -92,7 +92,7 @@ struct PostgresPlanReaderTests {
                 let isExpected = switch weighing {
                 case .stepTurnedOff: recorded.statement.name == "step-turned-off" && recorded.server == "postgres16"
                 case .noNumbers: ["empty-table", "wide-table"].contains(recorded.statement.name)
-                case .weighed: false
+                case .weighed, .severalStatements: false
                 }
                 #expect(isExpected && !isMeasured, "\(weighing)")
                 continue

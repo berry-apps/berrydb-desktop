@@ -104,7 +104,7 @@ struct EditorPlanTests {
         #expect(plan.markdown(summary, outline) == """
             Reads every row of customers.
 
-            Estimated, not run · SQLite · Run adds LIMIT \(QueryService.defaultAutoLimit)
+            Estimated, not run · SQLite · Run returns at most \(QueryService.defaultAutoLimit.formatted()) rows
 
             | What it does | On | SQLite step |
             |---|---|---|
@@ -283,7 +283,7 @@ struct EditorPlanTests {
     @Test func otherEnginesKeepTheirRows() async throws {
         let connection = answering([[.text("Seq Scan on customers")]], columns: ["QUERY PLAN"])
         let document = EditorDocument(title: "Plan", text: "SELECT * FROM customers")
-        document.explain(on: sqlite(on: connection, driver: .sqlserver), objects: objects)
+        document.explain(on: sqlite(on: connection, driver: .mongodb), objects: objects)
         let result = try await finish(document)
         #expect(result.plan == nil)
         #expect(result.buffer.rows == [[.text("Seq Scan on customers")]])

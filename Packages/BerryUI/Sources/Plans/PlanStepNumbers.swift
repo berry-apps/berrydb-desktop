@@ -72,7 +72,9 @@ enum PlanNumberText {
 
     /// Small costs differ in their decimals, large ones do not.
     static func cost(_ cost: Double, locale: Locale = .current) -> String {
-        cost.formatted(.number.precision(.fractionLength(0...(cost < 10 ? 2 : 0))).locale(locale))
+        // On SQL Server a statement that reads one page costs 0.0033.
+        if cost > 0, cost < 0.1 { return cost.formatted(.number.precision(.significantDigits(1...2)).locale(locale)) }
+        return cost.formatted(.number.precision(.fractionLength(0...(cost < 10 ? 2 : 0))).locale(locale))
     }
 
     static func time(_ milliseconds: Double, locale: Locale = .current) -> String {

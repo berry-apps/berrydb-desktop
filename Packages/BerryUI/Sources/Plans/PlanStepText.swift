@@ -87,10 +87,11 @@ struct PlanStepText: Equatable {
         case .virtualTable: return text("Reads what the virtual table gives")
         case .constant:
             return ["Result", "No tables used"].contains(step.nativeName)
+                || step.nativeName == "Constant Scan" && step.value("Values") == nil
                 ? text("Works out values without a table") : text("Takes values written in the statement")
         case .settled: return text("Has its rows before the steps run")
         case .sort:
-            if step.nativeName.contains("DISTINCT") { return text("Removes duplicates") }
+            if step.nativeName.uppercased().contains("DISTINCT") { return text("Removes duplicates") }
             return step.nativeName.hasSuffix(" GROUP BY") ? text("Sorts rows to group them") : text("Sorts the rows")
         case .subquery:
             if step.nativeName == "Subquery Scan" { return text("Reads the result of a subquery") }
@@ -100,17 +101,18 @@ struct PlanStepText: Equatable {
                 return text("Builds a result that other steps read")
             }
             return text("Builds the result \(words[1])")
-        case .group: return group(step.nativeName, text)
+        case .group: return showplanGroup(step, text) ?? group(step.nativeName, text)
         case .notedRows: return text("Fetches the matching rows")
         case .nestedLoop: return text("Joins row by row")
-        case .hashJoin: return text("Joins in memory")
+        case .hashJoin:
+            return step.nativeName.hasPrefix("Adaptive Join") ? text("Joins, in a way chosen while it runs") : text("Joins in memory")
         case .mergeJoin: return text("Joins two sorted results")
         case .hash: return text("Loads into memory")
         case .window: return text("Works out window functions")
         case .limit: return text("Stops after enough rows")
         case .keep: return text("Keeps rows to give them again")
         case .gather: return text("Takes the rows of parallel workers")
-        case .aggregate: return aggregate(step.nativeName, text)
+        case .aggregate: return aggregate(step, text)
         case .append:
             return ["Recursive Union", "recursive_union"].contains(step.nativeName)
                 ? text("Repeats until no new rows come") : text("Puts several results together")
@@ -119,14 +121,16 @@ struct PlanStepText: Equatable {
         }
     }
 
-    private static func aggregate(_ native: String, _ text: Lookup) -> String {
-        if native == "Unique" { return text("Removes duplicates") }
+    private static func aggregate(_ step: PlanStep, _ text: Lookup) -> String {
+        let native = step.nativeName
+        if native == "Unique" || native.contains("Distinct") { return text("Removes duplicates") }
         if native.contains("SetOp") || native.hasPrefix("Except ") || native.hasPrefix("Intersect ") {
             return text("Compares the rows of two queries")
         }
         return native.hasSuffix("GroupAggregate") || native.hasSuffix("HashAggregate")
             || native.hasSuffix("MixedAggregate") || native == "Group" || native.hasPrefix("Group aggregate")
             || native == "Aggregate using temporary table" || native == "grouping_operation"
+            || step.value("GroupBy") != nil || native.hasPrefix("Hash Match")
             ? text("Groups the rows") : text("Puts all rows together into one")
     }
 
@@ -148,6 +152,13 @@ struct PlanStepText: Equatable {
         case _ where native.hasPrefix("Delete "): text("Deletes rows")
         // It deletes the row that has the same key.
         case _ where native.hasPrefix("Replace"): text("Adds, changes or deletes rows")
+        // SQL Server names what it writes to first.
+        case "Remote Insert", "Remote Update", "Remote Delete": text("Writes to another server")
+        case _ where native.hasPrefix("Remote "): text("Reads from another server")
+        case _ where native.hasSuffix(" Insert"): text("Adds rows")
+        case _ where native.hasSuffix(" Update"): text("Changes rows")
+        case _ where native.hasSuffix(" Delete"): text("Deletes rows")
+        case _ where native.hasSuffix(" Merge"): text("Adds, changes or deletes rows")
         default: text("BerryDB does not know this step")
         }
     }
@@ -168,6 +179,7 @@ struct PlanStepText: Equatable {
 
     private static func fullRead(_ step: PlanStep, _ text: Lookup) -> String {
         if step.object?.kind == .derived { return text("Reads this result") }
+        if step.value("Storage") == "ColumnStore" { return text("Reads the columns it needs") }
         if step.nativeName.hasPrefix("Count rows ") { return text("Counts the rows") }
         if !step.isCountedWhole {
             return step.repetition == nil
@@ -181,6 +193,7 @@ struct PlanStepText: Equatable {
     }
 
     private static func fullIndexRead(_ step: PlanStep, _ text: Lookup) -> String {
+        if step.value("Storage") == "ColumnStore" { return text("Reads the columns it needs") }
         guard case .named(let index, let covers) = step.object?.index else {
             return step.object?.kind == .index ? text("Notes the rows of the whole index") : text("Reads along an index")
         }
@@ -190,6 +203,28 @@ struct PlanStepText: Equatable {
         }
         return step.repetition == nil
             ? text("Reads every entry of index \(index)") : text("Reads every entry of index \(index) again and again")
+    }
+
+    /// The operators of SQL Server that neither read nor join; nil on other
+    /// servers.
+    private static func showplanGroup(_ step: PlanStep, _ text: Lookup) -> String? {
+        if step.value("StatementText") != nil { return text("One of the statements") }
+        return switch step.value("PhysicalOp") {
+        case "Compute Scalar", "UDX": text("Works out values")
+        case "Filter": text("Keeps the rows that match")
+        case "Assert", "Foreign Key References Check": text("Checks the rows")
+        case "Bitmap": text("Builds a filter from its rows")
+        case "Parallelism": text("Shares the rows out to parallel workers")
+        case "Segment": text("Marks where a new group begins")
+        case "Sequence": text("Runs its steps one after the other")
+        case "Split", "Collapse": text("Prepares the changes")
+        case "Merge Interval": text("Puts overlapping ranges together")
+        case "Switch": text("Takes one of its inputs")
+        case "Inserted Scan", "Deleted Scan": text("Reads the changed rows")
+        case "Log Row Scan", "Parameter Table Scan": text("Reads this result")
+        case "Table-valued function": text("Runs the function")
+        default: nil
+        }
     }
 
     /// The steps of SQLite that hold others together. Compared with SQLite

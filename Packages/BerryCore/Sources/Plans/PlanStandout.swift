@@ -14,6 +14,7 @@ public struct PlanStandout: Sendable, Equatable {
         /// A step was used although it is turned off, so its cost says
         /// nothing.
         case stepTurnedOff
+        case severalStatements
         case noNumbers
     }
 
@@ -40,7 +41,7 @@ public struct PlanStandout: Sendable, Equatable {
     public var marksHeaviest: Bool {
         switch finding {
         case .heaviest, .spread: true
-        case .onlyStep, .small, .compiling, .stepTurnedOff, .noNumbers: false
+        case .onlyStep, .small, .compiling, .stepTurnedOff, .severalStatements, .noNumbers: false
         }
     }
 
@@ -53,9 +54,12 @@ public struct PlanStandout: Sendable, Equatable {
 
     static func make(of graph: PlanGraph) -> PlanStandout {
         guard let weights = graph.weights.weights else {
-            return PlanStandout(
-                finding: graph.weights == .stepTurnedOff ? .stepTurnedOff : .noNumbers, basis: .cost, total: 0
-            )
+            let finding: Finding = switch graph.weights {
+            case .stepTurnedOff: .stepTurnedOff
+            case .severalStatements: .severalStatements
+            default: .noNumbers
+            }
+            return PlanStandout(finding: finding, basis: .cost, total: 0)
         }
         let total = weights.basis == .time ? graph.executionTime ?? weights.total : weights.total
         let work = PlanWork(of: weights.heaviest, in: graph, isRepeated: isChargedForMore(weights.heaviest, graph, weights))
@@ -65,7 +69,7 @@ public struct PlanStandout: Sendable, Equatable {
             .compiling(time: compiling)
         } else if graph.steps.count == 1 {
             .onlyStep(work, rows: graph.steps[0].estimate?.rows)
-        } else if weights.total < (weights.basis == .time ? smallTime : smallCost) {
+        } else if weights.total < (weights.basis == .time ? smallTime : graph.smallCost) {
             .small
         } else if share >= largeShare {
             .heaviest(work, share: share, isApproximate: isApproximate)
@@ -120,6 +124,8 @@ public enum PlanWork: Sendable, Equatable {
     case joiningMany(Int)
     case sorting(rows: Double)
     case grouping(rows: Double)
+    /// Builds an index that is dropped after the statement.
+    case indexing(String)
     case writing(to: String)
     /// The step in the words of the server.
     case other(String)
@@ -173,7 +179,7 @@ public enum PlanWork: Sendable, Equatable {
     }
 
     private static func rowsFound(by step: PlanStep, processes: Double) -> Double? {
-        guard step.value("Filter") != nil else { return nil }
+        guard step.value("Filter") != nil || step.value("Predicate") != nil else { return nil }
         // Either the processes share the read, or each of them finds the same
         // rows.
         let isShared = step.nativeName.hasPrefix("Parallel ")
@@ -186,6 +192,9 @@ public enum PlanWork: Sendable, Equatable {
         case .nestedLoop, .hashJoin, .mergeJoin: join(id, in: graph)
         case .sort: rowsRead(by: id, in: graph).map { .sorting(rows: $0) }
         case .aggregate: rowsRead(by: id, in: graph).map { .grouping(rows: $0) }
+        case .temporaryIndexSeek:
+            graph.steps[(id + 1)...].first { $0.parent == id && $0.object?.kind == .table }?.object
+                .map { .indexing($0.name) }
         default: nil
         }
     }

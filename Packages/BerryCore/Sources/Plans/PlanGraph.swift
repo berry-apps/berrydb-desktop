@@ -22,6 +22,8 @@ public struct PlanGraph: Sendable, Equatable {
     /// statement. It is part of the time of the steps that waited for it
     /// (observed on PostgreSQL 16 and 19).
     public var compileTime: Double?
+    /// Below it no step is worth a look, in the server's own unit.
+    var smallCost = PlanStandout.smallCost
 
     public init(
         kind: PlanKind, steps: [PlanStep], weights: PlanWeighing = .noNumbers, attributes: [PlanAttribute] = [],
@@ -81,11 +83,12 @@ public struct PlanEstimate: Sendable, Equatable {
     /// Of one run.
     public var rows: Double
     /// Of one run with the steps below it, in the server's own unit; nil
-    /// where it does not state that.
+    /// where it does not state that. SQL Server states it for all runs.
     public var cost: Double?
     public var startupCost: Double
     /// How often the step runs; nil where the plan does not tell.
     public var runs: Double?
+    public var costIsOfAllRuns = false
 }
 
 /// What the server measured of a step.

@@ -75,7 +75,7 @@ struct SQLitePlanReaderTests {
     }
 
     @Test func formatsOfOtherEnginesHaveNoReader() {
-        for format in [PlanFormat.postgresText, .mysqlTable, .mysqlTree, .sqlServerShowplanXML] {
+        for format in [PlanFormat.postgresText, .mysqlTable, .mysqlTree] {
             let plan = RawPlan(format: format, columns: SQLitePlan.columns, rows: [])
             #expect(PlanReader.read(plan, statement: "SELECT 1", objects: [], driver: .postgres) == nil)
         }

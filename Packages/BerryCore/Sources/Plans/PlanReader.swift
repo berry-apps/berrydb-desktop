@@ -76,7 +76,9 @@ public enum PlanReader {
             PostgresPlanReader.read(plan)
         case .mysqlJSON:
             MySQLPlanReader.read(plan, statement: statement, objects: objects, schema: schema, driver: driver)
-        case .postgresText, .mysqlTable, .mysqlTree, .sqlServerShowplanXML:
+        case .sqlServerShowplanXML:
+            SQLServerPlanReader.read(plan)
+        case .postgresText, .mysqlTable, .mysqlTree:
             nil
         }
     }
@@ -88,6 +90,7 @@ public enum PlanReader {
         switch driver {
         case .postgres: .postgresJSON
         case .mysql: .mysqlJSON
+        case .sqlserver: .sqlServerShowplanXML
         case .sqlite, .libsql: .sqliteQueryPlan
         default: nil
         }
@@ -102,8 +105,8 @@ public enum PlanReader {
         for statement: String, objects: [SchemaObject], on session: Session
     ) async -> PlanSchema {
         let driver = session.config.driver
-        // The plans of PostgreSQL leave out nothing that this tells.
-        guard driver != .postgres else { return PlanSchema() }
+        // The plans of these two leave out nothing that this tells.
+        guard driver != .postgres, driver != .sqlserver else { return PlanSchema() }
         let known = Dictionary(objects.map { ($0.name.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
         let catalog = SchemaCatalog(session: session)
         var schema = PlanSchema(), failed: Set<String> = []
@@ -167,6 +170,13 @@ public enum PlanReader {
             guard columns.map(\.name) == ["EXPLAIN"], rows.first?.first?.displayString?.first == "{",
                   !MySQLPlanReader.holdsNoPlan(RawPlan(format: .mysqlJSON, columns: columns, rows: rows)),
                   !PlanRouter.mayRunStatement(statement, driver: driver) else { return false }
+        case .sqlServerShowplanXML:
+            // Any statement is answered so after `SET SHOWPLAN_XML ON`. The
+            // column tells it from a plan that a statement reads from a table,
+            // and the measured plan has numbers that are not read.
+            guard columns.map(\.name) == ["Microsoft SQL Server 2005 XML Showplan"], rows.count == 1,
+                  let document = rows[0].first?.displayString else { return false }
+            return document.hasPrefix("<ShowPlanXML") && !document.contains("<RunTimeInformation>")
         default: return false
         }
         return isExplain(statement, driver: driver)

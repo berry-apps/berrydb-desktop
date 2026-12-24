@@ -141,6 +141,9 @@ struct PlanStepParts {
         "One-Time Filter", "Run Condition", "Order By", "Sort Key", "Presorted Key", "Group Key", "Cache Key",
         "condition", "attached_condition", "index_condition", "pushed_index_condition", "lookup_condition", "ranges",
         "hash_condition", "having_condition", "sort_key", "sort_fields",
+        "StatementText", "SeekPredicates", "Predicate", "HashKeysBuild", "HashKeysProbe", "BuildResidual", "ProbeResidual",
+        "OuterSideJoinColumns", "InnerSideJoinColumns", "Residual", "OuterReferences", "OrderBy", "GroupBy",
+        "PartitionColumns", "TopExpression", "SetPredicate", "Warnings",
     ]
 
     init(_ step: PlanStep) {
@@ -161,6 +164,7 @@ struct PlanStepParts {
         switch attribute.name {
         case "Node Type", "Parent Relationship", "Relation Name", "Schema": true
         case "operation", "table_name", "schema_name": true
+        case "PhysicalOp", "LogicalOp", "EstimateRows", "EstimatedTotalSubtreeCost": true
         case "Alias", "alias": step.object?.name == attribute.values.first
         default: false
         }
@@ -202,7 +206,7 @@ struct PlanStepFact: Identifiable, Equatable {
             let isRepeated = step.measured == nil && startsOver
             add(isRepeated ? L("Estimated rows, each run") : L("Estimated rows"), PlanNumberText.count(estimate.rows))
             if isRepeated { add(L("Estimated runs"), item.repeats.map { PlanNumberText.times($0) }) }
-            let cost = switch (isLeaf, isRepeated) {
+            let cost = switch (isLeaf, isRepeated && !estimate.costIsOfAllRuns) {
             case (true, false): L("Cost")
             case (true, true): L("Cost, each run")
             case (false, false): L("Cost with the steps below")
