@@ -315,7 +315,9 @@ private struct RowIntake {
                 isFull = true
                 return batch[..<index]
             }
-            bytes += row.payloadBytes
+            // Numbers hold nothing outside the row, yet a read without a row
+            // limit can fill the memory with them.
+            bytes += row.count * MemoryLayout<BerryValue>.stride + row.payloadBytes
         }
         return batch[...]
     }

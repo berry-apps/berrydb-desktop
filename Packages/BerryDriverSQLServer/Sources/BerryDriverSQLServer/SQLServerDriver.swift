@@ -68,6 +68,14 @@ public struct SQLServerDialect: SQLDialect {
 
     public func requiresOrderByForLimit() -> Bool { true }
 
+    /// TOP excludes OFFSET, FOR and OPTION come after it, and NEXT VALUE FOR
+    /// excludes ORDER BY
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/queries/select-order-by-clause-transact-sql,
+    /// https://learn.microsoft.com/en-us/sql/t-sql/functions/next-value-for-transact-sql).
+    public var limitBlockers: Set<String> {
+        ["TOP", "INTO", "OFFSET ROW", "OFFSET ROWS", "FOR JSON", "FOR XML", "FOR BROWSE", "OPTION", "NEXT VALUE"]
+    }
+
     public var transactions: TransactionDialect { .transactSQL }
 
     /// `%`, `_` and `[` each wrapped in brackets, with no escape character.

@@ -69,7 +69,9 @@ public enum QueryService {
         countingRows: Bool = false,
         via runner: StatementRunner? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
-        let effectiveSQL = applyAutoLimitIfNeeded(sql, dialect: session.dialect, limit: autoLimit)
+        let effectiveSQL = applyAutoLimitIfNeeded(
+            sql, dialect: session.dialect, driver: session.config.driver, limit: autoLimit
+        )
         return instrumented(
             sql: effectiveSQL, approvalSQL: sql, session: session, recordHistory: recordHistory,
             authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil
@@ -183,9 +185,6 @@ public enum QueryService {
     static func contents(of table: TableRef, on session: Session) async throws -> RowImportEstimate.TableContents {
         let session = session.requiring(database: table.catalog)
         let sql = session.dialect.selectAll(from: table, limit: nil)
-        // A table name can keep the limit from being added, and the read
-        // would then return the whole table.
-        guard applyAutoLimitIfNeeded(sql, dialect: session.dialect, limit: 1) != sql else { return .unknown }
         var options = TransactionScope.Options(recordHistory: false, work: .csvImport)
         options.joinsOnly = true
         do {
@@ -462,37 +461,57 @@ public enum QueryService {
 
     // MARK: - Auto-LIMIT
 
-    /// Add a LIMIT to a single SELECT that has none. Simple token-level check;
-    /// it does not parse the SQL.
-    package static func applyAutoLimitIfNeeded(_ sql: String, dialect: any SQLDialect, limit: Int?) -> String {
+    /// Adds the row limit to a single SELECT, and only where the server takes
+    /// it there: `sql` comes back as written when it has a limit of its own,
+    /// changes or stores rows, or ends in a clause that no limit may follow.
+    /// Only words outside parentheses, literals and comments count.
+    package static func applyAutoLimitIfNeeded(
+        _ sql: String, dialect: any SQLDialect, driver: DriverID?, limit: Int?
+    ) -> String {
         guard let limit else { return sql }
-        var trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Only applies to a single statement (multi-statement strings are left as-is).
-        guard !trimmed.isEmpty else { return sql }
-        var hadTrailingSemicolon = false
-        if trimmed.hasSuffix(";") {
-            hadTrailingSemicolon = true
-            trimmed = String(trimmed.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = sql.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lexed = SQLLexer.lex(text, driver: driver)
+        guard lexed.statements.count == 1, let statement = lexed.statements.first,
+              statement.transactSQLBoundaries.isEmpty, !lexed.hazards.contains(.unterminated)
+        else { return sql }
+
+        var tokens = statement.tokens
+        var end = text.endIndex
+        if let last = tokens.last, last.kind == .punctuation(";") {
+            end = last.range.lowerBound
+            tokens.removeLast()
         }
-        guard !trimmed.contains(";") else { return sql }
+        let words = keywords(of: tokens, in: text)
+        // A WITH can open a change, and MySQL would take the limit there and
+        // leave the other rows unchanged.
+        guard let last = tokens.last, words.first == "SELECT" || words.first == "WITH",
+              words.first(where: ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"].contains) == "SELECT"
+        else { return sql }
+        let clauses = Set(words + zip(words, words.dropFirst()).map { "\($0) \($1)" })
+        guard clauses.isDisjoint(with: dialect.limitBlockers) else { return sql }
 
-        let lowered = trimmed.lowercased()
-        let isSelect = lowered.hasPrefix("select") || lowered.hasPrefix("with")
-        guard isSelect else { return sql }
-
-        let tokens = lowered.split(whereSeparator: { $0.isWhitespace || $0 == "(" || $0 == ")" })
-        guard !tokens.contains("limit") else { return sql }
-
-        // T-SQL's OFFSET...FETCH (SQL Server's limitClause) requires an
-        // ORDER BY — a plain `SELECT * FROM t` has none, so append a no-op
-        // sort key first rather than emit a statement that fails to parse.
-        // A real ORDER BY already present (e.g. a sorted grid column) is left
-        // untouched — adding a second one would itself be a syntax error.
-        var orderByPrefix = ""
-        if dialect.requiresOrderByForLimit(), !lowered.contains("order by") {
-            orderByPrefix = " ORDER BY (SELECT NULL)"
+        var clause = dialect.limitClause(limit)
+        if dialect.requiresOrderByForLimit(), !clauses.contains("ORDER BY") {
+            // The server sorts these only by the columns they return.
+            guard clauses.isDisjoint(with: ["DISTINCT", "UNION", "EXCEPT", "INTERSECT"]) else { return sql }
+            clause = "ORDER BY (SELECT NULL) " + clause
         }
+        // A comment at the end can reach to the end of its line.
+        let endsInComment = !text.unicodeScalars[last.range.upperBound..<end].allSatisfy(\.properties.isWhitespace)
+        let body = String(text.unicodeScalars[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return body + (endsInComment ? "\n" : " ") + clause + String(text.unicodeScalars[end...])
+    }
 
-        return trimmed + orderByPrefix + " " + dialect.limitClause(limit) + (hadTrailingSemicolon ? ";" : "")
+    /// The words outside parentheses, uppercased, without those that can only
+    /// be names: after a dot or an AS.
+    private static func keywords(of tokens: [SQLToken], in text: String) -> [String] {
+        var words: [String] = []
+        var namesNext = false
+        for token in tokens where token.depth == 0 {
+            let word = token.kind == .word ? token.text(in: text).uppercased() : nil
+            if let word, !namesNext { words.append(word) }
+            namesNext = word == "AS" || token.kind == .punctuation(".")
+        }
+        return words
     }
 }

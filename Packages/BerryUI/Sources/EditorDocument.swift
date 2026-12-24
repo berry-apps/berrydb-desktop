@@ -326,7 +326,9 @@ public final class EditorDocument: Identifiable {
     /// plans are shown as rows.
     private func planResult(of statement: String, on session: Session) -> PlanResult? {
         guard PlanReader.format(of: session.config.driver) != nil else { return nil }
-        let limited = QueryService.applyAutoLimitIfNeeded(statement, dialect: session.dialect, limit: autoLimit)
+        let limited = QueryService.applyAutoLimitIfNeeded(
+            statement, dialect: session.dialect, driver: session.config.driver, limit: autoLimit
+        )
         return PlanResult(statement: statement, session: session, missingRowLimit: limited == statement ? nil : autoLimit)
     }
 
