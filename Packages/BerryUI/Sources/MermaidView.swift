@@ -1,3 +1,4 @@
+import BerryDiagram
 import PDFKit
 import SwiftUI
 
@@ -125,9 +126,13 @@ struct MermaidErrorView: View {
 /// PDF in dark mode.
 struct MermaidTabView: View {
     let source: String
+    let title: String
+    @State var exporter = DiagramExporter()
+    var pasteboard = NSPasteboard.general
     private let isDark = false
     @State private var zoom: Double = 1
     @State private var generation = 0
+    @State private var isCopied = false
 
     static let minZoom = 0.1
     static let maxZoom = 5.0
@@ -172,6 +177,14 @@ struct MermaidTabView: View {
                 Divider().frame(height: 14).padding(.horizontal, 2)
 
                 CopyButton(text: source, help: L("Copy diagram source"))
+                Button(action: copyPicture) { Image(systemName: isCopied ? "checkmark" : "photo.on.rectangle") }
+                    .buttonStyle(IconButtonStyle())
+                    .help(L("Copy as Picture"))
+                    .disabled(rendering == nil)
+                DiagramExportButton(showsLabel: false, onExport: export) {
+                    rendering.map { exporter.promise(of: DiagramFileContent(picture: $0.picture), named: title) }
+                }
+                .disabled(rendering == nil)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
@@ -197,12 +210,33 @@ struct MermaidTabView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .exportNotice(of: exporter)
         .task(id: MermaidRenderRequest(source: source, isDark: isDark, generation: generation, isKept: result != nil)) {
             guard MermaidRenderer.shared.cachedResult(source: source, isDark: isDark) == nil else { return }
             _ = await MermaidRenderer.shared.result(source: source, isDark: isDark)
             generation += 1
         }
     }
+
+    private var rendering: MermaidRendering? { try? MermaidRenderer.shared.cachedResult(source: source, isDark: isDark)?.get() }
+
+    private func export() {
+        guard let picture = rendering?.picture else { return }
+        Task { _ = await exporter.save([DiagramFileContent(picture: picture)], named: title) }
+    }
+
+    private func copyPicture() {
+        guard let picture = rendering?.picture else { return }
+        Task {
+            DiagramExporter.put(await Self.copy(picture), on: pasteboard)
+            isCopied = true
+            try? await Task.sleep(nanoseconds: 1_400_000_000)
+            isCopied = false
+        }
+    }
+
+    /// Off the main actor: a large picture takes a while.
+    private nonisolated static func copy(_ picture: DiagramPicture) async -> DiagramTabState.Picture { picture.copy() }
 }
 
 /// Shows one diagram PDF. The zoom is the view's own `scaleFactor`, kept in

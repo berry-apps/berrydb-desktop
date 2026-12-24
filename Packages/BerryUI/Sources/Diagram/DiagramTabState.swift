@@ -289,7 +289,7 @@ public final class DiagramTabState {
     typealias Picture = (png: Data?, pdf: Data?)
 
     nonisolated static func picture(of drawing: DiagramDrawing) -> Picture {
-        (drawing.picture.png(), drawing.picture.pdf())
+        drawing.picture.copy()
     }
 
     /// False for the card that stands in while the tables are read.
@@ -315,9 +315,7 @@ public final class DiagramTabState {
             }
             let made = await Self.make(picture, of: drawing)
             guard !Task.isCancelled else { return }
-            if made.png != nil || made.pdf != nil { pasteboard.clearContents() }
-            if let png = made.png { pasteboard.setData(png, forType: .png) }
-            if let pdf = made.pdf { pasteboard.setData(pdf, forType: .pdf) }
+            DiagramExporter.put(made, on: pasteboard)
             announce(
                 DiagramText.copied(
                     tableCount: reading.model.tables.count, areGroups: !reading.groups.isEmpty, hasPNG: made.png != nil, hasPDF: made.pdf != nil

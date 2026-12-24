@@ -1,7 +1,7 @@
+import AppKit
 import BerryCore
 import BerryDiagram
 import BerryDriverKit
-import Foundation
 import Observation
 import UniformTypeIdentifiers
 
@@ -58,6 +58,11 @@ enum DiagramExportError: LocalizedError {
     case notDrawn
 
     var errorDescription: String? { L("There was not enough memory to draw the diagram.") }
+}
+
+extension DiagramPicture {
+    /// For the pasteboard: apps take the one they can show.
+    func copy() -> DiagramTabState.Picture { (png(), pdf()) }
 }
 
 /// What a person chooses in the dialog. The format and the size are there
@@ -177,6 +182,13 @@ final class DiagramExporter {
 
     private func fail(_ file: String, _ error: any Error) {
         notice = Notice(title: L("“\(file)” was not saved."), detail: error.localizedDescription)
+    }
+
+    /// What was on the pasteboard stays when there is nothing to put there.
+    static func put(_ picture: DiagramTabState.Picture, on pasteboard: NSPasteboard) {
+        if picture.png != nil || picture.pdf != nil { pasteboard.clearContents() }
+        if let png = picture.png { pasteboard.setData(png, forType: .png) }
+        if let pdf = picture.pdf { pasteboard.setData(pdf, forType: .pdf) }
     }
 
     /// The picture for another app to take: in the format that was saved
