@@ -1,5 +1,8 @@
 import BerryCore
 import BerryDataSourceKit
+import BerryDriverKit
+import BerryDriverQdrant
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -226,6 +229,35 @@ struct DataSourceBackupServiceTests {
         }
         #expect(prompter.prompts.isEmpty)
         #expect(await target.inserted.isEmpty)
+    }
+
+    /// Qdrant closes a connection that was idle for 5 seconds, and a restore
+    /// lists a request that failed instead of ending with it.
+    @Test func aRestoreKeepsAPointWhoseConnectionWasClosed() async throws {
+        let server = try LoopbackHTTPStub { request in
+            if request.line.hasPrefix("PUT /collections/c/points"), request.turn > 1 { return .close }
+            return .answer(#"{"result":{"points":[{"id":1,"vector":[3,4],"payload":{}}]},"status":"ok"}"#)
+        }
+        defer { server.stop() }
+        let bundle = FileManager.default.temporaryDirectory
+            .appendingPathComponent("berry-bundle-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        let manifest = DataSourceBackupService.Manifest(
+            kind: "vector", driver: "Qdrant", createdAt: "", collections: [.init(name: "c", vectorSize: 2, distance: "Dot")]
+        )
+        try JSONEncoder().encode(manifest).write(to: bundle.appendingPathComponent("manifest.json"))
+        try Data(#"{"id":1,"vector":[3,4]}"#.utf8).write(to: bundle.appendingPathComponent("c.ndjson"))
+
+        let restored = try await within {
+            let connection = try await QdrantDriver().connect(ConnectionConfig(
+                driver: .qdrant, name: "test", host: "127.0.0.1", port: server.port, tlsMode: .disable
+            ))
+            let session = GateTestSessions.dataSource(connection, isProduction: false, kind: .vector)
+            return try await DataSourceBackupService.restore(session: session, from: bundle, presenter: nil)
+        }
+
+        #expect(restored == DataSourceBackupService.RestoreResult(collections: 1, documents: 1))
     }
 
     /// A backup that fails leaves the bundle of the same name as it was, and

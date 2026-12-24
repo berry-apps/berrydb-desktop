@@ -6,7 +6,7 @@ import Foundation
 /// for the real crash this caused. Checks the correct
 /// packaged-app and dev-run locations first; `.module` itself is only a last
 /// resort (in practice, `swift test`, where it's already safe).
-private let driverKitModuleBundle: Bundle = {
+let driverKitModuleBundle: Bundle = {
     let name = "BerryDB_BerryDriverKit.bundle"
     if let url = Bundle.main.resourceURL?.appendingPathComponent(name), let bundle = Bundle(url: url) {
         return bundle
@@ -124,6 +124,25 @@ extension DriverError {
             localized: "This statement needs \(bytes.formatted()) bytes, and the server only accepts fewer than \(limit.formatted()) (max_allowed_packet), so it was not sent. Raise max_allowed_packet on the server and connect again, or write less in one statement.",
             bundle: driverKitModuleBundle
         ), code: nil)
+    }
+}
+
+extension DriverError {
+    /// A write whose answer never came. The server may have carried it out,
+    /// and sent again it could be there twice, so the user decides.
+    public static var writeOutcomeUnknown: DriverError { .connectionLost(writeOutcomeUnknownDetail) }
+
+    private static var writeOutcomeUnknownDetail: String {
+        String(
+            localized: "The server did not answer, so it is not known whether this was carried out. Check the data before you try again.",
+            bundle: driverKitModuleBundle
+        )
+    }
+
+    /// Whether the message already says that the outcome is unknown.
+    public var isWriteOutcomeUnknown: Bool {
+        if case .connectionLost(let detail) = self { return detail == Self.writeOutcomeUnknownDetail }
+        return false
     }
 }
 

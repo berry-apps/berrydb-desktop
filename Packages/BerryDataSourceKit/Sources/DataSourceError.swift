@@ -1,3 +1,4 @@
+import BerryDriverKit
 import Foundation
 
 /// `Bundle.module`'s generated accessor traps if it can't find this
@@ -25,6 +26,19 @@ public enum DataSourceError: Error, Sendable {
     case cancelled
     case notConnected
     case unsupported(String)
+}
+
+extension DataSourceError {
+    /// The same failure, from the parts of BerryDriverKit that the drivers
+    /// of both families share.
+    public init(_ error: DriverError) {
+        self = switch error {
+        case .connectionLost(let detail): .connectionLost(detail)
+        case .connectionFailed(let detail): .connectionFailed(detail)
+        case .cancelled: .cancelled
+        default: .queryFailed(error.detail)
+        }
+    }
 }
 
 extension DataSourceError: LocalizedError {

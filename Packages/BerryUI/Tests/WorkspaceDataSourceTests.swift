@@ -493,7 +493,9 @@ struct WorkspaceQdrantDataSourceTests {
         try await DataSourceBackupService.backup(session: session, collections: [name], to: bundle, createdAt: "")
         await deleteCollection(name)
         let restored = try await DataSourceBackupService.restore(session: session, from: bundle, presenter: nil)
-        #expect(restored.documents == 1)
+        // The whole result, so that a document that was not restored is
+        // reported with its reason.
+        #expect(restored == DataSourceBackupService.RestoreResult(collections: 1, documents: 1))
         #expect(try await connection.introspector.inferredSchema(of: ref, sampleSize: 1)["_vector.distance"] == "Dot")
         await connection.close()
     }
