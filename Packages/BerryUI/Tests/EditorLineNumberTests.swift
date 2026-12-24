@@ -151,6 +151,13 @@ struct EditorLineNumberTests {
         #expect(zip(lines, lines.dropFirst()).allSatisfy { $0.maxY == $1.minY })
     }
 
+    /// TextKit starts another row after these, but no other line.
+    @Test(arguments: ["a\u{2028}", "a\u{85}", "a\u{0C}", "a\n\u{2028}"])
+    func aRowWithoutALineHasNoNumber(_ text: String) {
+        let host = EditorHost(text)
+        #expect(host.numbers == Array(1...host.editor.lineStarts.lineCount))
+    }
+
     @Test func theFirstCharacterDoesNotMoveTheNumber() {
         let host = EditorHost("")
         let empty = host.editor.gutter.lines

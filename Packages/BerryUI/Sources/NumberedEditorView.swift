@@ -179,8 +179,9 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
             let location = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
             let number = lineStarts.line(at: location)
             // A text that ends with a line break has one more line. TextKit
-            // puts it into the last fragment as an empty row.
-            let last = fragment.textLineFragments.last.flatMap {
+            // puts it into the last fragment as an empty row, and does so
+            // after a line separator too, which starts no line.
+            let last = number == lineStarts.lineCount ? nil : fragment.textLineFragments.last.flatMap {
                 $0.characterRange.length == 0 && fragment.textLineFragments.count > 1 ? $0 : nil
             }
             func line(_ number: Int, _ row: NSTextLineFragment, to maxY: CGFloat) -> EditorLine {
