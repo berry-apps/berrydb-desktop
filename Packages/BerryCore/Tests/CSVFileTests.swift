@@ -78,9 +78,13 @@ struct CSVFileTests {
     }
 
     /// Valid UTF-8 as far as ASCII goes, with a zero byte in every letter.
-    @Test func utf16WithoutAMarkIsNotTakenForText() throws {
-        let data = try #require("id,name\r\n1,x".data(using: .utf16LittleEndian))
-        #expect(throws: CSVFile.UndecodableText(line: 1)) { try read(data) }
+    @Test(arguments: [(String.Encoding.utf16LittleEndian, CSVFile.Encoding.utf16LittleEndian), (.utf16BigEndian, .utf16BigEndian)])
+    func utf16WithoutAMarkIsKnownByItsFirstLetter(encoding: String.Encoding, found: CSVFile.Encoding) throws {
+        let (file, records) = try read(try #require("id,name\r\n1,Ấn".data(using: encoding)))
+        #expect(records.map(\.fields) == [["id", "name"], ["1", "Ấn"]])
+        #expect(file.encoding == found)
+        #expect(!file.namesItsEncoding)
+        #expect(throws: CSVFile.UndecodableText(line: 1)) { try read(Data([0, 0, 1, 2])) }
     }
 
     @Test func aChosenEncodingIsDecoded() throws {
@@ -137,6 +141,31 @@ struct CSVFileTests {
             #expect(try all(file.rows(hasHeader: true, removesFormulaProtection: false)).map(\.fields) == [["1"]])
             try Data("a\n1\n2\n".utf8).write(to: url)
             #expect(throws: CSVFile.Changed.self) { try all(file.rows(hasHeader: true, removesFormulaProtection: false)) }
+        }
+    }
+
+    /// With as many rows as before, only the time tells.
+    @Test func aFileThatChangesWhileItIsReadIsRefused() throws {
+        try onDisk(Data("a\n1\n2\n".utf8)) { url in
+            let next = try CSVFile(contentsOf: url).rows(hasHeader: true, removesFormulaProtection: false).makeReader()
+            #expect(try next()?.fields == ["1"])
+            try Data("a\n1\n3\n".utf8).write(to: url)
+            #expect(try next()?.fields == ["2"])
+            #expect(throws: CSVFile.Changed.self) { try next() }
+        }
+    }
+
+    /// The rest of a large file behind an open quote does not fit into memory.
+    @Test func aRecordOverTheLimitIsRefused() throws {
+        try onDisk(Data(("a\n1\n\"2\n" + String(repeating: "3\n", count: 50)).utf8)) { url in
+            func read(limit: Int) throws -> Int? {
+                let reader = try CSVRecordReader(url, encoding: .utf8, delimiter: ",", partSize: 8, recordByteLimit: limit)
+                while try reader.next() != nil {}
+                return reader.openQuoteLine
+            }
+            #expect(throws: CSVFile.RecordTooLong(line: 3)) { try read(limit: 40) }
+            let openQuoteLine = try read(limit: 200)
+            #expect(openQuoteLine == 3)
         }
     }
 

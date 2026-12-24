@@ -25,6 +25,12 @@ public struct CSVFile: Sendable {
         public let line: Int
     }
 
+    /// A record is longer than `CSVRecordReader.recordByteLimit`.
+    public struct RecordTooLong: Error, Equatable {
+        /// The line it starts on.
+        public let line: Int
+    }
+
     /// The file is not the one that was read before.
     public struct Changed: LocalizedError {
         public var errorDescription: String? { "The file has changed since it was chosen." }
@@ -173,16 +179,23 @@ public struct CSVFile: Sendable {
 
         public var count: Int { max(file.recordCount - (hasHeader ? 1 : 0), 0) }
 
-        /// Throws `Changed` when the file is not as it was looked at: its rows
-        /// were neither checked nor counted then.
+        /// Throws `Changed` when the file is not as it was looked at, now or
+        /// behind the last row: its rows were neither checked nor counted then.
         public func makeReader() throws -> () throws -> CSVParser.Record? {
-            guard try Version(of: file.url) == file.version else { throw Changed() }
+            try checkVersion()
             let reader = try CSVRecordReader(file.url, encoding: file.encoding, delimiter: file.delimiter)
             if hasHeader { _ = try reader.next() }
-            return { [removesFormulaProtection] in
-                let record = try reader.next()
-                return removesFormulaProtection ? record?.removingFormulaProtection() : record
+            return {
+                guard let record = try reader.next() else {
+                    try checkVersion()
+                    return nil
+                }
+                return removesFormulaProtection ? record.removingFormulaProtection() : record
             }
+        }
+
+        private func checkVersion() throws {
+            guard try Version(of: file.url) == file.version else { throw Changed() }
         }
     }
 

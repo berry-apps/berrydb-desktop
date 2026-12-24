@@ -1,11 +1,16 @@
 import Foundation
 
 /// Reads the records of a CSV file part by part. What it holds at a time is a
-/// part of the file, or its longest record.
+/// part of the file, or its longest record up to `recordByteLimit`.
 ///
 /// The file is read with `read` rather than mapped into memory: when another
 /// program cuts off a mapped file, reading behind its new end stops the app.
 final class CSVRecordReader {
+    /// The longest statement of SQL Server at its usual packet size
+    /// (https://learn.microsoft.com/en-us/sql/sql-server/maximum-capacity-specifications-for-sql-server).
+    /// Behind a quote that nothing closes, the rest of a file is one record.
+    static let recordByteLimit = 256 * 1024 * 1024
+
     private(set) var encoding: CSVFile.Encoding
     /// Whether a byte order mark names the encoding.
     let isMarked: Bool
@@ -15,6 +20,7 @@ final class CSVRecordReader {
 
     private let file: FileHandle
     private let partSize: Int
+    private let recordByteLimit: Int
     private var isAtEnd = false
     /// Read and not decoded: the start of a character that goes on in the
     /// next part.
@@ -26,9 +32,13 @@ final class CSVRecordReader {
 
     /// A byte order mark wins over `encoding`. Without a `delimiter` the
     /// file's own is found.
-    init(_ url: URL, encoding: CSVFile.Encoding, delimiter: Character?, partSize: Int = 1 << 18) throws {
+    init(
+        _ url: URL, encoding: CSVFile.Encoding, delimiter: Character?, partSize: Int = 1 << 18,
+        recordByteLimit: Int = CSVRecordReader.recordByteLimit
+    ) throws {
         file = try FileHandle(forReadingFrom: url)
         self.partSize = partSize
+        self.recordByteLimit = recordByteLimit
         undecoded = try file.read(upToCount: max(partSize, 4)) ?? Data()
         let mark = CSVFile.Encoding.marks.first { [undecoded] in undecoded.starts(with: $0.bytes) }
         isMarked = mark != nil
@@ -36,8 +46,11 @@ final class CSVRecordReader {
         self.delimiter = delimiter ?? CSVFile.delimiters[0]
         undecoded.removeFirst(mark?.bytes.count ?? 0)
         // UTF-16 without its mark, which is valid UTF-8 as long as every
-        // letter is ASCII.
-        if self.encoding == .utf8, undecoded.prefix(2).contains(0) { throw CSVFile.UndecodableText(line: 1) }
+        // letter is ASCII. Half of such a letter is zero.
+        if self.encoding == .utf8, undecoded.prefix(2).contains(0) {
+            guard undecoded.prefix(2).contains(where: { $0 != 0 }) else { throw CSVFile.UndecodableText(line: 1) }
+            self.encoding = undecoded.first == 0 ? .utf16BigEndian : .utf16LittleEndian
+        }
         try decode()
         let found = text.withUnsafeBufferPointer { CSVFile.delimiter(of: $0) }
         self.delimiter = delimiter ?? found.delimiter
@@ -68,6 +81,7 @@ final class CSVRecordReader {
         }
         text.removeFirst(parsed.end)
         openQuoteLine = parsed.openQuoteLine
+        if !isAtEnd, text.count > recordByteLimit { throw CSVFile.RecordTooLong(line: position.line) }
         return true
     }
 
