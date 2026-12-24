@@ -1,5 +1,6 @@
 import AppKit
 import BerryDiagram
+import BerryDriverKit
 
 extension DiagramFonts {
     static let app = DiagramFonts { role in
@@ -28,12 +29,17 @@ struct DiagramDrawing: Sendable, Identifiable {
     let model: DiagramModel
     /// The cards with their places, sorted by id.
     let cards: [DiagramLayoutResult.Card]
-    let root: DiagramNodeID
+    let root: DiagramNodeID?
+    /// The part with lines, above the grid of tables without one.
+    let connectedSize: CGSize
     /// Whether it takes the place of one that shows about the same.
     let isReloaded: Bool
-    /// The card whose columns were opened or folded to make this one of the
-    /// one before.
-    let toggled: DiagramNodeID?
+    /// The card that a person changed, or added tables to, to make this one
+    /// of the one before. It stays where it is on the screen.
+    let anchor: DiagramNodeID?
+    /// What is selected and shown when it appears.
+    let focus: DiagramTarget?
+    let omittedTables: [TableRef]
     private let order: DiagramOrder
 
     /// Lays out what was read. Not for the main thread. Throws only when the
@@ -44,7 +50,7 @@ struct DiagramDrawing: Sendable, Identifiable {
     ///     that are on both stay about where they are.
     init(
         _ reading: DiagramReading, expanded: Set<DiagramNodeID> = [], after earlier: DiagramDrawing? = nil,
-        toggled: DiagramNodeID? = nil, bundle: Bundle = berryModuleBundle
+        anchor: DiagramNodeID? = nil, focus: DiagramTarget? = nil, bundle: Bundle = berryModuleBundle
     ) throws {
         var model = reading.model
         if let more = Self.cardForOmittedTables(of: reading, bundle: bundle) { model.tables.append(more) }
@@ -60,12 +66,16 @@ struct DiagramDrawing: Sendable, Identifiable {
         self.model = model
         cards = layout.cards
         root = reading.root
+        let grid = layout.unrelatedFrame.flatMap { $0.minY > 0 ? $0.minY : nil }
+        connectedSize = CGSize(width: layout.size.width, height: grid ?? layout.size.height)
         isReloaded = earlier != nil
-        self.toggled = toggled
+        self.anchor = anchor
+        self.focus = focus
+        omittedTables = reading.omittedTables
         order = layout.order
     }
 
-    static let omittedTables = DiagramNodeID(rawValue: "\u{1F}omitted tables")
+    static let omittedCard = DiagramNodeID(rawValue: "\u{1F}omitted tables")
 
     /// Stands on the diagram, so that a copied picture does not look complete
     /// either. It has the schema of the root, or it would count as a second
@@ -73,19 +83,26 @@ struct DiagramDrawing: Sendable, Identifiable {
     private static func cardForOmittedTables(of reading: DiagramReading, bundle: Bundle) -> DiagramTable? {
         guard reading.omittedTableCount > 0, let root = reading.model.tables.first(where: { $0.id == reading.root }) else { return nil }
         return DiagramTable(
-            id: omittedTables,
+            id: omittedCard,
             ref: .init(database: root.ref.database, name: DiagramText.moreTables(reading.omittedTableCount, bundle: bundle)),
             state: .loaded
         )
     }
 
     func frame(of table: DiagramNodeID) -> CGRect? { cards.first { $0.id == table }?.frame }
-    var rootFrame: CGRect? { frame(of: root) }
+    var rootFrame: CGRect? { root.flatMap { frame(of: $0) } }
+
+    /// Where a person starts: the table the diagram was opened from. Of a
+    /// schema, the one that most keys refer to.
+    var start: DiagramNodeID? {
+        let counts = model.relationships.reduce(into: [DiagramNodeID: Int]()) { $0[$1.parent, default: 0] += 1 }
+        return root ?? tablesInOrder.max { counts[$0, default: 0] < counts[$1, default: 0] }
+    }
 
     /// What a click selects.
     func target(at point: CGPoint, zoom: CGFloat) -> DiagramTarget? {
         let target = scene.target(at: point, zoom: zoom)
-        return target == .table(Self.omittedTables) ? nil : target
+        return target == .table(Self.omittedCard) ? nil : target
     }
 
     func contains(_ target: DiagramTarget) -> Bool {
@@ -146,12 +163,30 @@ struct DiagramViewport: Equatable {
         )
     }
 
+    /// All of the scene for a person who asks for it. Where that would be too
+    /// small to be seen, all of its width or height from the beginning, so it
+    /// is scrolled in one direction.
+    static func overview(of scene: CGSize, in window: CGSize) -> DiagramViewport {
+        let whole = fitting(scene, in: window)
+        guard whole.zoom <= zooms.lowerBound else { return whole }
+        let wide = fitting(CGSize(width: scene.width, height: 0), in: window).zoom
+        let tall = fitting(CGSize(width: 0, height: scene.height), in: window).zoom
+        return wide >= tall
+            ? DiagramViewport(zoom: wide, center: CGPoint(x: scene.width / 2, y: 0))
+            : DiagramViewport(zoom: tall, center: CGPoint(x: 0, y: scene.height / 2))
+    }
+
     /// What a diagram opens with: all of it, unless its text would be too
-    /// small to read. Then the table it was opened from is in the middle, or
-    /// at the top when it is taller than the window.
+    /// small to read. Then the table to start from is in the middle, or at
+    /// the top when it is taller than the window. Of a schema, all tables with
+    /// lines are shown as long as their columns are.
     static func opening(_ drawing: DiagramDrawing, in window: CGSize) -> DiagramViewport {
         let fit = fitting(drawing.scene.size, in: window)
-        guard fit.zoom < leastFit, let root = drawing.rootFrame else { return fit }
+        guard fit.zoom < leastFit, let root = drawing.start.flatMap({ drawing.frame(of: $0) }) else { return fit }
+        if drawing.root == nil {
+            let connected = fitting(drawing.connectedSize, in: window)
+            if connected.zoom >= DiagramScene.namesOnlyZoom { return connected }
+        }
         let visibleHeight = window.height / largerThanFit
         let top = root.minY - DiagramPicture.margin + visibleHeight / 2
         return DiagramViewport(

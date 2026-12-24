@@ -20,10 +20,11 @@ public struct DiagramAids: Sendable, Equatable {
 }
 
 extension DiagramScene {
-    /// The card at a point, or the lines that are nearest to it and at most
-    /// five points of the screen away.
+    /// The card at a point, the keys whose mark is there, or the lines that
+    /// are nearest to it and at most five points of the screen away.
     public func target(at point: CGPoint, zoom: CGFloat) -> DiagramTarget? {
         if let card = card(at: point) { return .table(card.id) }
+        if let keys = openEnd(at: point, zoom: zoom) { return .keys(keys) }
         let reach = 5 / zoom
         var nearest = (distance: reach, keys: [String]())
         for (id, link) in links {
@@ -43,6 +44,28 @@ extension DiagramScene {
             if !keys.isEmpty { return .keys(keys) }
         }
         return target(at: point, zoom: zoom)
+    }
+
+    /// The keys to a table that is not on the diagram whose mark is at the
+    /// point.
+    public func openEnd(at point: CGPoint, zoom: CGFloat) -> [String]? {
+        guard DiagramCloseness(zoom: zoom) != .names else { return nil }
+        for card in cards where card.frame.minY...card.frame.maxY ~= point.y {
+            if let end = card.openEnds.first(where: { card.frame(of: $0).contains(point) }) { return end.keys }
+        }
+        return nil
+    }
+
+    /// Whether one of the keys has such a mark.
+    public func isOpen(_ target: DiagramTarget, zoom: CGFloat) -> Bool {
+        guard case .keys(let ids) = target, DiagramCloseness(zoom: zoom) != .names else { return false }
+        return cards.contains { $0.openEnds.contains { !Set($0.keys).isDisjoint(with: ids) } }
+    }
+
+    /// The marks at a card, for a command each.
+    public func openEnds(of table: DiagramNodeID) -> [(keys: [String], area: CGRect)] {
+        guard let card = cards.first(where: { $0.id == table }) else { return [] }
+        return card.openEnds.map { (keys: $0.keys, area: card.frame(of: $0)) }
     }
 
     /// The table whose line about its other columns is at the point and can
@@ -105,6 +128,11 @@ extension DiagramScene {
 
 extension DiagramScene.Card {
     fileprivate func frame(ofRow row: Int) -> CGRect { frame(ofLineAt: rows[row].name.middle) }
+
+    func frame(of end: DiagramScene.OpenEnd) -> CGRect {
+        let line = frame(ofLineAt: end.middle)
+        return CGRect(x: line.minX - DiagramScene.OpenEnd.width, y: line.minY, width: DiagramScene.OpenEnd.width, height: line.height)
+    }
 
     func frame(ofLineAt middle: CGFloat) -> CGRect {
         let height = CGFloat(CardShape.rowHeight)

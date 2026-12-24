@@ -19,7 +19,7 @@ struct DiagramPictures {
 
     private func state(_ server: Server, of table: String, driver: DriverID = .postgres) -> DiagramTabState {
         let loader = DiagramLoader(
-            table: Server.object(table), session: server.session(driver: driver), reader: DiagramReader(connections: Server.connections())
+            .table(Server.object(table)), session: server.session(driver: driver), reader: DiagramReader(connections: Server.connections())
         )
         let state = DiagramTabState(loader: loader, database: "shop", driver: driver, pasteboard: .withUniqueName())
         state.load()
@@ -83,7 +83,7 @@ struct DiagramPictures {
     @Test func copiedPicture() async throws {
         try await withSample { vm in
             let orders = try #require(vm.objects.first { $0.name == "orders" })
-            let loader = try #require(vm.makeDiagramLoader(for: orders))
+            let loader = try #require(vm.makeDiagramLoader(for: .table(orders)))
             let pasteboard = NSPasteboard.withUniqueName()
             let state = DiagramTabState(loader: loader, database: "Sample", driver: .sqlite, pasteboard: pasteboard)
             state.load()
@@ -111,7 +111,7 @@ struct DiagramPictures {
                     }
                 }
                 let reading = try #require(state.reading)
-                try MermaidWriter.text(of: reading.model, detail: .keys, expanded: [reading.root], omittedTableCount: reading.omittedTableCount).text
+                try MermaidWriter.text(of: reading.model, detail: .keys, expanded: [reading.root!], omittedTableCount: reading.omittedTableCount).text
                     .write(to: folder.appendingPathComponent("\(name).mmd"), atomically: true, encoding: .utf8)
             }
         }
@@ -178,7 +178,103 @@ struct DiagramPictures {
         try await finish(shop)
         try await write(shop, "point-line-postgres", prepare: point(at: "order_id", of: "order_items", on: shop))
         try await write(shop, "point-not-enforced", prepare: point(at: "customer_id", of: "addresses", on: shop))
-        try await ViewSnapshot.write("legend", size: CGSize(width: 320, height: 260), DiagramLegend())
+        try await ViewSnapshot.write("legend", size: CGSize(width: 340, height: 290), DiagramLegend())
+    }
+
+    /// A person opens a whole schema: the sample database, and larger ones.
+    @Test func schemas() async throws {
+        let large = CGSize(width: 1_000, height: 640)
+        func open(_ server: Server, driver: DriverID = .postgres) -> DiagramTabState {
+            let loader = DiagramLoader(
+                .schema("public", name: "public", catalog: nil), session: server.session(driver: driver),
+                reader: DiagramReader(connections: Server.connections())
+            )
+            let state = DiagramTabState(loader: loader, database: "shop", driver: driver, pasteboard: .withUniqueName())
+            state.load()
+            return state
+        }
+        try await withSample { vm in
+            vm.openDiagram(try #require(vm.diagramSchema))
+            guard case .diagram(let state)? = vm.activeTab else { return }
+            try await finish(state)
+            try await write(state, "schema-sample", size: large)
+        }
+        for count in [30, 60, 120, 200, 2_000] {
+            let state = open(Server.large(tables: count))
+            try await finish(state)
+            try await write(state, "schema-\(count)", size: large)
+            guard count < 2_000 else { continue }
+            try await write(state, "schema-\(count)-fit", size: large, looks: [.light]) { try #require(Self.scrollView(in: $0)).zoomToFit() }
+        }
+        for (name, server) in [("no-keys", Server(tables: Server.shopTables, keys: [])), ("empty", Server(tables: [], keys: []))] {
+            let state = open(server)
+            try await finish(state)
+            try await write(state, "schema-" + name, size: large)
+        }
+        let slow = Server.large(tables: 120)
+        slow.ignore([.inScope])
+        let state = open(slow)
+        try await write(state, "schema-reading", size: large) { _ in try await Task.sleep(for: .milliseconds(1_300)) }
+        state.loader.stop()
+        try await finish(state)
+        try await write(state, "schema-stopped", size: large, looks: [.light])
+        slow.answer()
+
+        let portions = Server.large(tables: 120)
+        portions.ignore([.details])
+        let second = open(portions)
+        await portions.waitUntilIgnoring()
+        portions.answerWaiting()
+        await portions.waitUntilIgnoring()
+        try await write(second, "schema-portion", size: large) { _ in try await Task.sleep(for: .milliseconds(1_300)) }
+        second.loader.stop()
+        portions.answer()
+    }
+
+    /// Before and after tables were added and taken off.
+    @Test func changedDiagram() async throws {
+        let large = CGSize(width: 1_000, height: 640)
+        func change(_ state: DiagramTabState, _ body: () -> Void) async throws {
+            let shown = state.drawing?.id
+            body()
+            try await within { while await state.drawing?.id == shown { try await Task.sleep(for: .milliseconds(5)) } }
+        }
+        func id(_ name: String, in state: DiagramTabState) throws -> DiagramNodeID {
+            try #require(state.reading?.model.tables.first { $0.ref.name == name }).id
+        }
+        func canvas(_ view: NSView) throws -> DiagramCanvasView { try #require(Self.scrollView(in: view)).canvas }
+        try await withSample { vm in
+            let orders = try await diagram(of: "orders", in: vm)
+            let items = try id("order_items", in: orders)
+            try await write(orders, "add-point", size: large) { view in
+                let (canvas, end) = (try canvas(view), try #require(orders.drawing?.scene.openEnds(of: items).first).area)
+                canvas.point(at: CGPoint(x: end.midX, y: end.midY))
+                try await Task.sleep(for: .milliseconds(900))
+            }
+            for (step, addition) in [
+                ("parent", DiagramAddition.tables([TableRef(name: "products")], nextTo: items)), ("children", .children(of: try id("customers", in: orders))),
+            ] {
+                try await write(orders, "add-" + step, size: large, looks: [.light]) { view in
+                    try await change(orders) { orders.add(addition) }
+                    view.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(400))
+                }
+                orders.selection = nil
+                try await write(orders, "add-" + step + "-then", size: large)
+            }
+            let customers = try id("customers", in: orders)
+            try await change(orders) { orders.remove(customers) }
+            try await write(orders, "removed", size: large)
+            try await change(orders) { orders.add(.takenOff) }
+            try await write(orders, "put-back", size: large, looks: [.light])
+            try await change(orders) { orders.remove(customers) }
+            try await write(orders, "removed-320", size: CGSize(width: 320, height: 460), looks: [.light])
+        }
+        let hub = state(Server.hub(children: 300), of: "hub")
+        try await finish(hub)
+        try await change(hub) { hub.add(.children(of: hub.reading!.root!)) }
+        try await write(hub, "add-forty-more")
+        try await write(hub, "add-forty-more-all", looks: [.light]) { try #require(Self.scrollView(in: $0)).zoomToFit() }
     }
 
     @Test func manyNeighbours() async throws {

@@ -12,6 +12,8 @@ import SwiftUI
 struct QuickOpenView: View {
     let objects: [SchemaObject]
     let collections: [CollectionRef]
+    var prompt = L("Go to table or collection…")
+    var listHeight: CGFloat = 320
     let onSelect: (QuickOpenItem) -> Void
     let onCancel: () -> Void
 
@@ -27,7 +29,7 @@ struct QuickOpenView: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField(L("Go to table or collection…"), text: $query)
+                TextField(prompt, text: $query)
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
                     .onSubmit(selectHighlightedOrFirst)
@@ -59,7 +61,7 @@ struct QuickOpenView: View {
                     }
                     .padding(4)
                 }
-                .frame(maxHeight: 320)
+                .frame(maxHeight: listHeight)
             }
         }
         .frame(width: 420)

@@ -108,7 +108,8 @@ public struct WorkspaceMenuActions {
  /// Global quick-open: fuzzy-search tables/views/collections from
     /// anywhere, not just via the sidebar's own filter field.
     public var goToTable: () -> Void
-    /// Opens the diagram of the table at hand; nil when there is none.
+    /// Opens the diagram of the table at hand, or of the only schema. Nil
+    /// when there is neither.
     public var openDiagram: (() -> Void)?
  /// Global command palette (⌘K): fuzzy-search and run a workspace
     /// action from anywhere.

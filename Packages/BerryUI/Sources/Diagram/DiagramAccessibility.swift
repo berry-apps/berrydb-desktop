@@ -76,9 +76,9 @@ extension DiagramDrawing {
     @MainActor
     func elements(in canvas: DiagramCanvasView) -> [DiagramElement] {
         let tables = Dictionary(uniqueKeysWithValues: model.tables.map { ($0.id, $0) })
-        let cards = (tablesInOrder + [Self.omittedTables]).compactMap { id -> DiagramElement? in
+        let cards = (tablesInOrder + [Self.omittedCard]).compactMap { id -> DiagramElement? in
             guard let table = tables[id], let frame = frame(of: id) else { return nil }
-            guard id != Self.omittedTables else { return DiagramElement(.staticText, table.ref.name, area: frame, in: canvas, parent: canvas) }
+            guard id != Self.omittedCard else { return DiagramElement(.staticText, table.ref.name, area: frame, in: canvas, parent: canvas) }
             let target = DiagramTarget.table(id)
             let card = DiagramElement(
                 .group, DiagramText.description(of: table, in: model), target: target, area: frame, in: canvas, parent: canvas
@@ -93,7 +93,13 @@ extension DiagramDrawing {
                 guard scene.isExpanded(id) != nil else { return DiagramElement(.staticText, text, area: area, in: canvas, parent: card) }
                 return DiagramElement(.button, text, area: area, in: canvas, parent: card) { [weak canvas] in canvas?.onToggleColumns(id) }
             }
-            card.setAccessibilityChildren(columns + [footnote].compactMap { $0 })
+            let openEnds = scene.openEnds(of: id).compactMap { end -> DiagramElement? in
+                guard let names = canvas.missingParents(of: end.keys)?.names else { return nil }
+                return DiagramElement(.button, L("Add \(names)"), area: end.area, in: canvas, parent: card) { [weak canvas] in
+                    canvas?.addParents(of: end.keys)
+                }
+            }
+            card.setAccessibilityChildren(columns + openEnds + [footnote].compactMap { $0 })
             return card
         }
         let keys = model.relationships.compactMap { key -> DiagramElement? in

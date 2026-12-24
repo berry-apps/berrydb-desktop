@@ -14,7 +14,7 @@ struct DiagramLoaderTests {
     typealias Server = DiagramServer
 
     private func loader(_ server: Server, _ table: SchemaObject, driver: DriverID = .postgres) -> DiagramLoader {
-        DiagramLoader(table: table, session: server.session(driver: driver), reader: DiagramReader(connections: Server.connections()))
+        DiagramLoader(.table(table), session: server.session(driver: driver), reader: DiagramReader(connections: Server.connections()))
     }
 
     /// Starts the loader and waits for the reading it ends with.
@@ -56,7 +56,7 @@ struct DiagramLoaderTests {
     @Test func onlyTheTablesShownAreReadAndNeverOnThePersonsConnection() async throws {
         let server = Server.shop()
         let loader = DiagramLoader(
-            table: Server.object("orders"), session: server.session(isProduction: true),
+            .table(Server.object("orders")), session: server.session(isProduction: true),
             reader: DiagramReader(connections: Server.connections())
         )
         _ = try await reading(loader)
@@ -75,6 +75,160 @@ struct DiagramLoaderTests {
 
         #expect(names(reading) == ["hub"] + (1...40).map { "child_" + String(format: "%03d", $0) })
         #expect(reading.omittedTableCount == 260)
+    }
+
+    // MARK: A schema
+
+    private static let schema = DiagramSubject.schema("public", name: "public", catalog: nil)
+
+    private func loader(ofSchemaOn server: Server, isProduction: Bool = false) -> DiagramLoader {
+        DiagramLoader(Self.schema, session: server.session(isProduction: isProduction), reader: DiagramReader(connections: Server.connections()))
+    }
+
+    /// Names, then keys, then the columns of fifty tables at a time, on
+    /// production too, and nothing before a person opens it.
+    @Test func aSchemaIsReadInPortions() async throws {
+        let server = Server.large(tables: 120)
+        let loader = loader(ofSchemaOn: server, isProduction: true)
+        #expect(server.calls.isEmpty)
+        let reading = try await reading(loader)
+        #expect(reading.root == nil && reading.interruption == nil && reading.model.tables.count == 120)
+        #expect(reading.model.tables.allSatisfy { $0.state == .loaded })
+        let scope = SchemaScope.schemas(["public"])
+        #expect(Array(server.reads.prefix(3)) == [.connect, .names(scope, database: "shop"), .keys(.inScope(scope), database: "shop")])
+        let portions = server.reads.dropFirst(3).map { if case .details(let tables, _) = $0 { tables.count } else { 0 } }
+        #expect(portions == [50, 50, 20])
+        #expect(!server.calls.contains { $0.connection == Server.own })
+    }
+
+    @Test func aStoppedSchemaKeepsWhatWasRead() async throws {
+        let server = Server.large(tables: 120)
+        let loader = loader(ofSchemaOn: server)
+        var ended: DiagramReading?
+        loader.onEnd = { ended = $0 }
+        server.ignore([.details])
+        loader.start()
+        await server.waitUntilIgnoring()
+        #expect(loader.progress == .portion(0, of: 120))
+        server.answerWaiting()
+        await server.waitUntilIgnoring()
+        #expect(loader.progress == .portion(50, of: 120))
+        loader.stop()
+        let reading = try #require(ended)
+        #expect(reading.interruption == .stopped && reading.model.tables.count == 120)
+        #expect(reading.model.tables.count { $0.state == .loaded } == 50)
+        #expect(reading.model.tables.count { $0.state == .failed("Columns not read") } == 70)
+        server.answer()
+    }
+
+    /// The names are there before the keys are.
+    @Test func aSchemaStoppedAtItsKeysHasTheNames() async throws {
+        let server = Server.large(tables: 30)
+        server.ignore([.inScope])
+        let loader = loader(ofSchemaOn: server)
+        var ended: DiagramReading?
+        loader.onEnd = { ended = $0 }
+        loader.start()
+        await server.waitUntilIgnoring()
+        loader.stop()
+        #expect(ended?.model.tables.count == 30 && ended?.interruption == .stopped)
+        server.answer()
+    }
+
+    @Test func aSchemaBeyondTheLimitIsCountedAndNotRead() async throws {
+        let server = Server.large(tables: 201)
+        let reading = try await reading(loader(ofSchemaOn: server))
+        #expect(reading.tablesToChoose.count == 201 && reading.model.tables.isEmpty)
+        #expect(server.reads == [.connect, .names(.schemas(["public"]), database: "shop")])
+        #expect(try await self.reading(loader(ofSchemaOn: Server.large(tables: 200))).model.tables.count == 200)
+    }
+
+    /// A table of another schema has its own keys read too.
+    @Test func aSchemaCanGetTablesOfAnotherOne() async throws {
+        let server = Server.shop()
+        let rates = TableRef(database: "tax", name: "rates")
+        server.add(Server.table("rates", schema: "tax"), keys: [
+            ForeignKeyConstraint(source: rates, target: TableRef(database: "public", name: "orders"), name: "k", ordinal: 0,
+                                 pairs: [.init(column: "id", referencedColumn: "id")], isEnforced: true, isValidated: true),
+        ])
+        let loader = loader(ofSchemaOn: server)
+        var first = try await reading(loader)
+        #expect(names(first) == ["addresses", "customers", "order_items", "orders", "products", "secrets"])
+        #expect(lines(first).count == 5)
+        first.remove(DiagramNodeID(TableRef(database: "public", name: "secrets")))
+        let second = try await reading(loader, first.choice, childrenOf: TableRef(database: "public", name: "orders"))
+        #expect(names(second) == ["addresses", "customers", "order_items", "orders", "products", "rates"])
+        #expect(lines(second).contains("rates > orders"))
+    }
+
+    // MARK: Tables that a person chose
+
+    private func reading(_ loader: DiagramLoader, _ choice: DiagramChoice, childrenOf parent: TableRef? = nil) async throws -> DiagramReading {
+        let (ended, end) = AsyncStream.makeStream(of: DiagramReading.self)
+        loader.onEnd = { end.yield($0) }
+        loader.start(choice, addingChildrenOf: parent)
+        return try await within { await ended.first { _ in true } }!
+    }
+
+    /// Nothing else is read of the server, and nothing at all of a table that
+    /// was taken off.
+    @Test func whatWasAddedIsReadAndWhatWasTakenOffIsNot() async throws {
+        let server = Server.shop()
+        let loader = DiagramLoader(
+            .table(Server.object("orders")), session: server.session(isProduction: true),
+            reader: DiagramReader(connections: Server.connections())
+        )
+        var first = try await reading(loader)
+        first.remove(DiagramNodeID(TableRef(database: "public", name: "addresses")))
+        #expect(names(first) == ["orders", "customers", "order_items"])
+        #expect(lines(first) == ["order_items > orders", "orders > customers"])
+
+        var choice = first.choice
+        choice.add([TableRef(database: "public", name: "products")])
+        let calls = server.reads.count
+        let second = try await reading(loader, choice)
+        let shown = ["orders", "customers", "order_items", "products"].map { TableRef(database: "public", name: $0) }
+        #expect(names(second) == shown.map(\.name))
+        #expect(lines(second) == ["order_items > orders", "order_items > products", "orders > customers"])
+        #expect(Array(server.reads.dropFirst(calls)) == [
+            .keys(.touching([shown[0]]), database: "shop"), .keys(.from(shown), database: "shop"), .details(shown, database: "shop"),
+        ])
+        #expect(second.choice == choice && second.omittedTables.isEmpty)
+        // Chosen again, it is back.
+        choice.add([TableRef(database: "public", name: "addresses")])
+        #expect(names(try await reading(loader, choice)) == ["orders", "addresses", "customers", "order_items", "products"])
+    }
+
+    @Test func theTablesThatReferToAnotherOneAreFound() async throws {
+        let server = Server.shop()
+        let loader = loader(server, Server.object("orders"))
+        let products = TableRef(database: "public", name: "products")
+        var choice = DiagramChoice()
+        choice.add([products])
+        #expect(names(try await reading(loader, choice, childrenOf: products)) == ["orders", "addresses", "customers", "order_items", "products"])
+
+        let other = self.loader(server, Server.object("products"))
+        let items = TableRef(database: "public", name: "order_items")
+        #expect(names(try await reading(other)) == ["products", "order_items"])
+        // `order_items` refers to `orders`, and nothing refers to it.
+        let none = try await reading(other, DiagramChoice(), childrenOf: items)
+        #expect(names(none) == ["products", "order_items"] && none.furtherChildCount == 0)
+    }
+
+    @Test func fortyMoreAreAddedAtATime() async throws {
+        let server = Server.hub(children: 100)
+        let loader = loader(server, Server.object("hub"))
+        let hub = TableRef(database: "public", name: "hub")
+        var reading = try await reading(loader, DiagramChoice(), childrenOf: hub)
+        #expect(reading.model.tables.count == 81)
+        #expect(reading.omittedTables.map(\.name) == (81...100).map { "child_" + String(format: "%03d", $0) })
+        #expect(reading.furtherChildCount == 20)
+        // One that is taken off makes no room for another.
+        reading.remove(DiagramNodeID(TableRef(database: "public", name: "child_001")))
+        reading = try await self.reading(loader, reading.choice)
+        #expect(reading.model.tables.count == 80 && reading.omittedTableCount == 20)
+        reading = try await self.reading(loader, reading.choice, childrenOf: hub)
+        #expect(reading.model.tables.count == 101 && reading.omittedTableCount == 0 && reading.furtherChildCount == 0)
     }
 
     @Test func parentsComeBeforeChildrenAndNoTableTwice() {
@@ -162,7 +316,7 @@ struct DiagramLoaderTests {
         )
         let connections = MetadataConnections(purpose: .diagram, driverType: { _ in SQLiteDriver.self })
         let loader = DiagramLoader(
-            table: Server.object(table, schema: nil), session: session, reader: DiagramReader(connections: connections)
+            .table(Server.object(table, schema: nil)), session: session, reader: DiagramReader(connections: connections)
         )
         let reading = try await reading(loader)
         await connections.closeAll()
@@ -209,8 +363,8 @@ struct DiagramLoaderTests {
         ], home: "one", namesCarryDatabase: false)
         let session = server.session(driver: .sqlserver)
         let reader = DiagramReader(connections: Server.connections())
-        let first = DiagramLoader(table: Server.object("orders", catalog: "one"), session: session, reader: reader)
-        let second = DiagramLoader(table: Server.object("orders", catalog: "two"), session: session, reader: reader)
+        let first = DiagramLoader(.table(Server.object("orders", catalog: "one")), session: session, reader: reader)
+        let second = DiagramLoader(.table(Server.object("orders", catalog: "two")), session: session, reader: reader)
 
         async let one = reading(first)
         async let two = reading(second)
@@ -237,7 +391,7 @@ struct DiagramLoaderTests {
         server.ignore([step])
         let session = server.session()
         let reader = DiagramReader(connections: Server.connections())
-        let loader = DiagramLoader(table: Server.object("orders"), session: session, reader: reader)
+        let loader = DiagramLoader(.table(Server.object("orders")), session: session, reader: reader)
         loader.start()
         try await within { await server.waitUntilIgnoring() }
 
@@ -263,7 +417,7 @@ struct DiagramLoaderTests {
         let server = Server.shop()
         server.ignore([.touching])
         let reader = DiagramReader(connections: Server.connections(), limit: .milliseconds(30))
-        let loader = DiagramLoader(table: Server.object("orders"), session: server.session(), reader: reader)
+        let loader = DiagramLoader(.table(Server.object("orders")), session: server.session(), reader: reader)
 
         let reading = try await reading(loader)
 
@@ -327,7 +481,7 @@ struct DiagramLoaderTests {
         let catalog = MetadataConnections(driverType: { _ in HeldDriver.self })
         let harvest = Task { try await catalog.connection(for: session) }
 
-        let loader = try #require(vm.makeDiagramLoader(for: Server.object("orders")))
+        let loader = try #require(vm.makeDiagramLoader(for: .table(Server.object("orders"))))
         #expect(try await reading(loader).interruption == nil)
         #expect(vm.diagramConnections !== vm.metadataConnections)
 
@@ -339,8 +493,8 @@ struct DiagramLoaderTests {
     @Test func theConnectionClosesWithTheLastDiagramAndTheNextOneOpensAnother() async throws {
         let server = Server.shop()
         let vm = try workspace(server)
-        let first = try #require(vm.makeDiagramLoader(for: Server.object("orders")))
-        let second = try #require(vm.makeDiagramLoader(for: Server.object("customers")))
+        let first = try #require(vm.makeDiagramLoader(for: .table(Server.object("orders"))))
+        let second = try #require(vm.makeDiagramLoader(for: .table(Server.object("customers"))))
         _ = try await reading(first)
         _ = try await reading(second)
 
@@ -349,7 +503,7 @@ struct DiagramLoaderTests {
         vm.closeDiagramLoader(second)
         try await within { await server.waitUntil { $0.contains { $0.call == .close } } }
 
-        let third = try #require(vm.makeDiagramLoader(for: Server.object("orders")))
+        let third = try #require(vm.makeDiagramLoader(for: .table(Server.object("orders"))))
         #expect(try await reading(third).interruption == nil)
         #expect(server.reads.count { $0 == .connect } == 2)
         #expect(server.reads.count { $0 == .close } == 1)
@@ -360,7 +514,7 @@ struct DiagramLoaderTests {
         let vm = try workspace(server)
         let session = try #require(vm.session)
         server.ignore([.from])
-        let loader = try #require(vm.makeDiagramLoader(for: Server.object("orders")))
+        let loader = try #require(vm.makeDiagramLoader(for: .table(Server.object("orders"))))
         loader.start()
         try await within { await server.waitUntilIgnoring() }
 
@@ -377,12 +531,12 @@ struct DiagramLoaderTests {
             (DriverID.postgres, true), (.mysql, true), (.sqlserver, true), (.sqlite, true), (.libsql, true), (.dynamodb, false),
         ] {
             let vm = try workspace(Server.shop(), driver: driver)
-            #expect((vm.makeDiagramLoader(for: Server.object("orders")) != nil) == expected, "\(driver.rawValue)")
+            #expect((vm.makeDiagramLoader(for: .table(Server.object("orders"))) != nil) == expected, "\(driver.rawValue)")
         }
         let vm = try workspace(Server.shop())
-        #expect(vm.makeDiagramLoader(for: SchemaObject(kind: .view, name: "v", database: "public")) == nil)
+        #expect(vm.makeDiagramLoader(for: .table(SchemaObject(kind: .view, name: "v", database: "public"))) == nil)
         vm.session = nil
-        #expect(vm.makeDiagramLoader(for: Server.object("orders")) == nil)
+        #expect(vm.makeDiagramLoader(for: .table(Server.object("orders"))) == nil)
     }
 }
 

@@ -39,6 +39,15 @@ enum KeySymbols {
         add([(-8, -height), (-4, height), (0, -height)], to: context, at: place)
     }
 
+    /// A plus in a ring on a short line, which leaves a card at `place`, its
+    /// left edge.
+    static func addPlus(to context: CGContext, at place: CGPoint) {
+        add([(0, 0), (-4, 0)], to: context, at: place)
+        context.addEllipse(in: CGRect(x: place.x - 15, y: place.y - 5.5, width: 11, height: 11))
+        add([(-12.5, 0), (-6.5, 0)], to: context, at: place)
+        add([(-9.5, -3), (-9.5, 3)], to: context, at: place)
+    }
+
     private static func add(_ points: [(CGFloat, CGFloat)], to context: CGContext, at place: CGPoint) {
         context.addLines(between: points.map { CGPoint(x: place.x + $0.0, y: place.y + $0.1) })
     }

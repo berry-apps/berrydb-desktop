@@ -5,7 +5,8 @@ import Foundation
 /// Chooses the tables of a diagram that is opened from one table, and puts
 /// what was read of them together.
 enum DiagramModelBuilder {
-    /// The most tables shown beside the one the diagram is opened from.
+    /// The most tables shown beside the one the diagram is opened from, and
+    /// the most that are added at once.
     static let neighbourLimit = 40
 
     /// The table as foreign keys name it, without the database it was listed
@@ -23,8 +24,12 @@ enum DiagramModelBuilder {
         let parents = tables(
             keys.filter { $0.isTargetKnown && DiagramNodeID($0.source) == rootID }.map(\.target), besides: [root]
         )
-        let children = tables(keys.filter { DiagramNodeID($0.target) == rootID }.map(\.source), besides: [root] + parents)
-        return parents + children
+        return parents + tables(children(of: root, in: keys), besides: parents)
+    }
+
+    /// The tables with a key of `keys` that refers to `table`, by name.
+    static func children(of table: TableRef, in keys: [ForeignKeyConstraint]) -> [TableRef] {
+        tables(keys.filter { DiagramNodeID($0.target) == DiagramNodeID(table) }.map(\.source), besides: [table])
     }
 
     /// Each of `tables` once and by name, without those in `others`.

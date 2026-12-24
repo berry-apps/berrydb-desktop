@@ -14,8 +14,10 @@ extension DiagramText {
 
     /// What a line or a column means. For a card it is the table's name, and
     /// only where the zoom leaves the names out.
+    /// - Parameter hasPlus: whether a click on a plus adds the missing table.
+    ///   Then the note is short and leaves the diagram in sight.
     static func note(
-        for target: DiagramTarget, in model: DiagramModel, zoom: CGFloat = 1, bundle: Bundle = berryModuleBundle
+        for target: DiagramTarget, in model: DiagramModel, zoom: CGFloat = 1, hasPlus: Bool = false, bundle: Bundle = berryModuleBundle
     ) -> DiagramNote? {
         switch target {
         case .table(let id):
@@ -24,7 +26,10 @@ extension DiagramText {
         case .keys(let ids):
             let keys = model.relationships.filter { ids.contains($0.id) }
             guard let first = keys.first else { return nil }
-            if keys.count == 1 { return DiagramNote(title: columns(of: first, in: model, bundle: bundle), sentences: sentences(on: first, in: model, bundle: bundle)) }
+            if keys.count == 1 {
+                let sentences = sentences(on: first, in: model, hasPlus: hasPlus, bundle: bundle)
+                return DiagramNote(title: columns(of: first, in: model, bundle: bundle), sentences: hasPlus ? Array(sentences.prefix(2)) : sentences)
+            }
             var lines = keys.prefix(listedKeys).map { key in
                 [columns(of: key, in: model, bundle: bundle), key.constraint.onDelete.map { "ON DELETE \($0.rawValue)" }]
                     .compactMap { $0 }.joined(separator: "  ")
@@ -69,12 +74,17 @@ extension DiagramText {
 
     /// What the key means for the rows of both tables. "Refer to" also fits a
     /// table that refers to itself.
-    static func sentences(on key: DiagramRelationship, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> [String] {
+    static func sentences(
+        on key: DiagramRelationship, in model: DiagramModel, hasPlus: Bool = false, bundle: Bundle = berryModuleBundle
+    ) -> [String] {
         let constraint = key.constraint
         guard constraint.isTargetKnown else { return [] }
         let (child, parent) = (name(of: constraint.source, in: model), name(of: constraint.target, in: model))
         let isParentShown = model.tables.contains { $0.id == key.parent }
-        let place = isParentShown ? [] : [localized("\(parent) is not on this diagram.", bundle)]
+        let place = isParentShown ? [] : [
+            hasPlus ? localized("\(parent) is not on this diagram. Click the plus to add it.", bundle)
+                : localized("\(parent) is not on this diagram.", bundle),
+        ]
         if constraint.isEnforced == false { return place + [localized("The database does not enforce this key.", bundle)] }
 
         let isKnown = knownEnds(of: key, in: model)

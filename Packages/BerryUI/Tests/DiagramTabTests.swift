@@ -67,7 +67,7 @@ struct DiagramTabTests {
     @Test func theDiagramAppearsInOneStep() async throws {
         let server = Server.shop()
         let loader = DiagramLoader(
-            table: Server.object("orders"), session: server.session(), reader: DiagramReader(connections: Server.connections())
+            .table(Server.object("orders")), session: server.session(), reader: DiagramReader(connections: Server.connections())
         )
         // A busy machine can take longer than a person is made to wait.
         let state = DiagramTabState(
@@ -171,7 +171,7 @@ struct DiagramTabTests {
         let slow = Server.shop()
         slow.ignore([.touching])
         let loader = DiagramLoader(
-            table: Server.object("customers"), session: slow.session(), reader: DiagramReader(connections: Server.connections())
+            .table(Server.object("customers")), session: slow.session(), reader: DiagramReader(connections: Server.connections())
         )
         let second = DiagramTabState(
             loader: loader, database: "shop", driver: .postgres, patience: .seconds(600), pasteboard: .withUniqueName()
@@ -264,7 +264,7 @@ struct DiagramTabTests {
         #expect(state.reading == reading)
         #expect(!state.showsProgress)
         #expect(state.canCopy)
-        #expect(state.reloadFailure == (isStopped ? nil : DriverError.connectionLost("gone").localizedDescription))
+        #expect(state.reloadFailure == (isStopped ? nil : "The diagram was not reloaded. " + DriverError.connectionLost("gone").localizedDescription))
 
         server.answer()
         server.fail(.details, with: nil)
@@ -276,6 +276,150 @@ struct DiagramTabTests {
         state.load()
         #expect(state.message == nil)
         state.cancel()
+    }
+
+    // MARK: Adding and taking off
+
+    private static func id(_ name: String) -> DiagramNodeID { DiagramNodeID(TableRef(database: "public", name: name)) }
+    private static let products = TableRef(database: "public", name: "products")
+
+    private func names(_ state: DiagramTabState) -> Set<String> { Set(state.reading?.model.tables.map(\.ref.name) ?? []) }
+
+    @Test func anAddedTableStaysAndMovesNothing() async throws {
+        let state = try await state(Server.shop(), of: "orders", on: .withUniqueName())
+        let before = try #require(state.drawing)
+        state.add(.tables([Self.products], nextTo: Self.id("order_items")))
+        #expect(!state.canChange)
+        try await wait { state.drawing?.id != before.id }
+
+        let after = try #require(state.drawing)
+        #expect(names(state) == ["orders", "addresses", "customers", "order_items", "products"])
+        #expect(state.message == "1 table added.")
+        #expect(after.focus == .table(Self.id("products")) && after.anchor == Self.id("order_items"))
+        func heights(_ drawing: DiagramDrawing) -> [CGFloat] {
+            before.cards.compactMap { card in drawing.frame(of: card.id).map { $0.minY - (drawing.rootFrame?.minY ?? 0) } }
+        }
+        #expect(heights(after) == heights(before))
+
+        state.load()
+        try await wait { state.drawing?.id != after.id }
+        #expect(names(state).contains("products") && state.drawing?.cards == after.cards)
+        state.cancel()
+    }
+
+    @Test func aTableThatIsTakenOffStaysAwayAndTheKeyboardGoesOn() async throws {
+        let state = try await state(Server.shop(), of: "orders", on: .withUniqueName())
+        let before = try #require(state.drawing)
+        state.remove(before.root!)
+        #expect(state.canChange)
+
+        let order = before.tablesInOrder
+        let next = try #require(order.firstIndex(of: Self.id("addresses")).map { order[$0 + 1] })
+        state.selection = .table(Self.id("addresses"))
+        state.remove(Self.id("addresses"))
+        try await wait { state.drawing?.id != before.id }
+        let after = try #require(state.drawing)
+        #expect(names(state) == ["orders", "customers", "order_items"])
+        #expect(after.focus == .table(next))
+        #expect(state.message == "addresses taken off the diagram.")
+
+        state.load()
+        try await wait { state.drawing?.id != after.id }
+        #expect(names(state) == ["orders", "customers", "order_items"])
+        state.cancel()
+    }
+
+    /// No key leads to `secrets`, and `products` was added before.
+    @Test func whatWasTakenOffIsPutBack() async throws {
+        let state = try await state(Server.shop(), of: "orders", on: .withUniqueName())
+        func change(_ body: () -> Void) async throws {
+            let shown = state.drawing?.id
+            body()
+            try await wait { state.canChange && state.drawing?.id != shown }
+        }
+        try await change { state.add(.tables([TableRef(database: "public", name: "products")], nextTo: Self.id("order_items"))) }
+        let before = names(state)
+        try await change { state.remove(Self.id("products")) }
+        try await change { state.remove(Self.id("customers")) }
+        #expect(state.reading?.choice.removed.count == 2)
+        try await change { state.add(.takenOff) }
+        #expect(names(state) == before && state.reading?.choice.removed.isEmpty == true)
+        #expect(state.message == "2 tables put back.")
+        state.cancel()
+    }
+
+    /// The menu of the canvas and that of a table, which the keyboard and
+    /// VoiceOver open, offer it while something is taken off.
+    @Test func puttingBackIsInBothMenus() throws {
+        // A menu sends its actions through the application.
+        _ = NSApplication.shared
+        let canvas = DiagramCanvasView()
+        func titles(_ target: DiagramTarget?) -> [String] { canvas.menu(for: target).items.map(\.title) }
+        let title = "Put Back Tables Taken Off"
+        #expect(!titles(nil).contains(title) && !titles(.table(Self.id("orders"))).contains(title))
+        var count = 0
+        canvas.onPutBack = { count += 1 }
+        for target in [nil, DiagramTarget.table(Self.id("orders"))] {
+            let menu = canvas.menu(for: target)
+            menu.performActionForItem(at: try #require(menu.items.firstIndex { $0.title == title }))
+        }
+        #expect(count == 2)
+    }
+
+    @Test func aReloadKeepsAChangeThatIsNotYetOnTheScreen() async throws {
+        let state = try await state(Server.shop(), of: "orders", on: .withUniqueName())
+        state.remove(Self.id("customers"))
+        #expect(!state.canChange)
+        state.load()
+        try await wait { state.canChange }
+        #expect(names(state) == ["orders", "addresses", "order_items"])
+        state.cancel()
+    }
+
+    /// Its keys are still there, only not on the diagram.
+    @Test func aDiagramWithoutTheOthersDoesNotSayThatThereAreNone() async throws {
+        let state = try await state(Server.hub(children: 1), of: "hub", on: .withUniqueName())
+        state.remove(Self.id("child_001"))
+        try await wait { state.drawing?.cards.count == 1 }
+        let reading = try #require(state.reading)
+        #expect(DiagramText.notice(for: reading, of: "hub", on: .postgres) == nil)
+        state.cancel()
+    }
+
+    @Test func whatCouldNotBeAddedIsSaidAndCanBeTriedAgain() async throws {
+        let server = Server.shop()
+        let state = try await state(server, of: "orders", on: .withUniqueName())
+        let before = try #require(state.drawing)
+        server.fail(.details, with: DriverError.connectionLost("gone"))
+        state.add(.children(of: Self.id("customers")))
+        try await wait { state.reloadFailure != nil }
+        #expect(state.reloadFailure == "No tables were added. " + DriverError.connectionLost("gone").localizedDescription)
+        #expect(state.drawing?.id == before.id)
+
+        server.fail(.details, with: nil)
+        server.add(Server.table("notes", columns: ["id", "customer_id"]), keys: [Server.key("notes", "customer_id", to: "customers")])
+        state.tryAgain()
+        try await wait { state.drawing?.id != before.id }
+        #expect(names(state).contains("notes") && state.reloadFailure == nil)
+        #expect(state.message == "1 table added.")
+
+        let shown = state.drawing?.id
+        state.add(.children(of: Self.id("customers")))
+        try await wait { state.drawing?.id != shown }
+        #expect(state.message == "No other table refers to customers.")
+        state.cancel()
+    }
+
+    @Test func theNumberOfAddedTablesIsSaid() throws {
+        let vi = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj").flatMap(Bundle.init(path:)))
+        #expect(DiagramText.added(40, further: 220, to: "hub", on: .postgres) == "40 tables added. 220 more tables refer to hub.")
+        #expect(DiagramText.added(40, further: 220, to: "hub", on: .postgres, bundle: vi) == "Đã thêm 40 bảng. Còn 220 bảng nữa trỏ tới hub.")
+    }
+
+    /// MySQL, MariaDB and SQL Server leave out keys without a sign.
+    @Test func aTableIsNotSaidToHaveNoOthersWhereTheServerHidesThem() {
+        #expect(DiagramText.added(0, further: 0, to: "hub", on: .postgres) == "No other table refers to hub.")
+        #expect(DiagramText.added(0, further: 0, to: "hub", on: .mysql) == "No other table that this account can see refers to hub.")
     }
 
     // MARK: Columns of a card
@@ -321,10 +465,21 @@ struct DiagramTabTests {
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         await vm.openSampleDatabase(dataDirectory: folder)
         #expect(vm.diagramTarget == nil)
+        let whole = try #require(vm.diagramSchema)
+        vm.openDiagram(whole)
+        let schema = try diagram(vm)
+        try await wait { schema.reading != nil }
+        #expect(schema.reading?.model.tables.count == vm.objects.count { $0.kind == .table })
+        #expect(schema.reading?.interruption == nil && schema.drawing?.root == nil)
+        #expect(schema.database == whole.name && vm.activeTab?.title == whole.name + " – Diagram")
+        vm.openDiagram(whole)
+        // Opening the diagram in front once more would do nothing.
+        #expect(vm.tabs.count == 1 && vm.diagramSchema == nil)
+        vm.closeAllTabs()
         func object(_ name: String) throws -> SchemaObject { try #require(vm.objects.first { $0.name == name }) }
 
         vm.selectedObjectIDs = [try object("customers").id]
-        #expect(vm.diagramTarget?.name == "customers")
+        #expect(vm.diagramTarget?.name == "customers" && vm.diagramSchema == nil)
         vm.selectedObjectIDs = [try object("customers").id, try object("orders").id]
         #expect(vm.diagramTarget == nil)
 
@@ -352,6 +507,111 @@ struct DiagramTabTests {
         vm.disconnect()
     }
 
+    @Test func eachSchemaHasADiagramOfItsOwn() throws {
+        let vm = try workspace(Server.shop())
+        let (orders, rates) = (Server.object("orders"), Server.object("rates", schema: "tax"))
+        for table in [orders, rates] { vm.openDiagram(try #require(vm.diagramSchema(of: table))) }
+        vm.openDiagram(of: orders)
+        #expect(vm.tabs.map(\.title) == ["public – Diagram", "tax – Diagram", "orders – Diagram"])
+        vm.disconnect()
+    }
+
+    @Test func aSchemaSaysWhatIsNotOnItsDiagram() async throws {
+        let vi = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj").flatMap(Bundle.init(path:)))
+        func notice(_ tables: [TableDetail], _ keys: [ForeignKeyConstraint] = [], toChoose: [TableRef] = [], on driver: DriverID = .postgres) -> String? {
+            var reading = DiagramReading(root: nil, model: DiagramModel(details: tables, constraints: keys))
+            reading.tablesToChoose = toChoose
+            return DiagramText.notice(for: reading, of: "public", on: driver)
+        }
+        #expect(notice(Server.shopTables, Server.shopKeys) == nil)
+        #expect(notice(Server.shopTables)?.hasPrefix("public has no foreign keys, so no lines") == true)
+        #expect(notice(Server.shopTables, on: .mysql)?.hasPrefix("This account can see no foreign keys in public") == true)
+        #expect(notice([]) == "public has no tables.")
+        #expect(notice([], toChoose: (0..<5_120).map { TableRef(name: "t\($0)") })?.hasSuffix("\(5_120.formatted()) tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram.") == true)
+        #expect(DiagramText.progress(.portion(50, of: 120), of: "public", bundle: vi) == "Đang đọc bảng 51 trên 120…")
+        #expect(DiagramText.summary(ofSchema: "public", tableCount: 30) == "Diagram of public with 30 tables")
+    }
+
+    /// A table is chosen from the names, before any of them was read.
+    @Test func aLargeSchemaOffersItsTablesToStartWith() async throws {
+        let server = Server.large(tables: 2_000)
+        let vm = try workspace(server)
+        vm.openDiagram(.schema("public", name: "public", catalog: nil))
+        let schema = try diagram(vm)
+        try await wait { schema.reading != nil }
+        let names = try #require(schema.reading).tablesToChoose
+        #expect(names.count == 2_000 && schema.drawing?.cards.isEmpty == true)
+        #expect(DiagramText.tableCount(of: try #require(schema.reading)).contains(2_000.formatted()))
+        vm.openDiagram(of: try #require(vm.table(DiagramNodeID(names[7]), on: schema)))
+        let table = try diagram(vm)
+        try await wait { table.reading != nil }
+        #expect(vm.tabs.count == 2 && table.subject.name == names[7].name)
+        #expect(table.reading?.model.tables.first?.state == .loaded)
+        vm.disconnect()
+    }
+
+    /// What a person has open does not give way to a list of names because
+    /// the schema has grown.
+    @Test func anOpenSchemaStaysWhenItPassesTheLimit() async throws {
+        let server = Server.large(tables: 200)
+        let vm = try workspace(server)
+        vm.openDiagram(.schema("public", name: "public", catalog: nil))
+        let state = try diagram(vm)
+        try await wait { state.canChange }
+        let first = try #require(state.reading?.model.tables.first?.id)
+        state.remove(first)
+        try await wait { state.canChange }
+        func grow(by count: Int, _ name: String) async throws {
+            for index in 0..<count { server.add(Server.table("\(name)_\(index)"), keys: []) }
+            let readAt = state.reading?.readAt
+            state.load()
+            try await wait { state.canChange && state.reading?.readAt != readAt }
+        }
+        try await grow(by: 1, "new")
+        #expect(state.drawing?.cards.count == 200 && state.reading?.tablesToChoose.isEmpty == true)
+
+        // Far beyond it there is nothing to draw, and no change is forgotten.
+        try await grow(by: 200, "more")
+        #expect(state.reading?.tablesToChoose.count == 401 && state.reading?.choice.removed == [first])
+        #expect(state.message == nil)
+        vm.disconnect()
+    }
+
+    /// Tables without a line are under the others and do not make them
+    /// smaller when the diagram opens. Where the others alone are too many to
+    /// be read, it opens at the table that most keys refer to.
+    @Test func aSchemaOpensWithTextThatCanBeRead() async throws {
+        let window = CGSize(width: 1_000, height: 640)
+        func drawing(tables count: Int) async throws -> DiagramDrawing {
+            let loader = DiagramLoader(
+                .schema("public", name: "public", catalog: nil), session: Server.large(tables: count).session(),
+                reader: DiagramReader(connections: Server.connections())
+            )
+            let state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName())
+            state.load()
+            try await wait { state.drawing != nil }
+            return try #require(state.drawing)
+        }
+        let medium = try await drawing(tables: 25)
+        #expect(medium.cards.count { $0.frame.minY >= medium.connectedSize.height } == 2)
+        #expect(DiagramViewport.opening(medium, in: window) == .fitting(medium.connectedSize, in: window))
+
+        let large = try await drawing(tables: 200)
+        let start = try #require(large.start.flatMap { large.frame(of: $0) })
+        let opening = DiagramViewport.opening(large, in: window)
+        #expect(large.model.tables.first { $0.id == large.start }?.ref.name.hasSuffix("_account") == true)
+        #expect(opening == DiagramViewport(zoom: 0.75, center: CGPoint(x: start.midX, y: start.midY)))
+
+        // All of it would be too small to see, so it fits one way.
+        let scroll = DiagramScrollView()
+        scroll.frame = CGRect(origin: .zero, size: window)
+        scroll.show(large, restoring: nil)
+        scroll.zoomToFit()
+        let visible = scroll.contentView.bounds
+        #expect(scroll.magnification > 0.15)
+        #expect(visible.minX <= 0 && visible.maxX >= large.scene.size.width && visible.minY <= 0 && visible.maxY < large.scene.size.height)
+    }
+
     @Test func nothingOpensForAnEngineWithoutForeignKeys() throws {
         let vm = try workspace(Server.shop(), driver: .dynamodb)
         vm.openDiagram(of: Server.object("customers"))
@@ -374,10 +634,10 @@ struct DiagramTabTests {
         let drawing = try #require(state.drawing)
 
         #expect(drawing.cards.count == 42)
-        let more = try #require(drawing.cards.first { $0.id == DiagramDrawing.omittedTables })
+        let more = try #require(drawing.cards.first { $0.id == DiagramDrawing.omittedCard })
         #expect(drawing.target(at: CGPoint(x: more.frame.midX, y: more.frame.midY), zoom: 1) == nil)
         let root = try #require(drawing.rootFrame)
-        #expect(drawing.target(at: CGPoint(x: root.midX, y: root.midY), zoom: 1) == .table(drawing.root))
+        #expect(drawing.target(at: CGPoint(x: root.midX, y: root.midY), zoom: 1) == .table(drawing.root!))
         #expect(drawing.target(at: CGPoint(x: -5, y: -5), zoom: 1) == nil)
         #expect(DiagramText.tableCount(of: try #require(state.reading)) == "41 of 301 tables")
     }
@@ -388,8 +648,8 @@ struct DiagramTabTests {
             Server.object("customers", catalog: "one"),
         ]
         let id = DiagramNodeID(TableRef(database: "public", name: "customers"))
-        #expect(WorkspaceViewModel.table(id, besides: Server.object("orders", catalog: "one"), in: objects) == objects[2])
-        #expect(WorkspaceViewModel.table(id, besides: Server.object("orders", catalog: "three"), in: objects) == nil)
+        #expect(WorkspaceViewModel.table(id, besides: .table(Server.object("orders", catalog: "one")), in: objects) == objects[2])
+        #expect(WorkspaceViewModel.table(id, besides: .table(Server.object("orders", catalog: "three")), in: objects) == nil)
     }
 
     /// The sidebar lists one database of a MySQL server, and a key can lead to
@@ -424,7 +684,7 @@ struct DiagramTabTests {
         picture: @escaping @Sendable (DiagramDrawing) -> DiagramTabState.Picture = { DiagramTabState.picture(of: $0) }
     ) async throws -> DiagramTabState {
         let loader = DiagramLoader(
-            table: Server.object(table), session: server.session(), reader: DiagramReader(connections: Server.connections())
+            .table(Server.object(table)), session: server.session(), reader: DiagramReader(connections: Server.connections())
         )
         let state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: pasteboard, picture: picture)
         state.load()
@@ -558,7 +818,7 @@ struct DiagramTabTests {
         var reading = DiagramReading(
             root: DiagramNodeID(rawValue: "t"), model: DiagramModel(details: Server.shopTables, constraints: [])
         )
-        reading.omittedTableCount = 260
+        reading.omittedTables = Array(repeating: TableRef(name: "t"), count: 260)
         #expect(DiagramText.tableCount(of: reading, bundle: vi) == "6 trên 266 bảng")
         #expect(DiagramText.moreTables(260, bundle: vi) == "Còn 260 bảng nữa")
         #expect(DiagramText.labels(for: reading, bundle: vi).moreColumns(3) == "Còn 3 cột nữa")
