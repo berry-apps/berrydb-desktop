@@ -42,7 +42,7 @@ struct AIPanelControllerTurnStopTests {
 
         #expect(!session.isStreaming)
         #expect(session.lastError == nil)
-        #expect(await eventually { setup.server.entries.count == 3 })
+        try #require(await eventually { setup.server.entries.count == 3 })
         #expect(setup.server.entries == [
             .message(thread: thread),
             .cancel(
@@ -88,7 +88,7 @@ struct AIPanelControllerTurnStopTests {
         let send = try await setup.startTurn("clean up")
         let statement = Task { await controller.requestApproval(sql: "delete from t", danger: .safe) }
         let tool = Task { await controller.requestMCPApproval(serverID: "s", toolName: "t", argumentsJSON: "{}") }
-        #expect(await eventually { controller.pendingApproval != nil && controller.pendingMCPApproval != nil })
+        try #require(await eventually { controller.pendingApproval != nil && controller.pendingMCPApproval != nil })
 
         controller.stopTurn()
 
@@ -115,7 +115,7 @@ struct AIPanelControllerTurnStopTests {
 
         #expect(controller.queuedMessages.isEmpty)
         #expect(controller.draft == "second\nhalf a thou")
-        #expect(await eventually { setup.server.entries.count == 3 })
+        try #require(await eventually { setup.server.entries.count == 3 })
     }
 
     @Test func theBalanceIsReadAgainOnceAStoppedTurnIsBooked() async throws {
@@ -131,7 +131,7 @@ struct AIPanelControllerTurnStopTests {
         let send = try await setup.startTurn("go")
         controller.stopTurn()
         await send.value
-        #expect(await eventually { log.closedBeforeBooking != nil })
+        try #require(await eventually { log.closedBeforeBooking != nil })
         #expect(log.closedBeforeBooking == true)
 
         controller.fetchBalance = { _, _ in
@@ -139,7 +139,7 @@ struct AIPanelControllerTurnStopTests {
             return nil
         }
         booked.continuation.yield()
-        #expect(await eventually { log.count == 1 })
+        try #require(await eventually { log.count == 1 })
     }
 
     /// The palette is dismissed while its question is being answered. The
@@ -150,7 +150,7 @@ struct AIPanelControllerTurnStopTests {
         let controller = setup.controller
         let send = try await setup.startTurn("how many tables?")
         let ask = Task { await controller.routeCommandPaletteQuery("show slow queries") }
-        #expect(await eventually { setup.server.entries.count == 2 })
+        try #require(await eventually { setup.server.entries.count == 2 })
         guard case let .message(paletteThread) = setup.server.entries.last else {
             Issue.record("the palette's question did not reach the server")
             return
@@ -159,7 +159,7 @@ struct AIPanelControllerTurnStopTests {
         ask.cancel()
         _ = await ask.value
 
-        #expect(await eventually { setup.server.entries.last == .closed(thread: paletteThread) })
+        try #require(await eventually { setup.server.entries.last == .closed(thread: paletteThread) })
         #expect(controller.isStreaming)
         controller.stopTurn()
         await send.value

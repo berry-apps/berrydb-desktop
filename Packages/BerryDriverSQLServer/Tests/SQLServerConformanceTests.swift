@@ -200,12 +200,12 @@ struct SQLServerConformanceTests {
         )
     }
 
-    // No cancel test here (unlike Postgres/SQLite's own conformance suites):
-    // capabilities.cancelQuery == false for this driver — see
-    // SQLServerDriver.swift's capabilities comment for the real,
-    // reproduced-via-testing reason (a secondary-connection KILL attempt
-    // reliably deadlocked FreeTDS DB-Library, confirmed outside the test
-    // suite too, not a flaky test artifact).
+    @Test func cancellation() async throws {
+        try await harness.checkCancel(
+            heavyQuery: "SELECT COUNT_BIG(*) FROM sys.all_columns a, sys.all_columns b, sys.all_columns c WHERE a.name + b.name = c.name",
+            probeQuery: "SELECT 1"
+        )
+    }
 
     @Test func errorClassification() async throws {
         try await harness.checkErrorClassification(

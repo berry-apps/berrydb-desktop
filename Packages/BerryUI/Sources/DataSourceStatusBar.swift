@@ -49,11 +49,11 @@ struct DataSourceStatusBar: View {
                 Text(L("Cancelled — kept \(buffer.itemCount) received items"))
             case .failed(let message):
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                Text(message).lineLimit(1).textSelection(.enabled)
+                Text(message).lineLimit(1).textSelection(.enabled).help(message)
             }
             if let writeError {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                Text(writeError).lineLimit(1).textSelection(.enabled)
+                Text(writeError).lineLimit(1).textSelection(.enabled).help(writeError)
             }
             Spacer()
         }

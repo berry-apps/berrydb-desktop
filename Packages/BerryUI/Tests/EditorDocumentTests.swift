@@ -241,7 +241,7 @@ struct EditorDocumentSidePlanTests {
         document.explain(on: plans.session, through: plans.router, presenter: nil)
         try await until { side.statements.contains("EXPLAIN (VERBOSE, FORMAT JSON) SELECT stuck") }
         #expect(document.isExplaining)
-        document.cancel(session: plans.session)
+        document.cancel()
         try await until { await !document.isRunning }
 
         #expect(!document.isExplaining)
@@ -353,7 +353,7 @@ struct EditorDocumentShowplanTests {
         document.explain(on: session, presenter: nil)
         try await until { session.gate.queuedCount == 1 }
 
-        document.cancel(session: session)
+        document.cancel()
 
         try await until { await !document.isRunning }
         #expect(session.gate.queuedCount == 0)
