@@ -29,6 +29,16 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     /// Between an edit and the layout that follows it, the text layout does
     /// not describe the text.
     private var isAwaitingLayout = false
+    /// The statement that failed, marked beside its numbers, and its place,
+    /// which is underlined.
+    var errorMark: ErrorMark? {
+        didSet {
+            guard errorMark != oldValue else { return }
+            textView.errorNote = errorMark.map { ($0.place, L("Error") + ": " + $0.message) }
+            updateLines()
+        }
+    }
+    private var errorTips: [(view: NSView, place: NSRect, tag: NSView.ToolTipTag)] = []
 
     init(textView: RunnableTextView, gutter: EditorGutterView = EditorGutterView()) {
         self.textView = textView
@@ -108,6 +118,7 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
 
     @objc private func textDidScroll() {
         gutter.needsDisplay = true
+        if errorMark != nil, !isAwaitingLayout { underlineError(in: visibleLines()) }
     }
 
     // MARK: Lines
@@ -152,7 +163,8 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
         let lines = visibleLines()
         let current = currentLines
         let hasCaret = textView.selectedRange().length == 0
-        gutter.show(lines, current: current, band: hasCaret)
+        gutter.show(lines, current: current, band: hasCaret, error: errorMark.map(errorLines))
+        underlineError(in: lines)
         let caretLine = hasCaret ? lines.first { $0.number == current.lowerBound } : nil
         textView.currentLineBand = caretLine.map {
             NSRect(x: 0, y: $0.minY, width: textView.bounds.width, height: $0.height)
@@ -195,6 +207,65 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
             return true
         }
         return lines
+    }
+
+    // MARK: The place of an error
+
+    private func errorLines(of mark: ErrorMark) -> EditorGutterView.ErrorLines {
+        EditorGutterView.ErrorLines(
+            statement: lineStarts.line(at: mark.statement.location)...lineStarts.line(at: mark.statement.upperBound - 1),
+            place: lineStarts.line(at: mark.place.location)
+        )
+    }
+
+    /// Goes through `lines`, those on screen, because asking for the place
+    /// of a long statement would lay out all of it.
+    private func underlineError(in lines: [EditorLine]) {
+        var rows: [NSRect] = [], signs: [NSRect] = []
+        if let mark = errorMark, let layout = textView.textLayoutManager, let content = layout.textContentManager,
+           let text = textView.textStorage?.mutableString, mark.place.upperBound <= text.length {
+            let origin = textView.textContainerOrigin, visible = textView.visibleRect
+            let marked = errorLines(of: mark).statement
+            for line in lines where marked.contains(line.number) {
+                let y = gutter.convert(NSPoint(x: 0, y: line.minY), from: textView).y
+                signs.append(NSRect(x: 0, y: y, width: EditorGutterView.markWidth, height: line.height))
+                let part = NSIntersectionRange(lineStarts.range(ofLines: line.number...line.number), mark.place)
+                let word = CharacterSet.whitespacesAndNewlines.inverted
+                let first = text.rangeOfCharacter(from: word, range: part)
+                guard first.length > 0,
+                      let start = content.location(content.documentRange.location, offsetBy: first.location),
+                      let end = content.location(
+                          content.documentRange.location,
+                          offsetBy: text.rangeOfCharacter(from: word, options: .backwards, range: part).upperBound
+                      ),
+                      let range = NSTextRange(location: start, end: end) else { continue }
+                layout.enumerateTextSegments(in: range, type: .standard) { _, row, _, _ in
+                    let row = row.offsetBy(dx: origin.x, dy: origin.y)
+                    if row.width > 0, row.maxY > visible.minY, row.minY < visible.maxY { rows.append(row) }
+                    return row.minY < visible.maxY
+                }
+            }
+        }
+        textView.errorLines = rows.map { NSRect(x: $0.minX, y: $0.maxY - 2, width: $0.width, height: 2) }
+        guard rows + signs != errorTips.map(\.place) else { return }
+        for tip in errorTips { tip.view.removeToolTip(tip.tag) }
+        errorTips = [(textView as NSView, rows), (gutter, signs)].flatMap { view, places in
+            places.map { (view, $0, view.addToolTip($0, owner: self, userData: nil)) }
+        }
+    }
+
+    /// The method of `NSViewToolTipOwner`, which AppKit finds by its selector.
+    @objc(view:stringForToolTip:point:userData:)
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData: UnsafeMutableRawPointer?) -> String {
+        errorMark?.message ?? ""
+    }
+
+    /// Puts the caret in front of the place, or of the statement when the
+    /// server named none.
+    func goToError() {
+        guard let errorMark else { return }
+        window?.makeFirstResponder(textView)
+        putCaret(at: errorMark.place.location)
     }
 
     // MARK: Selecting by number
@@ -242,13 +313,16 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     }
 
     /// Puts the caret in front of the first character of `line`, or of the
-    /// last line when there are fewer. Selects nothing, because Run would
-    /// then send only the selection.
+    /// last line when there are fewer.
     func goToLine(_ line: Int) {
-        let target = min(max(line, 1), lineStarts.lineCount)
-        let place = NSRange(location: lineStarts.start(ofLine: target), length: 0)
+        putCaret(at: lineStarts.start(ofLine: min(max(line, 1), lineStarts.lineCount)))
+    }
+
+    /// Selects nothing, because Run would then send only the selection.
+    private func putCaret(at location: Int) {
+        let place = NSRange(location: location, length: 0)
         textView.setSelectedRange(place)
-        guard !isOnScreen(target) else { return }
+        guard !isOnScreen(lineStarts.line(at: location)) else { return }
         textView.scrollRangeToVisible(place)
         layoutSubtreeIfNeeded()
         textView.centerSelectionInVisibleArea(nil)

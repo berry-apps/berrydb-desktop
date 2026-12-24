@@ -76,7 +76,9 @@ public struct EditorResult: Identifiable {
 public final class EditorDocument: Identifiable {
     public let id: UUID
     public var title: String
-    public var text: String = ""
+    public var text: String = "" {
+        didSet { if let mark { self.mark = mark.moved(from: oldValue, to: text) } }
+    }
     public private(set) var results: [EditorResult] = []
     public private(set) var isRunning = false
     /// How many statements the last run left out, after a failure or a stop.
@@ -85,6 +87,15 @@ public final class EditorDocument: Identifiable {
     private(set) var failurePlace: ErrorExcerpt?
     /// The text it was found in.
     @ObservationIgnored private(set) var failedText: String?
+    /// Where the failed statement stands in `text`, until it is edited.
+    private var mark: ErrorMark?
+    /// What the editor marks. Nothing while the results are closed, which is
+    /// how an error is put away without a change to its statement.
+    var errorMark: ErrorMark? {
+        guard !pane.isCollapsed, var mark, let failure = failedResult?.failure else { return nil }
+        mark.message = String(failure.message.prefix(1_000))
+        return mark
+    }
     /// What is open in the results pane.
     var pane = ResultPaneState()
     /// The statements of the run in progress, plans apart.
@@ -465,15 +476,20 @@ public final class EditorDocument: Identifiable {
         notRunCount = 0
         failurePlace = nil
         failedText = nil
+        mark = nil
     }
 
-    /// Finds the line of the failure, if `statement` failed. Once, since it
-    /// reads the whole text.
+    /// Finds and marks the place of the failure, if `statement` failed. Once,
+    /// since it reads the whole text.
     private func findPlace(of statement: StatementSplitter.Statement, sent: String, in script: Script, on session: Session) {
         failurePlace = failedResult?.failure.flatMap {
             ErrorExcerpt($0, of: statement, sent: sent, in: script.text, driver: session.config.driver)
         }
         failedText = failurePlace.map { _ in script.text }
+        guard let failure = failedResult?.failure, !failure.isConnectionLost else { return }
+        // The text can have been edited while the statement ran.
+        mark = ErrorMark(statement, place: failurePlace?.range, in: script.text, driver: session.config.driver)?
+            .moved(from: script.text, to: text)
     }
 
     private func runStatements(

@@ -8,6 +8,7 @@ struct PlanResultView: View {
     let plan: PlanResult
     let buffer: ResultBuffer
     private let failurePlace: ErrorExcerpt?
+    private let goToFailure: (() -> Void)?
     private let failureNotes: [String]
     /// Shows the rows as the server sent them instead of the steps.
     let showsOriginal: Bool
@@ -17,12 +18,13 @@ struct PlanResultView: View {
     @State private var selected: PlanOutline.Item?
 
     init(
-        plan: PlanResult, buffer: ResultBuffer, failurePlace: ErrorExcerpt? = nil, failureNotes: [String] = [],
-        showsOriginal: Bool, showsDetails: Bool? = nil, onStop: @escaping () -> Void = {}
+        plan: PlanResult, buffer: ResultBuffer, failurePlace: ErrorExcerpt? = nil, goToFailure: (() -> Void)? = nil,
+        failureNotes: [String] = [], showsOriginal: Bool, showsDetails: Bool? = nil, onStop: @escaping () -> Void = {}
     ) {
         self.plan = plan
         self.buffer = buffer
         self.failurePlace = failurePlace
+        self.goToFailure = goToFailure
         self.failureNotes = failureNotes
         self.showsOriginal = showsOriginal
         self.onStop = onStop
@@ -35,7 +37,7 @@ struct PlanResultView: View {
         case .cancelled: stopped
         case .failed(let message):
             QueryErrorView(
-                failure: buffer.failure ?? QueryFailure(message: message), place: failurePlace,
+                failure: buffer.failure ?? QueryFailure(message: message), place: failurePlace, goToPlace: goToFailure,
                 title: plan.failureTitle(for: message), notes: failureNotes
             )
         case .complete:

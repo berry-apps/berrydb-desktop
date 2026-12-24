@@ -801,6 +801,8 @@
 "%@, line %@" = "%1$@, dòng %2$@";
 "Procedure" = "Thủ tục";
 "Line %@" = "Dòng %@";
+"Go to Statement" = "Đi đến câu lệnh";
+"Move the cursor there" = "Đưa con trỏ tới đó";
 "Copy Error and Statement" = "Sao chép lỗi và câu lệnh";
 
 /* Working block action status + detail */

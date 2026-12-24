@@ -16,6 +16,8 @@ private struct ErrorOnServer {
     /// The line and column, the word marked there and what the app added
     /// behind it.
     let place: [String]
+    /// The statement and the place in it that the editor marks.
+    let marks: [String]
 
     /// Runs `script`, or only `part` of it, on a connection of its own.
     init(_ driver: any DatabaseDriver.Type, _ server: TestServer, _ script: String, selecting part: String? = nil) async throws {
@@ -31,6 +33,7 @@ private struct ErrorOnServer {
         await manager.close(session.id)
         try #require(isDone)
         failure = try #require(document.failedResult?.failure)
+        marks = marked(in: document)
         var found: [String] = []
         if let place = document.failurePlace {
             found = [place.column.map { "\(place.line):\($0)" } ?? "\(place.line)", place.marked]
@@ -38,6 +41,27 @@ private struct ErrorOnServer {
         }
         place = found
     }
+}
+
+/// Stops `statement`, which waits on the server.
+@MainActor
+private func marksOfAStoppedStatement(
+    _ driver: any DatabaseDriver.Type, _ server: TestServer, _ statement: String
+) async throws -> (marks: [String], isStopped: Bool) {
+    DriverRegistry.register(driver)
+    let manager = ConnectionManager()
+    let session = try await manager.open(ConnectionConfig(
+        driver: driver.id, name: "stop", host: server.host, port: server.port, username: server.username,
+        password: server.password, database: server.database
+    ))
+    let document = EditorDocument(title: "Stop", text: "SELECT 1;\n" + statement)
+    document.run(.all, on: session)
+    try? await until { await document.results.count == 2 }
+    try await Task.sleep(nanoseconds: 300_000_000)
+    document.cancel(session: session)
+    try? await until { await !document.isRunning }
+    await manager.close(session.id)
+    return (marked(in: document), document.results.last?.buffer.state == .cancelled)
 }
 
 @MainActor
@@ -93,6 +117,26 @@ struct PostgresErrorPlaceServerTests {
             """)
         #expect(error.failure.fields?.internalQuery?.contains("nmae") == true)
         #expect(error.place.isEmpty)
+        #expect(error.marks == ["SELECT pg_temp.f()", "SELECT pg_temp.f()"])
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func theEditorMarksThePlace(server: TestServer) async throws {
+        let third = "SELECT 'Hà Nội 😀',\n  p.nmae\nFROM people p"
+        let script = Self.table + "SELECT 'é😀';\n\(third);\nSELECT 4;\nSELECT 5"
+        #expect(try await ErrorOnServer(PostgresDriver.self, server, script).marks == [third, "p.nmae"])
+        let part = try await ErrorOnServer(PostgresDriver.self, server, "SELECT 'é😀';\nSELECT 1; SELECT nmae, 2", selecting: "SELECT nmae")
+        #expect(part.marks == ["SELECT nmae", "nmae"])
+        let limited = try await ErrorOnServer(PostgresDriver.self, server, "SELECT 'é😀';\nSELECT * FROM pg_class WHERE")
+        #expect(limited.marks == ["SELECT * FROM pg_class WHERE", "WHERE"])
+        let divided = try await ErrorOnServer(PostgresDriver.self, server, "SELECT 1; SELECT 1 / 0")
+        #expect(divided.marks == ["SELECT 1 / 0", "SELECT 1 / 0"])
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aStoppedStatementIsNotMarked(server: TestServer) async throws {
+        let result = try await marksOfAStoppedStatement(PostgresDriver.self, server, "SELECT pg_sleep(30)")
+        #expect(result.isStopped && result.marks.isEmpty)
     }
 }
 
@@ -127,6 +171,24 @@ struct MySQLErrorPlaceServerTests {
 
         let duplicate = try await error(table + "INSERT INTO people VALUES (1, 'a'), (1, 'b')")
         #expect(duplicate.place.isEmpty && duplicate.failure.code == "1062" && duplicate.failure.fields?.sqlState == "23000")
+        #expect(duplicate.marks == ["INSERT INTO people VALUES (1, 'a'), (1, 'b')", "INSERT INTO people VALUES (1, 'a'), (1, 'b')"])
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func theEditorMarksThePlaceOrTheLine(server: TestServer) async throws {
+        let word = try await ErrorOnServer(MySQLDriver.self, server, "SELECT 'é😀'; SELECT 'Hà Nội 😀',\n * FROM custmers; SELECT 3")
+        #expect(word.marks == ["SELECT 'Hà Nội 😀',\n * FROM custmers", "custmers"], "\(word.marks)")
+        // The server quotes 80 characters, which stand here twice.
+        let same = "(1 1 + 2222222222 + 3333333333 + 4444444444 + 5555555555 + 6666666666 + 7777777777 + 8888888888)"
+        let line = try await ErrorOnServer(MySQLDriver.self, server, "SELECT 'é😀'; SELECT 0,\n  \(same), \(same),\n  3; SELECT 3")
+        #expect(line.place == ["2", ""], "\(line.place) \(line.failure.message)")
+        #expect(line.marks == ["SELECT 0,\n  \(same), \(same),\n  3", "\(same), \(same),"], "\(line.marks)")
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aStoppedStatementIsNotMarked(server: TestServer) async throws {
+        let result = try await marksOfAStoppedStatement(MySQLDriver.self, server, "SELECT SLEEP(30)")
+        #expect(result.isStopped && result.marks.isEmpty)
     }
 }
 
@@ -158,12 +220,25 @@ struct SQLServerErrorPlaceServerTests {
         }
         let divided = try await error("SELECT 1;\n\nSELECT 1 / 0")
         #expect(divided.place == ["3", ""] && divided.failure.code == "8134", "\(divided.place)")
+        let line = try await error("SELECT N'é😀'; SELECT 1,\n  1 / 0\nFROM sys.objects; SELECT 3")
+        #expect(line.marks.first == "SELECT 1,\n  1 / 0\nFROM sys.objects", "\(line.marks)")
+        // The server names the line the statement starts on or the one of
+        // the division.
+        #expect(line.marks.last == "SELECT 1," || line.marks.last == "1 / 0", "\(line.marks)")
+        #expect(column.marks == ["SELECT name,\n  nmae\nFROM sys.objects", "nmae"])
 
         // The line is one of the text that runs, and no procedure is named.
         for script in ["SELECT 1;\n\nEXEC (N'SELECT 1 / 0')", "EXEC sp_executesql N'\n\nSELECT nmae FROM sys.objects'"] {
             let inner = try await error(script)
             #expect(inner.place.isEmpty && inner.failure.fields?.procedure == nil, "\(inner.place) \(inner.failure)")
+            #expect(inner.marks.first == inner.marks.last && inner.marks.first?.hasPrefix("EXEC") == true, "\(inner.marks)")
         }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aStoppedStatementIsNotMarked(server: TestServer) async throws {
+        let result = try await marksOfAStoppedStatement(SQLServerDriver.self, server, "WAITFOR DELAY '00:00:30'")
+        #expect(result.isStopped && result.marks.isEmpty)
     }
 
     /// The reason comes before "See previous errors", and an error in a

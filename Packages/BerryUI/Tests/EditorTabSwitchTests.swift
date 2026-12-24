@@ -6,7 +6,7 @@ import Testing
 
 /// Two SQL tabs of one pane, shown one after the other as the workspace does.
 @MainActor
-private final class PaneHost {
+final class PaneHost {
     @MainActor
     @Observable
     final class Shown {

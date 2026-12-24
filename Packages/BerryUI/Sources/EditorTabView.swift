@@ -51,6 +51,9 @@ struct EditorTabView: View {
     /// displayed result.
     @State private var showVisualize = false
     @State private var showExport = false
+    /// Not on the document, or every pane that shows it would take the
+    /// keyboard.
+    @State private var goToErrorRequestID = 0
     /// Set synchronously in `run(_:)`'s manual-transaction branch, before its
     /// `Task` — `document.isRunning` (which normally gives instant Run
     /// feedback) doesn't flip until `transaction.beginIfNeeded` resolves in
@@ -210,6 +213,8 @@ struct EditorTabView: View {
                 onFormat: { refusal in DispatchQueue.main.async { document.formatRefusal = refusal } },
                 commentToggleRequestID: document.commentToggleRequestID,
                 goToLineRequestID: document.goToLineRequestID,
+                errorMark: document.errorMark,
+                goToErrorRequestID: goToErrorRequestID,
                 completionItems: { script, cursor in
                     let dialect = session?.dialect
                     let builtins = session.map { SQLBuiltins.functions(for: $0.config.driver) } ?? []
@@ -520,6 +525,10 @@ struct EditorTabView: View {
         replayAttempt?.resultID == result.id ? replayAttempt?.feedback : nil
     }
 
+    private var goToError: (() -> Void)? {
+        document.errorMark == nil ? nil : { goToErrorRequestID += 1 }
+    }
+
     @ViewBuilder
     private var resultContent: some View {
         switch document.shownTab {
@@ -536,7 +545,7 @@ struct EditorTabView: View {
                         resultBody(failed)
                     } else {
                         QueryErrorView(
-                            failure: failure, place: document.failurePlace,
+                            failure: failure, place: document.failurePlace, goToPlace: goToError,
                             notes: document.failureNotes(driver: session?.config.driver),
                             statement: (failed.sql, session?.config.driver, session?.driverDisplayName)
                         )
@@ -558,7 +567,7 @@ struct EditorTabView: View {
     private func resultBody(_ result: EditorResult) -> some View {
         if let plan = result.plan {
             PlanResultView(
-                plan: plan, buffer: result.buffer, failurePlace: document.failurePlace,
+                plan: plan, buffer: result.buffer, failurePlace: document.failurePlace, goToFailure: goToError,
                 failureNotes: document.failureNotes(driver: session?.config.driver), showsOriginal: document.pane.showsPlanGrid,
                 onStop: { document.cancel(session: session) }
             )
