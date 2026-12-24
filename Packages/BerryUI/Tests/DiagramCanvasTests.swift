@@ -251,7 +251,7 @@ struct DiagramCanvasTests {
 
     @Test func thePointerLightsALineAndThenSaysWhatItMeans() async throws {
         let (canvas, line) = try shopCanvas()
-        var notes: [(text: DiagramNote, place: CGPoint)?] = []
+        var notes: [PlacedDiagramNote?] = []
         canvas.scroll.canvas.onNote = { notes.append($0) }
         canvas.scroll.canvas.point(at: line)
         #expect(canvas.scroll.canvas.aids.pointed == .keys([Self.ordersKey]))
@@ -410,10 +410,29 @@ struct DiagramCanvasTests {
 
     @Test func theNoteStaysInTheWindow() {
         let (size, space) = (CGSize(width: 200, height: 80), CGSize(width: 400, height: 300))
-        func origin(_ x: CGFloat, _ y: CGFloat) -> CGPoint { BesidePointer.origin(of: size, beside: CGPoint(x: x, y: y), in: space) }
+        func origin(_ x: CGFloat, _ y: CGFloat) -> CGPoint { BesidePointer.origin(of: size, beside: CGPoint(x: x, y: y), lit: .null, in: space) }
         #expect(origin(100, 100) == CGPoint(x: 108, y: 120))
-        #expect(origin(390, 280) == CGPoint(x: 192, y: 188))
+        #expect(origin(390, 280) == CGPoint(x: 192, y: 180))
         #expect(origin(-30, 10).x == 8)
+        // No room above it or below.
+        #expect(BesidePointer.origin(of: size, beside: CGPoint(x: 100, y: 50), lit: .null, in: CGSize(width: 400, height: 90)) == CGPoint(x: 108, y: 70))
+    }
+
+    @Test func theNoteLeavesItsLineUncovered() {
+        let size = CGSize(width: 200, height: 80)
+        func origin(_ pointer: CGPoint, _ line: CGRect, _ space: CGSize) -> CGPoint {
+            BesidePointer.origin(of: size, beside: pointer, lit: line, in: space)
+        }
+        // The line runs down from the pointer: beside it.
+        let down = CGRect(x: 290, y: 90, width: 20, height: 150)
+        #expect(origin(CGPoint(x: 300, y: 100), down, CGSize(width: 600, height: 400)) == CGPoint(x: 318, y: 120))
+        #expect(origin(CGPoint(x: 300, y: 100), down, CGSize(width: 420, height: 400)) == CGPoint(x: 82, y: 120))
+        // In a narrow pane it runs up from the pointer, which is near the end.
+        #expect(origin(CGPoint(x: 100, y: 240), CGRect(x: 90, y: 100, width: 20, height: 150), CGSize(width: 220, height: 300))
+            == CGPoint(x: 12, y: 12))
+        // It fills the pane: beside the pointer all the same.
+        #expect(origin(CGPoint(x: 100, y: 100), CGRect(x: 0, y: 0, width: 400, height: 300), CGSize(width: 400, height: 300))
+            == CGPoint(x: 108, y: 120))
     }
 
     /// The menu offers every format, and the keys copy the picture.

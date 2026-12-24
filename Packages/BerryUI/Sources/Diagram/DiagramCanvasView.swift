@@ -48,8 +48,7 @@ struct DiagramCanvas: NSViewRepresentable {
 @Observable
 final class DiagramCanvasControls {
     fileprivate(set) var zoom: CGFloat = 1
-    /// What is said, and beside which point of the canvas.
-    fileprivate(set) var note: (text: DiagramNote, place: CGPoint)?
+    fileprivate(set) var note: PlacedDiagramNote?
     @ObservationIgnored fileprivate(set) weak var view: DiagramScrollView?
 }
 
@@ -338,7 +337,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     var onReload: (() -> Void)?
     var onToggleColumns: (DiagramNodeID) -> Void = { _ in }
     var onSelect: (DiagramTarget?) -> Void = { _ in }
-    var onNote: ((text: DiagramNote, place: CGPoint)?) -> Void = { _ in }
+    var onNote: (PlacedDiagramNote?) -> Void = { _ in }
 
     /// What the pointer is over and what is selected.
     private(set) var aids = DiagramAids()
@@ -591,10 +590,14 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         let note = target.flatMap { target in drawing.flatMap { DiagramText.note(for: target, in: $0.model, zoom: zoom) } }
         guard note != nil || hasNote else { return }
         hasNote = note != nil
-        let place = scrollView.map { convert(place, to: $0) } ?? place
+        // With the rows at both ends of a line, which are higher than it is.
+        let ids: [String] = if case .keys(let ids)? = target { ids } else { [] }
+        let lit = ids.compactMap { drawing?.scene.place(ofKey: $0)?.area }
+            .reduce(CGRect(origin: place, size: .zero)) { $0.union($1) }.insetBy(dx: 0, dy: -14)
+        let placed = note.map { PlacedDiagramNote(text: $0, place: convert(place, to: scrollView), lit: convert(lit, to: scrollView)) }
         // Not at once: this can run while SwiftUI updates its views. It holds
         // on to a canvas that goes, whose note has to go too.
-        DispatchQueue.main.async { self.onNote(note.map { (text: $0, place: place) }) }
+        DispatchQueue.main.async { self.onNote(placed) }
     }
 
     /// Selects a table or keys, and makes the rest of the diagram fainter.
