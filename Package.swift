@@ -821,13 +821,14 @@ let package = Package(
             // clause being DynamoDB's.
             // BerryDriverMySQL, BerryDriverSQLServer: what the sidebar, the table
             // tabs and the designers do after a USE in the editor.
+            // BerryDriverLibSQL: a diagram read from a real server.
             dependencies: [
                 "TestBrokenPipeGuard",
                 "BerryUI", "BerryCore", "BerryCredentials", "BerryStore", "BerryGraph", "BerryAI", "BerryLicense",
                 "BerryDriverKit", "BerryDriverSQLite", "BerryAppGroup",
                 "BerryDataSourceKit", "BerryDriverMongo", "BerryDriverQdrant", "BerryDriverTestKit",
                 "BerryKeyValueKit", "BerryDriverRedis", "BerryDriverPostgres", "BerryDriverDynamoDB",
-                "BerryDriverMySQL", "BerryDriverSQLServer",
+                "BerryDriverMySQL", "BerryDriverSQLServer", "BerryDriverLibSQL",
             ],
             path: "Packages/BerryUI/Tests",
             // Fixtures/Mermaid: the diagram sources `MermaidCorpusTests`
