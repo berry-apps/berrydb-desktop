@@ -530,9 +530,15 @@ struct DiagramTabTests {
         #expect(notice([], toChoose: (0..<5_120).map { TableRef(name: "t\($0)") })?.hasSuffix("\(5_120.formatted()) tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram.") == true)
         var overview = DiagramReading(root: nil, model: DiagramModel(details: [], constraints: []))
         overview.tablesToChoose = [TableRef(name: "a"), TableRef(name: "b")]
-        overview.groups = [DiagramNodeID(rawValue: "g"): DiagramGrouping(tables: overview.tablesToChoose, keys: [], largest: 200, count: 60).groups[0]]
+        overview.groups = [DiagramNodeID(rawValue: "g"): try DiagramGrouping(tables: overview.tablesToChoose, keys: [], largest: 200, count: 60).groups[0]]
+        overview.groupsHaveKeys = true
+        let count = "public has 2 tables, too many for one diagram. Open a group to see its tables, or type the name of a table."
+        #expect(DiagramText.notice(for: overview, of: "public", on: .postgres) == count)
+        overview.groupsHaveKeys = false
         #expect(DiagramText.notice(for: overview, of: "public", on: .postgres)
-            == "public has 2 tables, too many for one diagram. Open a group to see its tables, or type the name of a table.")
+            == count + " public has no foreign keys, so no lines are drawn between the tables.")
+        #expect(DiagramText.notice(for: overview, of: "public", on: .mysql)
+            == count + " This account can see no foreign keys in public, so no lines are drawn between the tables.")
         // They can have keys to the tables of other groups.
         let group = DiagramReading(root: nil, model: DiagramModel(details: Server.shopTables, constraints: []))
         #expect(DiagramText.notice(for: group, of: "shop_*", isGroup: true, on: .mysql)
@@ -606,8 +612,56 @@ struct DiagramTabTests {
         vm.disconnect()
     }
 
-    /// Return, a double click and the menu open a group. It has no rows, and nothing is added
-    /// to it or taken off.
+    /// The overview was read again and has a new table in the group. Its open
+    /// tab shows it too, without what a person took off.
+    @Test func aGroupIsOpenedWithTheTablesItHasNow() async throws {
+        let server = Server.large(tables: 210)
+        let vm = try workspace(server)
+        vm.openDiagram(.schema("public", name: "public", catalog: nil))
+        let schema = try diagram(vm)
+        func openBilling() async throws -> DiagramTabState {
+            let card = try #require(schema.reading?.model.tables.first { $0.ref.name.hasPrefix("billing_*") }).id
+            vm.openDiagram(try #require(schema.group(card)))
+            return try diagram(vm)
+        }
+        try await wait { schema.reading != nil }
+        let group = try await openBilling()
+        try await wait { group.canChange }
+        group.remove(DiagramNodeID(TableRef(database: "public", name: "billing_tag")))
+        try await wait { group.canChange && group.reading?.model.tables.count == 24 }
+
+        server.add(Server.table("billing_zone", columns: ["id"]), keys: [])
+        let readAt = schema.reading?.readAt
+        schema.load()
+        try await wait { !schema.isReading && schema.reading?.readAt != readAt }
+        #expect(try await openBilling() === group && vm.tabs.count == 2)
+        try await wait { group.canChange && group.reading?.model.tables.count == 25 }
+        let names = try #require(group.reading).model.tables.map(\.ref.name)
+        #expect(names.contains("billing_zone") && !names.contains("billing_tag"))
+        vm.disconnect()
+    }
+
+    /// Keys lead both ways between two groups, and one line stands for them.
+    @Test func theLineBetweenTwoGroupsSaysWhereItsKeysLead() throws {
+        func table(_ name: String) -> TableRef { TableRef(database: "public", name: name) }
+        let names = ["shop", "stock"].flatMap { area in (0..<4).map { "\(area)_\($0)" } }
+        let within = ["shop", "stock"].flatMap { area in (1..<4).map { ("\(area)_\($0)", "\(area)_0") } }
+        let keys = (within + [("shop_1", "stock_0"), ("shop_2", "stock_0"), ("stock_1", "shop_0")]).enumerated().map { index, key in
+            ForeignKeyConstraint(source: table(key.0), target: table(key.1), ordinal: index, pairs: [], isEnforced: nil, isValidated: nil)
+        }
+        let grouping = try DiagramGrouping(tables: names.map(table), keys: keys, largest: 200, count: 60)
+        let model = DiagramModel(grouping) { DiagramText.title(of: $0) }
+        let key = try #require(model.relationships.first)
+        let (shop, stock) = ("shop_* · 4 tables", "stock_* · 4 tables")
+        #expect(model.relationships.count == 1 && DiagramText.note(for: .keys([key.id]), in: model)
+            == DiagramNote(title: "\(shop) → \(stock)", sentences: ["2 foreign keys", "\(stock) → \(shop): 1 foreign key"]))
+        #expect(DiagramText.description(of: key, in: model) == "\(shop) references \(stock), 2 foreign keys, \(stock) references \(shop), 1 foreign key")
+        let card = try #require(model.tables.first { $0.ref.name == shop })
+        #expect(DiagramText.note(for: .table(card.id), in: model) == DiagramNote(title: shop, sentences: ["Most referenced: shop_0"]))
+    }
+
+    /// Return, a double click, the menu and VoiceOver open a group. It has no
+    /// rows, and nothing is added to it or taken off.
     @Test func theOverviewOffersOnlyWhatAGroupHas() async throws {
         // A menu sends its actions through the application.
         _ = NSApplication.shared
@@ -637,7 +691,10 @@ struct DiagramTabTests {
             windowNumber: 0, context: nil, eventNumber: 0, clickCount: 2, pressure: 1
         ))
         canvas.mouseDown(with: click)
-        #expect(opened == [.openDiagram, .openDiagram, .openDiagram])
+        let element = try #require(drawing.elements(in: canvas).first { $0.target == .table(card) })
+        #expect(element.accessibilityRole() == .button && element.accessibilityLabel() == "billing_* · 25 tables, group")
+        #expect(element.accessibilityHelp()?.hasPrefix("Most referenced: billing_") == true && element.accessibilityPerformPress())
+        #expect(opened == [.openDiagram, .openDiagram, .openDiagram, .openDiagram])
 
         // The line to the next area can be reached and says how many keys.
         let key = try #require(drawing.model.relationships.first { $0.child == card })

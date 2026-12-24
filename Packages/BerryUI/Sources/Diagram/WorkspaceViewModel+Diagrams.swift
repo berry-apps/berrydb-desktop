@@ -68,6 +68,8 @@ extension WorkspaceViewModel {
         guard let session else { return }
         let id = WorkspaceTab.diagramID(of: subject)
         if case .diagram(let state)? = tab(for: id) {
+            // The overview was read again, and the group has other tables.
+            if subject.isGroup, state.subject != subject { state.load(subject) }
             state.wantsFocus = true
             activeTabID = id
             return

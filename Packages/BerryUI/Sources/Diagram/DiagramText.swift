@@ -64,7 +64,7 @@ enum DiagramText {
     private static func titleOfUnconnectedCard(in reading: DiagramReading, bundle: Bundle) -> String {
         // After that, there can be cards of any kind.
         guard reading.choice.removed.isEmpty else { return "" }
-        if !reading.groups.isEmpty { return reading.model.relationships.isEmpty ? "" : localized("No foreign keys to other groups", bundle) }
+        if !reading.groups.isEmpty { return reading.groupsHaveKeys ? localized("No foreign keys to other groups", bundle) : "" }
         if reading.root == nil, !reading.model.relationships.isEmpty { return localized("No foreign keys to tables on this diagram", bundle) }
         if let whole = reading.partitionedRoot { return localized("Partition of \(whole)", bundle) }
         return reading.omittedTableCount > 0 ? localized("Also related", bundle) : ""
@@ -89,7 +89,8 @@ enum DiagramText {
         case nil: break
         }
         if !reading.groups.isEmpty {
-            return localized("\(table) has \(reading.tablesToChoose.count) tables, too many for one diagram. Open a group to see its tables, or type the name of a table.", bundle)
+            let count = localized("\(table) has \(reading.tablesToChoose.count) tables, too many for one diagram. Open a group to see its tables, or type the name of a table.", bundle)
+            return reading.groupsHaveKeys ? count : count + " " + noKeys(in: table, on: driver, bundle)
         }
         if isGroup, !reading.tablesToChoose.isEmpty {
             return localized("These are \(reading.tablesToChoose.count) tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram.", bundle)
@@ -99,15 +100,20 @@ enum DiagramText {
         }
         if reading.root == nil, reading.choice.removed.isEmpty, reading.model.tables.isEmpty { return localized("\(table) has no tables.", bundle) }
         guard hasNoKeys(reading) else { return nil }
-        if isGroup { return localized("No foreign key was found between these tables, so no lines are drawn. Their keys and columns are shown.", bundle) }
         if reading.root == nil {
-            return hidesKeys(driver)
-                ? localized("This account can see no foreign keys in \(table), so no lines are drawn between the tables. Their keys and columns are shown.", bundle)
-                : localized("\(table) has no foreign keys, so no lines are drawn between the tables. Their keys and columns are shown.", bundle)
+            let reason = isGroup
+                ? localized("No foreign key was found between these tables, so no lines are drawn.", bundle) : noKeys(in: table, on: driver, bundle)
+            return reason + " " + localized("Their keys and columns are shown.", bundle)
         }
         return hidesKeys(driver)
             ? localized("No foreign key that this account can see leaves \(table) or points to it.", bundle)
             : localized("No foreign key leaves \(table), and none points to it.", bundle)
+    }
+
+    private static func noKeys(in schema: String, on driver: DriverID, _ bundle: Bundle) -> String {
+        hidesKeys(driver)
+            ? localized("This account can see no foreign keys in \(schema), so no lines are drawn between the tables.", bundle)
+            : localized("\(schema) has no foreign keys, so no lines are drawn between the tables.", bundle)
     }
 
     static func notReloaded(_ reason: String, bundle: Bundle = berryModuleBundle) -> String {

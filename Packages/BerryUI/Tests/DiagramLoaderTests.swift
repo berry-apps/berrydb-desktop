@@ -151,7 +151,7 @@ struct DiagramLoaderTests {
         #expect(names.count == 9 && names.prefix(8).allSatisfy { $0.hasSuffix("_* · 25 tables") } && names.last == "billing2_* · 10 tables")
         #expect(reading.model.tables.allSatisfy { $0.state == .group })
         // One key leads from each area to the next one.
-        #expect(reading.model.relationships.allSatisfy { $0.keyCount == 1 } && !reading.model.relationships.isEmpty)
+        #expect(reading.model.relationships.allSatisfy { $0.keyCount == .init(there: 1) } && !reading.model.relationships.isEmpty)
     }
 
     /// Without keys and with names that have nothing in common there is
@@ -162,6 +162,15 @@ struct DiagramLoaderTests {
         }
         let reading = try await reading(loader(ofSchemaOn: Server(tables: tables, keys: [])))
         #expect(reading.tablesToChoose.count == 201 && reading.groups.isEmpty && reading.model.tables.isEmpty)
+    }
+
+    /// Three tables that begin alike among hundreds are no overview.
+    @Test func fewGroupedTablesAreAListOfNames() async throws {
+        let loose = (0..<300).map { index in Server.table("\(UnicodeScalar(97 + UInt8(index % 26)))x\(index)", columns: ["id"]) }
+        let logs = ["log_a", "log_b", "log_c"].map { Server.table($0, columns: ["id"]) }
+        let reading = try await reading(loader(ofSchemaOn: Server(tables: loose + logs, keys: [])))
+        #expect(reading.tablesToChoose.count == 303 && reading.groups.isEmpty && reading.model.tables.isEmpty)
+        #expect(reading.tablesToChoose.prefix(3).map(\.name) == ["ax0", "ax26", "ax52"])
     }
 
     /// The names are there before the groups are.

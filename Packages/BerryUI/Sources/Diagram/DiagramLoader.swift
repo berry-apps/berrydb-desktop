@@ -28,6 +28,8 @@ struct DiagramReading: Sendable, Equatable {
     /// The same tables by the card of their group. Then `model` has groups in
     /// place of tables. Empty when they fall into no groups.
     var groups: [DiagramNodeID: DiagramGrouping.Group] = [:]
+    /// Whether the groups have any key, in one of them or between two.
+    var groupsHaveKeys = false
     /// How many more tables refer to the one whose children were asked for.
     var furtherChildCount = 0
     /// The keys on the diagram whose parent the server does not name.
@@ -104,7 +106,7 @@ final class DiagramLoader {
     /// How many groups can be taken in at a time.
     private nonisolated static let groupLimit = 60
 
-    let subject: DiagramSubject
+    private(set) var subject: DiagramSubject
     /// Nil while nothing is being read.
     private(set) var progress: Progress?
     /// Nil until a reading ended.
@@ -140,6 +142,13 @@ final class DiagramLoader {
             root: DiagramNodeID(root),
             model: DiagramModelBuilder.model(of: [root], details: [], keys: [], unread: .loading)
         )
+    }
+
+    /// The next reading is of `subject`. One that is under way ends without a
+    /// result.
+    func change(to subject: DiagramSubject) {
+        cancel()
+        self.subject = subject
     }
 
     /// Reads from the beginning, unless a reading is under way.
@@ -269,8 +278,12 @@ final class DiagramLoader {
             guard let scope else { return result }
             // Stopped from here on, there are the names to choose from.
             await report(result, .keys)
-            let grouping = DiagramGrouping(tables: listed, keys: try await catalog.keys(.inScope(scope)), largest: schemaLimit, count: groupLimit)
-            guard grouping.groups.count > 1 else { return result }
+            let keys = try await catalog.keys(.inScope(scope))
+            let grouping = try DiagramGrouping(tables: listed, keys: keys, largest: schemaLimit, count: groupLimit)
+            // Where nearly all tables are left over, their names say more.
+            let grouped = grouping.groups.reduce(0) { $0 + ($1.name == nil ? 0 : $1.tables.count) }
+            guard grouped * 4 >= listed.count else { return result }
+            result.groupsHaveKeys = !keys.isEmpty
             result.model = DiagramModel(grouping) { DiagramText.title(of: $0) }
             result.groups = Dictionary(uniqueKeysWithValues: zip(result.model.tables.map(\.id), grouping.groups))
             return result

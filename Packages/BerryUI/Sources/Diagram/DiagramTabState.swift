@@ -114,6 +114,12 @@ public final class DiagramTabState {
     /// on the screen until the next one is.
     func load() { read(nil) }
 
+    /// Reads other tables in place of these, with the changes a person made.
+    func load(_ subject: DiagramSubject) {
+        loader.change(to: subject)
+        load()
+    }
+
     /// Reads the diagram with more tables. What a person added is read again
     /// with the rest from then on.
     func add(_ addition: DiagramAddition) {

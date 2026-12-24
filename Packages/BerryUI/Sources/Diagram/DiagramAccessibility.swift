@@ -80,9 +80,12 @@ extension DiagramDrawing {
             guard let table = tables[id], let frame = frame(of: id) else { return nil }
             guard id != Self.omittedCard else { return DiagramElement(.staticText, table.ref.name, area: frame, in: canvas, parent: canvas) }
             let target = DiagramTarget.table(id)
+            let isGroup = table.state == .group
+            // A group is opened, as a double click does.
             let card = DiagramElement(
-                .group, DiagramText.description(of: table, in: model), target: target, area: frame, in: canvas, parent: canvas
-            ) { [weak canvas] in canvas?.focus(on: target) }
+                isGroup ? .button : .group, DiagramText.description(of: table, in: model), help: DiagramText.mostReferenced(in: table),
+                target: target, area: frame, in: canvas, parent: canvas
+            ) { [weak canvas] in if isGroup { canvas?.onTable(.openDiagram, id) } else { canvas?.focus(on: target) } }
             let lines = scene.lines(of: id)
             let columns = lines.columns.compactMap { name, area in
                 table.columns.first { $0.name == name }.map {
@@ -141,7 +144,8 @@ extension DiagramText {
         let (child, parent) = ends(of: key, in: model, bundle: bundle)
         let isKnown = knownEnds(of: key, in: model)
         return [
-            localized("\(child) references \(parent)", bundle), key.keyCount.map { foreignKeys($0, bundle) },
+            localized("\(child) references \(parent)", bundle), key.keyCount.map { foreignKeys($0.there, bundle) },
+            key.keyCount.flatMap { $0.back == 0 ? nil : localized("\(parent) references \(child)", bundle) + ", " + foreignKeys($0.back, bundle) },
             !isKnown.parent ? nil : key.cardinality.parent == .exactlyOne ? localized("required", bundle) : localized("optional", bundle),
             !isKnown.child ? nil : key.cardinality.child == .zeroOrMany ? localized("many to one", bundle) : localized("one to one", bundle),
         ].compactMap { $0 }.joined(separator: ", ")

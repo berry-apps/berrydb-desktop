@@ -36,9 +36,9 @@ enum DiagramModelBuilder {
     static func tables(_ tables: some Sequence<TableRef>, besides others: [TableRef]) -> [TableRef] {
         var known = Set(others.map { DiagramNodeID($0) })
         return tables
-            .map { (id: DiagramNodeID($0), table: $0) }
+            .map { (id: DiagramNodeID($0), order: $0.name.naturalOrder, table: $0) }
             .filter { known.insert($0.id).inserted }
-            .sorted { ($0.table.name, $0.id.rawValue) < ($1.table.name, $1.id.rawValue) }
+            .sorted { ($0.order, $0.id.rawValue) < ($1.order, $1.id.rawValue) }
             .map(\.table)
     }
 

@@ -223,12 +223,25 @@ struct DiagramPictures {
                     canvas.point(at: CGPoint(x: line.x - 6, y: line.y))
                     try await Task.sleep(for: .milliseconds(900))
                 })
+                try await write(state, "groups-search-320", size: CGSize(width: 320, height: 400), prepare: { view in
+                    try ViewSnapshot.editor(in: view).insertText("bill", replacementRange: NSRange(location: 0, length: 0))
+                    try await Task.sleep(for: .milliseconds(400))
+                })
+                try await write(state, "groups-point-card", size: large, prepare: { view in
+                    let card = try #require(state.drawing?.cards.first).frame
+                    try #require(Self.scrollView(in: view)).canvas.point(at: CGPoint(x: card.midX, y: card.midY))
+                    try await Task.sleep(for: .milliseconds(900))
+                })
                 let groups = try #require(state.reading?.model.tables)
                 try await write(try await openGroup(try #require(groups.last).id, of: state, server), "groups-other", size: large)
                 continue
             }
             try await write(state, "schema-\(count)-fit", size: large, looks: [.light]) { try #require(Self.scrollView(in: $0)).zoomToFit() }
         }
+        let names = (0..<256).map { "orders_\(1_000 + $0)" } + ["billing", "catalog", "log"].flatMap { area in (0..<12).map { "\(area)_\($0)" } }
+        let withoutKeys = open(Server(tables: names.map { Server.table($0, columns: ["id"]) }, keys: []), driver: .mysql)
+        try await finish(withoutKeys)
+        try await write(withoutKeys, "groups-no-keys", size: large)
         for (name, server) in [("no-keys", Server(tables: Server.shopTables, keys: [])), ("empty", Server(tables: [], keys: []))] {
             let state = open(server)
             try await finish(state)

@@ -231,6 +231,7 @@ public struct WorkspaceView: View {
                 },
                 onCancel: { showQuickOpen = false }
             )
+            .frame(width: 420)
         }
         .sheet(isPresented: $showCommandPalette) {
             CommandPaletteView(

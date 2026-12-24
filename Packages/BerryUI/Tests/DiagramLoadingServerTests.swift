@@ -76,6 +76,33 @@ private struct DiagramOnServer {
     }
 }
 
+/// 600 tables: three areas that keys join, a family without keys, and tables
+/// that have nothing in common.
+private enum LargeSchema {
+    static func statements(in schema: String) -> [String] {
+        ["customer", "catalog", "billing"].flatMap { area in
+            (0..<150).map { index in
+                let parent = index > 0 ? "\(area)_\((index - 1) / 10)" : area == "customer" ? nil : "customer_0"
+                let key = parent.map { ", FOREIGN KEY (parent_id) REFERENCES \(schema).\($0) (id)" } ?? ""
+                return "CREATE TABLE \(schema).\(area)_\(index) (id INT PRIMARY KEY, parent_id INT\(key))"
+            }
+        } + ((0..<100).map { "log_\($0)" } + (0..<50).map { "x\($0)" }).map { "CREATE TABLE \(schema).\($0) (id INT PRIMARY KEY)" }
+    }
+
+    @MainActor
+    static func check(_ schema: String, on server: DiagramOnServer) async throws {
+        let overview = try await server.reading(.schema(schema, name: schema, catalog: nil))
+        #expect(overview.tablesToChoose.count == 600)
+        #expect(overview.names == ["billing_* · 150 tables", "catalog_* · 150 tables", "customer_* · 150 tables", "log_* · 100 tables", "Other tables · 50 tables"])
+        #expect(overview.model.relationships.map(\.keyCount) == [.init(there: 1), .init(there: 1)])
+        let billing = try #require(overview.model.tables.first.flatMap { overview.groups[$0.id] })
+        let group = try await server.reading(.group(billing.tables, name: "billing_*", schema: schema, catalog: nil))
+        #expect(group.model.tables.count == 150 && group.model.tables.allSatisfy { $0.state == .loaded && $0.columns.count == 2 })
+        // One key of the 150 leads to a table of another group.
+        #expect(group.lines.count == 150 && group.lines.filter { $0.hasSuffix("> customer_0") } == ["billing_0 > customer_0"])
+    }
+}
+
 extension DiagramReading {
     fileprivate var names: [String] { model.tables.map(\.ref.name) }
     fileprivate var lines: [String] {
@@ -143,6 +170,15 @@ struct DiagramLoadingPostgresTests {
             #expect(reading.lines == ["customers > regions", "orders > customers"])
             #expect(reading.model.tables.allSatisfy { $0.state == .loaded })
         }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aLargeSchemaIsReadAsGroups(server: TestServer) async throws {
+        let schema = "berry_diagram_\(UUID().uuidString.prefix(8).lowercased())"
+        try await DiagramOnServer.with(
+            PostgresDriver.self, server, setUp: ["CREATE SCHEMA \(schema)"] + LargeSchema.statements(in: schema),
+            tearDown: ["DROP SCHEMA \(schema) CASCADE"]
+        ) { try await LargeSchema.check(schema, on: $0) }
     }
 }
 
@@ -248,6 +284,15 @@ struct DiagramLoadingMySQLTests {
             #expect(reading.lines == ["orders > customers"])
             #expect(reading.model.tables.allSatisfy { $0.state == .loaded })
         }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aLargeSchemaIsReadAsGroups(server: TestServer) async throws {
+        let schema = "berry_diagram_\(UUID().uuidString.prefix(8).lowercased())"
+        try await DiagramOnServer.with(
+            MySQLDriver.self, server, setUp: ["CREATE DATABASE \(schema)"] + LargeSchema.statements(in: schema),
+            tearDown: ["DROP DATABASE \(schema)"]
+        ) { try await LargeSchema.check(schema, on: $0) }
     }
 }
 

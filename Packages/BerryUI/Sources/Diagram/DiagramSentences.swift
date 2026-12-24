@@ -21,8 +21,9 @@ extension DiagramText {
     ) -> DiagramNote? {
         switch target {
         case .table(let id):
-            guard zoom < DiagramScene.namesOnlyZoom, let table = model.tables.first(where: { $0.id == id }) else { return nil }
-            return DiagramNote(title: name(of: table.ref, in: model))
+            guard let table = model.tables.first(where: { $0.id == id }), zoom < DiagramScene.namesOnlyZoom || !table.mostReferenced.isEmpty
+            else { return nil }
+            return DiagramNote(title: name(of: table.ref, in: model), sentences: [mostReferenced(in: table, bundle: bundle)].compactMap { $0 })
         case .keys(let ids):
             let keys = model.relationships.filter { ids.contains($0.id) }
             guard let first = keys.first else { return nil }
@@ -31,12 +32,24 @@ extension DiagramText {
                 return DiagramNote(title: columns(of: first, in: model, bundle: bundle), sentences: hasPlus ? Array(sentences.prefix(2)) : sentences)
             }
             var lines = keys.prefix(listedKeys).map { key in
-                [columns(of: key, in: model, bundle: bundle), key.constraint.onDelete.map { "ON DELETE \($0.rawValue)" }, key.keyCount?.formatted()]
+                [columns(of: key, in: model, bundle: bundle), key.constraint.onDelete.map { "ON DELETE \($0.rawValue)" }, key.keyCount?.there.formatted()]
                     .compactMap { $0 }.joined(separator: "  ")
+                    + (back(of: key, in: model, bundle: bundle).map { "\n" + $0.columns + "  " + $0.count.formatted() } ?? "")
             }
             if keys.count > listedKeys { lines.append(localized("And \(keys.count - listedKeys) more", bundle)) }
-            return DiagramNote(title: foreignKeys(keys.reduce(0) { $0 + ($1.keyCount ?? 1) }, bundle), sentences: lines)
+            return DiagramNote(title: foreignKeys(keys.reduce(0) { $0 + ($1.keyCount.map { $0.there + $0.back } ?? 1) }, bundle), sentences: lines)
         }
+    }
+
+    /// The keys between two groups that lead the other way.
+    private static func back(of key: DiagramRelationship, in model: DiagramModel, bundle: Bundle) -> (columns: String, count: Int)? {
+        guard let count = key.keyCount?.back, count > 0 else { return nil }
+        let (child, parent) = ends(of: key, in: model, bundle: bundle)
+        return (parent + " → " + child, count)
+    }
+
+    static func mostReferenced(in table: DiagramTable, bundle: Bundle = berryModuleBundle) -> String? {
+        table.mostReferenced.isEmpty ? nil : localized("Most referenced: \(table.mostReferenced.joined(separator: ", "))", bundle)
     }
 
     static func foreignKeys(_ count: Int, _ bundle: Bundle) -> String {
@@ -81,7 +94,10 @@ extension DiagramText {
     static func sentences(
         on key: DiagramRelationship, in model: DiagramModel, hasPlus: Bool = false, bundle: Bundle = berryModuleBundle
     ) -> [String] {
-        if let count = key.keyCount { return [foreignKeys(count, bundle)] }
+        if let count = key.keyCount {
+            return [foreignKeys(count.there, bundle), back(of: key, in: model, bundle: bundle).map { $0.columns + ": " + foreignKeys($0.count, bundle) }]
+                .compactMap { $0 }
+        }
         let constraint = key.constraint
         guard constraint.isTargetKnown else { return [] }
         let (child, parent) = (name(of: constraint.source, in: model), name(of: constraint.target, in: model))

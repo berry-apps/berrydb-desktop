@@ -73,7 +73,7 @@ struct DiagramTabView: View {
             onSelect: { if case .object(let table) = $0 { onTable(.openDiagram, DiagramNodeID(DiagramModelBuilder.ref(of: table))) } },
             onCancel: { state.wantsFocus = state.hasGroups }
         )
-        .background(.bar)
+        .frame(maxWidth: 420)
         .id(ObjectIdentifier(state))
     }
 
@@ -207,9 +207,7 @@ struct DiagramTabView: View {
         HStack(spacing: 6) {
             zoomButton(L("Zoom Out"), "minus.magnifyingglass", "⌘−") { $0.zoomOut() }
             Button { controls.view?.zoomToActualSize() } label: {
-                Text(verbatim: "\(Int((controls.zoom * 100).rounded()))%")
-                    .monospacedDigit()
-                    .frame(minWidth: 34)
+                DiagramZoomText(controls: controls)
             }
             .buttonStyle(.plain)
             .help(Text(L("Actual Size")) + Text(verbatim: "  ⌘0"))
@@ -232,5 +230,17 @@ struct DiagramTabView: View {
         .buttonStyle(.plain)
         .help(Text(verbatim: title + "  " + keys))
         .accessibilityLabel(title)
+    }
+}
+
+/// The only part of the tab that is drawn again with every step of a zoom. The
+/// whole of it has the names of all tables to search.
+private struct DiagramZoomText: View {
+    let controls: DiagramCanvasControls
+
+    var body: some View {
+        Text(verbatim: "\(Int((controls.zoom * 100).rounded()))%")
+            .monospacedDigit()
+            .frame(minWidth: 34)
     }
 }

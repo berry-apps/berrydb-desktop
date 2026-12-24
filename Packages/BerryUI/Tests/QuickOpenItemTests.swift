@@ -26,11 +26,10 @@ struct QuickOpenItemTests {
             for typed in ["", "act"] {
                 let editor = try ViewSnapshot.editor(in: host)
                 editor.insertText(typed, replacementRange: NSRange(location: 0, length: 0))
-                try await Task.sleep(for: .milliseconds(100))
                 editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-                try await Task.sleep(for: .milliseconds(100))
-                #expect(opened == (typed.isEmpty ? [] : ["active_users"]))
             }
+            try await DiagramServer.wait { !opened.isEmpty }
+            #expect(opened == ["active_users"])
         }
     }
 

@@ -1523,7 +1523,7 @@
 "Open Group" = "Mở nhóm";
 "Other tables" = "Các bảng khác";
 "These are %lld tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram." = "Có %lld bảng, quá nhiều cho một sơ đồ. Chọn bảng để bắt đầu, rồi có thể thêm các bảng liên quan vào sơ đồ đó.";
-"No foreign key was found between these tables, so no lines are drawn. Their keys and columns are shown." = "Không tìm thấy khóa ngoại giữa các bảng này nên không có đường nối. Khóa và cột của từng bảng vẫn hiển thị.";
+"No foreign key was found between these tables, so no lines are drawn." = "Không tìm thấy khóa ngoại giữa các bảng này nên không có đường nối.";
 "No foreign keys to other groups" = "Không có khóa ngoại tới nhóm khác";
 "%@ has %lld tables, too many for one diagram. Open a group to see its tables, or type the name of a table." = "%1$@ có %2$lld bảng, quá nhiều cho một sơ đồ. Mở một nhóm để xem các bảng trong đó, hoặc nhập tên bảng.";
 "Diagram of %@ with %lld groups of tables" = "Sơ đồ của %1$@ gồm %2$lld nhóm bảng";
@@ -1532,8 +1532,10 @@
 "No foreign keys to tables on this diagram" = "Không có khóa ngoại tới bảng nào trên sơ đồ này";
 "%@ has no tables." = "%@ chưa có bảng nào.";
 "%@ has %lld tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram." = "%1$@ có %2$lld bảng, quá nhiều cho một sơ đồ. Chọn bảng để bắt đầu, rồi có thể thêm các bảng liên quan vào sơ đồ đó.";
-"%@ has no foreign keys, so no lines are drawn between the tables. Their keys and columns are shown." = "%@ không có khóa ngoại nên không có đường nối giữa các bảng. Sơ đồ vẫn hiện khóa và cột của từng bảng.";
-"This account can see no foreign keys in %@, so no lines are drawn between the tables. Their keys and columns are shown." = "Tài khoản này không thấy khóa ngoại nào trong %@ nên không có đường nối giữa các bảng. Sơ đồ vẫn hiện khóa và cột của từng bảng.";
+"%@ has no foreign keys, so no lines are drawn between the tables." = "%@ không có khóa ngoại nên không có đường nối giữa các bảng.";
+"Their keys and columns are shown." = "Sơ đồ vẫn hiện khóa và cột của từng bảng.";
+"Most referenced: %@" = "Được tham chiếu nhiều nhất: %@";
+"This account can see no foreign keys in %@, so no lines are drawn between the tables." = "Tài khoản này không thấy khóa ngoại nào trong %@ nên không có đường nối giữa các bảng.";
 "Diagram of %@ with 1 table" = "Sơ đồ của %@ gồm 1 bảng";
 "Table name" = "Tên bảng";
 "Reading table %lld of %lld…" = "Đang đọc bảng %1$lld trên %2$lld…";

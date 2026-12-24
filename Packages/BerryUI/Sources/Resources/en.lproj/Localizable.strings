@@ -1523,7 +1523,7 @@
 "Open Group" = "Open Group";
 "Other tables" = "Other tables";
 "These are %lld tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram." = "These are %lld tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram.";
-"No foreign key was found between these tables, so no lines are drawn. Their keys and columns are shown." = "No foreign key was found between these tables, so no lines are drawn. Their keys and columns are shown.";
+"No foreign key was found between these tables, so no lines are drawn." = "No foreign key was found between these tables, so no lines are drawn.";
 "No foreign keys to other groups" = "No foreign keys to other groups";
 "%@ has %lld tables, too many for one diagram. Open a group to see its tables, or type the name of a table." = "%@ has %lld tables, too many for one diagram. Open a group to see its tables, or type the name of a table.";
 "Diagram of %@ with %lld groups of tables" = "Diagram of %@ with %lld groups of tables";
@@ -1532,8 +1532,10 @@
 "No foreign keys to tables on this diagram" = "No foreign keys to tables on this diagram";
 "%@ has no tables." = "%@ has no tables.";
 "%@ has %lld tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram." = "%@ has %lld tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram.";
-"%@ has no foreign keys, so no lines are drawn between the tables. Their keys and columns are shown." = "%@ has no foreign keys, so no lines are drawn between the tables. Their keys and columns are shown.";
-"This account can see no foreign keys in %@, so no lines are drawn between the tables. Their keys and columns are shown." = "This account can see no foreign keys in %@, so no lines are drawn between the tables. Their keys and columns are shown.";
+"%@ has no foreign keys, so no lines are drawn between the tables." = "%@ has no foreign keys, so no lines are drawn between the tables.";
+"Their keys and columns are shown." = "Their keys and columns are shown.";
+"Most referenced: %@" = "Most referenced: %@";
+"This account can see no foreign keys in %@, so no lines are drawn between the tables." = "This account can see no foreign keys in %@, so no lines are drawn between the tables.";
 "Diagram of %@ with 1 table" = "Diagram of %@ with 1 table";
 "Table name" = "Table name";
 "Reading table %lld of %lld…" = "Reading table %lld of %lld…";

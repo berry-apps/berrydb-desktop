@@ -39,37 +39,17 @@ struct QuickOpenView: View {
             }
             .padding(10)
             Divider()
-            if isCompact, query.isEmpty {
-                EmptyView()
-            } else if items.isEmpty {
-                Text(L("No matches")).foregroundStyle(.secondary).padding(24)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(items) { item in
-                            Button { onSelect(item) } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: item.iconName).frame(width: 16)
-                                    Text(item.name)
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .contentShape(Rectangle())
-                                .background(
-                                    item.id == selectedID ? Color.accentColor.opacity(0.15) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 4)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(4)
+            if isCompact {
+                if !query.isEmpty {
+                    results
+                        .frame(maxWidth: .infinity)
+                        .background(.background, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator, lineWidth: 1))
                 }
-                .frame(maxHeight: listHeight)
+            } else {
+                results
             }
         }
-        .frame(width: 420)
         .onAppear {
             searchFocused = !isCompact
             selectedID = items.first?.id
@@ -83,6 +63,37 @@ struct QuickOpenView: View {
         .onKeyPress(.downArrow) { moveSelection(by: 1); return .handled }
         .onKeyPress(.upArrow) { moveSelection(by: -1); return .handled }
         .onKeyPress(.return, action: { selectHighlightedOrFirst(); return .handled })
+    }
+
+    @ViewBuilder
+    private var results: some View {
+        if items.isEmpty {
+            Text(L("No matches")).foregroundStyle(.secondary).padding(24)
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(items) { item in
+                        Button { onSelect(item) } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: item.iconName).frame(width: 16)
+                                Text(item.name)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                            .background(
+                                item.id == selectedID ? Color.accentColor.opacity(0.15) : .clear,
+                                in: RoundedRectangle(cornerRadius: 4)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(4)
+            }
+            .frame(maxHeight: listHeight)
+        }
     }
 
     private func moveSelection(by delta: Int) {
