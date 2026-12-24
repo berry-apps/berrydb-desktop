@@ -178,7 +178,7 @@ struct PlanOutlineTests {
             (isNested ? index : index % 10 == 0 ? 0 : 1, index % 10 == 0 ? "MULTI-INDEX OR" : "SCAN orders")
         })
         var opened: (NSOutlineView, NSWindow)?
-        let opening = try ContinuousClock().measure { opened = try table(showing: plan) }
+        let opening = try ContinuousClock().measure { opened = try self.table(showing: plan) }
         let (table, window) = try #require(opened)
         defer { window.contentView = nil }
         #expect(table.numberOfRows == 1_000)
