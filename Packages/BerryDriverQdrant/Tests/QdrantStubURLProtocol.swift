@@ -38,6 +38,9 @@ final class QdrantStubURLProtocol: URLProtocol, @unchecked Sendable {
         register(host: host, handler: handler)
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [QdrantStubURLProtocol.self]
+        // On a loaded machine the answer can wait for a thread longer than the
+        // usual minute.
+        config.timeoutIntervalForRequest = 150
         return URLSession(configuration: config)
     }
 

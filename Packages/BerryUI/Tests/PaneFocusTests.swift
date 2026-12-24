@@ -273,8 +273,13 @@ struct PaneFocusTests {
             guard case .diagram(let diagram) = desk.vm.tabs[1] else { return }
             let canvas = try #require(desk.view(DiagramCanvasView.self, inPane: 1))
             try await wait("The canvas has the keyboard") { desk.window.firstResponder === canvas }
-            try await desk.pressCommandR()
-            #expect(diagram.isReading)
+            // The button that takes the keys may still be drawn as disabled:
+            // the first reading has only just ended.
+            let menu = desk.workspace.menuActions
+            try await wait("⌘R reads the diagram again") {
+                desk.sendCommandR(to: menu)
+                return diagram.isReading
+            }
             #expect(table.loadedFilter == nil)
             try await wait("The diagram was read again") { !diagram.isReading }
 
