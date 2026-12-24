@@ -160,7 +160,9 @@ extension QueryFailure {
 
     /// Comes before a message only somebody technical can read.
     var advice: String? {
-        isConnectionLost ? L("The connection to the server was lost. Connect again to go on.") : nil
+        if isConnectionLost { return L("The connection to the server was lost. Connect again to go on.") }
+        guard fields?.needsTextCast == true else { return nil }
+        return L("BerryDB cannot read a column of this type yet. List the columns instead of using *, and cast this one to text, for example relacl::text[].")
     }
 
     /// What the server sent besides the message, in the order it helps.
