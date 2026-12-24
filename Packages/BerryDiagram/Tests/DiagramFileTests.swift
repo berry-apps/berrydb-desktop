@@ -79,6 +79,22 @@ struct DiagramFileTests {
         }
     }
 
+    @Test func anEmojiIsOnThePageToo() throws {
+        let sample = DiagramSample("emoji", details: [TableDetail(
+            ref: TableRef(name: "🙂_1"),
+            columns: [ColumnInfo(name: "id", declaredType: "int", isNullable: false, defaultValue: nil, isPrimaryKey: false)],
+            indexes: [], foreignKeys: []
+        )], constraints: [])
+        let page = try #require(picture(sample).pdf().flatMap(PDFDocument.init(data:))?.page(at: 0))
+        let size = page.bounds(for: .mediaBox).size
+        let drawn = try #require(page.thumbnail(of: size, for: .mediaBox).tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        let isYellow = (0..<drawn.pixelsWide * drawn.pixelsHigh).contains { index in
+            guard let color = drawn.colorAt(x: index % drawn.pixelsWide, y: index / drawn.pixelsWide)?.usingColorSpace(.sRGB) else { return false }
+            return color.redComponent > 0.8 && color.greenComponent > 0.6 && color.blueComponent < 0.4
+        }
+        #expect(isYellow)
+    }
+
     // MARK: SVG
 
     @Test func anSVGHasEveryTextOnce() throws {
@@ -90,7 +106,11 @@ struct DiagramFileTests {
             let found = try texts(#require(DiagramPicture(scene, painter: Self.painter).svg()))
             // XML has no word for most control characters.
             func readable(_ text: String) -> String { String(String.UnicodeScalarView(text.unicodeScalars.map { $0.value < 0x20 ? "\u{FFFD}" : $0 })) }
-            #expect(found.map(readable).filter { !$0.isEmpty }.sorted() == expected.map(readable).filter { !$0.isEmpty }.sorted(), "\(sample.name)")
+            // The reader of the test drops a text of spaces alone.
+            func sorted(_ texts: [String]) -> [String] {
+                texts.map(readable).filter { !$0.allSatisfy(\.isWhitespace) }.sorted()
+            }
+            #expect(sorted(found) == sorted(expected), "\(sample.name)")
         }
     }
 
@@ -119,28 +139,41 @@ struct DiagramFileTests {
     }
 
     /// The painter draws both. This finds a part that only one of them got.
+    /// Texts are left out: the reader sets them in another font.
     @Test func anSVGLooksAsThePNGDoes() throws {
         for sample in [DiagramSample.sampleDatabase, .selfReference, .compositeKey, .keyStates, .severalSchemas] {
             let picture = try picture(sample)
             let png = try image(#require(picture.png(scale: 1)))
-            let drawn = try #require(picture.svg().flatMap { NSImage(data: Data($0.utf8)) })
+            let svg = try #require(picture.svg())
+            let drawn = try #require(NSImage(data: Data(svg.utf8)))
             #expect(drawn.size == picture.size)
-            func gray(_ draw: (CGContext, CGRect) -> Void) throws -> [UInt8] {
+            // NSImage draws no SVG into a gray bitmap.
+            func green(_ draw: (CGContext, CGRect) -> Void) throws -> [UInt8] {
                 let context = try #require(CGContext(
-                    data: nil, width: png.width, height: png.height, bitsPerComponent: 8, bytesPerRow: png.width,
-                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+                    data: nil, width: png.width, height: png.height, bitsPerComponent: 8, bytesPerRow: png.width * 4,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
                 ))
                 draw(context, CGRect(x: 0, y: 0, width: png.width, height: png.height))
-                return Array(UnsafeRawBufferPointer(start: context.data, count: png.width * png.height))
+                let bytes = UnsafeRawBufferPointer(start: context.data, count: png.width * png.height * 4)
+                return stride(from: 1, to: bytes.count, by: 4).map { bytes[$0] }
             }
-            let expected = try gray { $0.draw(png, in: $1) }
-            let found = try gray { context, area in
+            let expected = try green { $0.draw(png, in: $1) }
+            let found = try green { context, area in
                 NSGraphicsContext.saveGraphicsState()
                 NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
                 drawn.draw(in: area)
                 NSGraphicsContext.restoreGraphicsState()
             }
-            let different = zip(expected, found).count { abs(Int($0) - Int($1)) > 90 }
+            var isText = [Bool](repeating: false, count: expected.count)
+            for element in try XMLDocument(xmlString: svg).nodes(forXPath: "//*[local-name()='text']").compactMap({ $0 as? XMLElement }) {
+                func value(_ name: String) -> Double { element.attribute(forName: name)?.stringValue.flatMap(Double.init) ?? 0 }
+                let (left, base, size) = (value("x") + DiagramPicture.margin, value("y") + DiagramPicture.margin, value("font-size"))
+                for y in Int(base - size)...Int(base + size / 2) {
+                    for x in Int(left) - 1...Int(left + value("textLength")) + 1 where y * png.width + x < isText.count { isText[y * png.width + x] = true }
+                }
+            }
+            let different = expected.indices.count { !isText[$0] && abs(Int(expected[$0]) - Int(found[$0])) > 90 }
+            #expect(isText.contains(false))
             #expect(Double(different) / Double(expected.count) < 0.004, "\(sample.name): \(different) of \(expected.count)")
         }
     }

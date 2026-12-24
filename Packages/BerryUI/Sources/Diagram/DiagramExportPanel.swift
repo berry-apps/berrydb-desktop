@@ -36,7 +36,7 @@ final class DiagramExportPanel: NSObject, NSOpenSavePanelDelegate {
 }
 
 struct DiagramExportChoices: View {
-    static let width: CGFloat = 440
+    static let width: CGFloat = 480
 
     @Bindable var options: DiagramExportOptions
     let onFormat: (DiagramFileFormat) -> Void
@@ -60,10 +60,12 @@ struct DiagramExportChoices: View {
                     }
                 }
             } else {
-                LabeledContent("") { Text(verbatim: options.format.purpose).foregroundStyle(.secondary) }
+                LabeledContent("") { Text(verbatim: options.format.purpose).font(.callout).foregroundStyle(.secondary) }
                     .frame(minHeight: 22)
             }
         }
+        // At the edge, or the rows move sideways with each choice.
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 20)
         .padding(.top, 14)
         .safeAreaInset(edge: .bottom, spacing: 8) { note }

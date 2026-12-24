@@ -470,7 +470,7 @@ private struct Drawing<Surface: DrawingSurface> {
                 color: color, origin: CGPoint(x: text.x, y: baseline), width: texts[text].width * scale
             ))
         }
-        if isPage, text.string.contains("_") {
+        if isPage, text.string.contains("_") || texts[text].runs.count > 1 {
             drawOutlines(of: text, color, baseline: baseline, scale: scale, in: glyphs)
         } else {
             ink.add(texts[text], color, x: text.x, baseline: baseline, scale: scale)
@@ -481,10 +481,20 @@ private struct Drawing<Surface: DrawingSurface> {
     /// for a line of its own and reads `order_items` as three words, so that a
     /// search does not find it. Helvetica does not have this problem. The name
     /// is therefore drawn as shapes, under the same text in Helvetica that is
-    /// not visible, as scanned pages have it. Seen with macOS 27.
+    /// not visible, as scanned pages have it. The same helps a name in more
+    /// than one font, such as `注文1`, which is read as two words. Seen with
+    /// macOS 27.
     private func drawOutlines(of text: DiagramScene.Text, _ color: DiagramColor, baseline: CGFloat, scale: CGFloat, in context: CGContext) {
         let shaped = texts[text]
         for run in shaped.runs {
+            // An emoji is a picture and has no outline.
+            if CTFontGetSymbolicTraits(run.font).contains(.traitColorGlyphs) {
+                context.textMatrix = CGAffineTransform(scaleX: scale, y: -scale)
+                context.textPosition = .zero
+                let places = run.positions.map { CGPoint(x: text.x / scale + $0.x, y: $0.y - baseline / scale) }
+                CTFontDrawGlyphs(run.font, run.glyphs, places, places.count, context)
+                continue
+            }
             for (glyph, position) in zip(run.glyphs, run.positions) {
                 var place = CGAffineTransform(
                     a: scale, b: 0, c: 0, d: -scale, tx: text.x + position.x * scale, ty: baseline - position.y * scale

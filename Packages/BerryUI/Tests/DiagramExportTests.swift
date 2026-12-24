@@ -127,7 +127,9 @@ struct DiagramExportTests {
     @Test func aPictureThatIsTooLargeIsRefusedWithItsSize() async throws {
         let place = try Place()
         let options = options(CGSize(width: 6000, height: 5000), in: place)
-        #expect(options.problem == "12,000 × 10,000 pixels are too many for one picture. Choose a smaller size, or PDF, which is sharp at any size.")
+        // The digits are grouped as the region of this Mac does.
+        let size = DiagramText.pixels(CGSize(width: 12_000, height: 10_000))
+        #expect(options.problem == "\(size) are too many for one picture. Choose a smaller size, or PDF, which is sharp at any size.")
         options.scale = 1
         #expect(options.problem == nil)
 

@@ -63,7 +63,7 @@ struct DiagramPictures {
         try await withSample { vm in
             let state = try await diagram(of: "orders", in: vm)
             let drawing = try #require(state.drawing), reading = try #require(state.reading)
-            state.selection = .table(try #require(reading.model.tables.first { $0.ref.name == "orders" }).id)
+            state.selection = .table(try #require(reading.model.tables.first { $0.ref.name == "customers" }).id)
             var contents: [DiagramFileContent] = []
             let suite = "DiagramPictures-\(UUID().uuidString)"
             let defaults = try #require(UserDefaults(suiteName: suite))
