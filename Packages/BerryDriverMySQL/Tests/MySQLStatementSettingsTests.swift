@@ -27,6 +27,19 @@ struct MySQLStatementSettingsTests {
         #expect(MySQLDriverConnection.statement(
             "\n  select a FROM t", form: .optimizerHints, timeout: .milliseconds(250), groupConcatMaxLength: 1_048_576
         ) == "SELECT /*+ MAX_EXECUTION_TIME(250) SET_VAR(group_concat_max_len = 1048576) */ a FROM t")
+        // The hints of the statement stay in force.
+        #expect(MySQLDriverConnection.statement(
+            "select /*+NO_INDEX(t) */ a FROM t", form: .optimizerHints, timeout: .seconds(15), groupConcatMaxLength: nil
+        ) == "SELECT /*+ MAX_EXECUTION_TIME(15000) NO_INDEX(t) */ a FROM t")
+        #expect(MySQLDriverConnection.statement(
+            "EXPLAIN FORMAT=JSON select a FROM t", form: .optimizerHints, timeout: .seconds(60), groupConcatMaxLength: nil
+        ) == "EXPLAIN FORMAT=JSON SELECT /*+ MAX_EXECUTION_TIME(60000) */ a FROM t")
+        #expect(MySQLDriverConnection.statement(
+            "EXPLAIN ANALYZE SELECT 1", form: .optimizerHints, timeout: .seconds(60), groupConcatMaxLength: nil
+        ) == "EXPLAIN ANALYZE SELECT /*+ MAX_EXECUTION_TIME(60000) */ 1")
+        #expect(MySQLDriverConnection.statement(
+            "EXPLAIN FORMAT=JSON DELETE FROM t", form: .optimizerHints, timeout: .seconds(60), groupConcatMaxLength: nil
+        ) == "EXPLAIN FORMAT=JSON DELETE FROM t")
         // A hint applies to SELECT alone.
         #expect(MySQLDriverConnection.statement(
             "SHOW DATABASES", form: .optimizerHints, timeout: .seconds(15), groupConcatMaxLength: nil
@@ -36,13 +49,31 @@ struct MySQLStatementSettingsTests {
         ) == "SELECTED")
     }
 
-    @Test func mariaDBGetsOneSetStatementBeforeSelectOrShow() {
+    /// The server takes the first limit of a comment and ignores the others.
+    @Test(arguments: [
+        ("MAX_EXECUTION_TIME(1000)", "MAX_EXECUTION_TIME(1000)"),
+        ("NO_INDEX(t) max_execution_time ( 1000 ) ", "NO_INDEX(t) max_execution_time ( 1000 ) "),
+        (" MAX_EXECUTION_TIME(90000) ", " MAX_EXECUTION_TIME(15000)  MAX_EXECUTION_TIME(90000) "),
+        // Zero is no limit.
+        (" MAX_EXECUTION_TIME(0) ", " MAX_EXECUTION_TIME(15000)  MAX_EXECUTION_TIME(0) "),
+    ])
+    func theShorterOfTwoLimitsIsInForce(own: String, sent: String) {
+        #expect(MySQLDriverConnection.statement(
+            "SELECT /*+\(own)*/ a FROM t /* MAX_EXECUTION_TIME(1) */", form: .optimizerHints, timeout: .seconds(15),
+            groupConcatMaxLength: nil
+        ) == "SELECT /*+\(sent)*/ a FROM t /* MAX_EXECUTION_TIME(1) */")
+    }
+
+    @Test func mariaDBGetsOneSetStatementBeforeAReadOrAPlan() {
         #expect(MySQLDriverConnection.statement(
             "SELECT a FROM t", form: .setStatement, timeout: .seconds(15), groupConcatMaxLength: 1_048_576
         ) == "SET STATEMENT max_statement_time=15, group_concat_max_len=1048576 FOR SELECT a FROM t")
         #expect(MySQLDriverConnection.statement(
             "SHOW DATABASES", form: .setStatement, timeout: .milliseconds(250), groupConcatMaxLength: nil
         ) == "SET STATEMENT max_statement_time=0.25 FOR SHOW DATABASES")
+        #expect(MySQLDriverConnection.statement(
+            "EXPLAIN FORMAT=JSON SELECT 1", form: .setStatement, timeout: .seconds(60), groupConcatMaxLength: nil
+        ) == "SET STATEMENT max_statement_time=60 FOR EXPLAIN FORMAT=JSON SELECT 1")
         #expect(MySQLDriverConnection.statement(
             "SET SESSION sql_mode = ''", form: .setStatement, timeout: .seconds(15), groupConcatMaxLength: nil
         ) == "SET SESSION sql_mode = ''")
@@ -94,6 +125,25 @@ struct MySQLBoundedStatementTests {
         do { for try await _ in connection.execute("SELECT SLEEP(3)") {} } catch {}
         #expect(ContinuousClock.now - started < .seconds(2))
         #expect(try await value("SELECT 1", on: connection) == "1")
+    }
+
+    /// A hint of the statement and the limit in one comment. MariaDB reads
+    /// the comment as one.
+    @Test func theHintsOfABoundedStatementAreInForce() async throws {
+        let connection = try await openConnection()
+        defer { Task { await connection.close() } }
+        guard try await !isMariaDB(connection) else { return }
+        #expect(await connection.boundEachStatement(by: .seconds(15)))
+        #expect(try await value("SELECT @@sort_buffer_size", on: connection) != "65536")
+        #expect(try await value("SELECT /*+SET_VAR(sort_buffer_size = 65536)*/ @@sort_buffer_size", on: connection) == "65536")
+
+        // 1 when it was interrupted.
+        let own = "SELECT /*+ MAX_EXECUTION_TIME(200) */ SLEEP(10)"
+        let started = ContinuousClock.now
+        #expect(try await value(own, on: connection) == "1")
+        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(await connection.boundEachStatement(by: .milliseconds(200)))
+        #expect(try await value(own.replacingOccurrences(of: "200", with: "60000"), on: connection) == "1")
     }
 
     /// The bound is the statement's own; the server session's setting stays

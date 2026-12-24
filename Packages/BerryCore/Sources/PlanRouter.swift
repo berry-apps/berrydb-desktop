@@ -37,10 +37,8 @@ public struct PlanRouter: Sendable {
     /// How long a plan on the read-only connection may take. The user can
     /// stop it earlier; the bound ends one that nobody waits for any longer.
     ///
-    /// Only PostgreSQL ends a plan at the bound. The MySQL driver sets a time
-    /// limit on a SELECT but not on an EXPLAIN, although MySQL and MariaDB
-    /// can run a subquery to plan the statement around it, and SQLite has no
-    /// time limit.
+    /// PostgreSQL and MariaDB end a plan at the bound, and MySQL the plan of
+    /// a SELECT. SQLite has no time limit.
     static let timeout: Duration = .seconds(60)
     /// The same for a plan nobody asked for. It is made on the connection
     /// that Explain in the editor uses, which can wait behind it, and nobody

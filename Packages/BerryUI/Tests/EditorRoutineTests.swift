@@ -46,6 +46,8 @@ struct EditorRoutineTests {
         document.autoLimit = nil
         document.run(mode, on: session, presenter: Approving())
         try await until { await !document.isRunning }
+        // The reason of a refused run arrives after the run has ended.
+        for result in document.results { await result.buffer.waitUntilFinished() }
         return (connection.statements, document)
     }
 
@@ -140,7 +142,7 @@ struct EditorRoutineTests {
         document.cursorLocation = 3
         document.explain(on: session, presenter: Approving())
         try await until { await !document.isRunning }
-        #expect(connection.statements.last == "EXPLAIN SELECT 1")
+        #expect(connection.statements.last == "EXPLAIN FORMAT=JSON SELECT 1")
     }
 
     /// Creating a routine is asked about no less than running the parts of

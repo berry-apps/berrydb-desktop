@@ -1,0 +1,169 @@
+PostgreSQL 19.0
+SELECT n, sum(n) OVER (ORDER BY n DESC) FROM generate_series(1, 20000) n
+== estimated ==
+[
+  {
+    "Plan": {
+      "Node Type": "WindowAgg",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 1630.52,
+      "Total Cost": 1978.77,
+      "Plan Rows": 20000,
+      "Plan Width": 12,
+      "Disabled": false,
+      "Output": ["n", "sum(n) OVER w1"],
+      "Window": "w1 AS (ORDER BY n.n)",
+      "Plans": [
+        {
+          "Node Type": "Sort",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 1628.77,
+          "Total Cost": 1678.77,
+          "Plan Rows": 20000,
+          "Plan Width": 4,
+          "Disabled": false,
+          "Output": ["n"],
+          "Sort Key": ["n.n DESC"],
+          "Plans": [
+            {
+              "Node Type": "Function Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Function Name": "generate_series",
+              "Schema": "pg_catalog",
+              "Alias": "n",
+              "Startup Cost": 0.00,
+              "Total Cost": 200.00,
+              "Plan Rows": 20000,
+              "Plan Width": 4,
+              "Disabled": false,
+              "Output": ["n"],
+              "Function Call": "generate_series(1, 20000)"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]
+== measured ==
+[
+  {
+    "Plan": {
+      "Node Type": "WindowAgg",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 1630.52,
+      "Total Cost": 1978.77,
+      "Plan Rows": 20000,
+      "Plan Width": 12,
+      "Actual Startup Time": 2.537,
+      "Actual Total Time": 8.622,
+      "Actual Rows": 20000.00,
+      "Actual Loops": 1,
+      "Disabled": false,
+      "Output": ["n", "sum(n) OVER w1"],
+      "Window": "w1 AS (ORDER BY n.n)",
+      "Storage": "Memory",
+      "Maximum Storage": 17,
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "Plans": [
+        {
+          "Node Type": "Sort",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 1628.77,
+          "Total Cost": 1678.77,
+          "Plan Rows": 20000,
+          "Plan Width": 4,
+          "Actual Startup Time": 2.528,
+          "Actual Total Time": 3.246,
+          "Actual Rows": 20000.00,
+          "Actual Loops": 1,
+          "Disabled": false,
+          "Output": ["n"],
+          "Sort Key": ["n.n DESC"],
+          "Sort Method": "quicksort",
+          "Sort Space Used": 769,
+          "Sort Space Type": "Memory",
+          "Shared Hit Blocks": 0,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0,
+          "Plans": [
+            {
+              "Node Type": "Function Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Function Name": "generate_series",
+              "Schema": "pg_catalog",
+              "Alias": "n",
+              "Startup Cost": 0.00,
+              "Total Cost": 200.00,
+              "Plan Rows": 20000,
+              "Plan Width": 4,
+              "Actual Startup Time": 0.592,
+              "Actual Total Time": 1.324,
+              "Actual Rows": 20000.00,
+              "Actual Loops": 1,
+              "Disabled": false,
+              "Output": ["n"],
+              "Function Call": "generate_series(1, 20000)",
+              "Shared Hit Blocks": 0,
+              "Shared Read Blocks": 0,
+              "Shared Dirtied Blocks": 0,
+              "Shared Written Blocks": 0,
+              "Local Hit Blocks": 0,
+              "Local Read Blocks": 0,
+              "Local Dirtied Blocks": 0,
+              "Local Written Blocks": 0,
+              "Temp Read Blocks": 0,
+              "Temp Written Blocks": 0
+            }
+          ]
+        }
+      ]
+    },
+    "Settings": {
+      "search_path": "shop",
+      "max_parallel_workers_per_gather": "0"
+    },
+    "Planning": {
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.025,
+    "Triggers": [
+    ],
+    "Execution Time": 9.236
+  }
+]

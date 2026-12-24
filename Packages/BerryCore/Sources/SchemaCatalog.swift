@@ -108,8 +108,9 @@ public actor SchemaCatalog {
         try await read(ref.catalog) { try await $0.tableStats(ref) }
     }
 
-    public func ddl(of object: SchemaObject) async throws -> String {
-        try await read(object.catalog) { try await $0.ddl(of: object) }
+    /// `quietly` as in `tableDetail`.
+    public func ddl(of object: SchemaObject, quietly: Bool = false) async throws -> String {
+        try await read(object.catalog, quietly: quietly) { try await $0.ddl(of: object) }
     }
 
     /// What a backup of `objects` writes besides their rows, or nil on an

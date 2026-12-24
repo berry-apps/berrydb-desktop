@@ -1,0 +1,122 @@
+PostgreSQL 19.0
+SELECT * FROM orders ORDER BY note
+== estimated ==
+[
+  {
+    "Plan": {
+      "Node Type": "Sort",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 29687.82,
+      "Total Cost": 29937.82,
+      "Plan Rows": 100000,
+      "Plan Width": 120,
+      "Disabled": false,
+      "Output": ["id", "customer_id", "product_id", "status", "total", "note"],
+      "Sort Key": ["orders.note"],
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "orders",
+          "Schema": "shop",
+          "Alias": "orders",
+          "Startup Cost": 0.00,
+          "Total Cost": 2924.00,
+          "Plan Rows": 100000,
+          "Plan Width": 120,
+          "Disabled": false,
+          "Output": ["id", "customer_id", "product_id", "status", "total", "note"]
+        }
+      ]
+    }
+  }
+]
+== measured ==
+[
+  {
+    "Plan": {
+      "Node Type": "Sort",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 29687.82,
+      "Total Cost": 29937.82,
+      "Plan Rows": 100000,
+      "Plan Width": 120,
+      "Actual Startup Time": 151.554,
+      "Actual Total Time": 172.727,
+      "Actual Rows": 100000.00,
+      "Actual Loops": 1,
+      "Disabled": false,
+      "Output": ["id", "customer_id", "product_id", "status", "total", "note"],
+      "Sort Key": ["orders.note"],
+      "Sort Method": "external merge",
+      "Sort Space Used": 12872,
+      "Sort Space Type": "Disk",
+      "Shared Hit Blocks": 1924,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 4815,
+      "Temp Written Blocks": 4896,
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "orders",
+          "Schema": "shop",
+          "Alias": "orders",
+          "Startup Cost": 0.00,
+          "Total Cost": 2924.00,
+          "Plan Rows": 100000,
+          "Plan Width": 120,
+          "Actual Startup Time": 0.008,
+          "Actual Total Time": 4.548,
+          "Actual Rows": 100000.00,
+          "Actual Loops": 1,
+          "Disabled": false,
+          "Output": ["id", "customer_id", "product_id", "status", "total", "note"],
+          "Shared Hit Blocks": 1924,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0
+        }
+      ]
+    },
+    "Settings": {
+      "search_path": "shop",
+      "max_parallel_workers_per_gather": "0",
+      "work_mem": "256kB"
+    },
+    "Planning": {
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.038,
+    "Triggers": [
+    ],
+    "Execution Time": 176.013
+  }
+]

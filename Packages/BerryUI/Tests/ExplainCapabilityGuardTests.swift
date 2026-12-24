@@ -88,7 +88,7 @@ struct EditorExplainWriteTests {
         let (sent, asked) = await explain(text)
 
         #expect(sent.isEmpty)
-        #expect(asked == ["EXPLAIN \(text)"])
+        #expect(asked == ["EXPLAIN (VERBOSE, FORMAT JSON) \(text)"])
     }
 
     @Test(arguments: [
@@ -97,7 +97,7 @@ struct EditorExplainWriteTests {
     func aPlanOfAWriteIsNot(text: String) async {
         let (sent, asked) = await explain(text)
 
-        #expect(sent == ["EXPLAIN \(text)"])
+        #expect(sent == ["EXPLAIN (VERBOSE, FORMAT JSON) \(text)"])
         #expect(asked.isEmpty)
     }
 }

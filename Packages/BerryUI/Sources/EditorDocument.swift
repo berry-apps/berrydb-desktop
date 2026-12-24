@@ -30,6 +30,10 @@ public struct EditorResult: Identifiable {
     let sessionID: UUID?
     /// The automatic row limit of the run, nil when it had none.
     let rowLimit: Int?
+    /// The plan this result is, on an engine whose plans BerryDB reads. Nil
+    /// for rows, and for the plan of any other engine, which is shown as the
+    /// rows it came in.
+    var plan: PlanResult?
     /// In-place editing over this result when it maps to a single table
  /// (D4a); stays read-only otherwise.
     let editing = ResultEditState()
@@ -78,6 +82,20 @@ public final class EditorDocument: Identifiable {
     /// Whether what runs is a plan, which is usually made on another
     /// connection than the session's own.
     private(set) var isExplaining = false
+    /// Counts the plans asked for with Explain that are shown as plans. The
+    /// view brings the plan in sight when it changes.
+    private(set) var planRequests = 0
+    /// By result. Cancelled when the user stops the run or closes the tab: a
+    /// large plan takes a while to read.
+    @ObservationIgnored private var planReadings: [EditorResult.ID: Task<PlanResult.Reading, Never>] = [:]
+    /// How often `cancel` was called. A run compares it with the count at its
+    /// own start before each thing it sends: between two statements there is
+    /// no result left that `cancel` could end.
+    @ObservationIgnored private var stops = 0
+    /// Whether there is nothing but plans, so no run to report on.
+    var hasOnlyPlans: Bool {
+        !results.isEmpty && results.allSatisfy { $0.plan != nil && $0.origin == .plan }
+    }
     /// The results whose Save for Replay has not ended. Kept here because
     /// the view's own state is lost when its tab is left and shown again.
     private(set) var savingForReplay: Set<EditorResult.ID> = []
@@ -164,39 +182,45 @@ public final class EditorDocument: Identifiable {
     /// and history come for free. Statements run sequentially; the run stops
     /// at the first failure (matching every serious SQL tool).
     /// `presenter` asks for the run's approval; tests pass their own instead
-    /// of swapping the process-wide one.
+    /// of swapping the process-wide one. `objects` are the tables and views of
+    /// the session, with which the plan of a typed EXPLAIN is read.
     public func run(
-        _ mode: RunMode, on session: Session,
+        _ mode: RunMode, on session: Session, objects: [SchemaObject] = [],
         presenter: (any WritePrompter)? = QueryService.writePrompter, onCompleted: (() -> Void)? = nil
     ) {
         do {
             let statements = try statements(for: mode, driver: session.config.driver)
-            runStatements(statements, on: session, autoLimit: autoLimit, presenter: presenter, onCompleted: onCompleted)
+            runStatements(
+                statements, on: session, objects: objects, autoLimit: autoLimit, presenter: presenter,
+                onCompleted: onCompleted
+            )
         } catch {
             show(error, on: session, origin: .run)
         }
     }
 
-    /// `run(_:on:presenter:onCompleted:)` inside `transaction`, which opens
+    /// `run(_:on:objects:presenter:onCompleted:)` inside `transaction`, which opens
     /// one first when it is in manual mode. A text that sends nothing opens
     /// none, and neither does a run that is not approved: its locks and its
     /// snapshot would stay until a Commit or Rollback for a run that did not
     /// happen.
     func run(
-        _ mode: RunMode, on session: Session, within transaction: TransactionController,
+        _ mode: RunMode, on session: Session, objects: [SchemaObject] = [], within transaction: TransactionController,
         presenter: (any WritePrompter)? = QueryService.writePrompter, onCompleted: (() -> Void)? = nil
     ) async {
         guard !isRunning else { return }
         do {
             let statements = try statements(for: mode, driver: session.config.driver)
             guard !statements.isEmpty else { return }
+            let stops = self.stops
             // Asked here, so that a declined run has sent nothing yet.
             guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else { return }
-            guard await transaction.beginIfNeeded(session: session), !Task.isCancelled, !isRunning else {
+            guard stops == self.stops, await transaction.beginIfNeeded(session: session),
+                  stops == self.stops, !Task.isCancelled, !isRunning else {
                 return authorization.finish()
             }
             runStatements(
-                statements, on: session, autoLimit: autoLimit, presenter: presenter,
+                statements, on: session, objects: objects, autoLimit: autoLimit, presenter: presenter,
                 authorization: authorization, onCompleted: onCompleted
             )
         } catch {
@@ -211,9 +235,11 @@ public final class EditorDocument: Identifiable {
     /// `router` chooses the connection the plan is made on; without one it is
     /// the session's own.
     /// `presenter` is asked when the text at the cursor makes the server run
-    /// more than a plan, as in `run(_:on:presenter:onCompleted:)`.
+    /// more than a plan, as in `run(_:on:objects:presenter:onCompleted:)`.
+    /// `objects` are the tables and views of the session, by which the names
+    /// in the plan are told apart.
     public func explain(
-        on session: Session, through router: PlanRouter? = nil,
+        on session: Session, through router: PlanRouter? = nil, objects: [SchemaObject] = [],
         presenter: (any WritePrompter)? = QueryService.writePrompter
     ) {
         guard !isRunning, session.capabilities.explain else { return }
@@ -227,7 +253,9 @@ public final class EditorDocument: Identifiable {
         }
         startRun()
         isExplaining = true
+        let plan = planResult(of: statement, on: session)
 
+        let stops = self.stops
         Task { [weak self] in
             guard let self else { return }
             defer {
@@ -236,9 +264,12 @@ public final class EditorDocument: Identifiable {
             }
             let steps: PlanSteps
             do {
-                steps = try QueryService.planSteps(for: statement, on: session)
+                steps = try QueryService.planSteps(for: statement, detail: .structured, on: session)
             } catch {
-                await self.showPlan(of: statement, on: session, from: AsyncThrowingStream { $0.finish(throwing: error) })
+                await self.showPlan(
+                    plan, of: statement, on: session, objects: objects,
+                    from: AsyncThrowingStream { $0.finish(throwing: error) }
+                )
                 return
             }
             var authorization: WriteAuthorization?
@@ -246,8 +277,12 @@ public final class EditorDocument: Identifiable {
                 authorization = await QueryService.authorize([steps.plan], on: session, presenter: presenter)
                 guard authorization != nil else { return }
             }
+            guard stops == self.stops else {
+                authorization?.finish()
+                return
+            }
             await self.showPlan(
-                of: steps.plan, on: session,
+                plan, of: steps.plan, on: session, objects: objects,
                 from: Self.events(of: steps, on: session, through: router, authorization: authorization)
             )
         }
@@ -272,14 +307,47 @@ public final class EditorDocument: Identifiable {
     }
 
     private func showPlan(
-        of sql: String, on session: Session, from events: AsyncThrowingStream<ResultEvent, Error>
+        _ plan: PlanResult?, of sql: String, on session: Session, objects: [SchemaObject],
+        from events: AsyncThrowingStream<ResultEvent, Error>
     ) async {
         let buffer = ResultBuffer()
-        let result = EditorResult(sql: sql, buffer: buffer, origin: .plan, sessionID: session.id, rowLimit: nil)
+        let result = EditorResult(
+            sql: sql, buffer: buffer, origin: .plan, sessionID: session.id, rowLimit: nil, plan: plan
+        )
         results.append(result)
         selectedResultID = result.id
+        if plan != nil { planRequests += 1 }
         buffer.consume(events)
         await buffer.waitUntilFinished()
+        await readPlan(of: result.id, on: session, objects: objects)
+    }
+
+    /// The plan of `statement` before it has arrived; nil on an engine whose
+    /// plans are shown as rows.
+    private func planResult(of statement: String, on session: Session) -> PlanResult? {
+        guard PlanReader.format(of: session.config.driver) != nil else { return nil }
+        let limited = QueryService.applyAutoLimitIfNeeded(statement, dialect: session.dialect, limit: autoLimit)
+        return PlanResult(statement: statement, session: session, missingRowLimit: limited == statement ? nil : autoLimit)
+    }
+
+    /// Reads the rows of the result `id` as a plan. The result is looked up
+    /// again afterwards, since a new run can have replaced it meanwhile.
+    private func readPlan(of id: EditorResult.ID, on session: Session, objects: [SchemaObject]) async {
+        guard let result = results.first(where: { $0.id == id }), let plan = result.plan,
+              result.buffer.state == .complete, let format = PlanReader.format(of: session.config.driver)
+        else { return }
+        let raw = RawPlan(format: format, columns: result.buffer.columns, rows: result.buffer.rows)
+        let task = Task {
+            let schema = await PlanReader.schema(for: plan.statement, objects: objects, on: session)
+            return await PlanResult.read(
+                raw, statement: plan.statement, objects: objects, schema: schema, driver: session.config.driver
+            )
+        }
+        planReadings[id] = task
+        let reading = await task.value
+        planReadings[id] = nil
+        guard let index = results.firstIndex(where: { $0.id == id }) else { return }
+        results[index].plan?.reading = reading
     }
 
     /// Shows why nothing was sent, where the result would be. The result
@@ -344,7 +412,8 @@ public final class EditorDocument: Identifiable {
     }
 
     private func runStatements(
-        _ statements: [String], on session: Session, autoLimit: Int? = QueryService.defaultAutoLimit,
+        _ statements: [String], on session: Session, objects: [SchemaObject],
+        autoLimit: Int? = QueryService.defaultAutoLimit,
         presenter: (any WritePrompter)? = QueryService.writePrompter,
         authorization given: WriteAuthorization? = nil, onCompleted: (() -> Void)? = nil
     ) {
@@ -352,6 +421,7 @@ public final class EditorDocument: Identifiable {
 
         startRun()
 
+        let stops = self.stops
         Task { [weak self] in
             guard let self else { return }
 
@@ -369,6 +439,7 @@ public final class EditorDocument: Identifiable {
             defer { authorization.finish() }
 
             for statement in statements {
+                guard stops == self.stops else { break }
                 let buffer = ResultBuffer()
                 let result = EditorResult(
                     sql: statement, buffer: buffer, origin: .run,
@@ -384,6 +455,11 @@ public final class EditorDocument: Identifiable {
                 ))
                 await buffer.waitUntilFinished()
                 self.selectedResultID = result.id
+                if PlanReader.isPlan(buffer.columns, buffer.rows, of: statement, driver: session.config.driver),
+                   let index = self.results.firstIndex(where: { $0.id == result.id }) {
+                    self.results[index].plan = PlanResult(statement: statement, session: session)
+                    await self.readPlan(of: result.id, on: session, objects: objects)
+                }
                 if case .failed = buffer.state { break }
                 if buffer.state == .cancelled { break }
             }
@@ -393,6 +469,7 @@ public final class EditorDocument: Identifiable {
     }
 
     public func cancel(session: Session?) {
+        stops += 1
         // An idle tab has nothing on the connection to stop. While a scope
         // has it, what runs is another tab's import or edits, for which this
         // tab's statement waits. This tab's own EXPLAIN ends when its result
@@ -400,6 +477,7 @@ public final class EditorDocument: Identifiable {
         // on the session's may be another tab's statement.
         if isRunning, !isExplaining, let session, session.gate.running == nil { session.connection.cancelCurrentQuery() }
         for result in results { result.buffer.cancel() }
+        for reading in planReadings.values { reading.cancel() }
     }
 
  /// Populates this tab with previously-captured result snapshots

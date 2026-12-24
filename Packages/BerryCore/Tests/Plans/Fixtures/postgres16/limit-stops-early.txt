@@ -1,0 +1,245 @@
+PostgreSQL 16.16
+SELECT c.name, o.note FROM orders o JOIN customers c ON c.id = o.customer_id LIMIT 20000
+== estimated ==
+[
+  {
+    "Plan": {
+      "Node Type": "Limit",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 60.00,
+      "Total Cost": 697.41,
+      "Plan Rows": 20000,
+      "Plan Width": 110,
+      "Output": ["c.name", "o.note"],
+      "Plans": [
+        {
+          "Node Type": "Hash Join",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Join Type": "Inner",
+          "Startup Cost": 60.00,
+          "Total Cost": 3247.06,
+          "Plan Rows": 100000,
+          "Plan Width": 110,
+          "Output": ["c.name", "o.note"],
+          "Inner Unique": true,
+          "Hash Cond": "(o.customer_id = c.id)",
+          "Plans": [
+            {
+              "Node Type": "Seq Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Relation Name": "orders",
+              "Schema": "shop",
+              "Alias": "o",
+              "Startup Cost": 0.00,
+              "Total Cost": 2924.00,
+              "Plan Rows": 100000,
+              "Plan Width": 101,
+              "Output": ["o.id", "o.customer_id", "o.product_id", "o.status", "o.total", "o.note"]
+            },
+            {
+              "Node Type": "Hash",
+              "Parent Relationship": "Inner",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Startup Cost": 35.00,
+              "Total Cost": 35.00,
+              "Plan Rows": 2000,
+              "Plan Width": 17,
+              "Output": ["c.name", "c.id"],
+              "Plans": [
+                {
+                  "Node Type": "Seq Scan",
+                  "Parent Relationship": "Outer",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Relation Name": "customers",
+                  "Schema": "shop",
+                  "Alias": "c",
+                  "Startup Cost": 0.00,
+                  "Total Cost": 35.00,
+                  "Plan Rows": 2000,
+                  "Plan Width": 17,
+                  "Output": ["c.name", "c.id"]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+]
+== measured ==
+[
+  {
+    "Plan": {
+      "Node Type": "Limit",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 60.00,
+      "Total Cost": 697.41,
+      "Plan Rows": 20000,
+      "Plan Width": 110,
+      "Actual Startup Time": 0.364,
+      "Actual Total Time": 5.356,
+      "Actual Rows": 20000,
+      "Actual Loops": 1,
+      "Output": ["c.name", "o.note"],
+      "Shared Hit Blocks": 400,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "Plans": [
+        {
+          "Node Type": "Hash Join",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Join Type": "Inner",
+          "Startup Cost": 60.00,
+          "Total Cost": 3247.06,
+          "Plan Rows": 100000,
+          "Plan Width": 110,
+          "Actual Startup Time": 0.363,
+          "Actual Total Time": 4.218,
+          "Actual Rows": 20000,
+          "Actual Loops": 1,
+          "Output": ["c.name", "o.note"],
+          "Inner Unique": true,
+          "Hash Cond": "(o.customer_id = c.id)",
+          "Shared Hit Blocks": 400,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0,
+          "Plans": [
+            {
+              "Node Type": "Seq Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Relation Name": "orders",
+              "Schema": "shop",
+              "Alias": "o",
+              "Startup Cost": 0.00,
+              "Total Cost": 2924.00,
+              "Plan Rows": 100000,
+              "Plan Width": 101,
+              "Actual Startup Time": 0.004,
+              "Actual Total Time": 0.995,
+              "Actual Rows": 20000,
+              "Actual Loops": 1,
+              "Output": ["o.id", "o.customer_id", "o.product_id", "o.status", "o.total", "o.note"],
+              "Shared Hit Blocks": 385,
+              "Shared Read Blocks": 0,
+              "Shared Dirtied Blocks": 0,
+              "Shared Written Blocks": 0,
+              "Local Hit Blocks": 0,
+              "Local Read Blocks": 0,
+              "Local Dirtied Blocks": 0,
+              "Local Written Blocks": 0,
+              "Temp Read Blocks": 0,
+              "Temp Written Blocks": 0
+            },
+            {
+              "Node Type": "Hash",
+              "Parent Relationship": "Inner",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Startup Cost": 35.00,
+              "Total Cost": 35.00,
+              "Plan Rows": 2000,
+              "Plan Width": 17,
+              "Actual Startup Time": 0.351,
+              "Actual Total Time": 0.352,
+              "Actual Rows": 2000,
+              "Actual Loops": 1,
+              "Output": ["c.name", "c.id"],
+              "Hash Buckets": 2048,
+              "Original Hash Buckets": 2048,
+              "Hash Batches": 1,
+              "Original Hash Batches": 1,
+              "Peak Memory Usage": 118,
+              "Shared Hit Blocks": 15,
+              "Shared Read Blocks": 0,
+              "Shared Dirtied Blocks": 0,
+              "Shared Written Blocks": 0,
+              "Local Hit Blocks": 0,
+              "Local Read Blocks": 0,
+              "Local Dirtied Blocks": 0,
+              "Local Written Blocks": 0,
+              "Temp Read Blocks": 0,
+              "Temp Written Blocks": 0,
+              "Plans": [
+                {
+                  "Node Type": "Seq Scan",
+                  "Parent Relationship": "Outer",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Relation Name": "customers",
+                  "Schema": "shop",
+                  "Alias": "c",
+                  "Startup Cost": 0.00,
+                  "Total Cost": 35.00,
+                  "Plan Rows": 2000,
+                  "Plan Width": 17,
+                  "Actual Startup Time": 0.003,
+                  "Actual Total Time": 0.152,
+                  "Actual Rows": 2000,
+                  "Actual Loops": 1,
+                  "Output": ["c.name", "c.id"],
+                  "Shared Hit Blocks": 15,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "Settings": {
+      "search_path": "shop",
+      "max_parallel_workers_per_gather": "0"
+    },
+    "Planning": {
+      "Shared Hit Blocks": 12,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.109,
+    "Triggers": [
+    ],
+    "Execution Time": 5.995
+  }
+]

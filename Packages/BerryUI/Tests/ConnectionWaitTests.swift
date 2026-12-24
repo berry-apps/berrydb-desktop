@@ -164,7 +164,7 @@ struct ConnectionWaitTests {
                 return
             }
             document.explain(on: plans.session, through: plans.router, presenter: nil)
-            try await until { side.statements == ["EXPLAIN SELECT 1"] }
+            try await until { side.statements == ["EXPLAIN (VERBOSE, FORMAT JSON) SELECT 1"] }
 
             fixture.workspace.cancelCurrentQuery()
 

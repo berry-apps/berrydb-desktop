@@ -209,6 +209,10 @@ struct MySQLExplainServerTests {
                 .plans("EXPLAIN \(update)"), .plans("DESCRIBE \(update)"), .plans("DESC FORMAT=JSON \(update)"),
                 .plans("EXPLAIN FORMAT='json' \(update)"), .plans("EXPLAIN \(lock)"), .plans("DESC \(table)"),
                 .plans("DESCRIBE \(table) 'h%'"),
+                // As the editor asks for a plan.
+                .plans("EXPLAIN FORMAT=JSON \(update)"), .plans("EXPLAIN FORMAT=TRADITIONAL \(update)"),
+                .plans("EXPLAIN FORMAT=TRADITIONAL DELETE FROM \(table)"), .plans("EXPLAIN FORMAT=JSON \(lock)"),
+                .runs("EXPLAIN FORMAT=JSON SELECT * FROM (SELECT GET_LOCK('\(table)', 0)) AS d"),
                 // A plain EXPLAIN calls what the plan depends on.
                 .runsElsewhere("EXPLAIN INSERT INTO \(table) VALUES (GET_LOCK('\(table)', 0) + 1, 0)"),
                 .plans("EXPLAIN UPDATE \(table) SET hits = GET_LOCK('\(table)', 0) WHERE id = 1"),

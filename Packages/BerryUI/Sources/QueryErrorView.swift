@@ -7,13 +7,14 @@ import SwiftUI
 /// bar message, easy to miss).
 struct QueryErrorView: View {
     let message: String
+    var title = L("Query failed")
 
     var body: some View {
         VStack(spacing: 10) {
             Image(systemName: "xmark.octagon.fill")
                 .font(.system(size: 30))
                 .foregroundStyle(.red)
-            Text(L("Query failed")).font(.headline)
+            Text(title).font(.headline)
             ScrollView {
                 Text(message)
                     .font(.system(.callout, design: .monospaced))

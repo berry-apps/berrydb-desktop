@@ -194,7 +194,7 @@ struct EditorDocumentExplainTests {
         document.explain(on: session)
         while document.isRunning { try await Task.sleep(for: .milliseconds(5)) }
 
-        let explain = "EXPLAIN SELECT 1"
+        let explain = "EXPLAIN (VERBOSE, FORMAT JSON) SELECT 1"
         let undo = succeeds ? [] : ["ROLLBACK TO SAVEPOINT berrydb_apply_1"]
         #expect(connection.statements
             == ["BEGIN", "SAVEPOINT berrydb_apply_1", explain] + undo + ["RELEASE SAVEPOINT berrydb_apply_1"])
@@ -240,7 +240,7 @@ struct EditorDocumentSidePlanTests {
 
         document.text = "SELECT stuck"
         document.explain(on: plans.session, through: plans.router, presenter: nil)
-        try await until { side.statements.contains("EXPLAIN SELECT stuck") }
+        try await until { side.statements.contains("EXPLAIN (VERBOSE, FORMAT JSON) SELECT stuck") }
         #expect(document.isExplaining)
         document.cancel(session: plans.session)
         try await until { await !document.isRunning }
@@ -297,6 +297,23 @@ struct EditorDocumentShowplanTests {
         )
         #expect(!result.editing.canEdit)
         #expect(!result.editing.canInsert)
+    }
+
+    /// The document is read into steps, and saved as it came.
+    @Test func explainShowsTheStepsOfThePlan() async throws {
+        let document = try PlanPicture.document("index-lookup", in: "mssql2022")
+        let session = session(on: SwitchedPlanConnection(plan: document))
+
+        let result = try await explain("SELECT * FROM orders WHERE customer_id = 5", on: session)
+
+        guard case .plan(_, let outline)? = result.plan?.reading else {
+            Issue.record("\(String(describing: result.plan?.reading))")
+            return
+        }
+        #expect(outline.items.map(\.text.action) == [
+            "Joins row by row", "Finds rows by index orders_customer_id", "50 × Fetches the matching rows",
+        ])
+        #expect(result.buffer.originalPlan.fileExtension == "sqlplan")
     }
 
     /// On production, where a DELETE that runs is asked about and, with no

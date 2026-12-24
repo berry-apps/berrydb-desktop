@@ -3343,13 +3343,13 @@ public final class WorkspaceViewModel {
         } else {
             mode = .all
         }
-        confirmingReread(of: .editor(document)) { [transaction] in
+        confirmingReread(of: .editor(document)) { [transaction, objects] in
             if !transaction.autoCommit {
                 Task {
-                    await document.run(mode, on: session, within: transaction)
+                    await document.run(mode, on: session, objects: objects, within: transaction)
                 }
             } else {
-                document.run(mode, on: session)
+                document.run(mode, on: session, objects: objects)
             }
         }
     }

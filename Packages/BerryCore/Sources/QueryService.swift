@@ -464,7 +464,7 @@ public enum QueryService {
 
     /// Add a LIMIT to a single SELECT that has none. Simple token-level check;
     /// it does not parse the SQL.
-    static func applyAutoLimitIfNeeded(_ sql: String, dialect: any SQLDialect, limit: Int?) -> String {
+    package static func applyAutoLimitIfNeeded(_ sql: String, dialect: any SQLDialect, limit: Int?) -> String {
         guard let limit else { return sql }
         var trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)
         // Only applies to a single statement (multi-statement strings are left as-is).

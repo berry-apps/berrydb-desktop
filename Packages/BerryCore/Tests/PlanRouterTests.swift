@@ -70,6 +70,31 @@ struct PlanRouterTests {
         await router.closeAll()
     }
 
+    /// The structured form is sent where the text is, and takes nothing that
+    /// can run the statement: only what the user's text begins with can.
+    @Test func aStructuredPlanIsMadeOnTheReadOnlyConnection() async throws {
+        let main = recorded(), side = recorded()
+        let script = PlanScript(connections: [side])
+        let session = await script.session(.postgres, on: main)
+        let router = router()
+
+        let steps = try QueryService.planSteps(for: "DELETE FROM t", detail: .structured, on: session)
+        #expect(steps.format == .postgresJSON)
+        #expect(!PlanRouter.mayRunStatement(steps.plan, driver: .postgres))
+        let plan = try await router.capture(steps, on: session)
+
+        #expect(plan.format == .postgresJSON)
+        #expect(main.statements.isEmpty)
+        #expect(side.calls.map(\.entryPoint) == [.prepareReadOnly, .executeReadOnly])
+        #expect(side.statements.last == "EXPLAIN (VERBOSE, FORMAT JSON) DELETE FROM t")
+        await router.closeAll()
+
+        for text in ["ANALYZE DELETE FROM t", #"("analyze") DELETE FROM t"#] {
+            let steps = try QueryService.planSteps(for: text, detail: .structured, on: session)
+            #expect(PlanRouter.mayRunStatement(steps.plan, driver: .postgres), "\(text)")
+        }
+    }
+
     /// A long statement in another tab holds the session's connection.
     @Test func aPlanDoesNotWaitForTheUsersStatement() async throws {
         let held = HeldStatement("long")
@@ -99,6 +124,29 @@ struct PlanRouterTests {
         #expect(main.statements.isEmpty)
         #expect(side.statements == ["SET SESSION lock_wait_timeout = 5", "EXPLAIN UPDATE t SET a = 1"])
         #expect(script.configs.map(\.applicationName) == ["BerryDB plan"])
+        await router.closeAll()
+    }
+
+    /// The JSON form has no plan of some statements, whatever they begin
+    /// with, and the server says so in the document.
+    @Test(arguments: ["-- old ones\nUPDATE t SET a = 1", "WITH d AS (SELECT 1) DELETE FROM t"])
+    func aDocumentWithoutAPlanIsAskedForAgainAsATable(statement: String) async throws {
+        let empty = #"{"query_plan": {"operation": "<not executable by iterator executor>"}, "query_type": "update"}"#
+        let side = RecordedConnection(matching: .contains, replies: [
+            .rows("FORMAT=JSON", columns: ["EXPLAIN"], rows: [[.text(empty)]]),
+            .rows("FORMAT=TRADITIONAL", columns: ["id", "select_type"], rows: [[.int(1), .text("UPDATE")]]),
+        ])
+        let session = await PlanScript(connections: [side]).session(.mysql, on: recorded(.mysql))
+        let router = router()
+
+        let steps = try QueryService.planSteps(for: statement, detail: .structured, on: session)
+        let plan = try await router.capture(steps, on: session)
+
+        #expect(plan.columns.map(\.name) == ["id", "select_type"] && plan.format == .mysqlJSON)
+        #expect(side.statements.suffix(2) == ["EXPLAIN FORMAT=JSON \(statement)", "EXPLAIN FORMAT=TRADITIONAL \(statement)"])
+        #expect(!PlanReader.isPlan(
+            [ColumnMeta(name: "EXPLAIN", declaredType: "")], [[.text(empty)]], of: steps.plan, driver: .mysql
+        ))
         await router.closeAll()
     }
 
