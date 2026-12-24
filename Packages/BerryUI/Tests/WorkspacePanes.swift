@@ -46,7 +46,7 @@ extension NSTableView {
             with: .rightMouseDown, location: place, modifierFlags: [], timestamp: 0,
             windowNumber: window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
         ))
-        let menu = try #require(menu(for: click))
+        let menu = try #require(self.menu(for: click))
         menu.delegate?.menuNeedsUpdate?(menu)
         return menu
     }
