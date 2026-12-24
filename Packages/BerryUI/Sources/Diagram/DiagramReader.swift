@@ -125,7 +125,7 @@ actor DiagramReader {
     private static func answer<T: Sendable>(
         within limit: Duration, _ work: @escaping @Sendable () async throws -> T
     ) async throws -> T {
-        let answer = FirstAnswer<T>()
+        let answer = FirstAnswer<Result<T, any Error>>()
         let working = Task {
             do { answer.give(.success(try await work())) } catch { answer.give(.failure(error)) }
         }
@@ -141,7 +141,7 @@ actor DiagramReader {
             timer.cancel()
         }
         return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { answer.wait(with: $0) }
+            try await answer.value().get()
         } onCancel: {
             answer.give(.failure(CancellationError()))
         }
@@ -152,30 +152,5 @@ extension Duration {
     var nanoseconds: UInt64 {
         let (seconds, attoseconds) = components
         return UInt64(seconds) * 1_000_000_000 + UInt64(attoseconds / 1_000_000_000)
-    }
-}
-
-/// Resumes its continuation with the first answer it is given.
-private final class FirstAnswer<T: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<T, any Error>?
-    private var answer: Result<T, any Error>?
-
-    func wait(with continuation: CheckedContinuation<T, any Error>) {
-        let known = lock.withLock {
-            if answer == nil { self.continuation = continuation }
-            return answer
-        }
-        if let known { continuation.resume(with: known) }
-    }
-
-    func give(_ result: Result<T, any Error>) {
-        let waiting = lock.withLock { () -> CheckedContinuation<T, any Error>? in
-            guard answer == nil else { return nil }
-            answer = result
-            defer { continuation = nil }
-            return continuation
-        }
-        waiting?.resume(with: result)
     }
 }
