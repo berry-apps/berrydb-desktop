@@ -86,15 +86,13 @@ struct ElasticsearchHTTPClient: Sendable {
         return req
     }
 
-    private func send(_ request: URLRequest) async throws -> [String: Any] {
+    private func send(_ request: URLRequest, _ effect: HTTPRequestEffect) async throws -> [String: Any] {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
-        } catch let error as URLError where error.code == .cancelled {
-            throw DataSourceError.cancelled
-        } catch {
-            throw DataSourceError.connectionFailed(error.localizedDescription)
+            (data, response) = try await session.data(for: request, effect: effect)
+        } catch let error as DriverError {
+            throw DataSourceError(error)
         }
         guard let http = response as? HTTPURLResponse else {
             throw DataSourceError.connectionFailed("Non-HTTP response from Elasticsearch")
@@ -130,7 +128,7 @@ struct ElasticsearchHTTPClient: Sendable {
     /// "user's own objects only" scope as Postgres excluding system schemas.
     func listIndices() async throws -> [CollectionRef] {
         let req = try request(method: "GET", path: "_resolve/index/*")
-        let json = try await send(req)
+        let json = try await send(req, .reads)
         let indices = (json["indices"] as? [[String: Any]]) ?? []
         return indices.compactMap { entry in
             (entry["name"] as? String).map { CollectionRef(name: $0) }
@@ -141,19 +139,21 @@ struct ElasticsearchHTTPClient: Sendable {
     /// from the first document indexed, so no upfront mapping is required.
     func createIndex(name: String) async throws {
         let req = try request(method: "PUT", path: name)
-        _ = try await send(req)
+        _ = try await send(req, .writesOnce)
     }
 
+    /// Not sent again: a program that keeps writing can have created the
+    /// index anew since the first request dropped it.
     func dropIndex(name: String) async throws {
         let req = try request(method: "DELETE", path: name)
-        _ = try await send(req)
+        _ = try await send(req, .writes)
     }
 
     /// `GET /{name}/_mapping` — a real, authoritative field/type catalog
     /// (unlike Mongo's sample-based inference), flattened to dot-path keys.
     func mapping(index: String) async throws -> [String: String] {
         let req = try request(method: "GET", path: "\(index)/_mapping")
-        let json = try await send(req)
+        let json = try await send(req, .reads)
         guard let indexEntry = json[index] as? [String: Any],
               let mappings = indexEntry["mappings"] as? [String: Any],
               let properties = mappings["properties"] as? [String: Any]
@@ -190,7 +190,7 @@ struct ElasticsearchHTTPClient: Sendable {
     func search(index: String, query: BerryDocument, from: Int, size: Int) async throws -> ElasticsearchSearchResults {
         let body: [String: Any] = ["query": ElasticsearchWire.queryDSLBody(query), "from": from, "size": size]
         let req = try request(method: "POST", path: "\(index)/_search", jsonBody: body)
-        let json = try await send(req)
+        let json = try await send(req, .reads)
         let hitsWrapper = json["hits"] as? [String: Any]
         return ElasticsearchSearchResults(hits: (hitsWrapper?["hits"] as? [[String: Any]]) ?? [])
     }
@@ -218,7 +218,7 @@ struct ElasticsearchHTTPClient: Sendable {
         ]
         if let searchAfter { body["search_after"] = searchAfter }
         let req = try request(method: "POST", path: "_search", jsonBody: body)
-        let json = try await send(req)
+        let json = try await send(req, .reads)
         let hitsWrapper = json["hits"] as? [String: Any]
         let hits = (hitsWrapper?["hits"] as? [[String: Any]]) ?? []
 
@@ -233,7 +233,7 @@ struct ElasticsearchHTTPClient: Sendable {
 
     private func openPIT(index: String) async throws -> String {
         let req = try request(method: "POST", path: "\(index)/_pit", query: [URLQueryItem(name: "keep_alive", value: Self.pitKeepAlive)])
-        let json = try await send(req)
+        let json = try await send(req, .reads)
         guard let id = json["id"] as? String else {
             throw DataSourceError.queryFailed("Elasticsearch did not return a point-in-time id")
         }
@@ -242,7 +242,7 @@ struct ElasticsearchHTTPClient: Sendable {
 
     private func closePIT(_ id: String) async {
         guard let req = try? request(method: "DELETE", path: "_pit", jsonBody: ["id": id]) else { return }
-        _ = try? await send(req)
+        _ = try? await send(req, .reads)
     }
 
     private static func encodePageToken(pitID: String, searchAfter: [Any]) -> String {
@@ -263,11 +263,13 @@ struct ElasticsearchHTTPClient: Sendable {
  // MARK: Write
 
     /// `id` nil lets Elasticsearch auto-generate one; the response's `_id`
-    /// becomes the caller's `insertedID`.
+    /// becomes the caller's `insertedID`. Sent again, that insert would add a
+    /// second document, while one under a given id replaces itself
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-index).
     func indexDocument(index: String, id: String?, source: [String: Any]) async throws -> String {
         let path = id.map { "\(index)/_doc/\($0)" } ?? "\(index)/_doc"
         let req = try request(method: id == nil ? "POST" : "PUT", path: path, query: Self.refreshTrue, jsonBody: source)
-        let json = try await send(req)
+        let json = try await send(req, id == nil ? .writes : .writesTheSame)
         guard let insertedID = json["_id"] as? String else {
             throw DataSourceError.queryFailed("Elasticsearch did not return an _id for the indexed document")
         }
@@ -276,30 +278,33 @@ struct ElasticsearchHTTPClient: Sendable {
 
     /// `POST /{index}/_update/{id}` with `{"doc": patch}` — a partial merge,
     /// matching `DataSourceChangeSet.update`'s "leaves every field not in
-    /// patch untouched" contract.
+    /// patch untouched" contract. The same patch a second time changes
+    /// nothing, and Elasticsearch answers `noop`
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-update).
     func updateDocument(index: String, id: String, patch: [String: Any]) async throws {
         let req = try request(
             method: "POST", path: "\(index)/_update/\(id)", query: Self.refreshTrue, jsonBody: ["doc": patch]
         )
-        _ = try await send(req)
+        _ = try await send(req, .writesTheSame)
     }
 
     func deleteDocument(index: String, id: String) async throws {
         let req = try request(method: "DELETE", path: "\(index)/_doc/\(id)", query: Self.refreshTrue)
-        _ = try await send(req)
+        _ = try await send(req, .writesOnce)
     }
 
     /// `POST /{index}/_delete_by_query` — an empty/`match_all` query is the
- /// "no id, no filter" whole-index delete case (-equivalent).
+ /// "no id, no filter" whole-index delete case (-equivalent). Not sent
+    /// again: it would also delete what was added since the first request.
     func deleteByQuery(index: String, query: BerryDocument) async throws -> Int {
         let body: [String: Any] = ["query": ElasticsearchWire.queryDSLBody(query)]
         let req = try request(method: "POST", path: "\(index)/_delete_by_query", query: Self.refreshTrue, jsonBody: body)
-        let json = try await send(req)
+        let json = try await send(req, .writes)
         return (json["deleted"] as? NSNumber)?.intValue ?? 0
     }
 
     func ping() async -> Bool {
         guard let req = try? request(method: "GET", path: "_cluster/health") else { return false }
-        return (try? await send(req)) != nil
+        return (try? await send(req, .reads)) != nil
     }
 }
