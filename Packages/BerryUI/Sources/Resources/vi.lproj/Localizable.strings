@@ -777,6 +777,7 @@
 "MCP servers" = "Máy chủ MCP";
 "An MCP server wants to run a tool" = "Một MCP server muốn chạy một công cụ";
 "The AI service did not accept the tools of %@, so the assistant cannot use them." = "Dịch vụ AI không nhận các công cụ của %@, nên trợ lý không dùng được chúng.";
+"Your latest messages are not saved yet. BerryDB tries again when you send the next one; if you quit first, they may be lost." = "Các tin nhắn gần nhất chưa được lưu. BerryDB sẽ thử lại khi bạn gửi tin nhắn tiếp theo; nếu thoát trước đó, chúng có thể bị mất.";
 "Trust server" = "Tin cậy máy chủ này";
 "Sub-agent" = "Tác nhân con";
 

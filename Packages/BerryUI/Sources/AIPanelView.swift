@@ -315,6 +315,12 @@ struct AIPanelView: View {
                 Divider()
                 errorBar(controller.balance?.tokenQuota != nil ? "quota_exceeded" : "insufficient_credit")
             }
+            // Beside the bars above, not one of them: it stays true while
+            // they come and go.
+            if controller.hasUnsavedMessages {
+                Divider()
+                errorBar(L("Your latest messages are not saved yet. BerryDB tries again when you send the next one; if you quit first, they may be lost."))
+            }
             Divider()
             composer
             balanceFooter

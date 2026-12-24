@@ -627,6 +627,7 @@ public final class AIPanelController {
     /// if `store.sqlite` can't be opened, so a rare disk error degrades to
     /// "chat doesn't persist" instead of the whole AI panel breaking.
     private let store: BerryStore
+    private let conversationSaves: ConversationSaves
 
  /// Saved conversations for the panel's history menu.
     public private(set) var threads: [AIThreadSummary] = []
@@ -883,6 +884,7 @@ public final class AIPanelController {
         self.licenseStatus = { license.status }
         self.backendURL = backendURL
         self.store = store
+        self.conversationSaves = ConversationSaves(store: store)
         self.fetchBalance = { token, backendURL in
             await Balance.fetch(token: token, backendURL: backendURL) { pending in
                 await license.noteAccountState(pending, answeredFor: token)
@@ -909,6 +911,8 @@ public final class AIPanelController {
     public var isTurnInProgress: Bool { aiSession?.isTurnInProgress ?? false }
     public var transcript: [AITurn] { aiSession?.transcript ?? [] }
     public var lastError: String? { aiSession?.lastError }
+    /// Whether the store refused messages that are still to be saved.
+    public var hasUnsavedMessages: Bool { conversationSaves.isBehind }
 
     /// Mails a sign-in code to the signed-in account's email and moves the
     /// License sheet to the code step, after an AI request was refused with
@@ -1420,6 +1424,7 @@ public final class AIPanelController {
             connectionKey: connectionKey,
             schemaDigest: digest,
             store: store,
+            saves: conversationSaves,
             skills: skillExecutor
         )
         // Only graft the previous AISession's in-memory transcript across a
@@ -1525,7 +1530,7 @@ public final class AIPanelController {
         }
         let routingSession = AISession(
             transport: transport, executor: router,
-            dialect: dialect, schemaDigest: "command-palette", store: store
+            dialect: dialect, schemaDigest: "command-palette", store: store, saves: conversationSaves
         )
         routingSession.onTurnStopped = { [weak self] in self?.refreshBalance(afterStop: $0) }
         paletteSession = routingSession
@@ -1698,7 +1703,11 @@ public final class AIPanelController {
                 ))
                 return .handled
             }
-            guard let admission = aiSession.prepareEdit(messageID: messageID, newText: text) else { return nil }
+            guard let admission = aiSession.prepareEdit(messageID: messageID, newText: text) else {
+                draft = text
+                editingMessageID = messageID
+                return nil
+            }
             return .backend(admission)
         }
         switch route {
