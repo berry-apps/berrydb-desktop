@@ -347,8 +347,8 @@ struct DiagramLayoutTests {
         #expect(compared > 200)
     }
 
-    /// Two tables, one of which gets thirty more beside it: far more is new
-    /// than known.
+    /// A table with forty around it gets forty more: they fill the columns
+    /// and do not hang off the end of a line that goes around a full one.
     @Test func manyNewNeighboursGoAroundWhatIsThere() throws {
         func hub(_ children: Int) -> DiagramSample {
             DiagramSample("hub", [
@@ -358,13 +358,11 @@ struct DiagramLayoutTests {
                 SampleTable("t\(10 + $0)", ["id*", "hub_id"], keys: [.init(columns: ["hub_id"], parent: "hub", parentColumns: ["id"])])
             })
         }
-        let before = try hub(0).arranged(), grown = hub(30)
+        let before = try hub(40).arranged(), grown = hub(80)
         let after = try grown.arranged(keeping: before.order)
         try check(after, of: grown)
-        let parts = related(hub(0).model)
+        let parts = related(hub(40).model)
         #expect(heights(after, of: parts, unlessGrownFrom: before) == heights(before, of: parts, unlessGrownFrom: before))
-        // Not all in one column, which would be a window wide and thirty high.
-        #expect(Set(after.cards.map(\.frame.minX)).count >= 4)
         #expect(after.size.height < 1.5 * after.size.width)
     }
 

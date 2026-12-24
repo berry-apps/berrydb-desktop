@@ -91,6 +91,7 @@ struct DiagramTargetTests {
         #expect(scene.openEnd(at: place, zoom: 1) == end.keys)
         #expect(scene.target(at: place, zoom: 1) == .keys(end.keys))
         #expect(scene.openEnd(at: place, zoom: 0.3) == nil)
+        #expect(scene.isOpen(.keys(end.keys), zoom: 1) && !scene.isOpen(.keys(end.keys), zoom: 0.3) && !scene.isOpen(.table(card.id), zoom: 1))
         #expect(scene.openEnd(at: CGPoint(x: place.x, y: row.y - 22), zoom: 1) == nil)
         #expect(try DiagramScene(sample.arranged(), of: sample.model, measuring: FixedWidthText()).cards.allSatisfy { $0.openEnds.isEmpty })
     }

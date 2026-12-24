@@ -56,6 +56,12 @@ extension DiagramScene {
         return nil
     }
 
+    /// Whether one of the keys has such a mark.
+    public func isOpen(_ target: DiagramTarget, zoom: CGFloat) -> Bool {
+        guard case .keys(let ids) = target, DiagramCloseness(zoom: zoom) != .names else { return false }
+        return cards.contains { $0.openEnds.contains { !Set($0.keys).isDisjoint(with: ids) } }
+    }
+
     /// The marks at a card, for a command each.
     public func openEnds(of table: DiagramNodeID) -> [(keys: [String], area: CGRect)] {
         guard let card = cards.first(where: { $0.id == table }) else { return [] }

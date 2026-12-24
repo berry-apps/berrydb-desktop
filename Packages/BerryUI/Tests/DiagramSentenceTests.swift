@@ -98,6 +98,13 @@ struct DiagramSentenceTests {
         let elsewhere = try note(Self.key(to: TableRef(name: "accounts")))
         #expect(elsewhere.title == "orders.customer_id → accounts.id")
         #expect(elsewhere.sentences.first == "accounts is not on this diagram.")
+        let vi = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj").flatMap(Bundle.init(path:)))
+        let model = DiagramModel(details: [Self.table("orders")], constraints: [Self.key(to: TableRef(name: "accounts"))])
+        func first(_ bundle: Bundle) -> String? {
+            DiagramText.note(for: .keys(model.relationships.map(\.id)), in: model, hasPlus: true, bundle: bundle)?.sentences.first
+        }
+        #expect(first(berryModuleBundle) == "accounts is not on this diagram. Click the plus to add it.")
+        #expect(first(vi) == "accounts không có trên sơ đồ này. Nhấn dấu cộng để thêm.")
         let unknown = try note(Self.key(to: ForeignKeyConstraint.unknownTarget))
         #expect(unknown == DiagramNote(title: "orders.customer_id → a table this account cannot see"))
     }

@@ -76,10 +76,11 @@ final class DiagramScrollView: NSScrollView {
     private var aim = Aim.opening
     private var drawnZoom: CGFloat = 0
     private var isPlacing = false
+    private let clip = CenteringClipView()
 
     init() {
         super.init(frame: .zero)
-        contentView = CenteringClipView()
+        contentView = clip
         documentView = canvas
         hasVerticalScroller = true
         hasHorizontalScroller = true
@@ -121,6 +122,7 @@ final class DiagramScrollView: NSScrollView {
         } else if case .chosen = aim {
             aim = .opening
         }
+        clip.isCentering = kept == nil && !isReturning
         takeAim()
         if let focus, drawing.contains(focus) { canvas.go(to: focus) }
         if !isReturning, !drawing.isReloaded { fadeIn() }
@@ -236,6 +238,7 @@ final class DiagramScrollView: NSScrollView {
 
     func zoomToFit() {
         aim = .all
+        clip.isCentering = true
         takeAim()
     }
 
@@ -315,13 +318,20 @@ final class DiagramScrollView: NSScrollView {
     @objc private func contrastChanged() { canvas.needsDisplay = true }
 }
 
-/// Keeps a diagram that is smaller than the window in its middle.
+/// Keeps a diagram that is smaller than the window in its middle, or where it
+/// is as long as all of it can be seen there.
 private final class CenteringClipView: NSClipView {
+    var isCentering = true
+
     override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
         var result = super.constrainBoundsRect(proposed)
         guard let document = documentView?.frame else { return result }
-        if result.width >= document.width { result.origin.x = document.midX - result.width / 2 }
-        if result.height >= document.height { result.origin.y = document.midY - result.height / 2 }
+        if result.width >= document.width {
+            result.origin.x = isCentering ? document.midX - result.width / 2 : min(max(proposed.minX, document.maxX - result.width), document.minX)
+        }
+        if result.height >= document.height {
+            result.origin.y = isCentering ? document.midY - result.height / 2 : min(max(proposed.minY, document.maxY - result.height), document.minY)
+        }
         return result
     }
 }
@@ -646,7 +656,9 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
 
     private func say(_ target: DiagramTarget?, at place: CGPoint = .zero) {
         resting?.cancel()
-        let note = target.flatMap { target in drawing.flatMap { DiagramText.note(for: target, in: $0.model, zoom: zoom) } }
+        let note = target.flatMap { target in
+            drawing.flatMap { DiagramText.note(for: target, in: $0.model, zoom: zoom, hasPlus: onAdd != nil && $0.scene.isOpen(target, zoom: zoom)) }
+        }
         guard note != nil || hasNote else { return }
         hasNote = note != nil
         // With the rows at both ends of a line, which are higher than it is.

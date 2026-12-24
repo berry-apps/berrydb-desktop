@@ -1533,6 +1533,7 @@
 "Legend" = "Legend";
 "a table this account cannot see" = "a table this account cannot see";
 "%@ is not on this diagram." = "%@ is not on this diagram.";
+"%@ is not on this diagram. Click the plus to add it." = "%@ is not on this diagram. Click the plus to add it.";
 "The database does not enforce this key." = "The database does not enforce this key.";
 "Rows in %@ must cover the whole period of each row in %@." = "Rows in %@ must cover the whole period of each row in %@.";
 "Each row in %@ refers to exactly one row in %@." = "Each row in %@ refers to exactly one row in %@.";

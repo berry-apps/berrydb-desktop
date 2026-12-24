@@ -433,15 +433,16 @@ struct DiagramCanvasTests {
         #expect(view.menu(for: .table(Self.id("products"))).items.first { $0.title == "Add Tables It Refers To" }?.isEnabled == false)
     }
 
-    /// The table it was added to is where it was on the screen, in a window
-    /// that does not show all of them. The new one is selected and shown.
-    @Test func anAddedTableIsShownWithoutMovingTheOther() throws {
+    /// The table it was added to is where it was on the screen, also where
+    /// all of them have room. The new one is selected and shown.
+    @Test(arguments: [CGSize(width: 300, height: 120), CGSize(width: 1_400, height: 900)])
+    func anAddedTableIsShownWithoutMovingTheOther(size: CGSize) throws {
         func reading(_ names: Set<String>) -> DiagramReading {
             DiagramReading(root: Self.orders, model: DiagramModel(details: Server.shopTables.filter { names.contains($0.ref.name) }, constraints: Server.shopKeys))
         }
         let before = try DiagramDrawing(reading(["orders", "order_items"]))
         let (items, all) = (Self.id("order_items"), reading(["orders", "order_items", "products"]))
-        let canvas = Canvas(size: CGSize(width: 300, height: 120))
+        let canvas = Canvas(size: size)
         canvas.scroll.show(before, restoring: nil)
         canvas.scroll.reveal(try #require(before.frame(of: items)))
         let place = canvas.place(of: try #require(before.frame(of: items)).origin)
@@ -454,6 +455,19 @@ struct DiagramCanvasTests {
         canvas.scroll.show(after, restoring: nil)
         #expect(canvas.scroll.canvas.aids.selected == .table(Self.id("products")))
         #expect(canvas.visible.contains(try #require(after.frame(of: Self.id("products"))).origin))
+
+        // In a window with hardly more room than they need, all are shown.
+        let whole = canvas.scroll.canvas.frame.size
+        let tight = Canvas(size: CGSize(width: whole.width + 4, height: whole.height + 4))
+        tight.scroll.show(before, restoring: nil)
+        tight.scroll.show(after, restoring: nil)
+        #expect(tight.visible.insetBy(dx: -1, dy: -1).contains(tight.scroll.canvas.frame))
+        // Read again or fitted, a small diagram is in the middle.
+        let again = try DiagramDrawing(all, after: after)
+        for isFitted in [false, true] {
+            if isFitted { tight.scroll.zoomToFit() } else { tight.scroll.show(again, restoring: nil) }
+            #expect(isClose(tight.visible.midX, tight.scroll.canvas.frame.midX) && isClose(tight.visible.midY, tight.scroll.canvas.frame.midY))
+        }
     }
 
     @Test func goingToATableScrollsToIt() throws {

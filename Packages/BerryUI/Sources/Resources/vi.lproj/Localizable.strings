@@ -1533,6 +1533,7 @@
 "Legend" = "Chú giải";
 "a table this account cannot see" = "một bảng tài khoản này không thấy";
 "%@ is not on this diagram." = "%@ không có trên sơ đồ này.";
+"%@ is not on this diagram. Click the plus to add it." = "%@ không có trên sơ đồ này. Nhấn dấu cộng để thêm.";
 "The database does not enforce this key." = "Database không kiểm tra khóa này.";
 "Rows in %@ must cover the whole period of each row in %@." = "Các dòng trong %1$@ phải phủ hết khoảng thời gian của mỗi dòng trong %2$@.";
 "Each row in %@ refers to exactly one row in %@." = "Mỗi dòng trong %1$@ trỏ tới đúng một dòng trong %2$@.";
