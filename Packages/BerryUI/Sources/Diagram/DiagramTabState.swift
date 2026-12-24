@@ -119,7 +119,8 @@ public final class DiagramTabState {
         guard !isReading else { return }
         self.addition = addition
         message = nil
-        var choice = reading?.choice ?? DiagramChoice()
+        // With a change that is still being laid out.
+        var choice = (unshown?.reading ?? reading)?.choice ?? DiagramChoice()
         if case .tables(let tables, _)? = addition { choice.add(tables) }
         if addition == .takenOff { choice.putBack() }
         let parent: DiagramNodeID? = if case .children(let id)? = addition { id } else { nil }

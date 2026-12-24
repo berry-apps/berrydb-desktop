@@ -364,6 +364,16 @@ struct DiagramTabTests {
         #expect(count == 2)
     }
 
+    @Test func aReloadKeepsAChangeThatIsNotYetOnTheScreen() async throws {
+        let state = try await state(Server.shop(), of: "orders", on: .withUniqueName())
+        state.remove(Self.id("customers"))
+        #expect(!state.canChange)
+        state.load()
+        try await wait { state.canChange }
+        #expect(names(state) == ["orders", "addresses", "order_items"])
+        state.cancel()
+    }
+
     /// Its keys are still there, only not on the diagram.
     @Test func aDiagramWithoutTheOthersDoesNotSayThatThereAreNone() async throws {
         let state = try await state(Server.hub(children: 1), of: "hub", on: .withUniqueName())
