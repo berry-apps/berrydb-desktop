@@ -43,6 +43,8 @@ public final class LoopbackHTTPStub: @unchecked Sendable {
     /// Answers the first request of each connection with `json` and drops the
     /// connection when the next one arrives on it, which is what a client
     /// sees when an idle connection is closed just as it sends.
+    /// The second request then ends on connection 2, where URLSession can
+    /// also send it at once when it has not put the first back in its pool.
     public static func droppingReusedConnections(answering json: String) throws -> LoopbackHTTPStub {
         try LoopbackHTTPStub { $0.turn == 1 ? .answer(json) : .close }
     }

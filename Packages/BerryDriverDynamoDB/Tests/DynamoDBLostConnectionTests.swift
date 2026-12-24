@@ -33,7 +33,7 @@ struct DynamoDBLostConnectionTests {
 
         try await run(#"SELECT * FROM "T""#, on: connection)
 
-        #expect(statements(server).map(\.connection) == [1, 2])
+        #expect(statements(server).last?.connection == 2)
     }
 
     /// An UPDATE can add to a number, and an INSERT that was carried out is

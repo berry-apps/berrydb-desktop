@@ -217,7 +217,12 @@ struct PostgresPlanWordingTests {
             == ["Alias", "Startup Cost", "Shared Hit Blocks", "Workers Launched", "Heap Fetches", "Disabled"])
     }
 
+    /// The table with `width` points for its columns, also where scroll bars
+    /// are always shown and take room of their own.
     private func table(_ outline: PlanOutline, width: CGFloat) throws -> (NSOutlineView, NSWindow) {
+        let scrollBar = NSScroller.preferredScrollerStyle == .legacy
+            ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+        let width = width + scrollBar
         let host = NSHostingView(rootView: PlanOutlineView(outline: outline, engineName: "PostgreSQL").frame(width: width, height: 300))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 300), styleMask: [], backing: .buffered, defer: true)
         window.contentView = host
