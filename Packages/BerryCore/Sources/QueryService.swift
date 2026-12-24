@@ -52,7 +52,7 @@ public enum QueryService {
         let effectiveSQL = applyAutoLimitIfNeeded(sql, dialect: session.dialect, driver: driver, limit: autoLimit)
         // Sent without a limit, the statement could return more rows than fit
         // in memory.
-        let needsRowCap = effectiveSQL == sql && statesNoRowCount(sql, driver: driver)
+        let needsRowCap = autoLimit != nil && effectiveSQL == sql && statesNoRowCount(sql, driver: driver)
         return instrumented(
             sql: effectiveSQL, session: session, rowCap: needsRowCap ? autoLimit : nil, recordHistory: recordHistory,
             dangerPreconfirmed: dangerPreconfirmed, tracksSessionState: runner == nil
@@ -257,7 +257,7 @@ public enum QueryService {
         // A quote that is left opens a literal this did not understand.
         guard !text.contains(where: { "'\"`".contains($0) }) else { return false }
         let everyWord = words(of: text)
-        let changes: Set<String> = ["INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"]
+        let changes: Set<String> = ["INSERT", "UPDATE", "DELETE", "MERGE"]
         if everyWord.first == "WITH", !changes.isDisjoint(with: everyWord) { return false }
 
         let outer = outerClauses(of: sql, driver: driver)
@@ -271,7 +271,7 @@ public enum QueryService {
             ])
             if !outer.contains("ORDER BY") {
                 // The server sorts these only by columns they return.
-                blockers.formUnion(["DISTINCT", "UNION", "EXCEPT", "INTERSECT"])
+                blockers.formUnion(["SELECT DISTINCT", "UNION", "EXCEPT", "INTERSECT"])
                 if clauses(of: text).contains("ORDER BY") { return false }
             }
         default:
@@ -280,10 +280,11 @@ public enum QueryService {
         return outer.isDisjoint(with: blockers)
     }
 
-    /// Whether `sql` is a query that does not say how many rows it wants.
+    /// Whether `sql` is a query that does not say how many rows it wants. The
+    /// server sends the one text of FOR JSON and FOR XML cut into rows.
     private static func statesNoRowCount(_ sql: String, driver: DriverID) -> Bool {
         guard let query = queryWithoutLimit(sql) else { return false }
-        return outerClauses(of: query, driver: driver).isDisjoint(with: ["TOP", "FETCH"])
+        return outerClauses(of: query, driver: driver).isDisjoint(with: ["TOP", "FETCH", "FOR JSON", "FOR XML"])
     }
 
     private static func outerClauses(of sql: String, driver: DriverID) -> Set<String> {

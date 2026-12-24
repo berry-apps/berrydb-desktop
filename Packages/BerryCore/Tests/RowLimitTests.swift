@@ -81,14 +81,18 @@ struct RowLimitTests {
     }
 
     @Test(arguments: [
-        ("SELECT * FROM t", false), ("SELECT a AS [top], t.[into] FROM t", false),
-        ("SELECT * FROM (SELECT TOP 5 * FROM t) q", false), ("SELECT COUNT(DISTINCT a) FROM t", false),
-        ("WITH x AS (SELECT * FROM t) SELECT * FROM x", false), ("SELECT DISTINCT a FROM t ORDER BY a", true),
-        ("SELECT a FROM t UNION SELECT a FROM u ORDER\nBY a", true),
+        "SELECT * FROM t", "SELECT a AS [top], t.[into] FROM t", "SELECT * FROM (SELECT TOP 5 * FROM t) q",
+        "SELECT COUNT(DISTINCT a) FROM t", "SELECT * FROM t WHERE a IS DISTINCT FROM b",
+        "WITH x AS (SELECT * FROM t) SELECT * FROM x",
+        "WITH x AS (SELECT REPLACE(a, 'x', 'y') AS a FROM t) SELECT * FROM x",
     ])
-    func sqlServerGetsALimit(_ sql: String, isSorted: Bool) {
-        let order = isSorted ? "" : " ORDER BY (SELECT NULL)"
-        #expect(limited(sql, .sqlserver) == sql + order + " OFFSET 0 ROWS FETCH NEXT 2 ROWS ONLY")
+    func sqlServerGetsALimit(_ sql: String) {
+        #expect(limited(sql, .sqlserver) == "\(sql) ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 2 ROWS ONLY")
+    }
+
+    @Test(arguments: ["SELECT DISTINCT a FROM t ORDER BY a", "SELECT a FROM t UNION SELECT a FROM u ORDER\nBY a"])
+    func sqlServerGetsALimitInTheOrderOfTheStatement(_ sql: String) {
+        #expect(limited(sql, .sqlserver) == "\(sql) OFFSET 0 ROWS FETCH NEXT 2 ROWS ONLY")
     }
 
     @Test(arguments: [
@@ -97,6 +101,7 @@ struct RowLimitTests {
         (.mysql, "SELECT * INTO OUTFILE 'x' FROM t"), (.mysql, "SELECT * FROM t FETCH FIRST 3 ROWS ONLY"),
         (.mysql, "WITH x AS (SELECT 1 AS a) UPDATE t SET a = 1 WHERE a IN (SELECT a FROM x)"),
         (.sqlite, "WITH x AS (SELECT 1 AS a) DELETE FROM t WHERE a IN (SELECT a FROM x)"),
+        (.sqlite, "WITH x AS (SELECT 1 AS a) REPLACE INTO t SELECT a FROM x"),
         (.postgres, "WITH x AS (UPDATE t SET a = 1 RETURNING *) SELECT * FROM x"),
         (.postgres, "SELECT * FROM t FETCH FIRST ROW ONLY"), (.postgres, "SELECT * INTO copy FROM t"),
         (.postgres, "SELECT 'open"),
@@ -110,7 +115,7 @@ struct RowLimitTests {
         (.mysql, "SELECT * FROM t FORCE INDEX FOR ORDER BY (PRIMARY)"),
         (.mysql, "SELECT 'it\\'s into' FROM t"), (.mysql, "SELECT `into` FROM t"),
         (.sqlite, "SELECT \"into\", 'fetch first' FROM t /* into */ WHERE a"),
-        (.sqlite, "WITH x AS (SELECT * FROM t) SELECT * FROM x"),
+        (.sqlite, "WITH x AS (SELECT REPLACE(a, 'x', 'y') AS a FROM t) SELECT * FROM x"),
     ])
     func theOtherEnginesGetALimit(_ driver: DriverID, _ sql: String) {
         #expect(limited(sql, driver) == sql + " LIMIT 2")
@@ -122,10 +127,11 @@ struct RowLimitTests {
     }
 
     /// Sent without a limit, a statement still shows no more rows than the
-    /// limit, unless it names a number itself.
+    /// limit, unless it names a number itself or its rows are the parts of one
+    /// text.
     @Test(arguments: [
         ("SELECT DISTINCT a FROM t", 2), ("SELECT * FROM t ORDER BY a OFFSET 1 ROWS", 2), ("SELECT TOP 5 * FROM t", 5),
-        ("EXEC list", 5),
+        ("EXEC list", 5), ("SELECT a FROM t FOR JSON PATH", 5), ("SELECT a FROM t ORDER BY a FOR XML AUTO", 5),
     ])
     func rowsPastTheLimitAreDropped(_ sql: String, _ count: Int) async throws {
         let rows: [[BerryValue]] = (0..<5).map { [.int($0)] }
@@ -176,6 +182,28 @@ struct SQLServerRowLimitTests {
             ("SELECT * FROM {t}", 0),
         ])
     }
+
+    /// The server sends about 2,000 characters in each row.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aLongJSONTextArrivesWhole(server: TestServer) async throws {
+        DriverRegistry.register(SQLServerDriver.self)
+        let manager = ConnectionManager()
+        let session = try await manager.open(config(.sqlserver, server))
+        var parts: [String] = []
+        do {
+            let sql = "SELECT REPLICATE('x', 8000) AS v FROM (VALUES (1), (2), (3)) n (i) FOR JSON PATH"
+            for try await event in QueryService.execute(sql, on: session, autoLimit: 2, recordHistory: false) {
+                guard case .rows(let batch) = event else { continue }
+                for case .text(let part)? in batch.map(\.first) { parts.append(part) }
+            }
+        } catch {
+            Issue.record(error)
+        }
+        await manager.close(session.id)
+        #expect(parts.count > 2)
+        let objects = try JSONDecoder().decode([[String: String]].self, from: Data(parts.joined().utf8))
+        #expect(objects.map { $0["v"]?.count } == [8000, 8000, 8000])
+    }
 }
 
 @Suite("Row limit on Postgres", .enabled(if: !TestServer.postgresFamily.isEmpty))
@@ -200,18 +228,19 @@ struct MySQLRowLimitTests {
     @Test(arguments: TestServer.mysqlFamily)
     func statementsRunAsMeant(server: TestServer) async throws {
         DriverRegistry.register(MySQLDriver.self)
-        let isMariaDB = server.label.contains("MARIADB")
-        try await check(config(.mysql, server), reads: [
+        var reads: [(sql: String, rows: Int)] = [
             ("SELECT * FROM {t}", 2), ("SELECT 'it\\'s into' FROM {t}", 2), ("SELECT * FROM {t} FOR UPDATE", 2),
             ("SELECT * FROM {t} LOCK IN SHARE MODE", 2), ("SELECT * FROM {t} UNION SELECT * FROM {t}", 2),
             ("SELECT * FROM {t} FORCE INDEX FOR ORDER BY (PRIMARY)", 2),
             ("SELECT a FROM {t} WHERE id = 1 INTO @v", 0),
-        ] + (isMariaDB ? [
-            ("SELECT * FROM {t} FETCH FIRST 3 ROWS ONLY", 3),
-        ] : [
-            ("SELECT * FROM {t} FOR SHARE", 2),
-            ("WITH x AS (SELECT 0 AS a) UPDATE {t} SET a = 0 WHERE (SELECT a FROM x) = 0", 0),
-            ("SELECT * FROM {t} WHERE a = 0 LIMIT 9", 5),
-        ]))
+        ]
+        if server.label.contains("MARIADB") {
+            reads.append(("SELECT * FROM {t} FETCH FIRST 3 ROWS ONLY", 3))
+        } else {
+            reads.append(("SELECT * FROM {t} FOR SHARE", 2))
+            reads.append(("WITH x AS (SELECT 0 AS a) UPDATE {t} SET a = 0 WHERE (SELECT a FROM x) = 0", 0))
+            reads.append(("SELECT * FROM {t} WHERE a = 0 LIMIT 9", 5))
+        }
+        try await check(config(.mysql, server), reads: reads)
     }
 }
