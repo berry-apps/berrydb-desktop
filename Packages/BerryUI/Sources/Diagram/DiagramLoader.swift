@@ -78,9 +78,9 @@ extension DiagramModel {
     fileprivate var unnamedParentCount: Int { relationships.count { !$0.constraint.isTargetKnown } }
 }
 
-/// Reads the diagram of a table or a schema. The state changes on the main actor; the
-/// reads and everything whose time grows with the number of keys do not run
-/// there.
+/// Reads the diagram of a table or a schema. The state changes on the main
+/// actor; the reads and everything whose time grows with the number of keys do
+/// not run there.
 @MainActor
 @Observable
 final class DiagramLoader {
