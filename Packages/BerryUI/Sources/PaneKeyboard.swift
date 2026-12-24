@@ -38,10 +38,11 @@ struct PaneKeyboard: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             observation = window?.observe(\.firstResponder) { [weak self] _, _ in
-                // Not in the middle of the change.
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, !isFocused, hasKeyboard else { return }
-                    focusedPane.wrappedValue = pane
+                // At once: a ⌘R may wait right behind the click, and a moment
+                // later the focus may have been given to another pane.
+                MainActor.assumeIsolated {
+                    guard let self, !self.isFocused, self.hasKeyboard else { return }
+                    self.focusedPane.wrappedValue = self.pane
                 }
             }
         }

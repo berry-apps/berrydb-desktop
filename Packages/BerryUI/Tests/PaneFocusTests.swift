@@ -41,7 +41,8 @@ struct PaneFocusTests {
             return views(type).first { ($0.convert($0.visibleRect, to: nil).midX > middle) == (index == 1) }
         }
 
-        func click(_ view: NSView, at point: CGPoint) throws {
+        /// - Parameter next: What waits behind the click when the app was busy.
+        func click(_ view: NSView, at point: CGPoint, next: @escaping @MainActor () -> Void = {}) throws {
             func event(_ type: NSEvent.EventType) throws -> NSEvent {
                 try #require(NSEvent.mouseEvent(
                     with: type, location: view.convert(point, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -59,6 +60,7 @@ struct PaneFocusTests {
                     // only a view that asks for it gets.
                     if view.acceptsFirstMouse(for: down) { window.sendEvent(down) } else { view.mouseDown(with: down) }
                     window.sendEvent(up)
+                    next()
                 }
             }
             for _ in 0..<5 { CFRunLoopRunInMode(.defaultMode, 0.05, false) }
@@ -74,11 +76,14 @@ struct PaneFocusTests {
             }
             for _ in 0..<400 where !isDrawn() { try await Task.sleep(for: .milliseconds(10)) }
             window.contentView?.layoutSubtreeIfNeeded()
-            let event = try #require(NSEvent.keyEvent(
+            sendCommandR(to: workspace.menuActions)
+        }
+
+        func sendCommandR(to menu: WorkspaceMenuActions) {
+            guard let event = NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber, context: nil,
                 characters: "r", charactersIgnoringModifiers: "r", isARepeat: false, keyCode: 15
-            ))
-            let menu = workspace.menuActions
+            ) else { return }
             if !window.performKeyEquivalent(with: event), menu.focusedTabIsQueryable { menu.runAll() }
         }
     }
@@ -169,6 +174,75 @@ struct PaneFocusTests {
         }
     }
 
+    /// The app was busy, and both were waiting for it: nothing is drawn in
+    /// between, and the menu is the one from before the click.
+    @Test func commandRRightBehindAClickDoesNotRunTheEditorBesideIt() async throws {
+        try await withPanes(.table("orders"), .editor) { desk in
+            let document = try editor(1, in: desk)
+            let text = try #require(desk.view(RunnableTextView.self, inPane: 1))
+            desk.window.makeFirstResponder(text)
+            try await wait("The editor's pane is focused") { desk.vm.focusedGroupID == desk.vm.groups[1].id }
+
+            let grid = try #require(desk.view(NSTableView.self, inPane: 0)), menu = desk.workspace.menuActions
+            var isSent = false
+            try desk.click(grid, at: CGPoint(x: 20, y: grid.rect(ofRow: 1).midY)) {
+                desk.sendCommandR(to: menu)
+                isSent = true
+            }
+            #expect(isSent)
+            #expect(document.results.isEmpty && !document.isRunning)
+        }
+    }
+
+    /// The keyboard is then in the field editor of the window, which is one
+    /// for all panes.
+    @Test func aCellInEditingFocusesItsPane() async throws {
+        try await withPanes(.table("orders"), .editor) { desk in
+            let document = try editor(1, in: desk)
+            let text = try #require(desk.view(RunnableTextView.self, inPane: 1))
+            desk.window.makeFirstResponder(text)
+            try await wait("The editor's pane is focused") { desk.vm.focusedGroupID == desk.vm.groups[1].id }
+
+            try await wait("A cell can be edited") { desk.view(EditableCellField.self, inPane: 0)?.isEditable == true }
+            let cell = try #require(desk.view(EditableCellField.self, inPane: 0))
+            desk.window.makeFirstResponder(cell)
+            try #require(cell.currentEditor() != nil)
+            try await wait("The table's pane is focused") { desk.vm.focusedGroupID == desk.vm.groups[0].id }
+            try await desk.pressCommandR()
+            #expect(document.results.isEmpty && !document.isRunning)
+        }
+    }
+
+    @Test func theGoToLineBoxLeavesTheKeyboardInTheOtherPane() async throws {
+        try await withPanes(.table("orders"), .editor) { desk in
+            let text = try #require(desk.view(RunnableTextView.self, inPane: 1))
+            desk.window.makeFirstResponder(text)
+            try await wait("The editor's pane is focused") { desk.vm.focusedGroupID == desk.vm.groups[1].id }
+            desk.workspace.menuActions.goToLine()
+            try await wait("The box has the keyboard") { desk.views(GoToLineBox.self).first?.field.currentEditor() != nil }
+            #expect(desk.vm.focusedGroupID == desk.vm.groups[1].id)
+
+            desk.vm.focusTab(desk.vm.tabs[0].id, inGroup: desk.vm.groups[0].id)
+            try await wait("The box is gone") { desk.views(GoToLineBox.self).isEmpty }
+            #expect(desk.window.firstResponder === desk.view(NSTableView.self, inPane: 0))
+            #expect(desk.vm.focusedGroupID == desk.vm.groups[0].id)
+        }
+    }
+
+    @Test func commandRReloadsTheTableLeftWhenTheEditorBesideItIsClosed() async throws {
+        try await withPanes(.table("orders"), .editor) { desk in
+            let table = try table(0, in: desk), id = desk.vm.tabs[1].id
+            let text = try #require(desk.view(RunnableTextView.self, inPane: 1))
+            desk.window.makeFirstResponder(text)
+            try await wait("The editor's pane is focused") { desk.vm.focusedGroupID == desk.vm.groups[1].id }
+            desk.vm.closeTab(id: id)
+            try await wait("The editor is gone") { desk.views(RunnableTextView.self).isEmpty }
+            #expect(desk.vm.groups.map(\.id) == [desk.vm.focusedGroupID])
+            try await desk.pressCommandR()
+            #expect(table.loadedFilter == "1 = 1")
+        }
+    }
+
     @Test func commandRReloadsTheTableThatWasClicked() async throws {
         try await withPanes(.table("orders"), .table("customers")) { desk in
             let left = try table(0, in: desk), right = try table(1, in: desk)
@@ -224,7 +298,14 @@ struct PaneFocusTests {
             desk.vm.focusTab(desk.vm.tabs[1].id, inGroup: desk.vm.groups[1].id)
             try await wait("The editor has the keyboard") { desk.window.firstResponder === text }
             try await desk.pressCommandR()
-            try await wait("The editor ran") { !document.results.isEmpty }
+            try await wait("The editor ran") { !document.results.isEmpty && !document.isRunning }
+
+            // Now there is a grid under the text.
+            desk.vm.focusTab(desk.vm.tabs[0].id, inGroup: desk.vm.groups[0].id)
+            try await wait("The grid has the keyboard again") { desk.window.firstResponder === desk.view(NSTableView.self, inPane: 0) }
+            #expect(desk.views(NSTableView.self).count == 2)
+            desk.vm.focusTab(desk.vm.tabs[1].id, inGroup: desk.vm.groups[1].id)
+            try await wait("The editor has the keyboard again") { desk.window.firstResponder === text }
         }
     }
 }
