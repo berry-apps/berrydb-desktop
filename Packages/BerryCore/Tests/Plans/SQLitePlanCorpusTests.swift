@@ -61,8 +61,11 @@ struct SQLitePlanCorpusTests {
     // MARK: Checks
 
     private func isProven(_ step: PlanStep) -> Bool {
-        (step.operation == .fullScan || step.operation == .fullIndexScan) && step.object?.kind != .derived
-            && (!step.mayStopEarly || step.repetition != nil)
+        guard step.object?.kind != .derived else { return false }
+        switch step.operation {
+        case .fullScan, .fullIndexScan: return !step.mayStopEarly || step.repetition != nil
+        default: return false
+        }
     }
 
     private func isStrong(_ finding: PlanSummary.Finding) -> Bool {

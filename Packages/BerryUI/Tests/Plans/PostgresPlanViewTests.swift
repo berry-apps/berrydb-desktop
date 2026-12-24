@@ -147,7 +147,7 @@ struct PostgresPlanViewTests {
         for (name, isMarked) in [("one-step", false), ("small-table", false), ("large-sort", true), ("step-turned-off", false)] {
             let (_, outline) = try await read(Self.document(name))
             #expect(outline.items.contains { $0.numbers?.isHeaviest == true } == isMarked, "\(name)")
-            #expect(outline.items.allSatisfy { $0.numbers?.rows.isEmpty == false }, "\(name)")
+            #expect(outline.items.allSatisfy { $0.numbers?.rows != "–" }, "\(name)")
         }
         let sort = try await read(Self.document("large-sort")).outline
         let heaviest = try #require(sort.items.first { $0.numbers?.isHeaviest == true })
@@ -314,6 +314,11 @@ struct PostgresPlanViewTests {
         #expect(title("SELECT $1", "Connection lost: reset by peer") == "No plan")
         #expect(title("SELECT 1", unbound) == "No plan")
         #expect(title("explain SELECT 1", "syntax error at or near \"explain\"").hasPrefix("This text already starts with EXPLAIN."))
+        for word in ["VACUUM", "SELCT"] {
+            #expect(title("\(word) a", "syntax error at or near \"\(word)\"").hasPrefix("Only statements such as SELECT"))
+        }
+        #expect(title("VACUUM", "Connection lost: reset by peer") == "No plan")
+        #expect(title("SELECT 1 FORM t", "syntax error at or near \"t\"") == "No plan")
     }
 
     /// A document as PostgreSQL 16 and 19 send it for `DO INSTEAD NOTHING`.

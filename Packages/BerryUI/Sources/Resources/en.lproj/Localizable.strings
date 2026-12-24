@@ -1486,6 +1486,7 @@
 "Show the whole condition" = "Show the whole condition";
 "up to %@" = "up to %@";
 "About the whole plan" = "About the whole plan";
+"Only statements such as SELECT, INSERT, UPDATE and DELETE have a plan." = "Only statements such as SELECT, INSERT, UPDATE and DELETE have a plan.";
 "This text already starts with EXPLAIN. Run it as it is, or take that part out." = "This text already starts with EXPLAIN. Run it as it is, or take that part out.";
 "A rule of the table replaces it with nothing, so running it does nothing." = "A rule of the table replaces it with nothing, so running it does nothing.";
 "≈ marks a share that the plan does not state exactly." = "≈ marks a share that the plan does not state exactly.";

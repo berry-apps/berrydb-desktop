@@ -189,8 +189,15 @@ struct PostgresPlanWordingTests {
         }
         // Without the compiling the step still has the larger part.
         #expect(try await read(compiling: #"0.3, "Total": 20"#).words.headline.contains(" Reading all of orders took "))
+        #expect(try await read(compiling: #"0.3, "Total": 30"#).words.headline.contains(" Reading all of orders took "))
         #expect(try await read(compiling: "0.3").words.headline.contains(" Reading all of orders took "))
         #expect(try await read(compiling: #"0.3, "Total": 4"#, step: 5).words.headline == "Took \(PlanNumberText.time(5.3)).")
+
+        // Three processes compile side by side.
+        let below = step("Seq Scan", cost: 8_000, rows: 5, outer + #", "Actual Rows": 5, "Actual Loops": 3, "Actual Total Time": 60, "# + orders)
+        let gather = step("Gather", cost: 9_000, rows: 5, #""Actual Rows": 15, "Actual Loops": 1, "Actual Total Time": 80"#, below)
+        let parallel = try await self.read(gather, #", "JIT": {"Timing": {"Total": 150}}, "Execution Time": 80"#).words
+        #expect(parallel.headline == "Took \(PlanNumberText.time(80)), about \(PlanNumberText.time(50)) of it to compile the statement (JIT).")
     }
 
     // MARK: The table and the details

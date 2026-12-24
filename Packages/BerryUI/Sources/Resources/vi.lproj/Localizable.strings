@@ -1486,6 +1486,7 @@
 "Show the whole condition" = "Hiện cả điều kiện";
 "up to %@" = "tối đa %@";
 "About the whole plan" = "Về cả kế hoạch";
+"Only statements such as SELECT, INSERT, UPDATE and DELETE have a plan." = "Chỉ những câu lệnh như SELECT, INSERT, UPDATE và DELETE mới có kế hoạch.";
 "This text already starts with EXPLAIN. Run it as it is, or take that part out." = "Câu lệnh này đã bắt đầu bằng EXPLAIN. Chạy như đang viết, hoặc bỏ phần đó đi.";
 "A rule of the table replaces it with nothing, so running it does nothing." = "Một rule của bảng bỏ câu lệnh này đi, nên chạy sẽ không làm gì.";
 "≈ marks a share that the plan does not state exactly." = "≈ là phần mà kế hoạch không nêu chính xác.";

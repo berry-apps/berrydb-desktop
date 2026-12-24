@@ -19,6 +19,8 @@ struct PlanResult {
     /// Whether the statement asks for a plan by itself, which cannot be
     /// planned again.
     let isExplain: Bool
+    /// Whether the statement begins like one that has a plan.
+    let canHavePlan: Bool
     /// Nil until the plan has arrived and was read.
     var reading: Reading?
 
@@ -39,6 +41,7 @@ struct PlanResult {
         self.missingRowLimit = missingRowLimit
         self.requestedAt = requestedAt
         isExplain = PlanReader.isExplain(statement, driver: session.config.driver)
+        canHavePlan = SQLExplain.opensPlannedStatement(statement, driver: session.config.driver)
         parameter = session.config.driver == .postgres ? PlanReader.parameter(in: statement) : nil
     }
 
@@ -49,6 +52,12 @@ struct PlanResult {
         let folded = message.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
         if let parameter, folded.contains("param") {
             return L("This statement has parameters such as \(parameter). Replace them with values to see its plan.")
+        }
+        // PostgreSQL 16 and 19 call `EXPLAIN VACUUM` a syntax error. A first
+        // word that is misspelled looks the same from here, so the title
+        // holds for both.
+        if !isExplain, !canHavePlan, folded.contains("syntax") {
+            return L("Only statements such as SELECT, INSERT, UPDATE and DELETE have a plan.")
         }
         return isExplain
             ? L("This text already starts with EXPLAIN. Run it as it is, or take that part out.") : L("No plan")

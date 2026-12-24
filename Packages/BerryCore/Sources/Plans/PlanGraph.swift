@@ -19,7 +19,8 @@ public struct PlanGraph: Sendable, Equatable {
     /// step.
     public var triggers: [PlanTrigger]
     /// Milliseconds in which all processes together compiled parts of the
-    /// statement. It is part of the time of the steps that waited for it.
+    /// statement. It is part of the time of the steps that waited for it
+    /// (observed on PostgreSQL 16 and 19).
     public var compileTime: Double?
 
     public init(
