@@ -49,17 +49,28 @@ public final class DataSourceResultBuffer {
                         self.stats = stats
                     }
                 }
+                // The stream of a cancelled task ends without an error, as a
+                // finished one does. `cancel` or the `consume` that replaced
+                // this read has already set the state; writing one here would
+                // show a stopped read as finished, or end the read that
+                // replaced it.
+                guard !Task.isCancelled else { return }
                 self?.state = .complete
             } catch let error as DataSourceError where isCancellation(error) {
+                guard !Task.isCancelled else { return }
                 self?.state = .cancelled
             } catch {
+                guard !Task.isCancelled else { return }
                 self?.state = .failed(error.localizedDescription)
             }
         }
     }
 
     public func cancel() {
-        task?.cancel()
+        // Without a stream the result waits for a write, and what becomes of
+        // that is not known yet.
+        guard let task else { return }
+        task.cancel()
         if state == .running { state = .cancelled }
     }
 

@@ -39,6 +39,10 @@ public final class QdrantQueryTabState: Identifiable {
     public var artifactID: UUID?
 
     private var lastSession: DataSourceSession?
+    /// How often `cancel` was called. A run compares it with the count at its
+    /// own start before each thing it sends: while a write is under way there
+    /// is no stream that `cancel` could end.
+    @ObservationIgnored private var stops = 0
 
     public init(id: UUID = UUID(), title: String, rawJSON: String = "", collection: String = "") {
         self.id = id
@@ -129,11 +133,16 @@ public final class QdrantQueryTabState: Identifiable {
                 onComplete?()
             }
         } else if let changes = query.changeSets {
+            let stops = self.stops
             Task { [weak self] in
                 guard let self else { return }
                 var succeeded = 0
                 var outcome: DataSourceWriteOutcome = .succeeded
                 for change in changes {
+                    guard stops == self.stops else {
+                        outcome = .cancelled
+                        break
+                    }
                     outcome = await applyWrite(change)
                     guard case .succeeded = outcome else { break }
                     succeeded += 1
@@ -157,6 +166,7 @@ public final class QdrantQueryTabState: Identifiable {
     }
 
     public func cancel() {
+        stops += 1
         lastSession?.connection.cancelCurrentQuery()
         buffer.cancel()
     }
