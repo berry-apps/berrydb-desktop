@@ -8,6 +8,9 @@ import SwiftUI
 /// swaps one representable without touching the rest of the editor UI.
 struct SQLEditorTextView: NSViewRepresentable {
     @Binding var text: String
+    /// The tabs of a pane share one view. When this changes, it shows another
+    /// tab, and what belongs to the last one must not reach this one.
+    var documentID: UUID?
     let onCursorMove: (Int) -> Void
  /// Reports the full selection so the Run action can honor it.
     var onSelectionChange: ((NSRange) -> Void)?
@@ -62,7 +65,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         scrollView.documentView = textView
         scrollView.hasVerticalScroller = true
         textView.string = text
-        context.coordinator.lastFormatID = formatRequestID
+        context.coordinator.takeOver(self)
         context.coordinator.lastTextLength = (text as NSString).length
         context.coordinator.highlight(textView)
         grabFocusIfNeeded(textView)
@@ -86,7 +89,10 @@ struct SQLEditorTextView: NSViewRepresentable {
             ))
             context.coordinator.lastTextLength = (text as NSString).length
             context.coordinator.highlight(textView)
+            // Its steps name places in the text that was replaced.
+            context.coordinator.undoManager.removeAllActions()
         }
+        if context.coordinator.documentID != documentID { context.coordinator.takeOver(self) }
         if context.coordinator.lastFormatID != formatRequestID {
             context.coordinator.lastFormatID = formatRequestID
             context.coordinator.performFormat()
@@ -147,8 +153,38 @@ struct SQLEditorTextView: NSViewRepresentable {
  /// auto-completion.
         var lastTextLength = 0
 
+        private(set) var documentID: UUID?
+        /// Its own, because the one of the window is shared with every other
+        /// editor and field.
+        let undoManager = UndoManager()
+
         init(_ parent: SQLEditorTextView) {
             self.parent = parent
+            super.init()
+            // With TextKit 2 a text view reports no undo and redo as a change.
+            for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(didUndoOrRedo), name: name, object: undoManager
+                )
+            }
+        }
+
+        @objc private func didUndoOrRedo(_ notification: Notification) {
+            textDidChange(notification)
+            // Nobody typed, so Return must not accept a suggestion.
+            popup.hide()
+        }
+
+        func undoManager(for view: NSTextView) -> UndoManager? { undoManager }
+
+        /// Shows the document of `view`, whose earlier requests are done.
+        func takeOver(_ view: SQLEditorTextView) {
+            documentID = view.documentID
+            lastFormatID = view.formatRequestID
+            lastCommentToggleID = view.commentToggleRequestID
+            undoManager.removeAllActions()
+            popup.hide()
+            reportSelection()
         }
 
  /// Pretty-print in place: the selection when one exists, else the
@@ -237,7 +273,9 @@ struct SQLEditorTextView: NSViewRepresentable {
             return CharacterSet.alphanumerics.contains(scalar)
         }
 
-        func textViewDidChangeSelection(_ notification: Notification) {
+        func textViewDidChangeSelection(_ notification: Notification) { reportSelection() }
+
+        private func reportSelection() {
             guard let textView else { return }
             parent.onCursorMove(textView.selectedRange().location)
             parent.onSelectionChange?(textView.selectedRange())
