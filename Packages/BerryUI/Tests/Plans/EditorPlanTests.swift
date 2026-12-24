@@ -106,8 +106,8 @@ struct EditorPlanTests {
             | Reads every row | customers | `SCAN c` |
 
             """)
-        #expect(result.buffer.originalPlan?.fileExtension == "csv")
-        #expect(result.buffer.originalPlan?.text.split(whereSeparator: \.isNewline) == ["id,parent,notused,detail", "2,0,0,SCAN c"])
+        #expect(result.buffer.originalPlan.fileExtension == "csv")
+        #expect(result.buffer.originalPlan.text.split(whereSeparator: \.isNewline) == ["id,parent,notused,detail", "2,0,0,SCAN c"])
     }
 
     @Test func readingEndsWithTheTaskThatWaitsForIt() async {

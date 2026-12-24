@@ -276,8 +276,8 @@ struct PostgresPlanViewTests {
     @Test func theDocumentOfTheServerIsSavedAsItCame() async throws {
         let document = "[\n  {\"Plan\": {\"Node Type\": \"Result\", \"Total Cost\": 1.10}}\n]"
         let buffer = await buffer(document)
-        #expect(buffer.originalPlan?.text == document)
-        #expect(buffer.originalPlan?.fileExtension == "json")
+        #expect(buffer.originalPlan.text == document)
+        #expect(buffer.originalPlan.fileExtension == "json")
     }
 
     // MARK: In the editor

@@ -26,8 +26,8 @@ struct PlanActions: View {
         }
         // Also for a plan that could not be read, which is the one to send
         // to somebody else.
-        if plan.reading != nil, let original = buffer.originalPlan {
-            action(L("Save Original…"), systemImage: "square.and.arrow.down") { Self.save(original) }
+        if plan.reading != nil, buffer.rowCount > 0 {
+            action(L("Save Original…"), systemImage: "square.and.arrow.down") { save() }
             Divider().frame(height: 14)
         }
     }
@@ -39,7 +39,8 @@ struct PlanActions: View {
             .accessibilityLabel(title)
     }
 
-    private static func save(_ original: (text: String, fileExtension: String)) {
+    private func save() {
+        let original = buffer.originalPlan
         guard let url = ExportPanel.chooseFile(named: "plan", fileExtension: original.fileExtension) else { return }
         do {
             try Data(original.text.utf8).write(to: url, options: .atomic)
@@ -57,10 +58,9 @@ extension ResultBuffer {
     }
 
     /// The plan as the server sent it: its document, or its rows on an engine
-    /// that has no file format for a plan. Nil when it sent none.
-    var originalPlan: (text: String, fileExtension: String)? {
+    /// that has no file format for a plan.
+    var originalPlan: (text: String, fileExtension: String) {
         if let planDocument { return (planDocument, "json") }
-        guard !rows.isEmpty else { return nil }
         return (ClipboardFormatter.csv(columns: columns, rows: rows, formulaProtection: false), "csv")
     }
 }
