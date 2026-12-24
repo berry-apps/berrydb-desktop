@@ -3,7 +3,7 @@ Table "(no name)" {
   "root id" "" [not null]
 
   indexes {
-    ("(no name)", "root id") [unique, name: '']
+    ("(no name)", "root id") [unique]
   }
 }
 

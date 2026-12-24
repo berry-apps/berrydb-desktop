@@ -17,7 +17,9 @@ public struct TextLoss: Sendable, Equatable {
         // Keys that are not in the text as relationships.
         case parentNotKnown
         case parentNotOnDiagram
-        /// DBML refers to columns, and the key's are not all known.
+        /// The columns that the key refers to are not all known. Mermaid has
+        /// the relationship without them, and DBML, which relates columns,
+        /// has none.
         case keyColumnsNotKnown
         /// DBML takes one relationship between the same columns, and none
         /// from a column to itself.

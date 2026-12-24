@@ -100,13 +100,14 @@ public enum MermaidWriter {
     }
 
     /// The key's columns, those it refers to where they are not the parent's
-    /// primary key, and what the ends do not show.
+    /// primary key as the drawing lists it, from top to bottom, and what the
+    /// ends do not show.
     private static func label(of key: TextContent.Key, parent: TextContent.Table) -> String {
         let pairs = key.constraint.pairs
         var label = TextContent.list(pairs.map(\.column))
         if pairs.count > 1, let name = key.constraint.name { label = name + " " + label }
         let referenced = pairs.compactMap(\.referencedColumn)
-        if referenced.count == pairs.count, referenced.map(\.spelledOut) != parent.primaryKey.map(\.spelledOut) {
+        if referenced.count == pairs.count, referenced.map(\.spelledOut) != parent.listedPrimaryKey.map(\.spelledOut) {
             label += " → " + TextContent.list(referenced)
         }
         let remarks = [
@@ -140,6 +141,7 @@ public enum MermaidWriter {
     }
 
     private static func addLosses(of key: TextContent.Key, to losses: inout TextLosses) {
+        if key.constraint.pairs.contains(where: { $0.referencedColumn == nil }) { losses.add(.keyColumnsNotKnown, key.name) }
         if key.constraint.name != nil, key.constraint.pairs.count == 1 { losses.add(.keyNames, key.name) }
         let actions = [key.constraint.onDelete, key.constraint.onUpdate].compactMap { $0 }
         if actions.contains(where: { $0 != .noAction }) { losses.add(.actions, key.name) }
@@ -182,7 +184,7 @@ enum MermaidText {
         var result = String.UnicodeScalarView()
         for scalar in name.unicodeScalars {
             if scalar.properties.generalCategory == .control {
-                result.append(contentsOf: String(scalar).spelledOut.unicodeScalars)
+                result.append(contentsOf: "\\u{\(String(scalar.value, radix: 16))}".unicodeScalars)
             } else {
                 result.append(scalar)
             }
@@ -218,17 +220,20 @@ enum MermaidText {
         // `numeric(10,2)` is read as `numeric` in every version, and
         // `character varying(20)` as `character_varying(20)`.
         let spaced = type.replacing(" ", with: "_")
-        if isAttributeWord(spaced) { return (spaced, nil) }
+        if isAttributeWord(spaced) { return (spaced, isEmphasis(spaced) ? type : nil) }
         let base = type.prefix { $0 != "(" }
         return (attributeWord(from: base.isEmpty ? type[...] : base), type)
     }
 
     static func columnWord(_ name: String) -> (word: String, original: String?) {
-        // Drawn as emphasis, without the underscores: `__v__` by version 11,
-        // `_loaded_at` by version 13.
-        let isEmphasis = name.hasPrefix("_") && name.dropFirst().contains("_")
-        if isAttributeWord(name) { return (name, isEmphasis ? name : nil) }
+        if isAttributeWord(name) { return (name, isEmphasis(name) ? name : nil) }
         return (attributeWord(from: name[...]), visible(name))
+    }
+
+    /// Drawn as emphasis, without the underscores: `__v__` by version 11,
+    /// `_loaded_at` by version 13.
+    private static func isEmphasis(_ word: String) -> Bool {
+        word.hasPrefix("_") && word.dropFirst().contains("_")
     }
 
     /// Letters outside ASCII are read from 11.12 on, those of the basic

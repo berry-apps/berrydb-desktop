@@ -74,6 +74,30 @@ struct TextWriterTests {
         for write in Self.writers { #expect(subjects(.parentNotKnown, of: write(model, .all)) == ["app.children.hidden"]) }
     }
 
+    /// The keys of a table do not say which one is primary, and a server
+    /// lists them by the names of their indexes.
+    @Test func anotherKeyOverThePrimaryKeysColumnsIsAKeyOfItsOwn() {
+        let columns = ["a", "b"].map {
+            DiagramColumn(name: $0, type: "int", isNullable: false, isPrimaryKey: true, isForeignKey: false)
+        }
+        let keys = [
+            UniqueKey(name: "turned", columns: ["b", "a"]), UniqueKey(name: "t_pkey", columns: ["a", "b"]),
+            UniqueKey(name: "", columns: ["a"]), UniqueKey(name: nil, columns: ["a"]),
+        ]
+        func model(_ keys: [UniqueKey]) -> DiagramModel {
+            let ref = TableRef(name: "t")
+            return DiagramModel(
+                tables: [DiagramTable(id: DiagramNodeID(ref), ref: ref, columns: columns, uniqueKeys: keys, state: .loaded)],
+                relationships: []
+            )
+        }
+        for write in Self.writers { #expect(write(model(keys), .all) == write(model(keys.reversed()), .all)) }
+        #expect(lines(DBMLWriter.text(of: model(keys), detail: .all), with: "(") == [
+            #"("a", "b") [pk]"#, #"("b", "a") [unique, name: 'turned']"#,
+        ])
+        #expect(subjects(.uniqueKeys, of: MermaidWriter.text(of: model(keys), detail: .all)) == ["t.(b, a)"])
+    }
+
     /// SQLite says that the column of an `INTEGER PRIMARY KEY` may be null.
     @Test func aRowIDIsNotSaidToBeNull() {
         func column(_ name: String, _ type: String, isPrimaryKey: Bool) -> ColumnInfo {
@@ -180,6 +204,7 @@ struct MermaidWriterTests {
             TextLoss(kind: .uniqueKeysNotRead, subjects: ["children"]),
             TextLoss(kind: .parentNotKnown, subjects: ["children.hidden"]),
             TextLoss(kind: .parentNotOnDiagram, subjects: ["children.elsewhere"]),
+            TextLoss(kind: .keyColumnsNotKnown, subjects: ["children.vague"]),
             TextLoss(kind: .notEnforced, subjects: ["children.off"]),
             TextLoss(kind: .notValidated, subjects: ["children.unchecked"]),
             TextLoss(kind: .enforcementNotKnown, subjects: ["children.unknown"]),
@@ -192,6 +217,36 @@ struct MermaidWriterTests {
         ])
     }
 
+    /// The drawing marks the columns of the primary key and not their order
+    /// in it, so a reader pairs the columns from top to bottom.
+    @Test func columnsThatAKeyPairsInAnotherOrderThanTheTableListsAreInTheLabel() {
+        func label(_ parentColumns: [String]) -> [String] {
+            let sample = DiagramSample("order", details: [
+                TableDetail(
+                    ref: TableRef(name: "p"),
+                    columns: ["a", "b"].map {
+                        ColumnInfo(name: $0, declaredType: "int", isNullable: false, defaultValue: nil, isPrimaryKey: true)
+                    },
+                    indexes: [], foreignKeys: [], uniqueKeys: [UniqueKey(name: nil, columns: ["b", "a"])]
+                ),
+                TableDetail(
+                    ref: TableRef(name: "c"),
+                    columns: ["x", "y"].map {
+                        ColumnInfo(name: $0, declaredType: "int", isNullable: false, defaultValue: nil, isPrimaryKey: false)
+                    },
+                    indexes: [], foreignKeys: [], uniqueKeys: []
+                ),
+            ], constraints: [ForeignKeyConstraint(
+                source: TableRef(name: "c"), target: TableRef(name: "p"), ordinal: 0,
+                pairs: zip(["x", "y"], parentColumns).map { .init(column: $0, referencedColumn: $1) },
+                isEnforced: true, isValidated: true
+            )])
+            return lines(MermaidWriter.text(of: sample.model, detail: .all), with: "--")
+        }
+        #expect(label(["b", "a"]) == [#"p ||--o{ c : "(x, y) → (b, a)""#])
+        #expect(label(["a", "b"]) == [#"p ||--o{ c : "(x, y)""#])
+    }
+
     @Test func aTypeOrColumnThatIsNoWordHasTheOriginalInItsComment() {
         #expect(MermaidText.typeWord("numeric(10,2)") == ("numeric", "numeric(10,2)"))
         #expect(MermaidText.typeWord("double precision") == ("double_precision", nil))
@@ -199,6 +254,7 @@ struct MermaidWriterTests {
         #expect(MermaidText.typeWord("int[]") == ("int[]", nil))
         #expect(MermaidText.typeWord("enum('a','b')") == ("enum", "enum('a','b')"))
         #expect(MermaidText.typeWord("") == ("untyped", nil))
+        #expect(MermaidText.typeWord("_a_b_") == ("_a_b_", "_a_b_"))
         #expect(MermaidText.columnWord("first name") == ("first_name", "first name"))
         #expect(MermaidText.columnWord("2fa") == ("_2fa", "2fa"))
         #expect(MermaidText.columnWord("PK") == ("_PK", "PK"))
@@ -221,6 +277,7 @@ struct MermaidWriterTests {
         #expect(MermaidText.entity("wind_direction") == #""wind_direction""#)
         #expect(MermaidText.entity(" ") == ##""#32;""##)
         #expect(MermaidText.entity("") == #""(no name)""#)
+        #expect(MermaidText.entity("a\u{7F}\u{85}") == ##""a#92;u#123;7f#125;#92;u#123;85#125;""##)
     }
 
     /// Nothing from the database can end the quoted text, start a directive
@@ -328,6 +385,37 @@ struct DBMLWriterTests {
         let text = DBMLWriter.text(of: DiagramSample.sameKeys.model, detail: .all)
         #expect(lines(text, with: "Ref").map { $0.prefix { $0 != ":" } } == ["Ref \"one\"", "Ref \"pair\""])
         #expect(subjects(.repeatedKeys, of: text) == ["a.id", "a.id", "a.(y, x)", "b.id"])
+    }
+
+    /// The parser refuses a file with two columns of one name in a table.
+    @Test func aColumnWithoutANameHasOneOfItsOwn() {
+        let ref = TableRef(name: "t")
+        let columns = ["(no name)", ""].map {
+            ColumnInfo(name: $0, declaredType: "int", isNullable: false, defaultValue: nil, isPrimaryKey: false)
+        }
+        let detail = TableDetail(
+            ref: ref, columns: columns, indexes: [], foreignKeys: [],
+            uniqueKeys: [UniqueKey(name: nil, columns: ["", "(no name)"])]
+        )
+        let key = ForeignKeyConstraint(
+            source: ref, target: ref, ordinal: 0, pairs: [.init(column: "", referencedColumn: "(no name)")],
+            isEnforced: true, isValidated: true
+        )
+        let text = DBMLWriter.text(of: DiagramModel(details: [detail], constraints: [key]), detail: .all)
+        #expect(text.text == """
+            Table "t" {
+              "(no name)" int [not null]
+              "(no name) (2)" int [not null]
+
+              indexes {
+                ("(no name) (2)", "(no name)") [unique]
+              }
+            }
+
+            Ref: "t"."(no name)" <? "t"."(no name) (2)"
+
+            """)
+        #expect(subjects(.names, of: text) == ["t."])
     }
 
     @Test func oneToOneHasTheKeyOnTheRight() {

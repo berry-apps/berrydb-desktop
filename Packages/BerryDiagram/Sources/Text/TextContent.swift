@@ -13,7 +13,10 @@ struct TextContent {
         let columns: [DiagramColumn]
         /// In the key's own order where a unique key gives it.
         let primaryKey: [String]
-        /// Without the primary key.
+        /// In the order of `columns`, which can be another one.
+        let listedPrimaryKey: [String]
+        /// Without the primary key. Another key over the same columns is one
+        /// of them.
         let uniqueKeys: [UniqueKey]
     }
 
@@ -135,6 +138,7 @@ extension TextContent.Table {
         self.table = table
         self.name = name
         let marked = table.columns.filter(\.isPrimaryKey).map(\.name)
+        listedPrimaryKey = marked
         // The columns that take part in a key are those of a card.
         columns = table.columns.map { column in
             // SQLite reports this column as one that may be null, and never
@@ -150,21 +154,28 @@ extension TextContent.Table {
             case .all: true
             }
         }
-        let markedNames = Set(marked.map(\.spelledOut))
-        func isPrimaryKey(_ key: UniqueKey) -> Bool {
-            key.columns.count == marked.count && Set(key.columns.map(\.spelledOut)) == markedNames
-        }
-        let unique = (table.uniqueKeys ?? []).filter { !$0.columns.isEmpty }
-        primaryKey = unique.first(where: isPrimaryKey)?.columns ?? marked
-
-        // One that has a column the text does not list cannot be written.
-        let listed = Set(columns.map(\.name.spelledOut))
+        let markedNames = marked.map(\.spelledOut)
         func order(_ key: UniqueKey) -> String {
             (key.columns.map(\.spelledOut) + ["", key.name?.spelledOut ?? ""]).joined(separator: "\u{1}")
         }
+        // SQLite takes an empty name for an index, which says no more than none.
+        let unique = (table.uniqueKeys ?? []).filter { !$0.columns.isEmpty }
+            .map { key in key.name == "" ? UniqueKey(name: nil, columns: key.columns) : key }
+            .map { (key: $0, order: order($0)) }
+            .sorted { $0.order.isOrderedBefore($1.order) }
+        // Nothing says which of the keys is the primary one, and a server can
+        // list them by name. Of several over its columns, the one in the
+        // order of the table is the likeliest.
+        let candidates = unique.filter { $0.key.columns.map(\.spelledOut).sorted() == markedNames.sorted() }
+        let primary = candidates.first { $0.key.columns.map(\.spelledOut) == markedNames } ?? candidates.first
+        primaryKey = primary?.key.columns ?? marked
+
+        // One that has a column the text does not list cannot be written.
+        let listed = Set(columns.map(\.name.spelledOut))
+        var written: Set<String> = primary.map { [$0.order] } ?? []
         uniqueKeys = unique
-            .filter { !isPrimaryKey($0) && listed.isSuperset(of: $0.columns.map(\.spelledOut)) }
-            .sorted { order($0).isOrderedBefore(order($1)) }
+            .filter { listed.isSuperset(of: $0.key.columns.map(\.spelledOut)) && written.insert($0.order).inserted }
+            .map(\.key)
     }
 }
 

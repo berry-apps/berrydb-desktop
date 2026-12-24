@@ -26,26 +26,51 @@ public enum DBMLWriter {
             return [ref.database, name].compactMap { $0 }.map(quoted).joined(separator: ".")
         }
 
+        let columns = content.tables.map(ColumnNames.init)
+
         var blocks: [String] = []
         if content.keys.contains(where: { $0.parent != nil && $0.hasUnknownEnforcement }) {
             blocks.append("// Keys as declared. Whether every row follows them is not known.")
         }
-        for (table, name) in zip(content.tables, names) {
+        for (index, table) in content.tables.enumerated() {
+            let name = names[index]
             if table.columns.isEmpty {
                 losses.add(.tablesWithoutColumns, table.name)
                 blocks.append("// Table \(name) is left out: it has no columns here.")
             } else {
-                blocks.append(self.table(table, name: name, losses: &losses))
+                blocks.append(self.table(table, name: name, columns: columns[index], losses: &losses))
             }
         }
         var written: Set<Set<String>> = []
         for key in content.keys {
-            blocks.append(ref(key, in: content, names: names, written: &written, losses: &losses))
+            blocks.append(ref(key, names: names, columns: columns, written: &written, losses: &losses))
         }
         return DiagramText(text: blocks.map { $0 + "\n" }.joined(separator: "\n"), losses: losses.list)
     }
 
-    private static func table(_ table: TextContent.Table, name: String, losses: inout TextLosses) -> String {
+    /// The columns that the text lists for a table, by their spelled-out
+    /// names. The parser takes neither an empty name nor one name twice.
+    private struct ColumnNames {
+        private var written: [String: String] = [:]
+
+        init(_ table: TextContent.Table) {
+            // The others keep their names, wherever the empty one is.
+            var distinct = DistinctNames()
+            for column in table.columns where !column.name.isEmpty { written[column.name.spelledOut] = distinct.distinct(column.name) }
+            for column in table.columns where column.name.isEmpty { written[""] = distinct.distinct(visible("")) }
+        }
+
+        func contains(_ names: [String]) -> Bool { names.allSatisfy { written[$0.spelledOut] != nil } }
+
+        /// `"a"`, or `("a", "b")`.
+        func list(_ names: [String]) -> String {
+            TextContent.list(names.map { quoted(written[$0.spelledOut] ?? visible($0)) })
+        }
+    }
+
+    private static func table(
+        _ table: TextContent.Table, name: String, columns: ColumnNames, losses: inout TextLosses
+    ) -> String {
         var lines = ["Table \(name) {"]
         let singleUnique = Set(table.uniqueKeys.filter { $0.columns.count == 1 && $0.name == nil }.map { $0.columns[0].spelledOut })
         for column in table.columns {
@@ -55,13 +80,13 @@ public enum DBMLWriter {
             // A column without either is one that may be null.
             if !column.isNullable { settings.append("not null") }
             if column.name.isEmpty { losses.add(.names, table.name + ".") }
-            lines.append("  \(quoted(visible(column.name))) \(type(column.type))" + list(settings))
+            lines.append("  \(columns.list([column.name])) \(type(column.type))" + list(settings))
         }
 
         var indexes: [String] = []
-        if table.primaryKey.count > 1 { indexes.append(columns(table.primaryKey) + " [pk]") }
+        if table.primaryKey.count > 1 { indexes.append(columns.list(table.primaryKey) + " [pk]") }
         for key in table.uniqueKeys where key.columns.count > 1 || key.name != nil {
-            indexes.append(columns(key.columns) + list(["unique"] + (key.name.map { ["name: " + string($0)] } ?? [])))
+            indexes.append(columns.list(key.columns) + list(["unique"] + (key.name.map { ["name: " + string($0)] } ?? [])))
         }
         if !indexes.isEmpty { lines += ["", "  indexes {"] + indexes.map { "    " + $0 } + ["  }"] }
         return (lines + ["}"]).joined(separator: "\n")
@@ -77,11 +102,12 @@ public enum DBMLWriter {
     /// brought it
     /// (https://github.com/holistics/dbml/blob/v13.1.1/packages/dbml-parse/src/core/types/relation.ts).
     private static func ref(
-        _ key: TextContent.Key, in content: TextContent, names: [String], written: inout Set<Set<String>>,
+        _ key: TextContent.Key, names: [String], columns: [ColumnNames], written: inout Set<Set<String>>,
         losses: inout TextLosses
     ) -> String {
         let constraint = key.constraint
-        let child = names[key.child] + "." + columns(constraint.pairs.map(\.column))
+        let childColumns = constraint.pairs.map(\.column)
+        let child = names[key.child] + "." + columns[key.child].list(childColumns)
         func comment(_ kind: TextLoss.Kind, _ words: String) -> String {
             losses.add(kind, key.name)
             return "// \(child) \(words)"
@@ -90,8 +116,10 @@ public enum DBMLWriter {
         guard key.hasNamedParent else { return comment(.parentNotKnown, "refers to a table that is not known.") }
         let referenced = constraint.pairs.compactMap(\.referencedColumn)
         let target = [constraint.target.database, constraint.target.name].compactMap { $0 }.map(quoted).joined(separator: ".")
-        let parent = (key.parent.map { names[$0] } ?? target)
-            + (referenced.count == constraint.pairs.count && !referenced.isEmpty ? "." + columns(referenced) : "")
+        var parent = key.parent.map { names[$0] } ?? target
+        if referenced.count == constraint.pairs.count, !referenced.isEmpty {
+            parent += "." + (key.parent.map { columns[$0].list(referenced) } ?? TextContent.list(referenced.map { quoted(visible($0)) }))
+        }
         guard let parentIndex = key.parent else {
             return comment(.parentNotOnDiagram, "refers to \(parent), which is not in this file.")
         }
@@ -100,11 +128,8 @@ public enum DBMLWriter {
             return "// \(child) refers to \(parent) by period, which can be several rows."
         }
 
-        let childColumns = Set(content.tables[key.child].columns.map(\.name.spelledOut))
-        let parentColumns = Set(content.tables[parentIndex].columns.map(\.name.spelledOut))
         guard !referenced.isEmpty, referenced.count == constraint.pairs.count,
-              childColumns.isSuperset(of: constraint.pairs.map(\.column.spelledOut)),
-              parentColumns.isSuperset(of: referenced.map(\.spelledOut)) else {
+              columns[key.child].contains(childColumns), columns[parentIndex].contains(referenced) else {
             return comment(.keyColumnsNotKnown, "refers to \(parent), whose columns are not all known.")
         }
         // The parser compares the two sides in either direction and the
@@ -112,7 +137,7 @@ public enum DBMLWriter {
         func side(_ table: Int, _ columns: [String]) -> String {
             "\(table)\u{1}" + columns.map(\.spelledOut).sorted().joined(separator: "\u{1}")
         }
-        let sides: Set = [side(key.child, constraint.pairs.map(\.column)), side(parentIndex, referenced)]
+        let sides: Set = [side(key.child, childColumns), side(parentIndex, referenced)]
         guard sides.count == 2, written.insert(sides).inserted else {
             return comment(.repeatedKeys, sides.count == 2 ? "refers to \(parent) once more." : "refers to itself.")
         }
@@ -142,11 +167,6 @@ public enum DBMLWriter {
         }
         if !notes.isEmpty { settings.append("note: " + string(notes.joined(separator: " "))) }
         return settings
-    }
-
-    /// `"a"`, or `("a", "b")`.
-    private static func columns(_ names: [String]) -> String {
-        TextContent.list(names.map { quoted(visible($0)) })
     }
 
     private static func list(_ settings: [String]) -> String {
