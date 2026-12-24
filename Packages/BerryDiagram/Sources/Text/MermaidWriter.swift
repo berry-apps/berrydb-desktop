@@ -228,10 +228,10 @@ enum MermaidText {
         return (attributeWord(from: name[...]), visible(name))
     }
 
-    /// Drawn as emphasis, without the underscores: `__v__` by version 11,
-    /// `_loaded_at` by version 13.
+    /// Drawn as emphasis, without the underscores: `__v__` and `a-__v__` by
+    /// version 11, `_loaded_at` by version 13.
     private static func isEmphasis(_ word: String) -> Bool {
-        word.hasPrefix("_") && word.dropFirst().contains("_")
+        word.split { "-()[]".contains($0) }.drop { !$0.hasPrefix("_") }.joined().dropFirst().contains("_")
     }
 
     /// Letters outside ASCII are read from 11.12 on, those of the basic

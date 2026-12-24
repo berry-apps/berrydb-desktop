@@ -262,6 +262,8 @@ struct MermaidWriterTests {
         #expect(MermaidText.columnWord("__v__") == ("__v__", "__v__"))
         #expect(MermaidText.columnWord("_loaded_at") == ("_loaded_at", "_loaded_at"))
         #expect(MermaidText.columnWord("_id") == ("_id", nil))
+        #expect(MermaidText.columnWord("a-__b__") == ("a-__b__", "a-__b__"))
+        #expect(MermaidText.columnWord("a_b-c_d") == ("a_b-c_d", nil))
         #expect(MermaidText.columnWord("mã_đơn") == ("mã_đơn", nil))
         #expect(MermaidText.columnWord("price ($)") == ("price_", "price ($)"))
     }
