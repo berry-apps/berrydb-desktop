@@ -3,9 +3,6 @@ import Foundation
 
 /// Reads what `EXPLAIN (FORMAT JSON)` of PostgreSQL answers.
 enum PostgresPlanReader {
-    /// A longer document is shown as the server sent it.
-    static let sizeLimit = 32 * 1_024 * 1_024
-
     static func read(_ plan: RawPlan) -> PlanReading {
         do {
             let graph = try graph(of: plan)
@@ -18,23 +15,7 @@ enum PostgresPlanReader {
     /// Without a step when the statement has no plan, such as a statement
     /// that a rule replaced by nothing.
     static func graph(of plan: RawPlan) throws(PlanReadFailure) -> PlanGraph {
-        let text: String
-        switch plan.rows.first?.first {
-        case .json(let value), .text(let value): text = value
-        default: throw .missing(plan.columns.first?.name ?? "QUERY PLAN")
-        }
-        guard text.utf8.count <= sizeLimit else { throw .tooLarge }
-        let json: OrderedJSON
-        do {
-            json = try OrderedJSON(text)
-        } catch {
-            switch error {
-            case .tooDeep, .tooManyParts: throw .tooLarge
-            case .cancelled: throw .cancelled
-            case .notWellFormed: throw .notWellFormed
-            }
-        }
-        var tree = try PostgresPlanTree(json)
+        var tree = try PostgresPlanTree(OrderedJSON(plan))
         try PlanReadFailure.checkCancellation()
         tree.markReadsThatMayStopEarly()
         try PlanReadFailure.checkCancellation()
@@ -81,7 +62,7 @@ struct PostgresPlanTree {
                     plan = member
                     continue
                 }
-                attributes.append(Self.attribute(member, of: json))
+                attributes.append(json.attribute(member))
                 if name == "Triggers" { readTriggers(member, of: json) }
                 if name == "JIT", let timing = json.member("Timing", of: member),
                    let time = json.member("Total", of: timing).flatMap({ Double(json.text(of: $0)) }) {
@@ -128,11 +109,11 @@ struct PostgresPlanTree {
                     guard json.parts[member].kind == .array else { throw .missing("Plans") }
                     below = Array(json.children(of: member))
                 } else {
-                    attributes.append(Self.attribute(member, of: json))
+                    attributes.append(json.attribute(member))
                 }
             }
             let id = steps.count
-            let values = PostgresStepValues(attributes)
+            let values = PlanStepValues(attributes)
             guard let type = values["Node Type"] else { throw .missing("Node Type") }
             steps.append(values.step(
                 id: id, parent: parent, depth: parent.map { steps[$0].depth + 1 } ?? 0, type: type,
@@ -145,34 +126,11 @@ struct PostgresPlanTree {
         }
     }
 
-    private static func attribute(_ part: Int, of json: OrderedJSON) -> PlanAttribute {
-        let isList = json.parts[part].kind == .array
-        let elements = isList ? Array(json.children(of: part)) : [part]
-        let isPlain = elements.allSatisfy { json.parts[$0].kind != .array && json.parts[$0].kind != .object }
-        return PlanAttribute(
-            name: json.parts[part].name ?? "",
-            values: isPlain ? elements.map { json.text(of: $0) } : [json.source(of: part)]
-        )
-    }
-
     mutating func updateStep(_ id: Int, _ change: (inout PlanStep) -> Void) { change(&steps[id]) }
 }
 
-/// The attributes of a step by name.
-private struct PostgresStepValues {
-    private var values: [String: String] = [:]
-
-    init(_ attributes: [PlanAttribute]) {
-        for attribute in attributes where attribute.values.count == 1 { values[attribute.name] = attribute.values[0] }
-    }
-
-    subscript(name: String) -> String? { values[name] }
-
-    private func number(_ name: String) -> Double? {
-        values[name].flatMap(Double.init).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
-    }
-
-    func step(
+extension PlanStepValues {
+    fileprivate func step(
         id: Int, parent: Int?, depth: Int, type: String, attributes: [PlanAttribute], hasStepsBelow: Bool
     ) -> PlanStep {
         PlanStep(
@@ -297,7 +255,7 @@ extension PostgresPlanTree {
         for id in steps.indices {
             guard let estimate = steps[id].estimate, estimate.runs == nil, steps[id].measured == nil,
                   steps[id].object != nil, nodes[id].children.isEmpty,
-                  weights.shares[id] * weights.total > 1.5 * estimate.cost else { continue }
+                  weights.shares[id] * weights.total > 1.5 * estimate.statedCost else { continue }
             updateStep(id) { $0.repetition = .manyTimes }
         }
     }

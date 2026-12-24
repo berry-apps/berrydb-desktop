@@ -28,7 +28,7 @@ struct PlanStepNumbers: Equatable {
         }
         switch basis {
         case .time: amount = step.measured?.time.map { PlanNumberText.time($0) } ?? Self.unknown
-        case .cost: amount = step.estimate.map { PlanNumberText.cost($0.cost) } ?? Self.unknown
+        case .cost: amount = step.estimate?.cost.map { PlanNumberText.cost($0) } ?? Self.unknown
         }
     }
 

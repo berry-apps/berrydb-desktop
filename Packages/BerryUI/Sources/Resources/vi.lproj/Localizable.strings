@@ -1412,6 +1412,13 @@
 "A temporary table or view has the same name: %@." = "Có bảng hoặc view tạm trùng tên: %@.";
 "Finds the smallest or largest value in %@." = "Tìm giá trị nhỏ nhất hoặc lớn nhất trong %@.";
 "This plan has a step BerryDB does not know: %@" = "Kế hoạch này có một bước BerryDB không nhận ra: %@";
+"The table has about %@ rows, by the server's estimate." = "Theo ước tính của máy chủ, bảng có khoảng %@ dòng.";
+"That is about %@ rows if it goes on to the end." = "Nếu đọc đến hết thì khoảng %@ dòng.";
+"The server has the answer before the statement runs, so nothing is left to read." = "Máy chủ có kết quả từ trước khi chạy câu lệnh, nên không còn gì phải đọc.";
+"Has the answer before the statement runs" = "Có kết quả từ trước khi chạy câu lệnh";
+"Collects the rows in a temporary table" = "Gom các dòng vào bảng tạm";
+"Keeps the rows that match" = "Giữ các dòng thỏa điều kiện";
+"Counts the rows" = "Đếm số dòng";
 "This plan reads no ordinary table." = "Kế hoạch này không đọc bảng thông thường nào.";
 "Triggers are not part of this plan." = "Kế hoạch này không gồm trigger.";
 "Reads every row of %@." = "Đọc mọi dòng của %@.";

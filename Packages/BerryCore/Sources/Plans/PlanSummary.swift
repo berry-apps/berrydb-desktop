@@ -3,7 +3,7 @@
 ///
 /// Most findings name the way a table is read and leave open how much of it.
 /// `readsAgain`, `readsEveryRow` and `readsEveryEntry` say how much, and come
-/// only from steps that `SQLitePlanProof` marked.
+/// only from steps that `SQLitePlanProof` or `MySQLPlanReader` marked.
 public struct PlanSummary: Sendable, Equatable {
     public enum Finding: Sendable, Equatable {
         case readsAgain(ReadAgain)
@@ -20,6 +20,9 @@ public struct PlanSummary: Sendable, Equatable {
         case readsUnknownPart(of: String)
         case unknownStep(String)
         case readsNoTable
+        /// The server found out while it planned that there is nothing left
+        /// to read.
+        case settledBeforehand
         case findsRows(Search)
         /// Of a plan with numbers, which tell more than the kinds of its
         /// steps.
@@ -77,6 +80,11 @@ public struct PlanSummary: Sendable, Equatable {
     }
 
     public var finding: Finding
+    /// Whether the server states how many rows it expects.
+    public var hasEstimates = false
+    /// How many rows the one read without an index has to its end, by the
+    /// server's estimate; nil when it can start over.
+    public var rowsToTheEnd: Double?
     /// The names in the plan whose table is not known.
     public var unmatched: [String] = []
     /// Names of the statement that stand for a temporary table or view, which
@@ -118,15 +126,19 @@ public struct PlanSummary: Sendable, Equatable {
         // needs no explanation.
         let unmatched = graph.steps.filter { $0.operation != .virtualTable }.compactMap(\.object)
             .filter { $0.kind == .unmatched }.map(\.name)
+        let scans = reads.filter { $0.operation == .fullScan }
         return PlanSummary(
-            finding: finding(of: graph, reads: reads, tables: tables), unmatched: unique(unmatched),
+            finding: finding(of: graph, reads: reads, tables: tables, namesTables: !names.tablesNamed.isEmpty),
+            hasEstimates: graph.steps.contains { $0.estimate != nil },
+            rowsToTheEnd: scans.count == 1 && scans[0].estimate?.runs == 1 ? scans[0].estimate?.rows : nil,
+            unmatched: unique(unmatched),
             temporaryNamesakes: unmatched.isEmpty ? [] : names.temporaryNamesakes.sorted(),
             hidesTriggers: names.writes, advice: advice(for: reads, tables, candidates)
         )
     }
 
     private static func finding(
-        of graph: PlanGraph, reads: [PlanStep], tables: [String: PlanSchema.Table]
+        of graph: PlanGraph, reads: [PlanStep], tables: [String: PlanSchema.Table], namesTables: Bool
     ) -> Finding {
         if let again = readAgain(among: reads) { return .readsAgain(again) }
         if let step = reads.first(where: { $0.operation == .temporaryIndexSeek }), let object = step.object {
@@ -138,7 +150,9 @@ public struct PlanSummary: Sendable, Equatable {
         }
         let whole = reads.first { !$0.mayStopEarly && ($0.operation == .fullScan || $0.operation == .fullIndexScan) }
         if let object = whole?.object {
-            if case .named(let index, _) = object.index { return .readsEveryEntry(index: index, table: object.name) }
+            if case .named(let index, coversTheRead: true) = object.index {
+                return .readsEveryEntry(index: index, table: object.name)
+            }
             return .readsEveryRow(of: object.name)
         }
         let unknown = graph.steps.first { $0.operation == .unknown }
@@ -154,6 +168,9 @@ public struct PlanSummary: Sendable, Equatable {
             return reads.count == 1 ? .searchesForExtreme(in: object.name) : .readsUnknownPart(of: object.name)
         }
         if let unknown { return .unknownStep(unknown.nativeName) }
+        // `SELECT 1` has nothing to read in the first place.
+        if reads.isEmpty, namesTables, graph.steps.contains(where: { $0.operation == .settled }),
+           !graph.steps.contains(where: { $0.operation == .modify }) { return .settledBeforehand }
         return reads.isEmpty ? .readsNoTable : .findsRows(search(reads))
     }
 
@@ -219,7 +236,8 @@ public struct PlanSummary: Sendable, Equatable {
         // the one that has it is meant.
         let column = candidates.first { column in
             (column.qualifier ?? object.planName.lowercased()) == object.planName.lowercased()
-                && table.columns.contains(column.name) && !table.indexedFirst.contains(column.name)
+                && table.columns.subtracting(table.notIndexable).contains(column.name)
+                && !table.indexedFirst.contains(column.name)
         }
         return column.map { Advice(table: object.name, column: $0.name) }
     }

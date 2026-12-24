@@ -54,7 +54,7 @@ extension PostgresPlanTree {
         let below = nodes[id].children.compactMap { steps[$0].estimate }
         let least = below.reduce(0) { $0 + $1.startupCost }
         let rows = below.reduce(0) { $0 + $1.rows }
-        let most = below.reduce(0) { $0 + $1.cost } + rows * Self.rowCost * 10
+        let most = below.reduce(0) { $0 + $1.statedCost } + rows * Self.rowCost * 10
         // With more than half of the extra cost in honest work the two
         // cannot be told apart, and the shares are not far off either.
         return estimate.startupCost - least >= Self.costOfStepTurnedOff - 1
@@ -90,10 +90,10 @@ extension PostgresPlanTree {
                 }
             }
             for child in nodes[id].children where steps[child].role == .outer {
-                guard values > 0, let copy = steps[child].estimate, copy.cost == whole.cost,
+                guard values > 0, let copy = steps[child].estimate, copy.statedCost == whole.statedCost,
                       copy.startupCost == whole.startupCost else { continue }
                 updateStep(child) {
-                    $0.estimate?.cost = max(0, copy.cost - values)
+                    $0.estimate?.cost = max(0, copy.statedCost - values)
                     $0.estimate?.startupCost = max(0, copy.startupCost - values)
                 }
             }
@@ -119,21 +119,21 @@ extension PostgresPlanTree {
         guard let parent = steps[id].parent, let estimate = steps[id].estimate else {
             return steps[id].parent.map { [PlanCharge(payer: $0, amount: 0)] } ?? []
         }
-        let whole = PlanCharge(payer: parent, amount: estimate.cost, course: .whole)
+        let whole = PlanCharge(payer: parent, amount: estimate.statedCost, course: .whole)
         let once = takesEverythingFirst(parent)
-            ? whole : PlanCharge(payer: parent, amount: estimate.cost, course: .streamed(startup: estimate.startupCost))
+            ? whole : PlanCharge(payer: parent, amount: estimate.statedCost, course: .streamed(startup: estimate.startupCost))
         switch steps[id].role {
         case .valueBefore, .sharedResult: return [whole]
         case .child, .outer:
             // Only the first of several inputs starts before the first row.
             guard nodes[parent].type != "Append" || nodes[parent].children.first == id else {
-                return [PlanCharge(payer: parent, amount: estimate.cost)]
+                return [PlanCharge(payer: parent, amount: estimate.statedCost)]
             }
             return [once]
         case .inner:
             // The planner reckons with ten rounds of a recursive query.
             if nodes[parent].type == "Recursive Union" {
-                return [PlanCharge(payer: parent, amount: estimate.cost * 10, certainty: .estimated)]
+                return [PlanCharge(payer: parent, amount: estimate.statedCost * 10, certainty: .estimated)]
             }
             return nodes[parent].type == "Nested Loop" ? [innerCharge(of: id, in: parent, estimate)] : [once]
         case .expression(let name):
@@ -142,9 +142,9 @@ extension PostgresPlanTree {
             // One in a condition is for each row that is looked at, a number
             // the plan does not have.
             guard !mentions[parent].outsideOutput.contains(Self.shortName(name)), let rows = steps[parent].estimate?.rows else {
-                return [PlanCharge(payer: parent, amount: estimate.cost, certainty: .remainder)]
+                return [PlanCharge(payer: parent, amount: estimate.statedCost, certainty: .remainder)]
             }
-            return [PlanCharge(payer: parent, amount: estimate.cost * max(1, rows), certainty: .estimated)]
+            return [PlanCharge(payer: parent, amount: estimate.statedCost * max(1, rows), certainty: .estimated)]
         }
     }
 
@@ -153,21 +153,21 @@ extension PostgresPlanTree {
     private func innerCharge(of id: Int, in join: Int, _ estimate: PlanEstimate) -> PlanCharge {
         let runs = outerRows(of: join)
         guard runs > 1 else {
-            return PlanCharge(payer: join, amount: estimate.cost, course: .streamed(startup: estimate.startupCost))
+            return PlanCharge(payer: join, amount: estimate.statedCost, course: .streamed(startup: estimate.startupCost))
         }
         switch nodes[id].type {
         case "Materialize", "Sort":
             // Goes through the rows it kept.
             let again = Self.operatorCost * estimate.rows
             return PlanCharge(
-                payer: join, amount: estimate.cost + (runs - 1) * again, certainty: .estimated,
+                payer: join, amount: estimate.statedCost + (runs - 1) * again, certainty: .estimated,
                 course: .streamed(startup: estimate.startupCost)
             )
         case "Function Scan", "Hash Join":
             // The function is not called again, and the table in memory is
             // not filled again.
-            let again = max(0, estimate.cost - estimate.startupCost)
-            return PlanCharge(payer: join, amount: estimate.cost + (runs - 1) * again, certainty: .estimated)
+            let again = max(0, estimate.statedCost - estimate.startupCost)
+            return PlanCharge(payer: join, amount: estimate.statedCost + (runs - 1) * again, certainty: .estimated)
         case "Memoize":
             // How many lookups it saves is part of the cost of the join and
             // stated nowhere, so take what the join does not use itself.
@@ -175,9 +175,9 @@ extension PostgresPlanTree {
             let others = (outer.flatMap { steps[$0].estimate?.cost } ?? 0)
                 + Self.rowCost * (steps[join].estimate?.rows ?? 0)
             let left = (steps[join].estimate?.cost ?? 0) - others
-            return PlanCharge(payer: join, amount: max(estimate.cost, left), certainty: .estimated)
+            return PlanCharge(payer: join, amount: max(estimate.statedCost, left), certainty: .estimated)
         default:
-            return PlanCharge(payer: join, amount: estimate.cost * runs, certainty: .estimated)
+            return PlanCharge(payer: join, amount: estimate.statedCost * runs, certainty: .estimated)
         }
     }
 
@@ -307,4 +307,9 @@ extension PostgresPlanTree {
         guard short != name else { return [name] }
         return name.dropFirst(short.count).split { "(), ".contains($0) }.filter { $0.hasPrefix("$") }.map(String.init)
     }
+}
+
+extension PlanEstimate {
+    /// PostgreSQL states a cost at every step.
+    var statedCost: Double { cost ?? 0 }
 }

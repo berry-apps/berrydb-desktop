@@ -40,7 +40,8 @@ struct PlanStepText: Equatable {
         case .expression: sentences.append(text("Works out part of an expression of the step above."))
         }
         if step.measured?.runs == 0 { sentences.append(text("Never ran.")) }
-        if !step.isCountedWhole, step.measured == nil, step.estimate != nil, step.nativeName != "Sample Scan" {
+        // On other servers nothing is known about it.
+        if !step.isCountedWhole, step.measured == nil, step.value("Total Cost") != nil, step.nativeName != "Sample Scan" {
             sentences.append(text("A step above can end this one early. Its cost is for going on to the end."))
         }
         if step.isTurnedOff {
@@ -56,7 +57,7 @@ struct PlanStepText: Equatable {
         case .temporaryIndexSeek: "hammer"
         case .virtualTable: "puzzlepiece"
         case .sort: "arrow.up.arrow.down"
-        case .constant: "number"
+        case .constant, .settled: "number"
         case .subquery: "square.stack"
         case .group: "arrow.triangle.branch"
         case .notedRows: "tray.and.arrow.down"
@@ -87,13 +88,18 @@ struct PlanStepText: Equatable {
         case .constant:
             return step.nativeName == "Result"
                 ? text("Works out values without a table") : text("Takes values written in the statement")
+        case .settled: return text("Has the answer before the statement runs")
         case .sort:
             if step.nativeName.contains("DISTINCT") { return text("Removes duplicates") }
             return step.nativeName.hasSuffix(" GROUP BY") ? text("Sorts rows to group them") : text("Sorts the rows")
         case .subquery:
             if step.nativeName == "Subquery Scan" { return text("Reads the result of a subquery") }
-            let name = step.nativeName.split(separator: " ", maxSplits: 1).last.map(String.init) ?? ""
-            return name.hasPrefix("(") ? text("Builds a result that other steps read") : text("Builds the result \(name)")
+            // `CO-ROUTINE x` and `MATERIALIZE x` of SQLite.
+            let words = step.nativeName.split(separator: " ", maxSplits: 1).map(String.init)
+            guard words.count == 2, words[0] == words[0].uppercased(), !words[1].hasPrefix("(") else {
+                return text("Builds a result that other steps read")
+            }
+            return text("Builds the result \(words[1])")
         case .group: return group(step.nativeName, text)
         case .notedRows: return text("Fetches the matching rows")
         case .nestedLoop: return text("Joins row by row")
@@ -106,7 +112,7 @@ struct PlanStepText: Equatable {
         case .gather: return text("Takes the rows of parallel workers")
         case .aggregate: return aggregate(step.nativeName, text)
         case .append:
-            return step.nativeName == "Recursive Union"
+            return ["Recursive Union", "recursive_union"].contains(step.nativeName)
                 ? text("Repeats until no new rows come") : text("Puts several results together")
         case .modify, .remote: return write(step.nativeName, text)
         case .unknown: return text("BerryDB does not know this step")
@@ -117,7 +123,8 @@ struct PlanStepText: Equatable {
         if native == "Unique" { return text("Removes duplicates") }
         if native.contains("SetOp") { return text("Compares the rows of two queries") }
         return native.hasSuffix("GroupAggregate") || native.hasSuffix("HashAggregate")
-            || native.hasSuffix("MixedAggregate") || native == "Group"
+            || native.hasSuffix("MixedAggregate") || native == "Group" || native.hasPrefix("Group aggregate")
+            || native == "Aggregate using temporary table" || native == "grouping_operation"
             ? text("Groups the rows") : text("Puts all rows together into one")
     }
 
@@ -133,6 +140,12 @@ struct PlanStepText: Equatable {
         case _ where native.hasPrefix("Custom Scan"): text("Reads through an extension")
         case "Foreign Scan", "Async Foreign Scan": text("Reads from another server")
         case _ where native.hasPrefix("Foreign "): text("Writes to another server")
+        // MySQL names the table as well.
+        case _ where native.hasPrefix("Insert "): text("Adds rows")
+        case _ where native.hasPrefix("Update "): text("Changes rows")
+        case _ where native.hasPrefix("Delete "): text("Deletes rows")
+        // It deletes the row that has the same key.
+        case _ where native.hasPrefix("Replace"): text("Adds, changes or deletes rows")
         default: text("BerryDB does not know this step")
         }
     }
@@ -153,6 +166,7 @@ struct PlanStepText: Equatable {
 
     private static func fullRead(_ step: PlanStep, _ text: Lookup) -> String {
         if step.object?.kind == .derived { return text("Reads this result") }
+        if step.nativeName.hasPrefix("Count rows ") { return text("Counts the rows") }
         if !step.isCountedWhole {
             return step.repetition == nil
                 ? text("Reads row by row, without an index") : text("Reads row by row again and again")
@@ -196,6 +210,15 @@ struct PlanStepText: Equatable {
         case "EXCEPT USING TEMP B-TREE": return text("Removes rows that another query has")
         case "MULTI-INDEX OR": return text("Combines several index searches")
         case "CREATE BLOOM FILTER": return text("Builds a filter that skips lookups")
+        // MySQL and MariaDB.
+        case "temporary_table": return text("Collects the rows in a temporary table")
+        case "duplicates_removal", "duplicate_removal": return text("Removes duplicates")
+        case _ where native.hasPrefix("Filter: "): return text("Keeps the rows that match")
+        case _ where native.hasPrefix("Remove duplicate"): return text("Removes duplicates")
+        case _ where native.hasPrefix("Deduplicate rows"): return text("Combines several index searches")
+        case _ where native.hasPrefix("Intersect rows"): return text("Keeps the rows in common")
+        case _ where native.hasPrefix("Stream results"), _ where native.hasPrefix("Invalidate materialized"):
+            return text("Passes the rows on")
         default: break
         }
         let isCorrelated = native.hasPrefix("CORRELATED ")

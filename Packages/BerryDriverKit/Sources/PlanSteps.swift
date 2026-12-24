@@ -31,6 +31,9 @@ public enum PlanFormat: Sendable, Equatable {
     case postgresJSON
     case mysqlTable
     case mysqlTree
+    /// One row with one cell, a JSON document. For a statement that MySQL
+    /// does not plan in that form, the rows of `mysqlTable`.
+    case mysqlJSON
     case sqliteQueryPlan
     /// One row with one cell, the whole XML document.
     case sqlServerShowplanXML

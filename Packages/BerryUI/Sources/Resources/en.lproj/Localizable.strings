@@ -1412,6 +1412,13 @@
 "A temporary table or view has the same name: %@." = "A temporary table or view has the same name: %@.";
 "Finds the smallest or largest value in %@." = "Finds the smallest or largest value in %@.";
 "This plan has a step BerryDB does not know: %@" = "This plan has a step BerryDB does not know: %@";
+"The table has about %@ rows, by the server's estimate." = "The table has about %@ rows, by the server's estimate.";
+"That is about %@ rows if it goes on to the end." = "That is about %@ rows if it goes on to the end.";
+"The server has the answer before the statement runs, so nothing is left to read." = "The server has the answer before the statement runs, so nothing is left to read.";
+"Has the answer before the statement runs" = "Has the answer before the statement runs";
+"Collects the rows in a temporary table" = "Collects the rows in a temporary table";
+"Keeps the rows that match" = "Keeps the rows that match";
+"Counts the rows" = "Counts the rows";
 "This plan reads no ordinary table." = "This plan reads no ordinary table.";
 "Triggers are not part of this plan." = "Triggers are not part of this plan.";
 "Reads every row of %@." = "Reads every row of %@.";

@@ -34,6 +34,8 @@ struct PlanNames: Sendable {
     private let tables: [String: String]
     private let views: Set<String>
     private let temporaryNames: Set<String>?
+    /// The schema that a name without one means, in lower case.
+    private let mainSchema: String?
     /// The names without a schema that stand for a temporary table or view,
     /// while the database has one of the same name.
     private(set) var temporaryNamesakes: Set<String> = []
@@ -45,6 +47,7 @@ struct PlanNames: Sendable {
         )
         views = Set(objects.filter { $0.kind == .view }.map { $0.name.lowercased() })
         temporaryNames = schema.temporaryNames
+        mainSchema = driver == .mysql ? objects.first?.database?.lowercased() : "main"
         add(statement, isDefinition: false, driver: driver)
         // A view can read others.
         var known: Set<String> = [], waiting = Array(viewsRead)
@@ -102,7 +105,7 @@ struct PlanNames: Sendable {
         case .function:
             use = .unlisted
         case .object(let schema):
-            let isMain = schema.map { $0.lowercased() == "main" } ?? (temporaryNames?.contains(name) == false)
+            let isMain = schema.map { $0.lowercased() == mainSchema } ?? (temporaryNames?.contains(name) == false)
             if schema == nil, temporaryNames?.contains(name) == true, tables[name] != nil || views.contains(name) {
                 temporaryNamesakes.insert(source.name)
             }
@@ -242,7 +245,7 @@ private struct SourceParser {
                 frames[top].isInFrom = true
                 frames[top].expectsSource = true
             }
-        case "JOIN":
+        case "JOIN", "STRAIGHT_JOIN":
             frames[top].expectsSource = true
         case "INTO":
             position += 1
@@ -253,10 +256,13 @@ private struct SourceParser {
             position += 1
             readSource(orSkip: false)
             return
+        // `FOR UPDATE` locks and `ON DUPLICATE KEY UPDATE` names no table.
+        case "UPDATE" where ["FOR", "KEY"].contains(self.word(at: position - 1)): break
         case "UPDATE":
             writes = true
             position += 1
             if self.word(at: position) == "OR" { position += 2 }
+            while ["LOW_PRIORITY", "IGNORE"].contains(self.word(at: position)) { position += 1 }
             // `ON CONFLICT DO UPDATE SET` names no table.
             if self.word(at: position) != "SET" { readSource(orSkip: false, takesColumnList: true) }
             return
@@ -362,6 +368,6 @@ private struct SourceParser {
     private static let wordsAfterSource: Set<String> = [
         "WHERE", "GROUP", "ORDER", "HAVING", "LIMIT", "WINDOW", "UNION", "INTERSECT", "EXCEPT", "ON", "USING",
         "JOIN", "LEFT", "RIGHT", "FULL", "INNER", "CROSS", "NATURAL", "SET", "VALUES", "SELECT", "WITH", "FROM",
-        "DEFAULT", "INDEXED", "NOT", "RETURNING",
+        "DEFAULT", "INDEXED", "NOT", "RETURNING", "STRAIGHT_JOIN", "PARTITION", "USE", "FORCE", "IGNORE", "FOR", "LOCK",
     ]
 }

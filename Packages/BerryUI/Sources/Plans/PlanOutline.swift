@@ -39,12 +39,17 @@ final class PlanOutline: Sendable {
         var copiedLines: [String] {
             guard let numbers else { return [text.native] }
             var line = text.native
-            if case .named(let index, _) = step.object?.index { line += " using \(index)" }
-            if let object = step.object {
+            // MySQL's text has both, except where the step is a single word.
+            let isWhole = line.contains(" on ") && step.value("Node Type") == nil
+            if !isWhole, case .named(let index, _) = step.object?.index { line += " using \(index)" }
+            if !isWhole, let object = step.object {
                 line += " on \(object.name)" + (object.planName == object.name ? "" : " \(object.planName)")
             }
             if let start = step.value("Startup Cost"), let total = step.value("Total Cost"), let rows = step.value("Plan Rows") {
                 line += "  (cost=\(start)..\(total) rows=\(rows))"
+            } else if let estimate = step.estimate {
+                line += estimate.cost.map { "  (cost=\(PlanNumberText.cost($0)) rows=" } ?? "  (rows="
+                line += PlanNumberText.count(estimate.rows) + ")"
             }
             if let rows = step.value("Actual Rows"), let loops = step.value("Actual Loops") {
                 let time = step.value("Actual Startup Time").flatMap { start in

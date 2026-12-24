@@ -56,8 +56,13 @@ struct PlanActions: View {
 extension ResultBuffer {
     /// The plan when the server sent it as one document.
     var planDocument: String? {
-        guard columns.count == 1, case .json(let text)? = rows.first?.first else { return nil }
-        return text
+        guard columns.count == 1 else { return nil }
+        switch rows.first?.first {
+        case .json(let text): return text
+        // MySQL and MariaDB send it as text.
+        case .text(let text) where text.first == "{": return text
+        default: return nil
+        }
     }
 
     /// The plan as the server sent it: its document, or its rows on an engine

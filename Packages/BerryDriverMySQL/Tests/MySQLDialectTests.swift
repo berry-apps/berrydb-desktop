@@ -25,6 +25,11 @@ struct MySQLDialectTests {
             == PlanSteps(plan: "EXPLAIN SELECT 1", format: .mysqlTable))
         #expect(try dialect.planSteps(for: PlanRequest(statement: "SELECT 1", kind: .actual))
             == PlanSteps(plan: "EXPLAIN ANALYZE SELECT 1", format: .mysqlTree, kind: .actual))
+        for (statement, form) in [("SELECT 1", "JSON"), ("INSERT INTO t VALUES (1)", "JSON"),
+                                  ("UPDATE t SET a = 1", "TRADITIONAL"), ("  delete from t", "TRADITIONAL")] {
+            #expect(try dialect.planSteps(for: PlanRequest(statement: statement, kind: .estimated, detail: .structured))
+                == PlanSteps(plan: "EXPLAIN FORMAT=\(form) \(statement)", format: .mysqlJSON))
+        }
     }
 
     @Test func spellsTransactionStatements() {

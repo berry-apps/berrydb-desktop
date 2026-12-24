@@ -1,3 +1,5 @@
+import BerryDriverKit
+
 /// A JSON document as the server wrote it: members in their order, one that
 /// is repeated kept each time, numbers with every digit. `JSONSerialization`
 /// keeps none of the three, and refuses a document of more than 512 levels
@@ -250,5 +252,37 @@ struct OrderedJSON: Sendable {
         }
         flush()
         return text + String(decoding: rest, as: UTF8.self)
+    }
+}
+
+extension OrderedJSON {
+    /// A longer plan is shown as the server sent it.
+    static let planSizeLimit = 32 * 1_024 * 1_024
+
+    /// The plan that a server sent as one document.
+    init(_ plan: RawPlan) throws(PlanReadFailure) {
+        let text: String
+        switch plan.rows.first?.first {
+        case .json(let value), .text(let value): text = value
+        default: throw .missing(plan.columns.first?.name ?? "")
+        }
+        guard text.utf8.count <= Self.planSizeLimit else { throw .tooLarge }
+        do {
+            try self.init(text)
+        } catch {
+            switch error {
+            case .tooDeep, .tooManyParts: throw .tooLarge
+            case .cancelled: throw .cancelled
+            case .notWellFormed: throw .notWellFormed
+            }
+        }
+    }
+
+    func attribute(_ part: Int) -> PlanAttribute {
+        let elements = parts[part].kind == .array ? Array(children(of: part)) : [part]
+        let isPlain = elements.allSatisfy { parts[$0].kind != .array && parts[$0].kind != .object }
+        return PlanAttribute(
+            name: parts[part].name ?? "", values: isPlain ? elements.map { text(of: $0) } : [source(of: part)]
+        )
     }
 }

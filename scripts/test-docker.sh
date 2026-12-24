@@ -222,6 +222,7 @@ Skipped comments on MySQL
 Statistics on MySQL
 Statistics on Postgres
 Structured plans on Postgres
+Structured plans on MySQL
 System SSH engine on the RSA-only bastion
 System SSH engine on an sshd older than OpenSSH 7.2
 System SSH engine on the three-key bastion

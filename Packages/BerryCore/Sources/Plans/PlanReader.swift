@@ -8,18 +8,29 @@ public struct PlanSchema: Sendable {
         /// The columns that an index or the primary key begins with, in lower
         /// case.
         public var indexedFirst: Set<String>
+        /// The columns that a plain index cannot be made on, in lower case.
+        public var notIndexable: Set<String> = []
 
         public init(columns: Set<String>, indexedFirst: Set<String> = []) {
             self.columns = columns
             self.indexedFirst = indexedFirst
         }
 
-        init(_ detail: TableDetail) {
+        init(_ detail: TableDetail, driver: DriverID) {
             columns = Set(detail.columns.map { $0.name.lowercased() })
             indexedFirst = Set(detail.indexes.compactMap { $0.columns.first?.lowercased() })
             // `INTEGER PRIMARY KEY` is the table itself and has no index.
             let key = detail.columns.filter(\.isPrimaryKey)
             if key.count == 1 { indexedFirst.insert(key[0].name.lowercased()) }
+            // MySQL takes an index on such a column only with a length
+            // (https://dev.mysql.com/doc/refman/8.4/en/column-indexes.html)
+            // and none on a JSON column.
+            if driver == .mysql {
+                notIndexable = Set(detail.columns.filter { column in
+                    let type = column.declaredType.uppercased()
+                    return ["TEXT", "BLOB", "JSON"].contains { type.contains($0) }
+                }.map { $0.name.lowercased() })
+            }
         }
     }
 
@@ -56,6 +67,8 @@ public enum PlanReader {
             SQLitePlanReader.read(plan, statement: statement, objects: objects, schema: schema, driver: driver)
         case .postgresJSON:
             PostgresPlanReader.read(plan)
+        case .mysqlJSON:
+            MySQLPlanReader.read(plan, statement: statement, objects: objects, schema: schema, driver: driver)
         case .postgresText, .mysqlTable, .mysqlTree, .sqlServerShowplanXML:
             nil
         }
@@ -65,8 +78,12 @@ public enum PlanReader {
     /// read; nil on other engines. Known before the server answers, so that a
     /// plan that is waited for or that failed is shown as a plan as well.
     public static func format(of driver: DriverID) -> PlanFormat? {
-        if driver == .postgres { return .postgresJSON }
-        return isSQLite(driver) ? .sqliteQueryPlan : nil
+        switch driver {
+        case .postgres: .postgresJSON
+        case .mysql: .mysqlJSON
+        case .sqlite, .libsql: .sqliteQueryPlan
+        default: nil
+        }
     }
 
     private static func isSQLite(_ driver: DriverID) -> Bool { driver == .sqlite || driver == .libsql }
@@ -78,12 +95,13 @@ public enum PlanReader {
         for statement: String, objects: [SchemaObject], on session: Session
     ) async -> PlanSchema {
         let driver = session.config.driver
-        // Only the plans of SQLite leave out what this tells.
-        guard isSQLite(driver) else { return PlanSchema() }
+        // The plans of PostgreSQL leave out nothing that this tells.
+        guard driver != .postgres else { return PlanSchema() }
         let known = Dictionary(objects.map { ($0.name.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
         let catalog = SchemaCatalog(session: session)
         var schema = PlanSchema(), failed: Set<String> = []
-        schema.temporaryNames = await temporaryNames(on: session)
+        // MySQL shows the temporary tables of a session in no list.
+        if isSQLite(driver) { schema.temporaryNames = await temporaryNames(on: session) }
         var names = PlanNames(statement: statement, objects: objects, schema: schema, driver: driver)
         while !Task.isCancelled {
             let missing = names.viewsRead.subtracting(schema.viewDefinitions.keys).subtracting(failed)
@@ -105,7 +123,7 @@ public enum PlanReader {
             guard !Task.isCancelled, let table = known[name.lowercased()] else { continue }
             let ref = TableRef(database: table.database, name: table.name, catalog: table.catalog)
             guard let detail = try? await catalog.tableDetail(ref, quietly: true) else { continue }
-            schema.tables[name.lowercased()] = PlanSchema.Table(detail)
+            schema.tables[name.lowercased()] = PlanSchema.Table(detail, driver: driver)
         }
         return schema
     }
@@ -136,6 +154,11 @@ public enum PlanReader {
             guard columns.map({ $0.name.lowercased() }) == ["id", "parent", "notused", "detail"] else { return false }
         case .postgresJSON:
             guard columns.map(\.name) == ["QUERY PLAN"], case .json? = rows.first?.first else { return false }
+        case .mysqlJSON:
+            // A measured plan has times, which are not read, and says nothing
+            // about them otherwise.
+            guard columns.map(\.name) == ["EXPLAIN"], rows.first?.first?.displayString?.first == "{",
+                  !PlanRouter.mayRunStatement(statement, driver: driver) else { return false }
         default: return false
         }
         return isExplain(statement, driver: driver)

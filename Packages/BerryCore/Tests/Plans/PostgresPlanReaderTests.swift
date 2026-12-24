@@ -206,7 +206,7 @@ struct PostgresPlanReaderTests {
         let sort = try #require(graph.steps.first { $0.nativeName == "Sort" }?.estimate)
         let share = weights.shares[graph.steps.first { $0.nativeName == "Gather Merge" }?.id ?? 0]
         let started = merge.startupCost - sort.startupCost
-        #expect(started < merge.cost / 10)
+        #expect(started < merge.statedCost / 10)
         #expect(abs(share * weights.total - started) < started / 50)
     }
 
@@ -615,7 +615,7 @@ struct PostgresPlanReaderTests {
     @Test func aDocumentOfManyShortValuesIsLeftAsItIs() throws {
         let values = Array(repeating: "1", count: OrderedJSON.partLimit).joined(separator: ",")
         let document = "[{\"Plan\": {\"Node Type\": \"Result\", \"Output\": [\(values)]}}]"
-        #expect(document.utf8.count < PostgresPlanReader.sizeLimit)
+        #expect(document.utf8.count < OrderedJSON.planSizeLimit)
         #expect(throws: PlanReadFailure.tooLarge) { try PostgresPlanReader.graph(of: PostgresPlanFixture.raw(document)) }
     }
 

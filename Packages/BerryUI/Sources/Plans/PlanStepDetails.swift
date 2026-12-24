@@ -139,6 +139,8 @@ struct PlanStepParts {
     private static let conditionNames: Set<String> = [
         "Index Cond", "Recheck Cond", "TID Cond", "Hash Cond", "Merge Cond", "Join Filter", "Filter",
         "One-Time Filter", "Run Condition", "Order By", "Sort Key", "Presorted Key", "Group Key", "Cache Key",
+        "condition", "attached_condition", "index_condition", "pushed_index_condition", "lookup_condition", "ranges",
+        "hash_condition", "having_condition", "sort_key", "sort_fields",
     ]
 
     init(_ step: PlanStep) {
@@ -158,7 +160,8 @@ struct PlanStepParts {
     private func isShownAbove(_ attribute: PlanAttribute, of step: PlanStep) -> Bool {
         switch attribute.name {
         case "Node Type", "Parent Relationship", "Relation Name", "Schema": true
-        case "Alias": step.object?.name == attribute.values.first
+        case "operation", "table_name", "schema_name": true
+        case "Alias", "alias": step.object?.name == attribute.values.first
         default: false
         }
     }
@@ -205,7 +208,7 @@ struct PlanStepFact: Identifiable, Equatable {
             case (false, false): L("Cost with the steps below")
             case (false, true): L("Cost with the steps below, each run")
             }
-            add(cost, PlanNumberText.cost(estimate.cost))
+            add(cost, estimate.cost.map { PlanNumberText.cost($0) })
         }
         return facts
     }

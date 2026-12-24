@@ -26,6 +26,9 @@ struct PlanSummaryText: Equatable {
             }
         case .readsEveryRow(let table):
             headline = text("Reads every row of \(table).")
+            if let rows = summary.rowsToTheEnd, rows.rounded() > 1 {
+                notes = [text("The table has about \(PlanNumberText.count(rows)) rows, by the server's estimate.")]
+            }
         case .readsEveryEntry(let index, let table):
             headline = text("Reads every entry of index \(index), not \(table) itself.")
         case .readsRowByRow(let read):
@@ -40,20 +43,22 @@ struct PlanSummaryText: Equatable {
             } else if read.othersSearched > 1 {
                 notes.append(text("The other \(read.othersSearched) tables are searched by index."))
             }
-            notes.append(text("A plan does not show how many rows are read."))
+            notes.append(contentsOf: Self.amount(summary, text))
         case .readsAlongIndex(let read):
             headline = Self.alongIndex(read, text)
-            notes = [text("A plan does not show how many rows are read.")]
+            notes = Self.amount(summary, text)
         case .searchesForExtreme(let table):
             headline = text("Finds the smallest or largest value in \(table).")
             notes = [text("A plan does not show how many rows are read.")]
         case .readsUnknownPart(let table):
             headline = text("Reads rows of \(table).")
-            notes = [text("A plan does not show how many rows are read.")]
+            notes = Self.amount(summary, text)
         case .unknownStep(let step):
             headline = text("This plan has a step BerryDB does not know: \(step)")
         case .readsNoTable:
             headline = text("This plan reads no ordinary table.")
+        case .settledBeforehand:
+            headline = text("The server has the answer before the statement runs, so nothing is left to read.")
         case .findsRows(let search):
             headline = Self.search(search, text)
             if let range = search.range { notes = [text("Searching by \(range) can still cover many rows.")] }
@@ -108,6 +113,14 @@ struct PlanSummaryText: Equatable {
         case _ where read.mayRepeatNames: return text("Reads row by row in \(count) places, without an index.")
         default: return text("Reads \(count) tables row by row, without an index.")
         }
+    }
+
+    /// How much of a table is read, as far as the plan tells.
+    private static func amount(_ summary: PlanSummary, _ text: Lookup) -> [String] {
+        if let rows = summary.rowsToTheEnd, rows.rounded() > 1 {
+            return [text("That is about \(PlanNumberText.count(rows)) rows if it goes on to the end.")]
+        }
+        return summary.hasEstimates ? [] : [text("A plan does not show how many rows are read.")]
     }
 
     private static func alongIndex(_ read: PlanSummary.AlongIndex, _ text: Lookup) -> String {

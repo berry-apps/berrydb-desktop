@@ -61,12 +61,28 @@ public struct PlanAttribute: Sendable, Equatable {
     }
 }
 
+/// The attributes of a step by name.
+struct PlanStepValues {
+    private var values: [String: String] = [:]
+
+    init(_ attributes: [PlanAttribute]) {
+        for attribute in attributes where attribute.values.count == 1 { values[attribute.name] = attribute.values[0] }
+    }
+
+    subscript(name: String) -> String? { values[name] }
+
+    func number(_ name: String) -> Double? {
+        values[name].flatMap(Double.init).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+    }
+}
+
 /// What the server expects of a step.
 public struct PlanEstimate: Sendable, Equatable {
     /// Of one run.
     public var rows: Double
-    /// Of one run with the steps below it, in the server's own unit.
-    public var cost: Double
+    /// Of one run with the steps below it, in the server's own unit; nil
+    /// where it does not state that.
+    public var cost: Double?
     public var startupCost: Double
     /// How often the step runs; nil where the plan does not tell.
     public var runs: Double?
@@ -188,6 +204,9 @@ public enum PlanOperation: Sendable, Equatable {
     case sort
     /// Rows written in the statement itself.
     case constant
+    /// Rows that the server has before the statement runs, or knows there are
+    /// none of.
+    case settled
     /// Builds a result that other steps read.
     case subquery
     /// Holds steps together and reads nothing itself.

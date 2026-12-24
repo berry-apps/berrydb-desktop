@@ -252,7 +252,7 @@ struct EditorPlanTests {
     @Test func otherEnginesKeepTheirRows() async throws {
         let connection = answering([[.text("Seq Scan on customers")]], columns: ["QUERY PLAN"])
         let document = EditorDocument(title: "Plan", text: "SELECT * FROM customers")
-        document.explain(on: sqlite(on: connection, driver: .mysql), objects: objects)
+        document.explain(on: sqlite(on: connection, driver: .sqlserver), objects: objects)
         let result = try await finish(document)
         #expect(result.plan == nil)
         #expect(result.buffer.rows == [[.text("Seq Scan on customers")]])

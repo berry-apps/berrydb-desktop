@@ -82,7 +82,7 @@ public struct PlanStandout: Sendable, Equatable {
     /// how many there are.
     private static func isChargedForMore(_ id: Int, _ graph: PlanGraph, _ weights: PlanWeights) -> Bool {
         guard weights.basis == .cost, let estimate = graph.steps[id].estimate, estimate.runs == nil else { return false }
-        return weights.shares[id] * weights.total > estimate.cost * 1.5
+        return weights.shares[id] * weights.total > estimate.statedCost * 1.5
     }
 
     /// The shares are parts of what the steps took. A trigger that fires
