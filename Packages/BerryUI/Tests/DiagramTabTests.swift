@@ -126,6 +126,76 @@ struct DiagramTabTests {
         #expect(state.reading == nil)
     }
 
+    /// The session goes on with a tab in a window of its own.
+    @Test func aDiagramInAWindowOfItsOwnGoesOnWhenTheWorkspaceCloses() async throws {
+        let server = Server.shop()
+        server.ignore([.from])
+        let vm = try workspace(server)
+        vm.openDiagram(of: Server.object("orders"))
+        let state = try diagram(vm)
+        let tab = try #require(vm.activeTabID)
+        try await within { await server.waitUntilIgnoring() }
+
+        vm.detachTab(tab)
+        vm.closeWorkspace()
+        server.answer()
+        try await wait { state.reading != nil }
+        #expect(state.reading?.interruption == nil)
+        #expect(!server.reads.contains(.close))
+
+        vm.closeDetachedTab(tab)
+        try await within { await server.waitUntil { $0.contains { $0.connection == 1 && $0.call == .close } } }
+    }
+
+    /// A diagram can be read again, so no step that takes it away asks.
+    @Test func aDiagramIsNothingToLose() async throws {
+        let vm = try workspace(Server.shop())
+        vm.openDiagram(of: Server.object("orders"))
+        let state = try diagram(vm)
+        try await wait { state.reading != nil }
+
+        #expect(!vm.hasUnsavedChanges(try #require(vm.activeTab)))
+        for step in [UnsavedWork.Step.closingTabs, .closingWindow, .disconnecting, .connecting, .reconnecting, .quitting] {
+            #expect(vm.unsavedWork(before: step).items.isEmpty, "\(step)")
+        }
+        vm.disconnect()
+    }
+
+    // MARK: The view
+
+    /// The tabs of a pane are shown in one place of the view, where SwiftUI
+    /// keeps what it has when only the values change.
+    @Test func aDiagramOpenedOverAnotherHasAnEmptyCanvasWithTheKeyboard() async throws {
+        let first = try await state(Server.shop(), of: "orders", on: .withUniqueName())
+        let slow = Server.shop()
+        slow.ignore([.touching])
+        let loader = DiagramLoader(
+            table: Server.object("customers"), session: slow.session(), reader: DiagramReader(connections: Server.connections())
+        )
+        let second = DiagramTabState(
+            loader: loader, database: "shop", driver: .postgres, patience: .seconds(600), pasteboard: .withUniqueName()
+        )
+        let pane = Pane(first)
+        let host = NSHostingView(rootView: PaneView(pane: pane))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 700, height: 460), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+        try await wait { (window.firstResponder as? DiagramCanvasView)?.drawing?.id == first.drawing?.id }
+
+        // The sidebar has the keyboard when its menu opens the next diagram.
+        window.makeFirstResponder(nil)
+        second.load()
+        pane.front = second
+        host.layoutSubtreeIfNeeded()
+
+        try await wait { window.firstResponder is DiagramCanvasView }
+        #expect((window.firstResponder as? DiagramCanvasView)?.drawing == nil)
+        second.cancel()
+        slow.answer()
+    }
+
     // MARK: Commands
 
     /// What a person does in the first minute, with the real driver.
@@ -203,6 +273,33 @@ struct DiagramTabTests {
         #expect(WorkspaceViewModel.table(id, besides: Server.object("orders", catalog: "three"), in: objects) == nil)
     }
 
+    /// The sidebar lists one database of a MySQL server, and a key can lead to
+    /// another one.
+    @Test func aCardOpensItsTableAlsoWhenTheSidebarDoesNotListIt() async throws {
+        let vm = try workspace(Server.shop(), driver: .mysql)
+        vm.openDiagram(of: Server.object("orders"))
+        let state = try diagram(vm)
+        try await wait { state.reading != nil }
+        #expect(vm.objects.isEmpty)
+
+        vm.openData(of: DiagramNodeID(TableRef(database: "public", name: "customers")), from: state)
+        #expect(vm.activeTab?.id == WorkspaceTab.tableID(of: Server.object("customers")))
+        vm.disconnect()
+    }
+
+    /// Nothing is there to open.
+    @Test func aCardWithoutColumnsOpensNothing() async throws {
+        let server = DiagramServer(tables: Server.shopTables.filter { $0.ref.name != "customers" }, keys: Server.shopKeys)
+        let vm = try workspace(server)
+        vm.openDiagram(of: Server.object("orders"))
+        let state = try diagram(vm)
+        try await wait { state.reading != nil }
+
+        vm.openData(of: DiagramNodeID(TableRef(database: "public", name: "customers")), from: state)
+        #expect(try diagram(vm) === state)
+        vm.disconnect()
+    }
+
     // MARK: Copying
 
     private func state(
@@ -259,7 +356,7 @@ struct DiagramTabTests {
         #expect(DiagramText.notice(for: reading, of: "t", on: .postgres) == "No foreign key leaves t, and none points to it.")
         #expect(DiagramText.notice(for: reading, of: "t", on: .mysql) == "No foreign key that this account can see leaves t or points to it.")
         #expect(DiagramText.limit(of: reading, on: .postgres) == nil)
-        #expect(DiagramText.limit(of: reading, on: .mysql)?.label == "Keys this account can see")
+        #expect(DiagramText.limit(of: reading, on: .mysql)?.label == "Only keys this account can see")
 
         var unnamed = reading
         unnamed.unnamedParentCount = 2
@@ -285,6 +382,23 @@ struct DiagramTabTests {
         #expect(DiagramText.summary(of: "orders", neighbourCount: 5, bundle: vi) == "Sơ đồ của orders và 5 bảng liên quan")
         let time = Date(timeIntervalSince1970: 1_800_000_000)
         #expect(DiagramText.readAt(time, isConnectionLost: true, locale: Locale(identifier: "vi"), bundle: vi).hasPrefix("Có thể đã cũ. Đọc lúc"))
+    }
+}
+
+/// A pane whose tab in front changes.
+@MainActor
+@Observable
+private final class Pane {
+    var front: DiagramTabState
+
+    init(_ front: DiagramTabState) { self.front = front }
+}
+
+private struct PaneView: View {
+    let pane: Pane
+
+    var body: some View {
+        DiagramTabView(state: pane.front, isProduction: false, isConnectionLost: false, onOpen: { _ in })
     }
 }
 

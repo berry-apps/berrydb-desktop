@@ -116,6 +116,17 @@ struct DiagramCanvasTests {
         #expect(isClose(canvas.visible.midX, center.x) || canvas.visible.width >= canvas.scroll.canvas.frame.width)
     }
 
+    /// Two fingers on a trackpad start a scroll also where there is nothing to
+    /// scroll to.
+    @Test func aScrollThatMovesNothingLeavesTheDiagramFittedToTheWindow() throws {
+        let canvas = Canvas()
+        canvas.scroll.show(try Self.shop(), restoring: nil)
+        let first = canvas.scroll.magnification
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: canvas.scroll)
+        canvas.scroll.setFrameSize(CGSize(width: 1_800, height: 1_200))
+        #expect(canvas.scroll.magnification > first)
+    }
+
     @Test func aTabThatIsShownAgainIsWhereItWasLeft() async throws {
         let drawing = try Self.star(of: 40)
         let canvas = Canvas()

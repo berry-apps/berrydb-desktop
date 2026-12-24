@@ -1431,6 +1431,7 @@
 "The connection was closed." = "Kết nối đã đóng.";
 "Columns not read" = "Chưa đọc được cột";
 "Open Diagram" = "Mở sơ đồ";
+"Tables connected to the open or selected one" = "Các bảng nối với bảng đang mở hoặc đang chọn";
 "Show the tables that foreign keys connect to this one" = "Xem các bảng có khóa ngoại nối với bảng này";
 "%@ – Diagram" = "%@ – Sơ đồ";
 "Copy as Picture" = "Sao chép thành ảnh";
@@ -1440,14 +1441,14 @@
 "%lld more columns" = "Còn %lld cột nữa";
 "Reading columns…" = "Đang đọc cột…";
 "Columns not visible" = "Không xem được cột";
-"No longer exists" = "Không còn tồn tại";
+"Does not exist" = "Không tồn tại";
 "Partition of %@" = "Partition của %@";
 "Also related" = "Cũng có liên quan";
 "Stopped before everything was read." = "Đã dừng trước khi đọc xong.";
 "The diagram is not complete. %@" = "Sơ đồ chưa đầy đủ. %@";
 "No foreign key that this account can see leaves %@ or points to it." = "Tài khoản này không thấy khóa ngoại nào đi từ %@ hay trỏ tới bảng đó.";
 "No foreign key leaves %@, and none points to it." = "Không có khóa ngoại nào đi từ %@ hay trỏ tới bảng đó.";
-"Keys this account can see" = "Các khóa tài khoản này thấy được";
+"Only keys this account can see" = "Chỉ gồm các khóa tài khoản này thấy được";
 "This server lists a foreign key only for accounts that may see the table it belongs to. Other tables may refer to these without a sign of it here." = "Server này chỉ liệt kê khóa ngoại cho tài khoản được xem bảng chứa khóa. Có thể còn bảng khác trỏ tới các bảng này mà ở đây không có dấu hiệu gì.";
 "1 key leads to a table this account cannot see" = "1 khóa trỏ tới bảng mà tài khoản này không thấy";
 "%lld keys lead to tables this account cannot see" = "%lld khóa trỏ tới những bảng mà tài khoản này không thấy";

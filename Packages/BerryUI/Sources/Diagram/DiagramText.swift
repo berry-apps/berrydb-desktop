@@ -39,7 +39,7 @@ enum DiagramText {
             moreColumns: { $0 == 1 ? localized("1 more column", bundle) : localized("\($0) more columns", bundle) },
             noRelationships: titleOfUnconnectedCard(in: reading, bundle: bundle),
             readingColumns: localized("Reading columns…", bundle), noPermission: localized("Columns not visible", bundle),
-            noLongerExists: localized("No longer exists", bundle)
+            noLongerExists: localized("Does not exist", bundle)
         )
     }
 
@@ -90,7 +90,7 @@ enum DiagramText {
             bundle
         )
         let count = reading.unnamedParentCount
-        guard count > 0 else { return (localized("Keys this account can see", bundle), explanation) }
+        guard count > 0 else { return (localized("Only keys this account can see", bundle), explanation) }
         let unnamed = count == 1
             ? localized("1 key leads to a table this account cannot see", bundle)
             : localized("\(count) keys lead to tables this account cannot see", bundle)

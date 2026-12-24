@@ -82,7 +82,7 @@ final class DiagramScrollView: NSScrollView {
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(boundsChanged), name: NSView.boundsDidChangeNotification, object: contentView)
         // Also sent for a drag of a scroller.
-        center.addObserver(self, selector: #selector(personMoved), name: NSScrollView.willStartLiveScrollNotification, object: self)
+        center.addObserver(self, selector: #selector(personScrolled), name: NSScrollView.willStartLiveScrollNotification, object: self)
         center.addObserver(self, selector: #selector(personMoved), name: NSScrollView.willStartLiveMagnifyNotification, object: self)
         updateBackground()
     }
@@ -153,6 +153,11 @@ final class DiagramScrollView: NSScrollView {
 
     @objc private func personMoved() { aim = .chosen(viewport) }
 
+    /// A trackpad starts a scroll also where there is nothing to scroll to.
+    @objc private func personScrolled() {
+        if canScroll { personMoved() }
+    }
+
     @objc private func boundsChanged() {
         guard !isPlacing, canvas.drawing != nil else { return }
         if magnification != drawnZoom {
@@ -199,7 +204,7 @@ final class DiagramScrollView: NSScrollView {
         guard event.modifierFlags.contains(.command) else {
             super.scrollWheel(with: event)
             // A wheel does not start a live scroll.
-            if event.phase == [], event.momentumPhase == [], canScroll { personMoved() }
+            if event.phase == [], event.momentumPhase == [] { personScrolled() }
             return
         }
         let delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.01 : 0.1)
@@ -208,7 +213,8 @@ final class DiagramScrollView: NSScrollView {
     }
 
     private var canScroll: Bool {
-        let visible = contentView.bounds.size
+        // A diagram that just fits can come out larger by a rounding error.
+        let visible = contentView.bounds.insetBy(dx: -0.5, dy: -0.5).size
         return canvas.frame.width > visible.width || canvas.frame.height > visible.height
     }
 
@@ -242,6 +248,9 @@ final class DiagramScrollView: NSScrollView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        // The window can differ from the app, whose appearance a view has
+        // before it is in one.
+        updateBackground()
         let center = NSWorkspace.shared.notificationCenter
         center.removeObserver(self)
         if window != nil {

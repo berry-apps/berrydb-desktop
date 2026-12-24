@@ -649,8 +649,7 @@ public final class WorkspaceViewModel {
         let coordinator = harvestCoordinator
         let connections = metadataConnections
         let monitor = monitorConnections
-        closeDiagramLoaders()
-        let diagrams = diagramConnections
+        let diagrams = closeDiagramsOfWindow()
         let readOnly = readOnlyConnections
         let plans = planRouter
         let hold = beforeClosingConnections
@@ -660,7 +659,7 @@ public final class WorkspaceViewModel {
             await hold?()
             await connections.closeAll()
             await monitor.closeAll()
-            await diagrams.closeAll()
+            await diagrams?.closeAll()
             await readOnly.closeAll()
             await plans.closeAll()
             await end?()

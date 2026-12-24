@@ -64,6 +64,13 @@ public final class DiagramTabState {
     var table: SchemaObject { loader.table }
     var isReading: Bool { loader.progress != nil }
 
+    /// The table of a card, when its columns were read. A card without them
+    /// stands for a table that is not there or that the account cannot read.
+    func readTable(_ id: DiagramNodeID) -> SchemaObject? {
+        guard let ref = reading?.model.tables.first(where: { $0.id == id && $0.state == .loaded })?.ref else { return nil }
+        return SchemaObject(kind: .table, name: ref.name, database: ref.database, catalog: table.catalog)
+    }
+
     // MARK: Reading
 
     func load() {

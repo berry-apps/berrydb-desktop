@@ -1431,6 +1431,7 @@
 "The connection was closed." = "The connection was closed.";
 "Columns not read" = "Columns not read";
 "Open Diagram" = "Open Diagram";
+"Tables connected to the open or selected one" = "Tables connected to the open or selected one";
 "Show the tables that foreign keys connect to this one" = "Show the tables that foreign keys connect to this one";
 "%@ – Diagram" = "%@ – Diagram";
 "Copy as Picture" = "Copy as Picture";
@@ -1440,14 +1441,14 @@
 "%lld more columns" = "%lld more columns";
 "Reading columns…" = "Reading columns…";
 "Columns not visible" = "Columns not visible";
-"No longer exists" = "No longer exists";
+"Does not exist" = "Does not exist";
 "Partition of %@" = "Partition of %@";
 "Also related" = "Also related";
 "Stopped before everything was read." = "Stopped before everything was read.";
 "The diagram is not complete. %@" = "The diagram is not complete. %@";
 "No foreign key that this account can see leaves %@ or points to it." = "No foreign key that this account can see leaves %@ or points to it.";
 "No foreign key leaves %@, and none points to it." = "No foreign key leaves %@, and none points to it.";
-"Keys this account can see" = "Keys this account can see";
+"Only keys this account can see" = "Only keys this account can see";
 "This server lists a foreign key only for accounts that may see the table it belongs to. Other tables may refer to these without a sign of it here." = "This server lists a foreign key only for accounts that may see the table it belongs to. Other tables may refer to these without a sign of it here.";
 "1 key leads to a table this account cannot see" = "1 key leads to a table this account cannot see";
 "%lld keys lead to tables this account cannot see" = "%lld keys lead to tables this account cannot see";

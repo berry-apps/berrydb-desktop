@@ -74,6 +74,7 @@ struct CommandPaletteEntryTests {
             toggleAI: {},
             backup: {},
             goToTable: {},
+            openDiagram: { didRun.append("openDiagram") },
             commandPalette: {}
         )
         let built = CommandPaletteEntries.build(from: actions)
@@ -83,6 +84,12 @@ struct CommandPaletteEntryTests {
         #expect(newSQLTab?.isEnabled == true)
         newSQLTab?.perform()
         #expect(didRun == ["newSQLTab"])
+
+        // There is a table to open -> "Open Diagram" is enabled.
+        let openDiagram = built.first { $0.title == "Open Diagram" }
+        #expect(openDiagram?.isEnabled == true)
+        openDiagram?.perform()
+        #expect(didRun == ["newSQLTab", "openDiagram"])
 
         // hasSession is false -> "New Table…" is disabled.
         #expect(built.first { $0.title == "New Table…" }?.isEnabled == false)
@@ -110,7 +117,9 @@ struct CommandPaletteEntryTests {
             newTable: {}, importCSV: {}, showProcesses: {}, showUsers: {}, refreshSchema: {}, showAbout: {},
             disconnect: {}, toggleAI: {}, backup: {}, goToTable: {}, commandPalette: {}
         )
-        let ids = CommandPaletteEntries.build(from: actions).map(\.action)
+        let entries = CommandPaletteEntries.build(from: actions)
+        #expect(entries.first { $0.title == "Open Diagram" }?.isEnabled == false)
+        let ids = entries.map(\.action)
         #expect(ids.allSatisfy { !$0.isEmpty })
         #expect(Set(ids).count == ids.count)
     }

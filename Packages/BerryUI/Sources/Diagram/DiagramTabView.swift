@@ -24,6 +24,10 @@ struct DiagramTabView: View {
                 Divider()
             }
             DiagramCanvas(state: state, controls: zoomControls, onOpen: onOpen)
+                // Two diagrams of one pane are shown in the same place, and
+                // the second would get the canvas of the first with its
+                // picture and without the keyboard.
+                .id(ObjectIdentifier(state))
             Divider()
             statusBar
         }
