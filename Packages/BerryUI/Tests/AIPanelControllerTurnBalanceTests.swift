@@ -21,7 +21,7 @@ struct AIPanelControllerTurnBalanceTests {
         #expect(setup.server.fetches == 1, "the server has not booked the turn yet")
 
         setup.transport.close()
-        #expect(await eventually { setup.controller.balance == Self.credit(4_990_000) })
+        try #require(await eventually { setup.controller.balance == Self.credit(4_990_000) })
         #expect(setup.server.fetches == 2)
         #expect(setup.booking.waits == 0, "a server without a price books before it closes the stream")
     }
@@ -37,10 +37,10 @@ struct AIPanelControllerTurnBalanceTests {
         #expect(setup.controller.balance?.wallets.map(\.used) == [5_250_000])
 
         setup.transport.close()
-        #expect(await eventually { setup.booking.waits == 1 })
+        try #require(await eventually { setup.booking.waits == 1 })
         #expect(setup.server.fetches == 1)
         setup.booking.finish()
-        #expect(await eventually { setup.controller.balance == Self.credit(4_900_000) })
+        try #require(await eventually { setup.controller.balance == Self.credit(4_900_000) })
         #expect(setup.server.fetches == 2)
     }
 
@@ -52,23 +52,23 @@ struct AIPanelControllerTurnBalanceTests {
 
         setup.session.stopReadingCompletedStream()
 
-        #expect(await eventually { setup.booking.waits == 1 })
+        try #require(await eventually { setup.booking.waits == 1 })
         setup.booking.finish()
-        #expect(await eventually { setup.controller.balance == Self.credit(4_000_000) })
+        try #require(await eventually { setup.controller.balance == Self.credit(4_000_000) })
     }
 
     @Test func theNextCompletedTurnReplacesAWaitingRefresh() async throws {
         let setup = try Setup(balances: [Self.credit(3_000_000)], price: 1_000)
         await setup.session.send("first")
         setup.transport.close()
-        #expect(await eventually { setup.booking.waits == 1 })
+        try #require(await eventually { setup.booking.waits == 1 })
 
         await setup.session.send("second")
         setup.transport.close()
-        #expect(await eventually { setup.booking.waits == 2 })
+        try #require(await eventually { setup.booking.waits == 2 })
         setup.booking.finish()
 
-        #expect(await eventually { setup.controller.balance == Self.credit(3_000_000) })
+        try #require(await eventually { setup.controller.balance == Self.credit(3_000_000) })
         #expect(setup.server.fetches == 1)
     }
 

@@ -1,3 +1,4 @@
+import BerryCore
 import BerryStore
 import SwiftUI
 
@@ -95,6 +96,9 @@ struct HistoryView: View {
                     if let error = entry.errorMessage {
                         Text(error).foregroundStyle(.red).lineLimit(1)
                     }
+                    if let note = ExecutedStatement.Status(rawValue: entry.status).flatMap({ stopNote($0) }) {
+                        Text(note).foregroundStyle(.orange).lineLimit(1).help(note)
+                    }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -112,10 +116,10 @@ struct HistoryView: View {
     }
 
     private func statusDot(_ status: String) -> some View {
-        let color: Color = switch status {
-        case "success": .green
-        case "cancelled": .orange
-        default: .red
+        let color: Color = switch ExecutedStatement.Status(rawValue: status) {
+        case .success: .green
+        case .cancelled, .notSent, .unconfirmed: .orange
+        case .failed, nil: .red
         }
         return Circle().fill(color).frame(width: 7, height: 7)
     }

@@ -340,6 +340,36 @@ struct TransactionControllerRefusedEndTests {
         #expect(connection.statements == ["BEGIN", "COMMIT", "ROLLBACK"])
     }
 
+    /// Without a transaction the run after it would commit each statement on
+    /// its own.
+    @Test func aStoppedBeginOpensNoTransaction() async {
+        let session = session(on: RecordedConnection(replies: [.fails("BEGIN", with: DriverError.cancelled)]))
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let controller = TransactionController()
+        controller.autoCommit = false
+        #expect(await !controller.beginIfNeeded(session: session))
+        #expect(!controller.isActive)
+        #expect(controller.lastError == DriverError.cancelled.localizedDescription)
+    }
+
+    /// The path of a connection that reports no transaction state: what was
+    /// stopped can still be open, so both buttons stay.
+    @Test(arguments: ["COMMIT", "ROLLBACK"])
+    func aStoppedEndKeepsTheTransaction(statement: String) async {
+        let session = session(on: RecordedConnection(replies: [
+            .completes("BEGIN"), .fails(statement, with: DriverError.cancelled),
+        ]))
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let controller = await openTransaction(on: session)
+        controller.onRollback = { Issue.record("nothing was undone") }
+
+        let ended = statement == "COMMIT"
+            ? await controller.commit(session: session) : await controller.rollback(session: session)
+        #expect(!ended)
+        #expect(controller.isActive)
+        #expect(controller.lastError == DriverError.cancelled.localizedDescription)
+    }
+
     /// An error can end the transaction on the server between runs. Were
     /// the next run not to open a new one, its statements would commit one
     /// by one while the toolbar still offered Rollback.

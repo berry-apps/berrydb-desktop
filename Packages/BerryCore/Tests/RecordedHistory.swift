@@ -1,3 +1,4 @@
+import BerryDriverTestKit
 import Foundation
 
 @testable import BerryCore
@@ -33,14 +34,18 @@ enum RecordedHistory {
 
     /// The statements `work` recorded on `session`, which needs a profile ID
     /// of its own. `control` is a read the session's connection answers.
+    /// With `count` it waits for that many, since the entry of a statement
+    /// whose reader has left is made by a task that nothing waits for.
     static func statements(
-        of session: Session, control: String = "SELECT 1", during work: () async throws -> Void
+        of session: Session, control: String = "SELECT 1", atLeast count: Int = 0,
+        isolation: isolated (any Actor)? = #isolation, during work: () async throws -> Void
     ) async throws -> [ExecutedStatement] {
         for _ in 0..<50 {
             let sink = Sink(next: QueryService.historySink)
             QueryService.historySink = sink
             for try await _ in QueryService.execute(control, on: session, autoLimit: nil) {}
             try await work()
+            try? await until(.seconds(20)) { sink.recorded(profileID: session.profileID).count > count }
             for try await _ in QueryService.execute(control, on: session, autoLimit: nil) {}
             sink.uninstall()
             let recorded = sink.recorded(profileID: session.profileID)

@@ -176,7 +176,7 @@ struct LoadMoreTests {
             document.run(.all, on: session, onCompleted: { done.resume() })
             Task {
                 for await _ in reached { break }
-                document.cancel(session: session)
+                document.cancel()
             }
         }
         #expect(document.results.count == 1)

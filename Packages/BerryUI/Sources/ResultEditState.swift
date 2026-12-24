@@ -158,14 +158,18 @@ final class ResultEditState: EditableGrid {
         // database. The edits are bound as well: saving them and then
         // refusing to read the rows would look like a failed save.
         let session = session.requiring(database: requiredDatabase)
-        staging.openReview(on: session, readAgain: { [weak self] in self?.everyRow(session: session, rowLimit: rowLimit) })
+        staging.openReview(on: session, readAgain: { [weak self] in self?.everyRow(session: session, rowLimit: rowLimit, until: $0) })
     }
 
     /// The statement run again, only when it is proven to read and nothing
     /// else. Not recorded in the history, since the user did not run it.
-    private func everyRow(session: Session, rowLimit: Int?) -> AsyncThrowingStream<ResultEvent, Error>? {
+    private func everyRow(
+        session: Session, rowLimit: Int?, until enough: StopRequest
+    ) -> AsyncThrowingStream<ResultEvent, Error>? {
         guard let sql, SQLReadProof.isPortablyReadOnly(sql, driver: session.config.driver) else { return nil }
         let shown = staging.buffer?.rowCount ?? 0
-        return QueryService.execute(sql, on: session, autoLimit: rowLimit.map { max($0, shown) }, recordHistory: false)
+        return QueryService.execute(
+            sql, on: session, autoLimit: rowLimit.map { max($0, shown) }, recordHistory: false, until: enough
+        )
     }
 }

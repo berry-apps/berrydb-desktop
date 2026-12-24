@@ -132,7 +132,7 @@ public final class TransactionController {
         // A scope must not start before the transaction is marked as the
         // user's.
         return await alone(on: session) {
-            guard await self.run(\.begin, session: session) else { return false }
+            guard await self.run(\.begin, session: session) == .complete else { return false }
             if self.isActive { self.tracker.setTransactionOrigin(.manual, sessionID: session.id) }
             return true
         }
@@ -158,7 +158,7 @@ public final class TransactionController {
         return await alone(on: session, refusingBehindChanges: true) {
             // It can have ended while this waited.
             guard self.isActive else { return true }
-            return await self.run(\.commit, session: session)
+            return await self.run(\.commit, session: session) == .complete
         }
     }
 
@@ -181,7 +181,8 @@ public final class TransactionController {
         // It can have ended while this waited, and a ROLLBACK without a
         // transaction fails on SQLite and SQL Server.
         guard isActive else { return true }
-        guard await run(\.rollback, session: session) else {
+        let end = await run(\.rollback, session: session)
+        guard end == .complete else {
             // A server that tells its state has already corrected the
             // tracker. SQL Server reaches this once an error aborted the
             // transaction on its own: it then refuses ROLLBACK with error
@@ -192,8 +193,9 @@ public final class TransactionController {
             // Where it cannot tell it is taken as ended: a transaction that
             // ROLLBACK cannot end cannot be ended at all, so keeping it
             // would leave Commit and Rollback failing with no way out, and a
-            // read on another connection held back for it.
-            guard isActive, await session.serverTransactionState() == .unknown,
+            // read on another connection held back for it. One that was only
+            // stopped can be asked for again.
+            guard end != .cancelled, isActive, await session.serverTransactionState() == .unknown,
                   await session.probedTransactionState() == .unknown
             else { return false }
             tracker.recordServerTransactionState(.none, sessionID: session.id, afterFailure: true)
@@ -230,21 +232,27 @@ public final class TransactionController {
         }
     }
 
-    private func run(_ statement: KeyPath<TransactionDialect, String?>, session: Session) async -> Bool {
+    /// How the statement ended, with the reason in `lastError` unless that is
+    /// `.complete`.
+    private func run(
+        _ statement: KeyPath<TransactionDialect, String?>, session: Session
+    ) async -> ResultBuffer.State {
         guard session.supportsTransactions, let sql = session.dialect.transactions[keyPath: statement] else {
-            lastError = DriverError.unsupported("\(session.driverDisplayName) has no transactions").localizedDescription
+            let message = DriverError.unsupported("\(session.driverDisplayName) has no transactions").localizedDescription
+            lastError = message
             wasActiveAtFailure = isActive
-            return false
+            return .failed(message)
         }
         let buffer = ResultBuffer()
         buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil))
         await buffer.waitUntilFinished()
-        if case .failed(let message) = buffer.state {
-            lastError = message
-            wasActiveAtFailure = isActive
-            return false
+        switch buffer.state {
+        case .failed(let message): lastError = message
+        // Stopped on the server, so it opened or ended nothing.
+        case .cancelled: lastError = DriverError.cancelled.localizedDescription
+        case .running, .complete: lastError = nil
         }
-        lastError = nil
-        return true
+        if lastError != nil { wasActiveAtFailure = isActive }
+        return buffer.state
     }
 }

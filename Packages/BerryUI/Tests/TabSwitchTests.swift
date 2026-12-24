@@ -150,7 +150,10 @@ struct TabSwitchTests {
 
     @Test func aDeleteThatFailsAfterASwitchStillSaysSo() async throws {
         try await withCollections { pane, connection, tabs in
-            guard case .collection(let films) = tabs[1] else { return }
+            guard case .collection(let films) = tabs[1] else {
+                Issue.record("expected a collection tab")
+                return
+            }
             await connection.holdWrites()
             try pane.delete(row: 1)
             try await until { await connection.isWriting }
@@ -159,6 +162,9 @@ struct TabSwitchTests {
             await connection.refuse()
             try await until { await films.writeError != nil }
             #expect(films.writeError == "refused by the server")
+
+            films.run()
+            #expect(films.writeError == nil)
         }
     }
 

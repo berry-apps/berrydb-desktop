@@ -54,18 +54,53 @@ public final class DataSourceResultBuffer {
                         self.stats = stats
                     }
                 }
+                // The stream of a cancelled task ends without an error, as a
+                // finished one does. `cancel` or the `consume` that replaced
+                // this read has already set the state.
+                guard !Task.isCancelled else { return }
                 self?.state = .complete
             } catch let error as DataSourceError where isCancellation(error) {
+                guard !Task.isCancelled else { return }
                 self?.state = .cancelled
             } catch {
+                guard !Task.isCancelled else { return }
                 self?.state = .failed(error.localizedDescription)
             }
         }
     }
 
+    /// Shows in one row how the writes of a statement ended, as mongosh does.
+    /// In one step, so that a Stop cannot make a finished write look
+    /// cancelled.
+    func show(_ batch: DataSourceBatchOutcome, of total: Int) {
+        var fields: [(String, BerryDocument)] = [("count", .int(Int64(batch.succeeded)))]
+        switch batch.outcome {
+        case .failed(let message): return fail(message)
+        case .succeeded: fields.insert(("acknowledged", .bool(true)), at: 0)
+        case .cancelled:
+            fields.insert(contentsOf: [("acknowledged", .bool(false)), ("cancelled", .bool(true))], at: 0)
+            fields.append(("total", .int(Int64(total))))
+        }
+        columns = fields.map(\.0)
+        items = [.object(fields)]
+        stats = DataSourceStats(itemsReturned: 1, duration: .zero)
+        state = .complete
+    }
+
+    func fail(_ message: String) {
+        columns = []
+        items = []
+        stats = nil
+        state = .failed(message)
+    }
+
     public func cancel() {
-        task?.cancel()
-        if state == .running { state = .cancelled }
+        // Without a stream the result waits for a write, and what becomes of
+        // that is not known yet.
+        guard let task else { return }
+        task.cancel()
+        // As in `ResultBuffer`: with the statistics here, it has ended.
+        if state == .running { state = stats == nil ? .cancelled : .complete }
     }
 
     /// Awaits stream completion — tests drive `run()` deterministically

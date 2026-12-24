@@ -185,9 +185,10 @@ struct ConnectionWaitTests {
             let gate = fixture.session.gate
             try await until { gate.queuedCount == 1 }
 
-            document.cancel(session: fixture.session)
+            document.cancel()
 
             try await until { gate.queuedCount == 0 }
+            #expect(document.results.map(\.buffer.cancellation) == [.notSent])
             #expect(fixture.connection.cancelRequests == 0)
             fixture.held.release()
             try await fixture.running.value
@@ -206,12 +207,47 @@ struct ConnectionWaitTests {
         running.run(.all, on: session, presenter: nil)
         try await until { connection.statements.contains { $0.contains("SELECT 7") } }
 
-        EditorDocument(title: "Idle", text: "SELECT 8").cancel(session: session)
-        #expect(connection.cancelRequests == 0)
+        EditorDocument(title: "Idle", text: "SELECT 8").cancel()
+        #expect(running.isRunning)
 
-        running.cancel(session: session)
-        #expect(connection.cancelRequests == 1)
+        running.cancel()
         try await until { session.gate.isFree }
+        #expect(running.results.map(\.buffer.cancellation) == [.cancelled])
+    }
+
+    /// Both run on one connection, where a cancel of what runs there would
+    /// reach the statement of the other tab.
+    @Test func stopEndsOnlyTheStatementOfItsOwnTab() async throws {
+        let held = HeldStatement("UPDATE")
+        let connection = RecordedConnection(matching: .contains, hold: held.hold)
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let other = EditorDocument(title: "Other", text: "UPDATE a SET v = 1")
+        let stopped = EditorDocument(title: "Stopped", text: "UPDATE b SET v = 1")
+        for document in [other, stopped] { document.run(.all, on: session, presenter: nil) }
+        try await until { connection.statements.count == 2 }
+
+        stopped.cancel()
+
+        try await until { await !stopped.isRunning }
+        #expect(stopped.results.map(\.buffer.cancellation) == [.unconfirmed])
+        #expect(connection.cancelRequests == 0)
+        held.release()
+        try await until { await !other.isRunning }
+        #expect(other.results.map(\.buffer.state) == [.complete])
+    }
+
+    @Test func aStoppedStatementIsExplainedInBothLanguages() throws {
+        func bundle(_ language: String) throws -> Bundle {
+            let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
+            return try #require(Bundle(path: path))
+        }
+        let (english, vietnamese) = (try bundle("en"), try bundle("vi"))
+        #expect(stopNote(.cancelled) == nil)
+        #expect(stopNote(.unconfirmed, bundle: english)?.contains("may have been carried out") == true)
+        for status in [ExecutedStatement.Status.notSent, .unconfirmed] {
+            #expect(stopNote(status, bundle: english) != stopNote(status, bundle: vietnamese))
+        }
     }
 
     /// The columns were not read, which says nothing about the table.
@@ -280,7 +316,7 @@ struct ConnectionWaitTests {
         try await until { connection.statements.contains { $0.contains("EXPLAIN") } }
         #expect(session.gate.running == .explain)
 
-        document.cancel(session: session)
+        document.cancel()
 
         // `held` is never released, so only the cancellation can end it.
         try await until { session.gate.isFree }

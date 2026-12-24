@@ -115,6 +115,19 @@ struct ResultBufferTests {
         #expect(buffer.rows == [[.int(1)]])
     }
 
+    /// The statement has ended, but its stream is still open. A delete must
+    /// not look as if it never ran.
+    @Test func aStatementThatHadEndedIsNotShownAsCancelled() async {
+        let buffer = ResultBuffer()
+        let (open, continuation) = AsyncThrowingStream.makeStream(of: ResultEvent.self)
+        continuation.yield(.complete(QueryStats(rowsAffected: 3, duration: .zero)))
+        buffer.consume(open)
+        while buffer.stats == nil { await Task.yield() }
+        buffer.cancel()
+        await buffer.waitUntilFinished()
+        #expect(buffer.state == .complete)
+    }
+
     /// The read a new one replaced is cancelled and ends first. It must not
     /// mark the buffer finished while the new read still runs.
     @Test func replacedReadLeavesTheNewOneRunning() async {
@@ -293,6 +306,22 @@ struct ResultBufferTests {
         #expect(buffer.rowCount == 3)
         #expect(!buffer.isCutShort)
         #expect(buffer.canLoadMore)
+    }
+
+    /// So that the server need not send the others.
+    @Test func aFullResultSaysThatItHasEnough() async {
+        let buffer = ResultBuffer(byteLimit: Self.threeRows)
+        for (count, isFull) in [(3, false), (4, true)] {
+            let rows = Array(Self.tenByteRows.prefix(count))
+            let whole = StopRequest()
+            buffer.consume(stream(rows: rows), until: whole)
+            await buffer.waitUntilFinished()
+            #expect(whole.isMade == isFull)
+            let refreshed = StopRequest()
+            buffer.refresh(stream(rows: rows), until: refreshed) {}
+            await buffer.waitUntilFinished()
+            #expect(refreshed.isMade == isFull)
+        }
     }
 
     /// A batch of statements shows its last result set. That one is whole,

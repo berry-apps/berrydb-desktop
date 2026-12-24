@@ -58,6 +58,7 @@ struct ElasticsearchQueryTabView: View {
     private var jsonEditor: some View {
         MongoShellTextView(
             text: $state.rawJSON,
+            documentID: state.id,
             onCursorMove: { _ in },
             onRun: run,
             completionItems: { _, _ in [] },

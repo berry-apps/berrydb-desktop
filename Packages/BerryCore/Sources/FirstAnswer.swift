@@ -1,8 +1,9 @@
 import Foundation
 
 /// What `work` returns, or nil once `bound` passes. `work` is then cancelled
-/// and not waited for, since what it waits on may not end with it: FreeTDS,
-/// for one, cannot stop a statement that runs. A task group would wait.
+/// and not waited for, since what it waits on may not end with it: the SQL
+/// Server driver, for one, does not stop a catalog read. A task group would
+/// wait.
 package func boundedAnswer<Value: Sendable>(
     within bound: Duration, of work: @escaping @Sendable () async -> Value
 ) async -> Value? {

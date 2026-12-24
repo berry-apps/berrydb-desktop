@@ -20,6 +20,11 @@ public final class DroppingRelay: @unchecked Sendable {
     private var ready: CheckedContinuation<Void, Error>?
     /// Touched on `queue` only.
     private var carried: [NWConnection] = []
+    /// Touched on `queue` only.
+    private var requests = 0
+    /// What the server has sent and the client has not got, nil while
+    /// everything is handed on. Touched on `queue` only.
+    private var heldAnswers: [@Sendable () -> Void]?
 
     public init(host: String, port: Int) throws {
         let parameters = NWParameters.tcp
@@ -57,6 +62,22 @@ public final class DroppingRelay: @unchecked Sendable {
         }
     }
 
+    /// Keeps what the server sends from now on until `releaseAnswers()`, as
+    /// a slow network does for a while.
+    public func holdAnswers() {
+        queue.sync { heldAnswers = heldAnswers ?? [] }
+    }
+
+    public func releaseAnswers() {
+        queue.sync {
+            for send in heldAnswers ?? [] { send() }
+            heldAnswers = nil
+        }
+    }
+
+    /// How often clients have sent something.
+    public var requestCount: Int { queue.sync { requests } }
+
     public func stop() {
         drop(.close)
         listener.cancel()
@@ -74,20 +95,22 @@ public final class DroppingRelay: @unchecked Sendable {
         client.start(queue: queue)
         server.start(queue: queue)
         relay(from: client, to: server)
-        relay(from: server, to: client)
+        relay(from: server, to: client, isAnswer: true)
     }
 
-    private func relay(from source: NWConnection, to sink: NWConnection) {
+    private func relay(from source: NWConnection, to sink: NWConnection, isAnswer: Bool = false) {
         source.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [self] data, _, isComplete, error in
             if let data, !data.isEmpty {
-                sink.send(content: data, completion: .contentProcessed { _ in })
+                let send: @Sendable () -> Void = { sink.send(content: data, completion: .contentProcessed { _ in }) }
+                if !isAnswer { requests += 1 }
+                if isAnswer, heldAnswers != nil { heldAnswers?.append(send) } else { send() }
             }
             guard !isComplete, error == nil else {
                 sink.cancel()
                 source.cancel()
                 return
             }
-            relay(from: source, to: sink)
+            relay(from: source, to: sink, isAnswer: isAnswer)
         }
     }
 }

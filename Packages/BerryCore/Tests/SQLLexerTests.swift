@@ -76,6 +76,9 @@ struct SQLLexerTests {
 
     @Test func transactSQLExecAfterReadIsMarked() {
         #expect(Self.marks("SELECT 1 EXEC sp_who", driver: .sqlserver) == ["EXEC"])
+        for word in ["REVERT", "DEALLOCATE", "WRITETEXT", "UPDATETEXT", "SETUSER"] {
+            #expect(Self.marks("SELECT 1 \(word) a", driver: .sqlserver) == [word])
+        }
         #expect(Self.marks("SELECT name FROM t EXECUTE dbo.p @a = 1", driver: .sqlserver) == ["EXECUTE"])
     }
 

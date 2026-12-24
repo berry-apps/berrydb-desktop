@@ -423,7 +423,7 @@ struct FailedStatementTests {
         document.pane = ResultPaneState(selected: .summary, isCollapsed: true)
         document.run(.all, on: session)
         await wait { await !document.results.isEmpty }
-        document.cancel(session: session)
+        document.cancel()
         stuck.release()
         await wait { await !document.isRunning }
         #expect(document.results.map(\.buffer.state) == [.cancelled])
@@ -520,7 +520,7 @@ struct FailedStatementTests {
         document.text = "SELECT 1; SELECT 2; SELECT 3"
         document.run(.all, on: held)
         await wait { await !document.results.isEmpty }
-        document.cancel(session: held)
+        document.cancel()
         stuck.release()
         await wait { await !document.isRunning }
         document.pane.selected = .summary
