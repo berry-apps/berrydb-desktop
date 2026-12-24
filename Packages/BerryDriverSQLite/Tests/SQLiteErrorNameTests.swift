@@ -26,6 +26,22 @@ struct SQLiteErrorNameTests {
         #expect(fields.code == name)
     }
 
+    /// Counted from the start of the text, also in a later statement of it.
+    @Test(arguments: [
+        ("SELECT 'é'; SELECT nmae", .utf8(20)), ("SELECT 'é'; SELECT 1 +", .utf8(23)),
+        ("SELECT 'é'; SELECT * FROM main.t", nil), ("SELECT 'é'; SELECT * FROM t", .name("t")),
+    ] as [(String, ErrorPlace?)])
+    func anErrorHasItsPlaceInTheWholeText(sql: String, place: ErrorPlace?) async throws {
+        let connection = try SQLiteConnection(path: ":memory:", registrar: nil)
+        let error = await #expect(throws: DriverError.self) { for try await _ in connection.execute(sql) {} }
+        await connection.close()
+        guard case .queryFailed(_, _, let fields?)? = error else {
+            Issue.record("\(String(describing: error))")
+            return
+        }
+        #expect(fields.place == place)
+    }
+
     /// The last name of each list, and codes that have none here.
     @Test func theNamesStandAtTheirNumbers() {
         #expect(SQLiteErrorName.name(ofExtendedCode: 26) == "SQLITE_NOTADB")

@@ -112,7 +112,7 @@ struct FailedStatementTests {
         #expect(document.shownTab == document.failedResult.map { .error($0.id) })
         #expect(document.resultSets.map(\.result.sql) == ["SELECT 1"])
         #expect(document.notRunCount == 1)
-        #expect(document.failureNotes(driver: .sqlite) == ["Statement 2 of 3: SELCT 2", "1 statement was not run."])
+        #expect(document.failureNotes(driver: .sqlite) == ["Statement 2 of 3", "1 statement was not run."])
 
         let first = ResultTabKey.result(try #require(document.resultSets.first?.result.id))
         for chosen in [.message, .summary, first] {
@@ -130,12 +130,13 @@ struct FailedStatementTests {
         #expect(document.shownTab == document.resultSets.first.map { .result($0.result.id) })
     }
 
-    /// By its own words, however long, and not by a comment above it.
+    /// By its own words, however long, and not by a comment above it. The
+    /// name is there twice, so there is no line to show.
     @Test func theNoteNamesTheStatement() async throws {
         let document = EditorDocument(title: "Commented")
-        await run("SELECT 1;\n/* names */ -- of all\nSELCT first_name,\n  last_name FROM customers ORDER BY 1", in: document, on: try await sqlite())
+        await run("SELECT 1;\n/* names */ -- of all\nSELECT id,\n  name FROM customers UNION SELECT 1, 2 FROM customers", in: document, on: try await sqlite())
         #expect(document.failureNotes(driver: .sqlite) == [
-            "Statement 2 of 2: SELCT first_name, last_name FROM customers ORDER BY 1",
+            "Statement 2 of 2: SELECT id, name FROM customers UNION SELECT 1, 2 FROM customers",
         ])
     }
 
@@ -214,6 +215,88 @@ struct FailedStatementTests {
         #expect(document.failedResult?.failure?.parts.isEmpty == true)
     }
 
+    // MARK: The place of the error
+
+    /// The line and column of the last failure, and the word marked there.
+    private func place(in document: EditorDocument) -> [String] {
+        document.failurePlace.map { ["\($0.line):\($0.column)", $0.marked] } ?? []
+    }
+
+    /// In the text of the editor, with statements before it on the same line
+    /// and letters of one, two and four bytes.
+    @Test(arguments: [
+        ("SELCT 1", ["1:1", "SELCT"]),
+        ("SELECT 'Hà Nội 😀';\r\n\tSELECT 'e\u{301}😀', nmae FROM t", ["2:15", "nmae"]),
+        ("SELECT 1; SELECT 2;\n\n-- one\nSELECT id\n  FROM t x WHERE x.nmae = 1; SELECT 3", ["5:18", "x.nmae"]),
+        ("SELECT * FROM custmers", ["1:15", "custmers"]),
+        ("INSERT INTO t (id, nmae) VALUES (1, 2)", ["1:20", "nmae"]),
+        ("UPDATE t SET \"nmae\" = 2", ["1:14", "\"nmae\""]),
+        // Named twice, so the server's name does not tell which.
+        ("SELECT * FROM custmers JOIN main.t ON 1 UNION SELECT * FROM custmers", []),
+        ("INSERT INTO t VALUES (1), (1)", []),
+    ] as [(String, [String])])
+    func theWordTheServerStoppedAtIsMarked(script: String, expected: [String]) async throws {
+        let session = try await sqlite(), document = EditorDocument(title: "Place")
+        await run("CREATE TABLE t (id INTEGER PRIMARY KEY)", in: document, on: session)
+        await run(script, in: document, on: session)
+        #expect(document.failedResult != nil)
+        #expect(place(in: document) == expected)
+        await run("SELECT 1", in: document, on: session)
+        #expect(document.failurePlace == nil)
+    }
+
+    /// The row limit is behind the last word, and SQLite then says `near
+    /// "LIMIT"`, which is nowhere in the text.
+    @Test func anUnfinishedStatementIsMarkedAtItsEnd() async throws {
+        let session = try await sqlite(), document = EditorDocument(title: "Unfinished")
+        await run("SELECT 1;\nSELECT * FROM sqlite_master WHERE ;", in: document, on: session)
+        #expect(document.failedResult?.failure?.message.contains("LIMIT") == true)
+        #expect(place(in: document) == ["2:29", "WHERE"])
+        #expect(document.failurePlace?.addition == "LIMIT 1000")
+        document.autoLimit = nil
+        await run("SELECT * FROM sqlite_master WHERE", in: document, on: session)
+        #expect(place(in: document) == ["1:29", "WHERE"])
+        #expect(document.failurePlace?.addition == nil)
+    }
+
+    @Test func aSelectionAndAPlanKeepThePlaceInTheText() async throws {
+        let session = try await sqlite(), document = EditorDocument(title: "Part")
+        document.text = "SELECT 1;\nSELECT 'é', 2; SELECT nmae"
+        document.run(.current(selection: (document.text as NSString).range(of: "2; SELECT nmae")), on: session)
+        await wait { await !document.isRunning }
+        #expect(place(in: document) == ["2:13", "2"])
+        document.run(.current(selection: (document.text as NSString).range(of: "SELECT nmae")), on: session)
+        await wait { await !document.isRunning }
+        #expect(place(in: document) == ["2:23", "nmae"])
+
+        document.cursorLocation = document.text.utf16.count
+        document.explain(on: session)
+        await wait { await !document.isRunning }
+        #expect(document.failedResult?.origin == .plan)
+        #expect(place(in: document) == ["2:23", "nmae"])
+    }
+
+    /// A long line is cut on both sides of the word, a tab is one character
+    /// wide, and a line with a password is not copied.
+    @Test func theLineIsShortAndCanBeCopied() throws {
+        func excerpt(_ sql: String, at offset: Int) throws -> ErrorExcerpt {
+            var fields = ServerErrorFields()
+            fields.place = .scalar(offset)
+            let failure = QueryFailure(DriverError.queryFailed(message: "m", code: nil, fields: fields))
+            let statement = try #require(try StatementSplitter.split(sql, driver: .postgres).first)
+            return try #require(ErrorExcerpt(failure, of: statement, sent: statement.sql, in: sql, driver: .postgres))
+        }
+        let place = L("Line \(2), column \(7)")
+        #expect(try excerpt("SELECT\n\ta,\t+ nmae,\tb", at: 14).text == "\(place)\na, + nmae, b\n     ^^^^")
+        let long = try excerpt("SELECT '" + String(repeating: "x", count: 50_000) + "', nmae, '" + String(repeating: "y", count: 50_000) + "'", at: 50_012)
+        #expect(long.column == 50_012)
+        #expect(long.marked == "nmae")
+        #expect((long.before.count, long.after.count) == (61, 61))
+        #expect(long.before.hasPrefix("…") && long.after.hasSuffix("…"))
+        #expect(try excerpt("ALTER ROLE ann PASWORD x PASSWORD 'hunter2'", at: 16).text == L("Line \(1), column \(16)"))
+        #expect(try excerpt("SELECT 'a\nb", at: 8).marked == "'a")
+    }
+
     @Test func aLostConnectionIsNoErrorOfTheStatement() async throws {
         let lost = RecordedConnection(matching: .contains, replies: [.fails("SELECT", with: DriverError.connectionLost("closed"))])
         let document = EditorDocument(title: "Lost")
@@ -268,9 +351,10 @@ struct FailedStatementTests {
             "%lld statements were not run.",
             "The first %lld of %lld characters are shown. Copying takes the whole message.",
             "Connection lost", "Detail", "Hint",
-            "Table", "Column", "Constraint", "Data Type", "Code",
-            "Copy options", "The connection to the server was lost. Connect again to go on.", "More", "Context", "Internal Query", "Copy Error", "Copy Message",
-            "Copy Error and Statement",
+            "Table", "Column", "Constraint", "Data Type", "Code", "More", "Context", "Internal Query", "Copy Error", "Copy Message",
+            "Copy Error and Statement", "Copy options", "The connection to the server was lost. Connect again to go on.",
+            "Line %lld, column %lld",
+            "BerryDB added %@ after this word. To send the statement as you wrote it, choose No limit.",
         ] {
             #expect(strings[key] != nil, "\(key)")
         }
@@ -300,6 +384,12 @@ struct FailedStatementTests {
         let session = try await sqlite(), document = EditorDocument(title: "Pictures")
         await run("SELECT * FROM custmers", in: document, on: session)
         try await picture("single", document, on: session, looks: ViewSnapshot.Look.allCases)
+        await run("SELECT * FROM customers WHERE", in: document, on: session)
+        try await picture("unfinished", document, on: session, looks: ViewSnapshot.Look.allCases)
+        await run("SELECT 'Đặng Thị Hằng', '" + String(repeating: "Hà Nội, ", count: 900) + "' AS city, x.nmae, 1, 2, 3 FROM sqlite_master x "
+            + String(repeating: "JOIN sqlite_master USING (name) ", count: 40), in: document, on: session)
+        try await picture("long-line", document, on: session)
+        await run("SELECT * FROM custmers", in: document, on: session)
         // The smallest pane.
         try await picture("small", document, on: session, height: 240)
 

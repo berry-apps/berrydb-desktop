@@ -5,6 +5,7 @@ public struct ServerErrorFields: Sendable, Equatable {
     /// A code in letters, or one that is no number: "23505",
     /// "SQLITE_CONSTRAINT_UNIQUE".
     public var code: String?
+    public var place: ErrorPlace?
     /// The detail and the hint can hold values of rows, such as the address
     /// that is there twice.
     public var detail: String?
@@ -23,4 +24,14 @@ public struct ServerErrorFields: Sendable, Equatable {
     public var isStop = false
 
     public init() {}
+}
+
+/// Where a server stopped in the text a driver was given.
+public enum ErrorPlace: Sendable, Equatable {
+    /// A Unicode scalar, counted from 1.
+    case scalar(Int)
+    /// A byte of the text in UTF-8, counted from 0.
+    case utf8(Int)
+    /// A name in the text, from a server that says no more than that.
+    case name(String)
 }

@@ -6,6 +6,8 @@ import SwiftUI
 /// ready to be read or copied. Shared by every query tab and the plans.
 struct QueryErrorView: View {
     let failure: QueryFailure
+    /// The line it happened on.
+    var place: ErrorExcerpt?
     /// What the message means here, above it.
     var title: String?
     /// Where in the run it happened, below it, each on one line.
@@ -39,6 +41,7 @@ struct QueryErrorView: View {
                     if let advice = failure.advice { Text(verbatim: advice) }
                     Text(verbatim: shown.text).foregroundStyle(failure.isConnectionLost ? .secondary : .primary)
                     if let cut = shown.cut { Text(verbatim: cut).foregroundStyle(.secondary) }
+                    if let place { ErrorExcerptView(excerpt: place) }
                     rows(failure.parts)
                     if !failure.moreParts.isEmpty {
                         DisclosureGroup(L("More"), isExpanded: $showsMore) {
@@ -72,12 +75,12 @@ struct QueryErrorView: View {
         .contextMenu { copyCommands }
     }
 
-    private var errorText: String { failure.text(withMore: showsMore) }
+    private var errorText: String { failure.text(place: place, withMore: showsMore) }
 
     @ViewBuilder
     private var copyCommands: some View {
         Button(L("Copy Error")) { GridCopy.write(errorText, formulaProtected: false) }
-        if !failure.parts.isEmpty {
+        if place != nil || !failure.parts.isEmpty {
             Button(L("Copy Message")) { GridCopy.write(failure.message, formulaProtected: false) }
         }
         if let textWithStatement {
@@ -141,14 +144,15 @@ extension QueryFailure {
         parts.compactMap { label, value in value.map { (label, $0) } }
     }
 
-    func text(withMore: Bool) -> String {
-        ([advice, message].compactMap(\.self) + (parts + (withMore ? moreParts : [])).map { "\($0.label): \($0.value)" }).joined(separator: "\n")
+    func text(place: ErrorExcerpt? = nil, withMore: Bool) -> String {
+        ([advice, message, place?.text].compactMap(\.self) + (parts + (withMore ? moreParts : [])).map { "\($0.label): \($0.value)" })
+            .joined(separator: "\n")
     }
 
     /// Every part, with the statement and its engine, for somebody else.
-    func text(withStatement sql: String, driver: DriverID?, engine: String?) -> String {
+    func text(place: ErrorExcerpt? = nil, withStatement sql: String, driver: DriverID?, engine: String?) -> String {
         [
-            engine, SQLSecretRedactor.redact(sql, driver: driver), text(withMore: true),
+            engine, SQLSecretRedactor.redact(sql, driver: driver), text(place: place, withMore: true),
         ].compactMap(\.self).joined(separator: "\n\n")
     }
 }

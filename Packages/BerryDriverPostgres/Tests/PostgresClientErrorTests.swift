@@ -47,7 +47,7 @@ struct PostgresServerErrorTests {
     @Test func everyPartOfTheErrorIsKept() {
         let mapped = error([
             .message: "m", .sqlState: "23505", .detail: "d", .hint: "h", .locationContext: "w", .internalQuery: "q",
-            .schemaName: "s", .tableName: "t", .columnName: "c", .constraintName: "n", .dataTypeName: "y",
+            .schemaName: "s", .tableName: "t", .columnName: "c", .constraintName: "n", .dataTypeName: "y", .position: "15",
         ])
         guard case .queryFailed("m", nil, let fields?) = mapped else {
             Issue.record("\(mapped)")
@@ -57,6 +57,7 @@ struct PostgresServerErrorTests {
             fields.code, fields.detail, fields.hint, fields.context, fields.internalQuery, fields.schema, fields.table,
             fields.column, fields.constraint, fields.dataType,
         ] == ["23505", "d", "h", "w", "q", "s", "t", "c", "n", "y"])
+        #expect(fields.place == .scalar(15))
     }
 
     @Test func anErrorWithoutAMessageNamesItsCode() {

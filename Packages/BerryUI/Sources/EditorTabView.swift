@@ -534,9 +534,12 @@ struct EditorTabView: View {
                     if failed.plan != nil {
                         resultBody(failed)
                     } else {
-                        QueryErrorView(failure: failure, notes: document.failureNotes(driver: session?.config.driver)) {
+                        QueryErrorView(
+                            failure: failure, place: document.failurePlace,
+                            notes: document.failureNotes(driver: session?.config.driver)
+                        ) {
                             failure.text(
-                                withStatement: failed.sql, driver: session?.config.driver, engine: session?.driverDisplayName
+                                place: document.failurePlace, withStatement: failed.sql, driver: session?.config.driver, engine: session?.driverDisplayName
                             )
                         }
                     }
@@ -557,7 +560,7 @@ struct EditorTabView: View {
     private func resultBody(_ result: EditorResult) -> some View {
         if let plan = result.plan {
             PlanResultView(
-                plan: plan, buffer: result.buffer, showsOriginal: document.pane.showsPlanGrid,
+                plan: plan, buffer: result.buffer, failurePlace: document.failurePlace, showsOriginal: document.pane.showsPlanGrid,
                 onStop: { document.cancel(session: session) }
             )
         } else if document.pane.subTab == .info {

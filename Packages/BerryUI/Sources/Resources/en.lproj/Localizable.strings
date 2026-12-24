@@ -791,6 +791,8 @@
 "Data Type" = "Data Type";
 "Copy options" = "Copy options";
 "The connection to the server was lost. Connect again to go on." = "The connection to the server was lost. Connect again to go on.";
+"Line %lld, column %lld" = "Line %lld, column %lld";
+"BerryDB added %@ after this word. To send the statement as you wrote it, choose No limit." = "BerryDB added %@ after this word. To send the statement as you wrote it, choose No limit.";
 "Copy Error and Statement" = "Copy Error and Statement";
 
 /* Working block action status + detail */

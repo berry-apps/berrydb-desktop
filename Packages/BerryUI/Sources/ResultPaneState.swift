@@ -87,12 +87,14 @@ extension EditorDocument {
 
     func count(of state: ResultBuffer.State) -> Int { results.count(where: { $0.buffer.state == state }) }
 
-    /// Which statement of a script failed, and how many were left out after
-    /// it. Empty for a single statement.
+    /// Which statement of a script failed, by its words where its line is not
+    /// shown, and how many were left out after it. Empty for a single
+    /// statement.
     func failureNotes(driver: DriverID?) -> [String] {
         let total = results.count + notRunCount
         guard total > 1, let index = results.firstIndex(where: { $0.failure != nil }) else { return [] }
-        let place = L("Statement \(index + 1) of \(total)") + ": " + results[index].label(driver: driver)
+        let hasLine = failurePlace?.marked.isEmpty == false
+        let place = L("Statement \(index + 1) of \(total)") + (hasLine ? "" : ": " + results[index].label(driver: driver))
         switch notRunCount {
         case 0: return [place]
         case 1: return [place, L("1 statement was not run.")]
