@@ -287,9 +287,6 @@ public enum CSVImporter {
                         if batch.isEmpty { break }
                         sent = batch
                         try await runner.run(insertSQL(batch))
-                        // Cancelled, a statement can end without an error and
-                        // without an answer.
-                        try Task.checkCancellation()
                         sent = []
                         inserted += batch.count
                         onProgress(inserted)
