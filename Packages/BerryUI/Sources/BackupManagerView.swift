@@ -71,7 +71,7 @@ struct BackupManagerView: View {
             L("Restore this backup? Existing objects may be overwritten."),
             isPresented: $confirmRestore, titleVisibility: .visible
         ) {
-            Button(L("Restore"), role: .destructive) { if let file = selectedFile { restore(file) } }
+            Button(L("Restore"), role: .destructive) { if let file = selectedFile { restore(file, to: viewModel.dataSourceSession) } }
             Button(L("Cancel"), role: .cancel) {}
         }
     }
@@ -181,7 +181,7 @@ struct BackupManagerView: View {
 
     // MARK: Restore
 
-    func restore(_ file: BackupFile) {
+    func restore(_ file: BackupFile, to session: DataSourceSession?) {
         isRestoring = true
         status = nil
         progress.reset()
@@ -191,8 +191,8 @@ struct BackupManagerView: View {
         }
         viewModel.runningWork.start(.runningRestore(of: file.name, isUndone: false)) { _ in
             do {
-                if let ds = viewModel.dataSourceSession, file.isBundle {
-                    let result = try await DataSourceBackupService.restore(session: ds, from: file.url, progress: onProgress)
+                if let session, file.isBundle {
+                    let result = try await DataSourceBackupService.restore(session: session, from: file.url, progress: onProgress)
                     status = DataSourceBackupService.summary(of: result)
                 } else {
                     status = L("This backup doesn't match the current connection type.")

@@ -12,13 +12,21 @@ final class RunningWorkList {
         /// saves the ones before it.
         var item: UnsavedWork.Item
         fileprivate var task: Task<Void, Never>?
+        fileprivate private(set) var isStopped = false
 
         fileprivate init(_ item: UnsavedWork.Item) { self.item = item }
 
-        func stop() { task?.cancel() }
+        func stop() {
+            isStopped = true
+            task?.cancel()
+        }
     }
 
     private(set) var works: [Work] = []
+
+    /// What a step would stop. Work that was stopped before and still cleans
+    /// up needs no question.
+    var items: [UnsavedWork.Item] { works.filter { !$0.isStopped }.map(\.item) }
 
     /// Runs `body` and lists it as `item` until it ends.
     @discardableResult

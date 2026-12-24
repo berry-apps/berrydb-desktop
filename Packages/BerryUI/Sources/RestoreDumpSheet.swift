@@ -294,7 +294,7 @@ public struct RestoreDumpSheet: View {
         restoreLog = nil
         statusMessage = L("Starting restore…")
 
-        let isUndone = session?.supportsTransactions == true && scriptOptions.wrapInTransaction
+        let isUndone = session?.undoesAll == true && scriptOptions.wrapInTransaction
         running.start(.runningRestore(of: url.lastPathComponent, isUndone: isUndone)) { work in
             do {
                 if let inspection = try? DumpInspector.inspect(url: url), inspection.format == .gzippedSQL {
@@ -359,7 +359,7 @@ public struct RestoreDumpSheet: View {
                     } else {
                         let byteCount = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
                         let report = try await SQLScriptRunner.run(url, on: session, options: scriptOptions) { report in
-                            work.item = .runningRestore(of: url.lastPathComponent, isUndone: report.isAtomic)
+                            work.item = .runningRestore(of: url.lastPathComponent, isUndone: report.isAtomic && session.undoesAll)
                             statusMessage = L("Restoring… \(report.succeeded) statement(s) run")
                             if byteCount > 0 { fraction = min(1, Double(report.bytesRun) / Double(byteCount)) }
                         }

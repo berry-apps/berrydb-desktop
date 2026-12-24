@@ -1,6 +1,8 @@
 import AppKit
 import BerryDataSourceKit
 import BerryDriverKit
+import BerryDriverMySQL
+import BerryDriverPostgres
 import BerryDriverSQLite
 import BerryDriverTestKit
 import Foundation
@@ -85,9 +87,11 @@ struct RunningWorkTests {
         return BackupFile(url: url, modified: Date(), isBundle: true)
     }
 
-    @Test func aScriptThatChangesDataIsNamedAndStops() async throws {
+    @Test(arguments: [true, false])
+    func aScriptThatChangesDataIsNamedAndStops(quits: Bool) async throws {
         try await UnsavedWorkFixture.with { fixture in
             let workspace = fixture.workspace
+            workspace.connectionManager = ConnectionManager()
             let shop = try await fixture.profile("shop")
             try await fixture.connect(shop)
             let document = try fixture.newEditor(typing: """
@@ -98,20 +102,25 @@ struct RunningWorkTests {
             #expect(question(workspace) == nil)
             document.run(.all, on: try #require(workspace.session), presenter: nil)
             try await until { await document.results.count == 2 }
-            let item = UnsavedWork.Item.runningScript(in: document.title, isUndone: false)
+            let item = UnsavedWork.Item.runningScript(in: document.title)
             #expect(question(workspace)?.items == [item])
             #expect(workspace.unsavedWork(before: .closingWindow).items == [item])
             #expect(workspace.unsavedWork(before: .closingTabs).items.contains(item))
+            #expect(!workspace.unsavedWork(before: .quitting).mayFinishOnServer)
 
-            workspace.closeWorkspace()
-            await workspace.closingGraphWork?.value
+            if quits {
+                await WorkspaceViewModel.stopWorkAndCloseSessions(of: [workspace], in: workspace.connectionManager)
+            } else {
+                workspace.closeWorkspace()
+                await workspace.closingGraphWork?.value
+            }
             try await until { await !document.isRunning }
             #expect(try await fixture.names(in: shop) == [.text("first")])
         }
     }
 
-    /// The server takes back what the statements of an open transaction did.
-    @Test func aScriptInATransactionIsUndone() async throws {
+    /// The line about the transaction says what becomes of what they did.
+    @Test func aScriptInATransactionIsNamedBesideIt() async throws {
         try await UnsavedWorkFixture.with { fixture in
             try await fixture.connect(try await fixture.profile("shop"))
             let session = try #require(fixture.workspace.session)
@@ -119,7 +128,7 @@ struct RunningWorkTests {
             let document = try fixture.newEditor(typing: Self.slowInsert)
             document.run(.all, on: session, presenter: nil)
             #expect(question(fixture.workspace)?.items == [
-                .runningScript(in: document.title, isUndone: true), .openTransaction,
+                .runningScript(in: document.title), .openTransaction,
             ])
             document.cancel(session: session)
             try await until { await !document.isRunning }
@@ -141,21 +150,33 @@ struct RunningWorkTests {
         }
     }
 
-    /// It has no sheet of its own, so its tab and its window can go first.
-    @Test func aRestoreOfABundleIsNamedAndStops() async throws {
+    /// It has no sheet of its own, so its tab and its window can go first. A
+    /// tab in a window of its own can be the last to close.
+    @Test(arguments: [true, false])
+    func aRestoreOfABundleIsNamedAndStops(aTabGoesLast: Bool) async throws {
         try await UnsavedWorkFixture.with { fixture in
             let workspace = fixture.workspace
             let connection = SlowDataSourceConnection()
-            workspace.dataSourceSession = GateTestSessions.dataSource(connection, isProduction: false)
-            BackupManagerView(viewModel: workspace, onClose: {}).restore(try bundle(in: fixture))
+            _ = try fixture.newEditor(typing: "")
+            let tab = try #require(workspace.activeTabID)
+            BackupManagerView(viewModel: workspace, onClose: {})
+                .restore(try bundle(in: fixture), to: GateTestSessions.dataSource(connection, isProduction: false))
             try await until { await connection.attempts == 2 }
             let item = UnsavedWork.Item.runningRestore(of: "shop", isUndone: false)
             #expect(question(workspace)?.items == [item])
             #expect(workspace.unsavedWork(before: .closingWindow).items == [item])
             #expect(workspace.unsavedWork(before: .disconnecting).items == [item])
+            // Such a server has no call that stops a write.
+            #expect(workspace.unsavedWork(before: .quitting).mayFinishOnServer)
 
+            if aTabGoesLast { workspace.detachTab(tab) }
             workspace.closeWorkspace()
             await workspace.closingGraphWork?.value
+            if aTabGoesLast {
+                #expect(question(workspace)?.items == [item])
+                workspace.closeDetachedTab(tab)
+                await workspace.closingGraphWork?.value
+            }
             #expect(workspace.runningWork.works.isEmpty)
             #expect(await connection.attempts == 2)
             #expect(await connection.written == 1)
@@ -240,6 +261,38 @@ struct RunningWorkTests {
         }
     }
 
+    /// It cleans up for a moment more.
+    @Test func workThatWasStoppedNeedsNoQuestion() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let list = fixture.workspace.runningWork
+            let (released, release) = AsyncStream.makeStream(of: Void.self)
+            let work = list.start(.runningBackup(of: "shop.sql")) { _ in
+                await Task.detached { for await _ in released {} }.value
+            }
+            #expect(question(fixture.workspace)?.items == [.runningBackup(of: "shop.sql")])
+            work.stop()
+            #expect(question(fixture.workspace) == nil)
+            #expect(list.works.count == 1)
+            release.finish()
+            try await until { await list.works.isEmpty }
+        }
+    }
+
+    /// MySQL commits at a schema change and has tables that keep their rows.
+    @Test func onlySomeServersTakeEverythingBack() {
+        func session(_ dialect: any SQLDialect, transactions: Bool = true) -> Session {
+            Session(
+                id: UUID(), profileID: nil, isProduction: false, config: .sqlite(path: ":memory:"),
+                connection: RecordedConnection(), capabilities: Capabilities(transactions: transactions),
+                dialect: dialect, driverDisplayName: "Test", tunnel: nil, recordHistory: false
+            )
+        }
+        #expect(session(PostgresDialect()).undoesAll)
+        #expect(session(SQLiteDialect()).undoesAll)
+        #expect(!session(MySQLDialect()).undoesAll)
+        #expect(!session(SQLiteDialect(), transactions: false).undoesAll)
+    }
+
     /// A process of its own is not waited for, and the question says so.
     @Test func aClientIsNotWaitedFor() async throws {
         let list = RunningWorkList()
@@ -281,5 +334,13 @@ struct RunningWorkTests {
         let texts = (1...9).map { UnsavedWork.Item.text(of: "query \($0)") }
         let both = UnsavedWorkAlert.make(for: UnsavedWork(step: .quitting, items: texts + [backup]), bundle: english)
         #expect(both.informativeText.contains("And 4 more\n\nStill running:\n• Backup “shop.sql”"))
+
+        let script = UnsavedWork(step: .quitting, items: [.runningScript(in: "query 1")], mayFinishOnServer: true)
+        #expect(UnsavedWorkAlert.make(for: script, bundle: english).informativeText == """
+            Still running:
+            • Statements in “query 1”: they stop, and what they have saved so far stays
+
+            The server may still finish what it is working on now.
+            """)
     }
 }

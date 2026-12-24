@@ -1268,8 +1268,8 @@
 "Import of “%@”: it stops and is undone" = "Nhập “%@”: sẽ dừng và được hoàn tác";
 "Import of “%@”: it stops, and what it has saved so far stays" = "Nhập “%@”: sẽ dừng, phần đã lưu vẫn giữ nguyên";
 "%@ with “%@”: BerryDB cannot stop it, so it may go on by itself" = "%@ với “%@”: BerryDB không dừng được, nên có thể vẫn tự chạy tiếp";
-"Statements in “%@”: they stop and are undone" = "Câu lệnh trong “%@”: sẽ dừng và được hoàn tác";
-"Statements in “%@”: they stop, and what they have changed so far stays" = "Câu lệnh trong “%@”: sẽ dừng, phần đã thay đổi vẫn giữ nguyên";
+"Statements in “%@”: they stop, and what they have saved so far stays" = "Câu lệnh trong “%@”: sẽ dừng, phần đã lưu vẫn giữ nguyên";
+"The server may still finish what it is working on now." = "Máy chủ vẫn có thể hoàn tất phần việc đang xử lý.";
 "Close while work is running?" = "Đóng khi vẫn còn việc đang chạy?";
 "Close the window while work is running?" = "Đóng cửa sổ khi vẫn còn việc đang chạy?";
 "Disconnect while work is running?" = "Ngắt kết nối khi vẫn còn việc đang chạy?";

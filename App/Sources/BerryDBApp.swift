@@ -325,8 +325,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// An AI turn still answering is stopped on the server too, which would
     /// otherwise go on charging for it until it noticed the closed connection.
     ///
-    /// A running backup, restore or import is stopped, so that it removes its
-    /// unfinished file and ends its transaction.
+    /// What runs is stopped before the connections close: a server runs a
+    /// statement on after its client is gone, and a backup removes its
+    /// unfinished file.
     ///
     /// Bounded at 3s: quitting the app must never hang if an external driver
     /// connection close takes longer than expected. Whichever finishes first wins;
@@ -353,13 +354,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             await withTaskGroup(of: Void.self) { group in
                 group.addTask {
-                    async let sessions: Void = ConnectionManager.shared.closeAll()
+                    async let sessions: Void = WorkspaceViewModel.stopWorkAndCloseSessions()
                     async let catalogs: Void = WorkspaceViewModel.closeAllMetadataConnections()
                     async let readOnly: Void = WorkspaceViewModel.closeAllReadOnlyConnections()
                     async let relaySessions: Void = Self.stop(relay)
                     async let turns: Void = AIPanelController.stopRunningTurns()
-                    async let work: Void = WorkspaceViewModel.stopRunningWork()
-                    _ = await (sessions, catalogs, readOnly, relaySessions, turns, work)
+                    _ = await (sessions, catalogs, readOnly, relaySessions, turns)
                 }
                 group.addTask { try? await Task.sleep(nanoseconds: 3_000_000_000) }
                 await group.next()

@@ -66,14 +66,16 @@ struct UnsavedWork {
         /// A backup that is still running. Its unfinished file is removed.
         case runningBackup(of: String)
         /// A restore or an import of the file with this name that is still
-        /// running. `isUndone` when stopping it takes back all it did.
+        /// running. `isUndone` when stopping it is known to take back all it
+        /// did (`Session.undoesAll`).
         case runningRestore(of: String, isUndone: Bool)
         case runningImport(of: String, isUndone: Bool)
         /// A command-line client with this name that reads the file. It is a
         /// process of its own, which the app cannot stop.
         case runningClient(String, file: String)
-        /// The statements that run in the editor with this title.
-        case runningScript(in: String, isUndone: Bool)
+        /// The statements that run in the editor with this title. What they
+        /// did in an open transaction goes with `openTransaction`.
+        case runningScript(in: String)
 
         /// Work that the step stops, not something typed that it loses.
         var isRunning: Bool {
@@ -85,6 +87,14 @@ struct UnsavedWork {
 
         var outlivesApp: Bool {
             if case .runningClient = self { true } else { false }
+        }
+
+        /// Whether a statement that finishes after all is saved.
+        fileprivate var keepsWhatFinishes: Bool {
+            switch self {
+            case .runningRestore(_, isUndone: false), .runningImport(_, isUndone: false), .runningScript: true
+            default: false
+            }
         }
     }
 
@@ -100,6 +110,9 @@ struct UnsavedWork {
 
     let step: Step
     var items: [Item]
+    /// Whether the app cannot stop the statement that the server runs now, or
+    /// cannot know that it has.
+    var mayFinishOnServer = false
     /// Saves all of `items` without a further question, when that is possible.
     var save: (@MainActor () -> Void)?
 }
@@ -112,8 +125,9 @@ extension WorkspaceViewModel {
         if endsTransaction(step) {
             if transaction.isActive { work.items.append(.openTransaction) }
             // It runs on the connection, whichever tab it was started from.
-            work.items += runningWork.works.map(\.item)
+            work.items += runningWork.items
         }
+        work.mayFinishOnServer = session?.capabilities.cancelQuery != true && work.items.contains(where: \.keepsWhatFinishes)
         // Saving into a connection that is about to go keeps nothing.
         if work.items.count == 1, !step.alwaysAsks, let only = affected.first(where: { !$0.items.isEmpty }), case .text = work.items[0] {
             work.save = savingText(of: only.tab, before: step)
@@ -144,7 +158,7 @@ extension WorkspaceViewModel {
         !unsavedItems(of: tab, before: .closingTabs).isEmpty
     }
 
-    private func unsavedItems(of tab: WorkspaceTab, before step: UnsavedWork.Step) -> [UnsavedWork.Item] {
+    func unsavedItems(of tab: WorkspaceTab, before step: UnsavedWork.Step) -> [UnsavedWork.Item] {
         switch tab {
         case .table(let state):
             return Self.rowChanges(state.pendingCount, in: tab.title)
@@ -160,9 +174,7 @@ extension WorkspaceViewModel {
             return newTableDraft?.hasEdits == true ? [.newTable] : []
         case .tool(.importCSV):
             guard let csvImport, csvImport.isRunning, let url = csvImport.url else { return [] }
-            // A table of MySQL can have an engine that takes nothing back.
-            let isUndone = session.map { $0.supportsTransactions && $0.config.driver != .mysql } ?? false
-            return [.runningImport(of: url.lastPathComponent, isUndone: isUndone)]
+            return [.runningImport(of: url.lastPathComponent, isUndone: session?.undoesAll == true)]
         case .collection(let state):
             return state.isEditingDocument ? [.document(in: tab.title)] : []
         case .mongoShell(let state):
@@ -181,7 +193,7 @@ extension WorkspaceViewModel {
     private func runningScript(_ document: EditorDocument, before step: UnsavedWork.Step) -> [UnsavedWork.Item] {
         let isStopped = if case .closingTabs = step { true } else { step.endsTransaction }
         guard isStopped, document.isChangingData else { return [] }
-        return [.runningScript(in: document.title, isUndone: endsTransaction(step) && transaction.isActive)]
+        return [.runningScript(in: document.title)]
     }
 
     private static func rowChanges(_ count: Int, in title: String) -> [UnsavedWork.Item] {
@@ -312,7 +324,9 @@ extension WorkspaceViewModel {
         ask: UnsavedWork.Asker
     ) -> Bool {
         let each = workspaces.map { $0.unsavedWork(before: step) }
-        var work = UnsavedWork(step: step, items: each.flatMap(\.items))
+        var work = UnsavedWork(
+            step: step, items: each.flatMap(\.items), mayFinishOnServer: each.contains(where: \.mayFinishOnServer)
+        )
         if windows.contains(where: { GridEditStaging.hasUnstagedCellText(in: $0) }) { work.items.append(.cellText) }
         guard !work.items.isEmpty else { return true }
         if work.items.count == 1 { work.save = each.lazy.compactMap(\.save).first }
@@ -331,6 +345,14 @@ extension WorkspaceViewModel {
         }
         return mayQuit
     }
+}
+
+extension Session {
+    /// Whether a transaction takes back everything that runs in it. A server
+    /// that commits at a schema change keeps what came before one, and MySQL
+    /// also the rows of a table whose engine has no transactions
+    /// (https://dev.mysql.com/doc/refman/8.4/en/nontransactional-tables.html).
+    var undoesAll: Bool { supportsTransactions && dialect.transactions.ddl != .implicitCommit }
 }
 
 /// The question about unsaved work.
@@ -370,6 +392,8 @@ enum UnsavedWorkAlert {
             consequence(of: work.step, bundle: bundle),
             text(for: work.items.filter { !$0.isRunning }, bundle: bundle),
             text(forRunning: running, bundle: bundle),
+            work.mayFinishOnServer
+                ? String(localized: "The server may still finish what it is working on now.", bundle: bundle) : nil,
         ].compactMap(\.self).joined(separator: "\n\n")
         for answer in answers(for: work) {
             let button = alert.addButton(
@@ -486,10 +510,8 @@ enum UnsavedWorkAlert {
             String(localized: "Import of “\(file)”: it stops, and what it has saved so far stays", bundle: bundle)
         case .runningClient(let client, let file):
             String(localized: "\(client) with “\(file)”: BerryDB cannot stop it, so it may go on by itself", bundle: bundle)
-        case .runningScript(let title, isUndone: true):
-            String(localized: "Statements in “\(title)”: they stop and are undone", bundle: bundle)
-        case .runningScript(let title, isUndone: false):
-            String(localized: "Statements in “\(title)”: they stop, and what they have changed so far stays", bundle: bundle)
+        case .runningScript(let title):
+            String(localized: "Statements in “\(title)”: they stop, and what they have saved so far stays", bundle: bundle)
         }
     }
 }

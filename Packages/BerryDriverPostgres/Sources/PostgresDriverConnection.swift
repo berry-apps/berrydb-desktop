@@ -13,6 +13,8 @@ final class PostgresCancelBox: @unchecked Sendable {
     private var _backendPID: Int32?
     private var _transactionPID: Int32?
     private var running: [UUID: String] = [:]
+    /// Cancels the server has not answered yet.
+    private var cancelsOnTheirWay = 0
     private var closed = false
     let config: ConnectionConfig
 
@@ -59,12 +61,30 @@ final class PostgresCancelBox: @unchecked Sendable {
     }
 
     /// The backend a cancel sent now goes to and the statements it may stop
-    /// there; nil when nothing runs or no backend is known.
-    var cancelTarget: (pid: Int32, statements: [String])? {
+    /// there; nil when nothing runs or no backend is known. The caller calls
+    /// `cancelFinished()` once the server has answered it or it gives up.
+    func startCancel() -> (pid: Int32, statements: [String])? {
         lock.withLock {
             guard !running.isEmpty, let pid = _transactionPID ?? _backendPID else { return nil }
+            cancelsOnTheirWay += 1
             return (pid, Array(running.values))
         }
+    }
+
+    func cancelFinished() {
+        lock.withLock { cancelsOnTheirWay -= 1 }
+    }
+
+    /// Returns once no cancel is on its way, or `limit` has passed.
+    func cancelsSettled(within limit: Duration) async {
+        guard lock.withLock({ cancelsOnTheirWay > 0 }) else { return }
+        // A task of its own, so that a cancelled caller waits as well.
+        await Task {
+            let deadline = ContinuousClock.now + limit
+            while lock.withLock({ cancelsOnTheirWay > 0 }), ContinuousClock.now < deadline {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+        }.value
     }
 }
 
@@ -664,9 +684,10 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     /// running one of this connection's statements
     /// (`cancelStatement(pid:statements:)`).
     public nonisolated func cancelCurrentQuery() {
-        guard let target = cancelBox.cancelTarget else { return }
+        guard let target = cancelBox.startCancel() else { return }
         let config = cancelBox.config
         Task {
+            defer { cancelBox.cancelFinished() }
             guard let companion = try? await Self.makeRawConnection(config) else { return }
             _ = try? await companion.query(
                 Self.cancelStatement(pid: target.pid, statements: target.statements),
@@ -730,9 +751,20 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         }
     }
 
+    /// How long a close waits for the cancels on their way, as the MySQL
+    /// driver does.
+    private static let closeWaitsForCancel = Duration.seconds(5)
+
+    /// The server runs a statement on after its connection has closed: it
+    /// notices only when it has something to send
+    /// (https://www.postgresql.org/docs/current/runtime-config-connection.html#GUC-CLIENT-CONNECTION-CHECK-INTERVAL).
+    /// So a cancel that was asked for has to arrive first; once the app has
+    /// ended, or the tunnel the cancel goes through is closed, it no longer
+    /// can.
     public func close() async {
         guard !isClosed else { return }
         isClosed = true
+        await cancelBox.cancelsSettled(within: Self.closeWaitsForCancel)
         cancelBox.markClosed()
         try? await connection.close()
     }

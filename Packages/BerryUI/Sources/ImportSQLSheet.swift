@@ -519,7 +519,7 @@ public struct ImportSQLSheet: View {
         failureCount = 0
 
         let file = fileURL.lastPathComponent
-        running.start(.runningImport(of: file, isUndone: importOptions.wrapInTransaction)) { work in
+        running.start(.runningImport(of: file, isUndone: importOptions.wrapInTransaction && session.undoesAll)) { work in
             if let inspection = try? DumpInspector.inspect(url: fileURL), inspection.format == .gzippedSQL {
                 await MainActor.run {
                     errorMessage = L("Gzip-compressed SQL files (.sql.gz) must be decompressed before importing.")
@@ -559,7 +559,7 @@ public struct ImportSQLSheet: View {
             }
 
             let result = await Self.importDirectly(from: fileURL, on: session, options: importOptions) { progress in
-                work.item = .runningImport(of: file, isUndone: progress.isAtomic)
+                work.item = .runningImport(of: file, isUndone: progress.isAtomic && session.undoesAll)
                 executedCount = progress.executed
                 failureCount = progress.failed
                 errorMessage = progress.errorMessage

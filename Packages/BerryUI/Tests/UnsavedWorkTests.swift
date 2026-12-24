@@ -991,21 +991,18 @@ struct UnsavedWorkQuestionTests {
         }
         let items: [UnsavedWork.Item] = [
             .rowChanges(count: 3, in: "x"), .text(of: "x"), .tableDesign(of: "x"), .newTable, .document(in: "x"),
-            .cellText, .openTransaction, .runningBackup(of: "x"), .runningClient("psql", file: "x"),
+            .cellText, .openTransaction, .runningBackup(of: "x"), .runningClient("psql", file: "x"), .runningScript(in: "x"),
         ] + [true, false].flatMap { isUndone -> [UnsavedWork.Item] in
-            [
-                .runningRestore(of: "x", isUndone: isUndone), .runningImport(of: "x", isUndone: isUndone),
-                .runningScript(in: "x", isUndone: isUndone),
-            ]
+            [.runningRestore(of: "x", isUndone: isUndone), .runningImport(of: "x", isUndone: isUndone)]
         }
         let texts = bundles.map { bundle in
             // One at a time: a longer list is cut.
             items.flatMap {
-                UnsavedWorkAlert.make(for: UnsavedWork(step: .quitting, items: [$0]), bundle: bundle)
-                    .informativeText.components(separatedBy: "\n")
+                UnsavedWorkAlert.make(for: UnsavedWork(step: .quitting, items: [$0], mayFinishOnServer: true), bundle: bundle)
+                    .informativeText.split(separator: "\n")
             }
         }
-        #expect(texts[0].count == items.count * 2)
+        #expect(texts[0].count == items.count * 3)
         for (english, vietnamese) in zip(texts[0], texts[1]) { #expect(english != vietnamese) }
     }
 }
