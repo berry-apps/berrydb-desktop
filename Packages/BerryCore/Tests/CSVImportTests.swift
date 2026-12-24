@@ -192,10 +192,12 @@ struct CSVImportTests {
 
     // MARK: - Importer on an engine without transactions
 
-    private func session(on connection: RecordedConnection, transactions: TransactionDialect) -> Session {
+    private func session(
+        on connection: RecordedConnection, transactions: TransactionDialect, driver: DriverID = .dynamodb
+    ) -> Session {
         Session(
             id: UUID(), profileID: nil, isProduction: false,
-            config: ConnectionConfig(driver: .dynamodb, name: "recorded"),
+            config: ConnectionConfig(driver: driver, name: "recorded"),
             connection: connection, capabilities: Capabilities(transactions: true),
             dialect: TestSQLDialect(transactions: transactions),
             driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
@@ -347,12 +349,13 @@ struct CSVImportTests {
         #expect(connection.statements.last == "ROLLBACK")
     }
 
+    private struct CutOff: CSVRowSource {
+        let count = 5
+        func makeReader() -> () throws -> CSVParser.Record? { [CSVParser.Record(line: 2, fields: ["1"])].makeReader() }
+    }
+
     /// What was checked and counted before is not what would be written.
     @Test func aFileThatEndsEarlyIsNotImported() async throws {
-        struct CutOff: CSVRowSource {
-            let count = 5
-            func makeReader() -> () throws -> CSVParser.Record? { [CSVParser.Record(line: 2, fields: ["1"])].makeReader() }
-        }
         let connection = RecordedConnection(matching: .contains, replies: [])
         let session = session(on: connection, transactions: .sqlite)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
@@ -362,6 +365,156 @@ struct CSVImportTests {
             )
         }
         #expect(connection.statements.last == "ROLLBACK")
+    }
+
+    // MARK: - A MySQL table that keeps its rows
+
+    /// A session with transactions, and a table whose engine has them or not.
+    private func mysql(_ connection: RecordedConnection) -> Session {
+        session(on: connection, transactions: .sqlite, driver: .mysql)
+    }
+
+    private func connection(
+        engine: String = "MyISAM", undoes: Bool? = false, replies: [RecordedConnection.Reply] = [],
+        hold: (@Sendable (String) async -> Void)? = nil
+    ) -> RecordedConnection {
+        RecordedConnection(matching: .contains, replies: replies, hold: hold, tableStats: TableStats(
+            estimatedRowCount: nil, sizeBytes: nil, engine: engine, engineSupportsTransactions: undoes, comment: nil
+        ))
+    }
+
+    /// The ROLLBACK succeeds and undoes nothing. A replay would store the
+    /// rows of the failed batch once more.
+    @Test func aTableWithoutTransactionsKeepsTheRowsBeforeTheFailure() async throws {
+        let refused = DriverError.queryFailed(message: "refused", code: nil)
+        let connection = connection(replies: [.fails("('4')", with: refused)])
+        let session = mysql(connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let result = try await importFiveRows(on: session)
+
+        #expect(result.insertedRows == 2)
+        #expect(result.failure == .init(
+            line: 4, lastLine: 5, message: refused.localizedDescription, cause: .failedPartway(maximum: 1)
+        ))
+        #expect(connection.statements.filter { $0.contains("INSERT") }.count == 2)
+    }
+
+    /// A statement with one row stores it or not.
+    @Test func aRefusedRowOfItsOwnIsNotInTheTable() async throws {
+        let refused = DriverError.queryFailed(message: "refused", code: nil)
+        let session = mysql(connection(replies: [.fails("('5')", with: refused)]))
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let result = try await importFiveRows(on: session)
+
+        #expect(result.insertedRows == 4)
+        #expect(result.failure == .init(line: 6, message: refused.localizedDescription))
+    }
+
+    @Test func aStoppedImportSaysHowManyRowsATableWithoutTransactionsKeeps() async throws {
+        let session = mysql(connection())
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let result = try await stopped(on: session)
+
+        #expect(result.insertedRows == 2)
+        #expect(result.failure?.cause == .stopped)
+        #expect(result.failure?.line == nil)
+    }
+
+    /// The connection is lost at the COMMIT, which has nothing left to save.
+    @Test func aTableWithoutTransactionsHoldsEveryRowBeforeTheCommit() async throws {
+        let session = mysql(connection(replies: [.fails("COMMIT", with: DriverError.connectionLost("closed"))]))
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        #expect(try await importFiveRows(on: session) == .init(insertedRows: 5, failure: nil))
+    }
+
+    /// The rows of the statement in progress can be stored too.
+    @Test func aBatchStoppedOnATableWithoutTransactionsIsNamed() async throws {
+        let held = HeldStatement("('3')")
+        let connection = connection(hold: held.hold)
+        let session = mysql(connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let task = Task { try await importFiveRows(on: session) }
+        try await until { connection.statements.contains { $0.contains("('3')") } }
+        task.cancel()
+
+        let result = try await task.value
+
+        #expect(result.insertedRows == 2)
+        #expect(result.failure?.cause == .stopped)
+        #expect(result.failure?.line == 4 && result.failure?.lastLine == 5)
+    }
+
+    @Test func aConnectionLostOnATableWithoutTransactionsLeavesTheBatchInDoubt() async throws {
+        let session = mysql(connection(replies: [.fails("('4')", with: DriverError.connectionLost("closed"))]))
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let result = try await importFiveRows(on: session)
+
+        #expect(result.insertedRows == 2)
+        #expect(result.failure?.cause == .unanswered)
+        #expect(result.failure?.line == 4 && result.failure?.lastLine == 5)
+    }
+
+    /// Outside the transaction the read would wait inside the driver behind a
+    /// statement that runs, where neither the notice about the wait nor Stop
+    /// reaches it.
+    @Test func theEngineIsReadOnceItIsTheImportsTurn() async throws {
+        let connection = connection()
+        let session = mysql(connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let turn = try #require(try await session.enter(.edits, alone: true))
+        let task = Task { try await importFiveRows(on: session) }
+        try await session.gate.untilQueued(1)
+        #expect(connection.calls.isEmpty)
+        turn.leave()
+        _ = try await task.value
+
+        let read = try #require(connection.calls.firstIndex { $0.entryPoint == .tableStats })
+        let insert = try #require(connection.calls.firstIndex { $0.sql?.contains("INSERT") == true })
+        #expect(read > 0 && read < insert)
+    }
+
+    /// Nothing promises then that the rows were undone, nor how many stayed.
+    @Test func anEngineThatCannotBeReadLeavesEveryRowInDoubt() async throws {
+        let refused = DriverError.queryFailed(message: "refused", code: nil)
+        let connection = RecordedConnection(matching: .contains, replies: [.fails("('4')", with: refused)])
+        let session = mysql(connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let result = try await importFiveRows(on: session)
+
+        #expect(result == .init(insertedRows: 0, failure: .init(
+            line: 2, lastLine: 5, message: refused.localizedDescription, cause: .unanswered
+        )))
+        #expect(connection.statements.filter { $0.contains("INSERT") }.count == 2)
+    }
+
+    @Test func aFileThatEndsEarlySaysSoBesideTheRowsThatStay() async throws {
+        let session = mysql(connection())
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let result = try await CSVImporter.import(
+            records: CutOff(), into: TableRef(name: "t"), mapping: [.init(csvIndex: 0, tableColumn: "id")], on: session
+        )
+
+        #expect(result.insertedRows == 1)
+        #expect(result.failure?.kind == .fileChanged)
+    }
+
+    /// InnoDB, and a view, whose engine the server does not name.
+    @Test(arguments: [true, nil])
+    func aTableWithTransactionsKeepsNothing(undoes: Bool?) async throws {
+        let refused = DriverError.queryFailed(message: "refused", code: nil)
+        let session = mysql(connection(engine: "InnoDB", undoes: undoes, replies: [.fails("('4')", with: refused)]))
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+
+        let result = try await importFiveRows(on: session)
+
+        #expect(result == .init(insertedRows: 0, failure: .init(line: 5, message: refused.localizedDescription)))
     }
 
     // MARK: - Empty fields

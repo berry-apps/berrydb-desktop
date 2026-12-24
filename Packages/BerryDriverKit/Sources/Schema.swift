@@ -207,12 +207,19 @@ public struct TableStats: Sendable {
     public let estimatedRowCount: Int64?
     public let sizeBytes: Int64?
     public let engine: String?
+    /// Whether `engine` undoes the table's rows with a transaction. Nil where
+    /// it is not known, as for a view, or where every table does.
+    public let engineSupportsTransactions: Bool?
     public let comment: String?
 
-    public init(estimatedRowCount: Int64?, sizeBytes: Int64?, engine: String?, comment: String?) {
+    public init(
+        estimatedRowCount: Int64?, sizeBytes: Int64?, engine: String?, engineSupportsTransactions: Bool? = nil,
+        comment: String?
+    ) {
         self.estimatedRowCount = estimatedRowCount
         self.sizeBytes = sizeBytes
         self.engine = engine
+        self.engineSupportsTransactions = engineSupportsTransactions
         self.comment = comment
     }
 }

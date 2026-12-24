@@ -174,6 +174,35 @@ struct WriteFailureMessageTests {
         #expect(message.contains("Nhập thất bại"))
     }
 
+    @Test func importMessageTranslatesTheRowsOfAStatementThatFailedPartway() throws {
+        let failure = CSVImporter.Failure(line: 102, lastLine: 201, message: "refused", cause: .failedPartway(maximum: 99))
+        let result = CSVImporter.Result(insertedRows: 100, failure: failure)
+
+        let lines = WorkspaceViewModel.importMessage(for: result, bundle: try vietnamese()).components(separatedBy: "\n")
+
+        #expect(lines.count == 3)
+        #expect(lines[2].hasPrefix("Bộ máy lưu trữ của bảng này"))
+        #expect(lines[2].contains("từ dòng 102 đến dòng 201"))
+        #expect(lines[2].contains("nhiều nhất là 99 dòng"))
+    }
+
+    /// Neither says that nothing was imported or that all was undone, next to
+    /// rows that stay.
+    @Test func importMessageTranslatesWhatEndedAnImportThatKeepsRows() throws {
+        func text(_ failure: CSVImporter.Failure) throws -> String {
+            WorkspaceViewModel.importMessage(for: .init(insertedRows: 100, failure: failure), bundle: try vietnamese())
+        }
+        #expect(try text(.init(line: nil, message: "changed", kind: .fileChanged)) == """
+            Nhập thất bại: Tệp đã thay đổi sau khi được chọn. Hãy chọn lại tệp để nhập.
+            Số dòng đã nhập trước đó và vẫn còn trong bảng: 100
+            """)
+        #expect(try text(.init(line: 102, message: "deadlock", kind: .endedOpenTransaction)) == """
+            Nhập thất bại tại dòng 102: deadlock
+            Số dòng đã nhập trước đó và vẫn còn trong bảng: 100
+            Giao dịch đang mở đã kết thúc, nên các thay đổi của giao dịch đó trong những bảng hỗ trợ giao dịch đã bị hoàn tác.
+            """)
+    }
+
     @Test func importMessageNamesTheOneLineOfARolledBackImport() throws {
         let bundle = try vietnamese()
         let failure = CSVImporter.Failure(line: 5, message: "refused")
@@ -200,7 +229,11 @@ struct WriteFailureMessageTests {
         #expect(try text(200, .init(line: 202, lastLine: 301, message: "closed", cause: .unanswered)) == """
             Import failed between lines 202 and 301: closed
             Rows imported before it that stay in the table: 200
-            The server did not confirm the rows from line 202 to line 301, so they may be in the table too. Check before you import the file again.
+            The rows from line 202 to line 301 may be in the table too. Check before you import the file again.
+            """)
+        #expect(try text(0, .init(line: 2, lastLine: 101, message: "refused", cause: .failedPartway(maximum: 99))) == """
+            Import failed between lines 2 and 101: refused
+            This table's storage engine keeps the rows of a statement that fails partway, so the rows from line 2 to line 101 may be in the table too, at most 99 of them. Check before you import the file again.
             """)
         #expect(try text(0, .init(line: nil, message: "closed", cause: .unanswered)) == """
             Import failed: closed
@@ -212,7 +245,7 @@ struct WriteFailureMessageTests {
             """)
         #expect(try text(0, .init(line: 7, message: "", cause: .stopped)) == """
             Import stopped.
-            The server did not confirm the rows from line 7 to line 7, so they may be in the table too. Check before you import the file again.
+            The rows from line 7 to line 7 may be in the table too. Check before you import the file again.
             """)
         #expect(try text(0, .init(line: nil, message: "", cause: .stopped)) == "Import stopped.\nNothing was imported.")
     }

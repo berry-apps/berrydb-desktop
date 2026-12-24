@@ -108,6 +108,7 @@ Backup round trip
 Client tools sign in with a password read from a file
 CSV file into DynamoDB
 CSV file into libSQL
+CSV file into MySQL and MariaDB
 Diagram loading on libSQL
 Diagram loading on MySQL and MariaDB
 Diagram loading on Postgres
