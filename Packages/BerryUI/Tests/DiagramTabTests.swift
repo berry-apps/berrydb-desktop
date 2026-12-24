@@ -4,6 +4,7 @@ import BerryDriverKit
 import BerryDriverSQLite
 import BerryDriverTestKit
 import Observation
+import PDFKit
 import SwiftUI
 import Testing
 
@@ -445,6 +446,12 @@ struct DiagramTabTests {
         let png = try #require(pasteboard.data(forType: .png))
         let picture = try #require(NSBitmapImageRep(data: png))
         #expect(picture.pixelsWide == Int((size.width + 2 * DiagramPicture.margin) * 2))
+        // Sharp at every size in a document, and one can search for a table.
+        let pdf = try #require(pasteboard.data(forType: .pdf))
+        let document = try #require(PDFDocument(data: pdf))
+        #expect(document.pageCount == 1)
+        #expect(document.page(at: 0)?.bounds(for: .mediaBox).size == picture.size)
+        #expect(document.findString("order_items").count == 1)
         try await wait { state.message == nil }
     }
 

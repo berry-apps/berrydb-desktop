@@ -163,11 +163,13 @@ public final class DiagramTabState {
 
     // MARK: Copying
 
-    /// Nil for a diagram too large for a picture.
-    typealias Picture = Data
+    /// In pixels and in shapes; an app that is pasted into takes the one it
+    /// prefers. Nil for a diagram too large for a picture.
+    typealias Picture = (png: Data, pdf: Data?)
 
     nonisolated static func picture(of drawing: DiagramDrawing) -> Picture? {
-        DiagramPicture(drawing.scene, painter: DiagramDrawing.painter).png()
+        let picture = DiagramPicture(drawing.scene, painter: DiagramDrawing.painter)
+        return picture.png().map { ($0, picture.pdf()) }
     }
 
     /// False for the card that stands in while the tables are read.
@@ -183,7 +185,8 @@ public final class DiagramTabState {
             guard !Task.isCancelled else { return }
             if let made {
                 pasteboard.clearContents()
-                pasteboard.setData(made, forType: .png)
+                pasteboard.setData(made.png, forType: .png)
+                if let pdf = made.pdf { pasteboard.setData(pdf, forType: .pdf) }
             }
             announce(
                 DiagramText.copied(tableCount: made == nil ? nil : reading.model.tables.count),
