@@ -10,8 +10,10 @@ import Foundation
 /// plugin] BY` and its `AS` and `USING` forms, MySQL's `REPLACE 'current'`
 /// and `SET PASSWORD FOR user =`. After `PASSWORD =` it is also the first
 /// argument of a function, as in `password = crypt('…', gen_salt('bf'))`.
-/// Every other literal stays as it is, since
-/// history is searched, analysed and run again.
+/// `SECRET` introduces one in a credential, and so does a parameter such as
+/// `@rmtpassword`. A connection string holds one behind `password=` or `Pwd=`
+/// or in its address. Comments are read like SQL. Every other literal stays as
+/// it is, since history is searched, analysed and run again.
 ///
 /// Only the characters between the quotes are replaced, so the statement
 /// keeps its form.
@@ -61,9 +63,12 @@ public enum SQLSecretRedactor {
     /// The text from the first of `tokens` to the last, its passwords masked.
     static func redact(_ source: String, tokens: [SQLStatementClassifier.Token]) -> String {
         guard let first = tokens.first, let last = tokens.last else { return source }
-        return replacing(
-            secrets(in: source, tokens: tokens).ranges, in: source, over: first.range.lowerBound..<last.range.upperBound
-        )
+        let whole = first.range.lowerBound..<last.range.upperBound
+        var found = secrets(in: source, tokens: tokens).ranges
+        if mentionsPassword(String(source.unicodeScalars[whole])) {
+            found = UnlexedSecretScanner.union(found, commented(between: tokens.map(\.range), in: source, over: whole))
+        }
+        return replacing(found, in: source, over: whole)
     }
 
     // MARK: Finding passwords
@@ -98,9 +103,13 @@ public enum SQLSecretRedactor {
                 return SQLStatementClassifier.Token(token, in: text)
             }))
         }
+        for reading in readings {
+            let tokens = reading.statements.flatMap(\.tokens).map(\.range)
+            found.ranges += commented(between: tokens, in: text, over: text.startIndex..<text.endIndex)
+        }
+        found.ranges = UnlexedSecretScanner.union(found.ranges, [])
         if readings.count > 1 {
             // Two readings can see one password, or end it differently.
-            found.ranges = UnlexedSecretScanner.union(found.ranges, [])
             found.endIsUncertain = !found.ranges.isEmpty
         }
         return found
@@ -111,15 +120,32 @@ public enum SQLSecretRedactor {
     private static func mentionsPassword(_ text: String) -> Bool {
         var text = text
         return text.withUTF8 { bytes in
-            for (index, byte) in bytes.enumerated() where byte | 0x20 == 0x70 || byte | 0x20 == 0x69 {
-                let word: StaticString = byte | 0x20 == 0x70 ? "password" : "identified"
-                guard index + word.utf8CodeUnitCount <= bytes.count else { continue }
-                var offset = 1
-                while offset < word.utf8CodeUnitCount, bytes[index + offset] | 0x20 == word.utf8Start[offset] { offset += 1 }
-                if offset == word.utf8CodeUnitCount { return true }
+            for (index, byte) in bytes.enumerated() {
+                let first = byte | 0x20
+                guard first == 0x70 || first == 0x69 || first == 0x73 || first == 0x3A else { continue }
+                for word in hints where word.utf8Start[0] == first && index + word.utf8CodeUnitCount <= bytes.count {
+                    var offset = 1
+                    while offset < word.utf8CodeUnitCount, bytes[index + offset] | 0x20 == word.utf8Start[offset] { offset += 1 }
+                    if offset == word.utf8CodeUnitCount { return true }
+                }
             }
             return false
         }
+    }
+
+    private static let hints: [StaticString] = ["password", "passwd", "pwd", "identified", "secret", "://"]
+
+    /// The passwords in comments, which are the text between the tokens.
+    private static func commented(
+        between tokens: [Range<String.Index>], in source: String, over whole: Range<String.Index>
+    ) -> [Range<String.Index>] {
+        let starts = [whole.lowerBound] + tokens.map(\.upperBound), ends = tokens.map(\.lowerBound) + [whole.upperBound]
+        var found: [Range<String.Index>] = []
+        for (start, end) in zip(starts, ends) where start < end && source.utf8.distance(from: start, to: end) > 3 {
+            guard mentionsPassword(String(source.unicodeScalars[start..<end])) else { continue }
+            found += secrets(in: start..<end, source: source).ranges
+        }
+        return found
     }
 
     private static func secrets(in source: String, tokens: [SQLStatementClassifier.Token]) -> Secrets {
@@ -134,13 +160,17 @@ public enum SQLSecretRedactor {
                 found.append(secrets(in: body(of: token, tag: tag, in: source), source: source))
                 continue
             }
-            if token.kind == .string, words.runsText {
-                if let text = quoted(token, in: source) { found.append(secrets(in: text, source: source)) }
+            if token.kind == .string {
+                if let text = quoted(token, in: source) {
+                    found.append(secrets(in: text, source: source, isSQL: words.runsText))
+                }
                 continue
             }
             let expected: SecretWords.Expected
             if let word = token.word {
-                expected = words.read(word)
+                // With no engine named, the `@` of a parameter stands alone.
+                let isParameter = index > 1 && tokens[index - 2].kind == .punctuation("@")
+                expected = words.read(isParameter ? "@" + word : word)
             } else if token.kind == .punctuation("=") {
                 expected = words.readEquals()
             } else {
@@ -226,9 +256,9 @@ public enum SQLSecretRedactor {
         return start..<end
     }
 
-    private static func secrets(in body: Range<String.Index>, source: String) -> Secrets {
+    private static func secrets(in body: Range<String.Index>, source: String, isSQL: Bool = true) -> Secrets {
         let start = source.utf8.distance(from: source.startIndex, to: body.lowerBound)
-        let found = UnlexedSecretScanner.secrets(in: Array(source.utf8[body]))
+        let found = UnlexedSecretScanner.secrets(in: Array(source.utf8[body]), isSQL: isSQL)
         return Secrets(
             ranges: found.ranges.map { indices(start + $0.lowerBound..<start + $0.upperBound, in: source) },
             endIsUncertain: found.endIsUncertain
@@ -313,6 +343,8 @@ private struct SecretWords {
     /// Set once the statement runs SQL held in a string, as `EXEC('…')`,
     /// `EXEC sp_executesql N'…'` and `PREPARE name FROM '…'` do.
     private(set) var runsText = false
+    /// Set once the statement creates or alters a credential of SQL Server.
+    private var changesCredential = false
     private var identified = false
     private var awaitsEquals = false
     private var previous = ""
@@ -333,6 +365,12 @@ private struct SecretWords {
         // https://dev.mysql.com/doc/refman/8.4/en/change-replication-source-to.html).
         case "OLD_PASSWORD", "SOURCE_PASSWORD", "MASTER_PASSWORD":
             return .literalOrOperator
+        // https://learn.microsoft.com/en-us/sql/t-sql/statements/create-credential-transact-sql
+        case "CREDENTIAL":
+            if ["CREATE", "ALTER", "SCOPED"].contains(previous) { changesCredential = true }
+            return .nothing
+        case "SECRET":
+            return changesCredential ? .literalOrOperator : .nothing
         case "IDENTIFIED":
             return .literal
         case "BY", "WITH", "VIA":
@@ -359,8 +397,14 @@ private struct SecretWords {
             if ["CREATE", "ALTER", "REPLACE", "APPLICATION"].contains(previous) { changesAccount = true }
             return .nothing
         default:
-            return .nothing
+            // A parameter of a procedure.
+            return word.hasPrefix("@") && Self.namesPassword(word) ? .literalOrOperator : .nothing
         }
+    }
+
+    /// `rmtpassword`, `sslpassword`, `passwd` or `Pwd`.
+    static func namesPassword(_ word: String) -> Bool {
+        word.hasSuffix("PASSWORD") || word.hasSuffix("PASSWD") || word.hasSuffix("PWD")
     }
 
     mutating func readEquals() -> Expected {
@@ -385,12 +429,14 @@ private struct UnlexedSecretScanner {
     private let text: [UInt8]
     /// Whether a backslash escapes the character after it.
     private let backslashEscapes: Bool
+    /// False for a value, in which only a connection string is looked for.
+    private let isSQL: Bool
     private var position = 0
 
     /// UTF-8 offsets between the quotes of each password.
-    static func secrets(in text: [UInt8]) -> (ranges: [Range<Int>], endIsUncertain: Bool) {
-        let escaped = UnlexedSecretScanner(text: text, backslashEscapes: true)
-        let plain = UnlexedSecretScanner(text: text, backslashEscapes: false)
+    static func secrets(in text: [UInt8], isSQL: Bool = true) -> (ranges: [Range<Int>], endIsUncertain: Bool) {
+        let escaped = UnlexedSecretScanner(text: text, backslashEscapes: true, isSQL: isSQL)
+        let plain = UnlexedSecretScanner(text: text, backslashEscapes: false, isSQL: isSQL)
         switch (escaped.closesEveryQuote(), plain.closesEveryQuote()) {
         // One reading closes every quote, but a server that reads the other
         // way refuses the text at a point inside the password.
@@ -409,9 +455,10 @@ private struct UnlexedSecretScanner {
         }
     }
 
-    private init(text: [UInt8], backslashEscapes: Bool) {
+    private init(text: [UInt8], backslashEscapes: Bool, isSQL: Bool) {
         self.text = text
         self.backslashEscapes = backslashEscapes
+        self.isSQL = isSQL
     }
 
     static func union<Bound>(_ first: [Range<Bound>], _ second: [Range<Bound>]) -> [Range<Bound>] {
@@ -466,14 +513,29 @@ private struct UnlexedSecretScanner {
     private mutating func collect() -> [Range<Int>] {
         var found: [Range<Int>] = []
         var words = SecretWords()
+        // Where the latest quote stands, which opens a string or closes one,
+        // or the end of the latest dollar tag.
+        var quote: Int?
         while position < text.count {
             let expected: SecretWords.Expected
             if text[position] == UInt8(ascii: "=") {
                 position += 1
                 expected = words.readEquals()
-            } else if Self.isWordByte(text[position]) {
-                expected = words.read(readWord())
+            } else if Self.isWordByte(text[position]) || text[position] == UInt8(ascii: "@") {
+                var start = position
+                let word = readWord()
+                if isSQL, word.hasPrefix("$"), let tag = text[start + 1..<position].lastIndex(of: UInt8(ascii: "$")) {
+                    quote = tag
+                    start = tag + 1
+                }
+                if let secret = connectionPassword(word, at: start, after: quote) ?? addressPassword(after: quote) {
+                    found.append(secret)
+                    position = secret.upperBound
+                    continue
+                }
+                expected = isSQL ? words.read(word) : .nothing
             } else {
+                if isSQL, Self.isQuote(text[position]) { quote = position }
                 position += 1
                 continue
             }
@@ -487,6 +549,7 @@ private struct UnlexedSecretScanner {
             while let (range, after) = literal(at: next) {
                 if !range.isEmpty { found.append(range) }
                 position = after
+                if Self.isQuote(text[after - 1]) { quote = after - 1 }
                 next = afterBlanks(after)
                 // The end of the executable comment that held the literal.
                 // A server that skips the comment reads the one behind it.
@@ -499,8 +562,46 @@ private struct UnlexedSecretScanner {
         return found
     }
 
+    /// The value of `word` in a connection string, as in `host=db password=…`
+    /// or `Server=db;Pwd=…`. It can hold blanks and separators, so it goes on
+    /// to the end of the string, which begins behind `quote` or with the text.
+    private func connectionPassword(_ word: String, at start: Int, after quote: Int?) -> Range<Int>? {
+        func afterEquals(_ index: Int) -> Int? {
+            let index = skip(Self.blanks, from: index)
+            return index < text.count && text[index] == UInt8(ascii: "=") ? skip(Self.blanks, from: index + 1) : nil
+        }
+        guard SecretWords.namesPassword(word), !word.hasPrefix("@"), let value = afterEquals(position) else { return nil }
+        let first = skip(Self.blanks, from: quote.map { $0 + 1 } ?? 0)
+        let name = text[first...].firstIndex { !Self.isWordByte($0) } ?? text.count
+        let isPair = name > first && afterEquals(name) != nil
+        guard isPair || text[first..<start].last(where: { !Self.blanks.contains($0) }) == UInt8(ascii: ";") else { return nil }
+        let close = end(after: quote)
+        return value < close ? value..<close : nil
+    }
+
+    /// The password of an address such as `postgresql://ann:…@db/shop`, whose
+    /// first word has been read.
+    private func addressPassword(after quote: Int?) -> Range<Int>? {
+        guard text[position...].starts(with: "://".utf8) else { return nil }
+        let start = position + 3
+        let address = text[start..<max(start, end(after: quote))].prefix { !Self.blanks.contains($0) && !"/?#".utf8.contains($0) }
+        guard let colon = address.firstIndex(of: UInt8(ascii: ":")), let at = address.lastIndex(of: UInt8(ascii: "@")), colon < at
+        else { return nil }
+        return colon + 1 < at ? colon + 1..<at : nil
+    }
+
+    /// Where the string behind `quote` ends, or the text.
+    private func end(after quote: Int?) -> Int {
+        guard let quote, Self.isQuote(text[quote]) else { return text.count }
+        return closingQuote(from: quote) ?? text.count
+    }
+
+    private func skip(_ bytes: Set<UInt8>, from index: Int) -> Int { text[index...].firstIndex { !bytes.contains($0) } ?? text.count }
+
+    /// The word at the position, with the `@` of a parameter.
     private mutating func readWord() -> String {
         let start = position
+        if position < text.count, text[position] == UInt8(ascii: "@") { position += 1 }
         while position < text.count, Self.isWordByte(text[position]) { position += 1 }
         return String(decoding: text[start..<position], as: UTF8.self).uppercased()
     }
@@ -519,7 +620,6 @@ private struct UnlexedSecretScanner {
     /// MySQL or MariaDB begins with, nil when the comment at `start` is not
     /// one or begins with anything else.
     private func literalOpening(commentAt start: Int) -> Int? {
-        func skip(_ bytes: Set<UInt8>, from index: Int) -> Int { text[index...].firstIndex { !bytes.contains($0) } ?? text.count }
         let bang = start + 2 < text.count && text[start + 2] == UInt8(ascii: "M") ? start + 3 : start + 2
         guard bang < text.count, text[bang] == UInt8(ascii: "!") else { return nil }
         let opening = skip(Self.blanks, from: skip(Self.digits, from: bang + 1))
