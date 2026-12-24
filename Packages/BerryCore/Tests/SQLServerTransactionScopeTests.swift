@@ -207,7 +207,6 @@ struct SQLServerTransactionScopeTests {
                     "ALTER DATABASE \(database) ADD FILEGROUP mem CONTAINS MEMORY_OPTIMIZED_DATA",
                     "ALTER DATABASE \(database) ADD FILE (NAME = 'mem', FILENAME = '/var/opt/mssql/data/\(database)') TO FILEGROUP mem",
                     "USE \(database)",
-                    "SET ANSI_PADDING, ANSI_NULLS, ANSI_WARNINGS, QUOTED_IDENTIFIER ON",
                     "CREATE TABLE dbo.plain (id INT)",
                     "CREATE TABLE dbo.fast (id INT NOT NULL PRIMARY KEY NONCLUSTERED) WITH (MEMORY_OPTIMIZED = ON)",
                     """
