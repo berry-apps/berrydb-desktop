@@ -250,13 +250,14 @@ struct EditorTabView: View {
                 Button { document.autoLimit = n } label: { Text(verbatim: "\(n)") }
             }
         } label: {
-            Text(verbatim: document.limitLabel)
+            Text(verbatim: document.autoLimit.map { "LIMIT \($0)" } ?? "LIMIT ∞")
+                .strikethrough(document.isSentWithoutLimit)
                 .font(BerryTheme.Typeface.ui(12, .medium))
                 .foregroundStyle(.secondary)
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help(L("Automatic row limit"))
+        .help(document.isSentWithoutLimit ? L("No limit added") : L("Automatic row limit"))
     }
 
     /// Manual transaction controls — only when the session supports

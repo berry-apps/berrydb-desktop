@@ -113,12 +113,10 @@ public final class EditorDocument: Identifiable {
     /// no result left that `cancel` could end.
     @ObservationIgnored private var stops = 0
 
-    /// The row limit as the toolbar shows it. A statement that was sent
-    /// without the one that is set does not claim it while it runs.
-    var limitLabel: String {
-        guard let autoLimit else { return "LIMIT ∞" }
-        let isSentWithout = isRunning && results.last.map { $0.origin == .run && $0.rowLimit == nil } ?? false
-        return isSentWithout ? L("No limit added") : "LIMIT \(autoLimit)"
+    /// Whether a statement is running that was sent without the row limit
+    /// that is set.
+    var isSentWithoutLimit: Bool {
+        isRunning && autoLimit != nil && results.last.map { $0.origin == .run && $0.rowLimit == nil } ?? false
     }
 
     /// Whether there is nothing but plans, so no run to report on.
