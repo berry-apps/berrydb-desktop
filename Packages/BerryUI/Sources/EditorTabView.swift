@@ -557,7 +557,8 @@ struct EditorTabView: View {
     private func resultBody(_ result: EditorResult) -> some View {
         if let plan = result.plan {
             PlanResultView(
-                plan: plan, buffer: result.buffer, failurePlace: document.failurePlace, showsOriginal: document.pane.showsPlanGrid,
+                plan: plan, buffer: result.buffer, failurePlace: document.failurePlace,
+                failureNotes: document.failureNotes(driver: session?.config.driver), showsOriginal: document.pane.showsPlanGrid,
                 onStop: { document.cancel(session: session) }
             )
         } else if document.pane.subTab == .info {

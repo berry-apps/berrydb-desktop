@@ -429,9 +429,10 @@ struct ProcessMonitorSQLServerTests {
                 capabilities: session.capabilities, dialect: TestSQLDialect(processList: "SELECT id FROM dbo.held"),
                 driverDisplayName: "SQL Server", tunnel: nil, recordHistory: false
             )
-            async let listed = #expect(throws: DriverError.self) {
-                _ = try await ServerActivityMonitor(connections: monitor).listing(for: watched)
-            }
+            async let listed: DriverError? = {
+                do { _ = try await ServerActivityMonitor(connections: monitor).listing(for: watched) } catch { return error as? DriverError }
+                return nil
+            }()
             let started = ContinuousClock.now
             var refusal: (any Error)?
             do {
