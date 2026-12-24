@@ -405,9 +405,10 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     /// SQLSTATE for a cancel, for its own `statement_timeout` and for a
     /// cancel by somebody else; only here is it known which one it was.
     /// `limit` is the time the app itself gave the statement. A catalog read
-    /// scope has one as well.
+    /// scope has one as well. `isStream` is false for a read whose cancelled
+    /// task sends the server no cancel, so there is none to wait for.
     private func recorded<T: Sendable>(
-        _ sql: String, limit: Duration? = nil, _ body: () async throws -> T
+        _ sql: String, limit: Duration? = nil, isStream: Bool = true, _ body: () async throws -> T
     ) async throws -> T {
         let running = await cancelBox.started(sql)
         // Stop, pressed while this waited to start, found nothing to end.
@@ -420,7 +421,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         do { result = .success(try await body()) } catch { result = .failure(error) }
         let isPastLimit = limit.map { ContinuousClock.now - began >= $0 } ?? (openScope != nil)
         let isCancelled = Task.isCancelled
-        if isCancelled {
+        if isCancelled, isStream {
             // A cancelled task stops reading at once, while the server goes
             // on with the statement until the cancel arrives. An answer to
             // the next one says that it has ended.
@@ -876,7 +877,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         guard !isClosed else { throw DriverError.notConnected }
         do {
             return try await inTurn {
-                try await recorded(sql) {
+                try await recorded(sql, isStream: false) {
                     let rows = try await send(PostgresQuery(unsafeSQL: sql))
                     var result: [[BerryValue]] = []
                     for try await row in rows {
