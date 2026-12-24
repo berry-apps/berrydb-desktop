@@ -24,7 +24,7 @@ extension Session {
         if error.isCancellation { return true }
         return switch error as? DriverError {
         case .connectionFailed, .connectionLost: true
-        case .queryFailed(_, code: 500?): config.driver == .dynamodb
+        case .queryFailed(_, code: 500?, _): config.driver == .dynamodb
         default: false
         }
     }

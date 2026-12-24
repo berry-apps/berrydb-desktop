@@ -25,7 +25,7 @@ let driverKitModuleBundle: Bundle = {
 public enum DriverError: Error, Sendable {
     case connectionFailed(String)
     case connectionLost(String)
-    case queryFailed(message: String, code: Int32?)
+    case queryFailed(message: String, code: Int32?, fields: ServerErrorFields? = nil)
     case cancelled
     case notConnected
     case unsupported(String)
@@ -153,9 +153,11 @@ extension DriverError: LocalizedError {
             return String(localized: "Connection failed: \(detail)", bundle: driverKitModuleBundle)
         case .connectionLost(let detail):
             return String(localized: "Connection lost: \(detail)", bundle: driverKitModuleBundle)
-        case .queryFailed(let message, let code):
-            if let code {
-                return String(localized: "Query failed (\(String(code))): \(message)", bundle: driverKitModuleBundle)
+        case .queryFailed(let message, let code, let fields):
+            // Only the code: the detail and the hint can hold values of rows,
+            // and this text goes to the history, the assistant and MCP.
+            if let code = code.map(String.init) ?? fields?.code {
+                return String(localized: "Query failed (\(code)): \(message)", bundle: driverKitModuleBundle)
             }
             return String(localized: "Query failed: \(message)", bundle: driverKitModuleBundle)
         case .cancelled:
@@ -218,11 +220,18 @@ extension DriverError: LocalizedError {
 }
 
 extension DriverError {
+    /// Whether the server stopped the statement on its own, see
+    /// `ServerErrorFields.isStop`. `cancelled` is a stop of the app.
+    public var isStopByServer: Bool {
+        if case .queryFailed(_, _, let fields?) = self { return fields.isStop }
+        return false
+    }
+
     /// The server's or the driver's own words, without the localized wrapper
     /// `errorDescription` adds, for an error that carries another error's
     /// reason, such as `readOnlyUnavailable`.
     public var detail: String {
-        if case .queryFailed(let message, _) = self { return message }
+        if case .queryFailed(let message, _, _) = self { return message }
         return localizedDescription
     }
 

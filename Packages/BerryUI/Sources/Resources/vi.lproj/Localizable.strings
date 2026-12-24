@@ -139,7 +139,6 @@
 "New SQL Tab" = "Tab SQL mới";
 "Run" = "Chạy";
 "Run All" = "Chạy tất cả";
-"Query failed" = "Truy vấn lỗi";
 "No results yet" = "Chưa có kết quả";
 "No limit" = "Không giới hạn";
 "Automatic row limit" = "Giới hạn số dòng tự động";
@@ -773,12 +772,40 @@
 "Statements" = "Số câu lệnh";
 "Succeeded" = "Thành công";
 "Failed" = "Thất bại";
+"Error" = "Lỗi";
+"Not run" = "Chưa chạy";
+"Show the error" = "Xem lỗi";
+"1 statement was not run." = "1 câu lệnh chưa chạy.";
+"%lld statements were not run." = "%lld câu lệnh chưa chạy.";
+"The first %lld of %lld characters are shown. Copying takes the whole message." = "Chỉ hiện %lld ký tự đầu trong tổng số %lld. Khi sao chép sẽ có đủ nội dung.";
+"Detail" = "Chi tiết";
+"Hint" = "Gợi ý";
+"Table" = "Bảng";
+"Column" = "Cột";
+"Constraint" = "Ràng buộc";
+"Context" = "Ngữ cảnh";
+"Internal Query" = "Truy vấn nội bộ";
+"Connection lost" = "Mất kết nối";
+"Copy Error" = "Sao chép lỗi";
+"Copy Message" = "Sao chép thông báo";
+"Data Type" = "Kiểu dữ liệu";
+"Copy options" = "Tùy chọn sao chép";
+"The connection to the server was lost. Connect again to go on." = "Đã mất kết nối tới máy chủ. Hãy kết nối lại để tiếp tục.";
+"Line %@, column %@" = "Dòng %1$@, cột %2$@";
+"The server stopped after this word, so something may be missing here. BerryDB added %@ at the end; choose No limit to send only what you wrote." = "Máy chủ dừng lại sau từ này, có thể câu lệnh còn thiếu một phần. BerryDB đã thêm %@ vào cuối; chọn Không giới hạn để chỉ gửi phần đã viết.";
+"The line is counted in the text as it was run." = "Số dòng tính theo văn bản lúc chạy.";
+"Severity" = "Mức nghiêm trọng";
+"%@, line %@" = "%1$@, dòng %2$@";
+"Procedure" = "Thủ tục";
+"Line %@" = "Dòng %@";
+"Copy Error and Statement" = "Sao chép lỗi và câu lệnh";
 
 /* Working block action status + detail */
 "Running" = "Đang chạy";
 "Completed" = "Hoàn tất";
 "Denied" = "Bị từ chối";
 "Result" = "Kết quả";
+"Results" = "Kết quả";
 "Click to view, Cmd-click to open in a tab" = "Nhấn để xem, Cmd-nhấn để mở trong tab";
 "Open in a tab" = "Mở trong tab";
 "Result sets" = "Số tập kết quả";
@@ -1462,7 +1489,6 @@
 "That does not mean the statement does little: it can still write or delete rows." = "Điều đó không có nghĩa là câu lệnh làm ít việc: nó vẫn có thể ghi hoặc xoá dòng.";
 "Waiting for the plan… %@" = "Đang chờ kế hoạch… %@";
 "Stopped before the plan was ready." = "Đã dừng trước khi có kế hoạch.";
-"No plan" = "Không có kế hoạch";
 "Original" = "Bản gốc";
 "Show the plan as" = "Xem kế hoạch dưới dạng";
 "Requested at %@" = "Yêu cầu lúc %@";

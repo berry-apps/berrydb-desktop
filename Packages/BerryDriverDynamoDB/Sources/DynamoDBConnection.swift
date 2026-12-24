@@ -415,7 +415,7 @@ public actor DynamoDBConnection: DriverConnection {
     /// https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_access-denied.html.
     static func isPartiQLAccessDenied(_ error: Error) -> Bool {
         guard let driverError = error as? DriverError,
-              case .queryFailed(let message, _) = driverError
+              case .queryFailed(let message, _, _) = driverError
         else { return false }
         return message.hasPrefix("AccessDeniedException:") && message.contains("dynamodb:PartiQL")
     }

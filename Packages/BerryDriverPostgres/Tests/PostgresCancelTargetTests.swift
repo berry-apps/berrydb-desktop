@@ -84,6 +84,59 @@ struct PostgresCancelTargetTests {
         _ = await myRead.value
     }
 
+    /// Reload during a slow load, and Stop just before the end: the cancel
+    /// needs a connection of its own, so it can arrive when the first run has
+    /// ended and the second one runs.
+    @Test func aCancelDoesNotReachTheNextRunOfTheSameText() async throws {
+        let mine = try await PostgresDriverConnection(config: config())
+        defer { Task { await mine.close() } }
+        let statement = "SELECT pg_sleep(0.05)"
+        var lost: [Int] = []
+        for delay in stride(from: 0, to: 60, by: 2) {
+            let first = Task { try? await drain(mine.execute(statement)) }
+            try await Task.sleep(for: .milliseconds(delay))
+            first.cancel()
+            let second = try? await drain(mine.execute(statement))
+            if second?.count != 1 { lost.append(delay) }
+        }
+        #expect(lost.isEmpty, "stopped after \(lost) ms")
+    }
+
+    /// The task of a stopped stream reads no further, but the server has to
+    /// be told, or the next statement waits for the whole of the last one.
+    @Test func aStoppedStatementEndsOnTheServer() async throws {
+        let mine = try await PostgresDriverConnection(config: config())
+        let watcher = try await PostgresDriverConnection(config: config())
+        defer { Task { await mine.close(); await watcher.close() } }
+        let statement = "SELECT pg_sleep(30), 'stopped'"
+        let read = Task { try? await drain(mine.execute(statement)) }
+        try await waitUntilRunning([statement], on: watcher)
+        read.cancel()
+        #expect(try await waitUntilEnded(statement, on: watcher) < .seconds(10))
+        #expect(try await drain(mine.execute("SELECT 1")).count == 1)
+    }
+
+    /// Nobody here stopped it, and its own limit is far away.
+    @Test func aReadStoppedByAnotherSessionIsAFailure() async throws {
+        let readOnly = try await PostgresDriverConnection(config: config())
+        try await readOnly.prepareReadOnly()
+        let watcher = try await PostgresDriverConnection(config: config())
+        defer { Task { await readOnly.close(); await watcher.close() } }
+        let statement = "SELECT pg_sleep(30), 'read'"
+        let read = Task { try await drain(readOnly.executeReadOnly(statement, timeout: .seconds(60))) }
+        try await waitUntilRunning([statement], on: watcher)
+        try await drain(watcher.execute("SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE query = '\(statement.replacingOccurrences(of: "'", with: "''"))'"))
+        let stopped = await #expect(throws: DriverError.self) { try await read.value }
+        #expect(stopped?.isStopByServer == true)
+        let limited = await #expect(throws: DriverError.self) {
+            try await drain(readOnly.executeReadOnly(statement, timeout: .milliseconds(200)))
+        }
+        guard case .cancelled? = limited else {
+            Issue.record("\(String(describing: limited))")
+            return
+        }
+    }
+
     /// A read-only statement runs in a transaction of its own, which a pooler
     /// keeps on one backend until it ends, so the backend read inside the
     /// transaction is the one to cancel.

@@ -203,7 +203,7 @@ public struct SQLiteIntrospector: Introspector {
         let rows: [[BerryValue]]
         do {
             rows = try await connection.queryAll("PRAGMA table_info(\(dialect.quoteIdentifier(view)))")
-        } catch DriverError.queryFailed(_, let code) where code == SQLITE_ERROR {
+        } catch DriverError.queryFailed(_, let code, _) where code == SQLITE_ERROR {
             return "unresolved"
         }
         return rows.map { $0.map { $0.displayString.map { "=" + $0 } ?? "" }.joined(separator: ":") }.joined(separator: ",")
@@ -295,7 +295,7 @@ public struct SQLiteIntrospector: Introspector {
             let detail: TableDetail
             do {
                 detail = try await tableDetail(ref)
-            } catch DriverError.queryFailed(_, let code) where code == SQLITE_ERROR {
+            } catch DriverError.queryFailed(_, let code, _) where code == SQLITE_ERROR {
                 continue
             }
             if !detail.columns.isEmpty { details.append(detail) }

@@ -45,8 +45,8 @@ struct PlanResult {
         parameter = session.config.driver == .postgres ? PlanReader.parameter(in: statement) : nil
     }
 
-    /// What stands above the reason why there is no plan.
-    func failureTitle(for message: String) -> String {
+    /// Advice above the reason why there is no plan, when there is some.
+    func failureTitle(for message: String) -> String? {
         // A connection that was lost says nothing about the parameter. The
         // word is much the same in most languages a server answers in.
         let folded = message.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
@@ -60,7 +60,7 @@ struct PlanResult {
             return L("Only statements such as SELECT, INSERT, UPDATE and DELETE have a plan.")
         }
         return isExplain
-            ? L("This text already starts with EXPLAIN. Run it as it is, or take that part out.") : L("No plan")
+            ? L("This text already starts with EXPLAIN. Run it as it is, or take that part out.") : nil
     }
 
     /// Reads `raw` away from the main thread: a plan can have thousands of

@@ -19,6 +19,8 @@ public final class ResultBuffer {
     public private(set) var rows: [[BerryValue]] = []
     public private(set) var stats: QueryStats?
     public private(set) var state: State = .running
+    /// The parts of the error while `state` is `.failed`.
+    public package(set) var failure: QueryFailure?
 
     /// True while `append` or `refresh` reads. `state` stays `.complete` meanwhile: what
     /// is shown is a finished result, and the grid, the edits staged on it
@@ -74,6 +76,7 @@ public final class ResultBuffer {
         isCutShort = false
         isAppending = false
         appendError = nil
+        failure = nil
         state = .running
 
         task = Task { [weak self, byteLimit] in
@@ -118,6 +121,7 @@ public final class ResultBuffer {
                 self?.state = .cancelled
             } catch {
                 guard !Task.isCancelled else { return }
+                self?.failure = QueryFailure(error)
                 self?.state = .failed(error.localizedDescription)
             }
         }
@@ -209,6 +213,7 @@ public final class ResultBuffer {
                 self.rows = newRows
                 self.savedKeys = []
                 self.stats = newStats
+                self.failure = nil
                 self.state = .complete
                 self.isAppending = false
                 onReplaced()

@@ -7,6 +7,7 @@ import SwiftUI
 struct PlanResultView: View {
     let plan: PlanResult
     let buffer: ResultBuffer
+    private let failurePlace: ErrorExcerpt?
     /// Shows the rows as the server sent them instead of the steps.
     let showsOriginal: Bool
     let onStop: () -> Void
@@ -15,11 +16,12 @@ struct PlanResultView: View {
     @State private var selected: PlanOutline.Item?
 
     init(
-        plan: PlanResult, buffer: ResultBuffer, showsOriginal: Bool, showsDetails: Bool? = nil,
+        plan: PlanResult, buffer: ResultBuffer, failurePlace: ErrorExcerpt? = nil, showsOriginal: Bool, showsDetails: Bool? = nil,
         onStop: @escaping () -> Void = {}
     ) {
         self.plan = plan
         self.buffer = buffer
+        self.failurePlace = failurePlace
         self.showsOriginal = showsOriginal
         self.onStop = onStop
         _showsDetails = State(initialValue: showsDetails)
@@ -30,7 +32,10 @@ struct PlanResultView: View {
         case .running: PlanWaitingView(since: plan.requestedAt, onStop: onStop)
         case .cancelled: stopped
         case .failed(let message):
-            QueryErrorView(message: message, title: plan.failureTitle(for: message))
+            QueryErrorView(
+                failure: buffer.failure ?? QueryFailure(message: message), place: failurePlace,
+                title: plan.failureTitle(for: message)
+            )
         case .complete:
             switch plan.reading {
             case nil: PlanWaitingView(since: plan.requestedAt, onStop: onStop)

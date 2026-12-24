@@ -139,7 +139,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         let names = settings.joined(separator: ", ")
         do {
             try switchOption(dbproc, "SET \(names) ON")
-        } catch DriverError.queryFailed(let reason, _) {
+        } catch DriverError.queryFailed(let reason, _, _) {
             throw DriverError.connectionFailed(
                 "The server refused settings without which values can be lost unnoticed (\(names)). Its answer: \(reason)"
             )
@@ -500,10 +500,13 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         dbdead(dbproc) != 0 || SQLServerErrorBox.shared.hasEnded(dbproc: dbproc)
     }
 
-    /// The error of the call that just failed.
+    /// The error of the call that just failed: the first one the server sent
+    /// for it, or the last one when that ended the session.
     static func currentError(_ dbproc: OpaquePointer) -> DriverError {
-        let message = SQLServerErrorBox.shared.take(dbproc: dbproc) ?? "Unknown SQL Server error"
-        return isLost(dbproc) ? .connectionLost(message) : .queryFailed(message: message, code: nil)
+        let last = SQLServerErrorBox.shared.take(dbproc: dbproc)
+        if isLost(dbproc) { return .connectionLost(last?.text ?? "Unknown SQL Server error") }
+        let message = SQLServerErrorBox.shared.takeServerError(dbproc: dbproc) ?? last
+        return message?.error ?? .queryFailed(message: "Unknown SQL Server error", code: nil)
     }
 
     // MARK: - Draining
@@ -520,7 +523,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     static func failure(_ dbproc: OpaquePointer) -> any Error {
         let error = currentError(dbproc)
         guard !drainResults(dbproc) else { return error }
-        if case .queryFailed(let message, _) = error, isLost(dbproc) {
+        if case .queryFailed(let message, _, _) = error, isLost(dbproc) {
             return UnreadResults(reported: .connectionLost(message))
         }
         return UnreadResults(reported: error)
@@ -538,9 +541,8 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// it.
     private static func lateFailure(_ dbproc: OpaquePointer) -> (any Error)? {
         guard let message = SQLServerErrorBox.shared.takeServerError(dbproc: dbproc) else { return nil }
-        let error = DriverError.queryFailed(message: message, code: nil)
-        guard !drainResults(dbproc) else { return error }
-        return UnreadResults(reported: isLost(dbproc) ? .connectionLost(message) : error)
+        guard !drainResults(dbproc) else { return message.error }
+        return UnreadResults(reported: isLost(dbproc) ? .connectionLost(message.text) : message.error)
     }
 
     /// Unwraps `UnreadResults` and marks the connection broken.
@@ -952,7 +954,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         guard dbsqlexec(dbproc) == SUCCEED else { throw failure(dbproc) }
         let complaint = SQLServerErrorBox.shared.take(dbproc: dbproc)
         guard drainResults(dbproc) else { throw unreadResults(dbproc) }
-        if let complaint { throw DriverError.queryFailed(message: complaint, code: nil) }
+        if let complaint { throw complaint.error }
     }
 
     /// The plan of `statement`, one cell of XML. Anything else is an error:

@@ -139,7 +139,6 @@
 "New SQL Tab" = "New SQL Tab";
 "Run" = "Run";
 "Run All" = "Run All";
-"Query failed" = "Query failed";
 "No results yet" = "No results yet";
 "No limit" = "No limit";
 "Automatic row limit" = "Automatic row limit";
@@ -773,12 +772,40 @@
 "Statements" = "Statements";
 "Succeeded" = "Succeeded";
 "Failed" = "Failed";
+"Error" = "Error";
+"Not run" = "Not run";
+"Show the error" = "Show the error";
+"1 statement was not run." = "1 statement was not run.";
+"%lld statements were not run." = "%lld statements were not run.";
+"The first %lld of %lld characters are shown. Copying takes the whole message." = "The first %lld of %lld characters are shown. Copying takes the whole message.";
+"Detail" = "Detail";
+"Hint" = "Hint";
+"Table" = "Table";
+"Column" = "Column";
+"Constraint" = "Constraint";
+"Context" = "Context";
+"Internal Query" = "Internal Query";
+"Connection lost" = "Connection lost";
+"Copy Error" = "Copy Error";
+"Copy Message" = "Copy Message";
+"Data Type" = "Data Type";
+"Copy options" = "Copy options";
+"The connection to the server was lost. Connect again to go on." = "The connection to the server was lost. Connect again to go on.";
+"Line %@, column %@" = "Line %@, column %@";
+"The server stopped after this word, so something may be missing here. BerryDB added %@ at the end; choose No limit to send only what you wrote." = "The server stopped after this word, so something may be missing here. BerryDB added %@ at the end; choose No limit to send only what you wrote.";
+"The line is counted in the text as it was run." = "The line is counted in the text as it was run.";
+"Severity" = "Severity";
+"%@, line %@" = "%@, line %@";
+"Procedure" = "Procedure";
+"Line %@" = "Line %@";
+"Copy Error and Statement" = "Copy Error and Statement";
 
 /* Working block action status + detail */
 "Running" = "Running";
 "Completed" = "Completed";
 "Denied" = "Denied";
 "Result" = "Result";
+"Results" = "Results";
 "Click to view, Cmd-click to open in a tab" = "Click to view, Cmd-click to open in a tab";
 "Open in a tab" = "Open in a tab";
 "Result sets" = "Result sets";
@@ -1462,7 +1489,6 @@
 "That does not mean the statement does little: it can still write or delete rows." = "That does not mean the statement does little: it can still write or delete rows.";
 "Waiting for the plan… %@" = "Waiting for the plan… %@";
 "Stopped before the plan was ready." = "Stopped before the plan was ready.";
-"No plan" = "No plan";
 "Original" = "Original";
 "Show the plan as" = "Show the plan as";
 "Requested at %@" = "Requested at %@";

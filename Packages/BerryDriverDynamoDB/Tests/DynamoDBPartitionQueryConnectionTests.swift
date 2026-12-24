@@ -137,7 +137,7 @@ struct DynamoDBPartitionQueryConnectionTests {
         do {
             _ = try await connection.queryPartition(Self.query)
             Issue.record("a throttled query must throw")
-        } catch let DriverError.queryFailed(message, code) {
+        } catch let DriverError.queryFailed(message, code, _) {
             #expect(message == "ProvisionedThroughputExceededException: Slow down")
             #expect(code == 400)
         } catch {

@@ -185,6 +185,13 @@ struct MCPLiveReadServiceTests {
         #expect(error == .queryFailed("relation \"x\" does not exist"))
         #expect(error?.description == "The database refused the query: relation \"x\" does not exist")
 
+        var fields = ServerErrorFields()
+        fields.detail = "Key (email)=(ann@example.com) already exists."
+        let detailed = ScriptedReadConnection(
+            events: [], ending: .fail(.queryFailed(message: "duplicate key", code: nil, fields: fields))
+        )
+        #expect(await Harness(connection: detailed).failure("SELECT a FROM x") == .queryFailed("duplicate key"))
+
         let verbose = ScriptedReadConnection(
             events: [],
             ending: .fail(.queryFailed(message: String(repeating: "a \n", count: 400), code: nil))

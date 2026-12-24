@@ -373,7 +373,7 @@ public struct MCPLiveReadService: Sendable {
                 return MCPLiveReadError.connectionLost
             case .connectionFailed, .connectionLost, .notConnected, .sshHostKeyChanged, .sshLegacyAlgorithmsRequired:
                 return MCPLiveReadError.connectionFailed
-            case .queryFailed(let message, _) where wasRead:
+            case .queryFailed(let message, _, _) where wasRead:
                 return MCPLiveReadError.queryFailed(sanitized(message))
             case .unsupported(let message) where wasRead:
                 return MCPLiveReadError.queryFailed(sanitized(message))

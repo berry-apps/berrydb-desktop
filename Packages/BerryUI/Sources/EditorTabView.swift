@@ -40,14 +40,6 @@ struct EditorTabView: View {
     @State private var persistTask: Task<Void, Never>?
     @State private var viewerTarget: CellTarget?
     @State private var isRowInspectorOpen = false
-    /// Whether a plan is shown as the rows it came in.
-    @State private var showPlanGrid = false
-    /// Selected result tab (Message / Summary / Result N).
-    @State private var selectedResultTab: ResultTabKey?
- /// Data vs Info sub-tab inside a result.
-    @State private var resultSubTab: ResultSubTab = .data
-    /// Whether the results pane is collapsed (only tab bar visible).
-    @State private var resultsCollapsed = false
     /// The last "Save for Replay" and the result it was pressed on. Every
     /// result tab draws the same button, so the feedback is shown only on
     /// the result it belongs to.
@@ -74,7 +66,7 @@ struct EditorTabView: View {
             editorPane
                 .frame(minHeight: 140, maxHeight: .infinity)
             resultsPane
-                .frame(minHeight: resultsCollapsed ? 28 : 100, maxHeight: resultsCollapsed ? 28 : .infinity)
+                .frame(minHeight: document.pane.isCollapsed ? 28 : 100, maxHeight: document.pane.isCollapsed ? 28 : .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: document.text) {
@@ -83,23 +75,10 @@ struct EditorTabView: View {
             schedulePersist()
         }
         .onChange(of: session?.config.driver) { document.formatRefusal = nil }
-        // Only the message log says that nothing ran. It is what shows with
-        // no tab chosen and no rows; choosing it would keep the rows of the
-        // next run out of sight.
-        .onChange(of: document.refusals) {
-            resultsCollapsed = false
-            selectedResultTab = nil
-        }
         .onDisappear {
             warmTask?.cancel()
             persistTask?.cancel()
             onPersist?()
-        }
-        .onChange(of: document.planRequests) {
-            // Explain was pressed to see the plan, whatever was open before.
-            resultsCollapsed = false
-            showPlanGrid = false
-            selectedResultTab = nil
         }
     }
 
@@ -336,59 +315,34 @@ struct EditorTabView: View {
         }
     }
 
-    // MARK: - Result area (Message / Summary / Result N tabs;
+    // MARK: - Result area (Message / Summary / Error / Result N tabs;
     // Data / Info sub-tabs inside a result).
-
-    /// Result sets (statements with columns), numbered sequentially. A SELECT
-    /// that returned 0 rows still counts — network drivers ship no columns for
-    /// an empty table, so we keep its tab and seed columns from the catalog.
-    /// Plans that are shown as plans are numbered on their own.
-    private var resultSets: [(number: Int, result: EditorResult)] {
-        var output: [(Int, EditorResult)] = []
-        var number = 0, planNumber = 0
-        for result in document.results where isResultSet(result) {
-            if result.plan == nil { number += 1 } else { planNumber += 1 }
-            output.append((result.plan == nil ? number : planNumber, result))
-        }
-        return output
-    }
-
-    private func isResultSet(_ result: EditorResult) -> Bool {
-        // A plan that failed or has no steps is still the answer to Explain.
-        if !result.buffer.columns.isEmpty || result.plan != nil { return true }
-        guard result.buffer.state == .complete else { return false }
-        let head = result.sql.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return head.hasPrefix("select") || head.hasPrefix("with") || head.hasPrefix("table")
-    }
-
-    /// The effective selected tab, defaulting to the first result set.
-    private var effectiveResultTab: ResultTabKey {
-        if let selected = selectedResultTab {
-            switch selected {
-            case .message, .summary:
-                if !document.hasOnlyPlans { return selected }
-            case .result(let id):
-                if resultSets.contains(where: { $0.result.id == id }) { return selected }
-            }
-        }
-        return resultSets.first.map { .result($0.result.id) } ?? .message
-    }
 
     @ViewBuilder
     private var resultsPane: some View {
         QueryResultContainerView(
             isEmpty: document.results.isEmpty,
-            isCollapsed: $resultsCollapsed,
+            isCollapsed: $document.pane.isCollapsed,
             tabs: {
                 AnyView(
                     HStack(spacing: 2) {
+                        // Once for all tabs: it goes through every result.
+                        let shown = document.shownTab
                         if !document.hasOnlyPlans {
-                            resultTab(.message, label: L("Message"), icon: "text.alignleft")
-                            resultTab(.summary, label: L("Summary"), icon: "info.circle")
+                            resultTab(.message, shown: shown, label: L("Message"), icon: "text.alignleft")
+                            resultTab(.summary, shown: shown, label: L("Summary"), icon: "info.circle")
                         }
-                        ForEach(resultSets, id: \.result.id) { entry in
+                        // Before the results, of which a script can have
+                        // more than the bar shows.
+                        if let failed = document.failedResult {
                             resultTab(
-                                .result(entry.result.id),
+                                .error(failed.id), shown: shown, label: failed.failure?.name ?? L("Error"),
+                                icon: "xmark.octagon.fill", tint: .red
+                            )
+                        }
+                        ForEach(document.resultSets, id: \.result.id) { entry in
+                            resultTab(
+                                .result(entry.result.id), shown: shown,
                                 label: entry.result.plan == nil
                                     ? L("Result \(entry.number)") : L("Plan \(entry.number)"),
                                 buffer: entry.result.buffer
@@ -400,10 +354,10 @@ struct EditorTabView: View {
             },
             headerActions: {
                 Group {
-                    if case .result(let id) = effectiveResultTab,
+                    if case .result(let id) = document.shownTab,
                        let result = document.results.first(where: { $0.id == id }) {
                         if let plan = result.plan {
-                            PlanActions(plan: plan, buffer: result.buffer, showsOriginal: $showPlanGrid)
+                            PlanActions(plan: plan, buffer: result.buffer, showsOriginal: $document.pane.showsPlanGrid)
                         } else {
                             resultActions(result)
                             Divider().frame(height: 14)
@@ -417,17 +371,20 @@ struct EditorTabView: View {
         )
     }
 
-    private func resultTab(_ key: ResultTabKey, label: String, icon: String? = nil, buffer: ResultBuffer? = nil) -> some View {
-        let selected = effectiveResultTab == key
+    private func resultTab(
+        _ key: ResultTabKey, shown: ResultTabKey, label: String, icon: String? = nil, tint: Color = .secondary,
+        buffer: ResultBuffer? = nil
+    ) -> some View {
+        let selected = shown == key
         return Button {
-            selectedResultTab = key
-            resultSubTab = .data
+            document.pane.selected = key
+            document.pane.subTab = .data
         } label: {
             HStack(spacing: 4) {
                 if let buffer {
                     statusDot(buffer)
                 } else if let icon {
-                    Image(systemName: icon).font(.caption2).foregroundStyle(.secondary)
+                    Image(systemName: icon).font(.caption2).foregroundStyle(tint)
                 }
                 Text(label).font(.caption).lineLimit(1)
             }
@@ -439,14 +396,15 @@ struct EditorTabView: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     /// A Data / Info sub-tab chip — same look as the Result N tabs so the
  /// header reads as one consistent tab strip.
     private func subTab(_ tab: ResultSubTab, label: String, icon: String) -> some View {
-        let selected = resultSubTab == tab
+        let selected = document.pane.subTab == tab
         return Button {
-            resultSubTab = tab
+            document.pane.subTab = tab
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: icon).font(.caption2)
@@ -470,7 +428,7 @@ struct EditorTabView: View {
                 subTab(.data, label: L("Data"), icon: "tablecells")
                 subTab(.info, label: L("Info"), icon: "info.circle")
             }
-            if resultSubTab == .data {
+            if document.pane.subTab == .data {
                 if result.editing.canInsert {
                     Button { result.editing.addInsertRow() } label: {
                         Image(systemName: "plus.rectangle.on.rectangle")
@@ -479,11 +437,11 @@ struct EditorTabView: View {
                     .disabled(result.buffer.isAppending)
                 }
                 if planTree(for: result) != nil {
-                    Button { showPlanGrid.toggle() } label: {
-                        Image(systemName: showPlanGrid ? "arrow.triangle.branch" : "tablecells")
+                    Button { document.pane.showsPlanGrid.toggle() } label: {
+                        Image(systemName: document.pane.showsPlanGrid ? "arrow.triangle.branch" : "tablecells")
                     }
                     .buttonStyle(.iconAction)
-                    .help(showPlanGrid ? L("Show Plan Tree") : L("Show Grid"))
+                    .help(document.pane.showsPlanGrid ? L("Show Plan Tree") : L("Show Grid"))
                 }
                 Button { showExport = true } label: {
                     Image(systemName: "square.and.arrow.up")
@@ -563,11 +521,28 @@ struct EditorTabView: View {
 
     @ViewBuilder
     private var resultContent: some View {
-        switch effectiveResultTab {
+        switch document.shownTab {
         case .message:
             messageLogView
         case .summary:
             summaryView
+        case .error:
+            if let failed = document.failedResult, let failure = failed.failure {
+                // The tabs of a pane share this view, and neither the scroll
+                // position nor the copy tick belongs to the next failure.
+                Group {
+                    if failed.plan != nil {
+                        resultBody(failed)
+                    } else {
+                        QueryErrorView(
+                            failure: failure, place: document.failurePlace,
+                            notes: document.failureNotes(driver: session?.config.driver),
+                            statement: (failed.sql, session?.config.driver, session?.driverDisplayName)
+                        )
+                    }
+                }
+                .id(failed.id)
+            }
         case .result(let id):
             if let result = document.results.first(where: { $0.id == id }) {
                 resultBody(result)
@@ -582,14 +557,12 @@ struct EditorTabView: View {
     private func resultBody(_ result: EditorResult) -> some View {
         if let plan = result.plan {
             PlanResultView(
-                plan: plan, buffer: result.buffer, showsOriginal: showPlanGrid,
+                plan: plan, buffer: result.buffer, failurePlace: document.failurePlace, showsOriginal: document.pane.showsPlanGrid,
                 onStop: { document.cancel(session: session) }
             )
-        } else if resultSubTab == .info {
+        } else if document.pane.subTab == .info {
             resultInfoView(result)
-        } else if case .failed(let message) = result.buffer.state {
-            QueryErrorView(message: message)
-        } else if let plan = planTree(for: result), !showPlanGrid {
+        } else if let plan = planTree(for: result), !document.pane.showsPlanGrid {
             ExplainTreeView(nodes: plan)
         } else {
             VStack(spacing: 0) {
@@ -668,14 +641,21 @@ struct EditorTabView: View {
                     HStack(alignment: .top, spacing: 8) {
                         statusDot(result.buffer)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: "[\(index + 1)] \(result.label)")
+                            Text(verbatim: "[\(index + 1)] \(result.label(driver: session?.config.driver))")
                                 .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                            let isFailure = result.failure != nil
                             Text(messageLine(result))
                                 .font(.caption)
                                 .textSelection(.enabled)
-                                .foregroundStyle(isFailure(result) ? .red : .primary)
+                                .foregroundStyle(isFailure ? .red : .primary)
+                                .lineLimit(isFailure ? 3 : nil)
+                            if isFailure {
+                                Button(L("Show the error")) { document.pane.selected = .error(result.id) }
+                                    .buttonStyle(.link)
+                                    .font(.caption)
+                            }
                         }
                     }
                 }
@@ -687,15 +667,16 @@ struct EditorTabView: View {
 
     /// Aggregate overview of the whole run ("Summary").
     private var summaryView: some View {
-        let total = document.results.count
-        let failed = document.results.filter(isFailure).count
+        let stopped = document.count(of: .cancelled)
         let rows = document.results.reduce(0) { $0 + $1.buffer.rowCount }
         return ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                summaryRow(L("Statements"), "\(total)")
-                summaryRow(L("Succeeded"), "\(total - failed)")
-                if failed > 0 { summaryRow(L("Failed"), "\(failed)") }
-                summaryRow(L("Result sets"), "\(resultSets.count)")
+                summaryRow(L("Statements"), "\(document.results.count + document.notRunCount)")
+                summaryRow(L("Succeeded"), "\(document.count(of: .complete))")
+                if document.failedResult != nil { summaryRow(L("Failed"), "1") }
+                if stopped > 0 { summaryRow(L("Stopped"), "\(stopped)") }
+                if document.notRunCount > 0 { summaryRow(L("Not run"), "\(document.notRunCount)") }
+                summaryRow(L("Result sets"), "\(document.resultSets.count)")
                 summaryRow(L("Rows returned"), "\(rows)")
                 summaryRow(L("Total time"), totalDurationText)
             }
@@ -748,16 +729,11 @@ struct EditorTabView: View {
         .font(.callout)
     }
 
-    private func isFailure(_ result: EditorResult) -> Bool {
-        if case .failed = result.buffer.state { return true }
-        return false
-    }
-
     private func messageLine(_ result: EditorResult) -> String {
         switch result.buffer.state {
         case .running: return L("Running…")
         case .cancelled: return L("Cancelled — kept \(result.buffer.rowCount) received rows")
-        case .failed(let message): return message
+        case .failed(let message): return result.failure.map { [$0.advice, $0.message].compactMap(\.self).joined(separator: " ") } ?? message
         case .complete:
             let time = result.buffer.stats.map { " · " + BufferStatusBar.format($0.duration) } ?? ""
             if let affected = result.buffer.stats?.rowsAffected {
@@ -849,16 +825,4 @@ struct EditorTabView: View {
 private struct ResolutionKey: Equatable {
     let result: UUID
     let database: String?
-}
-
-/// Result tab navigation keys.
-private enum ResultTabKey: Hashable {
-    case message
-    case summary
-    case result(UUID)
-}
-
-private enum ResultSubTab: Hashable {
-    case data
-    case info
 }

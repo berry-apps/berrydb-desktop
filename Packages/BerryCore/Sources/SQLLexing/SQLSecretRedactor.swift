@@ -44,6 +44,13 @@ public enum SQLSecretRedactor {
         return message
     }
 
+    /// Whether `range` of `text` can show a password, or a part of one.
+    package static func showsPassword(in range: NSRange, of text: String, driver: DriverID?) -> Bool {
+        let found = secrets(in: text, driver: driver)
+        guard !found.endIsUncertain, let range = Range(range, in: text) else { return true }
+        return found.ranges.contains { $0.overlaps(range) }
+    }
+
     /// Whether `sql` sets a password to the mask, as a statement copied from
     /// history does.
     static func setsMask(_ sql: String, driver: DriverID?) -> Bool {

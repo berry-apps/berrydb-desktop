@@ -1,3 +1,4 @@
+import AppKit
 import BerryCore
 import BerryDriverKit
 import Foundation
@@ -42,13 +43,15 @@ public struct EditorResult: Identifiable {
     /// that ran here and finished has a measured time to keep.
     var offersSaveForReplay: Bool { origin == .run && buffer.stats != nil }
 
-    /// Short label for the result tab and the run log. A plan is always
-    /// named as one, also where the text that was sent is the statement
-    /// itself, which would read as if it had run.
-    public var label: String {
-        let isUnmarkedPlan = origin == .plan && !sql.lowercased().hasPrefix("explain")
-        let flat = ((isUnmarkedPlan ? "EXPLAIN " : "") + sql).replacingOccurrences(of: "\n", with: " ")
-        return flat.count > 32 ? String(flat.prefix(32)) + "…" : flat
+    /// The start of the statement on one line, for the run log and the error
+    /// panel, without its passwords and the comments before it, which can be
+    /// the same for many statements. A plan is always named as one, also where the text that
+    /// was sent is the statement itself, which would read as if it had run.
+    func label(driver: DriverID?) -> String {
+        let start = SQLSecretRedactor.redact(String(sql.prefix(2_000)), driver: driver)
+        let first = SQLLexer.lex(start, driver: driver).statements.first?.tokens.first?.range.lowerBound
+        let line = start[(first ?? start.startIndex)...].split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return origin == .plan && !line.lowercased().hasPrefix("explain") ? "EXPLAIN " + line : line
     }
 
     /// Same rule as `TableTabState.canLoadMore`.
@@ -75,16 +78,18 @@ public final class EditorDocument: Identifiable {
     public var title: String
     public var text: String = ""
     public private(set) var results: [EditorResult] = []
-    public var selectedResultID: EditorResult.ID?
     public private(set) var isRunning = false
-    /// How many runs sent nothing because the text could not be cut.
-    private(set) var refusals = 0
+    /// How many statements the last run left out, after a failure or a stop.
+    private(set) var notRunCount = 0
+    /// The line the last run failed on, as it was when the run began.
+    private(set) var failurePlace: ErrorExcerpt?
+    /// The text it was found in.
+    @ObservationIgnored private(set) var failedText: String?
+    /// What is open in the results pane.
+    var pane = ResultPaneState()
     /// Whether what runs is a plan, which is usually made on another
     /// connection than the session's own.
     private(set) var isExplaining = false
-    /// Counts the plans asked for with Explain that are shown as plans. The
-    /// view brings the plan in sight when it changes.
-    private(set) var planRequests = 0
     /// By result. Cancelled when the user stops the run or closes the tab: a
     /// large plan takes a while to read.
     @ObservationIgnored private var planReadings: [EditorResult.ID: Task<PlanResult.Reading, Never>] = [:]
@@ -189,9 +194,9 @@ public final class EditorDocument: Identifiable {
         presenter: (any WritePrompter)? = QueryService.writePrompter, onCompleted: (() -> Void)? = nil
     ) {
         do {
-            let statements = try statements(for: mode, driver: session.config.driver)
+            let script = try script(for: mode, driver: session.config.driver)
             runStatements(
-                statements, on: session, objects: objects, autoLimit: autoLimit, presenter: presenter,
+                script, on: session, objects: objects, autoLimit: autoLimit, presenter: presenter,
                 onCompleted: onCompleted
             )
         } catch {
@@ -210,17 +215,17 @@ public final class EditorDocument: Identifiable {
     ) async {
         guard !isRunning else { return }
         do {
-            let statements = try statements(for: mode, driver: session.config.driver)
-            guard !statements.isEmpty else { return }
+            let script = try script(for: mode, driver: session.config.driver)
+            guard !script.statements.isEmpty else { return }
             let stops = self.stops
             // Asked here, so that a declined run has sent nothing yet.
-            guard let authorization = await QueryService.authorize(statements, on: session, presenter: presenter) else { return }
+            guard let authorization = await QueryService.authorize(script.sql, on: session, presenter: presenter) else { return }
             guard stops == self.stops, await transaction.beginIfNeeded(session: session),
                   stops == self.stops, !Task.isCancelled, !isRunning else {
                 return authorization.finish()
             }
             runStatements(
-                statements, on: session, objects: objects, autoLimit: autoLimit, presenter: presenter,
+                script, on: session, objects: objects, autoLimit: autoLimit, presenter: presenter,
                 authorization: authorization, onCompleted: onCompleted
             )
         } catch {
@@ -243,14 +248,15 @@ public final class EditorDocument: Identifiable {
         presenter: (any WritePrompter)? = QueryService.writePrompter
     ) {
         guard !isRunning, session.capabilities.explain else { return }
-        let statement: String
+        let script: Script
         do {
-            guard let atCaret = try statements(for: .current(selection: nil), driver: session.config.driver).first else { return }
-            statement = atCaret
+            script = try self.script(for: .current(selection: nil), driver: session.config.driver)
         } catch {
             show(error, on: session, origin: .plan)
             return
         }
+        guard let atCaret = script.statements.first else { return }
+        let statement = atCaret.sql
         startRun()
         isExplaining = true
         let plan = planResult(of: statement, on: session)
@@ -285,6 +291,7 @@ public final class EditorDocument: Identifiable {
                 plan, of: steps.plan, on: session, objects: objects,
                 from: Self.events(of: steps, on: session, through: router, authorization: authorization)
             )
+            self.findPlace(of: atCaret, sent: steps.plan, in: script, on: session)
         }
     }
 
@@ -315,10 +322,14 @@ public final class EditorDocument: Identifiable {
             sql: sql, buffer: buffer, origin: .plan, sessionID: session.id, rowLimit: nil, plan: plan
         )
         results.append(result)
-        selectedResultID = result.id
-        if plan != nil { planRequests += 1 }
+        if plan != nil {
+            // Explain was pressed to see the plan, whatever was open before.
+            pane.open(nil)
+            pane.showsPlanGrid = false
+        }
         buffer.consume(events)
         await buffer.waitUntilFinished()
+        openFailure(of: result, on: session)
         await readPlan(of: result.id, on: session, objects: objects)
     }
 
@@ -355,15 +366,34 @@ public final class EditorDocument: Identifiable {
     private func show(_ refusal: any Error, on session: Session, origin: EditorResult.Origin) {
         guard !isRunning else { return }
         startRun()
-        refusals += 1
         let buffer = ResultBuffer()
         let result = EditorResult(
             sql: refusedLine(of: refusal), buffer: buffer, origin: origin, sessionID: session.id, rowLimit: nil
         )
         results.append(result)
-        selectedResultID = result.id
         buffer.consume(AsyncThrowingStream { $0.finish(throwing: refusal) })
-        isRunning = false
+        Task {
+            await buffer.waitUntilFinished()
+            openFailure(of: result, on: session)
+            // Only now, or a run that starts first would have its pane opened
+            // for this reason.
+            isRunning = false
+        }
+    }
+
+    /// Opens the reason when `result` failed, whatever was open before. The
+    /// keyboard stays in the editor, so VoiceOver is told.
+    private func openFailure(of result: EditorResult, on session: Session) {
+        guard let failure = result.failure?.masked(in: result.sql, driver: session.config.driver) else { return }
+        result.buffer.failure = failure
+        pane.open(.error(result.id))
+        NSAccessibility.announce(announcement(of: failure))
+    }
+
+    /// Names the tab, which need not be the one in front.
+    func announcement(of failure: QueryFailure) -> String {
+        let place = failurePlace.map { ". " + $0.place } ?? ""
+        return "\(failure.name), \(title): \(failure.message.prefix(200))\(place)"
     }
 
     private func refusedLine(of refusal: any Error) -> String {
@@ -408,16 +438,27 @@ public final class EditorDocument: Identifiable {
         // An earlier result may still be loading more rows.
         for result in results { result.buffer.cancel() }
         results = []
-        selectedResultID = nil
+        notRunCount = 0
+        failurePlace = nil
+        failedText = nil
+    }
+
+    /// Finds the line of the failure, if `statement` failed. Once, since it
+    /// reads the whole text.
+    private func findPlace(of statement: StatementSplitter.Statement, sent: String, in script: Script, on session: Session) {
+        failurePlace = failedResult?.failure.flatMap {
+            ErrorExcerpt($0, of: statement, sent: sent, in: script.text, driver: session.config.driver)
+        }
+        failedText = failurePlace.map { _ in script.text }
     }
 
     private func runStatements(
-        _ statements: [String], on session: Session, objects: [SchemaObject],
+        _ script: Script, on session: Session, objects: [SchemaObject],
         autoLimit: Int? = QueryService.defaultAutoLimit,
         presenter: (any WritePrompter)? = QueryService.writePrompter,
         authorization given: WriteAuthorization? = nil, onCompleted: (() -> Void)? = nil
     ) {
-        guard !isRunning, !statements.isEmpty else { return }
+        guard !isRunning, !script.statements.isEmpty else { return }
 
         startRun()
 
@@ -430,7 +471,7 @@ public final class EditorDocument: Identifiable {
             // database name. A statement the approval did not name, such as
             // one the run never listed, still asks on its own.
             let approved = if let given { given } else {
-                await QueryService.authorize(statements, on: session, presenter: presenter)
+                await QueryService.authorize(script.sql, on: session, presenter: presenter)
             }
             guard let authorization = approved else {
                 self.isRunning = false
@@ -438,7 +479,8 @@ public final class EditorDocument: Identifiable {
             }
             defer { authorization.finish() }
 
-            for statement in statements {
+            for source in script.statements {
+                let statement = source.sql
                 guard stops == self.stops else { break }
                 let buffer = ResultBuffer()
                 let result = EditorResult(
@@ -446,23 +488,25 @@ public final class EditorDocument: Identifiable {
                     sessionID: session.id, rowLimit: autoLimit
                 )
                 self.results.append(result)
-                if self.selectedResultID == nil {
-                    self.selectedResultID = result.id
-                }
                 buffer.consume(QueryService.execute(
                     statement, on: session, autoLimit: autoLimit,
                     authorization: authorization
                 ))
                 await buffer.waitUntilFinished()
-                self.selectedResultID = result.id
+                if result.failure != nil {
+                    let sent = QueryService.applyAutoLimitIfNeeded(statement, dialect: session.dialect, limit: autoLimit)
+                    self.findPlace(of: source, sent: sent, in: script, on: session)
+                    break
+                }
                 if PlanReader.isPlan(buffer.columns, buffer.rows, of: statement, driver: session.config.driver),
                    let index = self.results.firstIndex(where: { $0.id == result.id }) {
                     self.results[index].plan = PlanResult(statement: statement, session: session)
                     await self.readPlan(of: result.id, on: session, objects: objects)
                 }
-                if case .failed = buffer.state { break }
                 if buffer.state == .cancelled { break }
             }
+            self.notRunCount = script.statements.count - self.results.count
+            if let failed = self.failedResult { self.openFailure(of: failed, on: session) }
             self.isRunning = false
             onCompleted?()
         }
@@ -504,24 +548,33 @@ public final class EditorDocument: Identifiable {
             )
         }
         results = newResults
-        selectedResultID = newResults.last?.id
     }
 
     /// Internal (not private) so WorkspaceViewModel can reuse this exact
  /// selection/cursor logic for the AI run_tab_statements tool.
     /// The text is read by the rules of `driver`. Throws a `ScriptRefusal`
     /// when these cannot tell where a statement ends.
-    func statements(for mode: RunMode, driver: DriverID?) throws -> [String] {
+    func statements(for mode: RunMode, driver: DriverID?) throws -> [String] { try script(for: mode, driver: driver).sql }
+
+    /// Statements with the text they were cut from, which can change while
+    /// they run.
+    private struct Script {
+        let text: String
+        let statements: [StatementSplitter.Statement]
+        var sql: [String] { statements.map(\.sql) }
+    }
+
+    private func script(for mode: RunMode, driver: DriverID?) throws -> Script {
         do {
-            switch mode {
+            let statements = switch mode {
+            case .current(let selection?) where selection.length > 0:
+                try StatementSplitter.split(selection: selection, of: text, driver: driver)
+            case .current:
+                try StatementSplitter.statement(at: cursorLocation, in: text, driver: driver).map { [$0] } ?? []
             case .all:
-                return try StatementSplitter.split(text, driver: driver).map(\.sql)
-            case .current(let selection):
-                if let selection, selection.length > 0 {
-                    return try StatementSplitter.split(selection: selection, of: text, driver: driver).map(\.sql)
-                }
-                return try StatementSplitter.statement(at: cursorLocation, in: text, driver: driver).map { [$0.sql] } ?? []
+                try StatementSplitter.split(text, driver: driver)
             }
+            return Script(text: text, statements: statements)
         } catch let reason as SQLStreamError {
             throw ScriptRefusal(reason: reason, driver: driver)
         }

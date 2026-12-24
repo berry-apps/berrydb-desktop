@@ -114,14 +114,14 @@ struct ReadOnlyAllowlistTests {
     /// The same error the SQLite read-only path gives a text of several
     /// statements: a failed query with no server code, since nothing ran.
     @Test func theRefusalIsAFailedQueryWithNoCode() {
-        guard case let .queryFailed(message, code)? = ReadOnlyAllowlist.mysql.refusal(of: "CALL writer()") else {
+        guard case let .queryFailed(message, code, _)? = ReadOnlyAllowlist.mysql.refusal(of: "CALL writer()") else {
             Issue.record("expected queryFailed")
             return
         }
         #expect(code == nil)
         #expect(message.contains("SELECT"))
         #expect(message.contains("DESCRIBE"))
-        guard case let .queryFailed(comment, nil)? = ReadOnlyAllowlist.mysql.refusal(of: "SELECT 1 /*! , 2 */") else {
+        guard case let .queryFailed(comment, nil, _)? = ReadOnlyAllowlist.mysql.refusal(of: "SELECT 1 /*! , 2 */") else {
             Issue.record("expected queryFailed")
             return
         }

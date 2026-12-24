@@ -447,10 +447,11 @@ struct LibSQLDriverTests {
             _ = try await collect(conn.execute("INSERT INTO t VALUES (1); SELECT * FROM missing_tbl; SELECT 99"))
             Issue.record("Expected step 1 error to halt script")
         } catch let error as DriverError {
-            guard case .queryFailed(let message, _) = error else {
+            guard case .queryFailed(let message, _, let fields) = error else {
                 Issue.record("Expected queryFailed, got \(error)")
                 return
             }
+            #expect(fields?.code == "SQLITE_ERROR" && fields?.place == .name("missing_tbl"))
             #expect(message.contains("no such table: missing_tbl"))
         }
 
@@ -462,6 +463,20 @@ struct LibSQLDriverTests {
         #expect(steps[1].condStep == 0)
         #expect(steps[2].condType == "ok")
         #expect(steps[2].condStep == 1)
+    }
+
+    /// A column that only a view reads has no offset.
+    @Test(arguments: [
+        ("SQL input error: no such column: nmae (at offset 7)", .utf8(7)), ("SQLite error: no such column: nmae", nil),
+        ("SQLite error: no such table: custmers", .name("custmers")),
+    ] as [(String, ErrorPlace?)])
+    func anErrorHasThePlaceTheServerNames(message: String, place: ErrorPlace?) throws {
+        let payload = try JSONDecoder().decode(HranaErrorPayload.self, from: JSONEncoder().encode(["message": message]))
+        guard case .queryFailed(_, _, let fields) = LibSQLHTTPClient.mapHranaError(payload) else {
+            Issue.record("mapped otherwise")
+            return
+        }
+        #expect(fields?.place == place)
     }
 
     @Test("STREAM_EXPIRED clears dead baton and surfaces inactivity message")
@@ -510,7 +525,7 @@ struct LibSQLDriverTests {
             _ = try await collect(conn.execute("SELECT 42"))
             Issue.record("Expected expired transaction error")
         } catch let error as DriverError {
-            guard case .queryFailed(let message, _) = error else {
+            guard case .queryFailed(let message, _, _) = error else {
                 Issue.record("Expected queryFailed, got \(error)")
                 return
             }
@@ -523,7 +538,7 @@ struct LibSQLDriverTests {
             _ = try await collect(conn.execute("SELECT 1"))
             Issue.record("Expected SELECT 1 to be rejected until ROLLBACK clears lost transaction")
         } catch let error as DriverError {
-            guard case .queryFailed(let message, _) = error else {
+            guard case .queryFailed(let message, _, _) = error else {
                 Issue.record("Expected queryFailed, got \(error)")
                 return
             }
@@ -1117,7 +1132,7 @@ struct LibSQLDriverTests {
                 _ = try await collect(conn.execute(blockedSQL))
                 Issue.record("Expected lost-transaction rejection for \(blockedSQL)")
             } catch let error as DriverError {
-                guard case .queryFailed(let message, nil) = error else {
+                guard case .queryFailed(let message, nil, _) = error else {
                     Issue.record("Expected queryFailed for \(blockedSQL), got \(error)")
                     return
                 }
@@ -1217,7 +1232,7 @@ struct LibSQLDriverTests {
                 _ = try await collect(conn.execute(blockedSQL))
                 Issue.record("Expected \(blockedSQL) to fail after transaction loss")
             } catch let error as DriverError {
-                guard case .queryFailed(let message, _) = error else {
+                guard case .queryFailed(let message, _, _) = error else {
                     Issue.record("Expected queryFailed, got \(error)")
                     return
                 }
@@ -1252,7 +1267,7 @@ struct LibSQLDriverTests {
             _ = try await collect(conn.execute("SELECT slow_in_tx()"))
             Issue.record("Expected cancelled query in transaction to fail")
         } catch let error as DriverError {
-            guard case .queryFailed(let message, _) = error else {
+            guard case .queryFailed(let message, _, _) = error else {
                 Issue.record("Expected queryFailed noticing rollback on cancel, got \(error)")
                 cancelTrigger.cancel()
                 return
@@ -1458,7 +1473,7 @@ struct LibSQLDriverTests {
             _ = try await collect(conn.execute("SELECT payload FROM huge_table"))
             Issue.record("Expected maxResponseBytes error on chunked download")
         } catch let error as DriverError {
-            guard case .queryFailed(let message, nil) = error else {
+            guard case .queryFailed(let message, nil, _) = error else {
                 Issue.record("Expected queryFailed, got \(error)")
                 return
             }
@@ -1477,7 +1492,7 @@ struct LibSQLDriverTests {
             _ = try await collect(conn.execute("SELECT payload FROM huge_table"))
             Issue.record("Expected maxResponseBytes error on Content-Length")
         } catch let error as DriverError {
-            guard case .queryFailed(let message, nil) = error else {
+            guard case .queryFailed(let message, nil, _) = error else {
                 Issue.record("Expected queryFailed, got \(error)")
                 return
             }

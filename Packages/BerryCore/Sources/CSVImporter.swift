@@ -315,6 +315,9 @@ public enum CSVImporter {
         }
         if failed.records.isEmpty || failed.error.isCancellation { throw failed.error }
         if case .databaseChanged? = failed.error as? DriverError { throw failed.error }
+        // Nor is a line to blame for a limit of the server, which a replay
+        // would wait for once more.
+        if (failed.error as? DriverError)?.isStopByServer == true { return Result(insertedRows: 0, failure: failure) }
         let line = try await pinpoint(failed, insertSQL: insertSQL, on: session, options: options)
         // No single row fails when only the batch trips a constraint; the
         // batch's own error and lines then say what is known.
