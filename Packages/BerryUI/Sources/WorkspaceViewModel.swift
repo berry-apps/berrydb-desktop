@@ -608,11 +608,11 @@ public final class WorkspaceViewModel {
     /// read-only and plan connections close, and the full graph it cached is
     /// dropped whatever the graph views reported. The session itself is left
     /// open; without a tab in a window of its own, its open transaction is
-    /// rolled back and its connection closed, and what the tracker recorded
-    /// of the connection is forgotten. No statement can reach a read-only
-    /// connection by that, since once closed the pool opens none again, for
-    /// any session, so a turn still running gets the card. Nothing else stops
-    /// them, because the view model is not released with its window (see
+    /// ended by closing its connection, and what the tracker recorded of the
+    /// connection is forgotten. No statement can reach a read-only connection
+    /// by that, since once closed the pool opens none again, for any session,
+    /// so a turn still running gets the card. Nothing else stops them,
+    /// because the view model is not released with its window (see
     /// `WindowCloseObserver`).
     public func closeWorkspace() {
         guard !isClosed else { return }
@@ -658,24 +658,39 @@ public final class WorkspaceViewModel {
         guard let session else { return {} }
         // What it refreshes is off the screen, over closed connections.
         transaction.onRollback = nil
-        let isOpen = transaction.isActive
-        if isOpen {
-            for case .editor(let document) in tabs { document.cancel(session: session) }
-            // Work that still waits must not start in between.
-            session.gate.endWaits()
-        }
-        return { [transaction, connectionManager] in
-            // A save or an import that runs in the transaction refuses the
-            // rollback, and the rest of a script would be saved statement by
-            // statement after it. On a closed connection the server undoes
-            // the first, and the second cannot run. A script can also have
-            // opened the transaction after the window closed.
-            let isOpenNow = await transaction.isActive
-            if isOpen || isOpenNow {
-                await transaction.rollback(session: session)
+        let wasOpen = transaction.isActive
+        if wasOpen { stopWork(on: session) }
+        return { [weak self, transaction, connectionManager] in
+            // Closed without a ROLLBACK, which the server does then: a save
+            // or an import in the transaction refuses it, and a statement of
+            // a script that comes after it would be saved on its own. The
+            // transaction can also have been opened since the window closed.
+            let isOpen = await transaction.isActive
+            if wasOpen || isOpen {
+                await self?.stopWork(on: session)
                 await connectionManager.close(session.id)
             }
             SessionStateTracker.shared.forget(sessionID: session.id)
+        }
+    }
+
+    private func stopWork(on session: Session) {
+        cancelRunningWork(on: session)
+        // Work that still waits must not start in between.
+        session.gate.endWaits()
+    }
+
+    private func cancelRunningWork(on session: Session?) {
+        for tab in tabs {
+            switch tab {
+            case .table(let state): state.buffer.cancel()
+            case .editor(let document): document.cancel(session: session)
+            case .collection(let state): state.cancel()
+            case .mongoShell(let state): state.cancel()
+            case .qdrantQuery(let state): state.cancel()
+            case .elasticsearchQuery(let state): state.cancel()
+            case .tool, .alterTable, .mermaidDiagram: break
+            }
         }
     }
 
@@ -1803,17 +1818,7 @@ public final class WorkspaceViewModel {
         objects = []
         listedDatabase = nil
         collections = []
-        for tab in tabs {
-            switch tab {
-            case .table(let state): state.buffer.cancel()
-            case .editor(let document): document.cancel(session: session)
-            case .collection(let state): state.cancel()
-            case .mongoShell(let state): state.cancel()
-            case .qdrantQuery(let state): state.cancel()
-            case .elasticsearchQuery(let state): state.cancel()
-            case .tool, .alterTable, .mermaidDiagram: break
-            }
-        }
+        cancelRunningWork(on: session)
         dropTabs()
         activeProfileID = nil
         selectedObjectID = nil

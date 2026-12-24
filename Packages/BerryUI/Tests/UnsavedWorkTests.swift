@@ -524,6 +524,25 @@ struct UnsavedWorkQuestionTests {
         }
     }
 
+    /// With Auto-commit off, a run that was started just before opens one.
+    @Test func aTransactionOpenedWhileTheWindowClosesEndsToo() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            let session = try #require(fixture.workspace.session)
+            let transaction = fixture.workspace.transaction
+            fixture.workspace.beforeClosingConnections = {
+                #expect(await transaction.begin(session: session))
+                let insert = session.connection.execute("INSERT INTO t (name) VALUES ('a')")
+                do { for try await _ in insert {} } catch { Issue.record(error) }
+            }
+            fixture.workspace.closeWorkspace()
+            await fixture.workspace.closingGraphWork?.value
+            #expect(await !session.connection.ping())
+            #expect(try await fixture.names(in: shop).isEmpty)
+        }
+    }
+
     /// Without a transaction there is nothing to undo, and what was started
     /// goes on.
     @Test func closingTheWindowLetsAnImportOfItsOwnFinish() async throws {
