@@ -538,6 +538,8 @@ struct DiagramCanvasTests {
 
     /// The menu offers every format, and the keys copy the picture.
     @Test func copyIsOfferedForAFinishedDiagramOnly() throws {
+        // A menu sends its actions through the application.
+        _ = NSApplication.shared
         let canvas = DiagramCanvasView()
         let keys = NSMenuItem(title: "", action: #selector(DiagramCanvasView.copy(_:)), keyEquivalent: "c")
         let click = try #require(NSEvent.mouseEvent(

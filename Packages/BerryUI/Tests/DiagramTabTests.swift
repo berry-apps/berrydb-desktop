@@ -351,6 +351,8 @@ struct DiagramTabTests {
     /// The menu of the canvas and that of a table, which the keyboard and
     /// VoiceOver open, offer it while something is taken off.
     @Test func puttingBackIsInBothMenus() throws {
+        // A menu sends its actions through the application.
+        _ = NSApplication.shared
         let canvas = DiagramCanvasView()
         func titles(_ target: DiagramTarget?) -> [String] { canvas.menu(for: target).items.map(\.title) }
         let title = "Put Back Tables Taken Off"
@@ -471,7 +473,8 @@ struct DiagramTabTests {
         #expect(schema.reading?.interruption == nil && schema.drawing?.root == nil)
         #expect(schema.database == whole.name && vm.activeTab?.title == whole.name + " – Diagram")
         vm.openDiagram(whole)
-        #expect(vm.tabs.count == 1)
+        // Opening the diagram in front once more would do nothing.
+        #expect(vm.tabs.count == 1 && vm.diagramSchema == nil)
         vm.closeAllTabs()
         func object(_ name: String) throws -> SchemaObject { try #require(vm.objects.first { $0.name == name }) }
 
@@ -490,7 +493,7 @@ struct DiagramTabTests {
         #expect(state.reading?.model.tables.map(\.ref.name) == ["orders", "addresses", "customers", "order_items", "payments", "shipments"])
         #expect(state.reading?.model.tables.allSatisfy { $0.state == .loaded } == true)
         // Opening the diagram in front once more would do nothing.
-        #expect(vm.diagramTarget == nil && vm.diagramSchema == nil)
+        #expect(vm.diagramTarget == nil)
         vm.selectedObjectIDs = [try object("customers").id]
         #expect(vm.diagramTarget?.name == "customers")
 
