@@ -231,6 +231,49 @@ struct ImportCSVModelTests {
         }
     }
 
+    /// Taken for data, a header is said to be, since it would go into the
+    /// table with the rows.
+    @Test func theFirstRowIsAHeaderWhenItNamesAColumn() async throws {
+        let table = [column("id"), column("first_name")]
+        try await open("Nr;First Name\n1;An\n", into: table) { #expect($0.hasHeader) }
+        try await open("1;An\n2;Bình\n") { model in
+            // Without a table there is nothing to compare with.
+            #expect(model.hasHeader)
+            await model.choose(SchemaObject(kind: .table, name: "t", database: "public")) { _ in table }
+            #expect(!model.hasHeader)
+            #expect(model.rows?.count == 2)
+            #expect(model.previewRows.first == ["1", "An"])
+            #expect(model.sourceColumns == [L("Column \(1)"), L("Column \(2)")])
+            let notes = try model.notes(bundle: english()).map(\.text)
+            #expect(notes.first == "No column of the table has a name from the first row, so that row is imported too. "
+                + "If it holds names, turn on “First row is header”.")
+            // Another file has another first row.
+            let url = try #require(model.url)
+            try Data("ID;First Name\n1;An\n".utf8).write(to: url)
+            model.open(url)
+            await model.reading?.value
+            #expect(model.hasHeader)
+            #expect(model.targets == ["id", "first_name"])
+        }
+    }
+
+    @Test func aChosenHeaderIsKept() async throws {
+        let table = [column("id"), column("name")]
+        try await open("1,An\n2,Bình\n", into: table) { model in
+            for choice in [true, false] {
+                model.hasHeader = choice
+                #expect(model.hasHeader == choice)
+                let notes = try model.notes(bundle: english())
+                #expect(!notes.contains { $0.text.contains("turn on") })
+                model.choose(delimiter: ",")
+                await model.reading?.value
+                #expect(model.hasHeader == choice)
+                await model.choose(SchemaObject(kind: .table, name: "u", database: "public")) { _ in [column("1")] }
+                #expect(model.hasHeader == choice)
+            }
+        }
+    }
+
     @Test func withoutAMatchNothingCanBeImported() async throws {
         try await open("a,b\n1,2\n", into: [column("x"), column("y")]) { model in
             #expect(!model.canImport)

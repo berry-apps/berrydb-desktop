@@ -422,6 +422,7 @@
 "Values that start like '=, '+, '- or '@: %lld. An export adds the apostrophe so that a spreadsheet does not run the value as a formula." = "Số giá trị bắt đầu như '=, '+, '- hoặc '@: %lld. Khi xuất, dấu nháy đơn được thêm vào để bảng tính không chạy giá trị như công thức.";
 "The file is empty, so there is nothing to import." = "Tệp trống nên không có gì để nhập.";
 "The file has one row, which is taken as the header, so there is nothing to import." = "Tệp chỉ có một dòng và dòng đó được dùng làm tiêu đề, nên không có gì để nhập.";
+"No column of the table has a name from the first row, so that row is imported too. If it holds names, turn on “First row is header”." = "Không cột nào của bảng có tên trong dòng đầu, nên dòng đó cũng được nhập. Nếu dòng đó là tên cột, hãy bật “Dòng đầu là tiêu đề”.";
 "Preview" = "Xem trước";
 "Column %lld" = "Cột %lld";
 "Import" = "Nhập";

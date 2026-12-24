@@ -35,9 +35,17 @@ final class ImportCSVModel {
     private(set) var isReading = false
     private(set) var delimiter: Character = CSVFile.delimiters[0]
     private(set) var encoding = CSVFile.Encoding.utf8
-    var hasHeader = true {
-        didSet { matchColumns() }
+    /// Whether the first row holds the names of the columns. Until the person
+    /// chooses, it does when one of them is that of a table column.
+    var hasHeader: Bool {
+        get { chosenHeader ?? isHeaderFound }
+        set {
+            chosenHeader = newValue
+            matchColumns()
+        }
     }
+    private var chosenHeader: Bool?
+    private var isHeaderFound = true
     /// The apostrophes an export put in front of formula characters are left
     /// out, so that an exported table is imported as it was. Nothing in the
     /// file says who wrote them, so the tab offers it whenever there are such
@@ -74,6 +82,7 @@ final class ImportCSVModel {
     func open(_ url: URL) {
         self.url = url
         encoding = .utf8
+        chosenHeader = nil
         chosenRemoval = nil
         chosenMarker = nil
         targets = []
@@ -119,6 +128,7 @@ final class ImportCSVModel {
                 default: .unreadable(error.localizedDescription)
                 }
             }
+            findHeader()
             if columns != sourceColumns || targets.isEmpty { matchColumns() }
         }
     }
@@ -188,7 +198,14 @@ final class ImportCSVModel {
         guard self.table?.id == table.id else { return }
         definedColumns = columns
         isLoadingColumns = false
+        findHeader()
         matchColumns()
+    }
+
+    /// Without a table there is nothing to compare the first row with.
+    private func findHeader() {
+        isHeaderFound = definedColumns.isEmpty
+            || firstRow.contains { name in definedColumns.contains { Self.isSame(name, $0.name) } }
     }
 
     /// A table column takes one column of the file, so it leaves the one it
@@ -348,6 +365,12 @@ final class ImportCSVModel {
             notes.append(Note(text: Self.join(what, short, next, bundle: bundle), isBlocking: false))
         }
         guard !definedColumns.isEmpty else { return notes }
+        if !hasHeader, chosenHeader == nil {
+            notes.append(Note(text: String(
+                localized: "No column of the table has a name from the first row, so that row is imported too. If it holds names, turn on “First row is header”.",
+                bundle: bundle
+            ), isBlocking: false))
+        }
         let left = targets.indices.filter { targets[$0] == nil }
         if !left.isEmpty {
             notes.append(Note(text: String(
