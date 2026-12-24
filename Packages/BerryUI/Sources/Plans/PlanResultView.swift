@@ -30,7 +30,7 @@ struct PlanResultView: View {
         case .running: PlanWaitingView(since: plan.requestedAt, onStop: onStop)
         case .cancelled: stopped
         case .failed(let message):
-            QueryErrorView(message: message, title: plan.failureTitle(for: message))
+            QueryErrorView(failure: buffer.failure ?? QueryFailure(message: message), title: plan.failureTitle(for: message))
         case .complete:
             switch plan.reading {
             case nil: PlanWaitingView(since: plan.requestedAt, onStop: onStop)

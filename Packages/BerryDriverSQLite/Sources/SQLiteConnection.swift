@@ -181,7 +181,9 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
         let code = sqlite3_errcode(db)
         let message = String(cString: sqlite3_errmsg(db))
         if code == SQLITE_INTERRUPT { return .cancelled }
-        return .queryFailed(message: message, code: code)
+        var fields = ServerErrorFields()
+        fields.code = SQLiteErrorName.name(ofExtendedCode: sqlite3_extended_errcode(db))
+        return .queryFailed(message: message, code: code, fields: fields)
     }
 
     // MARK: - Control

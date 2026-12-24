@@ -80,7 +80,7 @@ struct PostgresTransactionScopeTests {
             let error = try await #require(throws: DriverError.self) {
                 try await fixture.rows("SAVEPOINT berry_probe", on: fixture.session)
             }
-            guard case .queryFailed(let message, _) = error else {
+            guard case .queryFailed(let message, _, _) = error else {
                 Issue.record("\(server.label) refused the savepoint with \(error)")
                 return
             }

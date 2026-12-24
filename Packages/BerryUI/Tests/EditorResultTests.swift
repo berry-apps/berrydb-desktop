@@ -95,7 +95,7 @@ struct FailedStatementTests {
         let document = EditorDocument(title: "One")
         await run("SELECT * FROM custmers", in: document, on: try await sqlite())
         let failed = try #require(document.failedResult)
-        #expect(failed.failure?.contains("no such table: custmers") == true)
+        #expect(failed.failure?.message == "no such table: custmers")
         #expect(document.shownTab == .error(failed.id))
         #expect(document.resultSets.isEmpty)
         #expect(document.failureNotes(driver: .sqlite).isEmpty)
@@ -165,6 +165,39 @@ struct FailedStatementTests {
         #expect((failed.buffer.rowCount > 0) == (failingRow > 1))
     }
 
+    /// The panel shows every part, and a copy for somebody else has them all
+    /// with the statement, but no password.
+    @Test func thePartsOfAnErrorAreShownAndCopied() {
+        var fields = ServerErrorFields()
+        (fields.code, fields.detail, fields.context) = ("23505", "Key (id)=(7) already exists.", "PL/pgSQL function f()")
+        (fields.schema, fields.table, fields.constraint) = ("sales", "orders", "orders_pkey")
+        let failure = QueryFailure(DriverError.queryFailed(message: "duplicate key near 'hunter2'", code: nil, fields: fields))
+        let shown = """
+            duplicate key near 'hunter2'
+            \(L("Detail")): Key (id)=(7) already exists.
+            \(L("Table")): sales.orders
+            \(L("Constraint")): orders_pkey
+            \(L("Code")): 23505
+            """
+        #expect(failure.text(withMore: false) == shown)
+        #expect(failure.text(withMore: true) == shown + "\n\(L("Context")): PL/pgSQL function f()")
+        let copied = failure.text(
+            withStatement: "ALTER ROLE ann PASSWORD 'hunter2'", driver: .postgres, engine: "PostgreSQL"
+        )
+        #expect(copied.hasPrefix("PostgreSQL\n\nALTER ROLE ann PASSWORD "))
+        #expect(copied.contains("orders_pkey") && copied.contains("PL/pgSQL"))
+        #expect(!copied.contains("hunter2"))
+    }
+
+    @Test func aLostConnectionIsNoErrorOfTheStatement() async throws {
+        let lost = RecordedConnection(matching: .contains, replies: [.fails("SELECT", with: DriverError.connectionLost("closed"))])
+        let document = EditorDocument(title: "Lost")
+        await run("SELECT 1", in: document, on: session(on: lost))
+        let failure = try #require(document.failedResult?.failure)
+        #expect(failure.isConnectionLost)
+        #expect(failure.parts.isEmpty)
+    }
+
     @Test func aStoppedStatementHasNoErrorTab() async throws {
         let stuck = HeldStatement()
         let session = self.session(on: RecordedConnection(matching: .contains, hold: stuck.hold))
@@ -207,6 +240,9 @@ struct FailedStatementTests {
             "Error", "Show the error", "Not run", "Stopped", "Results", "Copy", "Statement %lld of %lld", "1 statement was not run.",
             "%lld statements were not run.",
             "The first %lld of %lld characters are shown. Copying takes the whole message.",
+            "Connection lost", "Detail", "Hint",
+            "Table", "Column", "Constraint", "Type", "Code", "More", "Context", "Internal Query", "Copy Error", "Copy Message",
+            "Copy Error and Statement",
         ] {
             #expect(strings[key] != nil, "\(key)")
         }
@@ -273,6 +309,37 @@ struct FailedStatementTests {
             await run("SELECT * FROM t", in: document, on: self.session(on: connection))
             try await picture(name, document, on: session, atEnd: name == "very-long")
         }
+
+        var duplicate = ServerErrorFields()
+        duplicate.code = "23505"
+        duplicate.detail = "Key (email)=(ann@example.com) already exists."
+        (duplicate.schema, duplicate.table, duplicate.constraint) = ("public", "customers", "customers_email_key")
+        var column = ServerErrorFields()
+        column.code = "42703"
+        column.hint = "Perhaps you meant to reference the column \"customers.name\"."
+        var inFunction = ServerErrorFields()
+        inFunction.code = "22012"
+        inFunction.context = "PL/pgSQL function share(integer) line 3 at RETURN"
+        inFunction.internalQuery = "SELECT 100 / n"
+        for (name, error) in [
+            ("duplicate", DriverError.queryFailed(
+                message: "duplicate key value violates unique constraint \"customers_email_key\"", code: nil, fields: duplicate
+            )),
+            ("hint", .queryFailed(message: "column \"nmae\" does not exist", code: nil, fields: column)),
+            ("in-function", .queryFailed(message: "division by zero", code: nil, fields: inFunction)),
+            ("lost", .connectionLost("PostgreSQL client error: serverClosedConnection")),
+        ] {
+            let connection = RecordedConnection(matching: .contains, replies: [.fails("SELECT", with: error)])
+            await run("SELECT 1", in: document, on: self.session(on: connection))
+            try await picture(name, document, on: session, looks: ViewSnapshot.Look.allCases)
+        }
+        try await ViewSnapshot.write(
+            "error-more", size: CGSize(width: 700, height: 200),
+            QueryErrorView(
+                failure: QueryFailure(DriverError.queryFailed(message: "division by zero", code: nil, fields: inFunction)),
+                textWithStatement: { "" }, showsMore: true
+            )
+        )
 
         document.text = "SELECT * FROM custmers"
         let failing = self.session(on: RecordedConnection(matching: .contains, replies: [.fails("EXPLAIN")]))

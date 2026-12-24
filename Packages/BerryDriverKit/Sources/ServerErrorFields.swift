@@ -1,0 +1,23 @@
+/// What a server sends about a failed statement besides its message. An error
+/// that carries these, even empty, came from the server; the app's and the
+/// libraries' own errors have none.
+public struct ServerErrorFields: Sendable, Equatable {
+    /// A code in letters, or one that is no number: "23505",
+    /// "SQLITE_CONSTRAINT_UNIQUE".
+    public var code: String?
+    /// The detail and the hint can hold values of rows, such as the address
+    /// that is there twice.
+    public var detail: String?
+    public var hint: String?
+    /// The functions and statements the error came through.
+    public var context: String?
+    /// A statement the server made itself, for example in a function.
+    public var internalQuery: String?
+    public var schema: String?
+    public var table: String?
+    public var column: String?
+    public var constraint: String?
+    public var dataType: String?
+
+    public init() {}
+}

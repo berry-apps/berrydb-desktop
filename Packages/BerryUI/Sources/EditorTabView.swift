@@ -335,7 +335,11 @@ struct EditorTabView: View {
                         // Before the results, of which a script can have
                         // more than the bar shows.
                         if let failed = document.failedResult {
-                            resultTab(.error(failed.id), shown: shown, label: L("Error"), icon: "xmark.octagon.fill", tint: .red)
+                            let isLost = failed.failure?.isConnectionLost == true
+                            resultTab(
+                                .error(failed.id), shown: shown, label: isLost ? L("Connection lost") : L("Error"),
+                                icon: "xmark.octagon.fill", tint: .red
+                            )
                         }
                         ForEach(document.resultSets, id: \.result.id) { entry in
                             resultTab(
@@ -524,14 +528,18 @@ struct EditorTabView: View {
         case .summary:
             summaryView
         case .error:
-            if let failed = document.failedResult, let message = failed.failure {
+            if let failed = document.failedResult, let failure = failed.failure {
                 // The tabs of a pane share this view, and neither the scroll
                 // position nor the copy tick belongs to the next failure.
                 Group {
                     if failed.plan != nil {
                         resultBody(failed)
                     } else {
-                        QueryErrorView(message: message, notes: document.failureNotes(driver: session?.config.driver))
+                        QueryErrorView(failure: failure, notes: document.failureNotes(driver: session?.config.driver)) {
+                            failure.text(
+                                withStatement: failed.sql, driver: session?.config.driver, engine: session?.driverDisplayName
+                            )
+                        }
                     }
                 }
                 .id(failed.id)
@@ -726,7 +734,7 @@ struct EditorTabView: View {
         switch result.buffer.state {
         case .running: return L("Running…")
         case .cancelled: return L("Cancelled — kept \(result.buffer.rowCount) received rows")
-        case .failed(let message): return message
+        case .failed(let message): return result.failure?.message ?? message
         case .complete:
             let time = result.buffer.stats.map { " · " + BufferStatusBar.format($0.duration) } ?? ""
             if let affected = result.buffer.stats?.rowsAffected {

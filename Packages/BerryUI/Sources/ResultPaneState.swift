@@ -38,10 +38,7 @@ enum ResultSubTab: Hashable {
 
 extension EditorResult {
     /// Why the statement failed; nil when it did not.
-    var failure: String? {
-        if case .failed(let message) = buffer.state { return message }
-        return nil
-    }
+    var failure: QueryFailure? { buffer.failure }
 
     /// A SELECT that returned 0 rows still counts — network drivers ship no
     /// columns for an empty table, so it keeps its tab, with columns seeded

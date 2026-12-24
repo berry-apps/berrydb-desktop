@@ -81,7 +81,7 @@ struct MySQLReadOnlyTests {
     /// The message of a statement that failed; nil when it was cancelled,
     /// was not run, or did not fail.
     private func refusal(_ error: DriverError?) -> String? {
-        if case .queryFailed(let message, _)? = error { return message }
+        if case .queryFailed(let message, _, _)? = error { return message }
         return nil
     }
 

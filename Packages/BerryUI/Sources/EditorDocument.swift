@@ -380,7 +380,7 @@ public final class EditorDocument: Identifiable {
     private func openFailure(of result: EditorResult) {
         guard let failure = result.failure else { return }
         pane.open(.error(result.id))
-        NSAccessibility.announce(announcement(of: failure))
+        NSAccessibility.announce(announcement(of: failure.message))
     }
 
     /// Names the tab, which need not be the one in front.

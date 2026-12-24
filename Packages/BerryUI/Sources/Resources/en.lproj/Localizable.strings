@@ -778,6 +778,17 @@
 "1 statement was not run." = "1 statement was not run.";
 "%lld statements were not run." = "%lld statements were not run.";
 "The first %lld of %lld characters are shown. Copying takes the whole message." = "The first %lld of %lld characters are shown. Copying takes the whole message.";
+"Detail" = "Detail";
+"Hint" = "Hint";
+"Table" = "Table";
+"Column" = "Column";
+"Constraint" = "Constraint";
+"Context" = "Context";
+"Internal Query" = "Internal Query";
+"Connection lost" = "Connection lost";
+"Copy Error" = "Copy Error";
+"Copy Message" = "Copy Message";
+"Copy Error and Statement" = "Copy Error and Statement";
 
 /* Working block action status + detail */
 "Running" = "Running";

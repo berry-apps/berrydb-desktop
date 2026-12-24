@@ -139,7 +139,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         let names = settings.joined(separator: ", ")
         do {
             try switchOption(dbproc, "SET \(names) ON")
-        } catch DriverError.queryFailed(let reason, _) {
+        } catch DriverError.queryFailed(let reason, _, _) {
             throw DriverError.connectionFailed(
                 "The server refused settings without which values can be lost unnoticed (\(names)). Its answer: \(reason)"
             )
@@ -520,7 +520,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     static func failure(_ dbproc: OpaquePointer) -> any Error {
         let error = currentError(dbproc)
         guard !drainResults(dbproc) else { return error }
-        if case .queryFailed(let message, _) = error, isLost(dbproc) {
+        if case .queryFailed(let message, _, _) = error, isLost(dbproc) {
             return UnreadResults(reported: .connectionLost(message))
         }
         return UnreadResults(reported: error)

@@ -778,6 +778,17 @@
 "1 statement was not run." = "1 câu lệnh chưa chạy.";
 "%lld statements were not run." = "%lld câu lệnh chưa chạy.";
 "The first %lld of %lld characters are shown. Copying takes the whole message." = "Chỉ hiện %lld ký tự đầu trong tổng số %lld. Khi sao chép sẽ có đủ nội dung.";
+"Detail" = "Chi tiết";
+"Hint" = "Gợi ý";
+"Table" = "Bảng";
+"Column" = "Cột";
+"Constraint" = "Ràng buộc";
+"Context" = "Ngữ cảnh";
+"Internal Query" = "Truy vấn nội bộ";
+"Connection lost" = "Mất kết nối";
+"Copy Error" = "Sao chép lỗi";
+"Copy Message" = "Sao chép thông báo";
+"Copy Error and Statement" = "Sao chép lỗi và câu lệnh";
 
 /* Working block action status + detail */
 "Running" = "Đang chạy";

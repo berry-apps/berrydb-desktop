@@ -29,11 +29,41 @@ struct PostgresClientErrorTests {
 
     @Test func anyOtherCodeIsAFailedStatementThatNamesTheCode() {
         for code in [PSQLError.Code.tooManyParameters, .messageDecodingFailure, .unexpectedBackendMessage, .invalidCommandTag] {
-            guard case .queryFailed(let message, nil) = PostgresDriverConnection.clientError(code) else {
+            guard case .queryFailed(let message, nil, _) = PostgresDriverConnection.clientError(code) else {
                 Issue.record("\(code): \(PostgresDriverConnection.clientError(code))")
                 continue
             }
             #expect(message == "PostgreSQL client error: \(code)")
+        }
+    }
+}
+
+@Suite("Postgres server errors")
+struct PostgresServerErrorTests {
+    private func error(_ values: [PSQLError.ServerInfo.Field: String]) -> DriverError {
+        PostgresDriverConnection.serverError { values[$0] }
+    }
+
+    @Test func everyPartOfTheErrorIsKept() {
+        let mapped = error([
+            .message: "m", .sqlState: "23505", .detail: "d", .hint: "h", .locationContext: "w", .internalQuery: "q",
+            .schemaName: "s", .tableName: "t", .columnName: "c", .constraintName: "n", .dataTypeName: "y",
+        ])
+        guard case .queryFailed("m", nil, let fields?) = mapped else {
+            Issue.record("\(mapped)")
+            return
+        }
+        #expect([
+            fields.code, fields.detail, fields.hint, fields.context, fields.internalQuery, fields.schema, fields.table,
+            fields.column, fields.constraint, fields.dataType,
+        ] == ["23505", "d", "h", "w", "q", "s", "t", "c", "n", "y"])
+    }
+
+    @Test func anErrorWithoutAMessageNamesItsCode() {
+        guard case .queryFailed("PostgreSQL server error XX000", nil, _?) = error([.sqlState: "XX000"]),
+              case .cancelled = error([.sqlState: "57014"]) else {
+            Issue.record("mapped otherwise")
+            return
         }
     }
 }
@@ -185,6 +215,25 @@ struct PostgresClientErrorLiveTests {
         #expect(answered == false)
     }
 
+    @Test func aDuplicateKeyNamesItsConstraintAndTable() async throws {
+        let connection = try await PostgresDriverConnection(config: config())
+        defer { Task { await connection.close() } }
+        try await drain(connection.execute("CREATE TEMP TABLE twice (email text CONSTRAINT one_each UNIQUE)"))
+        try await drain(connection.execute("INSERT INTO twice VALUES ('ann@example.com')"))
+        let error = await #expect(throws: DriverError.self) {
+            try await drain(connection.execute("INSERT INTO twice VALUES ('ann@example.com')"))
+        }
+        guard case .queryFailed(_, nil, let fields?)? = error else {
+            Issue.record("\(String(describing: error))")
+            return
+        }
+        #expect(fields.code == "23505")
+        #expect(fields.detail?.contains("ann@example.com") == true)
+        #expect(fields.table == "twice")
+        #expect(fields.constraint == "one_each")
+        #expect(error?.localizedDescription.contains("example.com") == false)
+    }
+
     /// The extended query protocol counts parameters in 16 bits
     /// (https://www.postgresql.org/docs/16/protocol-message-formats.html,
     /// Bind), and PostgresNIO 1.33.0 refuses a query with more than 65535
@@ -200,7 +249,7 @@ struct PostgresClientErrorLiveTests {
             try await drain(readOnly.executeReadOnly("SELECT '\(Self.probe)'", parameters: parameters, timeout: .seconds(30)))
         }
 
-        guard case .queryFailed(let message, nil)? = error else {
+        guard case .queryFailed(let message, nil, _)? = error else {
             Issue.record("not a failed query: \(String(describing: error))")
             return
         }

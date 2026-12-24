@@ -354,7 +354,7 @@ extension DynamoDBConnectionTests {
         do {
             _ = try await drain(connection.execute(sql))
             Issue.record("expected the PartiQL AccessDeniedException")
-        } catch DriverError.queryFailed(let message, _) {
+        } catch DriverError.queryFailed(let message, _, _) {
             #expect(message.contains("dynamodb:PartiQLSelect"))
         }
         #expect(Self.targets(calls) == ["ExecuteStatement"])
@@ -381,7 +381,7 @@ extension DynamoDBConnectionTests {
         do {
             _ = try await drain(connection.execute(Self.gridSelect))
             Issue.record("expected ResourceNotFoundException")
-        } catch DriverError.queryFailed(let message, _) {
+        } catch DriverError.queryFailed(let message, _, _) {
             #expect(message.hasPrefix("ResourceNotFoundException:"))
         }
         #expect(Self.targets(calls) == ["ExecuteStatement"])
@@ -398,7 +398,7 @@ extension DynamoDBConnectionTests {
         do {
             _ = try await drain(connection.execute(Self.gridSelect))
             Issue.record("expected the PartiQL AccessDeniedException")
-        } catch DriverError.queryFailed(let message, _) {
+        } catch DriverError.queryFailed(let message, _, _) {
             #expect(message.contains("dynamodb:PartiQLSelect"))
         }
         #expect(Self.targets(calls) == ["ExecuteStatement", "ExecuteStatement"])
@@ -411,7 +411,7 @@ extension DynamoDBConnectionTests {
         do {
             _ = try await drain(connection.execute(Self.gridSelect))
             Issue.record("expected the Scan AccessDeniedException")
-        } catch DriverError.queryFailed(let message, _) {
+        } catch DriverError.queryFailed(let message, _, _) {
             #expect(message.contains("dynamodb:Scan"))
         }
     }
@@ -491,7 +491,7 @@ extension DynamoDBConnectionTests {
         do {
             _ = try await drain(connection.execute(binaryEdit))
             Issue.record("expected the PartiQL AccessDeniedException")
-        } catch DriverError.queryFailed(let message, _) {
+        } catch DriverError.queryFailed(let message, _, _) {
             #expect(message.contains("dynamodb:PartiQLUpdate"))
         }
         #expect(Self.targets(calls) == ["ExecuteStatement"])
@@ -533,7 +533,7 @@ extension DynamoDBConnectionTests {
             do {
                 _ = try await drain(connection.execute(Self.update))
                 Issue.record("expected the UpdateItem AccessDeniedException")
-            } catch DriverError.queryFailed(let message, _) {
+            } catch DriverError.queryFailed(let message, _, _) {
                 #expect(message.contains("dynamodb:UpdateItem"))
             }
         }
@@ -713,7 +713,7 @@ extension DynamoDBConnectionTests {
         do {
             _ = try await drain(connection.executePage(Self.gridSelect, rowBudget: 1000, resume: resume))
             Issue.record("expected the PartiQL AccessDeniedException")
-        } catch DriverError.queryFailed(let message, _) {
+        } catch DriverError.queryFailed(let message, _, _) {
             #expect(message.contains("dynamodb:PartiQLSelect"))
         }
         #expect(Self.targets(calls) == ["ExecuteStatement", "ExecuteStatement"])

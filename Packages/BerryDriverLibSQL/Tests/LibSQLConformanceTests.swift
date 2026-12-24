@@ -396,7 +396,7 @@ struct LibSQLConformanceTests {
             """))
             Issue.record("Expected cancelled query error inside transaction")
         } catch let error as DriverError {
-            guard case .queryFailed(let message, _) = error else {
+            guard case .queryFailed(let message, _, _) = error else {
                 Issue.record("Expected queryFailed with rollback notice, got \(error)")
                 return
             }

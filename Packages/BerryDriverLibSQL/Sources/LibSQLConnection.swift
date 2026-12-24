@@ -665,8 +665,8 @@ public actor LibSQLConnection: TransactionStateReporting {
     /// driver maps a step error to it.
     private static func appending(_ notice: String, to error: DriverError) -> DriverError {
         switch error {
-        case .queryFailed(let message, let code):
-            return .queryFailed(message: "\(message) \(notice)", code: code)
+        case .queryFailed(let message, let code, let fields):
+            return .queryFailed(message: "\(message) \(notice)", code: code, fields: fields)
         case .connectionFailed(let detail):
             return .connectionFailed("\(detail) \(notice)")
         default:
@@ -678,11 +678,11 @@ public actor LibSQLConnection: TransactionStateReporting {
         let notice = "The active libSQL transaction was rolled back; execute ROLLBACK to reset the transaction."
         if let driverError = error as? DriverError {
             switch driverError {
-            case .queryFailed(let message, let code):
+            case .queryFailed(let message, let code, let fields):
                 if message.localizedCaseInsensitiveContains("rolled back") {
-                    return .queryFailed(message: "\(message) Execute ROLLBACK to reset the transaction.", code: code)
+                    return .queryFailed(message: "\(message) Execute ROLLBACK to reset the transaction.", code: code, fields: fields)
                 }
-                return .queryFailed(message: "\(message) \(notice)", code: code)
+                return .queryFailed(message: "\(message) \(notice)", code: code, fields: fields)
             case .connectionLost(let detail):
                 return .connectionLost("\(detail) \(notice)")
             case .connectionFailed(let detail):

@@ -612,16 +612,32 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         if let driverError = error as? DriverError { return driverError }
         if let psql = error as? PSQLError {
             guard let serverInfo = psql.serverInfo else { return clientError(psql.code) }
-            let state = serverInfo[.sqlState]
-            if state == "57014" { return .cancelled }   // query_canceled
-            // The server sends the message (M) and SQLSTATE (C) fields in
-            // every error (https://www.postgresql.org/docs/16/protocol-error-fields.html);
-            // the fixed fallback keeps PostgresNIO's debug text out of a
-            // statement's error even from a server that does not.
-            let message = serverInfo[.message] ?? "PostgreSQL server error \(state ?? "with no SQLSTATE")"
-            return .queryFailed(message: message, code: nil)
+            return serverError { serverInfo[$0] }
         }
         return .queryFailed(message: describe(error), code: nil)
+    }
+
+    /// The error whose fields `value` reads
+    /// (https://www.postgresql.org/docs/16/protocol-error-fields.html).
+    static func serverError(_ value: (PSQLError.ServerInfo.Field) -> String?) -> DriverError {
+        let state = value(.sqlState)
+        if state == "57014" { return .cancelled }   // query_canceled
+        var fields = ServerErrorFields()
+        fields.code = state
+        fields.detail = value(.detail)
+        fields.hint = value(.hint)
+        fields.context = value(.locationContext)
+        fields.internalQuery = value(.internalQuery)
+        fields.schema = value(.schemaName)
+        fields.table = value(.tableName)
+        fields.column = value(.columnName)
+        fields.constraint = value(.constraintName)
+        fields.dataType = value(.dataTypeName)
+        // The server sends the message (M) and SQLSTATE (C) fields in every
+        // error; the fixed fallback keeps PostgresNIO's debug text out of a
+        // statement's error even from a server that does not.
+        let message = value(.message) ?? "PostgreSQL server error \(state ?? "with no SQLSTATE")"
+        return .queryFailed(message: message, code: nil, fields: fields)
     }
 
     /// A `PSQLError` without server information is PostgresNIO's own, and

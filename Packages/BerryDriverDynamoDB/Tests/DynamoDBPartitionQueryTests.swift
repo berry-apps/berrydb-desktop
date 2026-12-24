@@ -190,7 +190,7 @@ struct DynamoDBPartitionQueryTests {
     }
 
     private func queryFailedMessage(_ table: [String: Any]) -> String? {
-        do { _ = try DynamoDBPartitionQueryRequest.keySchema(describedTable: table, name: "orders") } catch DriverError.queryFailed(let message, _) {
+        do { _ = try DynamoDBPartitionQueryRequest.keySchema(describedTable: table, name: "orders") } catch DriverError.queryFailed(let message, _, _) {
             return message
         } catch { return "other: \(error)" }
         return nil
