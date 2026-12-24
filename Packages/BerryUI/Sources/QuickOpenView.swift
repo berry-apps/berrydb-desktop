@@ -14,6 +14,9 @@ struct QuickOpenView: View {
     let collections: [CollectionRef]
     var prompt = L("Go to table or collection…")
     var listHeight: CGFloat = 320
+    /// Lists nothing before something is typed, and leaves the keyboard where
+    /// it is.
+    var isCompact = false
     let onSelect: (QuickOpenItem) -> Void
     let onCancel: () -> Void
 
@@ -22,7 +25,7 @@ struct QuickOpenView: View {
     @FocusState private var searchFocused: Bool
 
     private var items: [QuickOpenItem] {
-        QuickOpenItem.filter(objects: objects, collections: collections, query: query)
+        isCompact && query.isEmpty ? [] : QuickOpenItem.filter(objects: objects, collections: collections, query: query)
     }
 
     var body: some View {
@@ -36,44 +39,61 @@ struct QuickOpenView: View {
             }
             .padding(10)
             Divider()
-            if items.isEmpty {
-                Text(L("No matches")).foregroundStyle(.secondary).padding(24)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(items) { item in
-                            Button { onSelect(item) } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: item.iconName).frame(width: 16)
-                                    Text(item.name)
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .contentShape(Rectangle())
-                                .background(
-                                    item.id == selectedID ? Color.accentColor.opacity(0.15) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 4)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(4)
+            if isCompact {
+                if !query.isEmpty {
+                    results
+                        .frame(maxWidth: .infinity)
+                        .background(.background, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator, lineWidth: 1))
                 }
-                .frame(maxHeight: listHeight)
+            } else {
+                results
             }
         }
-        .frame(width: 420)
         .onAppear {
-            searchFocused = true
+            searchFocused = !isCompact
             selectedID = items.first?.id
         }
         .onChange(of: query) { _, _ in selectedID = items.first?.id }
-        .onKeyPress(.escape) { onCancel(); return .handled }
+        .onKeyPress(.escape) {
+            query = ""
+            onCancel()
+            return .handled
+        }
         .onKeyPress(.downArrow) { moveSelection(by: 1); return .handled }
         .onKeyPress(.upArrow) { moveSelection(by: -1); return .handled }
         .onKeyPress(.return, action: { selectHighlightedOrFirst(); return .handled })
+    }
+
+    @ViewBuilder
+    private var results: some View {
+        if items.isEmpty {
+            Text(L("No matches")).foregroundStyle(.secondary).padding(24)
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(items) { item in
+                        Button { onSelect(item) } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: item.iconName).frame(width: 16)
+                                Text(item.name)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                            .background(
+                                item.id == selectedID ? Color.accentColor.opacity(0.15) : .clear,
+                                in: RoundedRectangle(cornerRadius: 4)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(4)
+            }
+            .frame(maxHeight: listHeight)
+        }
     }
 
     private func moveSelection(by delta: Int) {

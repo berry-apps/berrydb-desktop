@@ -106,16 +106,19 @@ public struct DiagramTable: Sendable, Equatable {
     public var columns: [DiagramColumn]
     /// Nil when not known, as in `TableDetail`.
     public var uniqueKeys: [UniqueKey]?
+    /// Of a group, the tables that most of its keys refer to.
+    public var mostReferenced: [String]
     public var state: DiagramTableState
 
     public init(
-        id: DiagramNodeID, ref: TableRef, columns: [DiagramColumn] = [], uniqueKeys: [UniqueKey]? = nil,
+        id: DiagramNodeID, ref: TableRef, columns: [DiagramColumn] = [], uniqueKeys: [UniqueKey]? = nil, mostReferenced: [String] = [],
         state: DiagramTableState
     ) {
         self.id = id
         self.ref = ref
         self.columns = columns
         self.uniqueKeys = uniqueKeys
+        self.mostReferenced = mostReferenced
         self.state = state
     }
 }
@@ -150,6 +153,8 @@ public enum DiagramTableState: Sendable, Equatable {
     case noAccess
     /// The table was gone when its columns were read.
     case missing
+    /// Not a table but several, on the diagram of a large schema.
+    case group
 }
 
 /// One foreign key, however many columns it has.
@@ -160,16 +165,28 @@ public struct DiagramRelationship: Sendable, Equatable {
     public let parent: DiagramNodeID
     public var constraint: ForeignKeyConstraint
     public var cardinality: DiagramCardinality
+    /// How many keys the line between two groups stands for. Its ends then say
+    /// nothing about rows. Nil for the key of a table.
+    public var keyCount: KeyCount?
+
+    /// From `child` to `parent`, and the other way.
+    public struct KeyCount: Sendable, Equatable {
+        public var there: Int
+        public var back = 0
+
+        public init(there: Int, back: Int = 0) { (self.there, self.back) = (there, back) }
+    }
 
     public init(
         id: String, child: DiagramNodeID, parent: DiagramNodeID, constraint: ForeignKeyConstraint,
-        cardinality: DiagramCardinality
+        cardinality: DiagramCardinality, keyCount: KeyCount? = nil
     ) {
         self.id = id
         self.child = child
         self.parent = parent
         self.constraint = constraint
         self.cardinality = cardinality
+        self.keyCount = keyCount
     }
 
     /// The same for one key whichever read returned it. A key's name is

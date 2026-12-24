@@ -89,7 +89,9 @@ public final class DiagramTabState {
     private var isComplete: Bool { reading != nil && reading?.interruption == nil }
     /// Whether tables can be added and taken off. Not before the last change
     /// is on the screen, or one of the two would be lost.
-    var canChange: Bool { isComplete && !isReading && unshown == nil }
+    var canChange: Bool { isComplete && !isReading && unshown == nil && !hasGroups }
+    /// Whether the cards are groups of tables.
+    var hasGroups: Bool { reading?.groups.isEmpty == false }
 
     /// The table of a card, when its columns were read. A card without them
     /// stands for a table that is not there or that the account cannot read.
@@ -100,11 +102,23 @@ public final class DiagramTabState {
         return SchemaObject(kind: .table, name: ref.name, database: ref.database, catalog: subject.catalog)
     }
 
+    /// What the card of a group opens. Nil for the card of a table.
+    func group(_ id: DiagramNodeID) -> DiagramSubject? {
+        guard case .schema(let schema, _, let catalog) = subject, let group = reading?.groups[id] else { return nil }
+        return .group(group.tables, name: DiagramText.name(of: group), schema: schema, catalog: catalog)
+    }
+
     // MARK: Reading
 
     /// Reads the tables, or reads them again. A diagram that is complete stays
     /// on the screen until the next one is.
     func load() { read(nil) }
+
+    /// Reads other tables in place of these, with the changes a person made.
+    func load(_ subject: DiagramSubject) {
+        loader.change(to: subject)
+        load()
+    }
 
     /// Reads the diagram with more tables. What a person added is read again
     /// with the rest from then on.
@@ -164,7 +178,8 @@ public final class DiagramTabState {
             }
             return
         }
-        let earlier = isComplete ? drawing : nil
+        // Nothing is on both of a diagram of tables and one of groups.
+        let earlier = isComplete && hasGroups != reading.groups.isEmpty ? drawing : nil
         var focus: DiagramTarget?
         // The diagram often looks the same as before.
         var text = DiagramText.reloaded(at: reading.readAt)
@@ -180,7 +195,7 @@ public final class DiagramTabState {
             reloadFailure = nil
             // The cards stand elsewhere than on one that was not complete.
             viewport = earlier.flatMap { earlier in viewport.map { drawing.viewport($0, after: earlier) } }
-            if earlier != nil, reading.tablesToChoose.isEmpty { announce(text, for: addition == nil ? Self.messageDuration : Self.errorDuration) }
+            if earlier != nil, !drawing.cards.isEmpty { announce(text, for: addition == nil ? Self.messageDuration : Self.errorDuration) }
         }
     }
 
@@ -280,6 +295,8 @@ public final class DiagramTabState {
 
     /// False for the card that stands in while the tables are read.
     var canCopy: Bool { reading != nil && drawing?.cards.isEmpty == false }
+    /// The text formats have no word for a group.
+    var copyFormats: [DiagramCopyFormat] { hasGroups ? [.picture] : DiagramCopyFormat.allCases }
 
     /// Puts all of the diagram on the pasteboard.
     func copy(as format: DiagramCopyFormat) {
@@ -303,7 +320,9 @@ public final class DiagramTabState {
             if let png = made.png { pasteboard.setData(png, forType: .png) }
             if let pdf = made.pdf { pasteboard.setData(pdf, forType: .pdf) }
             announce(
-                DiagramText.copied(tableCount: reading.model.tables.count, hasPNG: made.png != nil, hasPDF: made.pdf != nil),
+                DiagramText.copied(
+                    tableCount: reading.model.tables.count, areGroups: !reading.groups.isEmpty, hasPNG: made.png != nil, hasPDF: made.pdf != nil
+                ),
                 for: made.png == nil ? Self.errorDuration : Self.messageDuration
             )
         }
@@ -333,6 +352,7 @@ public final class DiagramTabState {
     /// What VoiceOver reads for the canvas as a whole.
     var summary: String {
         let count = reading?.model.tables.count
+        if let count, hasGroups { return DiagramText.summary(ofSchema: subject.name, groupCount: count) }
         guard case .table(let table) = subject else { return DiagramText.summary(ofSchema: subject.name, tableCount: count) }
         return DiagramText.summary(of: table.name, neighbourCount: count.map { $0 - 1 + (reading?.omittedTableCount ?? 0) })
     }

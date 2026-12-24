@@ -528,6 +528,21 @@ struct DiagramTabTests {
         #expect(notice(Server.shopTables, on: .mysql)?.hasPrefix("This account can see no foreign keys in public") == true)
         #expect(notice([]) == "public has no tables.")
         #expect(notice([], toChoose: (0..<5_120).map { TableRef(name: "t\($0)") })?.hasSuffix("\(5_120.formatted()) tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram.") == true)
+        var overview = DiagramReading(root: nil, model: DiagramModel(details: [], constraints: []))
+        overview.tablesToChoose = [TableRef(name: "a"), TableRef(name: "b")]
+        overview.groups = [DiagramNodeID(rawValue: "g"): try DiagramGrouping(tables: overview.tablesToChoose, keys: [], largest: 200, count: 60).groups[0]]
+        overview.groupsHaveKeys = true
+        let count = "public has 2 tables, too many for one diagram. Open a group to see its tables, or type the name of a table."
+        #expect(DiagramText.notice(for: overview, of: "public", on: .postgres) == count)
+        overview.groupsHaveKeys = false
+        #expect(DiagramText.notice(for: overview, of: "public", on: .postgres)
+            == count + " public has no foreign keys, so no lines are drawn between the tables.")
+        #expect(DiagramText.notice(for: overview, of: "public", on: .mysql)
+            == count + " This account can see no foreign keys in public, so no lines are drawn between the tables.")
+        // They can have keys to the tables of other groups.
+        let group = DiagramReading(root: nil, model: DiagramModel(details: Server.shopTables, constraints: []))
+        #expect(DiagramText.notice(for: group, of: "shop_*", isGroup: true, on: .mysql)
+            == "No foreign key was found between these tables, so no lines are drawn. Their keys and columns are shown.")
         #expect(DiagramText.progress(.portion(50, of: 120), of: "public", bundle: vi) == "Đang đọc bảng 51 trên 120…")
         #expect(DiagramText.summary(ofSchema: "public", tableCount: 30) == "Diagram of public with 30 tables")
     }
@@ -540,13 +555,153 @@ struct DiagramTabTests {
         let schema = try diagram(vm)
         try await wait { schema.reading != nil }
         let names = try #require(schema.reading).tablesToChoose
-        #expect(names.count == 2_000 && schema.drawing?.cards.isEmpty == true)
+        #expect(names.count == 2_000 && schema.drawing?.cards.count == 60)
         #expect(DiagramText.tableCount(of: try #require(schema.reading)).contains(2_000.formatted()))
         vm.openDiagram(of: try #require(vm.table(DiagramNodeID(names[7]), on: schema)))
         let table = try diagram(vm)
         try await wait { table.reading != nil }
         #expect(vm.tabs.count == 2 && table.subject.name == names[7].name)
         #expect(table.reading?.model.tables.first?.state == .loaded)
+        vm.disconnect()
+    }
+
+    /// The tables that are left over can again be too many. They are not
+    /// grouped a second time.
+    @Test func manyOtherTablesAreAListOfNames() async throws {
+        let vm = try workspace(Server.large(tables: 2_000))
+        vm.openDiagram(.schema("public", name: "public", catalog: nil))
+        let schema = try diagram(vm)
+        try await wait { schema.reading != nil }
+        let card = try #require(schema.reading?.model.tables.last).id
+        vm.openDiagram(try #require(schema.group(card)))
+        let others = try diagram(vm)
+        try await wait { others.reading != nil }
+        let reading = try #require(others.reading)
+        #expect(others.subject.name == "Other tables" && reading.tablesToChoose.count == 525 && !others.hasGroups)
+        #expect(DiagramText.notice(for: reading, of: others.subject.name, isGroup: true, on: .postgres)?.hasPrefix("These are 525 tables, too many") == true)
+        let name = try #require(reading.tablesToChoose.last)
+        vm.openDiagram(of: try #require(vm.table(DiagramNodeID(name), on: others)))
+        let table = try diagram(vm)
+        try await wait { table.reading != nil }
+        #expect(vm.tabs.count == 3 && table.subject.name == name.name)
+        vm.disconnect()
+    }
+
+    /// The overview stays where it is, and the group has a tab of its own.
+    @Test func aGroupIsOpenedAsADiagramOfItsTables() async throws {
+        let server = Server.large(tables: 210)
+        let vm = try workspace(server)
+        vm.openDiagram(.schema("public", name: "public", catalog: nil))
+        let schema = try diagram(vm)
+        try await wait { schema.reading != nil }
+        #expect(!schema.canChange && schema.copyFormats == [.picture] && schema.summary == "Diagram of public with 9 groups of tables")
+        let card = try #require(schema.reading?.model.tables.first { $0.ref.name.hasPrefix("billing_*") })
+        #expect(schema.group(DiagramNodeID(TableRef(database: "public", name: "billing_item"))) == nil)
+
+        let read = server.reads.count
+        vm.openDiagram(try #require(schema.group(card.id)))
+        let group = try diagram(vm)
+        try await wait { group.canChange }
+        #expect(vm.tabs.map(\.title) == ["public – Diagram", "billing_* – Diagram"])
+        let tables = try #require(group.reading).model.tables
+        #expect(tables.count == 25 && tables.allSatisfy { $0.state == .loaded && $0.ref.name.hasPrefix("billing_") })
+        // Only what is shown.
+        #expect(Array(server.reads.dropFirst(read)) == [.keys(.from(tables.map(\.ref)), database: "shop"), .details(tables.map(\.ref), database: "shop")])
+        vm.openDiagram(try #require(schema.group(card.id)))
+        #expect(vm.tabs.count == 2)
+        vm.disconnect()
+    }
+
+    /// The overview was read again and has a new table in the group. Its open
+    /// tab shows it too, without what a person took off.
+    @Test func aGroupIsOpenedWithTheTablesItHasNow() async throws {
+        let server = Server.large(tables: 210)
+        let vm = try workspace(server)
+        vm.openDiagram(.schema("public", name: "public", catalog: nil))
+        let schema = try diagram(vm)
+        func openBilling() async throws -> DiagramTabState {
+            let card = try #require(schema.reading?.model.tables.first { $0.ref.name.hasPrefix("billing_*") }).id
+            vm.openDiagram(try #require(schema.group(card)))
+            return try diagram(vm)
+        }
+        try await wait { schema.reading != nil }
+        let group = try await openBilling()
+        try await wait { group.canChange }
+        group.remove(DiagramNodeID(TableRef(database: "public", name: "billing_tag")))
+        try await wait { group.canChange && group.reading?.model.tables.count == 24 }
+
+        server.add(Server.table("billing_zone", columns: ["id"]), keys: [])
+        let readAt = schema.reading?.readAt
+        schema.load()
+        try await wait { !schema.isReading && schema.reading?.readAt != readAt }
+        #expect(try await openBilling() === group && vm.tabs.count == 2)
+        try await wait { group.canChange && group.reading?.model.tables.count == 25 }
+        let names = try #require(group.reading).model.tables.map(\.ref.name)
+        #expect(names.contains("billing_zone") && !names.contains("billing_tag"))
+        vm.disconnect()
+    }
+
+    /// Keys lead both ways between two groups, and one line stands for them.
+    @Test func theLineBetweenTwoGroupsSaysWhereItsKeysLead() throws {
+        func table(_ name: String) -> TableRef { TableRef(database: "public", name: name) }
+        let names = ["shop", "stock"].flatMap { area in (0..<4).map { "\(area)_\($0)" } }
+        let within = ["shop", "stock"].flatMap { area in (1..<4).map { ("\(area)_\($0)", "\(area)_0") } }
+        let keys = (within + [("shop_1", "stock_0"), ("shop_2", "stock_0"), ("stock_1", "shop_0")]).enumerated().map { index, key in
+            ForeignKeyConstraint(source: table(key.0), target: table(key.1), ordinal: index, pairs: [], isEnforced: nil, isValidated: nil)
+        }
+        let grouping = try DiagramGrouping(tables: names.map(table), keys: keys, largest: 200, count: 60)
+        let model = DiagramModel(grouping) { DiagramText.title(of: $0) }
+        let key = try #require(model.relationships.first)
+        let (shop, stock) = ("shop_* · 4 tables", "stock_* · 4 tables")
+        #expect(model.relationships.count == 1 && DiagramText.note(for: .keys([key.id]), in: model)
+            == DiagramNote(title: "\(shop) → \(stock)", sentences: ["2 foreign keys", "\(stock) → \(shop): 1 foreign key"]))
+        #expect(DiagramText.description(of: key, in: model) == "\(shop) references \(stock), 2 foreign keys, \(stock) references \(shop), 1 foreign key")
+        let card = try #require(model.tables.first { $0.ref.name == shop })
+        #expect(DiagramText.note(for: .table(card.id), in: model) == DiagramNote(title: shop, sentences: ["Most referenced: shop_0"]))
+    }
+
+    /// Return, a double click, the menu and VoiceOver open a group. It has no
+    /// rows, and nothing is added to it or taken off.
+    @Test func theOverviewOffersOnlyWhatAGroupHas() async throws {
+        // A menu sends its actions through the application.
+        _ = NSApplication.shared
+        let vm = try workspace(Server.large(tables: 210))
+        vm.openDiagram(.schema("public", name: "public", catalog: nil))
+        let state = try diagram(vm)
+        try await wait { state.drawing != nil && state.reading != nil }
+        let drawing = try #require(state.drawing)
+        let card = try #require(drawing.model.tables.first { $0.ref.name.hasPrefix("billing_*") }).id
+        let scroll = DiagramScrollView()
+        scroll.show(drawing, restoring: nil)
+        let canvas = scroll.canvas
+        var opened: [DiagramTableAction] = []
+        canvas.onTable = { action, id in if id == card { opened.append(action) } }
+        let menu = canvas.menu(for: .table(card))
+        #expect(menu.items.map(\.title) == ["Open Group"])
+        menu.performActionForItem(at: 0)
+        canvas.select(.table(card))
+        let press = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "\r",
+            charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        canvas.keyDown(with: press)
+        let place = try #require(drawing.scene.cards.first { $0.id == card }).frame
+        let click = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: canvas.convert(CGPoint(x: place.midX, y: place.midY), to: nil), modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 2, pressure: 1
+        ))
+        canvas.mouseDown(with: click)
+        let element = try #require(drawing.elements(in: canvas).first { $0.target == .table(card) })
+        #expect(element.accessibilityRole() == .button && element.accessibilityLabel() == "billing_* · 25 tables, group")
+        #expect(element.accessibilityHelp()?.hasPrefix("Most referenced: billing_") == true && element.accessibilityPerformPress())
+        #expect(opened == [.openDiagram, .openDiagram, .openDiagram, .openDiagram])
+
+        // The line to the next area can be reached and says how many keys.
+        let key = try #require(drawing.model.relationships.first { $0.child == card })
+        #expect(drawing.scene.place(ofKey: key.id) != nil)
+        #expect(canvas.menu(for: .keys([key.id])).items.count == 2)
+        #expect(DiagramText.note(for: .keys([key.id]), in: drawing.model)
+            == DiagramNote(title: "billing_* · 25 tables → catalog_* · 25 tables", sentences: ["1 foreign key"]))
         vm.disconnect()
     }
 
@@ -565,12 +720,12 @@ struct DiagramTabTests {
             for index in 0..<count { server.add(Server.table("\(name)_\(index)"), keys: []) }
             let readAt = state.reading?.readAt
             state.load()
-            try await wait { state.canChange && state.reading?.readAt != readAt }
+            try await wait { !state.isReading && state.reading?.readAt != readAt }
         }
         try await grow(by: 1, "new")
         #expect(state.drawing?.cards.count == 200 && state.reading?.tablesToChoose.isEmpty == true)
 
-        // Far beyond it there is nothing to draw, and no change is forgotten.
+        // Far beyond it there are groups, and no change is forgotten.
         try await grow(by: 200, "more")
         #expect(state.reading?.tablesToChoose.count == 401 && state.reading?.choice.removed == [first])
         #expect(state.message == nil)

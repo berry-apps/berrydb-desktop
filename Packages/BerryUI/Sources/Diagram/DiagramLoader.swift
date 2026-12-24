@@ -25,6 +25,11 @@ struct DiagramReading: Sendable, Equatable {
     /// The tables of a schema by name, when they are too many to be shown.
     /// A person chooses the one to start with.
     var tablesToChoose: [TableRef] = []
+    /// The same tables by the card of their group. Then `model` has groups in
+    /// place of tables. Empty when they fall into no groups.
+    var groups: [DiagramNodeID: DiagramGrouping.Group] = [:]
+    /// Whether the groups have any key, in one of them or between two.
+    var groupsHaveKeys = false
     /// How many more tables refer to the one whose children were asked for.
     var furtherChildCount = 0
     /// The keys on the diagram whose parent the server does not name.
@@ -98,8 +103,10 @@ final class DiagramLoader {
     /// How many tables are asked for at a time. The number that was read is
     /// shown, and a reading that is stopped keeps those.
     private nonisolated static let portion = 50
+    /// How many groups can be taken in at a time.
+    private nonisolated static let groupLimit = 60
 
-    let subject: DiagramSubject
+    private(set) var subject: DiagramSubject
     /// Nil while nothing is being read.
     private(set) var progress: Progress?
     /// Nil until a reading ended.
@@ -137,6 +144,13 @@ final class DiagramLoader {
         )
     }
 
+    /// The next reading is of `subject`. One that is under way ends without a
+    /// result.
+    func change(to subject: DiagramSubject) {
+        cancel()
+        self.subject = subject
+    }
+
     /// Reads from the beginning, unless a reading is under way.
     /// - Parameters:
     ///   - parent: a table whose children are added.
@@ -157,7 +171,12 @@ final class DiagramLoader {
                 case .table(let table):
                     try await Self.read(table, choice, addingChildrenOf: parent, from: catalog, report: report)
                 case .schema(let schema, _, _):
-                    try await Self.read(schema: schema, limit: limit, choice, addingChildrenOf: parent, from: catalog, report: report)
+                    try await Self.read(
+                        nil, in: schema.map { .schemas([$0]) } ?? .allUserSchemas, limit: limit, choice, addingChildrenOf: parent,
+                        from: catalog, report: report
+                    )
+                case .group(let tables, _, _, _):
+                    try await Self.read(tables, in: nil, limit: limit, choice, addingChildrenOf: parent, from: catalog, report: report)
                 }
                 self?.end(reading)
             } catch {
@@ -237,19 +256,36 @@ final class DiagramLoader {
 
     /// The names say whether there are too many tables for one diagram. The
     /// keys come before the columns, as for one table.
+    /// - Parameters:
+    ///   - tables: nil for all that `scope` has.
+    ///   - scope: nil when only `tables` are read, which are not grouped.
     private nonisolated static func read(
-        schema: String?, limit: Int, _ choice: DiagramChoice, addingChildrenOf parent: TableRef?, from catalog: Catalog,
+        _ tables: [TableRef]?, in scope: SchemaScope?, limit: Int, _ choice: DiagramChoice, addingChildrenOf parent: TableRef?,
+        from catalog: Catalog,
         report: @escaping @MainActor @Sendable (DiagramReading, Progress) -> Void
     ) async throws -> DiagramReading {
-        let scope = schema.map { SchemaScope.schemas([$0]) } ?? .allUserSchemas
-        let listed = DiagramModelBuilder.tables(
-            try await catalog.reader.read(for: catalog.session, database: catalog.database) { try await $0.tableRefs(in: scope) }, besides: []
-        )
+        var listed = tables ?? []
+        if let scope {
+            listed = DiagramModelBuilder.tables(
+                try await catalog.reader.read(for: catalog.session, database: catalog.database) { try await $0.tableRefs(in: scope) }, besides: []
+            )
+        }
         var choice = choice
         var result = DiagramReading(root: nil, model: DiagramModel(details: [], constraints: []))
         guard listed.count <= limit else {
             result.tablesToChoose = listed
             result.choice = choice
+            guard let scope else { return result }
+            // Stopped from here on, there are the names to choose from.
+            await report(result, .keys)
+            let keys = try await catalog.keys(.inScope(scope))
+            let grouping = try DiagramGrouping(tables: listed, keys: keys, largest: schemaLimit, count: groupLimit)
+            // Where nearly all tables are left over, their names say more.
+            let grouped = grouping.groups.reduce(0) { $0 + ($1.name == nil ? 0 : $1.tables.count) }
+            guard grouped * 4 >= listed.count else { return result }
+            result.groupsHaveKeys = !keys.isEmpty
+            result.model = DiagramModel(grouping) { DiagramText.title(of: $0) }
+            result.groups = Dictionary(uniqueKeysWithValues: zip(result.model.tables.map(\.id), grouping.groups))
             return result
         }
         if let parent {
@@ -263,7 +299,11 @@ final class DiagramLoader {
         // Stopped from here on, the diagram has the names.
         result.model = DiagramModelBuilder.model(of: tables, details: [], keys: [], unread: .loading)
         await report(result, .keys)
-        let keys = try await catalog.keys(.inScope(scope)) + (others.isEmpty ? [] : catalog.keys(.from(others)))
+        let keys = if let scope {
+            try await catalog.keys(.inScope(scope)) + (others.isEmpty ? [] : catalog.keys(.from(others)))
+        } else {
+            try await catalog.keys(.from(tables))
+        }
         var details: [TableDetail] = []
         func show(unread: DiagramTableState) {
             result.model = DiagramModelBuilder.model(of: tables, details: details, keys: keys, unread: unread)

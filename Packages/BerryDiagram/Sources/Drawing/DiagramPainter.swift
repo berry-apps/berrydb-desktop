@@ -291,7 +291,9 @@ private struct Drawing {
         let header = card.isRoot ? palette.rootHeader : palette.header(ofGroup: card.group)
 
         let borderColor = isSelected ? palette.accent : card.isRoot ? palette.rootHeader : palette.border
-        let fillColor = closeness == .names ? header : palette.card
+        // The card of a group has nothing below its header.
+        let isHeader = closeness == .names || card.frame.height <= card.headerHeight
+        let fillColor = isHeader ? header : palette.card
         if radius == 0 {
             context.setFillColor(borderColor.cgColor)
             fill([frame])
@@ -303,7 +305,7 @@ private struct Drawing {
             context.fillPath()
         }
 
-        if closeness != .names {
+        if !isHeader {
             fillTop(of: frame, height: bottom - frame.minY, header)
             if !card.isRoot {
                 context.setFillColor(palette.border.cgColor)

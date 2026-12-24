@@ -89,6 +89,19 @@ struct DiagramPainterTests {
         #expect(down == [palette.canvas, palette.line])
     }
 
+    /// The card of a group has nothing below its header.
+    @Test func aHeaderAloneHasFourRoundCorners() throws {
+        let ref = TableRef(name: "billing_*")
+        let model = DiagramModel(tables: [DiagramTable(id: .init(ref), ref: ref, state: .group)], relationships: [])
+        let scene = DiagramScene(try DiagramLayout.arrange(model, measuring: FixedWidthText()), of: model, measuring: FixedWidthText())
+        let card = try #require(scene.cards.first).frame
+        let pixels = Pixels(context: try WindowPicture(scene, size: scene.size, zoom: 1).context)
+        for x in [card.minX * 2, card.maxX * 2 - 1] {
+            for y in [card.minY * 2, card.maxY * 2 - 1] { #expect(pixels[Int(x), Int(y)] == DiagramPalette.light.canvas) }
+        }
+        #expect(pixels[Int(card.midX * 2), Int(card.maxY * 2 - 6)] == DiagramPalette.light.header)
+    }
+
     /// A view draws only what has to be drawn again. That part has to look
     /// as it does in the whole.
     @Test(arguments: [0.3, 0.5, 1] as [CGFloat])

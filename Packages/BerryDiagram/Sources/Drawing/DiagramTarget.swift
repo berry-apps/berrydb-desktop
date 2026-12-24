@@ -90,7 +90,9 @@ extension DiagramScene {
         let rows = cards.flatMap { card in (link.rows[card.id] ?? []).map(card.frame(ofRow:)) }
         if let line = link.line {
             let mark = line.marks.first { if case .child = $0.kind { true } else { false } }
-            return mark.map { (start: CGPoint(x: $0.point.x + $0.direction * $0.extent, y: $0.point.y), area: line.bounds, rows: rows) }
+            // The line between two groups has no mark.
+            let start = mark.map { CGPoint(x: $0.point.x + $0.direction * $0.extent, y: $0.point.y) } ?? line.strokes.last?.points.last
+            return start.map { (start: $0, area: line.bounds, rows: rows) }
         }
         guard let first = rows.first else { return nil }
         let area = rows.reduce(first) { $0.union($1) }

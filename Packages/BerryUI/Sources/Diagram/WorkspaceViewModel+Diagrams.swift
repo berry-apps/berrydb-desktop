@@ -68,6 +68,8 @@ extension WorkspaceViewModel {
         guard let session else { return }
         let id = WorkspaceTab.diagramID(of: subject)
         if case .diagram(let state)? = tab(for: id) {
+            // The overview was read again, and the group has other tables.
+            if subject.isGroup, state.subject != subject { state.load(subject) }
             state.wantsFocus = true
             activeTabID = id
             return
@@ -75,7 +77,9 @@ extension WorkspaceViewModel {
         guard let loader = makeDiagramLoader(for: subject) else { return }
         let database: String = switch subject {
         case .table(let table): databaseName(of: table, in: session)
-        case .schema(let schema, let name, let catalog): session.config.driver == .mysql ? name : catalog ?? session.config.database ?? schema ?? name
+        case .schema(let schema, let name, let catalog), .group(_, let name, let schema, let catalog):
+            // The name of a group is not that of a database.
+            session.config.driver == .mysql ? schema ?? name : catalog ?? session.config.database ?? schema ?? session.displayName
         }
         let state = DiagramTabState(loader: loader, database: database, driver: session.config.driver)
         openTab(.diagram(state))
