@@ -149,15 +149,17 @@ public struct MySQLIntrospector: Introspector {
  /// `information_schema.TABLES` carries all four fields at once
     /// `TABLE_ROWS` is InnoDB's estimate (not exact; MySQL's own docs say so),
     /// `DATA_LENGTH + INDEX_LENGTH` is on-disk size, `ENGINE` and
-    /// `TABLE_COMMENT` are exact.
+    /// `TABLE_COMMENT` are exact. `ENGINES.TRANSACTIONS` is `YES` or `NO`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/information-schema-engines-table.html).
     public func tableStats(_ ref: TableRef) async throws -> TableStats {
         let schemaExpr = (ref.database ?? defaultDatabase).map { MySQLStringLiteral.render($0) } ?? "DATABASE()"
         let table = MySQLStringLiteral.render(ref.name)
         let rows = try await connection.queryAll(
             """
-            SELECT TABLE_ROWS, DATA_LENGTH + INDEX_LENGTH, ENGINE, NULLIF(TABLE_COMMENT, '')
-            FROM information_schema.TABLES
-            WHERE TABLE_SCHEMA = \(schemaExpr) AND TABLE_NAME = \(table)
+            SELECT T.TABLE_ROWS, T.DATA_LENGTH + T.INDEX_LENGTH, T.ENGINE, NULLIF(T.TABLE_COMMENT, ''),
+                (SELECT E.TRANSACTIONS FROM information_schema.ENGINES E WHERE E.ENGINE = T.ENGINE)
+            FROM information_schema.TABLES T
+            WHERE T.TABLE_SCHEMA = \(schemaExpr) AND T.TABLE_NAME = \(table)
             """
         )
         guard let row = rows.first else {
@@ -167,7 +169,11 @@ public struct MySQLIntrospector: Introspector {
         let size: Int64? = if case .int(let n) = row[1] { n } else { nil }
         let engine: String? = if case .text(let e) = row[2] { e } else { nil }
         let comment: String? = if case .text(let c) = row[3] { c } else { nil }
-        return TableStats(estimatedRowCount: rowCount, sizeBytes: size, engine: engine, comment: comment)
+        let supportsTransactions: Bool? = if case .text(let answer) = row[4] { answer.uppercased() == "YES" } else { nil }
+        return TableStats(
+            estimatedRowCount: rowCount, sizeBytes: size, engine: engine,
+            engineSupportsTransactions: supportsTransactions, comment: comment
+        )
     }
 
     public func ddl(of object: SchemaObject) async throws -> String {

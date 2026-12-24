@@ -174,6 +174,18 @@ struct WriteFailureMessageTests {
         #expect(message.contains("Nhập thất bại"))
     }
 
+    @Test func importMessageTranslatesTheRowsOfAStatementThatFailedPartway() throws {
+        let failure = CSVImporter.Failure(line: 102, lastLine: 201, message: "refused", cause: .failedPartway(maximum: 99))
+        let result = CSVImporter.Result(insertedRows: 100, failure: failure)
+
+        let lines = WorkspaceViewModel.importMessage(for: result, bundle: try vietnamese()).components(separatedBy: "\n")
+
+        #expect(lines.count == 3)
+        #expect(lines[2].hasPrefix("Bộ máy lưu trữ của bảng này"))
+        #expect(lines[2].contains("từ dòng 102 đến dòng 201"))
+        #expect(lines[2].contains("nhiều nhất là 99 dòng"))
+    }
+
     @Test func importMessageNamesTheOneLineOfARolledBackImport() throws {
         let bundle = try vietnamese()
         let failure = CSVImporter.Failure(line: 5, message: "refused")
@@ -201,6 +213,10 @@ struct WriteFailureMessageTests {
             Import failed between lines 202 and 301: closed
             Rows imported before it that stay in the table: 200
             The server did not confirm the rows from line 202 to line 301, so they may be in the table too. Check before you import the file again.
+            """)
+        #expect(try text(0, .init(line: 2, lastLine: 101, message: "refused", cause: .failedPartway(maximum: 99))) == """
+            Import failed between lines 2 and 101: refused
+            This table's storage engine keeps the rows of a statement that fails partway, so the rows from line 2 to line 101 may be in the table too, at most 99 of them. Check before you import the file again.
             """)
         #expect(try text(0, .init(line: nil, message: "closed", cause: .unanswered)) == """
             Import failed: closed

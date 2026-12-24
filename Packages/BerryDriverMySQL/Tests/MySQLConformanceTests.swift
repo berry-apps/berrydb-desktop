@@ -125,12 +125,27 @@ struct MySQLConformanceTests {
             let size = try #require(stats.sizeBytes)
             #expect(size > 0)
             #expect(stats.engine == "InnoDB")
+            #expect(stats.engineSupportsTransactions == true)
             #expect(stats.comment == "quick-info test table")
         } catch {
             _ = try? await harness.exec(conn, ["DROP TABLE \(name)"])
             throw error
         }
         try await harness.exec(conn, ["DROP TABLE \(name)"])
+    }
+
+    /// The server's own list names the engines without transactions, such as
+    /// MariaDB's Aria, so none is spelled out in the driver.
+    @Test(arguments: ["MyISAM", "MEMORY"])
+    func anEngineWithoutTransactionsIsTold(engine: String) async throws {
+        let conn = try await harness.makeConnection()
+        defer { Task { await conn.close() } }
+        let name = "berry_conf_engine_\(String(UUID().uuidString.prefix(8)).lowercased())"
+        try await harness.exec(conn, ["CREATE TABLE \(name) (id BIGINT PRIMARY KEY) ENGINE = \(engine)"])
+        let stats = try? await conn.introspector.tableStats(TableRef(name: name))
+        try await harness.exec(conn, ["DROP TABLE \(name)"])
+        #expect(stats?.engine == engine)
+        #expect(stats?.engineSupportsTransactions == false)
     }
 
     @Test func introspectsSchema() async throws {

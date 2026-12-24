@@ -10,7 +10,8 @@ import Foundation
 /// that batch row-by-row in a transaction it always rolls back, to pinpoint
 /// the exact failing line before returning. An engine without transactions
 /// keeps the batches that succeeded, and would keep the replayed rows too, so
-/// there the failure names the lines of the whole batch instead.
+/// there the failure names the lines of the whole batch instead. On MySQL and
+/// MariaDB the table's engine decides that, not the connection.
 ///
 /// One approval covers every statement of an import, the replay included,
 /// and none of them reaches the query history: they hold the file's rows, and
@@ -105,9 +106,13 @@ public enum CSVImporter {
         public let message: String
         public let cause: Cause
 
-        public enum Cause: Sendable {
+        public enum Cause: Sendable, Equatable {
             /// The rows between the lines are not in the table.
             case failed
+            /// The server refused one of the rows between the lines, and the
+            /// table's engine keeps the rows that its statement had stored by
+            /// then, which are at most `maximum`.
+            case failedPartway(maximum: Int)
             /// The import was stopped on an engine without transactions. The
             /// server did not confirm the rows between the lines.
             case stopped
@@ -126,9 +131,9 @@ public enum CSVImporter {
     }
 
     public struct Result: Sendable, Equatable {
-        /// The rows now in the table. With a `failure` it is more than 0
-        /// only on an engine without transactions, which kept the batches
-        /// before the failed one.
+        /// The rows known to be in the table. With a `failure` it is more
+        /// than 0 only on an engine without transactions, which kept the
+        /// batches before the failed one.
         public let insertedRows: Int
         public let failure: Failure?
     }
@@ -272,6 +277,7 @@ public enum CSVImporter {
         }
 
         let options = TransactionScope.Options(recordHistory: false, authorization: authorization, work: .csvImport)
+        let undoesRows = try await Self.undoesRows(of: table, on: session)
         var inserted = 0
         // Sent, and not known to be in the table.
         var sent: [CSVParser.Record] = []
@@ -297,17 +303,21 @@ public enum CSVImporter {
                     return (FailedBatch(records: sent, error: error), .rollback)
                 }
             }
-        } catch where error.isCancellation && !session.supportsTransactions && inserted == records.count {
-            // Stopped after the last row.
-            return Result(insertedRows: inserted, failure: nil)
+        } catch where !undoesRows && (inserted > 0 || !sent.isEmpty) {
+            // What ended the transaction left the rows where they are.
+            let isComplete = inserted == records.count && (error.isCancellation || Failure.isUnanswered(error, on: session))
+            return Result(
+                insertedRows: inserted,
+                failure: isComplete ? nil : Failure(FailedBatch(records: sent, error: error), on: session, undoesRows: false)
+            )
         } catch where !error.isCancellation && Failure.isUnanswered(error, on: session) && inserted == records.count {
             return Result(
                 insertedRows: 0, failure: Failure(line: nil, message: error.localizedDescription, cause: .unanswered)
             )
         }
         guard let failed = outcome.value else { return Result(insertedRows: inserted, failure: nil) }
-        let failure = Failure(failed, on: session)
-        guard outcome.isAtomic else { return Result(insertedRows: inserted, failure: failure) }
+        let failure = Failure(failed, on: session, undoesRows: undoesRows)
+        guard outcome.isAtomic, undoesRows else { return Result(insertedRows: inserted, failure: failure) }
         // A replay finds the line the server refuses; no line caused these.
         // A lost connection has undone the transaction.
         if failure.cause == .unanswered {
@@ -319,6 +329,18 @@ public enum CSVImporter {
         // No single row fails when only the batch trips a constraint; the
         // batch's own error and lines then say what is known.
         return Result(insertedRows: 0, failure: line ?? failure)
+    }
+
+    /// Whether a rollback takes rows out of `table` again. MySQL and MariaDB
+    /// run a transaction over a table of any engine, and one without support
+    /// for it, such as MyISAM, keeps its rows
+    /// (https://dev.mysql.com/doc/refman/8.4/en/nontransactional-tables.html).
+    private static func undoesRows(of table: TableRef, on session: Session) async throws -> Bool {
+        guard session.supportsTransactions else { return false }
+        guard session.config.driver == .mysql else { return true }
+        let stats = try? await session.introspector.tableStats(table)
+        try Task.checkCancellation()
+        return stats?.engineSupportsTransactions ?? true
     }
 
     /// The batch an import stopped at, and why.
@@ -355,12 +377,26 @@ public enum CSVImporter {
 }
 
 extension CSVImporter.Failure {
-    /// The failure of `batch` as a whole.
-    fileprivate init(_ batch: CSVImporter.FailedBatch, on session: Session) {
+    /// Whether rows can be in the table that `Result.insertedRows` leaves out.
+    public var mayHaveLeftRows: Bool {
+        switch cause {
+        case .failed: false
+        case .failedPartway, .unanswered: true
+        case .stopped: line != nil
+        }
+    }
+
+    /// The failure of `batch` as a whole. In a table whose rows it cannot
+    /// undo, MySQL keeps those that an `INSERT` stored before the refused one
+    /// (https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html#sql-mode-strict).
+    fileprivate init(_ batch: CSVImporter.FailedBatch, on session: Session, undoesRows: Bool) {
+        let isPartway = !undoesRows && session.config.driver == .mysql && batch.records.count > 1
         self.init(
             line: batch.records.first?.line, lastLine: batch.records.last?.line,
             message: batch.error.localizedDescription,
-            cause: batch.error.isCancellation ? .stopped : Self.isUnanswered(batch.error, on: session) ? .unanswered : .failed
+            cause: batch.error.isCancellation ? .stopped
+                : Self.isUnanswered(batch.error, on: session) ? .unanswered
+                : isPartway ? .failedPartway(maximum: batch.records.count - 1) : .failed
         )
     }
 

@@ -2724,14 +2724,14 @@ public final class WorkspaceViewModel {
             log(.success(result))
             // Read the table tab again if it is open, so that the rows show
             // up, also those that may have been stored.
-            if result.insertedRows > 0 || result.failure?.cause == .unanswered,
+            if result.insertedRows > 0 || result.failure?.mayHaveLeftRows == true,
                case .table(let state)? = tabs.first(where: { $0.id == WorkspaceTab.tableID(of: object) }) {
                 state.readOnceNothingIsStaged(session: session)
             }
             let kind: ImportOutcome.Kind = switch result.failure?.cause {
             case nil: .done
             case .stopped: .cancelled
-            case .failed, .unanswered: .failed
+            case .failed, .failedPartway, .unanswered: .failed
             }
             return ImportOutcome(text: Self.importMessage(for: result), kind: kind)
         } catch {
@@ -2767,6 +2767,8 @@ public final class WorkspaceViewModel {
                 }
                 result = switch failure.cause {
                 case .failed: "failed\(place), rows imported: \(insertedRows)"
+                case .failedPartway(let maximum):
+                    "failed\(place), rows imported: \(insertedRows) to \(insertedRows + maximum)"
                 case .stopped: "stopped\(place), rows imported: \(insertedRows)"
                 case .unanswered:
                     "no answer\(place), rows imported: " + (failure.line == nil ? "unknown" : "\(insertedRows)")
@@ -2813,6 +2815,11 @@ public final class WorkspaceViewModel {
         switch (failure.cause, failure.line, failure.lastLine) {
         case (.failed, _, _), (.stopped, nil, _):
             if result.insertedRows == 0 { lines.append(String(localized: "Nothing was imported.", bundle: bundle)) }
+        case (.failedPartway(let maximum), let first?, let last?):
+            lines.append(String(
+                localized: "This table's storage engine keeps the rows of a statement that fails partway, so the rows from line \(first) to line \(last) may be in the table too, at most \(maximum) of them. Check before you import the file again.",
+                bundle: bundle
+            ))
         case (_, let first?, let last?):
             lines.append(String(
                 localized: "The server did not confirm the rows from line \(first) to line \(last), so they may be in the table too. Check before you import the file again.",
