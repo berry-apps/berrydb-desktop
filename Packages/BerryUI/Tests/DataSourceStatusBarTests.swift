@@ -35,11 +35,19 @@ struct DataSourceStatusBarTests {
 
     @Test func theTextsAreTranslated() throws {
         let vietnamese = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj").flatMap(Bundle.init(path:)))
-        for text in [
-            "More items left out", "Not every item that matches is shown. Narrow the query to see the others.",
-        ] {
-            #expect(vietnamese.localizedString(forKey: text, value: "", table: nil) != text)
-            #expect(!vietnamese.localizedString(forKey: text, value: "", table: nil).isEmpty)
+        let label = "More items left out"
+        #expect(vietnamese.localizedString(forKey: label, value: label, table: nil) != label)
+    }
+
+    /// Each names something that can be done in that tab.
+    @Test func theHelpFitsTheTab() throws {
+        let page = DataSourceStats(itemsReturned: 500, duration: .zero, nextPageToken: "next")
+        let search = DataSourceStats(itemsReturned: 10, duration: .zero, isCutShort: true)
+        let vietnamese = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj").flatMap(Bundle.init(path:)))
+        for (stats, isBrowsing, advice) in [(page, true, "query tab"), (page, false, "Narrow"), (search, false, "\"size\"")] {
+            let text = DataSourceStatusBar.wayToTheOthers(stats, isBrowsing: isBrowsing, bundle: try ExternalToolFixture.english())
+            #expect(text.contains(advice))
+            #expect(DataSourceStatusBar.wayToTheOthers(stats, isBrowsing: isBrowsing, bundle: vietnamese) != text)
         }
     }
 }

@@ -1399,6 +1399,8 @@
 "More rows left out" = "More rows left out";
 "The values of these rows already fill the memory set aside for one result, so the rows after them are not shown. Filter the rows, leave out large columns, or export every row to a file." = "The values of these rows already fill the memory set aside for one result, so the rows after them are not shown. Filter the rows, leave out large columns, or export every row to a file.";
 "More items left out" = "More items left out";
+"Only the first items are shown. Search for others in a new query tab." = "Only the first items are shown. Search for others in a new query tab.";
+"Not every item that matches is shown. Add \"size\" to the search to see more." = "Not every item that matches is shown. Add \"size\" to the search to see more.";
 "Not every item that matches is shown. Narrow the query to see the others." = "Not every item that matches is shown. Narrow the query to see the others.";
 
 /* Third-party licenses */

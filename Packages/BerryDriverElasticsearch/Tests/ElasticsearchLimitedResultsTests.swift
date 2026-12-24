@@ -24,14 +24,14 @@ struct ElasticsearchLimitedResultsTests {
         let connection = try ElasticsearchConnection(config: ConnectionConfig(
             driver: .elasticsearch, name: "test", host: "127.0.0.1", port: server.port, tlsMode: .disable
         ))
-        let stats = try await within {
-            var stats: DataSourceStats?
+        let complete = try await within {
+            var last: DataSourceStats?
             for try await event in connection.query(query) {
-                if case .complete(let complete) = event { stats = complete }
+                if case .complete(let stats) = event { last = stats }
             }
-            return stats
+            return last
         }
-        return (try #require(stats), server.requests.map(\.line))
+        return (try #require(complete), server.requests.map(\.line))
     }
 
     private let scroll = DataSourceQuery.esScroll(index: "i", query: .null, pageToken: nil)

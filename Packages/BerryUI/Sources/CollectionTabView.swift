@@ -129,7 +129,9 @@ struct CollectionTabView: View {
     }
 
     private var statusBar: some View {
-        DataSourceStatusBar(buffer: state.buffer, showsProductionBadge: isProduction, writeError: writeError)
+        DataSourceStatusBar(
+            buffer: state.buffer, showsProductionBadge: isProduction, writeError: writeError, isBrowsing: true
+        )
     }
 }
 
