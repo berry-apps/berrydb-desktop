@@ -100,6 +100,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         // handle's messages before `dbclose` runs.
         do {
             try Self.checkServerVersion(dbproc)
+            try Self.switchOption(dbproc, Self.sessionOptions)
             if let database = config.database, !database.isEmpty {
                 try Self.runCommand(dbproc, "USE \(SQLServerDialect().quoteIdentifier(database))")
             }
@@ -112,6 +113,22 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
             throw (error as? UnreadResults)?.reported ?? error
         }
     }
+
+    /// What Microsoft's ODBC and OLE DB drivers sign in with
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-ansi-defaults-transact-sql),
+    /// and ARITHABORT as in SQL Server Management Studio
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-arithabort-transact-sql).
+    /// DB-Library leaves them off. The server then stores NULL for a number
+    /// that is too large and cuts a text that is too long, without an error
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-ansi-warnings-transact-sql),
+    /// and refuses to change a table with a filtered index or an indexed view
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-statements-transact-sql).
+    /// So a connection that cannot set them is not used. They are sent once:
+    /// what the user sets afterwards stays. ANSI_DEFAULTS would turn
+    /// IMPLICIT_TRANSACTIONS on as well.
+    private static let sessionOptions = """
+        SET ANSI_NULLS, ANSI_NULL_DFLT_ON, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON
+        """
 
     /// `@@SPID`, the `session_id` the server lists this connection under
     /// (https://learn.microsoft.com/en-us/sql/t-sql/functions/spid-transact-sql).

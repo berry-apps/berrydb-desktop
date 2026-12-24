@@ -202,15 +202,14 @@ struct SQLServerConnectionTurnTests {
 
     /// Messages of severity 10 and below are not errors
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-error-severities).
-    /// A division by zero is one of them on this connection: DB-Library logs
-    /// in with ANSI_WARNINGS and ARITHABORT off, and the server then answers
-    /// NULL with a warning
+    /// So is the warning that an aggregate left NULL out, and a division by
+    /// zero once the user has turned its error off
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-arithabort-transact-sql).
     @Test(arguments: [
         ("SELECT 1 AS n; RAISERROR('a notice', 9, 1)", BerryValue.int(1)),
         ("SELECT SUM(v) AS n FROM (VALUES (1), (NULL)) AS t(v)", BerryValue.int(1)),
-        ("SELECT 1/0 AS n", BerryValue.null),
-        ("SELECT CONVERT(tinyint, 300) AS n", BerryValue.null),
+        ("SET ANSI_WARNINGS, ARITHABORT OFF; SELECT 1/0 AS n", BerryValue.null),
+        ("SET ANSI_WARNINGS, ARITHABORT OFF; SELECT CONVERT(tinyint, 300) AS n", BerryValue.null),
     ])
     func aNoticeDoesNotFailAStatement(batch: String, value: BerryValue) async throws {
         let connection = try await openConnection()

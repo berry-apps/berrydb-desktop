@@ -507,6 +507,32 @@ extension GridOnServer {
         }
     }
 
+    /// Refused with the server's error, and neither cut nor stored as NULL.
+    func aValueThatDoesNotFitIsRefused() async throws {
+        try await withTable("_f", "n INT NULL, note VARCHAR(5) NULL") { table in
+            try await behindTheGrid("INSERT INTO \(table) VALUES (1, 1, 'fits')")
+            let grid = try await open(table)
+            for (column, text) in [(1, "99999999999"), (2, "too long")] {
+                grid.stageEdit(row: 0, column: column, text: text)
+                await grid.save(on: session)
+                #expect(grid.applyError != nil, "\(text)")
+                grid.discard()
+
+                var row = ["3", "3", "fits"]
+                row[column] = text
+                let result = try await CSVImporter.import(
+                    records: [CSVParser.Record(line: 2, fields: ["2", "2", "fits"]), CSVParser.Record(line: 3, fields: row)],
+                    into: TableRef(name: table),
+                    mapping: ["id", "n", "note"].enumerated().map { .init(csvIndex: $0.offset, tableColumn: $0.element) },
+                    batchSize: 1, on: session
+                )
+                #expect(result.insertedRows == 0, "\(text)")
+                #expect(result.failure?.line == 3, "\(text)")
+            }
+            #expect(try await behindTheGrid("SELECT id, n, note FROM \(table)") == [[.int(1), .int(1), .text("fits")]])
+        }
+    }
+
     /// `reader` may read the table and not add to it.
     func anImportWithoutPermissionSaysWhatTheServerSays(as reader: String, setUp: [String], cleanUp: [String]) async throws {
         try await withTable("_p", "note VARCHAR(50) NULL") { table in
@@ -689,6 +715,11 @@ struct GridSavePostgresTests {
     }
 
     @Test(arguments: TestServer.postgresFamily)
+    func aValueThatDoesNotFitIsRefused(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aValueThatDoesNotFitIsRefused() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
     func anImportWithoutPermissionSaysWhatTheServerSays(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) {
             try await $0.anImportWithoutPermissionSaysWhatTheServerSays(
@@ -815,6 +846,11 @@ struct GridSaveMySQLTests {
     @Test(arguments: TestServer.mysqlFamily)
     func aFileOfAnyEncodingIsImported(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.aFileOfAnyEncodingIsImported() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aValueThatDoesNotFitIsRefused(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aValueThatDoesNotFitIsRefused() }
     }
 
     @Test(arguments: TestServer.mysqlFamily)
@@ -949,6 +985,11 @@ struct GridSaveSQLServerTests {
     @Test(arguments: TestServer.sqlServerFamily)
     func aFileOfAnyEncodingIsImported(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) { try await $0.aFileOfAnyEncodingIsImported() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aValueThatDoesNotFitIsRefused(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aValueThatDoesNotFitIsRefused() }
     }
 
     @Test(arguments: TestServer.sqlServerFamily)

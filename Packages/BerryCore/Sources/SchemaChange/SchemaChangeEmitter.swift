@@ -129,9 +129,10 @@ private struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
         let table = dialect.qualifiedName(of: change.table)
         switch change {
         case .createTable(let table, let spec):
-            // DB-Library leaves ANSI_NULL_DFLT_ON off, and a column of a new
-            // table that says nothing is then NOT NULL (verified against SQL
-            // Server 2022). ALTER TABLE ADD does not depend on it.
+            // A column of a new table that says nothing is NOT NULL when the
+            // session has ANSI_NULL_DFLT_ON off (verified against SQL Server
+            // 2022), and the statement can be run elsewhere. ALTER TABLE ADD
+            // does not depend on it.
             return createTable(spec, named: table, dialect: dialect, writingNull: true)
         case .dropTable(let table, _):
             return dropTable(table, dialect: dialect)

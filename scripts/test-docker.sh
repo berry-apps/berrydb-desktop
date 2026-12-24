@@ -204,6 +204,7 @@ SQL Server lost connection
 SQL Server plan connection
 SQL Server query plans
 SQL Server second connection
+SQL Server session settings
 SQL Server session smoke
 SQL Server session state
 SQL Server statement reproduction

@@ -172,8 +172,9 @@ struct SQLServerCatalog: Sendable {
 // MARK: - Reading
 
 /// Reads a `SQLServerCatalog` over the user's connection, with queries that
-/// only read. DB-Library leaves CONCAT_NULL_YIELDS_NULL and ANSI_NULLS off,
-/// so NULL joined to a text is that text and `<>` holds for NULL
+/// only read. The user can have turned CONCAT_NULL_YIELDS_NULL or ANSI_NULLS
+/// off there, so that NULL joined to a text is that text and `<>` holds for
+/// NULL
 /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-concat-null-yields-null-transact-sql):
 /// a query here must not count on either setting.
 struct SQLServerCatalogReader: Sendable {

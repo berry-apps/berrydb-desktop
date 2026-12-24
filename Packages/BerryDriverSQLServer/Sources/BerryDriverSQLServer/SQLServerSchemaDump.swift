@@ -52,8 +52,8 @@ extension SQLServerCatalog {
             + (table.dataCompression.map { "\nWITH (DATA_COMPRESSION = \($0))" } ?? "")
     }
 
-    /// NULL is written out: without it the session's ANSI_NULL_DFLT_ON
-    /// decides, which DB-Library leaves off
+    /// NULL is written out: without it the ANSI_NULL_DFLT_ON of the session
+    /// that runs the file decides
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-ansi-null-dflt-on-transact-sql).
     private static func definition(of column: Column) -> String {
         let name = quoted(column.name)
@@ -286,7 +286,8 @@ struct SQLServerDumpBuilder {
         }
         dump.leftOut += catalog.missingParts.filter { selected.contains("o\($0.object)") }.map(\.leftOut)
         // The settings a filtered index, an indexed view and an index on a
-        // computed column need, and which DB-Library leaves off
+        // computed column need. The session that runs the file can have them
+        // off, as one of sqlcmd has QUOTED_IDENTIFIER
         // (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-index-transact-sql#required-set-options-for-filtered-indexes).
         // They stay on, as after a script of SQL Server's own tools: every
         // other client has them on, and a session cannot be asked to put an
