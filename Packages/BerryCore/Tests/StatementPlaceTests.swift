@@ -12,7 +12,9 @@ struct StatementPlaceTests {
     ) -> [String] {
         guard let found = StatementPlace(place, in: sent ?? statement, of: statement, driver: driver) else { return [] }
         let words = (statement as NSString).substring(with: found.range)
-        return [found.isLine ? "line of \(words)" : words] + [found.addition].compactMap(\.self)
+        var result = [found.isLine ? "line of \(words)" : words]
+        if let addition = found.addition { result.append(addition) }
+        return result
     }
 
     /// A letter of two scalars, one of four bytes and a line end of two
@@ -92,6 +94,22 @@ struct StatementPlaceTests {
             == ["WHERE", "ORDER BY (SELECT NULL) OFFSET 0 ROWS"])
         #expect(marked(.word(")", line: 1), in: "SELECT 1 WHERE ) ORDER BY (SELECT NULL) OFFSET 0 ROWS", of: "SELECT 1 WHERE )", driver: .sqlserver)
             == [")"])
+    }
+
+    /// The user's own limit is right, and the one behind it is not.
+    @Test func aSecondLimitIsTheOneTheAppAdded() {
+        let statement = "SELECT * FROM t ORDER BY id OFFSET 5 ROWS FETCH NEXT 5 ROWS ONLY", limit = "OFFSET 0 ROWS FETCH NEXT 1000 ROWS ONLY"
+        #expect(marked(.word("OFFSET", line: 1), in: statement + " " + limit, of: statement, driver: .sqlserver) == ["ONLY", limit])
+    }
+
+    /// The place is in the text that runs, not in the one that runs it.
+    @Test(arguments: [
+        ("DECLARE @s nvarchar(99) = N'SELCT 1';\nEXEC (@s)", .word("1", line: 1), .sqlserver),
+        ("sp_executesql N'SELECT nmae'", .name("nmae", line: 1), .sqlserver),
+        ("CALL p()", .rest("", line: 1), .mysql), ("EXECUTE made", .rest("", line: 1), .mysql),
+    ] as [(String, ErrorPlace, DriverID)])
+    func aStatementThatRunsATextHasNoPlace(statement: String, place: ErrorPlace, driver: DriverID) {
+        #expect(marked(place, of: statement, driver: driver).isEmpty)
     }
 
     @Test(arguments: [

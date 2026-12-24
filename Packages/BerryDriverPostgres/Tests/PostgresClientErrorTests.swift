@@ -91,19 +91,19 @@ struct PostgresServerErrorTests {
         #expect(detail == (isLost ? "m" : nil))
     }
 
-    private func box(pid: Int32? = 7) -> PostgresCancelBox {
+    private func makeBox(pid: Int32? = 7) -> PostgresCancelBox {
         let box = PostgresCancelBox(config: ConnectionConfig(driver: .postgres, name: "cancel-box"))
         box.backendPID = pid
         return box
     }
 
     @Test func aCancelIsSentOnceForTheStatementsThatRunThen() async throws {
-        #expect(box().startCancel() == nil)
-        let unknown = box(pid: nil)
+        #expect(makeBox().startCancel() == nil)
+        let unknown = makeBox(pid: nil)
         _ = await unknown.started("SELECT 0")
         #expect(unknown.startCancel() == nil)
 
-        let box = box()
+        let box = makeBox()
         let stopped = await box.started("SELECT 1")
         let target = try #require(box.startCancel())
         #expect(target.pid == 7 && target.statements == [stopped])
@@ -119,7 +119,7 @@ struct PostgresServerErrorTests {
 
     /// Two runs of one text, the first of them stopped.
     @Test func theNextStatementWaitsForTheCancelOfTheLastOne() async throws {
-        let box = box(), order = Order()
+        let box = makeBox(), order = Order()
         let first = await box.started("SELECT 1")
         let target = try #require(box.startCancel())
         let second = Task {

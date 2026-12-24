@@ -7,8 +7,8 @@ import BerryDriverKit
 /// Escaping belongs to each real dialect. `limitClause` renders `LIMIT n`.
 /// `stringLiteral` and `plainQuotedString` write the standard `'…'` with
 /// `'` doubled, and `likePattern` escapes with an `ESCAPE` clause, as SQLite
-/// does. A plan is asked for with `EXPLAIN`. `transactions`, `createUserSQL`, `dropUserSQL`, `grantSQL` and
-/// `grantOptions` can be set through `init`, `transactions` being SQLite's
+/// does. A plan is asked for with `EXPLAIN`. `transactions`, `createUserSQL`, `dropUserSQL`, `grantSQL`,
+/// `grantOptions` and `processListSQL` can be set through `init`, `transactions` being SQLite's
 /// plain statements otherwise; every other requirement keeps the protocol's
 /// default, so a requirement added to `SQLDialect` is added here once instead
 /// of in every suite that needs a dialect.
@@ -30,19 +30,23 @@ public struct TestSQLDialect: SQLDialect {
     public let grant: Grant?
     private let options: [GrantOption]
     public let transactions: TransactionDialect
+    private let processList: String?
 
     public init(
         transactions: TransactionDialect = .sqlite, createUser: CreateUser? = nil, dropUser: DropUser? = nil,
-        grant: Grant? = nil, grantOptions: [GrantOption] = []
+        grant: Grant? = nil, grantOptions: [GrantOption] = [], processList: String? = nil
     ) {
         self.transactions = transactions
         self.createUser = createUser
         self.dropUser = dropUser
         self.grant = grant
         options = grantOptions
+        self.processList = processList
     }
 
     public func grantOptions() -> [GrantOption] { options }
+
+    public func processListSQL() -> String? { processList }
 
     public var planSupport: PlanSupport { PlanSupport(estimated: true, actualForReads: false) }
 

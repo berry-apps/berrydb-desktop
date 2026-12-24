@@ -21,18 +21,28 @@ package struct StatementPlace: Equatable {
         let marked: Range<String.Index>
         let line: Int? = switch place {
         case .scalar, .utf8: nil
-        case .name(_, let line): line
-        case .word(_, let line), .rest(_, let line): line
+        case .name(_, let number): number
+        case .word(_, let number), .rest(_, let number): number
+        }
+        // The server counts in the text that runs, which can be another one.
+        if place.isRead, tokens.contains(where: { $0.kind == .word && Self.runsText.contains($0.text(in: statement).lowercased()) }) {
+            return nil
         }
         if case .name(let name, _) = place, let only = Self.onlyUse(of: name, among: tokens, in: statement) {
             marked = only
         } else {
             let written = statement.utf8[..<last.range.upperBound]
             var word = Self.offset(of: place, in: sent, driver: driver)
-            if word == nil, case .word = place, sent.utf8.starts(with: written) {
+            if word == nil, case .word(let text, let number) = place, sent.utf8.starts(with: written) {
                 // The row limit has a bracket and words the line can have
-                // too. It is right by itself, so the user's one is meant.
-                word = Self.offset(of: place, in: statement, driver: driver)
+                // too. Only its first word can be wrong where it stands, as
+                // behind a limit of the user's own.
+                let added = Self.tokens(onLine: number, of: sent, driver: driver).first { Self.offset(of: $0, in: sent) >= written.count }
+                word = if let added, added.text(in: sent).caseInsensitiveCompare(text) == .orderedSame {
+                    Self.offset(of: added, in: sent)
+                } else {
+                    Self.offset(of: place, in: statement, driver: driver)
+                }
             }
             isLine = word == nil
             guard let offset = word ?? line.flatMap({ Self.offset(ofLine: $0, in: sent, driver: driver) }) else { return nil }
@@ -61,9 +71,17 @@ package struct StatementPlace: Equatable {
         range = NSRange(marked, in: statement)
     }
 
+    /// Words that run a text or a procedure: `EXEC (@text)` on SQL Server, and
+    /// a `PREPARE` inside what MySQL calls.
+    private static let runsText: Set = ["exec", "execute", "sp_executesql", "call", "prepare"]
+
     /// The first token of a line.
     private static func offset(ofLine line: Int, in text: String, driver: DriverID?) -> Int? {
-        tokens(onLine: line, of: text, driver: driver).first.map { text.utf8.distance(from: text.startIndex, to: $0.range.lowerBound) }
+        tokens(onLine: line, of: text, driver: driver).first.map { offset(of: $0, in: text) }
+    }
+
+    private static func offset(of token: SQLToken, in text: String) -> Int {
+        text.utf8.distance(from: text.startIndex, to: token.range.lowerBound)
     }
 
     private static func tokens(onLine line: Int, of text: String, driver: DriverID?) -> [SQLToken] {
@@ -135,6 +153,16 @@ package struct StatementPlace: Equatable {
             found = range
         }
         return found
+    }
+}
+
+private extension ErrorPlace {
+    /// Read from the words of a message, and not counted by the server.
+    var isRead: Bool {
+        switch self {
+        case .scalar, .utf8: false
+        case .name, .word, .rest: true
+        }
     }
 }
 

@@ -122,9 +122,9 @@ final class PostgresCancelBox: @unchecked Sendable {
         let (value, ready): (T, [CheckedContinuation<Void, Never>]) = lock.withLock {
             let value = change()
             guard unanswered.isEmpty else { return (value, []) }
-            let mayStart = mayStart
-            let ready = waiting.filter { mayStart || !$0.starts }
-            waiting.removeAll { mayStart || !$0.starts }
+            let isFree = mayStart
+            let ready = waiting.filter { isFree || !$0.starts }
+            waiting.removeAll { isFree || !$0.starts }
             return (value, ready.map(\.continuation))
         }
         for continuation in ready { continuation.resume() }

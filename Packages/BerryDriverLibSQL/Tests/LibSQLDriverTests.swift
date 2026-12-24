@@ -465,6 +465,20 @@ struct LibSQLDriverTests {
         #expect(steps[2].condStep == 1)
     }
 
+    /// A column that only a view reads has no offset.
+    @Test(arguments: [
+        ("SQL input error: no such column: nmae (at offset 7)", .utf8(7)), ("SQLite error: no such column: nmae", nil),
+        ("SQLite error: no such table: custmers", .name("custmers")),
+    ] as [(String, ErrorPlace?)])
+    func anErrorHasThePlaceTheServerNames(message: String, place: ErrorPlace?) throws {
+        let payload = try JSONDecoder().decode(HranaErrorPayload.self, from: JSONEncoder().encode(["message": message]))
+        guard case .queryFailed(_, _, let fields) = LibSQLHTTPClient.mapHranaError(payload) else {
+            Issue.record("mapped otherwise")
+            return
+        }
+        #expect(fields?.place == place)
+    }
+
     @Test("STREAM_EXPIRED clears dead baton and surfaces inactivity message")
     func streamExpiredRecovery() async throws {
         let host = "expired-\(UUID().uuidString).test"

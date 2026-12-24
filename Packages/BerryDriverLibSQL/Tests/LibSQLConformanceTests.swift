@@ -26,6 +26,20 @@ struct LibSQLConformanceTests {
         }
     }
 
+    /// The offset is one into the statement as it was sent.
+    @Test func aMissingColumnHasItsPlace() async throws {
+        let conn = try await harness.makeConnection()
+        defer { Task { await conn.close() } }
+        let sql = "SELECT 'Hà Nội',\n nmae FROM sqlite_master"
+        let error = await #expect(throws: DriverError.self) { _ = try await harness.drain(conn.execute(sql)) }
+        guard case .queryFailed(let message, _, let fields)? = error else {
+            Issue.record("\(String(describing: error))")
+            return
+        }
+        let before = "SELECT 'Hà Nội',\n "
+        #expect(fields?.place == .utf8(before.utf8.count), "\(message)")
+    }
+
     @Test func typeRoundTrip() async throws {
         let table = "berry_types_\(String(UUID().uuidString.prefix(8)).lowercased())"
         let conn = try await harness.makeConnection()

@@ -198,7 +198,7 @@ final class SQLServerErrorBox: @unchecked Sendable {
 
     /// A message of the server. Above severity 10 it is an error
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-error-severities),
-    /// and from 20 on it ends the session. The server can finish its answer
+    /// and from 20 on it ends the session in most cases. The server can finish its answer
     /// first and close the connection after it, as SQL Server 2022 and 2025 do
     /// with error 596 for a `KILL` during a statement, so DB-Library finds out
     /// only with the next statement.

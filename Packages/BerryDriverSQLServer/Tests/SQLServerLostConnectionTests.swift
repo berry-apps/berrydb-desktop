@@ -260,7 +260,10 @@ struct SQLServerErrorBoxTests {
         let handle = OpaquePointer(bitPattern: 0x2000 + Int(number))!
         SQLServerErrorBox.shared.register(dbproc: handle)
         let text = strdup("Lock request time out period exceeded.")
-        defer { free(text) }
+        defer {
+            free(text)
+            SQLServerErrorBox.shared.forget(dbproc: handle)
+        }
         _ = sqlServerMessageHandler(handle, number, 1, 16, text, nil, nil, 1)
         let message = SQLServerErrorBox.shared.takeServerError(dbproc: handle)
         #expect(message?.number == number && message?.fields?.isStop == isStop)

@@ -321,8 +321,8 @@ struct ProcessKillTests {
         }
     }
 
-    /// The monitor's `statement_timeout` is the app's own.
-    @Test func aListPastTheAppsOwnLimitIsStopped() async throws {
+    /// The person stopped nothing, so the server's own words are shown.
+    @Test func aListPastALimitSaysSo() async throws {
         let fixture = await Self.fixture(lists: [])
         defer { Task { await fixture.pool.closeAll() } }
         var fields = ServerErrorFields()
@@ -330,7 +330,8 @@ struct ProcessKillTests {
         await fixture.script.failList(with: DriverError.queryFailed(message: "statement timeout", code: nil, fields: fields))
 
         let error = await #expect(throws: DriverError.self) { _ = try await fixture.monitor.listing(for: fixture.session) }
-        #expect(error?.isCancellation == true)
+        #expect(error?.isCancellation == false)
+        #expect(error?.localizedDescription.contains("statement timeout") == true)
     }
 
     /// `RecordedHistory` runs the work again when a suite of another target

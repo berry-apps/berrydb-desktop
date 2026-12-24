@@ -48,9 +48,11 @@ public enum ErrorPlace: Sendable, Equatable {
     /// The text from there on, cut when it is long.
     case rest(String, line: Int)
 
-    /// SQLite's three errors for a name that does not exist have no place.
+    /// SQLite's errors for a name that does not exist and that have no place.
+    /// "no such column" is left out: SQLite knows the place of a column the
+    /// text reads, so without one the column is mostly missing in a view.
     public init?(sqliteMessage message: String) {
-        for phrase in ["no such table: ", "no such column: ", " has no column named "] {
+        for phrase in ["no such table: ", " has no column named "] {
             guard let end = message.range(of: phrase)?.upperBound else { continue }
             // A name with a dot can be one in a trigger, which SQLite
             // qualifies itself.

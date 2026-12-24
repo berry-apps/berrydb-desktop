@@ -17,14 +17,16 @@ public struct QueryFailure: Sendable, Equatable {
     /// Without the passwords of `statement`, and without those in statements
     /// a function of the server ran for it, which any part can quote.
     package func masked(in statement: String, driver: DriverID?) -> QueryFailure {
-        func mask(_ text: String) -> String {
+        let parts = [\ServerErrorFields.detail, \.hint, \.context, \.internalQuery]
+        var statements = [statement]
+        for text in [message] + parts.compactMap({ fields?[keyPath: $0] }) {
             // In quotes a statement reads as one long name.
-            let statements = [statement, text, text.replacingOccurrences(of: "\"", with: " ")]
-            return SQLSecretRedactor.redact(message: text, of: statements, driver: driver)
+            statements += [text, text.replacingOccurrences(of: "\"", with: " ")]
         }
+        func mask(_ text: String) -> String { SQLSecretRedactor.redact(message: text, of: statements, driver: driver) }
         var masked = self
         masked.message = mask(message)
-        for field in [\ServerErrorFields.detail, \.hint, \.context, \.internalQuery] {
+        for field in parts {
             masked.fields?[keyPath: field] = fields?[keyPath: field].map(mask)
         }
         return masked
