@@ -55,6 +55,10 @@ public final class TransactionController {
     /// It can be called more than once for one transaction.
     @ObservationIgnored public var onRollback: (() -> Void)?
 
+    /// Called when a transaction that is the user's to end has opened, or has
+    /// changed while open.
+    @ObservationIgnored public var onOpen: (() -> Void)?
+
     private var sessionID: UUID?
     private var changes = 0
     @ObservationIgnored private var observation: SessionStateTracker.Observation?
@@ -84,6 +88,7 @@ public final class TransactionController {
     /// takes the failure away.
     private func transactionChanged() {
         changes += 1
+        if isActive { onOpen?() }
         if lastError != nil, isActive != wasActiveAtFailure { lastError = nil }
     }
 

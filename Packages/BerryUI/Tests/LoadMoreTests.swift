@@ -70,7 +70,7 @@ struct LoadMoreTests {
         let session = session(on: connection)
         let state = await openTable(on: session)
         state.filterClause = #""n" > 0"#
-        state.applyFilter(session: session)
+        state.reload(session: session)
         await state.buffer.waitUntilFinished()
         state.filterClause = #""other" = 1"#
         state.loadMore(session: session)

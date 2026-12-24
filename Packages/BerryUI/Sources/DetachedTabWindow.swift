@@ -57,6 +57,7 @@ public struct DetachedTabWindow: View {
                 catalog: viewModel.catalog,
                 transaction: viewModel.transaction,
                 planRouter: viewModel.planRouter,
+                confirmReread: { viewModel.confirmingReread(of: .editor(document), then: $0) },
                 onPersist: { viewModel.persistEditor(document) },
                 listedDatabase: viewModel.listedDatabase,
                 onDatabaseMayHaveChanged: { viewModel.refreshAfterDatabaseChange() },
@@ -76,6 +77,7 @@ public struct DetachedTabWindow: View {
                 session: viewModel.session,
                 isProduction: viewModel.isProductionSession,
                 onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) },
+                confirmReread: { viewModel.confirmingReread(of: .table(state), then: $0) },
                 reviewsWithShortcut: true
             )
             .openTransactionBanner(viewModel.transaction, session: viewModel.session)

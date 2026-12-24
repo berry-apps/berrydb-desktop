@@ -16,6 +16,9 @@ struct EditorTabView: View {
     var transaction: TransactionController?
     /// Chooses the connection an EXPLAIN runs on.
     var planRouter: PlanRouter?
+    /// Starts a run or a plan, whose results replace the ones shown, after a
+    /// question when changes are staged on those.
+    let confirmReread: (@escaping @MainActor () -> Void) -> Void
     /// Fires when this editor takes focus, so the workspace activates its split
  /// pane.
     var onFocus: (() -> Void)?
@@ -160,7 +163,7 @@ struct EditorTabView: View {
                 leading: {
                     if session?.capabilities.explain == true {
                         Button {
-                            if let session { document.explain(on: session, through: planRouter) }
+                            if let session { confirmReread { document.explain(on: session, through: planRouter) } }
                         } label: {
                             Label(L("Explain"), systemImage: "chart.bar.doc.horizontal")
                         }
@@ -786,6 +789,10 @@ struct EditorTabView: View {
     }
 
     private func run(_ mode: EditorDocument.RunMode) {
+        confirmReread { runNow(mode) }
+    }
+
+    private func runNow(_ mode: EditorDocument.RunMode) {
         guard let session else { return }
         // Driver connections have no pool (one physical connection per tab), so
         // a still-in-flight autocomplete warm-up (tableDetail introspection)

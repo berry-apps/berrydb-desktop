@@ -146,25 +146,16 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
         buffer.loadMore(on: session)
     }
 
- /// Column-header sort. Ignored while edits are pending — a reload
-    /// would silently drop them.
+    /// Column-header sort. Like every read, it drops the staged edits, so a
+    /// person is asked first (`WorkspaceViewModel.confirmingReread`).
     public func sort(by column: String, ascending: Bool, session: Session) {
-        guard pendingCount == 0 else { return }
         sortColumn = column
         sortAscending = ascending
         reload(session: session)
     }
 
- /// Applies the user's WHERE fragment; same guard as sorting.
-    public func applyFilter(session: Session) {
-        guard pendingCount == 0 else { return }
-        reload(session: session)
-    }
-
- /// Retargets the WHERE filter and reloads (FK jump). Skips when edits
-    /// are pending so they are never silently dropped.
+    /// Retargets the WHERE filter and reloads (FK jump).
     public func setFilterAndReload(_ clause: String, session: Session) {
-        guard pendingCount == 0 else { return }
         filterClause = clause
         sortColumn = nil
         reload(session: session)
@@ -207,18 +198,19 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     func transactionRolledBack(session: Session) {
         guard awaitsCommit || isApplying else { return }
         awaitsCommit = SessionStateTracker.shared.state(for: session.id).hasOpenTransaction
-        readAfterRollback(session: session)
+        readOnceNothingIsStaged(session: session)
     }
 
-    /// The session whose rollback the rows do not show yet: a read discards
-    /// staged edits, so it waits until they are saved or discarded.
+    /// The session whose rollback or import the rows do not show yet: a read
+    /// discards staged edits, so it waits until they are saved or discarded.
     private var readOwedOn: Session?
 
     private func payOwedRead() {
-        if let readOwedOn { readAfterRollback(session: readOwedOn) }
+        if let readOwedOn { readOnceNothingIsStaged(session: readOwedOn) }
     }
 
-    private func readAfterRollback(session: Session) {
+    /// Reads the rows again for a change that was not made in this tab.
+    func readOnceNothingIsStaged(session: Session) {
         guard pendingCount == 0, !isApplying else {
             readOwedOn = session
             return

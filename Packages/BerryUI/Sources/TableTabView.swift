@@ -12,6 +12,9 @@ struct TableTabView: View {
     let isProduction: Bool
  /// FK jump: open the referenced row in another table tab.
     var onOpenReference: ((ForeignKeyInfo, BerryValue) -> Void)?
+    /// Runs a read that replaces the rows, after a question when changes are
+    /// staged on them.
+    let confirmReread: (@escaping @MainActor () -> Void) -> Void
     /// The window has no menu item for the review shortcut, so the button of
     /// the pending-changes bar has it.
     var reviewsWithShortcut = false
@@ -84,10 +87,16 @@ struct TableTabView: View {
         }
     }
 
+    /// Reads the rows again with the filter as it is typed.
+    private func reload() {
+        guard let session else { return }
+        confirmReread { state.reload(session: session) }
+    }
+
     private var headerBar: some View {
         HStack(spacing: 4) {
             Button {
-                if let session { state.reload(session: session) }
+                reload()
             } label: {
                 Label(L("Reload"), systemImage: "arrow.clockwise")
             }
@@ -137,10 +146,8 @@ struct TableTabView: View {
                 TextField(L("filter…"), text: $state.filterClause)
                     .textFieldStyle(.plain)
                     .font(.system(size: 11, design: .monospaced))
-                    .disabled(state.pendingCount > 0)
-                    .onSubmit {
-                        if let session { state.applyFilter(session: session) }
-                    }
+                    .disabled(state.isApplying)
+                    .onSubmit { reload() }
             }
             .padding(.horizontal, 6)
             .frame(width: 220, height: 20)
@@ -155,7 +162,7 @@ struct TableTabView: View {
             .buttonStyle(IconButtonStyle(showsLabel: false))
             .help(L("Filter rows"))
             .accessibilityLabel(L("Filter rows"))
-            .disabled(state.buffer.columns.isEmpty || state.pendingCount > 0)
+            .disabled(state.buffer.columns.isEmpty || state.isApplying)
             .popover(isPresented: $showFilterBuilder, arrowEdge: .bottom) {
                 if let session {
                     FilterBuilderPopover(
@@ -163,7 +170,7 @@ struct TableTabView: View {
                         dialect: session.dialect
                     ) { clause in
                         state.filterClause = clause
-                        state.applyFilter(session: session)
+                        reload()
                     }
                 }
             }
@@ -203,8 +210,10 @@ struct TableTabView: View {
                 )
             },
             appendedRowCount: state.insertedRows.count,
+            sortedBy: state.loadedSort,
             onSort: { column, ascending in
-                if let session { state.sort(by: column, ascending: ascending, session: session) }
+                guard let session else { return }
+                confirmReread { state.sort(by: column, ascending: ascending, session: session) }
             },
             onViewCell: { row, column in
                 viewerTarget = CellTarget.from(

@@ -2550,7 +2550,8 @@ public struct WorkspaceView: View {
                 state: state,
                 session: viewModel.session,
                 isProduction: viewModel.isProductionSession,
-                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) }
+                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) },
+                confirmReread: { viewModel.confirmingReread(of: .table(state), then: $0) }
             )
             .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .editor(let document):
@@ -2562,6 +2563,7 @@ public struct WorkspaceView: View {
                 catalog: viewModel.catalog,
                 transaction: viewModel.transaction,
                 planRouter: viewModel.planRouter,
+                confirmReread: { viewModel.confirmingReread(of: .editor(document), then: $0) },
                 onFocus: { viewModel.focusedGroupID = groupID },
                 onPersist: { viewModel.persistEditor(document) },
                 onRefreshSchema: { viewModel.refreshSchema(harvestReason: .ownDDL) },

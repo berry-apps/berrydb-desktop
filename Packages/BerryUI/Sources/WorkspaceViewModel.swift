@@ -658,26 +658,31 @@ public final class WorkspaceViewModel {
         guard let session else { return {} }
         // What it refreshes is off the screen, over closed connections.
         transaction.onRollback = nil
+        let end: @Sendable () async -> Void = { [weak self, connectionManager] in
+            await self?.stopWork(on: session)
+            await connectionManager.close(session.id)
+        }
+        // By a BEGIN that was on its way, or a run that is approved later.
+        transaction.onOpen = { Task { await end() } }
         let wasOpen = transaction.isActive
         if wasOpen { stopWork(on: session) }
-        return { [weak self, transaction, connectionManager] in
+        return { [transaction] in
             // Closed without a ROLLBACK, which the server does then: a save
             // or an import in the transaction refuses it, and a statement of
             // a script that comes after it would be saved on its own. The
             // transaction can also have been opened since the window closed.
             let isOpen = await transaction.isActive
-            if wasOpen || isOpen {
-                await self?.stopWork(on: session)
-                await connectionManager.close(session.id)
-            }
-            SessionStateTracker.shared.forget(sessionID: session.id)
+            if wasOpen || isOpen { await end() }
+            // Forgotten while an import runs, its own transaction would count
+            // as the user's.
+            if session.gate.running == nil { SessionStateTracker.shared.forget(sessionID: session.id) }
         }
     }
 
     private func stopWork(on session: Session) {
         cancelRunningWork(on: session)
-        // Work that still waits must not start in between.
-        session.gate.endWaits()
+        // Neither what still waits nor what is approved later may start.
+        session.gate.close()
     }
 
     private func cancelRunningWork(on session: Session?) {
@@ -2666,7 +2671,7 @@ public final class WorkspaceViewModel {
             log(.success(result))
             // Reload the table tab if it's open so imported rows show up.
             if result.insertedRows > 0, case .table(let state)? = tabs.first(where: { $0.id == WorkspaceTab.tableID(of: object) }) {
-                state.reload(session: session)
+                state.readOnceNothingIsStaged(session: session)
             }
             return ImportOutcome(text: Self.importMessage(for: result), kind: result.failure == nil ? .done : .failed)
         } catch {
@@ -2970,9 +2975,9 @@ public final class WorkspaceViewModel {
         selectedObjectID = object.id
         if let index = tabs.firstIndex(where: { $0.id == tabID }) {
             if case .table(let state) = tabs[index] {
-                state.setFilterAndReload(clause, session: session)
+                activeTabID = tabID
+                confirmingReread(of: tabs[index]) { state.setFilterAndReload(clause, session: session) }
             }
-            activeTabID = tabID
             return
         }
         let state = TableTabState(object: object)
@@ -3234,12 +3239,14 @@ public final class WorkspaceViewModel {
         } else {
             mode = .all
         }
-        if !transaction.autoCommit {
-            Task {
-                await document.run(mode, on: session, within: transaction)
+        confirmingReread(of: .editor(document)) { [transaction] in
+            if !transaction.autoCommit {
+                Task {
+                    await document.run(mode, on: session, within: transaction)
+                }
+            } else {
+                document.run(mode, on: session)
             }
-        } else {
-            document.run(mode, on: session)
         }
     }
 

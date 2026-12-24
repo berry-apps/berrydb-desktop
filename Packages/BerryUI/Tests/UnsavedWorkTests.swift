@@ -420,6 +420,98 @@ struct UnsavedWorkQuestionTests {
         }
     }
 
+    /// Reload, sort, filter and a jump to the table all read its rows again.
+    @Test func readingRowsAgainAsksAboutStagedOnes() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            let session = try #require(workspace.session)
+            let table = try #require(workspace.objects.first { $0.name == "t" })
+            workspace.select(table)
+            guard case .table(let state) = workspace.activeTab else {
+                Issue.record("no table tab opened")
+                return
+            }
+            await state.buffer.waitUntilFinished()
+            let asked = listening(to: workspace)
+            workspace.confirmingReread(of: .table(state)) { state.reload(session: session) }
+            #expect(asked.works.isEmpty)
+            await state.buffer.waitUntilFinished()
+
+            state.pasteRows("2\tb")
+            let key = ForeignKeyInfo(column: "t_id", referencedTable: "t", referencedColumn: "id")
+            let rereads: [@MainActor () -> Void] = [
+                { workspace.confirmingReread(of: .table(state)) { state.reload(session: session) } },
+                { workspace.confirmingReread(of: .table(state)) { state.sort(by: "name", ascending: false, session: session) } },
+                { workspace.jumpToReference(key, value: .int(1), from: table) },
+            ]
+            for reread in rereads { reread() }
+            #expect(asked.works.map(\.items) == Array(repeating: [.rowChanges(count: 1, in: "t")], count: 3))
+            #expect(state.pendingCount == 1)
+            #expect(state.loadedSort == nil && state.filterClause.isEmpty)
+
+            await state.save(on: session)
+            try #require(state.pendingCount == 0)
+            rereads[0]()
+            #expect(asked.works.count == 3)
+            await state.buffer.waitUntilFinished()
+
+            state.pasteRows("3\tc")
+            asked.answer = .discard
+            rereads[1]()
+            #expect(state.pendingCount == 0)
+            #expect(state.loadedSort?.column == "name")
+        }
+    }
+
+    /// The rows an import added are shown once nothing is staged any more.
+    @Test func anImportKeepsTheRowsStagedInItsTable() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            let table = try #require(workspace.objects.first { $0.name == "t" })
+            workspace.select(table)
+            guard case .table(let state) = workspace.activeTab else {
+                Issue.record("no table tab opened")
+                return
+            }
+            try await until { await state.canInsert }
+            state.discard()
+            state.pasteRows("2\tb")
+            let outcome = await workspace.runImport(
+                records: [CSVParser.Record(line: 1, fields: ["1", "a"])], from: .init(name: "t.csv"), into: table,
+                mapping: [.init(csvIndex: 0, tableColumn: "id"), .init(csvIndex: 1, tableColumn: "name")],
+                batchSize: 100, presenter: nil
+            )
+            #expect(outcome.kind == .done)
+            #expect(state.pendingCount == 1)
+            state.discard()
+            await state.buffer.waitUntilFinished()
+            #expect(state.buffer.rows == [[.int(1), .text("a")]])
+        }
+    }
+
+    /// A new run replaces the results, and the rows staged in them. The text
+    /// stays, so it is not named.
+    @Test func runningAgainAsksAboutRowsStagedInAResult() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            let session = try #require(workspace.session)
+            let document = try fixture.newEditor(typing: "SELECT id, name FROM t")
+            let asked = listening(to: workspace)
+            workspace.runFocusedEditor()
+            try await until { let results = await document.results; return await !document.isRunning && !results.isEmpty }
+            let result = try #require(document.results.first)
+            await result.editing.resolve(sql: result.sql, buffer: result.buffer, objects: workspace.objects, catalog: workspace.catalog)
+            result.editing.pasteRows("2\tb")
+            try #require(result.editing.pendingCount == 1)
+            workspace.runFocusedEditor()
+            #expect(asked.works.map(\.items) == [[.rowChanges(count: 1, in: document.title)]])
+            #expect(document.results.first?.id == result.id)
+        }
+    }
+
     @Test func anOpenTransactionIsNamed() async throws {
         try await UnsavedWorkFixture.with { fixture in
             try await fixture.connect(try await fixture.profile("shop"))
@@ -524,6 +616,53 @@ struct UnsavedWorkQuestionTests {
         }
     }
 
+    /// The run of a second editor whose approval comes after the window has
+    /// closed. Stopping the first editor's statement makes SQLite undo the
+    /// transaction (https://www.sqlite.org/c3ref/interrupt.html), so the
+    /// second one's would be saved on its own.
+    @Test func closingTheWindowRefusesARunApprovedLater() async throws {
+        struct Late: WritePrompter {
+            let approval: AsyncStream<Void>
+            func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+                for await _ in approval {}
+                return .approved(typed: prompt.expectedTypedName)
+            }
+        }
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            let session = try #require(fixture.workspace.session)
+            #expect(await fixture.workspace.transaction.begin(session: session))
+            for try await _ in session.connection.execute("INSERT INTO t (name) VALUES ('first')") {}
+            let (approval, approve) = AsyncStream.makeStream(of: Void.self)
+            let document = try fixture.newEditor(typing: "DELETE FROM t; INSERT INTO t (name) VALUES ('second')")
+            document.run(.all, on: session, presenter: Late(approval: approval))
+            // The server ends the transaction before the teardown is done.
+            fixture.workspace.beforeClosingConnections = {
+                do { for try await _ in session.connection.execute("ROLLBACK") {} } catch { Issue.record(error) }
+                approve.finish()
+                while await document.isRunning { try? await Task.sleep(for: .milliseconds(5)) }
+            }
+            fixture.workspace.closeWorkspace()
+            await fixture.workspace.closingGraphWork?.value
+            #expect(try await fixture.names(in: shop).isEmpty)
+        }
+    }
+
+    /// Nobody is left to end it, and it holds its locks until the app quits.
+    @Test func aTransactionOpenedAfterTheWindowClosedEnds() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let shop = try await fixture.profile("shop")
+            try await fixture.connect(shop)
+            let session = try #require(fixture.workspace.session)
+            fixture.workspace.closeWorkspace()
+            await fixture.workspace.closingGraphWork?.value
+            #expect(await session.connection.ping())
+            #expect(await fixture.workspace.transaction.begin(session: session))
+            try await until { await !session.connection.ping() }
+        }
+    }
+
     /// With Auto-commit off, a run that was started just before opens one.
     @Test func aTransactionOpenedWhileTheWindowClosesEndsToo() async throws {
         try await UnsavedWorkFixture.with { fixture in
@@ -534,7 +673,8 @@ struct UnsavedWorkQuestionTests {
             fixture.workspace.beforeClosingConnections = {
                 #expect(await transaction.begin(session: session))
                 let insert = session.connection.execute("INSERT INTO t (name) VALUES ('a')")
-                do { for try await _ in insert {} } catch { Issue.record(error) }
+                // The connection can be closed as soon as the BEGIN is seen.
+                do { for try await _ in insert {} } catch DriverError.notConnected {} catch { Issue.record(error) }
             }
             fixture.workspace.closeWorkspace()
             await fixture.workspace.closingGraphWork?.value
@@ -785,8 +925,8 @@ struct UnsavedWorkQuestionTests {
             return try #require(Bundle(path: path))
         }
         let steps: [UnsavedWork.Step] = [
-            .closingTabs, .closingWindow, .disconnecting, .connecting, .reconnecting, .deletingConnection("x"), .quitting,
-            .resetting,
+            .closingTabs, .closingWindow, .disconnecting, .connecting, .reconnecting, .rereading, .deletingConnection("x"),
+            .quitting, .resetting,
         ]
         for step in steps {
             let titles = bundles.map { UnsavedWorkAlert.make(for: UnsavedWork(step: step, items: [.newTable]), bundle: $0).messageText }
