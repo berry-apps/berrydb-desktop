@@ -34,6 +34,7 @@ public struct ImportSQLOptions: Sendable, Equatable {
 
 public struct ImportSQLSheet: View {
     let session: Session
+    let running: RunningWorkList
     /// The transaction of the session, which an import in one transaction
     /// joins when it is open.
     var transaction: TransactionController?
@@ -41,7 +42,7 @@ public struct ImportSQLSheet: View {
     var onSuccess: (() -> Void)?
 
     @State private var selectedFileURL: URL?
-    @State private var options = ImportSQLOptions()
+    @State private var options: ImportSQLOptions
     @State private var isRunning = false
     @State private var executedCount = 0
     @State private var failureCount = 0
@@ -54,13 +55,15 @@ public struct ImportSQLSheet: View {
     /// found, instead of being shown and then silently ignored.
     @State private var cliClient: (executable: CLIExecutable, url: URL)?
 
-    public init(
-        session: Session, transaction: TransactionController? = nil, initialFileURL: URL? = nil,
-        onDismiss: @escaping () -> Void, onSuccess: (() -> Void)? = nil
+    init(
+        session: Session, running: RunningWorkList, transaction: TransactionController? = nil, initialFileURL: URL? = nil,
+        options: ImportSQLOptions = ImportSQLOptions(), onDismiss: @escaping () -> Void, onSuccess: (() -> Void)? = nil
     ) {
         self.session = session
+        self.running = running
         self.transaction = transaction
         self._selectedFileURL = State(initialValue: initialFileURL)
+        self._options = State(initialValue: options)
         self.onDismiss = onDismiss
         self.onSuccess = onSuccess
     }
@@ -139,6 +142,7 @@ public struct ImportSQLSheet: View {
         // A command-line client connects on its own, outside the transaction.
         .openTransactionBanner(options.useCLIIfAvailable && cliClient != nil ? nil : transaction, session: session)
         .connectionWaitBanner(session)
+        .quittingAsks(while: isRunning)
         .frame(width: 520, height: 400)
         .task {
             let driver = session.config.driver
@@ -269,6 +273,8 @@ public struct ImportSQLSheet: View {
         /// A failed statement ended the run, so the rest of the script did
         /// not run: `stopOnError` was on, or the transaction was lost.
         var stoppedOnError = false
+        /// See `SQLScriptRunner.Report.isAtomic`.
+        var isAtomic = false
 
         var succeeded: Bool { !stoppedOnError && errorMessage == nil }
 
@@ -278,6 +284,7 @@ public struct ImportSQLSheet: View {
             executed = report.succeeded
             failed = report.failed
             stoppedOnError = report.stoppedBy != nil
+            isAtomic = report.isAtomic
             errorMessage = message(for: report)
         }
 
@@ -501,7 +508,7 @@ public struct ImportSQLSheet: View {
         }
     }
 
-    private func startImport() {
+    func startImport() {
         guard let fileURL = selectedFileURL else { return }
         // Read once: the toggles stay editable while the import runs.
         let importOptions = options.resolved(for: session)
@@ -511,7 +518,8 @@ public struct ImportSQLSheet: View {
         executedCount = 0
         failureCount = 0
 
-        Task {
+        let file = fileURL.lastPathComponent
+        running.start(.runningImport(of: file, isUndone: importOptions.wrapInTransaction && session.undoesAll)) { work in
             if let inspection = try? DumpInspector.inspect(url: fileURL), inspection.format == .gzippedSQL {
                 await MainActor.run {
                     errorMessage = L("Gzip-compressed SQL files (.sql.gz) must be decompressed before importing.")
@@ -523,6 +531,7 @@ public struct ImportSQLSheet: View {
 
             if importOptions.useCLIIfAvailable, let (cliExe, exeURL) = cliClient,
                !BackupFileHeader.isUnsafeForClient(fileURL, of: session.config.driver) {
+                work.item = .runningClient(cliExe.binaryName, file: file)
                 await MainActor.run {
                     progressMessage = String(format: L("Importing via %@…"), cliExe.binaryName)
                 }
@@ -550,6 +559,7 @@ public struct ImportSQLSheet: View {
             }
 
             let result = await Self.importDirectly(from: fileURL, on: session, options: importOptions) { progress in
+                work.item = .runningImport(of: file, isUndone: progress.isAtomic && session.undoesAll)
                 executedCount = progress.executed
                 failureCount = progress.failed
                 errorMessage = progress.errorMessage

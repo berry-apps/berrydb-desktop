@@ -87,6 +87,21 @@ public final class EditorDocument: Identifiable {
     @ObservationIgnored private(set) var failedText: String?
     /// What is open in the results pane.
     var pane = ResultPaneState()
+    /// The statements of the run in progress, plans apart.
+    @ObservationIgnored private var running: (statements: [String], driver: DriverID)?
+    /// Whether the run in progress has a statement that changes something
+    /// beside the session. Read from the text on each call.
+    var isChangingData: Bool {
+        guard isRunning, let running else { return false }
+        return running.statements.contains { sql in
+            DangerGuard.classify(sql, driver: running.driver).contains {
+                switch $0.effect {
+                case .read, .statistics, .lockingRead, .sessionState, .transactionControl: false
+                default: true
+                }
+            }
+        }
+    }
     /// Whether what runs is a plan, which is usually made on another
     /// connection than the session's own.
     private(set) var isExplaining = false
@@ -461,10 +476,12 @@ public final class EditorDocument: Identifiable {
         guard !isRunning, !script.statements.isEmpty else { return }
 
         startRun()
+        running = (script.sql, session.config.driver)
 
         let stops = self.stops
         Task { [weak self] in
             guard let self else { return }
+            defer { self.running = nil }
 
             // One approval for the whole run, on every connection: a hundred
             // DELETEs ask once, and on production a batch asks once for the

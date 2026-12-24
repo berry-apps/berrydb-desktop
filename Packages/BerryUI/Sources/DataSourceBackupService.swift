@@ -216,6 +216,7 @@ enum DataSourceBackupService {
             var lineNumber = 0
             for try await line in fileURL.lines {
                 lineNumber += 1
+                try Task.checkCancellation()
                 if line.allSatisfy(\.isWhitespace) { continue }
                 do {
                     try await DataSourceWriteGate.insertBundleDocument(

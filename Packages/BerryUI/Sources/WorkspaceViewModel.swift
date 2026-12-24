@@ -640,9 +640,13 @@ public final class WorkspaceViewModel {
         guard !isClosed else { return }
         isClosed = true
         saveEditorTexts()
-        // The app quits with its last window, which would end the import
-        // without a word.
-        csvImport?.stop()
+        // The app quits with its last window, which would end the work in the
+        // middle. While a tab in a window of its own still uses the
+        // connection, only what the question named stops.
+        let isLast = detachedTabIDs.isEmpty
+        cancelRunningWork(on: session, in: isLast ? nil : tabsEnding(with: .closingWindow).filter {
+            unsavedItems(of: $0, before: .closingWindow).contains(where: \.isRunning)
+        })
         graphSession = nil
         statisticsRefresh?.cancel()
         statisticsRefresh = nil
@@ -652,8 +656,8 @@ public final class WorkspaceViewModel {
         storeMemory?.stop()
         // A tab in a window of its own goes on with the session, so quitting
         // still has to ask about it.
-        let end = detachedTabIDs.isEmpty ? endOfSession() : nil
-        if end != nil { Self.openWorkspaces.remove(self) }
+        let end = isLast ? endOfSession() : nil
+        if isLast { Self.openWorkspaces.remove(self) }
         let coordinator = harvestCoordinator
         let connections = metadataConnections
         let monitor = monitorConnections
@@ -661,8 +665,7 @@ public final class WorkspaceViewModel {
         let readOnly = readOnlyConnections
         let plans = planRouter
         let hold = beforeClosingConnections
-        let id = workspaceID
-        let teardown = Task.detached {
+        startTeardown {
             await coordinator?.cancelAll()
             await hold?()
             await connections.closeAll()
@@ -671,18 +674,16 @@ public final class WorkspaceViewModel {
             await readOnly.closeAll()
             await plans.closeAll()
             await end?()
-            await Self.teardownFinished(id)
         }
-        closingGraphWork = teardown
-        Self.closingWorkspaces[id] = teardown
     }
 
     /// Ends the open transaction, whose locks would otherwise stay until the
     /// app quits, and forgets what the tracker recorded of the connection.
-    /// Without one the session is left alone, and an import of a SQL file that
-    /// opened a transaction of its own can finish.
+    /// Without one the session is left alone. The caller has cancelled what
+    /// runs; the backups, restores and imports get the time to undo or remove
+    /// what they leave half done.
     private func endOfSession() -> @Sendable () async -> Void {
-        guard let session else { return {} }
+        guard let session else { return { [runningWork] in await runningWork.stopAndWait() } }
         // What it refreshes is off the screen, over closed connections.
         transaction.onRollback = nil
         let end: @Sendable () async -> Void = { [weak self, connectionManager] in
@@ -692,8 +693,10 @@ public final class WorkspaceViewModel {
         // By a BEGIN that was on its way, or a run that is approved later.
         transaction.onOpen = { Task { await end() } }
         let wasOpen = transaction.isActive
-        if wasOpen { stopWork(on: session) }
-        return { [transaction] in
+        // Neither what still waits nor what is approved later may start.
+        if wasOpen { session.gate.close() }
+        return { [transaction, runningWork] in
+            await runningWork.stopAndWait()
             // Closed without a ROLLBACK, which the server does then: a save
             // or an import in the transaction refuses it, and a statement of
             // a script that comes after it would be saved on its own. The
@@ -712,8 +715,12 @@ public final class WorkspaceViewModel {
         session.gate.close()
     }
 
-    private func cancelRunningWork(on session: Session?) {
-        for tab in tabs {
+    /// Stops all that runs for this workspace, or only what runs in `ending`.
+    /// The cancels are on their way to the server when this returns, and the
+    /// close of a connection waits for them.
+    private func cancelRunningWork(on session: Session?, in ending: [WorkspaceTab]? = nil) {
+        if ending == nil { runningWork.stop() }
+        for tab in ending ?? tabs {
             switch tab {
             case .table(let state): state.buffer.cancel()
             case .editor(let document): document.cancel(session: session)
@@ -722,6 +729,7 @@ public final class WorkspaceViewModel {
             case .qdrantQuery(let state): state.cancel()
             case .elasticsearchQuery(let state): state.cancel()
             case .diagram(let state): closeDiagram(state)
+            case .tool(.importCSV): csvImport?.stop()
             case .tool, .alterTable, .mermaidDiagram: break
             }
         }
@@ -732,15 +740,51 @@ public final class WorkspaceViewModel {
     /// the last window terminates the app, so the quit path awaits these too.
     private static var closingWorkspaces: [UUID: Task<Void, Never>] = [:]
 
+    /// Runs `body` after an earlier teardown of this workspace, whose window
+    /// and last tab in a window of its own close one after the other.
+    private func startTeardown(_ body: @escaping @Sendable () async -> Void) {
+        let id = UUID()
+        let teardown = Task.detached { [earlier = closingGraphWork] in
+            await earlier?.value
+            await body()
+            await Self.teardownFinished(id)
+        }
+        closingGraphWork = teardown
+        Self.closingWorkspaces[id] = teardown
+    }
+
     private static func teardownFinished(_ id: UUID) {
         closingWorkspaces[id] = nil
     }
 
-    /// Stops every open workspace's harvest passes and embedding drains and
-    /// closes their catalog connections, for app termination.
-    public static func closeAllMetadataConnections() async {
+    /// For app termination: stops the work of every workspace, closes the
+    /// connections and runs `other` alongside. Returns after three seconds at
+    /// the latest and leaves what is not done by then, since a close can wait
+    /// for a server that does not answer, or for a statement that cannot be
+    /// stopped.
+    public static func shutDown(alongside other: @escaping @Sendable () async -> Void) async {
+        await shutDown(openWorkspaces.allObjects, in: .shared, within: .seconds(3), alongside: other)
+    }
+
+    static func shutDown(
+        _ workspaces: [WorkspaceViewModel], in manager: ConnectionManager, within limit: Duration,
+        alongside other: @escaping @Sendable () async -> Void = {}
+    ) async {
+        _ = await boundedAnswer(within: limit) {
+            async let sessions: Void = Self.stopWorkAndCloseSessions(of: workspaces, in: manager)
+            async let catalogs: Void = Self.closeMetadataConnections(of: workspaces)
+            async let readOnly: Void = Self.closeReadOnlyConnections(of: workspaces)
+            async let others: Void = other()
+            _ = await (sessions, catalogs, readOnly, others)
+        }
+    }
+
+    /// Stops the harvest passes and embedding drains of `workspaces` and
+    /// closes their catalog connections, once the teardowns of closed ones,
+    /// which close theirs, are done.
+    static func closeMetadataConnections(of workspaces: [WorkspaceViewModel]) async {
         for teardown in Array(closingWorkspaces.values) { await teardown.value }
-        for workspace in openWorkspaces.allObjects {
+        for workspace in workspaces {
             workspace.statisticsRefresh?.cancel()
             workspace.embeddingDrains.cancelAll()
             await workspace.harvestCoordinator?.cancelAll()
@@ -750,11 +794,22 @@ public final class WorkspaceViewModel {
         }
     }
 
-    /// Closes every open workspace's read-only and plan connections, for app
-    /// termination. A closed workspace closes its own in its teardown, which
-    /// `closeAllMetadataConnections()` waits for.
-    public static func closeAllReadOnlyConnections() async {
-        for workspace in openWorkspaces.allObjects {
+    /// The backups, restores and imports get the time to undo or remove what
+    /// they leave half done, two seconds for all of them together. A closed
+    /// workspace has stopped its own.
+    static func stopWorkAndCloseSessions(of workspaces: [WorkspaceViewModel], in manager: ConnectionManager) async {
+        for workspace in workspaces { workspace.cancelRunningWork(on: workspace.session) }
+        let end = ContinuousClock.now + .seconds(2)
+        for workspace in workspaces {
+            await workspace.runningWork.stopAndWait(atMost: ContinuousClock.now.duration(to: end))
+        }
+        await manager.closeAll()
+    }
+
+    /// The read-only and plan connections. A closed workspace closes its own
+    /// in its teardown, which `closeMetadataConnections(of:)` waits for.
+    private static func closeReadOnlyConnections(of workspaces: [WorkspaceViewModel]) async {
+        for workspace in workspaces {
             await workspace.readOnlyConnections.closeAll()
             await workspace.planRouter.closeAll()
         }
@@ -1396,6 +1451,7 @@ public final class WorkspaceViewModel {
         forgetTunnel()
         var opened: Session?
         do {
+            cancelRunningWork(on: session)
             if let old = session {
                 stopGraphWork(sessionID: old.id, profileID: activeProfileID)
                 await closeConnection(of: old.id)
@@ -1816,6 +1872,7 @@ public final class WorkspaceViewModel {
     public func disconnect() {
         // Access to the files stays open until the closes below finish.
         let tokens = fileAccessTokens
+        cancelRunningWork(on: session)
         if let old = session {
             stopGraphWork(sessionID: old.id, profileID: activeProfileID)
             // An open manual transaction is rolled back before the socket
@@ -1854,7 +1911,6 @@ public final class WorkspaceViewModel {
         objects = []
         listedDatabase = nil
         collections = []
-        cancelRunningWork(on: session)
         dropTabs()
         activeProfileID = nil
         selectedObjectID = nil
@@ -2034,6 +2090,27 @@ public final class WorkspaceViewModel {
         guard activeProfileID == profileID else { return }
         await publishGraphChange(profileID: profileID)
         await harvestGraphNow()
+    }
+
+    /// Before a connection of another family opens.
+    private func closeOpenConnection() async {
+        cancelRunningWork(on: session)
+        if let old = session {
+            stopGraphWork(sessionID: old.id, profileID: activeProfileID)
+            await closeConnection(of: old.id)
+        }
+        if let old = dataSourceSession {
+            await old.connection.close()
+            await old.tunnel?.close()
+        }
+        if let old = keyValueSession {
+            await old.connection.close()
+            await old.tunnel?.close()
+        }
+        session = nil
+        dataSourceSession = nil
+        keyValueSession = nil
+        dropTabs()
     }
 
     /// Closes a session's own connection, then drops what the tracker recorded
@@ -2666,6 +2743,9 @@ public final class WorkspaceViewModel {
         return controller
     }
 
+    /// The backups, restores and SQL imports that run now.
+    let runningWork = RunningWorkList()
+
     /// The import being set up or running in the Import CSV tab, while that
     /// tab is open.
     private(set) var csvImport: ImportCSVModel?
@@ -3130,8 +3210,8 @@ public final class WorkspaceViewModel {
         }
         if isClosed, detachedTabIDs.isEmpty {
             Self.openWorkspaces.remove(self)
-            let end = endOfSession()
-            Task { await end() }
+            cancelRunningWork(on: session)
+            startTeardown(endOfSession())
         }
     }
 
@@ -3340,7 +3420,6 @@ public final class WorkspaceViewModel {
         layoutRows = []
         focusedGroupID = ""
         newTableDraft = nil
-        csvImport?.stop()
         csvImport = nil
     }
 
@@ -4348,22 +4427,7 @@ public final class WorkspaceViewModel {
         defer { isConnecting = false }
         forgetTunnel()
 
-        if let old = session {
-            stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-            await closeConnection(of: old.id)
-        }
-        if let old = dataSourceSession {
-            await old.connection.close()
-            await old.tunnel?.close()
-        }
-        if let old = keyValueSession {
-            await old.connection.close()
-            await old.tunnel?.close()
-        }
-        session = nil
-        dataSourceSession = nil
-        keyValueSession = nil
-        dropTabs()
+        await closeOpenConnection()
         activeProfileID = nil
         catalog = nil
         objects = []
@@ -4454,22 +4518,7 @@ public final class WorkspaceViewModel {
         defer { isConnecting = false }
         forgetTunnel()
 
-        if let old = session {
-            stopGraphWork(sessionID: old.id, profileID: activeProfileID)
-            await closeConnection(of: old.id)
-        }
-        if let old = dataSourceSession {
-            await old.connection.close()
-            await old.tunnel?.close()
-        }
-        if let old = keyValueSession {
-            await old.connection.close()
-            await old.tunnel?.close()
-        }
-        session = nil
-        dataSourceSession = nil
-        keyValueSession = nil
-        dropTabs()
+        await closeOpenConnection()
         activeProfileID = nil
         catalog = nil
         objects = []

@@ -873,7 +873,7 @@ struct WorkspaceGraphTests {
         vm.beforeClosingConnections = { await hold.wait() }
         vm.closeWorkspace()
         let quit = Task { @MainActor in
-            await WorkspaceViewModel.closeAllMetadataConnections()
+            await WorkspaceViewModel.closeMetadataConnections(of: WorkspaceViewModel.openWorkspaces.allObjects)
             await hold.markQuitReturned()
         }
         try await Task.sleep(for: .milliseconds(200))

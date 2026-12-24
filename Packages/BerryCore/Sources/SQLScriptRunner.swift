@@ -59,7 +59,8 @@ public enum SQLScriptRunner {
         public var readError: (any Error)?
         /// The transaction around the run could not be opened or ended.
         public var transactionError: (any Error)?
-        /// Whether the statements were saved or undone together.
+        /// Whether the statements were saved or undone together. During the
+        /// run, whether stopping it would undo the ones so far.
         public var isAtomic = false
         /// How many of those that succeeded are still applied; nil when that
         /// cannot be told, as after a lost connection.
@@ -81,8 +82,8 @@ public enum SQLScriptRunner {
     }
 
     /// Runs the file at `url`. `onProgress` gets the report so far every 50
-    /// statements, after each failure, and once the file has run, before the
-    /// transaction ends.
+    /// statements, after each failure, when `isAtomic` changes, and once the
+    /// file has run, before the transaction ends.
     ///
     /// Throws when nothing was run: `BackupFileError` for a backup that is not
     /// complete or not for this engine, `OpenTransactionRefusal`, and
@@ -129,7 +130,11 @@ public enum SQLScriptRunner {
                                 settings.didRun(statement.sql)
                                 report.succeeded += 1
                                 report.bytesRun = statement.byteOffset + statement.sql.utf8.count
-                                if report.succeeded % 50 == 0 { onProgress(report) }
+                                let isAtomic = await runner.isAtomic
+                                if report.succeeded % 50 == 0 || isAtomic != report.isAtomic {
+                                    report.isAtomic = isAtomic
+                                    onProgress(report)
+                                }
                             }
                         } catch {
                             let failure = Failure(line: statement.lineNumber, error: error)

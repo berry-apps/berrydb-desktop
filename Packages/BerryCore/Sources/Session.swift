@@ -322,18 +322,23 @@ public actor ConnectionManager {
 
     public func close(_ sessionID: UUID) async {
         guard let session = sessions.removeValue(forKey: sessionID) else { return }
+        await Self.close(session)
+    }
+
+    /// All at once, so that a server that does not answer holds back no other
+    /// connection.
+    public func closeAll() async {
+        let open = sessions.values
+        sessions = [:]
+        await withTaskGroup(of: Void.self) { group in
+            for session in open { group.addTask { await Self.close(session) } }
+        }
+    }
+
+    private static func close(_ session: Session) async {
         session.gate.close()
         await session.connection.close()
         await session.tunnel?.close()
-    }
-
-    public func closeAll() async {
-        for session in sessions.values {
-            session.gate.close()
-            await session.connection.close()
-            await session.tunnel?.close()
-        }
-        sessions.removeAll()
     }
 
     /// SSH first, then swap the endpoint to the tunnel's local port

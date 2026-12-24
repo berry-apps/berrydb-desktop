@@ -130,6 +130,18 @@ final class PostgresCancelBox: @unchecked Sendable {
         for continuation in ready { continuation.resume() }
         return value
     }
+
+    /// Returns once no cancel is on its way, or `limit` has passed.
+    func cancelsSettled(within limit: Duration) async {
+        guard lock.withLock({ !cancelling.isEmpty }) else { return }
+        // A task of its own, so that a cancelled caller waits as well.
+        await Task {
+            let deadline = ContinuousClock.now + limit
+            while lock.withLock({ !cancelling.isEmpty }), ContinuousClock.now < deadline {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+        }.value
+    }
 }
 
 /// A parameter sent as text with no type (OID 0), which the server reads as
@@ -863,9 +875,20 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         }
     }
 
+    /// How long a close waits for the cancels on their way, as the MySQL
+    /// driver does.
+    private static let closeWaitsForCancel = Duration.seconds(5)
+
+    /// The server runs a statement on after its connection has closed: it
+    /// notices only when it has something to send
+    /// (https://www.postgresql.org/docs/current/runtime-config-connection.html#GUC-CLIENT-CONNECTION-CHECK-INTERVAL).
+    /// So a cancel that was asked for has to arrive first; once the app has
+    /// ended, or the tunnel the cancel goes through is closed, it no longer
+    /// can.
     public func close() async {
         guard !isClosed else { return }
         isClosed = true
+        await cancelBox.cancelsSettled(within: Self.closeWaitsForCancel)
         cancelBox.markClosed()
         try? await connection.close()
     }

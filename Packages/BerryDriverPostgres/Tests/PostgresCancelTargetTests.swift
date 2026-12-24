@@ -5,6 +5,30 @@ import Testing
 
 @testable import BerryDriverPostgres
 
+/// A close ends the app or the tunnel that a cancel goes through.
+@Suite("Postgres cancel before a close")
+struct PostgresCancelBeforeCloseTests {
+    @Test func theCloseWaitsUntilTheServerHasTheCancel() async {
+        let box = PostgresCancelBox(config: ConnectionConfig(driver: .postgres, name: "box"))
+        box.backendPID = 1
+        #expect(box.startCancel() == nil)
+        await box.cancelsSettled(within: hangLimit)
+
+        let running = await box.started("SELECT 1")
+        #expect(box.startCancel()?.statements == [running])
+        await box.ended(running)
+        // Nothing answers it.
+        let started = ContinuousClock.now
+        await box.cancelsSettled(within: .milliseconds(200))
+        #expect(ContinuousClock.now - started >= .milliseconds(200))
+
+        box.cancelFinished(for: [running])
+        let answered = ContinuousClock.now
+        await box.cancelsSettled(within: hangLimit)
+        #expect(ContinuousClock.now - answered < hangLimit)
+    }
+}
+
 /// Behind a pooler in transaction mode a statement outside a transaction can
 /// run on any server backend, and the backend a connection read at connect
 /// can by then be running another client's statement

@@ -188,6 +188,7 @@ Process monitor on SQL Server
 Qdrant driver conformance
 Qdrant family smoke
 Query plans on servers with EXPLAIN
+Quitting during a statement
 Redis driver conformance
 RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres

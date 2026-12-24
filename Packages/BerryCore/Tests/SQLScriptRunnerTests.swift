@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverMySQL
 import BerryDriverPostgres
 import BerryDriverSQLServer
 import BerryDriverSQLite
@@ -135,6 +136,30 @@ struct SQLScriptRunnerTests {
             #expect(seen.map(\.succeeded) == [50, 100, 150, 200, 200])
             #expect(seen.last?.bytesRun == script.utf8.count - 2)
         }
+    }
+
+    /// MySQL commits at a schema change, and what ran by then stays when the
+    /// run is stopped.
+    @Test func progressTellsWhenTheTransactionNoLongerHoldsTheFile() async throws {
+        let gone = DriverError.queryFailed(message: "SAVEPOINT berrydb_stmt does not exist", code: 1305)
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .noTransactionIsOpen(.mysql), .fails("RELEASE SAVEPOINT", with: gone),
+        ])
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .mysql, name: "recorded"),
+            connection: connection, capabilities: Capabilities(transactions: true), dialect: MySQLDialect(),
+            driverDisplayName: "Recorded", tunnel: nil, recordHistory: false
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-run-\(UUID().uuidString).sql")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data("INSERT INTO a VALUES (1);\nCREATE TABLE b (id int);\nINSERT INTO b VALUES (1);\n".utf8).write(to: file)
+        var seen: [SQLScriptRunner.Report] = []
+
+        _ = try await SQLScriptRunner.run(file, on: session, options: .init(wrapInTransaction: true)) { seen.append($0) }
+
+        #expect(seen.map(\.succeeded) == [1, 2, 3])
+        #expect(seen.map(\.isAtomic) == [true, false, false])
     }
 
     @Test func aScriptWithItsOwnTransactionIsRecognized() async throws {
