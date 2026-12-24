@@ -27,9 +27,6 @@ struct SQLEditorTextView: NSViewRepresentable {
  /// Completion source: (script, utf16Cursor) → popup rows, already
     /// ranked and dialect-quoted by the caller.
     var completionItems: ((String, Int) -> [CompletionItem])?
- /// Called when this editor takes keyboard focus so the
-    /// workspace can activate its split pane.
-    var onFocus: (() -> Void)?
  /// One-shot: when true, this editor grabs keyboard focus so a
     /// freshly split/opened pane gets the caret. `onDidFocus` clears it.
     var pendingFocus = false
@@ -106,7 +103,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         coordinator.popup.hide()
     }
 
-    /// Point the text view's run/focus callbacks at the CURRENT representable, so
+    /// Point the text view's run callbacks at the CURRENT representable, so
  /// they never keep a stale `session`/`document` from the first render.
     private func wireCallbacks(_ textView: RunnableTextView) {
         textView.onRunCurrent = { [weak textView] in
@@ -115,7 +112,6 @@ struct SQLEditorTextView: NSViewRepresentable {
             onRunCurrent(selection.length > 0 ? selection : nil)
         }
         textView.onRunAll = onRunAll
-        textView.onBecomeFirstResponder = onFocus
     }
 
     /// Move keyboard focus to this editor when a new pane/tab requested it
@@ -362,20 +358,6 @@ final class RunnableTextView: NSTextView {
     weak var completionPopup: CompletionPopupController?
     /// ⌃Space — show the popup regardless of the typed-length threshold.
     var onManualComplete: (() -> Void)?
-    /// Fires when this editor takes keyboard focus, so the workspace can mark its
-    /// pane active — clicking/typing into a split pane must make it the focused
- /// one, which a SwiftUI tap gesture can't see through the
-    /// AppKit text view.
-    var onBecomeFirstResponder: (() -> Void)?
-
-    override func becomeFirstResponder() -> Bool {
-        let became = super.becomeFirstResponder()
-        if became {
-            // Defer so we don't mutate observable state mid responder-change.
-            DispatchQueue.main.async { [weak self] in self?.onBecomeFirstResponder?() }
-        }
-        return became
-    }
 
     override func resignFirstResponder() -> Bool {
         completionPopup?.hide()

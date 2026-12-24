@@ -16,9 +16,6 @@ struct EditorTabView: View {
     var transaction: TransactionController?
     /// Chooses the connection an EXPLAIN runs on.
     var planRouter: PlanRouter?
-    /// Fires when this editor takes focus, so the workspace activates its split
- /// pane.
-    var onFocus: (() -> Void)?
  /// Debounced session persistence — wired to the view model.
     var onPersist: (() -> Void)?
     var onRefreshSchema: (() -> Void)?
@@ -246,7 +243,6 @@ struct EditorTabView: View {
                         )
                     }
                 },
-                onFocus: onFocus,
                 pendingFocus: document.pendingFocus,
                 pendingSelection: document.pendingSelection,
                 onDidFocus: { document.pendingFocus = false }

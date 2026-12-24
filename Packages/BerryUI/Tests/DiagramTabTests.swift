@@ -278,40 +278,6 @@ struct DiagramTabTests {
         state.cancel()
     }
 
-    /// A table in the next pane has a button with the same keys.
-    @Test func commandRGoesToTheFocusedPane() async throws {
-        let state = try await state(Server.shop(), of: "orders", on: .withUniqueName())
-        let before = try #require(state.reading)
-        let panes = TwoPanes()
-        let host = NSHostingView(rootView: TwoPanesView(panes: panes, state: state))
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 460), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        defer { window.contentView = nil }
-        host.layoutSubtreeIfNeeded()
-        // The canvas takes the keyboard, and its pane the focus.
-        try await wait { panes.isDiagramFocused }
-        #expect(window.firstResponder is DiagramCanvasView)
-        host.layoutSubtreeIfNeeded()
-
-        let event = try #require(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber, context: nil,
-            characters: "r", charactersIgnoringModifiers: "r", isARepeat: false, keyCode: 15
-        ))
-        #expect(window.performKeyEquivalent(with: event))
-        try await wait { state.reading != before }
-        #expect(panes.reloadCount == 0)
-
-        let reloaded = state.reading
-        panes.isDiagramFocused = false
-        host.layoutSubtreeIfNeeded()
-        #expect(window.performKeyEquivalent(with: event))
-        try await wait { panes.reloadCount == 1 }
-        #expect(!state.isReading)
-        #expect(state.reading == reloaded)
-        state.cancel()
-    }
-
     // MARK: Commands
 
     /// What a person does in the first minute, with the real driver.
@@ -525,29 +491,6 @@ private struct PaneView: View {
 
     var body: some View {
         DiagramTabView(state: pane.front, isProduction: false, isConnectionLost: false, onOpen: { _ in })
-    }
-}
-
-@MainActor
-@Observable
-private final class TwoPanes {
-    var isDiagramFocused = false
-    var reloadCount = 0
-}
-
-private struct TwoPanesView: View {
-    let panes: TwoPanes
-    let state: DiagramTabState
-
-    var body: some View {
-        HStack {
-            ReloadButton { panes.reloadCount += 1 }
-                .environment(\.isInFocusedPane, !panes.isDiagramFocused)
-            DiagramTabView(
-                state: state, isProduction: false, isConnectionLost: false, onFocus: { panes.isDiagramFocused = true }, onOpen: { _ in }
-            )
-            .environment(\.isInFocusedPane, panes.isDiagramFocused)
-        }
     }
 }
 

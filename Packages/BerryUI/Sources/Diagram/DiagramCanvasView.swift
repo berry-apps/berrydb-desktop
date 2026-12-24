@@ -6,7 +6,6 @@ import SwiftUI
 struct DiagramCanvas: NSViewRepresentable {
     let state: DiagramTabState
     let controls: DiagramZoomControls
-    let onFocus: () -> Void
     let onOpen: (DiagramNodeID) -> Void
 
     func makeNSView(context: Context) -> DiagramScrollView {
@@ -20,7 +19,6 @@ struct DiagramCanvas: NSViewRepresentable {
     func updateNSView(_ view: DiagramScrollView, context: Context) {
         let state = state
         view.canvas.onOpen = onOpen
-        view.canvas.onFocus = onFocus
         view.canvas.onCopy = state.canCopy ? { state.copyPicture() } : nil
         view.canvas.setAccessibilityLabel(state.summary)
         view.onViewport = { [controls] viewport, zoom in
@@ -285,7 +283,6 @@ private final class CenteringClipView: NSClipView {
 final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     fileprivate(set) var drawing: DiagramDrawing? { didSet { needsDisplay = true } }
     var onOpen: (DiagramNodeID) -> Void = { _ in }
-    var onFocus: () -> Void = {}
     /// Nil while there is no finished diagram to copy.
     var onCopy: (() -> Void)?
 
@@ -332,11 +329,6 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     // MARK: Focus and keys
 
     override var acceptsFirstResponder: Bool { true }
-
-    override func becomeFirstResponder() -> Bool {
-        onFocus()
-        return super.becomeFirstResponder()
-    }
 
     /// Takes the keyboard as soon as there is a window, so that ⌘C copies
     /// without a click first.
