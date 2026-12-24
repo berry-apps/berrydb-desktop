@@ -41,10 +41,14 @@ private final class PaneHost {
         (view as? NumberedEditorView) ?? view.subviews.lazy.compactMap(editor).first
     }
 
-    /// Waits until the editor holds the text of `document`.
+    /// Waits until the editor shows `document`. Its text alone does not say
+    /// so: two tabs can have the same.
     func show(_ document: EditorDocument) async throws {
         shown.document = document
-        try await wait { self.editor.textView.string == document.text }
+        try await wait {
+            (self.editor.textView.delegate as? SQLEditorTextView.Coordinator)?.documentID == document.id
+                && self.editor.textView.string == document.text
+        }
         // What a switch sets off wrongly comes right after it.
         try await Task.sleep(nanoseconds: 100_000_000)
         window.layoutIfNeeded()

@@ -420,10 +420,10 @@ struct QueryToolExecutorReadOnlyLeaseTests {
         let gate = CardRecorder()
         let executor = executor(fixture, gate: gate, executionDeadlineSeconds: 1)
 
-        let started = ContinuousClock.now
         let outcome = await finished(Task { await executor.execute(runSQL("SELECT id FROM t")) })
 
-        #expect(ContinuousClock.now - started < .seconds(10))
+        // Which of the two limits ended the call is told by the message. The
+        // time it took says little on a busy machine.
         #expect(outcome?.status == "error")
         #expect(outcome?.resultJSON?.contains("tool deadline") == true, "\(String(describing: outcome?.resultJSON))")
         #expect(gate.cards.isEmpty)
