@@ -254,6 +254,18 @@ struct SQLServerErrorBoxTests {
         #expect(sqlServerPlace(of: number, in: message, line: 0) == nil)
     }
 
+    /// A wait for a lock that ran out is a limit of the server; a deadlock is not.
+    @Test(arguments: [(1222, true), (1205, false)] as [(Int32, Bool)])
+    func aLockWaitThatRanOutIsAStop(number: Int32, isStop: Bool) {
+        let handle = OpaquePointer(bitPattern: 0x2000 + Int(number))!
+        SQLServerErrorBox.shared.register(dbproc: handle)
+        let text = strdup("Lock request time out period exceeded.")
+        defer { free(text) }
+        _ = sqlServerMessageHandler(handle, number, 1, 16, text, nil, nil, 1)
+        let message = SQLServerErrorBox.shared.takeServerError(dbproc: handle)
+        #expect(message?.number == number && message?.fields?.isStop == isStop)
+    }
+
     @Test func aNoticeOfTheServerDoesNotHideAnError() {
         box.register(dbproc: handle)
         server("notice", severity: 10, on: handle)

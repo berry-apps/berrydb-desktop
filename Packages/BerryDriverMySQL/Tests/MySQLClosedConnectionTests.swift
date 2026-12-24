@@ -71,6 +71,17 @@ struct MySQLClosedConnectionTests {
         #expect(message.contains("Query execution was interrupted"))
     }
 
+    /// A wait for a lock that ran out is a limit of the server; a deadlock is not.
+    @Test(arguments: [(1205, true), (1213, false)] as [(UInt16, Bool)])
+    func aLockWaitThatRanOutIsAStop(number: UInt16, isStop: Bool) throws {
+        var payload = ByteBuffer(bytes: [0xFF])
+        payload.writeInteger(number, endianness: .little)
+        payload.writeString("#HY000Try restarting transaction")
+        var packet = MySQLPacket(payload: payload)
+        let error = MySQLError.server(try .decode(from: &packet, capabilities: .clientDefault))
+        #expect(MySQLDriverConnection.mapError(error).isStopByServer == isStop)
+    }
+
     /// MySQLNIO has kinds of its own for two errors and drops their numbers.
     @Test(arguments: [
         (MySQLError.duplicateEntry("Duplicate entry '7' for key 'PRIMARY'"), 1062, "23000", nil),
