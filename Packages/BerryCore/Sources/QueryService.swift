@@ -141,7 +141,8 @@ public enum QueryService {
                 }
 
                 if danger != .safe, let confirmer = dangerConfirmer {
-                    guard await confirmer.confirm(danger, sql: sql) else {
+                    // The run can be stopped while the question is open.
+                    guard await confirmer.confirm(danger, sql: sql), !Task.isCancelled else {
                         report(.cancelled)
                         continuation.finish(throwing: DriverError.cancelled)
                         return

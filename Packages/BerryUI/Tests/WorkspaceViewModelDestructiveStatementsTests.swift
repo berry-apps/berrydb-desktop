@@ -1,6 +1,7 @@
 import BerryCore
 import BerryDriverKit
 import BerryDriverSQLite
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -137,6 +138,33 @@ struct WorkspaceViewModelDestructiveStatementsTests {
         let error = await DestructiveStatementRunner.run(["DROP TABLE never_existed;"], on: session)
 
         #expect(error != nil)
+    }
+
+    private struct StoppingConfirmer: DangerConfirmer {
+        let document: EditorDocument
+        func confirm(_ level: DangerLevel, sql: String) async -> Bool {
+            await document.cancel(session: nil)
+            return true
+        }
+    }
+
+    /// One confirmation for the run, or one for each statement on production.
+    @MainActor
+    @Test(arguments: [false, true])
+    func nothingRunsAfterAStopDuringTheConfirmation(onProduction: Bool) async throws {
+        let previous = QueryService.dangerConfirmer
+        let previousConfirms = QueryService.confirmsDataDeletion
+        let document = EditorDocument(title: "Write", text: "DELETE FROM t; DELETE FROM u")
+        QueryService.dangerConfirmer = StoppingConfirmer(document: document)
+        QueryService.confirmsDataDeletion = true
+        defer {
+            QueryService.dangerConfirmer = previous
+            QueryService.confirmsDataDeletion = previousConfirms
+        }
+        let connection = RecordedConnection(matching: .contains)
+        document.run(.all, on: EditorStopTests.session(on: connection, isProduction: onProduction))
+        try await EditorStopTests.finished(document)
+        #expect(connection.statements == [])
     }
 
     private func drain(_ sql: String, on session: Session) async throws -> [[BerryValue]] {

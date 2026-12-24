@@ -759,11 +759,8 @@ struct EditorTabView: View {
             guard !isBeginningTransaction, !document.isRunning else { return }
             isBeginningTransaction = true
             Task {
-                let began = await transaction.beginIfNeeded(session: session)
+                await document.run(mode, on: session, within: transaction, onCompleted: handleCompletion)
                 isBeginningTransaction = false
-                if began {
-                    document.run(mode, on: session, onCompleted: handleCompletion)
-                }
             }
         } else {
             document.run(mode, on: session, onCompleted: handleCompletion)

@@ -73,6 +73,11 @@ public final class EditorDocument: Identifiable {
     /// tables referenced in the document. Keyed by TableRef to prevent cross-schema collisions.
     public var tableDetails: [TableRef: TableDetail] = [:]
 
+    /// How often `cancel` was called. A run compares it with the count at its
+    /// own start before each thing it sends: between two statements there is
+    /// no result left that `cancel` could end.
+    @ObservationIgnored private var stops = 0
+
     public var initialText: String
     public var isDirty: Bool { text != initialText }
 
@@ -105,6 +110,17 @@ public final class EditorDocument: Identifiable {
         runStatements(statements(for: mode), on: session, autoLimit: autoLimit, onCompleted: onCompleted)
     }
 
+    /// Opens the manual transaction first when one is needed. A Stop meanwhile
+    /// leaves the statements unsent.
+    func run(
+        _ mode: RunMode, on session: Session, within transaction: TransactionController,
+        onCompleted: (() -> Void)? = nil
+    ) async {
+        let stops = self.stops
+        guard await transaction.beginIfNeeded(session: session), stops == self.stops else { return }
+        run(mode, on: session, onCompleted: onCompleted)
+    }
+
     /// EXPLAIN for the statement at the cursor; plan rows land in a normal
     /// result tab. Does nothing on a session whose driver has no EXPLAIN,
     /// whatever the caller checked: the dialect's prefix there is not a plan
@@ -123,6 +139,7 @@ public final class EditorDocument: Identifiable {
         results = []
         selectedResultID = nil
 
+        let stops = self.stops
         Task { [weak self] in
             guard let self else { return }
 
@@ -151,6 +168,7 @@ public final class EditorDocument: Identifiable {
             }
 
             for statement in statements {
+                guard stops == self.stops else { break }
                 let buffer = ResultBuffer()
                 let result = EditorResult(sql: statement, buffer: buffer)
                 self.results.append(result)
@@ -172,6 +190,7 @@ public final class EditorDocument: Identifiable {
     }
 
     public func cancel(session: Session?) {
+        stops += 1
         session?.connection.cancelCurrentQuery()
         results.last?.buffer.cancel()
     }
