@@ -22,8 +22,8 @@ public enum HTTPRequestEffect: Sendable {
     /// document written under a known id. Sent once more.
     case writesTheSame
     /// The server refuses it once it has been carried out, such as the
-    /// creation of a collection. Sent once more, but a refusal then does not
-    /// tell whether the first request did it.
+    /// creation of a collection. Sent once more, but any refusal then does
+    /// not tell whether the first request did it.
     case writesOnce
     /// Any other write. Never sent again.
     case writes
@@ -45,6 +45,33 @@ public enum HTTPRequestEffect: Sendable {
         }
     }
 
+    /// Throws when the answer does not tell what became of the write. A
+    /// gateway answers 502 or 504 for a request it has passed on
+    /// (https://www.rfc-editor.org/rfc/rfc9110#section-15.6.3), and a refusal
+    /// of the second request can be about what the first one did or is still
+    /// doing.
+    private func checked(_ answer: (Data, URLResponse), afterFirst: Bool) throws -> (Data, URLResponse) {
+        let status = (answer.1 as? HTTPURLResponse)?.statusCode ?? 0
+        let isOpen = switch self {
+        case .reads, .undoneWhenLost: false
+        case .writesOnce where afterFirst: status >= 400
+        case .writesTheSame where afterFirst: [409, 429].contains(status) || status >= 500
+        case .writesOnce, .writesTheSame, .writes: [502, 504].contains(status)
+        }
+        if isOpen { throw DriverError.writeOutcomeUnknown }
+        return answer
+    }
+
+    /// Failures from before a request is sent. After any other one the
+    /// server may have it.
+    private static let failuresToConnect: Set<URLError.Code> = [
+        .badURL, .unsupportedURL, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .notConnectedToInternet,
+        .dataNotAllowed, .internationalRoamingOff, .callIsActive, .appTransportSecurityRequiresSecureConnection,
+        .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+        .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .clientCertificateRejected,
+        .clientCertificateRequired,
+    ]
+
     /// Sends `request` through `send`, and once more where that is safe.
     /// The second argument of `send` asks for a connection that no request
     /// has used: every pooled one can have been idle as long as the lost one.
@@ -56,7 +83,7 @@ public enum HTTPRequestEffect: Sendable {
         let started = ContinuousClock.now
         do {
             do {
-                return try await send(request, false)
+                return try checked(await send(request, false), afterFirst: false)
             } catch let lost as URLError where lost.code == .networkConnectionLost && isRepeated {
                 // Both attempts share the time limit of one.
                 var second = request
@@ -64,11 +91,7 @@ public enum HTTPRequestEffect: Sendable {
                 guard second.timeoutInterval > 0 else { throw lost }
                 try Task.checkCancellation()
                 do {
-                    let answer = try await send(second, true)
-                    if self == .writesOnce, let status = (answer.1 as? HTTPURLResponse)?.statusCode, status >= 400 {
-                        throw lost
-                    }
-                    return answer
+                    return try checked(await send(second, true), afterFirst: true)
                 } catch let error as URLError where leavesDoubt && error.code != .cancelled {
                     // Whatever stopped the second request, the first one can
                     // have been carried out.
@@ -79,7 +102,7 @@ public enum HTTPRequestEffect: Sendable {
             throw error
         } catch let error where error is CancellationError || (error as? URLError)?.code == .cancelled {
             throw DriverError.cancelled
-        } catch let error as URLError where leavesDoubt && [.networkConnectionLost, .timedOut].contains(error.code) {
+        } catch let error as URLError where leavesDoubt && !Self.failuresToConnect.contains(error.code) {
             throw DriverError.writeOutcomeUnknown
         } catch {
             throw DriverError.connectionFailed(error.localizedDescription)

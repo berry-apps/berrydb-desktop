@@ -99,7 +99,9 @@ struct HTTPRequestEffectTests {
     @Test("Only a write that may have arrived is reported as unknown", arguments: [
         (HTTPRequestEffect.writes, [URLError.Code.networkConnectionLost], true),
         (.writes, [.timedOut], true),
+        (.writes, [.cannotParseResponse], true),
         (.writes, [.cannotConnectToHost], false),
+        (.writes, [.secureConnectionFailed], false),
         (.writesTheSame, [.networkConnectionLost, .cannotConnectToHost], true),
         (.reads, [.networkConnectionLost, .networkConnectionLost], false),
         (.undoneWhenLost, [.networkConnectionLost], false),
@@ -115,5 +117,35 @@ struct HTTPRequestEffectTests {
             #expect(error.isWriteOutcomeUnknown == isUnknown)
         }
         #expect(left.withLock { $0 }.isEmpty)
+    }
+
+    /// A refusal of the second request can be about what the first one did:
+    /// Elasticsearch answers 409 while the first is still being carried out.
+    /// A proxy answers 502 or 504 for a request it has passed on.
+    @Test("A refusal that leaves the outcome open is reported as unknown", arguments: [
+        (HTTPRequestEffect.writesTheSame, true, 409, true),
+        (.writesTheSame, true, 503, true),
+        (.writesTheSame, true, 400, false),
+        (.writesTheSame, false, 409, false),
+        (.writesOnce, true, 400, true),
+        (.writesOnce, false, 400, false),
+        (.writes, false, 504, true),
+        (.writes, false, 503, false),
+        (.reads, true, 504, false),
+        (.undoneWhenLost, false, 502, false),
+    ])
+    func refusal(effect: HTTPRequestEffect, losesTheFirst: Bool, status: Int, isUnknown: Bool) async throws {
+        let request = self.request(timeLimit: 60)
+        var reported: DriverError?
+        do {
+            let (_, response) = try await effect.send(request) { request, onNewConnection in
+                if losesTheFirst, !onNewConnection { throw URLError(.networkConnectionLost) }
+                return (Data(), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+            }
+            #expect((response as? HTTPURLResponse)?.statusCode == status)
+        } catch let error as DriverError {
+            reported = error
+        }
+        #expect((reported?.isWriteOutcomeUnknown ?? false) == isUnknown)
     }
 }
