@@ -1489,10 +1489,12 @@
 "This text already starts with EXPLAIN. Run it as it is, or take that part out." = "Câu lệnh này đã bắt đầu bằng EXPLAIN. Chạy như đang viết, hoặc bỏ phần đó đi.";
 "A rule of the table replaces it with nothing, so running it does nothing." = "Một rule của bảng bỏ câu lệnh này đi, nên chạy sẽ không làm gì.";
 "≈ marks a share that the plan does not state exactly." = "≈ là phần mà kế hoạch không nêu chính xác.";
-"Reads every row of %@ to return about %@." = "Đọc mọi dòng của %1$@ để trả về khoảng %2$@ dòng.";
-"Looks up %@ by index %@ to return about %@." = "Tìm trong %1$@ bằng index %2$@ để trả về khoảng %3$@ dòng.";
+"one row" = "một dòng";
+"%@ rows" = "%@ dòng";
+"Reads every row of %@ to return about %@." = "Đọc mọi dòng của %1$@ để trả về khoảng %2$@.";
+"Looks up %@ by index %@ to return about %@." = "Tìm trong %1$@ bằng index %2$@ để trả về khoảng %3$@.";
 "Looks up %@ by index %@." = "Tìm trong %1$@ bằng index %2$@.";
-"Reads every entry of index %@ to return about %@." = "Đọc mọi mục của index %1$@ để trả về khoảng %2$@ dòng.";
+"Reads every entry of index %@ to return about %@." = "Đọc mọi mục của index %1$@ để trả về khoảng %2$@.";
 "This plan has one step: %@." = "Kế hoạch này có một bước: %@.";
 "Reading all of %@" = "Việc đọc toàn bộ %@";
 "Reading %@" = "Việc đọc %@";

@@ -57,7 +57,7 @@ struct PlanStandoutText: Equatable {
     }
 
     private static func onlyStep(_ work: PlanWork, rows: Double?, _ text: PlanSummaryText.Lookup) -> String {
-        let count = rows.map { PlanNumberText.count($0) }
+        let count = rows.map { $0.rounded() == 1 ? text("one row") : text("\(PlanNumberText.count($0)) rows") }
         switch (work, count) {
         case (.readingAll(let table, _), let count?): return text("Reads every row of \(table) to return about \(count).")
         case (.readingAll(let table, _), nil): return text("Reads every row of \(table).")

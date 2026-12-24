@@ -53,7 +53,6 @@ struct PlanResultView: View {
                 }
             case .stopped: stopped
             case .noSteps: noSteps
-            case .stopped: stopped
             case .unreadable(let isTooLarge):
                 VStack(alignment: .leading, spacing: 0) {
                     unreadableNotice(isTooLarge: isTooLarge)

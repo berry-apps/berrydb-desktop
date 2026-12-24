@@ -1489,6 +1489,8 @@
 "This text already starts with EXPLAIN. Run it as it is, or take that part out." = "This text already starts with EXPLAIN. Run it as it is, or take that part out.";
 "A rule of the table replaces it with nothing, so running it does nothing." = "A rule of the table replaces it with nothing, so running it does nothing.";
 "≈ marks a share that the plan does not state exactly." = "≈ marks a share that the plan does not state exactly.";
+"one row" = "one row";
+"%@ rows" = "%@ rows";
 "Reads every row of %@ to return about %@." = "Reads every row of %@ to return about %@.";
 "Looks up %@ by index %@ to return about %@." = "Looks up %@ by index %@ to return about %@.";
 "Looks up %@ by index %@." = "Looks up %@ by index %@.";

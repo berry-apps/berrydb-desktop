@@ -11,9 +11,12 @@ struct PlanStepNumbers: Equatable {
     var isHeaviest = false
     /// The share with the steps below it.
     var shareWithStepsBelow = 0.0
-    var rows = ""
+    var rows = Self.unknown
     /// The cost, or the time of a measured plan.
-    var amount = ""
+    var amount = Self.unknown
+
+    /// What the server did not state, so that it is not taken for zero.
+    private static let unknown = "–"
 
     init(_ step: PlanStep, basis: PlanWeights.Basis) {
         // The rows and costs of the server are kept as it states them, for
@@ -24,14 +27,14 @@ struct PlanStepNumbers: Equatable {
             rows = PlanNumberText.count(estimate.rows)
         }
         switch basis {
-        case .time: amount = step.measured?.time.map { PlanNumberText.time($0) } ?? ""
-        case .cost: amount = step.estimate.map { PlanNumberText.cost($0.cost) } ?? ""
+        case .time: amount = step.measured?.time.map { PlanNumberText.time($0) } ?? Self.unknown
+        case .cost: amount = step.estimate.map { PlanNumberText.cost($0.cost) } ?? Self.unknown
         }
     }
 
     /// `≈82%`, `<1%`, or a dash.
     var shareText: String {
-        guard let share else { return "–" }
+        guard let share else { return Self.unknown }
         return PlanNumberText.share(share, isApproximate: isApproximate)
     }
 }

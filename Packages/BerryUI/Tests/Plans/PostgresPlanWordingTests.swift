@@ -70,6 +70,27 @@ struct PostgresPlanWordingTests {
         #expect(try await headline(rows: 199, "").hasPrefix("Reading all of orders takes "))
     }
 
+    @Test func aPlanOfOneStepCountsItsRows() async throws {
+        let scan = step("Seq Scan", cost: 3_327, rows: 209, orders + #", "Filter": "(product_id = 7)""#)
+        #expect(try await read(scan).words.headline == "Reads every row of orders to return about \(number(209)) rows.")
+        let index = #", "Index Name": "orders_pkey", "Index Cond": "(id = 7)""#
+        func lookup(_ rows: Double) async throws -> String {
+            try await read(step("Index Scan", cost: 208, rows: rows, orders + index)).words.headline
+        }
+        #expect(try await lookup(1) == "Looks up orders by index orders_pkey to return about one row.")
+        #expect(try await lookup(40) == "Looks up orders by index orders_pkey to return about \(number(40)) rows.")
+    }
+
+    /// An extension can add steps that do not state every number.
+    @Test func aNumberTheServerDidNotSendIsADash() async throws {
+        let bare = #"{"Node Type": "Custom Scan", "Parent Relationship": "Outer", "Plans": []}"#
+        let outline = try await read(step("Sort", cost: 3_182, rows: 199, "", step("Append", cost: 3_174, rows: 199, outer, bare))).outline
+        let numbers = try #require(outline.items.last?.numbers)
+        #expect(numbers.rows == "–")
+        #expect(numbers.amount == "–")
+        #expect(outline.items[0].numbers?.rows == number(199))
+    }
+
     /// PostgreSQL adds no cost for the rows a statement writes.
     @Test func aWriteSaysThatWritingIsNotInTheEstimate() async throws {
         let plan = step("ModifyTable", cost: 2_924, rows: 0, #""Operation": "Update", "# + orders, step("Seq Scan", cost: 2_924, rows: 100_000, outer + ", " + orders))

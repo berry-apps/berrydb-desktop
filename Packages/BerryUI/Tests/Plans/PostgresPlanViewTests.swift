@@ -50,7 +50,7 @@ struct PostgresPlanViewTests {
     @Test func theSummaryNamesTheStep() async throws {
         for server in ["postgres16", "postgres19"] {
             #expect(try await sentence("one-step", server).hasPrefix("Reads every row of orders to return about "))
-            #expect(try await sentence("one-step-by-index", server) == "Looks up orders by index orders_pkey to return about 1.")
+            #expect(try await sentence("one-step-by-index", server) == "Looks up orders by index orders_pkey to return about one row.")
             #expect(try await sentence("nested-loop-lookups", server).hasPrefix("Looking up "))
             #expect(try await sentence("large-sort", server).hasPrefix("Sorting about "))
             #expect(try await sentence("large-sort", server).hasSuffix(" of the estimated cost."))
