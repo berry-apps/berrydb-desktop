@@ -80,8 +80,8 @@ struct QdrantLostConnectionTests {
     func createRefusedTheSecondTime() async throws {
         let server = try LoopbackHTTPStub { request in
             if request.line.hasPrefix("GET") { return .answer(Self.answer) }
-            return request.turn == 1
-                ? .answer(#"{"status":{"error":"Collection `c` already exists!"}}"#, status: 409) : .close
+            return request.earlier == 0
+                ? .close : .answer(#"{"status":{"error":"Collection `c` already exists!"}}"#, status: 409)
         }
         defer { server.stop() }
         let connection = try await connection(to: server)
@@ -100,7 +100,7 @@ struct QdrantLostConnectionTests {
     func stopDuringTheSecondRequest() async throws {
         let server = try LoopbackHTTPStub { request in
             if request.line.hasPrefix("GET") { return .answer(Self.answer) }
-            return request.turn == 1 ? .hold : .close
+            return request.earlier == 0 ? .close : .hold
         }
         defer { server.stop() }
         let connection = try await connection(to: server)

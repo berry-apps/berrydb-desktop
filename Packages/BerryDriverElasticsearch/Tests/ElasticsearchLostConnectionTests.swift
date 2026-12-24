@@ -60,7 +60,7 @@ struct ElasticsearchLostConnectionTests {
         .dropCollection(collection: "i"),
     ])
     func otherWrites(change: DataSourceChangeSet) async throws {
-        let server = try LoopbackHTTPStub.droppingReusedConnections(answering: Self.answer)
+        let server = try LoopbackHTTPStub { $0.line.contains(" /i") ? .close : .answer(Self.answer) }
         defer { server.stop() }
         let connection = try await connection(to: server)
 
