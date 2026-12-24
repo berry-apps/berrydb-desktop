@@ -198,6 +198,19 @@ struct ShellStopTests {
         #expect(sent.writes == 0)
     }
 
+    /// An aggregation that writes is read like a query. It has ended here,
+    /// but its stream is still open.
+    @Test func aQueryThatHadEndedIsNotShownAsCancelled() async throws {
+        let buffer = DataSourceResultBuffer()
+        let (open, continuation) = AsyncThrowingStream.makeStream(of: DataSourceEvent.self)
+        continuation.yield(.complete(DataSourceStats(itemsReturned: 0, duration: .zero)))
+        buffer.consume(open)
+        try await wait { buffer.stats != nil }
+        buffer.cancel()
+        await buffer.waitUntilFinished()
+        #expect(buffer.state == .complete)
+    }
+
     /// Stopped before the first point, between two and in the last one.
     @Test(arguments: [0, 1, 3])
     func aStopEndsAQdrantWriteBetweenTwoPoints(stopsAt: Int) async throws {

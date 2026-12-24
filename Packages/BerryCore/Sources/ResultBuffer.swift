@@ -287,7 +287,9 @@ public final class ResultBuffer {
     public func cancel() {
         task?.cancel()
         isAppending = false
-        if state == .running { state = .cancelled }
+        // The statistics are the last thing a statement sends. Once they are
+        // here it has ended, even if its stream has not.
+        if state == .running { state = stats == nil ? .cancelled : .complete }
     }
 
     /// Awaits stream completion, of `append` and `refresh` too — the editor runs statements sequentially

@@ -81,6 +81,10 @@ public final class EditorDocument: Identifiable {
     /// The results whose Save for Replay has not ended. Kept here because
     /// the view's own state is lost when its tab is left and shown again.
     private(set) var savingForReplay: Set<EditorResult.ID> = []
+    /// How often `cancel` was called. A run compares it with the count at its
+    /// own start before each thing it sends: between two statements there is
+    /// no result left that `cancel` could end.
+    @ObservationIgnored private var stops = 0
     /// UTF-16 cursor location, kept in sync by the editor view (⌘↩ target).
     public var cursorLocation: Int = 0
     /// Current selection, kept in sync by the editor view. Drives the execution
@@ -352,6 +356,7 @@ public final class EditorDocument: Identifiable {
 
         startRun()
 
+        let stops = self.stops
         Task { [weak self] in
             guard let self else { return }
 
@@ -369,6 +374,7 @@ public final class EditorDocument: Identifiable {
             defer { authorization.finish() }
 
             for statement in statements {
+                guard stops == self.stops else { break }
                 let buffer = ResultBuffer()
                 let result = EditorResult(
                     sql: statement, buffer: buffer, origin: .run,
@@ -393,6 +399,7 @@ public final class EditorDocument: Identifiable {
     }
 
     public func cancel(session: Session?) {
+        stops += 1
         // An idle tab has nothing on the connection to stop. While a scope
         // has it, what runs is another tab's import or edits, for which this
         // tab's statement waits. This tab's own EXPLAIN ends when its result

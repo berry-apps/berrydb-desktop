@@ -94,7 +94,8 @@ public final class DataSourceResultBuffer {
         // that is not known yet.
         guard let task else { return }
         task.cancel()
-        if state == .running { state = .cancelled }
+        // As in `ResultBuffer`: with the statistics here, it has ended.
+        if state == .running { state = stats == nil ? .cancelled : .complete }
     }
 
     /// Awaits stream completion — tests drive `run()` deterministically
