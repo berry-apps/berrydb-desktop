@@ -94,25 +94,20 @@ struct CollectionTabView: View {
         } else {
             DocumentGridView(
                 buffer: state.buffer,
-                onViewDocument: { row in
-                    guard row < state.buffer.items.count else { return }
-                    let doc = state.buffer.items[row]
+                onViewDocument: { document in
                     viewerTarget = DocumentTarget(
-                        id: CollectionTabState.id(of: doc, kind: state.kind),
-                        document: doc,
-                        editable: canWrite
+                        id: CollectionTabState.id(of: document, kind: state.kind), document: document, editable: canWrite
                     )
                 },
-                onDeleteRows: { rows in
+                onDelete: { documents in
                     // The write model carries one id per `.delete`, so the
                     // selected rows become one change each, approved
                     // together: one confirmation for the selection, not one
                     // per row.
                     Task {
-                        let deletes = rows.sorted(by: >).filter { $0 < state.buffer.items.count }.map { row in
+                        let deletes = documents.map {
                             DataSourceChangeSet.delete(
-                                collection: state.ref.name,
-                                id: CollectionTabState.id(of: state.buffer.items[row], kind: state.kind)
+                                collection: state.ref.name, id: CollectionTabState.id(of: $0, kind: state.kind)
                             )
                         }
                         guard !deletes.isEmpty else { return }

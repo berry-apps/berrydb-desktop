@@ -137,6 +137,8 @@ public struct DataGridView: NSViewRepresentable {
         private var buffer: ResultBuffer?
         private var columnCount = 0
         private var lastRowCount = 0
+        /// The buffer whose rows were drawn last.
+        private weak var drawnBuffer: ResultBuffer?
         private var pendingVersion = 0
         private var selectionUpdateScheduled = false
 
@@ -178,13 +180,15 @@ public struct DataGridView: NSViewRepresentable {
             isReloading = true
             defer { isReloading = false }
 
+            let isOtherBuffer = buffer !== drawnBuffer
+            drawnBuffer = buffer
             let totalRows = rowCount + (parent?.appendedRowCount ?? 0)
             if columns.count != columnCount || columnsChanged(columns, in: tableView) {
                 rebuildColumns(columns, in: tableView)
                 columnCount = columns.count
                 lastRowCount = totalRows
                 tableView.reloadData()
-            } else if totalRows != lastRowCount {
+            } else if totalRows != lastRowCount || isOtherBuffer {
                 lastRowCount = totalRows
                 tableView.reloadData()
             } else {

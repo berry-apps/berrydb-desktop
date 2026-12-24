@@ -15,17 +15,17 @@ import SwiftUI
 /// edit the way `DataGridView` supports for SQL.
 public struct DocumentGridView: NSViewRepresentable {
     private let buffer: DataSourceResultBuffer
-    var onViewDocument: ((Int) -> Void)?
-    var onDeleteRows: (([Int]) -> Void)?
+    var onViewDocument: ((BerryDocument) -> Void)?
+    var onDelete: (([BerryDocument]) -> Void)?
 
     public init(
         buffer: DataSourceResultBuffer,
-        onViewDocument: ((Int) -> Void)? = nil,
-        onDeleteRows: (([Int]) -> Void)? = nil
+        onViewDocument: ((BerryDocument) -> Void)? = nil,
+        onDelete: (([BerryDocument]) -> Void)? = nil
     ) {
         self.buffer = buffer
         self.onViewDocument = onViewDocument
-        self.onDeleteRows = onDeleteRows
+        self.onDelete = onDelete
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -55,36 +55,37 @@ public struct DocumentGridView: NSViewRepresentable {
     public func updateNSView(_ scrollView: NSScrollView, context: Context) {
         // Read the @Observable properties here so SwiftUI re-invokes this when the buffer changes.
         let columns = buffer.columns
-        let rowCount = buffer.itemCount
+        let documents = buffer.items
         context.coordinator.parent = self
-        context.coordinator.sync(buffer: buffer, columns: columns, rowCount: rowCount)
+        context.coordinator.sync(documents: documents, columns: columns)
     }
 
     @MainActor
     public final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         weak var tableView: NSTableView?
         var parent: DocumentGridView?
-        private var buffer: DataSourceResultBuffer?
-        private var columnCount = 0
-        private var lastRowCount = 0
+        /// The documents and columns the table view shows. View and Delete
+        /// take a document from here, so they never act on one that has come
+        /// in its place since.
+        private var documents: [BerryDocument] = []
+        private var columns: [String] = []
         /// Guards against SwiftUI re-invoking `updateNSView` (→ `sync` → `reloadData`)
         /// while a reload is already in flight — AppKit flags that as a "reentrant
         /// operation in its NSTableView delegate". The nested call is deferred to
         /// the next runloop tick, where it reloads with the latest buffer state.
         private var isReloading = false
-        private var pendingSync: (buffer: DataSourceResultBuffer, columns: [String], rowCount: Int)?
+        private var pendingSync: (documents: [BerryDocument], columns: [String])?
 
-        func sync(buffer: DataSourceResultBuffer, columns: [String], rowCount: Int) {
-            self.buffer = buffer
+        func sync(documents: [BerryDocument], columns: [String]) {
             guard let tableView else { return }
             if isReloading {
                 let shouldSchedule = pendingSync == nil
-                pendingSync = (buffer, columns, rowCount)
+                pendingSync = (documents, columns)
                 if shouldSchedule {
                     DispatchQueue.main.async { [weak self] in
                         guard let self, let latest = self.pendingSync else { return }
                         self.pendingSync = nil
-                        self.sync(buffer: latest.buffer, columns: latest.columns, rowCount: latest.rowCount)
+                        self.sync(documents: latest.documents, columns: latest.columns)
                     }
                 }
                 return
@@ -92,15 +93,12 @@ public struct DocumentGridView: NSViewRepresentable {
             isReloading = true
             defer { isReloading = false }
 
-            if columns.count != columnCount || columnsChanged(columns, in: tableView) {
-                rebuildColumns(columns, in: tableView)
-                columnCount = columns.count
-                lastRowCount = rowCount
-                tableView.reloadData()
-            } else if rowCount != lastRowCount {
-                lastRowCount = rowCount
-                tableView.reloadData()
-            }
+            self.documents = documents
+            self.columns = columns
+            if columnsChanged(columns, in: tableView) { rebuildColumns(columns, in: tableView) }
+            // Also for as many rows as before: another buffer, or the same one
+            // read again, can hold other documents.
+            tableView.reloadData()
         }
 
         private func columnsChanged(_ columns: [String], in tableView: NSTableView) -> Bool {
@@ -124,7 +122,7 @@ public struct DocumentGridView: NSViewRepresentable {
         // MARK: NSTableViewDataSource
 
         public func numberOfRows(in tableView: NSTableView) -> Int {
-            buffer?.itemCount ?? 0
+            documents.count
         }
 
         // MARK: NSTableViewDelegate
@@ -134,9 +132,9 @@ public struct DocumentGridView: NSViewRepresentable {
             viewFor tableColumn: NSTableColumn?,
             row: Int
         ) -> NSView? {
-            guard let buffer, let tableColumn,
+            guard let tableColumn,
                   let columnIndex = Int(tableColumn.identifier.rawValue.dropFirst(3)), // "col<i>" → i, O(1)
-                  row < buffer.items.count, columnIndex < buffer.columns.count
+                  row < documents.count, columnIndex < columns.count
             else { return nil }
 
             let identifier = NSUserInterfaceItemIdentifier("cell")
@@ -152,8 +150,7 @@ public struct DocumentGridView: NSViewRepresentable {
                 cell.isBordered = false
                 cell.drawsBackground = false
             }
-            let key = buffer.columns[columnIndex]
-            let value = buffer.items[row][key] ?? .null
+            let value = documents[row][columns[columnIndex]] ?? .null
             cell.stringValue = value.gridCellString
             cell.textColor = value == .null ? .tertiaryLabelColor : .labelColor
             return cell
@@ -183,7 +180,7 @@ extension DocumentGridView.Coordinator: NSMenuDelegate {
             menu.addItem(view)
         }
 
-        guard parent.onDeleteRows != nil else { return }
+        guard parent.onDelete != nil else { return }
         if parent.onViewDocument != nil { menu.addItem(.separator()) }
         let selectedCount = max(tableView.selectedRowIndexes.count, 1)
         let delete = NSMenuItem(
@@ -194,22 +191,22 @@ extension DocumentGridView.Coordinator: NSMenuDelegate {
         menu.addItem(delete)
     }
 
-    private func targetRows() -> [Int] {
+    private func targetDocuments() -> [BerryDocument] {
         guard let tableView else { return [] }
         var rows = IndexSet(tableView.selectedRowIndexes)
         if tableView.clickedRow >= 0, !rows.contains(tableView.clickedRow) {
             rows = IndexSet(integer: tableView.clickedRow)
         }
-        return Array(rows)
+        return rows.filter(documents.indices.contains).map { documents[$0] }
     }
 
     @objc private func viewDocumentAction() {
-        guard let tableView, tableView.clickedRow >= 0 else { return }
-        parent?.onViewDocument?(tableView.clickedRow)
+        guard let tableView, documents.indices.contains(tableView.clickedRow) else { return }
+        parent?.onViewDocument?(documents[tableView.clickedRow])
     }
 
     @objc private func deleteRowsAction() {
-        parent?.onDeleteRows?(targetRows())
+        parent?.onDelete?(targetDocuments())
     }
 }
 

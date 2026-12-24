@@ -25,7 +25,6 @@ struct TableTabView: View {
     @State private var showFilterBuilder = false
     @State private var showExport = false
     @State private var viewerTarget: CellTarget?
-    @State private var isRowInspectorOpen = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -48,7 +47,7 @@ struct TableTabView: View {
                     state.staging.endCellEditing(in: NSApp.keyWindow) { state.openReview(session: session) }
                 },
                 reviewShortcut: reviewsWithShortcut ? ShortcutStore.shared.keyboardShortcut(for: .saveSQL) : nil,
-                rowInspectorOpen: $isRowInspectorOpen,
+                rowInspectorOpen: $state.isRowInspectorOpen,
                 onLoadMore: session.map { session in { state.loadMore(session: session) } },
                 canLoadMore: state.canLoadMore,
                 savesOneByOne: session?.supportsTransactions == false,
@@ -246,6 +245,6 @@ struct TableTabView: View {
                 onOpenReference?(fk, target.value)
             }
         )
-        .inspectingRows(isOpen: $isRowInspectorOpen)
+        .inspectingRows(isOpen: $state.isRowInspectorOpen)
     }
 }
