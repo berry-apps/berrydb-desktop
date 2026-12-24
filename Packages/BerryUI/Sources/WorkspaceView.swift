@@ -2590,6 +2590,11 @@ public struct WorkspaceView: View {
                 confirmReread: { viewModel.confirmingReread(of: .table(state), then: $0) },
                 onOpenDiagram: { viewModel.openDiagram(of: state.object) }
             )
+            // Each table and collection has a grid of its own. In one that
+            // tabs share, the selection and the text typed into a cell go to
+            // the rows of the next tab. The editors do share theirs, which
+            // keeps the caret and what it is given apart by document.
+            .id(ObjectIdentifier(state))
             .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .editor(let document):
             EditorTabView(
@@ -2628,6 +2633,7 @@ public struct WorkspaceView: View {
                 isProduction: viewModel.isProductionSession,
                 onWrite: { changes in await viewModel.applyCollectionWrites(changes) }
             )
+            .id(ObjectIdentifier(state))
         case .mongoShell(let state):
             MongoShellTabView(
                 state: state,

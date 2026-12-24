@@ -1,5 +1,6 @@
 import AppKit
 import BerryCore
+import BerryDataSourceKit
 import BerryDriverKit
 import Foundation
 import Testing
@@ -229,15 +230,15 @@ struct DataGridViewReentrancyTests {
         let tableView = TrackingTableView()
         coordinator.tableView = tableView
 
-        let buffer = DataSourceResultBuffer()
+        func documents(_ count: Int) -> [BerryDocument] { Array(repeating: .object([]), count: count) }
         let columns = ["key", "value"]
 
         tableView.onReload = {
-            coordinator.sync(buffer: buffer, columns: columns, rowCount: 15)
-            coordinator.sync(buffer: buffer, columns: columns, rowCount: 25)
+            coordinator.sync(documents: documents(15), columns: columns)
+            coordinator.sync(documents: documents(25), columns: columns)
         }
 
-        coordinator.sync(buffer: buffer, columns: columns, rowCount: 5)
+        coordinator.sync(documents: documents(5), columns: columns)
 
         #expect(!tableView.detectedReentrancy)
         #expect(tableView.reloadCount == 1)

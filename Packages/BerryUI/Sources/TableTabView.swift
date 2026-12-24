@@ -25,7 +25,6 @@ struct TableTabView: View {
     @State private var showFilterBuilder = false
     @State private var showExport = false
     @State private var viewerTarget: CellTarget?
-    @State private var isRowInspectorOpen = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -48,7 +47,7 @@ struct TableTabView: View {
                     state.staging.endCellEditing(in: NSApp.keyWindow) { state.openReview(session: session) }
                 },
                 reviewShortcut: reviewsWithShortcut ? ShortcutStore.shared.keyboardShortcut(for: .saveSQL) : nil,
-                rowInspectorOpen: $isRowInspectorOpen,
+                rowInspectorOpen: $state.isRowInspectorOpen,
                 onLoadMore: session.map { session in { state.loadMore(session: session) } },
                 canLoadMore: state.canLoadMore,
                 savesOneByOne: session?.supportsTransactions == false,
@@ -223,14 +222,7 @@ struct TableTabView: View {
                 guard let session else { return }
                 confirmReread { state.sort(by: column, ascending: ascending, session: session) }
             },
-            onViewCell: { row, column in
-                viewerTarget = CellTarget.from(
-                    buffer: state.buffer,
-                    row: row,
-                    column: column,
-                    overlayValue: state.displayValue(row: row, column: column)
-                )
-            },
+            onViewCell: { viewerTarget = $0 },
             foreignKeyTarget: { column in
                 state.foreignKey(forColumnIndex: column)?.referencedTable
             },
@@ -246,6 +238,6 @@ struct TableTabView: View {
                 onOpenReference?(fk, target.value)
             }
         )
-        .inspectingRows(isOpen: $isRowInspectorOpen)
+        .inspectingRows(isOpen: $state.isRowInspectorOpen)
     }
 }
