@@ -193,6 +193,9 @@ final class SQLServerErrorBox: @unchecked Sendable {
     /// with error 596 for a `KILL` during a statement, so DB-Library finds out
     /// only with the next statement.
     func recordServer(dbproc: OpaquePointer?, message: String, severity: Int32, number: Int32) {
+        // An aggregate left out NULL: no reason for anything that fails later
+        // (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-ansi-warnings-transact-sql).
+        guard number != 8153 else { return }
         record(dbproc) { slot in slot = Slot(message: message, isServerError: severity > 10) }
         guard let dbproc else { return }
         lock.withLock {
