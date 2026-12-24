@@ -132,10 +132,11 @@ extension DiagramText {
 
     static func description(of key: DiagramRelationship, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> String {
         let (child, parent) = ends(of: key, in: model, bundle: bundle)
+        let isKnown = knownEnds(of: key, in: model)
         return [
             localized("\(child) references \(parent)", bundle),
-            key.cardinality.parent == .exactlyOne ? localized("required", bundle) : localized("optional", bundle),
-            key.cardinality.child == .zeroOrMany ? localized("many to one", bundle) : localized("one to one", bundle),
-        ].joined(separator: ", ")
+            !isKnown.parent ? nil : key.cardinality.parent == .exactlyOne ? localized("required", bundle) : localized("optional", bundle),
+            !isKnown.child ? nil : key.cardinality.child == .zeroOrMany ? localized("many to one", bundle) : localized("one to one", bundle),
+        ].compactMap { $0 }.joined(separator: ", ")
     }
 }

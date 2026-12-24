@@ -76,6 +76,24 @@ struct DiagramSentenceTests {
         ])
     }
 
+    /// Then the line has the end that claims less, which is not a fact.
+    @Test func whatWasNotReadIsNotClaimed() throws {
+        var model = DiagramModel(details: [Self.table("customers"), Self.table("orders")], constraints: [Self.key()])
+        func sentences() -> [String] { DiagramText.sentences(on: model.relationships[0], in: model) }
+        let unknown = "It is not known whether several rows in orders can refer to the same row in customers."
+        model.tables[1].uniqueKeys = nil
+        #expect(sentences() == [Self.one, unknown])
+        #expect(DiagramText.description(of: model.relationships[0], in: model) == "orders.customer_id references customers.id, required")
+
+        let source = DiagramTable(id: model.tables[1].id, ref: model.tables[1].ref, state: .noAccess)
+        model = DiagramModel(
+            details: [Self.table("customers"), TableDetail(ref: source.ref, columns: [], indexes: [], foreignKeys: [])], constraints: [Self.key()]
+        )
+        model.tables[1] = source
+        #expect(sentences() == [unknown])
+        #expect(DiagramText.description(of: model.relationships[0], in: model) == "orders.customer_id references customers.id")
+    }
+
     @Test func aTableThatIsNotOnTheDiagram() throws {
         let elsewhere = try note(Self.key(to: TableRef(name: "accounts")))
         #expect(elsewhere.title == "orders.customer_id → accounts.id")

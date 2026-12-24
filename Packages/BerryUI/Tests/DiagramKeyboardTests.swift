@@ -243,7 +243,7 @@ struct DiagramKeyboardTests {
             columns: [true, false].map {
                 ColumnInfo(name: $0 ? "id" : "customer_id", declaredType: "integer", isNullable: !$0, defaultValue: nil, isPrimaryKey: $0)
             },
-            indexes: [], foreignKeys: [], uniqueKeys: nil
+            indexes: [], foreignKeys: [], uniqueKeys: []
         )
         let canvas = Canvas(try Self.drawing([Server.table("customers"), orders], [Server.shopKeys[1]], omitted: 2))
         #expect(canvas.view.accessibilityRole() == .group)

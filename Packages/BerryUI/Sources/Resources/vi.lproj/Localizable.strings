@@ -1514,6 +1514,7 @@
 "A row in %@ can refer to one row in %@, or to none." = "Một dòng trong %1$@ có thể trỏ tới một dòng trong %2$@, hoặc không trỏ tới dòng nào.";
 "Any number of rows in %@ can refer to one row in %@." = "Nhiều dòng trong %1$@ có thể cùng trỏ tới một dòng trong %2$@.";
 "At most one row in %@ can refer to a row in %@." = "Nhiều nhất một dòng trong %1$@ trỏ tới mỗi dòng trong %2$@.";
+"It is not known whether several rows in %@ can refer to the same row in %@." = "Không xác định được nhiều dòng trong %1$@ có thể cùng trỏ tới một dòng trong %2$@ hay không.";
 "The database has not checked every existing row against this key." = "Database chưa kiểm tra hết các dòng đã có theo khóa này.";
 "The key says ON DELETE %@. It applies only on connections that turn foreign keys on." = "Khóa ghi ON DELETE %@. Điều này chỉ có hiệu lực trên kết nối có bật kiểm tra khóa ngoại.";
 "The key is checked only on connections that turn foreign keys on." = "Khóa chỉ được kiểm tra trên kết nối có bật kiểm tra khóa ngoại.";

@@ -57,6 +57,16 @@ extension DiagramText {
         return (side(constraint.source, pairs.map(\.column)), parent)
     }
 
+    /// Which ends of a line say what is so. One that claims less can also mean
+    /// that the columns or the unique keys were not read.
+    static func knownEnds(of key: DiagramRelationship, in model: DiagramModel) -> (parent: Bool, child: Bool) {
+        let table = model.tables.first { $0.id == key.child }
+        return (
+            parent: key.cardinality.parent == .exactlyOne || table?.state == .loaded,
+            child: key.cardinality.child == .zeroOrOne || table?.uniqueKeys != nil
+        )
+    }
+
     /// What the key means for the rows of both tables. "Refer to" also fits a
     /// table that refers to itself.
     static func sentences(on key: DiagramRelationship, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> [String] {
@@ -67,19 +77,26 @@ extension DiagramText {
         let place = isParentShown ? [] : [localized("\(parent) is not on this diagram.", bundle)]
         if constraint.isEnforced == false { return place + [localized("The database does not enforce this key.", bundle)] }
 
-        let ofParent = if constraint.matchesPeriod {
+        let isKnown = knownEnds(of: key, in: model)
+        let ofParent: String? = if constraint.matchesPeriod {
             localized("Rows in \(parent) must cover the whole period of each row in \(child).", bundle)
         } else if key.cardinality.parent == .exactlyOne {
             localized("Each row in \(child) refers to exactly one row in \(parent).", bundle)
+        } else if !isKnown.parent {
+            nil
         } else {
             localized("A row in \(child) can refer to one row in \(parent), or to none.", bundle)
         }
-        let ofChild = key.cardinality.child == .zeroOrMany
-            ? localized("Any number of rows in \(child) can refer to one row in \(parent).", bundle)
-            : localized("At most one row in \(child) can refer to a row in \(parent).", bundle)
+        let ofChild = if !isKnown.child {
+            localized("It is not known whether several rows in \(child) can refer to the same row in \(parent).", bundle)
+        } else if key.cardinality.child == .zeroOrMany {
+            localized("Any number of rows in \(child) can refer to one row in \(parent).", bundle)
+        } else {
+            localized("At most one row in \(child) can refer to a row in \(parent).", bundle)
+        }
         let unchecked = constraint.isValidated == false
-            ? [localized("The database has not checked every existing row against this key.", bundle)] : []
-        return place + [ofParent, ofChild] + unchecked + [deletion(on: constraint, child: child, parent: parent, bundle)].compactMap { $0 }
+            ? localized("The database has not checked every existing row against this key.", bundle) : nil
+        return place + [ofParent, ofChild, unchecked, deletion(on: constraint, child: child, parent: parent, bundle)].compactMap { $0 }
     }
 
     /// SQLite and libSQL check keys only on a connection that asks for it, so
