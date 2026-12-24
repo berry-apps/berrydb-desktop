@@ -30,7 +30,8 @@ public struct PlanSchema: Sendable {
     public var tables: [String: Table]
     /// The tables and views of the session only, in lower case. SQLite takes
     /// them before those of the database, and no list of objects has them.
-    public var temporaryNames: Set<String> = []
+    /// Nil when they are not known, and then any name can be one of them.
+    public var temporaryNames: Set<String>? = []
 
     public init(viewDefinitions: [String: String] = [:], tables: [String: Table] = [:]) {
         self.viewDefinitions = viewDefinitions
@@ -82,13 +83,13 @@ public enum PlanReader {
         let known = Dictionary(objects.map { ($0.name.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
         let catalog = SchemaCatalog(session: session)
         var schema = PlanSchema(), failed: Set<String> = []
-        schema.temporaryNames = await temporaryNames(on: session) ?? Set(known.keys)
+        schema.temporaryNames = await temporaryNames(on: session)
         var names = PlanNames(statement: statement, objects: objects, schema: schema, driver: driver)
         while !Task.isCancelled {
             let missing = names.viewsRead.subtracting(schema.viewDefinitions.keys).subtracting(failed)
             if missing.isEmpty { break }
             for name in missing {
-                if let view = known[name], let definition = try? await catalog.ddl(of: view) {
+                if let view = known[name], let definition = try? await catalog.ddl(of: view, quietly: true) {
                     schema.viewDefinitions[name] = definition
                 } else {
                     failed.insert(name)
@@ -114,7 +115,8 @@ public enum PlanReader {
         let query = "SELECT name FROM sqlite_temp_master WHERE type IN ('table', 'view')"
         var names: Set<String> = []
         do {
-            for try await event in QueryService.execute(query, on: session, autoLimit: nil, recordHistory: false) {
+            let events = QueryService.execute(query, on: session, autoLimit: nil, recordHistory: false, isBackground: true)
+            for try await event in events {
                 if case .rows(let rows) = event {
                     names.formUnion(rows.compactMap { $0.first?.displayString?.lowercased() })
                 }

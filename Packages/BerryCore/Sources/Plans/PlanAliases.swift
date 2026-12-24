@@ -33,7 +33,10 @@ struct PlanNames: Sendable {
     private var uses: [String: [Use]] = [:]
     private let tables: [String: String]
     private let views: Set<String>
-    private let temporaryNames: Set<String>
+    private let temporaryNames: Set<String>?
+    /// The names without a schema that stand for a temporary table or view,
+    /// while the database has one of the same name.
+    private(set) var temporaryNamesakes: Set<String> = []
 
     init(statement: String, objects: [SchemaObject], schema: PlanSchema = PlanSchema(), driver: DriverID) {
         tables = Dictionary(
@@ -99,7 +102,10 @@ struct PlanNames: Sendable {
         case .function:
             use = .unlisted
         case .object(let schema):
-            let isMain = schema.map { $0.lowercased() == "main" } ?? !temporaryNames.contains(name)
+            let isMain = schema.map { $0.lowercased() == "main" } ?? (temporaryNames?.contains(name) == false)
+            if schema == nil, temporaryNames?.contains(name) == true, tables[name] != nil || views.contains(name) {
+                temporaryNamesakes.insert(source.name)
+            }
             if isMain, let table = tables[name] {
                 use = .table(table)
             } else if isMain, views.contains(name) {

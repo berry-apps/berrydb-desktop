@@ -79,6 +79,10 @@ struct PlanSummaryTextTests {
         (PlanSummary(finding: finds(["a"]), unmatched: ["a", "o"]), [
             "Finds rows of a by index.", "BerryDB could not tell which tables these names stand for: a, o.",
         ]),
+        (PlanSummary(finding: finds(["a"]), unmatched: ["main.a"], temporaryNamesakes: ["a"]), [
+            "Finds rows of a by index.", "BerryDB could not tell which table main.a stands for.",
+            "A temporary table or view has the same name: a.",
+        ]),
     ]
 
     @Test func adviceIsNoPartOfTheNotes() throws {

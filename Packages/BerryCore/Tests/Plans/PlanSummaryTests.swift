@@ -403,8 +403,10 @@ struct PlanSummaryTests {
             #expect(["customers", "main.customers"].contains(name))
             #expect(hidden?.finding == rowByRow(name, repeats: true), "\(view)")
             #expect(hidden?.advice == nil)
+            #expect(hidden?.temporaryNamesakes == ["customers"])
         }
         let other = try await summary(of: statement, with: "CREATE TEMP VIEW other AS SELECT 1")
+        #expect(other?.temporaryNamesakes == [])
         #expect(other?.finding == .readsEveryRow(of: "customers"))
     }
 

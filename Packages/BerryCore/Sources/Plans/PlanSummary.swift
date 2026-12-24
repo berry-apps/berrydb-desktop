@@ -79,6 +79,9 @@ public struct PlanSummary: Sendable, Equatable {
     public var finding: Finding
     /// The names in the plan whose table is not known.
     public var unmatched: [String] = []
+    /// Names of the statement that stand for a temporary table or view, which
+    /// is why `unmatched` is not empty.
+    public var temporaryNamesakes: [String] = []
     /// Whether the statement can fire triggers, which no plan shows.
     public var hidesTriggers = false
     public var advice: Advice?
@@ -117,6 +120,7 @@ public struct PlanSummary: Sendable, Equatable {
             .filter { $0.kind == .unmatched }.map(\.name)
         return PlanSummary(
             finding: finding(of: graph, reads: reads, tables: tables), unmatched: unique(unmatched),
+            temporaryNamesakes: unmatched.isEmpty ? [] : names.temporaryNamesakes.sorted(),
             hidesTriggers: names.writes, advice: advice(for: reads, tables, candidates)
         )
     }

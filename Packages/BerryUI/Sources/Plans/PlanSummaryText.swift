@@ -69,6 +69,10 @@ struct PlanSummaryText: Equatable {
             let names = summary.unmatched.joined(separator: ", ")
             notes.append(text("BerryDB could not tell which tables these names stand for: \(names)."))
         }
+        if !summary.temporaryNamesakes.isEmpty {
+            let names = summary.temporaryNamesakes.joined(separator: ", ")
+            notes.append(text("A temporary table or view has the same name: \(names)."))
+        }
         if summary.hidesTriggers {
             // PostgreSQL adds nothing for the rows it writes.
             if case .standsOut = summary.finding {
