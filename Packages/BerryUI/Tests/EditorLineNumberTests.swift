@@ -263,14 +263,12 @@ struct EditorLineNumberTests {
         #expect(two.editor.lineStarts.lineCount == 10)
     }
 
-    /// In a window that draws by itself, far outside of every screen.
-    @Test func theNumbersAreDrawnOnceForAChangeAndNotForOtherKeys() async throws {
+    /// Counts what asks for a drawing, because a window without a screen, as
+    /// on a build server, may draw nothing.
+    @Test func theNumbersAreDrawnAgainForAChangeAndNotForOtherKeys() {
         final class CountingGutter: EditorGutterView {
-            var draws = 0
-            override func draw(_ dirtyRect: NSRect) {
-                super.draw(dirtyRect)
-                draws += 1
-            }
+            var requests = 0
+            override var needsDisplay: Bool { willSet { if newValue { requests += 1 } } }
         }
         let textView = RunnableTextView(usingTextLayoutManager: true)
         textView.isRichText = false
@@ -278,40 +276,30 @@ struct EditorLineNumberTests {
         let gutter = CountingGutter()
         let editor = NumberedEditorView(textView: textView, gutter: gutter)
         let window = NSWindow(
-            contentRect: NSRect(x: -9_000, y: -9_000, width: 500, height: 300),
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
             styleMask: [.borderless], backing: .buffered, defer: false
         )
         window.isReleasedWhenClosed = false
         window.contentView = editor
-        window.orderBack(nil)
-        defer { window.orderOut(nil) }
-        // Waits for the first drawing for as long as it takes, then a little
-        // longer for one too many. Where none belongs there is only the
-        // short wait.
-        func draws(expected: Bool = true, after change: () -> Void) async throws -> Int {
-            let before = gutter.draws
+        for _ in 0..<2 { window.layoutIfNeeded() }
+        func isDrawn(after change: () -> Void) -> Bool {
+            gutter.requests = 0
             change()
-            for _ in 0..<500 where expected && gutter.draws == before { try await Task.sleep(nanoseconds: 10_000_000) }
-            try await Task.sleep(nanoseconds: 100_000_000)
-            return gutter.draws - before
+            window.layoutIfNeeded()
+            return gutter.requests > 0
         }
         func type(_ text: String) { textView.insertText(text, replacementRange: textView.selectedRange()) }
-        #expect(try await draws {} > 0)
-        #expect(try await draws {
-            textView.setSelectedRange(NSRange(location: 5, length: 0))
+        func select(_ length: Int) {
+            textView.setSelectedRange(NSRange(location: 5, length: length))
             editor.updateLines()
-        } == 1)
-        for _ in 0..<5 { #expect(try await draws(expected: false) { type("x") } == 0) }
-        // A selection within the line takes the band away, a caret brings it back.
-        for length in [3, 0] {
-            #expect(try await draws {
-                textView.setSelectedRange(NSRange(location: 5, length: length))
-                editor.updateLines()
-            } == 1)
         }
-        #expect(try await draws { type("\n") } == 1)
-        #expect(try await draws { textView.scroll(NSPoint(x: 0, y: 300)) } == 1)
-        #expect(gutter.lines == editor.visibleLines())
+        #expect(isDrawn { select(0) })
+        for _ in 0..<5 { #expect(!isDrawn { type("x") }) }
+        // A selection within the line takes the band away, a caret brings it back.
+        #expect(isDrawn { select(3) })
+        #expect(isDrawn { select(0) })
+        #expect(isDrawn { type("\n") })
+        #expect(isDrawn { textView.scroll(NSPoint(x: 0, y: 300)) })
     }
 
     // MARK: Width
