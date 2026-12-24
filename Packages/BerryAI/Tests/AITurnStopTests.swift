@@ -14,9 +14,10 @@ struct AITurnStopTests {
         let store = try makeStore()
         let transport = OpenStreamTransport([[.delta("Two tab")]])
         transport.holdsStops = true
+        defer { transport.releaseStops() }
         let session = makeSession(transport, store: store)
         let send = Task { await session.send("how many tables?") }
-        #expect(await eventually { session.transcript.last?.text == "Two tab" })
+        try #require(await eventually { session.transcript.last?.text == "Two tab" })
 
         let closed = session.stopTurn()
 
@@ -30,7 +31,7 @@ struct AITurnStopTests {
         #expect(try savedTexts(of: session, in: store) == ["how many tables?", "Two tab"])
         #expect(session.transcript.allSatisfy { $0.messageID != nil })
 
-        #expect(await eventually { transport.closeStopped() })
+        try #require(await eventually { transport.closeStopped() })
         await closed?.value
         #expect(session.lastError == nil)
     }
@@ -40,7 +41,7 @@ struct AITurnStopTests {
         let transport = OpenStreamTransport([[.delta("Two tab")], [.delta("Done."), .complete(totalTokens: 1)]])
         let session = makeSession(transport, store: store)
         let send = Task { await session.send("first") }
-        #expect(await eventually { session.transcript.last?.text == "Two tab" })
+        try #require(await eventually { session.transcript.last?.text == "Two tab" })
         session.stopTurn()
         await send.value
         await session.send("second")
@@ -59,7 +60,7 @@ struct AITurnStopTests {
         let session = makeSession(transport)
         let log = StopLog(session)
         let send = Task { await session.send("go") }
-        #expect(await eventually { session.transcript.last?.text == "Two" })
+        try #require(await eventually { session.transcript.last?.text == "Two" })
 
         session.stopTurn()
         session.stopTurn()
@@ -88,7 +89,7 @@ struct AITurnStopTests {
         let transport = OpenStreamTransport([[.delta("Two")]])
         let session = makeSession(transport)
         let send = Task { await session.send("go") }
-        #expect(await eventually { session.transcript.last?.text == "Two" })
+        try #require(await eventually { session.transcript.last?.text == "Two" })
 
         send.cancel()
         await send.value
@@ -141,7 +142,7 @@ struct AITurnStopTests {
         let session = makeSession(transport, store: store)
         let hold = try await StoreHold.begin(store)
         let send = Task { await session.send("first") }
-        #expect(await eventually { session.currentThreadID != nil })
+        try #require(await eventually { session.currentThreadID != nil })
 
         session.stopTurn()
         #expect(!session.isStreaming)
@@ -164,7 +165,7 @@ struct AITurnStopTests {
         let tool = WaitingTool()
         let session = makeSession(transport, executor: tool)
         let send = Task { await session.send("go") }
-        #expect(await eventually { tool.isWaiting })
+        try #require(await eventually { tool.isWaiting })
         #expect(session.runningTool == "run_sql")
 
         session.stopTurn()
@@ -185,12 +186,12 @@ struct AITurnStopTests {
         let tool = WaitingTool()
         let session = makeSession(transport, executor: tool)
         let first = Task { await session.send("first") }
-        #expect(await eventually { tool.isWaiting })
+        try #require(await eventually { tool.isWaiting })
         session.stopTurn()
         await session.turnSaved()
         session.startNewThread()
         let second = Task { await session.send("second") }
-        #expect(await eventually { session.transcript.last?.text == "Ne" })
+        try #require(await eventually { session.transcript.last?.text == "Ne" })
 
         tool.finish()
         await first.value
@@ -210,7 +211,7 @@ struct AITurnStopTests {
         let host = LocalCapabilityHost(executor: tool)
         try host.beginLocalTurn(with: tool.toolSpecs)
         let running = Task { await host.execute(toolCall()) }
-        #expect(await eventually { tool.isWaiting })
+        try #require(await eventually { tool.isWaiting })
         #expect(tool.lease?.isValid == true)
 
         host.abandonTurn()
@@ -228,7 +229,7 @@ struct AITurnStopTests {
         let session = makeSession(transport)
         let log = StopLog(session)
         let send = Task { await session.send("first") }
-        #expect(await eventually { session.transcript.last?.text == "Two" })
+        try #require(await eventually { session.transcript.last?.text == "Two" })
         await session.send("second")
         await session.send("third")
         #expect(session.queuedMessages.count == 2)
@@ -253,10 +254,10 @@ struct AITurnStopTests {
         let session = makeSession(transport, store: store)
         let log = StopLog(session)
         let send = Task { await session.send("first") }
-        #expect(await eventually { session.transcript.last?.text == "One." })
+        try #require(await eventually { session.transcript.last?.text == "One." })
         let hold = try await StoreHold.begin(store)
         transport.yield(.complete(totalTokens: 1))
-        #expect(await eventually { !session.isStreaming })
+        try #require(await eventually { !session.isStreaming })
         await session.send("second")
 
         #expect(session.stopTurn() == nil)
@@ -278,7 +279,7 @@ struct AITurnStopTests {
         let session = makeSession(transport, store: store)
         await session.send("go")
         let resolve = Task { await session.resolveClarification(.answer("staging")) }
-        #expect(await eventually { session.transcript.last?.text == "On sta" })
+        try #require(await eventually { session.transcript.last?.text == "On sta" })
 
         session.stopTurn()
         await resolve.value
@@ -303,7 +304,7 @@ struct AITurnStopTests {
         let before = session.transcript.map(\.text)
         let hold = try await StoreHold.begin(store)
         let resolve = Task { await session.resolveClarification(.answer("staging")) }
-        #expect(await eventually { session.isStreaming })
+        try #require(await eventually { session.isStreaming })
 
         session.stopTurn()
         hold.end()
@@ -329,7 +330,7 @@ struct AITurnStopTests {
         let model = SlowModel()
         let log = StopLog(session)
         let send = Task { await session.sendLocal("go", provider: model) }
-        #expect(await eventually { session.transcript.last?.text == "Two" })
+        try #require(await eventually { session.transcript.last?.text == "Two" })
 
         #expect(session.stopTurn() == nil)
         model.finish(with: " tables.")
@@ -363,17 +364,18 @@ struct AITurnStopTests {
     @Test func quittingStopsEveryRunningTurnAndWaitsForTheStreams() async throws {
         let transport = OpenStreamTransport([[.delta("Two")]])
         transport.holdsStops = true
+        defer { transport.releaseStops() }
         let session = makeSession(transport)
         let send = Task { await session.send("go") }
-        #expect(await eventually { session.transcript.last?.text == "Two" })
+        try #require(await eventually { session.transcript.last?.text == "Two" })
 
         // Stopping all of them would end the turns of tests running beside
         // this one.
         #expect(AISession.sessions.contains(session))
         let quit = Task { await AISession.stopRunningTurns(of: [session]) }
-        #expect(await eventually { transport.stops.count == 1 })
+        try #require(await eventually { transport.stops.count == 1 })
         #expect(!session.isStreaming)
-        #expect(await eventually { transport.closeStopped() })
+        try #require(await eventually { transport.closeStopped() })
         await quit.value
         await send.value
     }
@@ -383,9 +385,10 @@ struct AITurnStopTests {
     @Test func quittingWaitsForATurnThatWasStoppedJustBefore() async throws {
         let transport = OpenStreamTransport([[.delta("Two")]])
         transport.holdsStops = true
+        defer { transport.releaseStops() }
         let session = makeSession(transport)
         let send = Task { await session.send("go") }
-        #expect(await eventually { session.transcript.last?.text == "Two" })
+        try #require(await eventually { session.transcript.last?.text == "Two" })
         session.stopTurn()
         await send.value
 
@@ -397,7 +400,7 @@ struct AITurnStopTests {
         // Long enough for a quit that does not wait to be over.
         for _ in 0..<100 { await Task.yield() }
         isClosed = true
-        #expect(await eventually { transport.closeStopped() })
+        try #require(await eventually { transport.closeStopped() })
 
         #expect(await quit.value)
     }
