@@ -59,3 +59,28 @@ extension DataSourceError: LocalizedError {
         }
     }
 }
+
+/// Why a server answered with only some of the documents. A result on screen
+/// keeps them and says so; what has to be complete, such as a backup, throws
+/// this.
+public enum MissingResults: Error, Sendable, Equatable {
+    case shards(failed: Int, total: Int, reason: String?)
+    /// The time limit is the server's, not the app's.
+    case timedOut
+}
+
+extension MissingResults: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .shards(let failed, let total, let reason):
+            let message = String(
+                localized: "Results are missing: \(failed) of \(total) shards did not answer.", bundle: dataSourceKitModuleBundle
+            )
+            return [message, reason].compactMap(\.self).joined(separator: " ")
+        case .timedOut:
+            return String(
+                localized: "Results are missing: the search reached the server's time limit.", bundle: dataSourceKitModuleBundle
+            )
+        }
+    }
+}

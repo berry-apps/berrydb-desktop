@@ -9,6 +9,7 @@ struct ElasticsearchScrollPage: @unchecked Sendable {
     let hits: [[String: Any]]
     /// nil once the PIT has been closed (last page reached).
     let nextPageToken: String?
+    let missing: MissingResults?
 }
 
 /// Thin REST/JSON client over `URLSession` — zero vendored dependency, same
@@ -177,10 +178,7 @@ struct ElasticsearchHTTPClient: Sendable {
         typealias Index = Int
 
         let hits: [[String: Any]]
-
-        init(hits: [[String: Any]]) {
-            self.hits = hits
-        }
+        let missing: MissingResults?
 
         var startIndex: Int { hits.startIndex }
         var endIndex: Int { hits.endIndex }
@@ -192,7 +190,10 @@ struct ElasticsearchHTTPClient: Sendable {
         let req = try request(method: "POST", path: "\(index)/_search", jsonBody: body)
         let json = try await send(req, .reads)
         let hitsWrapper = json["hits"] as? [String: Any]
-        return ElasticsearchSearchResults(hits: (hitsWrapper?["hits"] as? [[String: Any]]) ?? [])
+        return ElasticsearchSearchResults(
+            hits: (hitsWrapper?["hits"] as? [[String: Any]]) ?? [],
+            missing: ElasticsearchWire.missingResults(fromSearchJSON: json)
+        )
     }
 
     /// One page per call, `pageToken` opaquely carrying `(pit_id,
@@ -222,11 +223,15 @@ struct ElasticsearchHTTPClient: Sendable {
         let hitsWrapper = json["hits"] as? [String: Any]
         let hits = (hitsWrapper?["hits"] as? [[String: Any]]) ?? []
 
+        let missing = ElasticsearchWire.missingResults(fromSearchJSON: json)
+
         guard hits.count >= size, let lastSort = hits.last.flatMap(ElasticsearchWire.sortValues(fromHitJSON:)) else {
             await closePIT(pitID)
-            return ElasticsearchScrollPage(hits: hits, nextPageToken: nil)
+            return ElasticsearchScrollPage(hits: hits, nextPageToken: nil, missing: missing)
         }
-        return ElasticsearchScrollPage(hits: hits, nextPageToken: Self.encodePageToken(pitID: pitID, searchAfter: lastSort))
+        return ElasticsearchScrollPage(
+            hits: hits, nextPageToken: Self.encodePageToken(pitID: pitID, searchAfter: lastSort), missing: missing
+        )
     }
 
     private static let pitKeepAlive = "1m"

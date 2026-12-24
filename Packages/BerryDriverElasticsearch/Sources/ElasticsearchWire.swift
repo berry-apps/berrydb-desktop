@@ -31,6 +31,22 @@ enum ElasticsearchWire {
         json["sort"] as? [Any]
     }
 
+    /// Why a search answered 200 without all of its documents, which is the
+    /// default when a shard fails or the time is up
+    /// (https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-search,
+    /// `allow_partial_search_results`).
+    static func missingResults(fromSearchJSON json: [String: Any]) -> MissingResults? {
+        let shards = json["_shards"] as? [String: Any]
+        if let failed = (shards?["failed"] as? NSNumber)?.intValue, failed > 0 {
+            let failure = (shards?["failures"] as? [[String: Any]])?.first?["reason"] as? [String: Any]
+            return .shards(
+                failed: failed, total: (shards?["total"] as? NSNumber)?.intValue ?? failed,
+                reason: (failure?["reason"] ?? failure?["type"]) as? String
+            )
+        }
+        return json["timed_out"] as? Bool == true ? .timedOut : nil
+    }
+
     /// `query.jsonObject` as an ES Query DSL body — `.null`/empty means "match
     /// everything", same empty-means-match-all convention as `.mongoFind`'s
     /// filter (unlike Qdrant's `filter: BerryDocument?`, this case's `query`

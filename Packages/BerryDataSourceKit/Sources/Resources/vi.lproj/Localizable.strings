@@ -17,3 +17,7 @@
 "“%@” is not a MongoDB type. Write a date like %@ and an ObjectId like %@." = "“%1$@” không phải kiểu dữ liệu của MongoDB. Hãy viết ngày giờ dạng %2$@ và ObjectId dạng %3$@.";
 "A field name cannot hold a null character." = "Tên trường không được chứa ký tự null.";
 "The _id of a document cannot change. Put it back, or insert a new document." = "Không thể đổi _id của document. Hãy trả lại giá trị cũ hoặc thêm một document mới.";
+
+/* A search answered by only a part of the server */
+"Results are missing: %lld of %lld shards did not answer." = "Kết quả bị thiếu: %1$lld trong %2$lld shard không trả lời.";
+"Results are missing: the search reached the server's time limit." = "Kết quả bị thiếu: lượt tìm kiếm đã hết thời gian mà server cho phép.";
