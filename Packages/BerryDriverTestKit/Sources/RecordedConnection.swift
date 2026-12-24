@@ -18,9 +18,10 @@ import Foundation
 /// scripts them, so by default they answer what a server without them does.
 /// The server transaction state is `.unknown` until a test reports another,
 /// so by default it changes nothing a caller has read from the statements.
-/// The same holds for what a probe for that state finds.
+/// The same holds for what a probe for that state finds, and it does not say
+/// which database is current until a test does or `setDatabase` succeeds.
 public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting, CatalogReadScoping,
-    TransactionStateReporting, TransactionStateProbing {
+    TransactionStateReporting, TransactionStateProbing, CurrentDatabaseAnnouncing {
     /// How a statement is matched against a reply's text.
     public enum Matching: Sendable {
         /// The statement equals the reply's text once runs of whitespace are
@@ -154,6 +155,12 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         private var probedState = ServerTransactionState.unknown
         private var probes = 0
         private var cancels = 0
+        private var currentDatabase: String?
+
+        var database: String? {
+            get { lock.withLock { currentDatabase } }
+            set { lock.withLock { currentDatabase = newValue } }
+        }
 
         var statementBound: Duration? {
             get { lock.withLock { bound } }
@@ -282,7 +289,17 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
 
     /// Only counted: a statement here ends when its stream does.
     public nonisolated func cancelCurrentQuery() { state.requestCancel() }
-    public func setDatabase(_ name: String) async throws {}
+    /// Recorded as the `USE` it stands for.
+    public func setDatabase(_ name: String) async throws {
+        for try await _ in execute("USE \(name)") {}
+        state.database = name
+    }
+
+    public nonisolated var announcedDatabase: String? { state.database }
+
+    /// What `announcedDatabase` answers from now on.
+    public nonisolated func announceDatabase(_ name: String?) { state.database = name }
+
     public nonisolated var introspector: any Introspector {
         ScriptedIntrospector(detail: tableDetail, stats: tableStats, foreignKeys: foreignKeys) { entryPoint in
             self.log.append(Call(
