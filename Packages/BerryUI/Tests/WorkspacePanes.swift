@@ -1,4 +1,5 @@
 import AppKit
+import BerryDriverTestKit
 import BerryLicense
 import BerryStore
 import SwiftUI
@@ -38,7 +39,26 @@ enum WorkspacePanes {
     }
 }
 
+extension NSView {
+    /// The first table view in here.
+    var table: NSTableView? { (self as? NSTableView) ?? subviews.lazy.compactMap(\.table).first }
+
+    /// Waits until the first table view shows `text`. SwiftUI hands on a
+    /// change in its own time, on a busy machine after seconds.
+    func waitForCell(_ text: String, row: Int, column: Int = 0) async throws {
+        try await until { @MainActor in
+            self.layoutSubtreeIfNeeded()
+            return self.table?.text(row: row, column: column) == text
+        }
+    }
+}
+
 extension NSTableView {
+    func text(row: Int, column: Int = 0) -> String? {
+        guard row < numberOfRows, column < numberOfColumns else { return nil }
+        return (view(atColumn: column, row: row, makeIfNecessary: true) as? NSTextField)?.stringValue
+    }
+
     /// The context menu that a right click on `row` opens.
     func menu(rightClicking row: Int) throws -> NSMenu {
         let place = convert(NSPoint(x: 5, y: rect(ofRow: row).midY), to: nil)
