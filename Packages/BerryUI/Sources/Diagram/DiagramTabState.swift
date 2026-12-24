@@ -13,7 +13,7 @@ enum DiagramAddition: Equatable {
     }
 }
 
-/// The tab of a diagram that was opened from one table. It holds what was
+/// The tab of a diagram of a table or a schema. It holds what was
 /// read for as long as the tab is open and writes nothing to disk.
 @MainActor
 @Observable
@@ -79,7 +79,7 @@ public final class DiagramTabState {
         loader.onEnd = { [weak self] in self?.arrange($0) }
     }
 
-    var table: SchemaObject { loader.table }
+    var subject: DiagramSubject { loader.subject }
     var isReading: Bool { loader.progress != nil }
     private var isComplete: Bool { reading != nil && reading?.interruption == nil }
     /// Whether tables can be added and taken off. Not before the last change
@@ -88,9 +88,11 @@ public final class DiagramTabState {
 
     /// The table of a card, when its columns were read. A card without them
     /// stands for a table that is not there or that the account cannot read.
+    /// Also a table to choose from.
     func readTable(_ id: DiagramNodeID) -> SchemaObject? {
-        guard let ref = reading?.model.tables.first(where: { $0.id == id && $0.state == .loaded })?.ref else { return nil }
-        return SchemaObject(kind: .table, name: ref.name, database: ref.database, catalog: table.catalog)
+        guard let ref = reading?.model.tables.first(where: { $0.id == id && $0.state == .loaded })?.ref
+            ?? reading?.tablesToChoose.first(where: { DiagramNodeID($0) == id }) else { return nil }
+        return SchemaObject(kind: .table, name: ref.name, database: ref.database, catalog: subject.catalog)
     }
 
     // MARK: Reading
@@ -129,9 +131,12 @@ public final class DiagramTabState {
         guard !Task.isCancelled else { return }
         if drawing == nil {
             let known = loader.placeholder
-            let card = await Self.drawing(of: known, expanded: [])
-            guard !Task.isCancelled, drawing == nil else { return }
-            drawing = card
+            // Of a schema nothing is known yet.
+            if known.root != nil {
+                let card = await Self.drawing(of: known, expanded: [])
+                guard !Task.isCancelled, drawing == nil else { return }
+                drawing = card
+            }
         }
         try? await Task.sleep(nanoseconds: max(Self.longPatience - patience, .zero).nanoseconds)
         guard !Task.isCancelled else { return }
@@ -168,12 +173,14 @@ public final class DiagramTabState {
         }
     }
 
-    /// Takes a table off the diagram. The one it was opened from stays.
+    /// Takes a table off the diagram. The one it was opened from stays, and
+    /// so does the last one.
     func remove(_ table: DiagramNodeID) {
         guard canChange, let earlier = drawing, var reading, table != reading.root, let ref = ref(of: table) else { return }
-        reading.remove(table)
         // Whoever goes through the tables by keyboard goes on from the next.
         let order = earlier.tablesInOrder
+        guard order.count > 1 else { return }
+        reading.remove(table)
         let index = order.firstIndex(of: table) ?? 0
         let next = index + 1 < order.count ? order[index + 1] : order[max(index - 1, 0)]
         show(reading, after: earlier, anchor: next, focus: selection == .table(table) ? .table(next) : nil) { [self] drawing in
@@ -261,7 +268,7 @@ public final class DiagramTabState {
     }
 
     /// False for the card that stands in while the tables are read.
-    var canCopy: Bool { reading != nil && drawing != nil }
+    var canCopy: Bool { reading != nil && drawing?.cards.isEmpty == false }
 
     /// Puts all of the diagram on the pasteboard.
     func copy(as format: DiagramCopyFormat) {
@@ -269,7 +276,7 @@ public final class DiagramTabState {
         copying?.cancel()
         message = nil
         copying = Task {
-            if let written = await Self.text(of: reading, expanded: expanded.union([reading.root]), as: format) {
+            if let written = await Self.text(of: reading, expanded: expanded.union([reading.root].compactMap { $0 }), as: format) {
                 guard !Task.isCancelled else { return }
                 GridCopy.write(written.text, formulaProtected: false, to: pasteboard)
                 let missing = DiagramText.notIncluded(written.losses)
@@ -314,7 +321,9 @@ public final class DiagramTabState {
 
     /// What VoiceOver reads for the canvas as a whole.
     var summary: String {
-        DiagramText.summary(of: table.name, neighbourCount: reading.map { $0.model.tables.count - 1 + $0.omittedTableCount })
+        let count = reading?.model.tables.count
+        guard case .table(let table) = subject else { return DiagramText.summary(ofSchema: subject.name, tableCount: count) }
+        return DiagramText.summary(of: table.name, neighbourCount: count.map { $0 - 1 + (reading?.omittedTableCount ?? 0) })
     }
 }
 

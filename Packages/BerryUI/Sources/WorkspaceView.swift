@@ -907,7 +907,9 @@ public struct WorkspaceView: View {
             backup: { viewModel.openTool(.backup) },
             restoreDump: { showRestoreDumpSheet = true },
             goToTable: { showQuickOpen = true },
-            openDiagram: viewModel.diagramTarget.map { table in { viewModel.openDiagram(of: table) } },
+            openDiagram: (viewModel.diagramTarget.map(DiagramSubject.table) ?? viewModel.diagramSchema).map { subject in
+                { viewModel.openDiagram(subject) }
+            },
             commandPalette: { showCommandPalette = true },
             importLegacyData: LegacyDataImportPresenter.folder == nil ? nil : { showLegacyImport = true }
         )
@@ -1202,6 +1204,7 @@ public struct WorkspaceView: View {
 
         if objectTypeFilter == .all || objectTypeFilter == .table {
             sectionHeader(L("Tables (\(tables.count))"), binding: expanded(.table))
+                .contextMenu { schemaDiagramButton(flat) }
             if expanded(.table).wrappedValue {
                 ForEach(tables) { object in
                     objectRow(object, icon: "tablecells")
@@ -1321,6 +1324,15 @@ public struct WorkspaceView: View {
         }
         .padding(.horizontal, 4)
         .padding(.vertical, 3)
+        .contextMenu { schemaDiagramButton(group) }
+    }
+
+    /// Of all tables under the header, also of those that a filter hides.
+    @ViewBuilder
+    private func schemaDiagramButton(_ group: SchemaTreeGroup) -> some View {
+        if let schema = group.tables.first.flatMap({ viewModel.diagramSchema(of: $0) }) {
+            Button(L("Open Diagram")) { viewModel.openDiagram(schema) }
+        }
     }
 
     private func groupExpanded(_ key: String) -> Binding<Bool> {

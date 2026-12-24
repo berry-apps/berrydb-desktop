@@ -19,7 +19,7 @@ struct DiagramPictures {
 
     private func state(_ server: Server, of table: String, driver: DriverID = .postgres) -> DiagramTabState {
         let loader = DiagramLoader(
-            table: Server.object(table), session: server.session(driver: driver), reader: DiagramReader(connections: Server.connections())
+            .table(Server.object(table)), session: server.session(driver: driver), reader: DiagramReader(connections: Server.connections())
         )
         let state = DiagramTabState(loader: loader, database: "shop", driver: driver, pasteboard: .withUniqueName())
         state.load()
@@ -83,7 +83,7 @@ struct DiagramPictures {
     @Test func copiedPicture() async throws {
         try await withSample { vm in
             let orders = try #require(vm.objects.first { $0.name == "orders" })
-            let loader = try #require(vm.makeDiagramLoader(for: orders))
+            let loader = try #require(vm.makeDiagramLoader(for: .table(orders)))
             let pasteboard = NSPasteboard.withUniqueName()
             let state = DiagramTabState(loader: loader, database: "Sample", driver: .sqlite, pasteboard: pasteboard)
             state.load()
@@ -111,7 +111,7 @@ struct DiagramPictures {
                     }
                 }
                 let reading = try #require(state.reading)
-                try MermaidWriter.text(of: reading.model, detail: .keys, expanded: [reading.root], omittedTableCount: reading.omittedTableCount).text
+                try MermaidWriter.text(of: reading.model, detail: .keys, expanded: [reading.root!], omittedTableCount: reading.omittedTableCount).text
                     .write(to: folder.appendingPathComponent("\(name).mmd"), atomically: true, encoding: .utf8)
             }
         }
@@ -181,6 +181,46 @@ struct DiagramPictures {
         try await ViewSnapshot.write("legend", size: CGSize(width: 320, height: 260), DiagramLegend())
     }
 
+    /// A person opens a whole schema: the sample database, and larger ones.
+    @Test func schemas() async throws {
+        let large = CGSize(width: 1_000, height: 640)
+        func open(_ server: Server, driver: DriverID = .postgres) -> DiagramTabState {
+            let loader = DiagramLoader(
+                .schema("public", name: "public", catalog: nil), session: server.session(driver: driver),
+                reader: DiagramReader(connections: Server.connections())
+            )
+            let state = DiagramTabState(loader: loader, database: "shop", driver: driver, pasteboard: .withUniqueName())
+            state.load()
+            return state
+        }
+        try await withSample { vm in
+            vm.openDiagram(try #require(vm.diagramSchema))
+            guard case .diagram(let state)? = vm.activeTab else { return }
+            try await finish(state)
+            try await write(state, "schema-sample", size: large)
+        }
+        for count in [30, 200, 2_000] {
+            let state = open(Server.large(tables: count))
+            try await finish(state)
+            try await write(state, "schema-\(count)", size: large)
+            guard count == 200 else { continue }
+            try await write(state, "schema-200-end", size: large, looks: [.light]) { try #require(Self.scrollView(in: $0)).zoomToFit() }
+        }
+        for (name, server) in [("no-keys", Server(tables: Server.shopTables, keys: [])), ("empty", Server(tables: [], keys: []))] {
+            let state = open(server)
+            try await finish(state)
+            try await write(state, "schema-" + name, size: large)
+        }
+        let slow = Server.large(tables: 120)
+        slow.ignore([.inScope])
+        let state = open(slow)
+        try await write(state, "schema-reading", size: large) { _ in try await Task.sleep(for: .milliseconds(1_300)) }
+        state.loader.stop()
+        try await finish(state)
+        try await write(state, "schema-stopped", size: large, looks: [.light])
+        slow.answer()
+    }
+
     /// Before and after tables were added and taken off.
     @Test func changedDiagram() async throws {
         let large = CGSize(width: 1_000, height: 640)
@@ -219,7 +259,7 @@ struct DiagramPictures {
         }
         let hub = state(Server.hub(children: 300), of: "hub")
         try await finish(hub)
-        try await change(hub) { hub.add(.children(of: hub.reading!.root)) }
+        try await change(hub) { hub.add(.children(of: hub.reading!.root!)) }
         try await write(hub, "add-forty-more")
         try await write(hub, "add-forty-more-all", looks: [.light]) { try #require(Self.scrollView(in: $0)).zoomToFit() }
     }

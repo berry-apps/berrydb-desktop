@@ -11,12 +11,13 @@ extension WorkspaceViewModel {
         }
     }
 
-    /// A reading of the diagram of `table`, which has not started yet. Nil
-    /// without a connection that has diagrams, and for a view, which has no
-    /// foreign keys.
-    func makeDiagramLoader(for table: SchemaObject) -> DiagramLoader? {
-        guard let session, Self.hasDiagrams(session.config.driver), table.kind == .table else { return nil }
-        let loader = DiagramLoader(table: table, session: session, reader: diagramReader, after: diagramRelease)
+    /// A reading of a diagram, which has not started yet. Nil without a
+    /// connection that has diagrams, and for a view, which has no foreign
+    /// keys.
+    func makeDiagramLoader(for subject: DiagramSubject) -> DiagramLoader? {
+        guard let session, Self.hasDiagrams(session.config.driver) else { return nil }
+        if case .table(let table) = subject, table.kind != .table { return nil }
+        let loader = DiagramLoader(subject, session: session, reader: diagramReader, after: diagramRelease)
         diagramLoaders.append(loader)
         return loader
     }
@@ -29,7 +30,7 @@ extension WorkspaceViewModel {
         switch activeTab {
         case .table(let state): object = state.object
         // Opening it again would change nothing.
-        case .diagram(let state) where !selects(another: state.table): return nil
+        case .diagram(let state) where selectedTable.map(DiagramSubject.table) ?? state.subject == state.subject: return nil
         default: object = selectedTable
         }
         return object?.kind == .table ? object : nil
@@ -40,25 +41,43 @@ extension WorkspaceViewModel {
         return objects.first { $0.id == id }
     }
 
-    private func selects(another table: SchemaObject) -> Bool {
-        guard let selectedTable else { return false }
-        return selectedTable != table
+    /// The schema whose diagram the menu opens when there is no table: the
+    /// only one that is listed. Nil on a diagram, which would give way to
+    /// another when the shortcut is pressed twice.
+    var diagramSchema: DiagramSubject? {
+        if case .diagram = activeTab { return nil }
+        let tables = objects.lazy.filter { $0.kind == .table }
+        guard diagramTarget == nil, selectedObjectIDs.count <= 1, let first = tables.first, tables.allSatisfy({ $0.database == first.database }) else { return nil }
+        return diagramSchema(of: first)
+    }
+
+    /// The schema of a table, or its database on an engine without schemas.
+    /// Nil without a connection that has diagrams.
+    func diagramSchema(of table: SchemaObject) -> DiagramSubject? {
+        guard let session, Self.hasDiagrams(session.config.driver) else { return nil }
+        return .schema(table.database, name: table.database ?? databaseName(of: table, in: session), catalog: table.catalog)
     }
 
     /// Whether nothing would tell the app of a change to the tables any more.
     var isConnectionLost: Bool { session == nil || tunnelEnd != nil }
 
-    /// Opens the diagram of a table, or shows the one that is open.
-    func openDiagram(of table: SchemaObject) {
+    func openDiagram(of table: SchemaObject) { openDiagram(.table(table)) }
+
+    /// Opens a diagram, or shows the one that is open.
+    func openDiagram(_ subject: DiagramSubject) {
         guard let session else { return }
-        let id = WorkspaceTab.diagramID(of: table)
+        let id = WorkspaceTab.diagramID(of: subject)
         if case .diagram(let state)? = tab(for: id) {
             state.wantsFocus = true
             activeTabID = id
             return
         }
-        guard let loader = makeDiagramLoader(for: table) else { return }
-        let state = DiagramTabState(loader: loader, database: databaseName(of: table, in: session), driver: session.config.driver)
+        guard let loader = makeDiagramLoader(for: subject) else { return }
+        let database: String = switch subject {
+        case .table(let table): databaseName(of: table, in: session)
+        case .schema(let schema, let name, let catalog): session.config.driver == .mysql ? name : catalog ?? session.config.database ?? schema ?? name
+        }
+        let state = DiagramTabState(loader: loader, database: database, driver: session.config.driver)
         openTab(.diagram(state))
         state.load()
     }
@@ -73,12 +92,12 @@ extension WorkspaceViewModel {
     /// The table of a card, also of one that the sidebar does not list, such
     /// as one in another database of a MySQL server.
     func table(_ id: DiagramNodeID, on diagram: DiagramTabState) -> SchemaObject? {
-        Self.table(id, besides: diagram.table, in: objects) ?? diagram.readTable(id)
+        Self.table(id, besides: diagram.subject, in: objects) ?? diagram.readTable(id)
     }
 
-    /// The table of a card, in the database of the table the diagram was
-    /// opened from. A card's ID does not say in which database it is.
-    static func table(_ id: DiagramNodeID, besides root: SchemaObject, in objects: [SchemaObject]) -> SchemaObject? {
+    /// The table of a card, in the database that the diagram was opened
+    /// from. A card's ID does not say in which database it is.
+    static func table(_ id: DiagramNodeID, besides root: DiagramSubject, in objects: [SchemaObject]) -> SchemaObject? {
         objects.first {
             $0.kind.isRelational && $0.catalog == root.catalog && DiagramNodeID(DiagramModelBuilder.ref(of: $0)) == id
         }

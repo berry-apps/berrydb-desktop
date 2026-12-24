@@ -11,6 +11,7 @@ final class DiagramServer: @unchecked Sendable {
     enum Call: Sendable, Equatable {
         case connect
         case setDatabase(String)
+        case names(SchemaScope, database: String)
         case keys(ForeignKeyReach, database: String)
         case details([TableRef], database: String)
         case execute(String)
@@ -23,7 +24,7 @@ final class DiagramServer: @unchecked Sendable {
         let call: Call
     }
 
-    enum Step: Sendable, Hashable { case connect, touching, from, details }
+    enum Step: Sendable, Hashable { case connect, names, touching, from, inScope, details }
 
     struct Content: Sendable {
         var tables: [TableDetail] = []
@@ -76,6 +77,15 @@ final class DiagramServer: @unchecked Sendable {
     func answer() {
         let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
             silent = []
+            defer { held = [] }
+            return held
+        }
+        for call in waiting { call.resume() }
+    }
+
+    /// Answers the calls that are waiting, and not those that come.
+    func answerWaiting() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
             defer { held = [] }
             return held
         }
@@ -234,9 +244,20 @@ private struct DiagramServerIntrospector: Introspector {
         case .from(let tables):
             try await server.pass(.from)
             return try await content().keys.filter { tables.contains($0.source) }
-        case .inScope:
-            return try await content().keys
+        case .inScope(let scope):
+            try await server.pass(.inScope)
+            return try await content().keys.filter { Self.contains($0.source, scope) }
         }
+    }
+
+    private static func contains(_ table: TableRef, _ scope: SchemaScope) -> Bool {
+        if case .schemas(let names) = scope { table.database.map(names.contains) == true } else { true }
+    }
+
+    func tableRefs(in scope: SchemaScope) async throws -> [TableRef] {
+        server.record(.names(scope, database: await connection.database), on: connection.number)
+        try await server.pass(.names)
+        return try await content().tables.map(\.ref).filter { Self.contains($0, scope) }
     }
 
     func tableDetails(_ refs: [TableRef]) async throws -> [TableDetail] {
@@ -301,6 +322,30 @@ extension DiagramServer {
             tables: [table("hub")] + children.map { table($0, columns: ["id", "hub_id"]) },
             keys: children.map { key($0, "hub_id", to: "hub") }
         )
+    }
+
+    /// A schema of areas with 25 tables each. In an area most tables refer to
+    /// the first one, some to another, one to the next area and two to none.
+    static func large(tables count: Int) -> DiagramServer {
+        let areas = ["billing", "catalog", "customer", "delivery", "event", "finance", "inventory", "marketing"]
+        let parts = [
+            "account", "item", "status", "note", "batch", "rule", "price", "address", "document", "log", "limit", "review", "task",
+            "member", "tag", "plan", "message", "report", "file", "source", "version", "contact", "setting", "import", "archive",
+        ]
+        func name(_ index: Int) -> String {
+            let area = index / parts.count
+            return areas[area % areas.count] + (area < areas.count ? "" : "\(area / areas.count + 1)") + "_" + parts[index % parts.count]
+        }
+        var (tables, keys) = ([TableDetail](), [ForeignKeyConstraint]())
+        for index in 0..<count {
+            let (part, first) = (index % parts.count, index - index % parts.count)
+            var parents: [Int] = part == 0 || part > 22 ? [] : [part % 4 == 3 ? index - 2 : first]
+            if part == 5, first + parts.count < count { parents.append(first + parts.count) }
+            let columns = parents.map { name($0) + "_id" }
+            tables.append(table(name(index), columns: ["id"] + columns + ["name", "created_at", "updated_at"]))
+            keys += zip(parents, columns).map { key(name(index), $1, to: name($0)) }
+        }
+        return DiagramServer(tables: tables, keys: keys)
     }
 
     static func object(_ name: String, schema: String? = "public", catalog: String? = nil) -> SchemaObject {

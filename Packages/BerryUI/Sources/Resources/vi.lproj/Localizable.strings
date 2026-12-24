@@ -1462,7 +1462,7 @@
 "Columns not read" = "Chưa đọc được cột";
 "Open Diagram" = "Mở sơ đồ";
 "Open Diagram of %@" = "Mở sơ đồ của %@";
-"Tables connected to the open or selected one" = "Các bảng nối với bảng đang mở hoặc đang chọn";
+"Of the open or selected table, or of the whole schema" = "Của bảng đang mở hoặc đang chọn, hoặc của cả schema";
 "Show the tables that foreign keys connect to this one" = "Xem các bảng có khóa ngoại nối với bảng này";
 "%@ – Diagram" = "%@ – Sơ đồ";
 "Copy as Picture" = "Chép dạng ảnh";
@@ -1520,6 +1520,15 @@
 "Diagram of %@" = "Sơ đồ của %@";
 "Diagram of %@ and 1 related table" = "Sơ đồ của %@ và 1 bảng liên quan";
 "Diagram of %@ and %lld related tables" = "Sơ đồ của %1$@ và %2$lld bảng liên quan";
+"No foreign keys to tables on this diagram" = "Không có khóa ngoại tới bảng nào trên sơ đồ này";
+"%@ has no tables." = "%@ chưa có bảng nào.";
+"%@ has no foreign keys, so no lines are drawn between the tables. Their keys and columns are shown." = "%@ không có khóa ngoại nên không có đường nối giữa các bảng. Sơ đồ vẫn hiện khóa và cột của từng bảng.";
+"This account can see no foreign keys in %@, so no lines are drawn between the tables. Their keys and columns are shown." = "Tài khoản này không thấy khóa ngoại nào trong %@ nên không có đường nối giữa các bảng. Sơ đồ vẫn hiện khóa và cột của từng bảng.";
+"Diagram of %@ with 1 table" = "Sơ đồ của %@ gồm 1 bảng";
+"%@ has %lld tables, too many for one diagram. Choose the table to start with. Others can be added to its diagram." = "%1$@ có %2$lld bảng, quá nhiều cho một sơ đồ. Chọn bảng để bắt đầu, rồi có thể thêm bảng khác vào sơ đồ đó.";
+"Table name" = "Tên bảng";
+"Reading table %lld of %lld…" = "Đang đọc bảng %1$lld trên %2$lld…";
+"Diagram of %@ with %lld tables" = "Sơ đồ của %1$@ gồm %2$lld bảng";
 "Zoom to Fit" = "Vừa khung";
 "Actual Size" = "Kích thước thật";
 "%lld tables" = "%lld bảng";

@@ -61,7 +61,7 @@ private struct DiagramOnServer {
 
     func reading(of name: String, schema: String?, catalog: String? = nil) async throws -> DiagramReading {
         let table = SchemaObject(kind: .table, name: name, database: schema, catalog: catalog)
-        let loader = DiagramLoader(table: table, session: session, reader: reader)
+        let loader = DiagramLoader(.table(table), session: session, reader: reader)
         let (ended, end) = AsyncStream.makeStream(of: DiagramReading.self)
         loader.onEnd = { end.yield($0) }
         loader.start()

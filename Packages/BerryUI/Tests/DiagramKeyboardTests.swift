@@ -67,7 +67,7 @@ struct DiagramKeyboardTests {
         for drawing in [try Self.drawing(), try Self.hub(children: 40)] {
             let canvas = Canvas(drawing)
             try canvas.press(.downArrow)
-            #expect(canvas.selected == .table(drawing.root))
+            #expect(canvas.selected == .table(drawing.root!))
             var passed: Set<DiagramNodeID> = []
             for key in [NSEvent.SpecialKey.upArrow, .downArrow] {
                 for _ in drawing.cards {
@@ -189,7 +189,7 @@ struct DiagramKeyboardTests {
         for key in [NSEvent.SpecialKey.delete, .deleteForward] { try canvas.press(key) }
         try canvas.press(.delete, .command)
         #expect(removed == [Self.id("addresses"), Self.id("addresses")])
-        canvas.view.select(.table(canvas.scroll.canvas.drawing!.root))
+        canvas.view.select(.table(canvas.scroll.canvas.drawing!.root!))
         try canvas.press(.delete)
         #expect(removed.count == 2)
 
@@ -220,7 +220,7 @@ struct DiagramKeyboardTests {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         let loader = DiagramLoader(
-            table: Server.object("hub"), session: Server.hub(children: 12).session(), reader: DiagramReader(connections: Server.connections())
+            .table(Server.object("hub")), session: Server.hub(children: 12).session(), reader: DiagramReader(connections: Server.connections())
         )
         let state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: pasteboard)
         state.load()
@@ -295,7 +295,7 @@ struct DiagramKeyboardTests {
         for zoom in [0.75, 1.5] {
             canvas.scroll.zoom(to: zoom)
             canvas.scroll.pan(by: CGVector(dx: -30, dy: -60))
-            for table in [drawing.root, Self.id("child_7")] {
+            for table in [try #require(drawing.root), Self.id("child_7")] {
                 let card = try #require(elements.first { $0.target == .table(table) })
                 let frame = try #require(drawing.frame(of: table))
                 let shown = canvas.window.convertToScreen(canvas.view.convert(frame, to: nil))

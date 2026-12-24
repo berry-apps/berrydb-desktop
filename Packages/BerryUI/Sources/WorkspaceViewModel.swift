@@ -122,7 +122,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .qdrantQuery(let state): "qdrantQuery:\(state.id.uuidString)"
         case .elasticsearchQuery(let state): "elasticsearchQuery:\(state.id.uuidString)"
         case .mermaidDiagram(let state): "mermaidDiagram:\(state.id.uuidString)"
-        case .diagram(let state): Self.diagramID(of: state.table)
+        case .diagram(let state): Self.diagramID(of: state.subject)
         }
     }
 
@@ -136,8 +136,11 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         "alter:\(scope(design.catalog))\(design.database ?? "").\(design.name)"
     }
 
-    static func diagramID(of object: SchemaObject) -> String {
-        "diagram:\(scope(object.catalog))\(object.id)"
+    static func diagramID(of subject: DiagramSubject) -> String {
+        switch subject {
+        case .table(let table): "diagram:\(scope(table.catalog))\(table.id)"
+        case .schema(let schema, _, let catalog): "diagram:\(scope(catalog))schema:\(schema ?? "")"
+        }
     }
 
     static func tableID(of object: SchemaObject) -> String {
@@ -165,7 +168,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .qdrantQuery(let state): state.title
         case .elasticsearchQuery(let state): state.title
         case .mermaidDiagram(let state): state.title
-        case .diagram(let state): L("\(state.table.name) – Diagram")
+        case .diagram(let state): L("\(state.subject.name) – Diagram")
         }
     }
 

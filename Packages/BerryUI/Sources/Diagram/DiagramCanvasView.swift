@@ -545,10 +545,10 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     private var moreTables: NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        guard let drawing else { return menu }
+        guard let drawing, let root = drawing.root else { return menu }
         for table in drawing.omittedTables {
             menu.addItem(ActionMenuItem(DiagramText.name(of: table, in: drawing.model), key: "", isEnabled: onAdd != nil) { [onAdd] in
-                onAdd?(.tables([table], nextTo: drawing.root))
+                onAdd?(.tables([table], nextTo: root))
             })
         }
         return menu

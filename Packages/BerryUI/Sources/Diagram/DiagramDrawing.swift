@@ -29,7 +29,9 @@ struct DiagramDrawing: Sendable, Identifiable {
     let model: DiagramModel
     /// The cards with their places, sorted by id.
     let cards: [DiagramLayoutResult.Card]
-    let root: DiagramNodeID
+    let root: DiagramNodeID?
+    /// The part with lines, above the grid of tables without one.
+    let connectedSize: CGSize
     /// Whether it takes the place of one that shows about the same.
     let isReloaded: Bool
     /// The card that a person changed, or added tables to, to make this one
@@ -64,6 +66,8 @@ struct DiagramDrawing: Sendable, Identifiable {
         self.model = model
         cards = layout.cards
         root = reading.root
+        let grid = layout.unrelatedFrame.flatMap { $0.minY > 0 ? $0.minY : nil }
+        connectedSize = CGSize(width: layout.size.width, height: grid ?? layout.size.height)
         isReloaded = earlier != nil
         self.anchor = anchor
         self.focus = focus
@@ -86,7 +90,14 @@ struct DiagramDrawing: Sendable, Identifiable {
     }
 
     func frame(of table: DiagramNodeID) -> CGRect? { cards.first { $0.id == table }?.frame }
-    var rootFrame: CGRect? { frame(of: root) }
+    var rootFrame: CGRect? { root.flatMap { frame(of: $0) } }
+
+    /// Where a person starts: the table the diagram was opened from. Of a
+    /// schema, the one that most keys refer to.
+    var start: DiagramNodeID? {
+        let counts = model.relationships.reduce(into: [DiagramNodeID: Int]()) { $0[$1.parent, default: 0] += 1 }
+        return root ?? tablesInOrder.max { counts[$0, default: 0] < counts[$1, default: 0] }
+    }
 
     /// What a click selects.
     func target(at point: CGPoint, zoom: CGFloat) -> DiagramTarget? {
@@ -153,11 +164,16 @@ struct DiagramViewport: Equatable {
     }
 
     /// What a diagram opens with: all of it, unless its text would be too
-    /// small to read. Then the table it was opened from is in the middle, or
-    /// at the top when it is taller than the window.
+    /// small to read. Then the table to start from is in the middle, or at
+    /// the top when it is taller than the window. Of a schema, all tables with
+    /// lines are shown as long as their columns are.
     static func opening(_ drawing: DiagramDrawing, in window: CGSize) -> DiagramViewport {
         let fit = fitting(drawing.scene.size, in: window)
-        guard fit.zoom < leastFit, let root = drawing.rootFrame else { return fit }
+        guard fit.zoom < leastFit, let root = drawing.start.flatMap({ drawing.frame(of: $0) }) else { return fit }
+        if drawing.root == nil {
+            let connected = fitting(drawing.connectedSize, in: window)
+            if connected.zoom >= DiagramScene.namesOnlyZoom { return connected }
+        }
         let visibleHeight = window.height / largerThanFit
         let top = root.minY - DiagramPicture.margin + visibleHeight / 2
         return DiagramViewport(

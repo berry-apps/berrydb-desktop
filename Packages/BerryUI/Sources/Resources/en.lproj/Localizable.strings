@@ -1462,7 +1462,7 @@
 "Columns not read" = "Columns not read";
 "Open Diagram" = "Open Diagram";
 "Open Diagram of %@" = "Open Diagram of %@";
-"Tables connected to the open or selected one" = "Tables connected to the open or selected one";
+"Of the open or selected table, or of the whole schema" = "Of the open or selected table, or of the whole schema";
 "Show the tables that foreign keys connect to this one" = "Show the tables that foreign keys connect to this one";
 "%@ – Diagram" = "%@ – Diagram";
 "Copy as Picture" = "Copy as Picture";
@@ -1520,6 +1520,15 @@
 "Diagram of %@" = "Diagram of %@";
 "Diagram of %@ and 1 related table" = "Diagram of %@ and 1 related table";
 "Diagram of %@ and %lld related tables" = "Diagram of %@ and %lld related tables";
+"No foreign keys to tables on this diagram" = "No foreign keys to tables on this diagram";
+"%@ has no tables." = "%@ has no tables.";
+"%@ has no foreign keys, so no lines are drawn between the tables. Their keys and columns are shown." = "%@ has no foreign keys, so no lines are drawn between the tables. Their keys and columns are shown.";
+"This account can see no foreign keys in %@, so no lines are drawn between the tables. Their keys and columns are shown." = "This account can see no foreign keys in %@, so no lines are drawn between the tables. Their keys and columns are shown.";
+"Diagram of %@ with 1 table" = "Diagram of %@ with 1 table";
+"%@ has %lld tables, too many for one diagram. Choose the table to start with. Others can be added to its diagram." = "%@ has %lld tables, too many for one diagram. Choose the table to start with. Others can be added to its diagram.";
+"Table name" = "Table name";
+"Reading table %lld of %lld…" = "Reading table %lld of %lld…";
+"Diagram of %@ with %lld tables" = "Diagram of %@ with %lld tables";
 "Zoom to Fit" = "Zoom to Fit";
 "Actual Size" = "Actual Size";
 "%lld tables" = "%lld tables";

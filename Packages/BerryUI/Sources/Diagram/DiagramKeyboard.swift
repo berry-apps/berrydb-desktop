@@ -43,7 +43,7 @@ extension DiagramDrawing {
     ) -> (target: DiagramTarget, trail: DiagramTrail?)? {
         switch selected {
         case nil:
-            return (frame(of: root) == nil ? tablesInOrder.first : root).map { (target: .table($0), trail: nil) }
+            return (rootFrame == nil ? tablesInOrder.first : root).map { (target: .table($0), trail: nil) }
         case .table(let table):
             switch step {
             case .up, .down: return next(to: table, in: tablesInOrder, isBack: step == .up).map { (target: .table($0), trail: nil) }

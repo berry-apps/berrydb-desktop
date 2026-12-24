@@ -25,8 +25,8 @@ struct WorkspaceDiagramTab: View {
     }
 }
 
-/// The diagram of a table: a bar with what can be done with it, the canvas,
-/// and a line that says what was read and when.
+/// The diagram of a table or a schema: a bar with what can be done with it,
+/// the canvas, and a line that says what was read and when.
 struct DiagramTabView: View {
     let state: DiagramTabState
     let isProduction: Bool
@@ -46,23 +46,38 @@ struct DiagramTabView: View {
                 noticeRow(notice, interruption: .failed(notice))
                 Divider()
             } else if let reading = state.reading,
-               let notice = DiagramText.notice(for: reading, of: state.table.name, on: state.driver) {
+               let notice = DiagramText.notice(for: reading, of: state.subject.name, on: state.driver) {
                 noticeRow(notice, interruption: reading.interruption)
                 Divider()
             }
-            DiagramCanvas(
-                state: state, controls: controls, onReload: canReload ? { state.load() } : nil,
-                onAdd: canReload && state.canChange ? { state.add($0) } : nil, onTable: onTable
-            )
-                // Two diagrams of one pane are shown in the same place, and
-                // the second would get the canvas of the first with its
-                // picture and without the keyboard.
+            if let tables = state.reading?.tablesToChoose, !tables.isEmpty {
+                QuickOpenView(
+                    objects: tables.map { SchemaObject(kind: .table, name: $0.name, database: $0.database) }, collections: [],
+                    prompt: L("Table name"), listHeight: .infinity,
+                    onSelect: { if case .object(let table) = $0 { onTable(.openDiagram, DiagramNodeID(DiagramModelBuilder.ref(of: table))) } },
+                    onCancel: {}
+                )
                 .id(ObjectIdentifier(state))
-                .overlay { DiagramNoteView(controls: controls) }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            } else {
+                canvas
+            }
             Divider()
             statusBar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var canvas: some View {
+        DiagramCanvas(
+            state: state, controls: controls, onReload: canReload ? { state.load() } : nil,
+            onAdd: canReload && state.canChange ? { state.add($0) } : nil, onTable: onTable
+        )
+        // Two diagrams of one pane are shown in the same place, and the
+        // second would get the canvas of the first with its picture and
+        // without the keyboard.
+        .id(ObjectIdentifier(state))
+        .overlay { DiagramNoteView(controls: controls) }
     }
 
     private var canReload: Bool { state.reading != nil && !isConnectionLost }
@@ -147,15 +162,17 @@ struct DiagramTabView: View {
             .help(state.database)
         if state.showsProgress, let progress = state.loader.progress {
             ProgressView().controlSize(.small)
-            Text(verbatim: DiagramText.progress(progress, of: state.table.name))
+            Text(verbatim: DiagramText.progress(progress, of: state.subject.name))
                 .monospacedDigit()
             Button { state.loader.stop() } label: { Image(systemName: "stop.fill") }
                 .buttonStyle(.plain)
                 .help(L("Stop"))
                 .accessibilityLabel(L("Stop"))
         } else if let reading = state.reading {
-            Text(verbatim: DiagramText.tableCount(of: reading))
-                .layoutPriority(1)
+            if reading.interruption == nil || !reading.model.tables.isEmpty {
+                Text(verbatim: DiagramText.tableCount(of: reading))
+                    .layoutPriority(1)
+            }
             Text(verbatim: DiagramText.readAt(reading.readAt, isConnectionLost: isConnectionLost))
                 .foregroundStyle(.secondary)
                 .layoutPriority(1)
@@ -190,7 +207,7 @@ struct DiagramTabView: View {
             zoomButton(L("Zoom In"), "plus.magnifyingglass", "⌘+") { $0.zoomIn() }
             zoomButton(L("Zoom to Fit"), "arrow.up.left.and.down.right.magnifyingglass", "⌘9") { $0.zoomToFit() }
         }
-        .disabled(state.drawing == nil)
+        .disabled(state.drawing?.cards.isEmpty != false)
         .fixedSize()
         .layoutPriority(2)
     }

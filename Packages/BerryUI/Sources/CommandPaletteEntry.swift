@@ -44,7 +44,7 @@ public enum CommandPaletteEntries {
                 isEnabled: actions.hasAnySession, action: "go_to_table", perform: actions.goToTable
             ),
             CommandPaletteEntry(
-                title: L("Open Diagram"), subtitle: L("Tables connected to the open or selected one"),
+                title: L("Open Diagram"), subtitle: L("Of the open or selected table, or of the whole schema"),
                 isEnabled: actions.openDiagram != nil, action: "open_diagram", perform: actions.openDiagram ?? {}
             ),
             CommandPaletteEntry(

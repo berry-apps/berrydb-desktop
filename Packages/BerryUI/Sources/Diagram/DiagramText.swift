@@ -51,6 +51,7 @@ enum DiagramText {
     private static func titleOfUnconnectedCard(in reading: DiagramReading, bundle: Bundle) -> String {
         // After that, there can be cards of any kind.
         guard reading.choice.removed.isEmpty else { return "" }
+        if reading.root == nil, !reading.model.relationships.isEmpty { return localized("No foreign keys to tables on this diagram", bundle) }
         if let whole = reading.partitionedRoot { return localized("Partition of \(whole)", bundle) }
         return reading.omittedTableCount > 0 ? localized("Also related", bundle) : ""
     }
@@ -71,7 +72,16 @@ enum DiagramText {
         case .failed(let reason): return localized("The diagram is not complete. \(reason)", bundle)
         case nil: break
         }
+        if !reading.tablesToChoose.isEmpty {
+            return localized("\(table) has \(reading.tablesToChoose.count) tables, too many for one diagram. Choose the table to start with. Others can be added to its diagram.", bundle)
+        }
+        if reading.root == nil, reading.choice.removed.isEmpty, reading.model.tables.isEmpty { return localized("\(table) has no tables.", bundle) }
         guard hasNoKeys(reading) else { return nil }
+        if reading.root == nil {
+            return hidesKeys(driver)
+                ? localized("This account can see no foreign keys in \(table), so no lines are drawn between the tables. Their keys and columns are shown.", bundle)
+                : localized("\(table) has no foreign keys, so no lines are drawn between the tables. Their keys and columns are shown.", bundle)
+        }
         return hidesKeys(driver)
             ? localized("No foreign key that this account can see leaves \(table) or points to it.", bundle)
             : localized("No foreign key leaves \(table), and none points to it.", bundle)
@@ -123,7 +133,7 @@ enum DiagramText {
     }
 
     static func tableCount(of reading: DiagramReading, bundle: Bundle = berryModuleBundle) -> String {
-        let count = reading.model.tables.count
+        let count = max(reading.model.tables.count, reading.tablesToChoose.count)
         if reading.omittedTableCount > 0 {
             return localized("\(count) of \(count + reading.omittedTableCount) tables", bundle)
         }
@@ -147,6 +157,7 @@ enum DiagramText {
     static func progress(_ progress: DiagramLoader.Progress, of table: String, bundle: Bundle = berryModuleBundle) -> String {
         switch progress {
         case .keys: localized("Reading the foreign keys of \(table)…", bundle)
+        case .portion(let read, let count): localized("Reading table \(read + 1) of \(count)…", bundle)
         case .columns(let count): count == 1 ? localized("Reading 1 table…", bundle) : localized("Reading \(count) tables…", bundle)
         }
     }
@@ -197,6 +208,15 @@ enum DiagramText {
         case .columnsNotRead, .uniqueKeysNotRead, .columnsLeftOut, .parentNotKnown, .parentNotOnDiagram,
              .keyColumnsNotKnown, .repeatedKeys, .notEnforced, .notValidated, .enforcementNotKnown, .periods,
              .actionColumns, .severalSelfReferences, .tooLongToDraw: nil
+        }
+    }
+
+    /// - Parameter tableCount: nil while it is not known.
+    static func summary(ofSchema schema: String, tableCount: Int?, bundle: Bundle = berryModuleBundle) -> String {
+        switch tableCount {
+        case nil, 0: localized("Diagram of \(schema)", bundle)
+        case 1: localized("Diagram of \(schema) with 1 table", bundle)
+        case .some(let count): localized("Diagram of \(schema) with \(count) tables", bundle)
         }
     }
 
