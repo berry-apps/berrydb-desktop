@@ -71,7 +71,7 @@ struct TableTabStateTests {
         ]) { fixture in
             let state = try await fixture.openTable()
             state.filterClause = filter
-            state.applyFilter(session: fixture.session)
+            state.reload(session: fixture.session)
             await state.buffer.waitUntilFinished()
             state.pasteRows("\tadded")
 

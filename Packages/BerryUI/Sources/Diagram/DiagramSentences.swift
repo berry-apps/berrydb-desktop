@@ -1,0 +1,122 @@
+import BerryDiagram
+import BerryDriverKit
+import Foundation
+
+/// What is said beside the pointer.
+struct DiagramNote: Equatable {
+    var title: String
+    var sentences: [String] = []
+}
+
+extension DiagramText {
+    /// How many keys are named where many run as one line.
+    private static let listedKeys = 8
+
+    /// What a line or a column means. For a card it is the table's name, and
+    /// only where the zoom leaves the names out.
+    static func note(
+        for target: DiagramTarget, in model: DiagramModel, zoom: CGFloat = 1, bundle: Bundle = berryModuleBundle
+    ) -> DiagramNote? {
+        switch target {
+        case .table(let id):
+            guard zoom < DiagramScene.namesOnlyZoom, let table = model.tables.first(where: { $0.id == id }) else { return nil }
+            return DiagramNote(title: name(of: table.ref, in: model))
+        case .keys(let ids):
+            let keys = model.relationships.filter { ids.contains($0.id) }
+            guard let first = keys.first else { return nil }
+            if keys.count == 1 { return DiagramNote(title: columns(of: first, in: model, bundle: bundle), sentences: sentences(on: first, in: model, bundle: bundle)) }
+            var lines = keys.prefix(listedKeys).map { key in
+                [columns(of: key, in: model, bundle: bundle), key.constraint.onDelete.map { "ON DELETE \($0.rawValue)" }]
+                    .compactMap { $0 }.joined(separator: "  ")
+            }
+            if keys.count > listedKeys { lines.append(localized("And \(keys.count - listedKeys) more", bundle)) }
+            return DiagramNote(title: localized("\(keys.count) foreign keys", bundle), sentences: lines)
+        }
+    }
+
+    /// With the schema where the diagram has several.
+    static func name(of table: TableRef, in model: DiagramModel) -> String {
+        guard let schema = table.database, Set(model.tables.map(\.ref.database) + [schema]).count > 1 else { return table.name }
+        return schema + "." + table.name
+    }
+
+    /// From the columns that have the key to those it refers to.
+    static func columns(of key: DiagramRelationship, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> String {
+        let (child, parent) = ends(of: key, in: model, bundle: bundle)
+        return child + " → " + parent
+    }
+
+    static func ends(of key: DiagramRelationship, in model: DiagramModel, bundle: Bundle) -> (child: String, parent: String) {
+        func side(_ table: TableRef, _ columns: [String]) -> String {
+            let list = columns.joined(separator: ", ")
+            return name(of: table, in: model) + (columns.isEmpty ? "" : columns.count == 1 ? "." + list : " (" + list + ")")
+        }
+        let (constraint, pairs) = (key.constraint, key.constraint.pairs)
+        let parent = constraint.isTargetKnown
+            ? side(constraint.target, pairs.compactMap(\.referencedColumn)) : localized("a table this account cannot see", bundle)
+        return (side(constraint.source, pairs.map(\.column)), parent)
+    }
+
+    /// Which ends of a line say what is so. One that claims less can also mean
+    /// that the columns or the unique keys were not read.
+    static func knownEnds(of key: DiagramRelationship, in model: DiagramModel) -> (parent: Bool, child: Bool) {
+        let table = model.tables.first { $0.id == key.child }
+        return (
+            parent: key.cardinality.parent == .exactlyOne || table?.state == .loaded,
+            child: key.cardinality.child == .zeroOrOne || table?.uniqueKeys != nil
+        )
+    }
+
+    /// What the key means for the rows of both tables. "Refer to" also fits a
+    /// table that refers to itself.
+    static func sentences(on key: DiagramRelationship, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> [String] {
+        let constraint = key.constraint
+        guard constraint.isTargetKnown else { return [] }
+        let (child, parent) = (name(of: constraint.source, in: model), name(of: constraint.target, in: model))
+        let isParentShown = model.tables.contains { $0.id == key.parent }
+        let place = isParentShown ? [] : [localized("\(parent) is not on this diagram.", bundle)]
+        if constraint.isEnforced == false { return place + [localized("The database does not enforce this key.", bundle)] }
+
+        let isKnown = knownEnds(of: key, in: model)
+        let ofParent: String? = if constraint.matchesPeriod {
+            localized("Rows in \(parent) must cover the whole period of each row in \(child).", bundle)
+        } else if key.cardinality.parent == .exactlyOne {
+            localized("Each row in \(child) refers to exactly one row in \(parent).", bundle)
+        } else if !isKnown.parent {
+            nil
+        } else {
+            localized("A row in \(child) can refer to one row in \(parent), or to none.", bundle)
+        }
+        let ofChild = if !isKnown.child {
+            localized("It is not known whether several rows in \(child) can refer to the same row in \(parent).", bundle)
+        } else if key.cardinality.child == .zeroOrMany {
+            localized("Any number of rows in \(child) can refer to one row in \(parent).", bundle)
+        } else {
+            localized("At most one row in \(child) can refer to a row in \(parent).", bundle)
+        }
+        let unchecked = constraint.isValidated == false
+            ? localized("The database has not checked every existing row against this key.", bundle) : nil
+        return place + [ofParent, ofChild, unchecked, deletion(on: constraint, child: child, parent: parent, bundle)].compactMap { $0 }
+    }
+
+    /// SQLite and libSQL check keys only on a connection that asks for it, so
+    /// there it is what the key says and not what happens.
+    private static func deletion(on key: ForeignKeyConstraint, child: String, parent: String, _ bundle: Bundle) -> String? {
+        let columns = (key.onDeleteColumns ?? key.pairs.map(\.column)).joined(separator: ", ")
+        guard key.isEnforced != nil else {
+            return switch key.onDelete {
+            case .cascade, .setNull, .setDefault:
+                localized("The key says ON DELETE \(key.onDelete?.rawValue ?? ""). It applies only on connections that turn foreign keys on.", bundle)
+            case .noAction, .restrict, nil: localized("The key is checked only on connections that turn foreign keys on.", bundle)
+            }
+        }
+        return switch key.onDelete {
+        case .cascade: localized("Deleting a row in \(parent) also deletes the rows in \(child) that refer to it.", bundle)
+        case .setNull: localized("Deleting a row in \(parent) sets \(columns) to NULL in the rows in \(child) that refer to it.", bundle)
+        case .setDefault:
+            localized("Deleting a row in \(parent) sets \(columns) to its default value in the rows in \(child) that refer to it.", bundle)
+        case .restrict, .noAction: localized("A row in \(parent) cannot be deleted while rows in \(child) refer to it.", bundle)
+        case nil: nil
+        }
+    }
+}

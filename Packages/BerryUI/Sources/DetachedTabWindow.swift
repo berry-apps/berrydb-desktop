@@ -57,6 +57,7 @@ public struct DetachedTabWindow: View {
                 catalog: viewModel.catalog,
                 transaction: viewModel.transaction,
                 planRouter: viewModel.planRouter,
+                confirmReread: { viewModel.confirmingReread(of: .editor(document), then: $0) },
                 onPersist: { viewModel.persistEditor(document) },
                 listedDatabase: viewModel.listedDatabase,
                 onDatabaseMayHaveChanged: { viewModel.refreshAfterDatabaseChange() },
@@ -76,6 +77,7 @@ public struct DetachedTabWindow: View {
                 session: viewModel.session,
                 isProduction: viewModel.isProductionSession,
                 onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) },
+                confirmReread: { viewModel.confirmingReread(of: .table(state), then: $0) },
                 onOpenDiagram: { viewModel.openDiagram(of: state.object) },
                 reviewsWithShortcut: true
             )
@@ -120,12 +122,7 @@ public struct DetachedTabWindow: View {
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) }
             )
         case .diagram(let state):
-            DiagramTabView(
-                state: state,
-                isProduction: viewModel.isProductionSession,
-                isConnectionLost: viewModel.isConnectionLost,
-                onOpen: { viewModel.openData(of: $0, from: state) }
-            )
+            WorkspaceDiagramTab(viewModel: viewModel, state: state)
         case .mermaidDiagram(let state):
             MermaidTabView(source: state.source)
         }

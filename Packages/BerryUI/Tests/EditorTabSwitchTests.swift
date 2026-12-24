@@ -16,7 +16,7 @@ private final class PaneHost {
 
     private struct Pane: View {
         let shown: Shown
-        var body: some View { EditorTabView(document: shown.document, session: nil, isProduction: false) }
+        var body: some View { EditorTabView(document: shown.document, session: nil, isProduction: false, confirmReread: { $0() }) }
     }
 
     let shown: Shown

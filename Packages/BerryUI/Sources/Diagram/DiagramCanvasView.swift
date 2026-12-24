@@ -2,11 +2,16 @@ import AppKit
 import BerryDiagram
 import SwiftUI
 
+/// What the diagram offers for a table and the workspace does.
+enum DiagramTableAction { case openData, openDiagram, showDDL }
+
 /// A diagram that can be scrolled and zoomed.
 struct DiagramCanvas: NSViewRepresentable {
     let state: DiagramTabState
-    let controls: DiagramZoomControls
-    let onOpen: (DiagramNodeID) -> Void
+    let controls: DiagramCanvasControls
+    /// Nil while nothing can be read.
+    let onReload: (() -> Void)?
+    let onTable: (DiagramTableAction, DiagramNodeID) -> Void
 
     func makeNSView(context: Context) -> DiagramScrollView {
         let view = DiagramScrollView()
@@ -18,7 +23,11 @@ struct DiagramCanvas: NSViewRepresentable {
 
     func updateNSView(_ view: DiagramScrollView, context: Context) {
         let state = state
-        view.canvas.onOpen = onOpen
+        view.canvas.onTable = onTable
+        view.canvas.onReload = onReload
+        view.canvas.onToggleColumns = { state.toggleColumns(of: $0) }
+        view.canvas.onSelect = { state.selection = $0 }
+        view.canvas.onNote = { [controls] in controls.note = $0 }
         view.canvas.onCopy = state.canCopy ? { state.copy(as: $0) } : nil
         view.canvas.setAccessibilityLabel(state.summary)
         view.onViewport = { [controls] viewport, zoom in
@@ -26,7 +35,7 @@ struct DiagramCanvas: NSViewRepresentable {
             // Not for each step of a scroll: the buttons are drawn again.
             if controls.zoom != zoom { controls.zoom = zoom }
         }
-        if let drawing = state.drawing { view.show(drawing, restoring: state.viewport) }
+        if let drawing = state.drawing { view.show(drawing, restoring: state.viewport, selecting: state.selection) }
         if state.wantsFocus {
             view.canvas.takeFocus()
             DispatchQueue.main.async { state.wantsFocus = false }
@@ -34,11 +43,12 @@ struct DiagramCanvas: NSViewRepresentable {
     }
 }
 
-/// Connects the zoom buttons with the canvas they belong to.
+/// Connects the canvas with the buttons and the note that belong to it.
 @MainActor
 @Observable
-final class DiagramZoomControls {
+final class DiagramCanvasControls {
     fileprivate(set) var zoom: CGFloat = 1
+    fileprivate(set) var note: PlacedDiagramNote?
     @ObservationIgnored fileprivate(set) weak var view: DiagramScrollView?
 }
 
@@ -62,6 +72,8 @@ final class DiagramScrollView: NSScrollView {
     /// What to show, also after the window has changed its size.
     private var aim = Aim.opening
     private var drawnZoom: CGFloat = 0
+    /// Where the diagram was when the pointer last left what it was over.
+    private var pointedOrigin = CGPoint.zero
     private var isPlacing = false
 
     init() {
@@ -91,12 +103,19 @@ final class DiagramScrollView: NSScrollView {
     required init?(coder: NSCoder) { nil }
 
     /// Shows `drawing` unless it is on the canvas already. `viewport` is what
-    /// a person looked at when the tab was last open.
-    func show(_ drawing: DiagramDrawing, restoring viewport: DiagramViewport?) {
+    /// a person looked at when the tab was last open, and `selection` what was
+    /// selected then.
+    func show(_ drawing: DiagramDrawing, restoring viewport: DiagramViewport?, selecting selection: DiagramTarget? = nil) {
         guard canvas.drawing?.id != drawing.id else { return }
         let isReturning = canvas.drawing == nil && viewport != nil
+        let kept = drawing.toggled.flatMap { self.viewport(keeping: $0, on: drawing) }
+        let selection = canvas.aids.selected ?? selection
         canvas.drawing = drawing
-        if let viewport {
+        canvas.point(at: nil)
+        canvas.select(selection.flatMap { drawing.contains($0) ? $0 : nil })
+        if let kept {
+            aim = .chosen(kept)
+        } else if let viewport {
             aim = .chosen(viewport)
         } else if case .chosen = aim {
             aim = .opening
@@ -138,6 +157,30 @@ final class DiagramScrollView: NSScrollView {
         return DiagramViewport(zoom: magnification, center: CGPoint(x: visible.midX, y: visible.midY))
     }
 
+    /// What to show of `next`, for which the card of `table` was opened or
+    /// folded: its name stays where it is on the screen, or the line that was
+    /// clicked when only the end of a long card is shown.
+    private func viewport(keeping table: DiagramNodeID, on next: DiagramDrawing) -> DiagramViewport? {
+        guard let old = canvas.drawing?.frame(of: table), let new = next.frame(of: table) else { return nil }
+        var result = viewport
+        result.center.x += new.minX - old.minX
+        result.center.y += old.minY >= contentView.bounds.minY ? new.minY - old.minY : new.maxY - old.maxY
+        return result
+    }
+
+    /// Scrolls no farther than it takes to show the area, or its beginning
+    /// when it is larger than the window.
+    func reveal(_ area: CGRect) {
+        let visible = contentView.bounds
+        let wanted = area.insetBy(dx: -DiagramPicture.margin, dy: -DiagramPicture.margin)
+        guard !visible.contains(wanted) else { return }
+        personMoved()
+        scroll(to: CGPoint(
+            x: max(min(visible.minX, wanted.minX), min(wanted.maxX - visible.width, wanted.minX)),
+            y: max(min(visible.minY, wanted.minY), min(wanted.maxY - visible.height, wanted.minY))
+        ))
+    }
+
     /// Zooms and scrolls in one step, so that nothing is drawn in between.
     private func place(_ viewport: DiagramViewport) {
         isPlacing = true
@@ -164,6 +207,13 @@ final class DiagramScrollView: NSScrollView {
 
     @objc private func boundsChanged() {
         guard !isPlacing, canvas.drawing != nil else { return }
+        let origin = contentView.bounds.origin
+        // Something else is under the pointer now, unless a pass of the
+        // layout has only put the diagram on whole pixels.
+        if magnification != drawnZoom || hypot(origin.x - pointedOrigin.x, origin.y - pointedOrigin.y) * magnification >= 1 {
+            pointedOrigin = origin
+            canvas.point(at: nil)
+        }
         if magnification != drawnZoom {
             drawnZoom = magnification
             canvas.updateFrame(zoom: magnification)
@@ -281,15 +331,39 @@ private final class CenteringClipView: NSClipView {
 /// Draws the diagram. Its coordinates are those of the scene; the margin
 /// around it has negative ones, so a change of the margin moves nothing.
 final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
-    fileprivate(set) var drawing: DiagramDrawing? { didSet { needsDisplay = true } }
-    var onOpen: (DiagramNodeID) -> Void = { _ in }
+    fileprivate(set) var drawing: DiagramDrawing? {
+        didSet {
+            needsDisplay = true
+            guard elements != nil else { return }
+            elements = nil
+            NSAccessibility.post(element: self, notification: .layoutChanged)
+        }
+    }
+    var onTable: (DiagramTableAction, DiagramNodeID) -> Void = { _, _ in }
     /// Nil while there is no finished diagram to copy.
     var onCopy: ((DiagramCopyFormat) -> Void)?
+    var onReload: (() -> Void)?
+    var onToggleColumns: (DiagramNodeID) -> Void = { _ in }
+    var onSelect: (DiagramTarget?) -> Void = { _ in }
+    var onNote: (PlacedDiagramNote?) -> Void = { _ in }
+
+    /// What the pointer is over and what is selected.
+    private(set) var aids = DiagramAids()
+    /// The way the arrow keys came to the selected key.
+    private var trail: DiagramTrail?
+    /// Made when VoiceOver asks for them.
+    private var elements: [DiagramElement]?
+    private var hasNote = false
+    private var resting: Task<Void, Never>?
 
     private var wantsFocus = false
-    /// Where the pointer was at the last event of a drag, in the window.
+    /// Where the button was pressed, or the pointer was at the last event of a
+    /// drag, in the window.
     private var dragged: CGPoint?
     private var isDragging = false
+    /// Whether the first click of two opened or folded a card. The second one
+    /// is then over something else.
+    private var hasToggled = false
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
@@ -298,7 +372,11 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         super.init(frame: .zero)
         focusRingType = .none
         setAccessibilityElement(true)
-        setAccessibilityRole(.image)
+        setAccessibilityRole(.group)
+        // It follows what is shown of the canvas.
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self
+        ))
     }
 
     @available(*, unavailable)
@@ -323,8 +401,10 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let drawing, let context = NSGraphicsContext.current?.cgContext else { return }
-        DiagramDrawing.painter.draw(drawing.scene, in: context, palette: palette, zoom: scrollView?.magnification ?? 1)
+        DiagramDrawing.painter.draw(drawing.scene, in: context, palette: palette, zoom: zoom, aids: aids)
     }
+
+    private var zoom: CGFloat { scrollView?.magnification ?? 1 }
 
     // MARK: Focus and keys
 
@@ -340,6 +420,13 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         focusWhenShown()
+    }
+
+    /// Tab shows where it has come to. Opening a diagram selects nothing, so
+    /// that the first look is at all of it.
+    override func becomeFirstResponder() -> Bool {
+        if aids.selected == nil, let window, window.keyViewSelectionDirection != .directSelection { walk(.down) }
+        return super.becomeFirstResponder()
     }
 
     private func focusWhenShown() {
@@ -382,29 +469,210 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     }
 
     override func keyDown(with event: NSEvent) {
+        if let step = DiagramStep(event) { return walk(step) }
+        let isPlain = event.modifierFlags.isDisjoint(with: [.command, .shift, .option, .control])
         // Space moves the canvas together with the mouse in drawing programs.
         // A drag does so here with and without it, so it only must not beep.
-        if event.charactersIgnoringModifiers != " " { super.keyDown(with: event) }
+        switch event.charactersIgnoringModifiers {
+        case " ": break
+        case "\u{1B}" where aids.selected != nil: select(nil)
+        case "\r" where isPlain, "\u{3}" where isPlain:
+            if case .table(let id)? = aids.selected, isRead(id) { onTable(.openData, id) }
+        // Not to the next table: out of a large diagram it would take as many
+        // presses as there are tables.
+        case "\t" where !event.modifierFlags.contains(.control): window?.selectKeyView(following: self)
+        case "\u{19}" where !event.modifierFlags.contains(.control): window?.selectKeyView(preceding: self)
+        default: super.keyDown(with: event)
+        }
     }
+
+    private func walk(_ step: DiagramStep) {
+        guard let next = drawing?.target(step, from: aids.selected, on: trail) else { return }
+        go(to: next.target, on: next.trail)
+    }
+
+    private func isRead(_ table: DiagramNodeID) -> Bool { drawing?.model.tables.first { $0.id == table }?.state == .loaded }
 
     @objc func copy(_ sender: Any?) { onCopy?(.picture) }
 
-    @objc private func copyAs(_ item: NSMenuItem) {
-        if let format = item.representedObject as? DiagramCopyFormat { onCopy?(format) }
+    func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        item.action == #selector(copy(_:)) && onCopy != nil
     }
 
+    // MARK: Menu
+
     override func menu(for event: NSEvent) -> NSMenu? {
+        say(nil)
+        return menu(for: drawing?.target(at: convert(event.locationInWindow, from: nil), zoom: zoom))
+    }
+
+    /// Also for the keyboard and VoiceOver: below the name of the selected
+    /// table, or where the selected line starts.
+    override func showContextMenuForSelection(_ sender: Any?) {
+        menu(for: aids.selected).popUp(positioning: nil, at: menuPlace, in: self)
+    }
+
+    var menuPlace: CGPoint {
+        let shown = visibleRect.intersection(bounds)
+        let place: CGPoint? = switch aids.selected {
+        case .table(let id): drawing?.frame(of: id).map { CGPoint(x: $0.minX + 12, y: $0.minY + 28) }
+        case .keys(let ids): ids.first.flatMap { drawing?.scene.place(ofKey: $0)?.start }
+        case nil: nil
+        }
+        guard let place else { return CGPoint(x: shown.midX, y: shown.midY) }
+        return CGPoint(x: min(max(place.x, shown.minX), shown.maxX), y: min(max(place.y, shown.minY), shown.maxY))
+    }
+
+    func menu(for target: DiagramTarget?) -> NSMenu {
         let menu = NSMenu()
-        for format in DiagramCopyFormat.allCases {
-            let item = menu.addItem(withTitle: format.title, action: #selector(copyAs), keyEquivalent: format == .picture ? "c" : "")
-            item.target = self
-            item.representedObject = format
+        menu.autoenablesItems = false
+        func add(_ title: String, key: String = "", isEnabled: Bool = true, _ action: @escaping () -> Void) {
+            menu.addItem(ActionMenuItem(title, key: key, isEnabled: isEnabled, action))
+        }
+        switch target {
+        case .table(let id):
+            let table = drawing?.model.tables.first { $0.id == id }
+            let isRead = isRead(id)
+            add(L("Open Data"), isEnabled: isRead) { [onTable] in onTable(.openData, id) }
+            if id != drawing?.root { add(L("Open Diagram"), isEnabled: isRead) { [onTable] in onTable(.openDiagram, id) } }
+            if let isExpanded = drawing?.scene.isExpanded(id) {
+                add(isExpanded ? L("Show Fewer Columns") : L("Show All Columns")) { [onToggleColumns] in onToggleColumns(id) }
+            }
+            menu.addItem(.separator())
+            add(L("Copy Name")) { GridCopy.write(table?.ref.name ?? "", formulaProtected: false) }
+            add(L("Show DDL"), isEnabled: isRead) { [onTable] in onTable(.showDDL, id) }
+        case .keys(let ids):
+            guard let drawing else { break }
+            let keys = drawing.model.relationships.filter { ids.contains($0.id) }
+            var known: Set<DiagramNodeID> = []
+            for id in keys.map(\.child) + keys.map(\.parent) where known.insert(id).inserted {
+                guard let table = drawing.model.tables.first(where: { $0.id == id }) else { continue }
+                add(L("Go to \(DiagramText.name(of: table.ref, in: drawing.model))")) { [weak self] in self?.focus(on: .table(id)) }
+            }
+        case nil:
+            for format in DiagramCopyFormat.allCases {
+                add(format.title, key: format == .picture ? "c" : "", isEnabled: onCopy != nil) { [onCopy] in onCopy?(format) }
+            }
+            menu.addItem(.separator())
+            add(L("Zoom to Fit"), key: "9", isEnabled: drawing != nil) { [weak self] in self?.scrollView?.zoomToFit() }
+            add(L("Reload"), key: "r", isEnabled: onReload != nil) { [onReload] in onReload?() }
         }
         return menu
     }
 
-    func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
-        [#selector(copy(_:)), #selector(copyAs)].contains(item.action) && onCopy != nil
+    // MARK: Pointing and selecting
+
+    override func mouseMoved(with event: NSEvent) { point(at: convert(event.locationInWindow, from: nil)) }
+    override func mouseExited(with event: NSEvent) {
+        point(at: nil)
+        NSCursor.arrow.set()
+    }
+
+    /// Lights what is under the pointer, and says what it means once the
+    /// pointer rests there: on its way across the diagram it passes many
+    /// lines.
+    /// - Parameter place: a point of the scene. Nil when the pointer is gone.
+    func point(at place: CGPoint?) {
+        guard let drawing else { return }
+        let target = place.flatMap { drawing.scene.detailedTarget(at: $0, zoom: zoom) }
+        if place != nil {
+            let isToggle = place.flatMap { drawing.scene.columnsToggle(at: $0, zoom: zoom) } != nil
+            (isToggle ? NSCursor.pointingHand : .arrow).set()
+        }
+        if target != aids.pointed || place == nil { say(nil) }
+        guard target != aids.pointed else { return }
+        change { $0.pointed = target }
+        guard let target, let place else { return }
+        resting = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Duration.milliseconds(300).nanoseconds)
+            if !Task.isCancelled { self?.say(target, at: place) }
+        }
+    }
+
+    private func say(_ target: DiagramTarget?, at place: CGPoint = .zero) {
+        resting?.cancel()
+        let note = target.flatMap { target in drawing.flatMap { DiagramText.note(for: target, in: $0.model, zoom: zoom) } }
+        guard note != nil || hasNote else { return }
+        hasNote = note != nil
+        // With the rows at both ends of a line, which are higher than it is.
+        let ids: [String] = if case .keys(let ids)? = target { ids } else { [] }
+        let places = ids.compactMap { drawing?.scene.place(ofKey: $0) }
+        let line = places.map(\.area).reduce(CGRect(origin: place, size: .zero)) { $0.union($1) }.insetBy(dx: 0, dy: -14)
+        let placed = note.map {
+            PlacedDiagramNote(
+                text: $0, place: convert(place, to: scrollView), line: convert(line, to: scrollView),
+                rows: places.flatMap(\.rows).map { convert($0, to: scrollView) }
+            )
+        }
+        // Not at once: this can run while SwiftUI updates its views. It holds
+        // on to a canvas that goes, whose note has to go too.
+        DispatchQueue.main.async { self.onNote(placed) }
+    }
+
+    /// Selects a table or keys, and makes the rest of the diagram fainter.
+    func select(_ target: DiagramTarget?) {
+        say(nil)
+        guard target != aids.selected else { return }
+        trail = nil
+        change { $0.selected = target }
+        onSelect(target)
+    }
+
+    /// Goes to it with the keyboard, which another view can have when the
+    /// command comes from VoiceOver or a menu.
+    func focus(on target: DiagramTarget) {
+        window?.makeFirstResponder(self)
+        go(to: target)
+    }
+
+    /// Selects it, scrolls there, and says what a line means.
+    func go(to target: DiagramTarget, on trail: DiagramTrail? = nil) {
+        select(target)
+        self.trail = trail
+        switch target {
+        case .table(let id):
+            if let frame = drawing?.frame(of: id) { scrollView?.reveal(frame) }
+        case .keys(let ids):
+            guard let place = ids.first.flatMap({ drawing?.scene.place(ofKey: $0) }) else { break }
+            scrollView?.reveal(place.area)
+            // Of a line longer than the window, the end with the child.
+            scrollView?.reveal(CGRect(origin: place.start, size: .zero))
+            say(target, at: place.start)
+        }
+        NSAccessibility.post(element: elements?.first { $0.target == target } ?? self, notification: .focusedUIElementChanged)
+    }
+
+    // MARK: Accessibility
+
+    private var madeElements: [DiagramElement] {
+        if elements == nil { elements = drawing?.elements(in: self) }
+        return elements ?? []
+    }
+
+    // The types are written out: `Any`, which the methods return, is not
+    // Sendable and cannot leave the closure.
+    nonisolated override func accessibilityChildren() -> [Any]? {
+        let made: [DiagramElement] = MainActor.assumeIsolated { madeElements }
+        return made
+    }
+
+    nonisolated override var accessibilityFocusedUIElement: Any? {
+        let selected: DiagramElement? = MainActor.assumeIsolated {
+            aids.selected.flatMap { selected in madeElements.first { $0.target == selected } }
+        }
+        if let selected { return selected }
+        return self
+    }
+
+    func frameOnScreen(of area: CGRect) -> CGRect { window?.convertToScreen(convert(area, to: nil)) ?? .zero }
+
+    private func change(_ body: (inout DiagramAids) -> Void) {
+        let before = aids
+        body(&aids)
+        if before.selected != aids.selected { return needsDisplay = true }
+        for target in [before.pointed, aids.pointed].compactMap({ $0 }) {
+            if let drawing { setNeedsDisplay(drawing.scene.area(of: target)) }
+        }
     }
 
     // MARK: Mouse
@@ -412,27 +680,48 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         dragged = event.locationInWindow
-        if event.clickCount == 2, let table = drawing?.table(at: convert(event.locationInWindow, from: nil)) { onOpen(table) }
+        if event.clickCount == 1 { hasToggled = false }
+        if event.clickCount == 2, !hasToggled,
+           case .table(let table)? = drawing?.target(at: convert(event.locationInWindow, from: nil), zoom: zoom) { onTable(.openData, table) }
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let last = dragged else { return }
+        let place = event.locationInWindow
         if !isDragging {
+            // A click can slip a little.
+            guard hypot(place.x - last.x, place.y - last.y) >= 4 else { return }
             isDragging = true
+            point(at: nil)
             NSCursor.closedHand.push()
         }
-        let place = event.locationInWindow
         dragged = place
         // The y of a window runs up.
         scrollView?.pan(by: CGVector(dx: place.x - last.x, dy: last.y - place.y))
     }
 
-    override func mouseUp(with event: NSEvent) { endDrag() }
+    override func mouseUp(with event: NSEvent) {
+        if !isDragging, event.clickCount == 1 { click(at: convert(event.locationInWindow, from: nil)) }
+        endDrag()
+    }
+
+    private func click(at place: CGPoint) {
+        guard let drawing else { return }
+        if let table = drawing.scene.columnsToggle(at: place, zoom: zoom) {
+            hasToggled = true
+            return onToggleColumns(table)
+        }
+        let target = drawing.target(at: place, zoom: zoom)
+        select(target)
+        if case .keys? = target { say(target, at: place) }
+    }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
+        guard newWindow == nil else { return }
         // A closed tab gets no mouse-up, and its cursor would stay.
-        if newWindow == nil { endDrag() }
+        endDrag()
+        say(nil)
     }
 
     private func endDrag() {
@@ -440,6 +729,22 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         if isDragging { NSCursor.pop() }
         isDragging = false
     }
+}
+
+private final class ActionMenuItem: NSMenuItem {
+    private let perform: () -> Void
+
+    init(_ title: String, key: String, isEnabled: Bool, _ perform: @escaping () -> Void) {
+        self.perform = perform
+        super.init(title: title, action: #selector(run), keyEquivalent: key)
+        target = self
+        self.isEnabled = isEnabled
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("not from a file") }
+
+    @objc private func run() { perform() }
 }
 
 extension DiagramColor {

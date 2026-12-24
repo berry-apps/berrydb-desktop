@@ -17,8 +17,8 @@ struct ConnectionTurnTests {
         func raise() { lock.withLock { raised = true } }
     }
 
-    /// Whether `body` finishes within five minutes; a stalled machine can take
-    /// more than one. A turn that is never given back leaves its waiters
+    /// Whether `body` finishes within 150 seconds; a stalled machine can take
+    /// more than 60. A turn that is never given back leaves its waiters
     /// suspended for good, and a waiting test would hang the run instead of
     /// failing.
     private func finishes(_ body: @escaping @Sendable () async -> Void) async -> Bool {
@@ -28,7 +28,7 @@ struct ConnectionTurnTests {
             done.raise()
         }
         let deadline = ContinuousClock.now + .seconds(150)
-        while !done.isRaised, ContinuousClock.now < deadline {
+        while !done.isRaised, ContinuousClock.now < deadline, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(10))
         }
         return done.isRaised

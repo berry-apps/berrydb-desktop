@@ -636,6 +636,9 @@ public final class WorkspaceViewModel {
         guard !isClosed else { return }
         isClosed = true
         saveEditorTexts()
+        // The app quits with its last window, which would end the import
+        // without a word.
+        csvImport?.stop()
         graphSession = nil
         statisticsRefresh?.cancel()
         statisticsRefresh = nil
@@ -672,32 +675,37 @@ public final class WorkspaceViewModel {
 
     /// Ends the open transaction, whose locks would otherwise stay until the
     /// app quits, and forgets what the tracker recorded of the connection.
-    /// Without one the session is left alone, and an import that opened a
-    /// transaction of its own can finish.
+    /// Without one the session is left alone, and an import of a SQL file that
+    /// opened a transaction of its own can finish.
     private func endOfSession() -> @Sendable () async -> Void {
         guard let session else { return {} }
         // What it refreshes is off the screen, over closed connections.
         transaction.onRollback = nil
+        let end: @Sendable () async -> Void = { [weak self, connectionManager] in
+            await self?.stopWork(on: session)
+            await connectionManager.close(session.id)
+        }
+        // By a BEGIN that was on its way, or a run that is approved later.
+        transaction.onOpen = { Task { await end() } }
         let wasOpen = transaction.isActive
         if wasOpen { stopWork(on: session) }
-        return { [weak self, transaction, connectionManager] in
+        return { [transaction] in
             // Closed without a ROLLBACK, which the server does then: a save
             // or an import in the transaction refuses it, and a statement of
             // a script that comes after it would be saved on its own. The
             // transaction can also have been opened since the window closed.
             let isOpen = await transaction.isActive
-            if wasOpen || isOpen {
-                await self?.stopWork(on: session)
-                await connectionManager.close(session.id)
-            }
-            SessionStateTracker.shared.forget(sessionID: session.id)
+            if wasOpen || isOpen { await end() }
+            // Forgotten while an import runs, its own transaction would count
+            // as the user's.
+            if session.gate.running == nil { SessionStateTracker.shared.forget(sessionID: session.id) }
         }
     }
 
     private func stopWork(on session: Session) {
         cancelRunningWork(on: session)
-        // Work that still waits must not start in between.
-        session.gate.endWaits()
+        // Neither what still waits nor what is approved later may start.
+        session.gate.close()
     }
 
     private func cancelRunningWork(on session: Session?) {
@@ -2654,17 +2662,35 @@ public final class WorkspaceViewModel {
         return controller
     }
 
-    /// Runs a CSV import through the importer and formats a user-facing result.
- /// `records` are the data rows (header already stripped).
-    /// The workspace action log gets one line about the import, and the
-    /// query history none of its statements.
-    public func runImport(
-        records: [CSVParser.Record],
+    /// The import being set up or running in the Import CSV tab, while that
+    /// tab is open.
+    private(set) var csvImport: ImportCSVModel?
+
+    /// Runs the import of the Import CSV tab as it is set up.
+    func startCSVImport(presenter: (any WritePrompter)? = QueryService.writePrompter) {
+        guard let model = csvImport, let rows = model.rows, let url = model.url, let table = model.table else { return }
+        let mapping = model.mapping, nullMarker = model.nullMarker, batchSize = model.batchSize
+        model.run { [self] onProgress in
+            await runImport(
+                records: rows, from: CSVImporter.SourceFile(url: url), into: table, mapping: mapping,
+                nullMarker: nullMarker, batchSize: batchSize, presenter: presenter,
+                onProgress: onProgress
+            )
+        }
+    }
+
+    /// Runs a CSV import and says how it ended. `records` are the data rows,
+    /// without a header. The workspace action log gets one line about the
+    /// import, and the query history none of its statements.
+    func runImport(
+        records: some CSVRowSource,
         from file: CSVImporter.SourceFile,
         into object: SchemaObject,
         mapping: [CSVImporter.ColumnMapping],
-        batchSize: Int,
-        presenter: (any WritePrompter)? = QueryService.writePrompter
+        nullMarker: String? = nil,
+        batchSize: Int? = nil,
+        presenter: (any WritePrompter)? = QueryService.writePrompter,
+        onProgress: @Sendable (Int) -> Void = { _ in }
     ) async -> ImportOutcome {
         guard let session else { return ImportOutcome(text: L("No connection"), kind: .failed) }
         let profileID = activeProfileID
@@ -2685,24 +2711,34 @@ public final class WorkspaceViewModel {
                 records: records,
                 into: table,
                 mapping: mapping,
+                nullMarker: nullMarker,
                 batchSize: batchSize,
                 from: file,
                 on: session,
-                presenter: presenter
+                presenter: presenter,
+                onProgress: onProgress
             )
             log(.success(result))
-            // Reload the table tab if it's open so imported rows show up.
-            if result.insertedRows > 0, case .table(let state)? = tabs.first(where: { $0.id == WorkspaceTab.tableID(of: object) }) {
-                state.reload(session: session)
+            // Read the table tab again if it is open, so that the rows show
+            // up, also those that may have been stored.
+            if result.insertedRows > 0 || result.failure?.cause == .unanswered,
+               case .table(let state)? = tabs.first(where: { $0.id == WorkspaceTab.tableID(of: object) }) {
+                state.readOnceNothingIsStaged(session: session)
             }
-            return ImportOutcome(text: Self.importMessage(for: result), kind: result.failure == nil ? .done : .failed)
+            let kind: ImportOutcome.Kind = switch result.failure?.cause {
+            case nil: .done
+            case .stopped: .cancelled
+            case .failed, .unanswered: .failed
+            }
+            return ImportOutcome(text: Self.importMessage(for: result), kind: kind)
         } catch {
             log(.failure(error))
-            let kind: ImportOutcome.Kind = switch error {
-            case DriverError.cancelled, is CancellationError: .cancelled
-            default: .failed
+            return switch error {
+            case DriverError.cancelled, is CancellationError:
+                ImportOutcome(text: L("Import cancelled. Nothing was imported."), kind: .cancelled)
+            default:
+                ImportOutcome(text: writeFailureMessage(error), kind: .failed)
             }
-            return ImportOutcome(text: writeFailureMessage(error), kind: kind)
         }
     }
 
@@ -2721,9 +2757,17 @@ public final class WorkspaceViewModel {
         case .success(let imported):
             insertedRows = imported.insertedRows
             if let failure = imported.failure {
-                let place = failure.lastLine > failure.line
-                    ? "between lines \(failure.line) and \(failure.lastLine)" : "at line \(failure.line)"
-                result = "failed \(place), rows imported: \(insertedRows)"
+                let place = switch (failure.line, failure.lastLine) {
+                case (let first?, let last?) where last > first: " between lines \(first) and \(last)"
+                case (let line?, _): " at line \(line)"
+                case (nil, _): ""
+                }
+                result = switch failure.cause {
+                case .failed: "failed\(place), rows imported: \(insertedRows)"
+                case .stopped: "stopped\(place), rows imported: \(insertedRows)"
+                case .unanswered:
+                    "no answer\(place), rows imported: " + (failure.line == nil ? "unknown" : "\(insertedRows)")
+                }
             } else {
                 result = "rows imported: \(insertedRows)"
             }
@@ -2742,18 +2786,42 @@ public final class WorkspaceViewModel {
             + (isUncommitted && insertedRows > 0 ? " (not committed yet)" : "")
     }
 
-    /// What the sheet says about a finished import. A failure on an engine
-    /// without transactions keeps the rows before it, which importing the
-    /// same file again would write twice.
+    /// How an import ended, in the app's language. A row that was sent and
+    /// not confirmed can be in the table, and importing the file again would
+    /// then store it twice.
     nonisolated static func importMessage(for result: CSVImporter.Result, bundle: Bundle = berryModuleBundle) -> String {
         guard let failure = result.failure else {
             return String(localized: "Imported \(result.insertedRows) rows", bundle: bundle)
         }
-        let message = failure.lastLine > failure.line
-            ? String(localized: "Import failed between lines \(failure.line) and \(failure.lastLine): \(failure.message)", bundle: bundle)
-            : String(localized: "Import failed at line \(failure.line): \(failure.message)", bundle: bundle)
-        guard result.insertedRows > 0 else { return message }
-        return message + "\n" + String(localized: "Rows imported before it that stay in the table: \(result.insertedRows)", bundle: bundle)
+        var lines: [String] = []
+        switch (failure.cause, failure.line, failure.lastLine) {
+        case (.stopped, _, _):
+            lines.append(String(localized: "Import stopped.", bundle: bundle))
+        case (_, let first?, let last?) where last > first:
+            lines.append(String(localized: "Import failed between lines \(first) and \(last): \(failure.message)", bundle: bundle))
+        case (_, let line?, _):
+            lines.append(String(localized: "Import failed at line \(line): \(failure.message)", bundle: bundle))
+        case (_, nil, _):
+            lines.append(String(localized: "Import failed: \(failure.message)", bundle: bundle))
+        }
+        if result.insertedRows > 0 {
+            lines.append(String(localized: "Rows imported before it that stay in the table: \(result.insertedRows)", bundle: bundle))
+        }
+        switch (failure.cause, failure.line, failure.lastLine) {
+        case (.failed, _, _), (.stopped, nil, _):
+            if result.insertedRows == 0 { lines.append(String(localized: "Nothing was imported.", bundle: bundle)) }
+        case (_, let first?, let last?):
+            lines.append(String(
+                localized: "The server did not confirm the rows from line \(first) to line \(last), so they may be in the table too. Check before you import the file again.",
+                bundle: bundle
+            ))
+        default:
+            lines.append(String(
+                localized: "No answer came while the rows were being saved, so the table may hold all of them or none. Check before you import the file again.",
+                bundle: bundle
+            ))
+        }
+        return lines.joined(separator: "\n")
     }
 
  // MARK: - Process list
@@ -2997,9 +3065,9 @@ public final class WorkspaceViewModel {
         selectedObjectID = object.id
         if let index = tabs.firstIndex(where: { $0.id == tabID }) {
             if case .table(let state) = tabs[index] {
-                state.setFilterAndReload(clause, session: session)
+                activeTabID = tabID
+                confirmingReread(of: tabs[index]) { state.setFilterAndReload(clause, session: session) }
             }
-            activeTabID = tabID
             return
         }
         let state = TableTabState(object: object)
@@ -3063,6 +3131,7 @@ public final class WorkspaceViewModel {
         let tabID = "tool:\(kind.rawValue)"
         if !tabs.contains(where: { $0.id == tabID }) {
             if kind == .newTable { newTableDraft = TableDesignDraft(startOfNewTable, createsTable: true) }
+            if kind == .importCSV { csvImport = ImportCSVModel(driver: session?.config.driver) }
             tabs.append(.tool(kind))
         }
         activeTabID = tabID
@@ -3216,6 +3285,9 @@ public final class WorkspaceViewModel {
             logWorkspaceAction("tab_closed", description: "Closed tab \"\(document.title)\"")
         case .tool(.newTable):
             newTableDraft = nil
+        case .tool(.importCSV):
+            csvImport?.stop()
+            csvImport = nil
         case .diagram(let state):
             closeDiagram(state)
         case .tool, .alterTable, .mermaidDiagram:
@@ -3245,6 +3317,8 @@ public final class WorkspaceViewModel {
         layoutRows = []
         focusedGroupID = ""
         newTableDraft = nil
+        csvImport?.stop()
+        csvImport = nil
     }
 
     /// An editor saves its text 800 ms after the last change
@@ -3269,12 +3343,14 @@ public final class WorkspaceViewModel {
         } else {
             mode = .all
         }
-        if !transaction.autoCommit {
-            Task {
-                await document.run(mode, on: session, within: transaction)
+        confirmingReread(of: .editor(document)) { [transaction] in
+            if !transaction.autoCommit {
+                Task {
+                    await document.run(mode, on: session, within: transaction)
+                }
+            } else {
+                document.run(mode, on: session)
             }
-        } else {
-            document.run(mode, on: session)
         }
     }
 

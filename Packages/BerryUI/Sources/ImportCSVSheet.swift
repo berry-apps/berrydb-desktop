@@ -4,44 +4,17 @@ import BerryDriverKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// CSV import: pick a file, choose the target table, map source columns
-/// to table columns, and run. The whole import is transactional; failures are
-/// reported by source line. Small enough to fit without internal scrolling
-/// except the (bounded) mapping list.
+/// The Import CSV tab: a file, a table, where each column of the file goes,
+/// and a look at the first rows as they are stored.
 struct ImportCSVSheet: View {
+    @Bindable var model: ImportCSVModel
     let tables: [SchemaObject]
     let loadColumns: (SchemaObject) async -> [ColumnInfo]
-    let onImport: (_ records: [CSVParser.Record], _ file: URL, _ table: SchemaObject,
-                   _ mapping: [CSVImporter.ColumnMapping], _ batchSize: Int) async -> ImportOutcome
-
- /// Close this tool tab.
+    let onImport: () -> Void
+    /// Close this tool tab.
     let onClose: () -> Void
 
-    @State private var model: ImportCSVModel
-    @State private var batchSize = 100
-    @State private var selectedTable: SchemaObject?
-    @State private var mappings: [MappingRow] = []
-    @State private var result: ImportOutcome?
-    @State private var isRunning = false
-
-    struct MappingRow: Identifiable {
-        let id = UUID()
-        let tableColumn: String
-        let catalogType: String
-        var sourceIndex: Int?
-    }
-
-    init(
-        tables: [SchemaObject], loadColumns: @escaping (SchemaObject) async -> [ColumnInfo],
-        onImport: @escaping ([CSVParser.Record], URL, SchemaObject, [CSVImporter.ColumnMapping], Int) async -> ImportOutcome,
-        onClose: @escaping () -> Void, model: ImportCSVModel? = nil
-    ) {
-        self.tables = tables
-        self.loadColumns = loadColumns
-        self.onImport = onImport
-        self.onClose = onClose
-        _model = State(initialValue: model ?? ImportCSVModel())
-    }
+    @State private var showsMoreOptions = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -60,13 +33,14 @@ struct ImportCSVSheet: View {
                 mappingColumn
             }
             // The result is about the file and the table it was started with.
-            .disabled(isRunning)
+            .disabled(model.isRunning)
             Divider()
             notes
             footer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onChange(of: model.sourceColumns) { rebuildMappings() }
+        // What the file sets there must not stay hidden.
+        .onChange(of: model.nullMarker.isEmpty, initial: true) { if !model.nullMarker.isEmpty { showsMoreOptions = true } }
     }
 
     // MARK: - Options
@@ -80,9 +54,9 @@ struct ImportCSVSheet: View {
                     .lineLimit(1)
             }
 
-            // Only when it is needed: nearly every file is UTF-8 or says what
-            // it is.
-            if model.asksForEncoding {
+            if let file = model.file, file.namesItsEncoding {
+                LabeledContent(L("Encoding")) { Text(Self.label(of: file.encoding)) }
+            } else {
                 Picker(L("Encoding"), selection: Binding(
                     get: { model.encoding }, set: { model.choose(encoding: $0) }
                 )) {
@@ -90,6 +64,7 @@ struct ImportCSVSheet: View {
                         Text(Self.label(of: encoding)).tag(encoding)
                     }
                 }
+                .disabled(model.url == nil)
             }
 
             Picker(L("Delimiter"), selection: Binding(
@@ -111,18 +86,9 @@ struct ImportCSVSheet: View {
                 }
             }
 
-            HStack {
-                Text(L("Rows per INSERT"))
-                Stepper(value: $batchSize, in: 1...1000, step: 10) {
-                    Text(verbatim: "\(batchSize)")
-                        .font(.system(.body, design: .monospaced))
-                        .frame(width: 46, alignment: .trailing)
-                }
-            }
-
             Picker(L("Target table"), selection: Binding(
-                get: { selectedTable?.id },
-                set: { id in selectedTable = tables.first { $0.id == id }; loadTable() }
+                get: { model.table?.id },
+                set: { id in Task { await model.choose(tables.first { $0.id == id }, columns: loadColumns) } }
             )) {
                 Text(L("Select…")).tag(String?.none)
                 ForEach(tables) { table in
@@ -130,10 +96,27 @@ struct ImportCSVSheet: View {
                 }
             }
 
+            DisclosureGroup(L("More options"), isExpanded: $showsMoreOptions) {
+                VStack(alignment: .leading, spacing: 8) {
+                    LabeledContent(L("Text for NULL")) {
+                        TextField(L("Text for NULL"), text: $model.nullMarker, prompt: Text(L("None"))).labelsHidden()
+                    }
+                    .help(L("A field with exactly this text is imported as NULL."))
+                    // DynamoDB takes one item per statement.
+                    if CSVImporter.batchSize(on: model.driver) > 1 {
+                        let size = Binding { model.batchSize ?? CSVImporter.batchSize(on: model.driver) } set: { model.batchSize = $0 }
+                        Stepper(value: size, in: 1...1000, step: 10) {
+                            LabeledContent(L("Rows per INSERT")) { Text(verbatim: "\(size.wrappedValue)").monospacedDigit() }
+                        }
+                    }
+                }
+                .padding(.top, 6)
+            }
+
             if model.isReading {
                 ProgressView().controlSize(.small)
-            } else if model.file != nil {
-                Text(L("\(model.rows.count) data rows")).font(.caption).foregroundStyle(.secondary)
+            } else if let rows = model.rows {
+                Text(L("\(rows.count) data rows")).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
         }
@@ -151,6 +134,8 @@ struct ImportCSVSheet: View {
     private static func label(of encoding: CSVFile.Encoding) -> String {
         switch encoding {
         case .utf8: "UTF-8"
+        case .utf16LittleEndian: "UTF-16"
+        case .utf16BigEndian: "UTF-16 BE"
         case .windows1252: L("Western (Windows Latin 1)")
         case .macRoman: L("Western (Mac OS Roman)")
         }
@@ -161,36 +146,38 @@ struct ImportCSVSheet: View {
     private var mappingColumn: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(L("Column mapping")).font(.subheadline).fontWeight(.semibold)
-            if selectedTable == nil {
-                Text(L("Pick a target table to map columns")).font(.caption).foregroundStyle(.secondary)
-            } else if mappings.isEmpty {
+            if model.table == nil || model.file == nil {
+                Text(L("Choose a file and a target table to map their columns")).font(.caption).foregroundStyle(.secondary)
+            } else if model.isLoadingColumns {
                 ProgressView().controlSize(.small)
+            } else if model.tableColumns.isEmpty {
+                Text(L("The columns of the table could not be read. Choose the table again.")).font(.caption)
             } else {
                 ScrollView {
-                    VStack(spacing: 4) {
-                        ForEach($mappings) { $row in
-                            HStack {
-                                Text(row.tableColumn)
-                                    .font(.system(.callout, design: .monospaced))
-                                    .frame(width: 150, alignment: .leading)
-                                Image(systemName: "arrow.left").foregroundStyle(.secondary)
-                                Picker("", selection: $row.sourceIndex) {
-                                    Text(L("(skip)")).tag(Int?.none)
-                                    ForEach(sourceColumns.indices, id: \.self) { index in
-                                        Text(sourceColumns[index]).tag(Optional(index))
-                                    }
-                                }
-                                .labelsHidden()
-                            }
+                    let hasEmptyFields = model.targets.indices.contains { !model.emptyFieldChoices(for: $0).isEmpty }
+                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 6) {
+                        GridRow {
+                            Text(L("In the file")).frame(maxWidth: .infinity, alignment: .leading)
+                            Text(L("In the table"))
+                            if hasEmptyFields { Text(L("Empty fields")) }
+                        }
+                        .font(.caption).foregroundStyle(.secondary)
+                        let names = model.sourceColumns, tableColumns = model.tableColumns.map(\.name)
+                        ForEach(model.targets.indices, id: \.self) { index in
+                            ColumnRow(
+                                model: model, index: index, name: names[index], tableColumns: tableColumns,
+                                target: model.targets[index], emptyFields: model.emptyFieldValue(for: index),
+                                emptyFieldChoices: model.emptyFieldChoices(for: index)
+                            )
                         }
                     }
                     .padding(.trailing, 6)
                 }
-                .frame(maxHeight: 220)
+                .frame(maxHeight: 260)
             }
             // Shown before a table is picked: it tells whether the delimiter
             // and the encoding are right.
-            if !model.rows.isEmpty {
+            if !model.previewRows.isEmpty {
                 Divider()
                 previewTable
             }
@@ -204,9 +191,9 @@ struct ImportCSVSheet: View {
             Text(L("Preview")).font(.caption).foregroundStyle(.secondary)
             ScrollView([.horizontal, .vertical]) {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 2) {
-                    previewRow(sourceColumns).fontWeight(.semibold)
-                    ForEach(Array(model.previewRows.enumerated()), id: \.offset) { _, record in
-                        previewRow(record.fields)
+                    previewRow(model.sourceColumns).fontWeight(.semibold)
+                    ForEach(Array(model.previewRows.enumerated()), id: \.offset) { _, fields in
+                        previewRow(fields)
                     }
                 }
                 .font(.system(.caption, design: .monospaced))
@@ -217,13 +204,20 @@ struct ImportCSVSheet: View {
         }
     }
 
-    private func previewRow(_ fields: [String]) -> some View {
+    private func previewRow(_ fields: [String?]) -> some View {
         GridRow {
             ForEach(fields.indices, id: \.self) { index in
                 // A field can hold a whole file.
-                Text(String(fields[index].prefix(200))).lineLimit(1)
+                Text((fields[index] ?? "NULL").prefix(200))
+                    .lineLimit(1)
+                    .foregroundStyle(fields[index] == nil ? .tertiary : .primary)
+                    .opacity(isLeftOut(index) ? 0.4 : 1)
             }
         }
+    }
+
+    private func isLeftOut(_ index: Int) -> Bool {
+        !model.tableColumns.isEmpty && (!model.targets.indices.contains(index) || model.targets[index] == nil)
     }
 
     @ViewBuilder
@@ -248,7 +242,9 @@ struct ImportCSVSheet: View {
 
     private var footer: some View {
         HStack {
-            if let result {
+            if model.isRunning {
+                ImportProgress(model: model)
+            } else if let result = model.outcome {
                 Label {
                     Text(result.text).textSelection(.enabled)
                 } icon: {
@@ -261,34 +257,18 @@ struct ImportCSVSheet: View {
                 .font(.callout)
             }
             Spacer()
-            Button(result?.kind == .done ? L("Close") : L("Cancel")) { onClose() }
-                .keyboardShortcut(.cancelAction)
-            Button {
-                runImport()
-            } label: {
-                if isRunning {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Text(L("Import"))
-                }
+            if model.isRunning {
+                Button(L("Stop")) { model.stop() }
+            } else {
+                Button(model.outcome?.kind == .done ? L("Close") : L("Cancel")) { onClose() }
+                    .keyboardShortcut(.cancelAction)
             }
-            .keyboardShortcut(.defaultAction)
-            .buttonStyle(.borderedProminent)
-            .disabled(!canImport || isRunning)
+            Button(L("Import"), action: onImport)
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .disabled(!model.canImport)
         }
         .padding(10)
-    }
-
-    // MARK: - Derived
-
-    private var sourceColumns: [String] { model.sourceColumns }
-
-    private var canImport: Bool {
-        guard selectedTable != nil, model.canImport else { return false }
-        // Imported again, the rows would be in the table twice. Another file
-        // or table clears the result.
-        if let result, result.kind == .done { return false }
-        return mappings.contains { $0.sourceIndex != nil }
     }
 
     // MARK: - Actions
@@ -299,60 +279,66 @@ struct ImportCSVSheet: View {
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.commaSeparatedText, .tabSeparatedText, .plainText]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        result = nil
         model.open(url)
     }
+}
 
-    private func loadTable() {
-        result = nil
-        guard let selectedTable else { return }
-        mappings = []
-        Task {
-            let columns = await loadColumns(selectedTable)
-            await MainActor.run {
-                // Another table was picked while this one's columns were read.
-                guard self.selectedTable?.id == selectedTable.id else { return }
-                mappings = columns.map {
-                    MappingRow(tableColumn: $0.name, catalogType: $0.declaredType, sourceIndex: nil)
+/// One column of the file. It gets what it shows as values: a menu can ask for
+/// its selection once more after a file with fewer columns was read, and only
+/// the rows that a choice changes are drawn again.
+private struct ColumnRow: View {
+    let model: ImportCSVModel
+    let index: Int
+    let name: String
+    let tableColumns: [String]
+    let target: String?
+    let emptyFields: CSVImporter.EmptyFieldValue
+    let emptyFieldChoices: [CSVImporter.EmptyFieldValue]
+
+    var body: some View {
+        GridRow {
+            Text(name)
+                .font(.system(.callout, design: .monospaced))
+                .lineLimit(1)
+                .help(name)
+            Picker(name, selection: Binding(get: { target }, set: { model.choose(target: $0, for: index) })) {
+                Text(L("(do not import)")).tag(String?.none)
+                ForEach(tableColumns, id: \.self) { Text($0).tag(Optional($0)) }
+            }
+            .frame(width: 170, alignment: .leading)
+            if emptyFieldChoices == [.null] {
+                Text(Self.label(of: .null)).foregroundStyle(.secondary)
+            } else if !emptyFieldChoices.isEmpty {
+                Picker(L("Empty fields"), selection: Binding(
+                    get: { emptyFields }, set: { model.choose(emptyFields: $0, for: index) }
+                )) {
+                    ForEach(emptyFieldChoices, id: \.self) { Text(Self.label(of: $0)).tag($0) }
                 }
-                autoMatch()
+                .fixedSize()
             }
         }
+        .labelsHidden()
     }
 
-    private func rebuildMappings() {
-        guard selectedTable != nil, !mappings.isEmpty else { return }
-        autoMatch()
-    }
-
-    /// Auto-maps each table column to a source column with a matching name.
-    private func autoMatch() {
-        let source = sourceColumns
-        mappings = mappings.map { row in
-            var updated = row
-            updated.sourceIndex = source.firstIndex {
-                $0.caseInsensitiveCompare(row.tableColumn) == .orderedSame
-            }
-            return updated
+    private static func label(of value: CSVImporter.EmptyFieldValue) -> String {
+        switch value {
+        case .null: "NULL"
+        case .text: L("Empty text")
+        case .asWritten: L("NULL, \"\" as empty text")
         }
     }
+}
 
-    private func runImport() {
-        guard canImport, let selectedTable, let file = model.url, !isRunning else { return }
-        let mapping = mappings.compactMap { row -> CSVImporter.ColumnMapping? in
-            guard let index = row.sourceIndex else { return nil }
-            return CSVImporter.ColumnMapping(
-                csvIndex: index, tableColumn: row.tableColumn, catalogType: row.catalogType
-            )
-        }
-        // Taken now, with the file and the mapping.
-        let rows = model.rowsToImport()
-        let batchSize = batchSize
-        isRunning = true
-        result = nil
-        Task {
-            result = await onImport(await rows.value, file, selectedTable, mapping, batchSize)
-            isRunning = false
+/// A view of its own, so that a finished batch redraws nothing else.
+private struct ImportProgress: View {
+    let model: ImportCSVModel
+
+    var body: some View {
+        if let done = model.rowsDone, let total = model.rows?.count {
+            ProgressView(value: Double(min(done, total)), total: Double(max(total, 1))).frame(width: 160)
+            Text(L("\(done) of \(total) rows")).font(.callout).monospacedDigit()
+        } else {
+            ProgressView().controlSize(.small)
         }
     }
 }

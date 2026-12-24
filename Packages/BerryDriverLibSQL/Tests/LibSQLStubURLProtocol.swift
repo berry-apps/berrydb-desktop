@@ -67,9 +67,6 @@ final class LibSQLStubURLProtocol: URLProtocol, @unchecked Sendable {
     static func sessionConfiguration() -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [LibSQLStubURLProtocol.self]
-        // On a loaded machine the answer can wait for a thread longer than the
-        // usual minute.
-        config.timeoutIntervalForRequest = 150
         return config
     }
 

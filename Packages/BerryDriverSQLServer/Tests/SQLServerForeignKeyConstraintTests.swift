@@ -12,12 +12,6 @@ import Testing
 struct SQLServerForeignKeyConstraintTests {
     private static let database = "bd_keys"
 
-    /// DB-Library leaves these off. Without them a filtered index is refused
-    /// and a column that does not say NULL takes none.
-    private static let options = """
-        SET ANSI_NULLS, ANSI_NULL_DFLT_ON, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON
-        """
-
     /// Creates `schema` in an empty database, one batch per element, and
     /// drops it afterwards, also when `body` throws.
     private func withSchema(
@@ -40,7 +34,7 @@ struct SQLServerForeignKeyConstraintTests {
             """,
         ]
         do {
-            try await exec(drops + [Self.options, "CREATE DATABASE \(Self.database)", "USE \(Self.database)", "CREATE SCHEMA sales"])
+            try await exec(drops + ["CREATE DATABASE \(Self.database)", "USE \(Self.database)", "CREATE SCHEMA sales"])
             try await exec(schema)
             try await body(connection)
         } catch {

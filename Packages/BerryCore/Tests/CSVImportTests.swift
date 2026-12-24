@@ -183,7 +183,7 @@ struct CSVImportTests {
         let fields = [half, half, half, whole, "0x01", "0x02"]
         let result = try await CSVImporter.import(
             records: fields.enumerated().map { CSVParser.Record(line: $0.offset + 2, fields: ["\($0.offset)", $0.element]) },
-            into: TableRef(name: "copy"), mapping: Self.binaryMapping, batchByteLimit: 200,
+            into: TableRef(name: "copy"), mapping: Self.binaryMapping, batchSize: 100, batchByteLimit: 200,
             on: session(on: connection, transactions: .none)
         )
         #expect(result == CSVImporter.Result(insertedRows: 6, failure: nil))
@@ -260,6 +260,142 @@ struct CSVImportTests {
         #expect(connection.statements.filter { $0 == "BEGIN" }.count == 1)
     }
 
+    // MARK: - Stop and a lost connection
+
+    /// Sent, the batch can have been stored although no answer came, so it is
+    /// named with the rows that are known to stay.
+    @Test func anUnansweredBatchIsNamed() async throws {
+        let lost = DriverError.connectionLost("closed")
+        let replies = [RecordedConnection.Reply.fails("('4')", with: lost)]
+        let kept = try await importFiveRows(on: session(on: RecordedConnection(matching: .contains, replies: replies), transactions: .none))
+        #expect(kept.insertedRows == 2)
+        #expect(kept.failure == .init(line: 4, lastLine: 5, message: lost.localizedDescription, cause: .unanswered))
+
+        // The server undoes a transaction whose connection is gone.
+        let connection = RecordedConnection(matching: .contains, replies: replies)
+        let session = session(on: connection, transactions: .sqlite)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let undone = try await importFiveRows(on: session)
+        #expect(undone.insertedRows == 0)
+        #expect(undone.failure == .init(line: 4, lastLine: 5, message: lost.localizedDescription))
+        #expect(connection.statements.filter { $0.contains("('4')") }.count == 1)
+    }
+
+    @Test func aCommitWithoutAnAnswerLeavesTheRowsUnknown() async throws {
+        let lost = DriverError.connectionLost("closed")
+        let session = session(
+            on: RecordedConnection(matching: .contains, replies: [.fails("COMMIT", with: lost)]), transactions: .sqlite
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let result = try await importFiveRows(on: session)
+        #expect(result.insertedRows == 0)
+        #expect(result.failure?.cause == .unanswered)
+        #expect(result.failure?.line == nil)
+    }
+
+    /// Stopped after its first batch.
+    private func stopped(on session: Session) async throws -> CSVImporter.Result {
+        let (progress, continuation) = AsyncStream.makeStream(of: Int.self)
+        let task = Task {
+            try await CSVImporter.import(
+                records: (1...5).map { CSVParser.Record(line: $0 + 1, fields: ["\($0)"]) },
+                into: TableRef(name: "t"), mapping: [.init(csvIndex: 0, tableColumn: "id")], batchSize: 2, on: session,
+                onProgress: { count in
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    continuation.yield(count)
+                }
+            )
+        }
+        let result = await task.result
+        continuation.finish()
+        var sent: [Int] = []
+        for await count in progress { sent.append(count) }
+        #expect(sent == [2])
+        return try result.get()
+    }
+
+    @Test func aStoppedImportSaysHowManyRowsStay() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [])
+        let result = try await stopped(on: session(on: connection, transactions: .none))
+        #expect(result.insertedRows == 2)
+        #expect(result.failure?.cause == .stopped)
+        #expect(result.failure?.line == nil)
+        #expect(connection.statements.count == 1)
+    }
+
+    /// Stopped while the server works on the second batch, which it may store
+    /// all the same.
+    @Test func aBatchInFlightWhenStoppedIsNamed() async throws {
+        let held = HeldStatement("('3')")
+        let connection = RecordedConnection(matching: .contains, replies: [], hold: held.hold)
+        let session = session(on: connection, transactions: .none)
+        let task = Task { try await importFiveRows(on: session) }
+        try await until { connection.statements.count == 2 }
+        task.cancel()
+        let result = try await task.value
+        #expect(result.insertedRows == 2)
+        #expect(result.failure?.cause == .stopped)
+        #expect(result.failure?.line == 4)
+        #expect(result.failure?.lastLine == 5)
+    }
+
+    @Test func aStoppedImportLeavesNothingBehindATransaction() async throws {
+        let connection = RecordedConnection(matching: .contains, replies: [])
+        let session = session(on: connection, transactions: .sqlite)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        await #expect(throws: CancellationError.self) { try await self.stopped(on: session) }
+        #expect(connection.statements.last == "ROLLBACK")
+    }
+
+    /// What was checked and counted before is not what would be written.
+    @Test func aFileThatEndsEarlyIsNotImported() async throws {
+        struct CutOff: CSVRowSource {
+            let count = 5
+            func makeReader() -> () throws -> CSVParser.Record? { [CSVParser.Record(line: 2, fields: ["1"])].makeReader() }
+        }
+        let connection = RecordedConnection(matching: .contains, replies: [])
+        let session = session(on: connection, transactions: .sqlite)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        await #expect(throws: CSVFile.Changed.self) {
+            try await CSVImporter.import(
+                records: CutOff(), into: TableRef(name: "t"), mapping: [.init(csvIndex: 0, tableColumn: "id")], on: session
+            )
+        }
+        #expect(connection.statements.last == "ROLLBACK")
+    }
+
+    // MARK: - Empty fields
+
+    @Test func anEmptyFieldIsStoredAsChosen() {
+        let bare = CSVParser.Record(line: 2, fields: [""]), quoted = CSVParser.Record(line: 3, fields: [""], quotedEmptyFields: [0])
+        func stored(_ value: CSVImporter.EmptyFieldValue) -> [String?] {
+            let column = CSVImporter.ColumnMapping(csvIndex: 0, tableColumn: "a", emptyFields: value)
+            return [bare, quoted, .init(line: 4, fields: []), .init(line: 5, fields: ["\\N"])].map {
+                column.text(in: $0, nullMarker: "\\N")
+            }
+        }
+        #expect(stored(.null) == [nil, nil, nil, nil])
+        #expect(stored(.text) == ["", "", "", nil])
+        #expect(stored(.asWritten) == [nil, "", nil, nil])
+        #expect(CSVImporter.ColumnMapping(csvIndex: 0, tableColumn: "a").text(in: .init(line: 1, fields: ["\\N"]), nullMarker: nil) == "\\N")
+    }
+
+    @Test func theDefaultForAnEmptyFieldFitsTheColumn() {
+        func fitting(_ type: String, nullable: Bool = true, _ fields: CSVFile.EmptyFields) -> CSVImporter.EmptyFieldValue {
+            .fitting(ColumnInfo(name: "a", declaredType: type, isNullable: nullable, defaultValue: nil, isPrimaryKey: false), for: fields)
+        }
+        #expect(fitting("integer", .quoted) == .null)
+        #expect(fitting("timestamp", nullable: false, .bare) == .null)
+        #expect(fitting("varchar(20)", .bare) == .null)
+        #expect(fitting("character varying(20)", [.bare, .quoted]) == .asWritten)
+        #expect(fitting("nvarchar(max)", nullable: false, .bare) == .text)
+        #expect(fitting("text", .quoted) == .text)
+        // A type this app does not know can be one of characters, and the
+        // value it had before an export must not become NULL.
+        #expect(fitting("email_address", .quoted) == .text)
+        #expect(fitting("set('x','y')", [.bare, .quoted]) == .asWritten)
+    }
+
     /// A field ending in `\` must not swallow the closing quote of its
     /// literal under MySQL's default `sql_mode`, where the next field would
     /// then be read as SQL.
@@ -268,7 +404,6 @@ struct CSVImportTests {
             [CSVParser.Record(line: 2, fields: [#"x\"#, ", (SELECT CURRENT_USER())) -- "])],
             into: TableRef(name: "t"),
             mapping: [.init(csvIndex: 0, tableColumn: "a"), .init(csvIndex: 1, tableColumn: "b")],
-            treatEmptyAsNull: true,
             dialect: MySQLDriver.dialect
         )
         #expect(sql == "INSERT INTO `t` (`a`, `b`) VALUES\n  (_utf8mb4 X'785c', ', (SELECT CURRENT_USER())) -- ')")

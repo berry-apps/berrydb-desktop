@@ -49,7 +49,7 @@ struct WindowPicture {
     ///   window. Nil for the middle of the scene.
     init(
         _ scene: DiagramScene, size: CGSize, zoom: CGFloat, center: CGPoint? = nil, palette: DiagramPalette = .light,
-        painter: DiagramPainter = DiagramPainter(fonts: .system)
+        painter: DiagramPainter = DiagramPainter(fonts: .system), aids: DiagramAids? = nil
     ) throws {
         self.zoom = zoom
         let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
@@ -61,7 +61,7 @@ struct WindowPicture {
         context.translateBy(x: size.width, y: size.height)
         context.scaleBy(x: 2 * zoom, y: -2 * zoom)
         context.translateBy(x: -center.x, y: -center.y)
-        painter.draw(scene, in: context, palette: palette, zoom: zoom)
+        painter.draw(scene, in: context, palette: palette, zoom: zoom, aids: aids)
     }
 
     /// How the app opens a diagram: all of it, unless that makes the text of
@@ -131,6 +131,20 @@ struct DiagramPictureFiles {
             let picture = DiagramPicture(scene, painter: DiagramPainter(fonts: .system))
             try write(#require(picture.png()), "copied-\(sample.name).png")
             try write(#require(picture.pdf()), "copied-\(sample.name).pdf")
+        }
+    }
+
+    /// What is selected has to stand out in every palette, and without colour.
+    @Test func aids() throws {
+        let sample = DiagramSample.sampleDatabase
+        let scene = try sample.scene()
+        let key = try #require(sample.model.relationships.first { $0.constraint.source.name == "orders" })
+        for (part, target) in [("table", DiagramTarget.table(key.parent)), ("key", .keys([key.id]))] {
+            func picture(_ palette: DiagramPalette) throws -> WindowPicture {
+                try WindowPicture(scene, size: scene.size, zoom: 1, palette: palette, aids: DiagramAids(selected: target))
+            }
+            for (name, palette) in Self.palettes { try write(picture(palette).png(), "selected-\(part)-\(name).png") }
+            try write(picture(.light).png(gray: true), "selected-\(part)-gray.png")
         }
     }
 

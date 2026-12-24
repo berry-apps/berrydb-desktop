@@ -21,11 +21,6 @@ import Testing
 @Suite("SQL Server change set and transaction scope", .serialized, .enabled(if: TestServer.sqlServer != nil))
 struct SQLServerChangeSetTests {
     /// Runs `body` with a session and a table of its own, with `columns`.
-    /// `NULL` is spelled out because a DB-Library session leaves
-    /// `ANSI_NULL_DFLT_ON` off
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-ansi-null-dflt-on-transact-sql):
-    /// on the SQL Server of `Tests/docker/compose.yml` the column refused
-    /// NULL without it, and every INSERT of `id` alone failed.
     private func withTable(
         columns: String = "id INT PRIMARY KEY, v NVARCHAR(50) NULL",
         _ body: (Session, String) async throws -> Void

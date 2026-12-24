@@ -34,6 +34,8 @@ public struct DataGridView: NSViewRepresentable {
  /// Locally staged insert rows appended below the buffer; their
     /// values come exclusively through `overlay`.
     var appendedRowCount: Int = 0
+    /// The order the rows were read in, which the arrow in the header shows.
+    var sortedBy: (column: String, ascending: Bool)?
  /// Column-header sort: (columnName, ascending).
     var onSort: ((String, Bool) -> Void)?
  /// Cell viewer, opened from the context menu.
@@ -64,6 +66,7 @@ public struct DataGridView: NSViewRepresentable {
         copyFormats: [GridCopyFormat] = [],
         onCopy: (([Int], GridCopyFormat) -> Void)? = nil,
         appendedRowCount: Int = 0,
+        sortedBy: (column: String, ascending: Bool)? = nil,
         onSort: ((String, Bool) -> Void)? = nil,
         onViewCell: ((Int, Int) -> Void)? = nil,
         foreignKeyTarget: ((Int) -> String?)? = nil,
@@ -82,6 +85,7 @@ public struct DataGridView: NSViewRepresentable {
         self.copyFormats = copyFormats
         self.onCopy = onCopy
         self.appendedRowCount = appendedRowCount
+        self.sortedBy = sortedBy
         self.onSort = onSort
         self.onViewCell = onViewCell
         self.foreignKeyTarget = foreignKeyTarget
@@ -190,6 +194,12 @@ public struct DataGridView: NSViewRepresentable {
                     )
                 }
             }
+            showSort(in: tableView)
+        }
+
+        private func showSort(in tableView: NSTableView) {
+            let shown = (parent?.sortedBy).map { [NSSortDescriptor(key: $0.column, ascending: $0.ascending)] } ?? []
+            if tableView.sortDescriptors != shown { tableView.sortDescriptors = shown }
         }
 
         private func columnsChanged(_ columns: [ColumnMeta], in tableView: NSTableView) -> Bool {
@@ -220,7 +230,12 @@ public struct DataGridView: NSViewRepresentable {
         ) {
             guard let descriptor = tableView.sortDescriptors.first,
                   let column = descriptor.key else { return }
+            // Set by `showSort`, not by a click.
+            if let shown = parent?.sortedBy, shown == (column, descriptor.ascending) { return }
             DispatchQueue.main.async { [weak self] in
+                // The click has turned the arrow already, and the question
+                // about staged changes can keep the rows in their order.
+                self?.showSort(in: tableView)
                 self?.parent?.onSort?(column, descriptor.ascending)
             }
         }

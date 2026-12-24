@@ -33,6 +33,9 @@ public final class DiagramTabState {
 
     /// What a person scrolled or zoomed to. Nil before that.
     @ObservationIgnored var viewport: DiagramViewport?
+    @ObservationIgnored var selection: DiagramTarget?
+    /// The tables whose cards a person opened to all of their columns.
+    @ObservationIgnored private var expanded: Set<DiagramNodeID> = []
     /// Set to give the keyboard to a canvas that is on the screen already.
     var wantsFocus = false
 
@@ -44,6 +47,8 @@ public final class DiagramTabState {
     private let picture: @Sendable (DiagramDrawing) -> Picture
     @ObservationIgnored private var waiting: Task<Void, Never>?
     @ObservationIgnored private var arranging: Task<Void, Never>?
+    /// What was read and is not on the screen yet.
+    @ObservationIgnored private var unshown: DiagramReading?
     @ObservationIgnored private var copying: Task<Void, Never>?
     @ObservationIgnored private var announcing: Task<Void, Never>?
 
@@ -91,7 +96,7 @@ public final class DiagramTabState {
         guard !Task.isCancelled else { return }
         if drawing == nil {
             let known = loader.placeholder
-            let card = await Self.drawing(of: known)
+            let card = await Self.drawing(of: known, expanded: [])
             guard !Task.isCancelled, drawing == nil else { return }
             drawing = card
         }
@@ -103,7 +108,6 @@ public final class DiagramTabState {
     /// Lays out what was read and shows it in one step: cards that appear one
     /// after the other would have to move for each other.
     private func arrange(_ reading: DiagramReading) {
-        arranging?.cancel()
         if let interruption = reading.interruption, isComplete {
             endProgress()
             // Whoever stopped it knows, and nothing on the screen changed.
@@ -111,16 +115,39 @@ public final class DiagramTabState {
             return
         }
         let earlier = isComplete ? drawing : nil
-        arranging = Task {
-            guard let drawing = await Self.drawing(of: reading, after: earlier), !Task.isCancelled else { return }
+        unshown = reading
+        show(reading, after: earlier) { [self] drawing in
+            unshown = nil
             endProgress()
             reloadFailure = nil
             // The cards stand elsewhere than on one that was not complete.
             viewport = earlier.flatMap { earlier in viewport.map { drawing.viewport($0, after: earlier) } }
-            self.reading = reading
-            self.drawing = drawing
             // The diagram often looks the same as before.
             if earlier != nil { announce(DiagramText.reloaded(at: reading.readAt), for: Self.messageDuration) }
+        }
+    }
+
+    /// Opens the card of a table to all of its columns, or folds it.
+    func toggleColumns(of table: DiagramNodeID) {
+        expanded.formSymmetricDifference([table])
+        if let unshown {
+            arrange(unshown)
+        } else if let reading {
+            show(reading, after: drawing, toggled: table)
+        }
+    }
+
+    private func show(
+        _ reading: DiagramReading, after earlier: DiagramDrawing?, toggled: DiagramNodeID? = nil,
+        prepare: @escaping (DiagramDrawing) -> Void = { _ in }
+    ) {
+        arranging?.cancel()
+        arranging = Task {
+            guard let drawing = await Self.drawing(of: reading, expanded: expanded, after: earlier, toggled: toggled),
+                  !Task.isCancelled else { return }
+            prepare(drawing)
+            self.reading = reading
+            self.drawing = drawing
         }
     }
 
@@ -130,8 +157,10 @@ public final class DiagramTabState {
     }
 
     /// Off the main actor. Nil when the task is cancelled.
-    private nonisolated static func drawing(of reading: DiagramReading, after earlier: DiagramDrawing? = nil) async -> DiagramDrawing? {
-        try? DiagramDrawing(reading, after: earlier)
+    private nonisolated static func drawing(
+        of reading: DiagramReading, expanded: Set<DiagramNodeID>, after earlier: DiagramDrawing? = nil, toggled: DiagramNodeID? = nil
+    ) async -> DiagramDrawing? {
+        try? DiagramDrawing(reading, expanded: expanded, after: earlier, toggled: toggled)
     }
 
     /// Stops all work of a tab that is closed.
@@ -181,7 +210,7 @@ public final class DiagramTabState {
         copying?.cancel()
         message = nil
         copying = Task {
-            if let written = await Self.text(of: reading, as: format) {
+            if let written = await Self.text(of: reading, expanded: expanded.union([reading.root]), as: format) {
                 guard !Task.isCancelled else { return }
                 GridCopy.write(written.text, formulaProtected: false, to: pasteboard)
                 let missing = DiagramText.notIncluded(written.losses)
@@ -213,12 +242,14 @@ public final class DiagramTabState {
     /// Off the main actor. The text has the columns that the cards show, and
     /// every one of the table the diagram was opened from, whose card stops at
     /// 40. Nil for the picture.
-    private nonisolated static func text(of reading: DiagramReading, as format: DiagramCopyFormat) async -> WrittenDiagram? {
+    private nonisolated static func text(
+        of reading: DiagramReading, expanded: Set<DiagramNodeID>, as format: DiagramCopyFormat
+    ) async -> WrittenDiagram? {
         let (model, omitted) = (reading.model, reading.omittedTableCount)
         return switch format {
         case .picture: nil
-        case .mermaid: MermaidWriter.text(of: model, detail: .keys, expanded: [reading.root], omittedTableCount: omitted)
-        case .dbml: DBMLWriter.text(of: model, detail: .keys, expanded: [reading.root], omittedTableCount: omitted)
+        case .mermaid: MermaidWriter.text(of: model, detail: .keys, expanded: expanded, omittedTableCount: omitted)
+        case .dbml: DBMLWriter.text(of: model, detail: .keys, expanded: expanded, omittedTableCount: omitted)
         }
     }
 

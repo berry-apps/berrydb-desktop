@@ -6,7 +6,7 @@ import Foundation
 enum DiagramText {
     static let systemImage = "rectangle.3.group"
 
-    private static func localized(_ key: String.LocalizationValue, _ bundle: Bundle) -> String {
+    static func localized(_ key: String.LocalizationValue, _ bundle: Bundle) -> String {
         String(localized: key, bundle: bundle)
     }
 
@@ -37,6 +37,7 @@ enum DiagramText {
     static func labels(for reading: DiagramReading, bundle: Bundle = berryModuleBundle) -> DiagramLabels {
         DiagramLabels(
             moreColumns: { $0 == 1 ? localized("1 more column", bundle) : localized("\($0) more columns", bundle) },
+            fewerColumns: localized("Show fewer columns", bundle),
             noRelationships: titleOfUnconnectedCard(in: reading, bundle: bundle),
             readingColumns: localized("Reading columns…", bundle), noPermission: localized("Columns not visible", bundle),
             noLongerExists: localized("Does not exist", bundle)

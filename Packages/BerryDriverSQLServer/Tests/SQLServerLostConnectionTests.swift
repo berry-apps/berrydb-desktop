@@ -241,6 +241,14 @@ struct SQLServerErrorBoxTests {
         #expect(box.take(dbproc: handle) == "Unexpected EOF")
     }
 
+    /// SQL Server sends this one for a statement that worked.
+    @Test func theWarningAboutNULLInAnAggregateHidesNoReason() {
+        box.register(dbproc: handle)
+        server("Null value is eliminated by an aggregate or other SET operation.", severity: 10, number: 8153, on: handle)
+        library("DBPROCESS is dead or not enabled", on: handle, isConsequence: true)
+        #expect(box.take(dbproc: handle) == "DBPROCESS is dead or not enabled")
+    }
+
     /// It holds for the connection, whatever has been read or cleared since.
     @Test func aFatalErrorEndsTheSession() {
         box.register(dbproc: handle)

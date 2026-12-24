@@ -18,15 +18,40 @@ public struct DiagramPainter: Sendable {
     ///     much of it is drawn. The context is already scaled.
     ///   - isPage: whether the context is a page, which has no pixels to
     ///     align to, and whose text is to be found and copied.
+    ///   - aids: nil for a picture, which has nothing to click either.
     public func draw(
-        _ scene: DiagramScene, in context: CGContext, palette: DiagramPalette, zoom: CGFloat, isPage: Bool = false
+        _ scene: DiagramScene, in context: CGContext, palette: DiagramPalette, zoom: CGFloat, isPage: Bool = false,
+        aids: DiagramAids? = nil
     ) {
         context.saveGState()
         defer { context.restoreGState() }
         Drawing(
             scene: scene, context: context, palette: palette, zoom: zoom, texts: texts,
-            grid: PixelGrid(context, isOn: !isPage), clip: context.boundingBoxOfClipPath, isPage: isPage
+            grid: PixelGrid(context, isOn: !isPage), clip: context.boundingBoxOfClipPath, isPage: isPage,
+            aids: aids, highlight: Highlight(aids, in: scene)
         ).draw()
+    }
+}
+
+/// What the aids mean for the parts of a scene.
+private struct Highlight {
+    let lines: [DiagramScene.Trunk]
+    var rows: [DiagramNodeID: Set<Int>] = [:]
+    /// The cards that belong to the selection. Nil without one.
+    let chosen: Set<DiagramNodeID>?
+    let selectedCard: DiagramNodeID?
+
+    init(_ aids: DiagramAids?, in scene: DiagramScene) {
+        let selected = aids?.selected.map(scene.keys) ?? []
+        let links = Set(selected + (aids?.pointed.map(scene.keys) ?? [])).compactMap { scene.links[$0] }
+        lines = links.compactMap(\.line)
+        for link in links { rows.merge(link.rows) { $0.union($1) } }
+        var cards: Set<DiagramNodeID> = []
+        if case .table(let id)? = aids?.selected { cards = [id] }
+        selectedCard = cards.first
+        chosen = aids?.selected.map { _ in
+            selected.compactMap { scene.links[$0] }.reduce(into: cards) { $0.formUnion($1.ends) }
+        }
     }
 }
 
@@ -34,26 +59,49 @@ public struct DiagramPainter: Sendable {
 private struct Drawing {
     let scene: DiagramScene
     let context: CGContext
-    let palette: DiagramPalette
+    var palette: DiagramPalette
     let zoom: CGFloat
     let texts: ShapedTexts
     let grid: PixelGrid
     let clip: CGRect
     let isPage: Bool
+    let aids: DiagramAids?
+    let highlight: Highlight
 
     private var closeness: DiagramCloseness { DiagramCloseness(zoom: zoom) }
 
     func draw() {
         context.setFillColor(palette.canvas.cgColor)
         context.fill(clip)
-        drawLines()
+        // Of all cards and not of those in the clip, or the choice would
+        // change with what is scrolled into view.
+        let names = closeness == .names ? NameLabel.labels(of: scene, zoom: zoom, texts: texts) : []
+        guard let chosen = highlight.chosen else {
+            draw(scene.trunks, palette.line, width: DiagramMetrics.lineWidth)
+            drawHighlightedLines()
+            return drawCards(Array(scene.cards.indices), names)
+        }
+        var rest = self
+        rest.palette = palette.faint
+        rest.draw(scene.trunks, rest.palette.line, width: DiagramMetrics.lineWidth)
+        rest.drawCards(scene.cards.indices.filter { !chosen.contains(scene.cards[$0].id) }, names)
+        drawHighlightedLines()
+        drawCards(scene.cards.indices.filter { chosen.contains(scene.cards[$0].id) }, names, withTitle: false)
+    }
+
+    private func drawHighlightedLines() {
+        draw(highlight.lines, palette.accent, width: DiagramMetrics.litLineWidth)
+    }
+
+    private func drawCards(_ cards: [Int], _ names: [(card: Int, label: NameLabel)], withTitle: Bool = true) {
         var ink = Ink()
-        for card in scene.cards where card.frame.intersects(clip) { draw(card, &ink) }
-        if let title = scene.gridTitle, closeness != .names { write(title, palette.secondaryText, &ink) }
+        for index in cards where scene.cards[index].frame.intersects(clip) { draw(scene.cards[index], &ink) }
+        if withTitle, let title = scene.gridTitle, closeness != .names { write(title, palette.secondaryText, &ink) }
         context.setFillColor(palette.bar.cgColor)
         fill(ink.bars)
         ink.draw(in: context, grid)
-        if closeness == .names { drawNames() }
+        let shown = Set(cards)
+        drawNames(names.filter { shown.contains($0.card) && $0.label.frame.intersects(clip) })
     }
 
     /// Fills areas whose edges are between pixels. After the scaling they are
@@ -67,15 +115,15 @@ private struct Drawing {
 
     // MARK: Lines
 
-    private func drawLines() {
-        let width = grid.width(DiagramMetrics.lineWidth)
-        let color = palette.line.cgColor
+    private func draw(_ trunks: [DiagramScene.Trunk], _ color: DiagramColor, width: CGFloat) {
+        let width = grid.width(width)
+        let color = color.cgColor
         context.setLineWidth(width)
         context.setStrokeColor(color)
         context.setFillColor(color)
         let showsMarks = closeness != .names
         var lines = Lines()
-        for trunk in scene.trunks where trunk.bounds.insetBy(dx: -10, dy: -10).intersects(clip) {
+        for trunk in trunks where trunk.bounds.insetBy(dx: -10, dy: -10).intersects(clip) {
             context.beginPath()
             for stroke in trunk.strokes { add(stroke, width, showsMarks: showsMarks, &lines) }
             if showsMarks {
@@ -235,12 +283,13 @@ private struct Drawing {
 
     private func draw(_ card: DiagramScene.Card, _ ink: inout Ink) {
         let frame = grid.rect(card.frame)
-        let width = grid.width(DiagramMetrics.borderWidth)
+        let isSelected = card.id == highlight.selectedCard
+        let width = grid.width(isSelected ? DiagramMetrics.selectedBorderWidth : DiagramMetrics.borderWidth)
         let radius = grid.corner(DiagramMetrics.cornerRadius)
         let bottom = grid.edge(y: card.frame.minY + card.headerHeight)
         let header = card.isRoot ? palette.rootHeader : palette.header(ofGroup: card.group)
 
-        let borderColor = card.isRoot ? palette.rootHeader : palette.border
+        let borderColor = isSelected ? palette.accent : card.isRoot ? palette.rootHeader : palette.border
         let fillColor = closeness == .names ? header : palette.card
         if radius == 0 {
             context.setFillColor(borderColor.cgColor)
@@ -257,7 +306,8 @@ private struct Drawing {
             fillTop(of: frame, height: bottom - frame.minY, header)
             if !card.isRoot {
                 context.setFillColor(palette.border.cgColor)
-                fill([CGRect(x: frame.minX, y: bottom - width, width: frame.width, height: width)])
+                let height = grid.width(DiagramMetrics.borderWidth)
+                fill([CGRect(x: frame.minX, y: bottom - height, width: frame.width, height: height)])
             }
         }
         if let group = card.group {
@@ -275,10 +325,28 @@ private struct Drawing {
         }
 
         guard closeness != .names else { return }
+        for row in highlight.rows[card.id] ?? [] { light(card.rows[row], of: card) }
         writeHeader(of: card, &ink)
         for row in card.rows where row.name.middle + 11 > clip.minY && row.name.middle - 11 < clip.maxY { draw(row, &ink) }
-        guard let footnote = card.footnote else { return }
-        if closeness == .everything { write(footnote, palette.secondaryText, &ink) } else { addBar(for: footnote, &ink) }
+        // A picture says how many columns are left out, and not how to fold.
+        guard let footnote = card.footnote, aids != nil || card.columnsToggle != .fewer else { return }
+        guard closeness == .everything else { return addBar(for: footnote, &ink) }
+        write(footnote, palette.secondaryText, &ink)
+        guard aids != nil, let toggle = card.columnsToggle else { return }
+        let place = grid.middle(CGPoint(x: footnote.x + footnote.width, y: footnote.middle), width: 0)
+        KeySymbols.addChevron(to: context, at: place, up: toggle == .fewer)
+        strokeSymbol()
+    }
+
+    /// Marks a row by a ground with an outline, which shows without the colour.
+    private func light(_ row: DiagramScene.Row, of card: DiagramScene.Card) {
+        let place = grid.rect(card.frame(ofLineAt: row.name.middle).insetBy(dx: 4, dy: 1.5))
+        let width = grid.width(DiagramMetrics.borderWidth)
+        context.addPath(CGPath(roundedRect: place.insetBy(dx: width / 2, dy: width / 2), cornerWidth: 4, cornerHeight: 4, transform: nil))
+        context.setFillColor(palette.litRow.cgColor)
+        context.setStrokeColor(palette.accent.cgColor)
+        context.setLineWidth(width)
+        context.drawPath(using: .fillStroke)
     }
 
     /// Fills the upper part of a card, whose corners are round. A clip would
@@ -333,6 +401,10 @@ private struct Drawing {
         // Without the types there is more room for the names.
         write(row.name, palette.text, scale: closeness == .keys ? min(1.25, row.room / texts[row.name].width) : 1, &ink)
         if closeness == .everything { write(row.type, palette.secondaryText, &ink) }
+        drawSymbol(of: row)
+    }
+
+    func drawSymbol(of row: DiagramScene.Row) {
         guard let symbol = row.symbol else { return }
         let place = grid.middle(CGPoint(x: row.name.x - CGFloat(CardShape.symbolWidth), y: row.name.middle), width: 0)
         switch symbol {
@@ -350,6 +422,14 @@ private struct Drawing {
     /// Stands for a text that is too small to read.
     private func addBar(for text: DiagramScene.Text, _ ink: inout Ink) {
         ink.bars.append(grid.rect(CGRect(x: text.x, y: text.middle - 3, width: min(text.width, texts[text].width), height: 6)))
+    }
+
+    /// The end of a line at the side of a card.
+    func drawLineEnd(_ line: DiagramScene.Trunk) {
+        draw([line], palette.line, width: DiagramMetrics.lineWidth)
+        guard let mark = line.marks.first else { return }
+        context.setFillColor(palette.line.cgColor)
+        fill([grid.rect(CGRect(x: mark.point.x - 1, y: 0, width: 1, height: scene.size.height))])
     }
 
     private func drawKey(at place: CGPoint, teethUp: Bool = false) {
@@ -407,10 +487,7 @@ private struct Drawing {
     }
 
     /// Only the names of the tables, as large as they have to be to be read.
-    private func drawNames() {
-        // Of all cards and not of those in the clip, or the choice would
-        // change with what is scrolled into view.
-        let labels = NameLabel.labels(of: scene, zoom: zoom, texts: texts).filter { $0.label.frame.intersects(clip) }
+    private func drawNames(_ labels: [(card: Int, label: NameLabel)]) {
         // A ring of copies in the colour of the canvas keeps a name apart from
         // the lines it covers. Glyphs come out of a cache, and an outline
         // around each one would be computed for every frame.
@@ -432,6 +509,51 @@ private struct Drawing {
     private func add(_ label: NameLabel, _ color: DiagramColor, offset: CGVector, _ ink: inout Ink) {
         for line in label.lines {
             ink.add(line.text, color, x: line.x + offset.dx, baseline: line.baseline + offset.dy, scale: label.scale)
+        }
+    }
+}
+
+// MARK: - Legend
+
+/// What a legend explains.
+public enum DiagramSymbol: CaseIterable, Sendable {
+    case primaryKey, foreignKey, primaryAndForeignKey, exactlyOne, zeroOrOne, zeroOrMany, notEnforced
+}
+
+extension DiagramPainter {
+    public static let symbolSize = CGSize(width: 48, height: 16)
+
+    /// Draws a symbol as it is on the diagrams, with the edge of a card at the
+    /// left where it is the end of a line.
+    public func draw(_ symbol: DiagramSymbol, in context: CGContext, palette: DiagramPalette) {
+        let middle = Self.symbolSize.height / 2
+        func row(_ key: DiagramScene.KeySymbol) -> DiagramScene.Row {
+            let text = DiagramScene.Text(string: "", role: .columnName, x: 16 + CGFloat(CardShape.symbolWidth), width: 0, middle: middle)
+            return .init(name: text, type: text, symbol: key, isListedForKey: true)
+        }
+        func line(_ kind: DiagramScene.Mark.Kind?, strikes: [CGPoint] = []) -> DiagramScene.Trunk {
+            let marks = kind.map {
+                [DiagramScene.Mark(kind: $0, point: CGPoint(x: 6, y: middle), direction: 1, reach: DiagramMetrics.barLength / 2, isOnBranches: false)]
+            } ?? []
+            let points = [CGPoint(x: kind == nil ? 0 : 6, y: middle), CGPoint(x: Self.symbolSize.width, y: middle)]
+            return .init(
+                bounds: CGRect(origin: .zero, size: Self.symbolSize),
+                strokes: [.init(points: points, startInset: marks.first?.length ?? 0)], junctions: [], marks: marks, strikes: strikes
+            )
+        }
+        let scene = DiagramScene(size: Self.symbolSize, cards: [], trunks: [], links: [:], cardsByImportance: [], gridTitle: nil)
+        let drawing = Drawing(
+            scene: scene, context: context, palette: palette, zoom: 1, texts: texts, grid: PixelGrid(context, isOn: true),
+            clip: CGRect(origin: .zero, size: Self.symbolSize), isPage: false, aids: nil, highlight: Highlight(nil, in: scene)
+        )
+        switch symbol {
+        case .primaryKey: drawing.drawSymbol(of: row(.primary))
+        case .foreignKey: drawing.drawSymbol(of: row(.foreign))
+        case .primaryAndForeignKey: drawing.drawSymbol(of: row(.primaryAndForeign))
+        case .exactlyOne: drawing.drawLineEnd(line(.parent(.exactlyOne)))
+        case .zeroOrOne: drawing.drawLineEnd(line(.parent(.zeroOrOne)))
+        case .zeroOrMany: drawing.drawLineEnd(line(.child(.zeroOrMany)))
+        case .notEnforced: drawing.drawLineEnd(line(nil, strikes: [CGPoint(x: Self.symbolSize.width / 2, y: middle)]))
         }
     }
 }

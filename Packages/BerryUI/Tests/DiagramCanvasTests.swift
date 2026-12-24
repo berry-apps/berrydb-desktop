@@ -1,8 +1,8 @@
 import AppKit
-import BerryDiagram
 import BerryDriverKit
 import Testing
 
+@testable import BerryDiagram
 @testable import BerryUI
 
 @MainActor
@@ -34,6 +34,7 @@ struct DiagramCanvasTests {
         init(size: CGSize = CGSize(width: 700, height: 460)) {
             window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
+            scroll.takeOffScrollers()
             scroll.frame = CGRect(origin: .zero, size: size)
             window.contentView?.addSubview(scroll)
         }
@@ -49,6 +50,20 @@ struct DiagramCanvasTests {
             ))
             return scroll.canvas.performKeyEquivalent(with: event)
         }
+
+        /// Presses and releases the button at a point of the scene.
+        func click(_ point: CGPoint, count: Int = 1) throws {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(
+                    with: type, location: scroll.canvas.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1
+                ))
+                if type == .leftMouseDown { scroll.canvas.mouseDown(with: event) } else { scroll.canvas.mouseUp(with: event) }
+            }
+        }
+
+        /// Where a point of the scene is in the window.
+        func place(of point: CGPoint) -> CGPoint { scroll.canvas.convert(point, to: nil) }
     }
 
     private func isClose(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1 }
@@ -135,8 +150,10 @@ struct DiagramCanvasTests {
         canvas.scroll.show(drawing, restoring: nil)
         canvas.scroll.zoom(to: 1.5)
         canvas.scroll.pan(by: CGVector(dx: -60, dy: -90))
+        try await Server.wait {
+            left.map { isClose($0.center.x, canvas.visible.midX) && isClose($0.center.y, canvas.visible.midY) } ?? false
+        }
         let visible = canvas.visible
-        for _ in 0..<50 where left?.center != CGPoint(x: visible.midX, y: visible.midY) { try await Task.sleep(for: .milliseconds(2)) }
 
         // SwiftUI makes the view first and gives it its size later.
         let again = Canvas(size: CGSize(width: 700, height: 460))
@@ -163,6 +180,25 @@ struct DiagramCanvasTests {
         canvas.scroll.canvas.mouseDragged(with: try event(.leftMouseDragged, CGPoint(x: 300, y: 345)))
         canvas.scroll.canvas.mouseUp(with: try event(.leftMouseUp, CGPoint(x: 300, y: 345)))
         #expect(isClose(canvas.visible.minY, before.y + 45 / 0.75))
+    }
+
+    /// A hand that clicks a trackpad often slips a little.
+    @Test func aClickThatSlipsStillSelects() throws {
+        let (canvas, line) = try shopCanvas()
+        let view = canvas.scroll.canvas
+        func event(_ type: NSEvent.EventType, _ distance: CGFloat) throws -> NSEvent {
+            let place = canvas.place(of: line)
+            return try #require(NSEvent.mouseEvent(
+                with: type, location: CGPoint(x: place.x + distance, y: place.y), modifierFlags: [], timestamp: 0,
+                windowNumber: canvas.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+        for (distance, selected) in [(CGFloat(30), DiagramTarget?.none), (2, .keys([Self.ordersKey]))] {
+            view.mouseDown(with: try event(.leftMouseDown, 0))
+            view.mouseDragged(with: try event(.leftMouseDragged, distance))
+            view.mouseUp(with: try event(.leftMouseUp, distance))
+            #expect(view.aids.selected == selected)
+        }
     }
 
     // MARK: Keys
@@ -200,6 +236,234 @@ struct DiagramCanvasTests {
         #expect(window.firstResponder === scroll.canvas)
     }
 
+    // MARK: Pointing and selecting
+
+    private static let orders = id("orders")
+    private static func id(_ name: String) -> DiagramNodeID { DiagramNodeID(TableRef(database: "public", name: name)) }
+    private static let ordersKey = DiagramRelationship.id(of: Server.shopKeys[1])
+
+    /// The canvas with the diagram of `orders`, and where the line of its key
+    /// to `customers` starts at `orders`.
+    private func shopCanvas() throws -> (canvas: Canvas, line: CGPoint) {
+        let canvas = Canvas(size: CGSize(width: 2_000, height: 1_400))
+        let drawing = try Self.shop()
+        canvas.scroll.show(drawing, restoring: nil)
+        let mark = try #require(drawing.scene.links[Self.ordersKey]?.line?.marks.first { if case .child = $0.kind { true } else { false } })
+        return (canvas, CGPoint(x: mark.point.x + 6 * mark.direction, y: mark.point.y))
+    }
+
+    @Test func thePointerLightsALineAndThenSaysWhatItMeans() async throws {
+        let (canvas, line) = try shopCanvas()
+        var notes: [PlacedDiagramNote?] = []
+        canvas.scroll.canvas.onNote = { notes.append($0) }
+        canvas.scroll.canvas.point(at: line)
+        #expect(canvas.scroll.canvas.aids.pointed == .keys([Self.ordersKey]))
+        try await Server.wait { !notes.isEmpty }
+        let note = try #require(notes.first ?? nil)
+        #expect(note.text.title == "orders.customer_id → customers.id")
+        #expect(note.place == canvas.scroll.canvas.convert(line, to: canvas.scroll))
+
+        // Scrolling puts something else under the pointer.
+        canvas.scroll.zoom(to: 2)
+        #expect(canvas.scroll.canvas.aids.pointed == nil)
+        try await Server.wait { notes.count >= 2 }
+        #expect(notes.count == 2 && notes[1] == nil)
+    }
+
+    /// A pass of the layout puts the diagram on whole pixels.
+    @Test func aMoveOfLessThanAPixelLeavesWhatIsPointedAt() throws {
+        let canvas = Canvas(size: CGSize(width: 300, height: 200))
+        canvas.scroll.show(try Self.shop(), restoring: nil)
+        canvas.scroll.zoom(to: 1)
+        let view = canvas.scroll.canvas
+        let line = try #require(view.drawing?.scene.place(ofKey: Self.ordersKey)?.start)
+        view.point(at: line)
+        let pointed = try #require(view.aids.pointed)
+        let start = canvas.visible.origin
+        func scroll(by distance: CGFloat) {
+            canvas.scroll.contentView.scroll(to: CGPoint(x: start.x + distance, y: start.y))
+        }
+        scroll(by: 0.4)
+        #expect(canvas.visible.origin != start)
+        #expect(view.aids.pointed == pointed)
+        scroll(by: 0.8)
+        #expect(view.aids.pointed == pointed)
+        // Small steps add up.
+        scroll(by: 1.2)
+        #expect(view.aids.pointed == nil)
+    }
+
+    /// Also when its tab is left with the keyboard: the next diagram of the
+    /// pane is shown with the same note view.
+    @Test func aNoteEndsWithAClickElsewhereAndWithItsCanvas() async throws {
+        let (canvas, _) = try shopCanvas()
+        let view = canvas.scroll.canvas
+        var notes: [DiagramNote?] = []
+        view.onNote = { notes.append($0?.text) }
+        func waitForNotes(_ count: Int) async throws {
+            try await Server.wait { notes.count >= count }
+            try #require(notes.count == count)
+        }
+        view.go(to: .keys([Self.ordersKey]))
+        try await waitForNotes(1)
+        try canvas.click(CGPoint(x: -20, y: -20))
+        try await waitForNotes(2)
+        view.go(to: .keys([Self.ordersKey]))
+        try await waitForNotes(3)
+        canvas.scroll.removeFromSuperview()
+        try await waitForNotes(4)
+        #expect(notes.map { $0 == nil } == [false, true, false, true])
+    }
+
+    @Test func aClickSelectsUntilOneBesideItOrEscape() throws {
+        let (canvas, line) = try shopCanvas()
+        let view = canvas.scroll.canvas
+        var selected: [DiagramTarget?] = []
+        view.onSelect = { selected.append($0) }
+        let frame = try #require(view.drawing?.frame(of: Self.orders))
+        try canvas.click(CGPoint(x: frame.midX, y: frame.minY + 10))
+        try canvas.click(line)
+        try canvas.click(CGPoint(x: -20, y: -20))
+        try canvas.click(line)
+        let escape = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: canvas.window.windowNumber, context: nil,
+            characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53
+        ))
+        view.keyDown(with: escape)
+        #expect(selected == [.table(Self.orders), .keys([Self.ordersKey]), nil, .keys([Self.ordersKey]), nil])
+    }
+
+    /// A new drawing of the same tables, such as after a reload, and a tab
+    /// that is opened again.
+    @Test func theSelectionStaysWithItsTable() throws {
+        let (canvas, _) = try shopCanvas()
+        let view = canvas.scroll.canvas
+        view.select(.table(Self.orders))
+        canvas.scroll.show(try Self.shop(), restoring: nil)
+        #expect(view.aids.selected == .table(Self.orders))
+        canvas.scroll.show(try Self.star(of: 2), restoring: nil)
+        #expect(view.aids.selected == nil)
+
+        let again = Canvas()
+        again.scroll.show(try Self.shop(), restoring: nil, selecting: .table(Self.orders))
+        #expect(again.scroll.canvas.aids.selected == .table(Self.orders))
+    }
+
+    // MARK: Columns
+
+    /// The reader looks at the card that was clicked, so it is the one that
+    /// must not move, also in a diagram that was fitted to the window.
+    @Test func aCardThatIsOpenedOrFoldedStaysUnderThePointer() throws {
+        let hub = Self.id("hub")
+        let model = DiagramModel(
+            details: [Server.table("hub", columns: ["id"] + (1...199).map { "c\($0)" }), Server.table("child", columns: ["id", "hub_id"])],
+            constraints: [Server.key("child", "hub_id", to: "hub")]
+        )
+        let reading = DiagramReading(root: hub, model: model)
+        let folded = try DiagramDrawing(reading)
+        let canvas = Canvas()
+        canvas.scroll.show(folded, restoring: nil)
+        var toggled: [DiagramNodeID] = []
+        canvas.scroll.canvas.onToggleColumns = { toggled.append($0) }
+        func click(_ drawing: DiagramDrawing) throws -> CGPoint {
+            let frame = try #require(drawing.frame(of: hub))
+            let line = CGPoint(x: frame.midX, y: frame.maxY - 8)
+            canvas.scroll.reveal(CGRect(origin: line, size: .zero))
+            let place = canvas.place(of: line)
+            try canvas.click(line)
+            // The second click of two does not open the rows of the table.
+            try canvas.click(line, count: 2)
+            return place
+        }
+        var opened = 0
+        canvas.scroll.canvas.onTable = { _, _ in opened += 1 }
+
+        _ = try click(folded)
+        let top = canvas.place(of: try #require(folded.frame(of: hub)).origin)
+        let open = try DiagramDrawing(reading, expanded: [hub], after: folded, toggled: hub)
+        let before = canvas.place(of: CGPoint(x: 0, y: try #require(folded.frame(of: hub)).maxY))
+        canvas.scroll.show(open, restoring: nil)
+        // Its name is above the window, so the line that was clicked stays.
+        #expect(top.y > 460)
+        #expect(isClose(canvas.place(of: CGPoint(x: 0, y: try #require(open.frame(of: hub)).maxY)).y, before.y))
+
+        let place = try click(open)
+        let again = try DiagramDrawing(reading, after: open, toggled: hub)
+        canvas.scroll.show(again, restoring: nil)
+        let frame = try #require(again.frame(of: hub))
+        #expect(isClose(canvas.place(of: CGPoint(x: frame.midX, y: frame.maxY - 8)).y, place.y))
+        #expect(toggled == [hub, hub] && opened == 0)
+    }
+
+    // MARK: Menu
+
+    @Test func eachPartOfTheDiagramHasItsCommands() throws {
+        let (canvas, _) = try shopCanvas()
+        let view = canvas.scroll.canvas
+        func titles(_ target: DiagramTarget?) -> [String] { view.menu(for: target).items.filter { !$0.isSeparatorItem }.map(\.title) }
+        // The diagram of the root is this one.
+        #expect(titles(.table(Self.orders)) == ["Open Data", "Copy Name", "Show DDL"])
+        #expect(titles(.table(Self.id("addresses"))) == ["Open Data", "Open Diagram", "Show All Columns", "Copy Name", "Show DDL"])
+        #expect(titles(.keys([Self.ordersKey])) == ["Go to orders", "Go to customers"])
+
+        var actions: [DiagramTableAction] = []
+        view.onTable = { action, id in
+            #expect(id == Self.id("addresses"))
+            actions.append(action)
+        }
+        var toggled = 0
+        view.onToggleColumns = { _ in toggled += 1 }
+        let menu = view.menu(for: .table(Self.id("addresses")))
+        for index in [0, 1, 2, 5] { menu.performActionForItem(at: index) }
+        #expect(actions == [.openData, .openDiagram, .showDDL] && toggled == 1)
+
+        view.menu(for: .keys([Self.ordersKey])).performActionForItem(at: 1)
+        #expect(view.aids.selected == .table(Self.id("customers")))
+    }
+
+    @Test func goingToATableScrollsToIt() throws {
+        let drawing = try Self.star(of: 40)
+        let canvas = Canvas()
+        canvas.scroll.show(drawing, restoring: nil)
+        let far = try #require(drawing.cards.filter { !canvas.visible.intersects($0.frame) }.first)
+        let key = try #require(drawing.model.relationships.first { $0.child == far.id })
+        canvas.scroll.canvas.menu(for: .keys([key.id])).performActionForItem(at: 0)
+        #expect(canvas.visible.contains(far.frame))
+        // A change of the window's size does not go back.
+        canvas.scroll.setFrameSize(CGSize(width: 690, height: 450))
+        #expect(canvas.visible.intersects(far.frame))
+    }
+
+    @Test func theNoteStaysInTheWindow() {
+        let (size, space) = (CGSize(width: 200, height: 80), CGSize(width: 400, height: 300))
+        func origin(_ x: CGFloat, _ y: CGFloat) -> CGPoint { BesidePointer.origin(of: size, beside: CGPoint(x: x, y: y), line: .null, rows: [], in: space) }
+        #expect(origin(100, 100) == CGPoint(x: 108, y: 120))
+        #expect(origin(390, 280) == CGPoint(x: 192, y: 180))
+        #expect(origin(-30, 10).x == 8)
+        // No room above it or below.
+        #expect(BesidePointer.origin(of: size, beside: CGPoint(x: 100, y: 50), line: .null, rows: [], in: CGSize(width: 400, height: 90)) == CGPoint(x: 108, y: 70))
+    }
+
+    @Test func theNoteLeavesItsLineUncovered() {
+        let size = CGSize(width: 200, height: 80)
+        func origin(_ pointer: CGPoint, _ line: CGRect, _ space: CGSize, rows: [CGRect] = []) -> CGPoint {
+            BesidePointer.origin(of: size, beside: pointer, line: line, rows: rows, in: space)
+        }
+        // The line runs down from the pointer: beside it.
+        let down = CGRect(x: 290, y: 90, width: 20, height: 150)
+        #expect(origin(CGPoint(x: 300, y: 100), down, CGSize(width: 600, height: 400)) == CGPoint(x: 318, y: 120))
+        #expect(origin(CGPoint(x: 300, y: 100), down, CGSize(width: 420, height: 400)) == CGPoint(x: 82, y: 120))
+        // There it would cover the row at the other end: below the line.
+        #expect(origin(CGPoint(x: 300, y: 100), down, CGSize(width: 420, height: 400), rows: [CGRect(x: 90, y: 130, width: 190, height: 22)])
+            == CGPoint(x: 212, y: 248))
+        // In a narrow pane it runs up from the pointer, which is near the end.
+        #expect(origin(CGPoint(x: 100, y: 240), CGRect(x: 90, y: 100, width: 20, height: 150), CGSize(width: 220, height: 300))
+            == CGPoint(x: 12, y: 12))
+        // It fills the pane: beside the pointer all the same.
+        #expect(origin(CGPoint(x: 100, y: 100), CGRect(x: 0, y: 0, width: 400, height: 300), CGSize(width: 400, height: 300))
+            == CGPoint(x: 108, y: 120))
+    }
+
     /// The menu offers every format, and the keys copy the picture.
     @Test func copyIsOfferedForAFinishedDiagramOnly() throws {
         let canvas = DiagramCanvasView()
@@ -208,16 +472,20 @@ struct DiagramCanvasTests {
             with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
             clickCount: 1, pressure: 1
         ))
-        let menu = try #require(canvas.menu(for: click))
-        #expect(menu.items.map(\.title) == ["Copy as Picture", "Copy as Mermaid", "Copy as DBML"])
-        menu.update()
-        #expect(menu.items.allSatisfy { !$0.isEnabled })
+        var menu = try #require(canvas.menu(for: click))
+        #expect(menu.items.map(\.title) == ["Copy as Picture", "Copy as Mermaid", "Copy as DBML", "", "Zoom to Fit", "Reload"])
+        #expect(menu.items.allSatisfy { !$0.isEnabled || $0.isSeparatorItem })
         #expect(!canvas.validateUserInterfaceItem(keys))
 
         var copied: [DiagramCopyFormat] = []
         canvas.onCopy = { copied.append($0) }
-        menu.update()
-        for index in menu.items.indices { menu.performActionForItem(at: index) }
+        var reloads = 0
+        canvas.onReload = { reloads += 1 }
+        menu = try #require(canvas.menu(for: click))
+        for index in menu.items.indices where menu.items[index].isEnabled && !menu.items[index].isSeparatorItem {
+            menu.performActionForItem(at: index)
+        }
+        #expect(reloads == 1)
         #expect(canvas.validateUserInterfaceItem(keys))
         canvas.copy(nil)
         #expect(copied == [.picture, .mermaid, .dbml, .picture])

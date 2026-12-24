@@ -13,6 +13,8 @@ public struct DiagramLayoutResult: Sendable, Equatable {
         /// The columns the card lists, as indexes into those of the table.
         public let columns: [Int]
         public let hiddenColumnCount: Int
+        /// Whether it lists columns only because it was opened by hand.
+        public let isExpanded: Bool
     }
 
     /// Sorted by id.
@@ -36,7 +38,8 @@ public enum DiagramLayout {
         /// model always gives the same result.
         public var timeLimit: Duration?
         /// Keeps the layers and the order of an earlier layout, for the parts
-        /// of the diagram that have mostly the same tables.
+        /// of the diagram that have mostly the same tables. Where nothing is
+        /// new, the heights stay too.
         public var order: DiagramOrder?
 
         public init(content: CardContent = CardContent(), timeLimit: Duration? = nil, order: DiagramOrder? = nil) {
@@ -72,15 +75,22 @@ public enum DiagramLayout {
         for graph in related {
             try Task.checkCancellation()
             let layered: LayeredGraph
+            let tops: [Int]
             if let earlier = options.order, let kept = earlier.applied(to: graph) {
                 layered = kept
-                if earlier.covers(graph) { order.add(graph, from: earlier) } else { order.add(graph, layered) }
+                if let earlierTops = earlier.tops(of: graph, kept) {
+                    tops = earlierTops
+                    order.add(graph, from: earlier)
+                } else {
+                    tops = try Coordinates.tops(of: layered, shouldStop: shouldStop)
+                    order.add(graph, layered, tops: tops)
+                }
             } else {
                 let start = LayeredGraph(graph, ranks: try Ranking.ranks(of: graph, shouldStop: shouldStop))
                 layered = try CrossingReduction.reduce(start, checkCancellation: Task.checkCancellation, shouldStop: shouldStop).graph
-                order.add(graph, layered)
+                tops = try Coordinates.tops(of: layered, shouldStop: shouldStop)
+                order.add(graph, layered, tops: tops)
             }
-            let tops = try Coordinates.tops(of: layered, shouldStop: shouldStop)
             parts.append(try PartLayout(graph, layered, tops: tops, checkCancellation: Task.checkCancellation))
         }
 
@@ -94,7 +104,8 @@ public enum DiagramLayout {
         func add(_ id: DiagramNodeID, _ shape: CardShape, at origin: CGPoint) {
             cards.append(DiagramLayoutResult.Card(
                 id: id, frame: CGRect(x: origin.x, y: origin.y, width: CGFloat(shape.width), height: CGFloat(shape.height)),
-                headerHeight: CGFloat(shape.headerHeight), columns: shape.columns, hiddenColumnCount: shape.hiddenColumnCount
+                headerHeight: CGFloat(shape.headerHeight), columns: shape.columns, hiddenColumnCount: shape.hiddenColumnCount,
+                isExpanded: shape.isExpanded
             ))
         }
         var trunkCount = 0

@@ -134,9 +134,10 @@ public struct SchemaDump: Sendable {
     /// file's own `closing`.
     public struct SessionSettings: Sendable, Equatable {
         /// The first statement of `opening`, the same in every backup: it
-        /// keeps what the session had.
+        /// keeps what the session had, or sets what is to hold after the
+        /// restore as well.
         public let saving: String
-        /// `closing`.
+        /// `closing`, or `saving` once more.
         public let puttingBack: [String]
 
         public init(saving: String, puttingBack: [String]) {

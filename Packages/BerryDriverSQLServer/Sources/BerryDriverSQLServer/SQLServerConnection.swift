@@ -79,8 +79,11 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     }
 
     /// `textSize` is smaller than `.whole` only in a test of what happens to
-    /// a value that reaches it.
-    init(config: ConnectionConfig, textSize: SQLServerTextSize) async throws {
+    /// a value that reaches it, and `sessionSettings` are others only in a
+    /// test of what a server says that refuses them.
+    init(
+        config: ConnectionConfig, textSize: SQLServerTextSize = .whole, sessionSettings: [String] = SQLServerConnection.sessionSettings
+    ) async throws {
         guard let host = config.host, !host.isEmpty else {
             throw DriverError.connectionFailed("Missing host")
         }
@@ -100,6 +103,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         // handle's messages before `dbclose` runs.
         do {
             try Self.checkServerVersion(dbproc)
+            try Self.turnOn(sessionSettings, dbproc)
             if let database = config.database, !database.isEmpty {
                 try Self.runCommand(dbproc, "USE \(SQLServerDialect().quoteIdentifier(database))")
             }
@@ -110,6 +114,35 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
             SQLServerErrorBox.shared.forget(dbproc: dbproc)
             dbclose(dbproc)
             throw (error as? UnreadResults)?.reported ?? error
+        }
+    }
+
+    /// What Microsoft's ODBC and OLE DB drivers sign in with
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-index-transact-sql#required-set-options-for-filtered-indexes,
+    /// https://learn.microsoft.com/en-us/sql/t-sql/statements/set-ansi-defaults-transact-sql),
+    /// and ARITHABORT as in SQL Server Management Studio
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-arithabort-transact-sql).
+    /// DB-Library leaves them off. The server then stores NULL for a number
+    /// that is too large and cuts a text that is too long, without an error
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-ansi-warnings-transact-sql),
+    /// and refuses to change a table with a filtered index or an indexed view
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-statements-transact-sql).
+    /// So a connection that cannot set them is not used. They are sent once:
+    /// what the user sets afterwards stays. ANSI_DEFAULTS would turn
+    /// IMPLICIT_TRANSACTIONS on as well.
+    static let sessionSettings = [
+        "ANSI_NULLS", "ANSI_NULL_DFLT_ON", "ANSI_PADDING", "ANSI_WARNINGS", "ARITHABORT", "CONCAT_NULL_YIELDS_NULL",
+        "QUOTED_IDENTIFIER",
+    ]
+
+    private static func turnOn(_ settings: [String], _ dbproc: OpaquePointer) throws {
+        let names = settings.joined(separator: ", ")
+        do {
+            try switchOption(dbproc, "SET \(names) ON")
+        } catch DriverError.queryFailed(let reason, _) {
+            throw DriverError.connectionFailed(
+                "The server refused settings without which values can be lost unnoticed (\(names)). Its answer: \(reason)"
+            )
         }
     }
 

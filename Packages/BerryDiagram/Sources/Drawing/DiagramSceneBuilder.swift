@@ -24,7 +24,21 @@ extension DiagramScene {
                 )
             }
         }
-        trunks = TrunkBuilder.trunks(of: layout.routes, relationships)
+        let lines = TrunkBuilder.trunks(of: layout.routes, relationships)
+        trunks = lines.all
+        let listed = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0.rows.map(\.name.string.spelledOut)) })
+        links = relationships.mapValues { key in
+            func rows(_ columns: [String], of table: DiagramNodeID) -> [DiagramNodeID: Set<Int>] {
+                let names = Set(columns.map(\.spelledOut))
+                return listed[table].map { rows in [table: Set(rows.indices.filter { names.contains(rows[$0]) })] } ?? [:]
+            }
+            let pairs = key.constraint.pairs
+            return Link(
+                line: lines.alone[key.id], ends: [key.child, key.parent],
+                rows: rows(pairs.map(\.column), of: key.child)
+                    .merging(rows(pairs.compactMap(\.referencedColumn), of: key.parent)) { $0.union($1) }
+            )
+        }
 
         var importance: [DiagramNodeID: Int] = [:]
         for route in layout.routes {
@@ -94,13 +108,17 @@ extension DiagramScene.Card {
         case .noAccess: labels.noPermission
         case .missing: labels.noLongerExists
         case .failed(let reason): reason
-        case .loaded: card.hiddenColumnCount > 0 ? labels.moreColumns(card.hiddenColumnCount) : nil
+        case .loaded:
+            if card.isExpanded { labels.fewerColumns } else {
+                card.hiddenColumnCount > 0 ? labels.moreColumns(card.hiddenColumnCount) : nil
+            }
         }
         // A card of the names alone has no room for one.
         let hasRoom = card.frame.maxY > middle(ofRow: card.columns.count)
         footnote = hasRoom ? note.map {
             .init(string: $0, role: .footnote, x: left, width: room, middle: middle(ofRow: card.columns.count))
         } : nil
+        columnsToggle = footnote == nil || table.state != .loaded ? nil : card.isExpanded ? .fewer : .more
     }
 
     private static func symbol(of column: DiagramColumn) -> DiagramScene.KeySymbol? {

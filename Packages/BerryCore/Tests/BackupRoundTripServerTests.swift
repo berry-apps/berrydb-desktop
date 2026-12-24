@@ -239,8 +239,6 @@ struct SQLServerBackupRoundTripTests {
     @Test(arguments: TestServer.sqlServerFamily)
     func tablesComeBackWhole(server: TestServer) async throws {
         try await BackupRoundTrip.run(.sqlserver, server, setup: SQLServerBackupFixture.tables) { trip in
-            // For the methods of xml and of the spatial types in the queries.
-            try await trip.source(SQLServerBackupFixture.options)
             try await trip.expectSameCatalog(SQLServerBackupFixture.catalog)
             #expect(try await trip.target(
                 "SELECT max_length, is_nullable FROM sys.columns WHERE object_id = OBJECT_ID('customers') AND name = 'email'"
@@ -281,6 +279,20 @@ struct SQLServerBackupRoundTripTests {
             let long = SchemaObject(kind: .procedure, name: "long_text", database: "sales")
             let shown = try await SchemaCatalog(session: trip.sourceSession).ddl(of: long)
             #expect(shown.contains(SQLServerBackupFixture.longProcedure))
+        }
+    }
+
+    /// A procedure made with two settings off is made again with them off.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aRestoreThatStopsLeavesTheSettingsOn(server: TestServer) async throws {
+        let setup = ["SET QUOTED_IDENTIFIER OFF", "SET ANSI_NULLS OFF", "CREATE PROCEDURE quoted AS SELECT \"it's\" AS a"]
+        try await BackupRoundTrip.run(.sqlserver, server, setup: setup) { trip in
+            let failures = try await trip.restoreUntilFailure()
+            #expect(failures == 1)
+            // 32 is ANSI_NULLS and 256 QUOTED_IDENTIFIER
+            // (https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/configure-the-user-options-server-configuration-option).
+            let settings = try await trip.target("SELECT @@OPTIONS & 288")
+            #expect(settings == [[.int(288)]])
         }
     }
 
@@ -365,7 +377,7 @@ struct SQLServerBackupRoundTripTests {
         try await BackupRoundTrip.run(
             .sqlserver, server, setup: BackupRoundTrip.structure(SQLServerBackupFixture.tables),
             copy: {
-                try await BackupRoundTrip.runDefinitions(of: tables, from: $0, on: $1, after: SQLServerBackupFixture.options)
+                try await BackupRoundTrip.runDefinitions(of: tables, from: $0, on: $1)
             }
         ) { trip in
             try await trip.expectSameCatalog(SQLServerBackupFixture.catalog)
@@ -541,10 +553,7 @@ struct BackupRoundTrip: Sendable {
     }
 
     /// Runs the definition of each object, as the app shows it, on `target`.
-    static func runDefinitions(
-        of objects: [SchemaObject], from source: Session, on target: Session, after settings: String? = nil
-    ) async throws -> String {
-        if let settings { _ = try await rows(settings, on: target) }
+    static func runDefinitions(of objects: [SchemaObject], from source: Session, on target: Session) async throws -> String {
         var text = ""
         for object in objects {
             let definition = try await SchemaCatalog(session: source).ddl(of: object)
@@ -904,17 +913,10 @@ private enum MySQLBackupFixture {
 // MARK: - SQL Server
 
 private enum SQLServerBackupFixture {
-    /// A filtered index and an index on a computed column need these
-    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-index-transact-sql#required-set-options-for-filtered-indexes),
-    /// and DB-Library leaves them off.
     static let longProcedure = "CREATE PROCEDURE sales.long_text AS SELECT 1 AS n -- "
         + (1...1500).map { "số \($0)" }.joined(separator: " ")
 
-    static let options =
-        "SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON"
-
     static let tables = [
-        options,
         """
         CREATE TABLE customers (
             id int IDENTITY(1, 1) NOT NULL PRIMARY KEY,
@@ -975,7 +977,6 @@ private enum SQLServerBackupFixture {
     ]
 
     static let routines = [
-        options,
         "CREATE TABLE items (id int NOT NULL PRIMARY KEY, name nvarchar(20) NULL)",
         "CREATE TABLE log (m nvarchar(100) NOT NULL)",
         "CREATE TABLE kept (path nvarchar(100) NOT NULL)",
@@ -1015,7 +1016,6 @@ private enum SQLServerBackupFixture {
     ]
 
     static let everythingElse = [
-        options,
         "CREATE SCHEMA sales",
         "CREATE TYPE sales.phone FROM varchar(20) NOT NULL",
         "CREATE TYPE sales.id_list AS TABLE (id int NOT NULL PRIMARY KEY, note nvarchar(10) NULL DEFAULT N'x', CHECK (id > 0))",

@@ -35,6 +35,10 @@ struct DiagramPaletteTests {
         #expect(contrast(palette.rootSecondaryText, palette.rootHeader) >= 4.5)
         #expect(contrast(palette.line, palette.canvas) >= 3)
         #expect(contrast(palette.key, palette.card) >= 4.5)
+        #expect(contrast(palette.accent, palette.canvas) >= 3 && contrast(palette.accent, palette.card) >= 3)
+        #expect(contrast(palette.text, palette.litRow) >= 7)
+        #expect(contrast(palette.secondaryText, palette.litRow) >= 4.5)
+        #expect(contrast(palette.key, palette.litRow) >= 4.5)
         for group in palette.groups.indices {
             #expect(contrast(palette.groups[group], palette.card) >= 3)
             #expect(contrast(palette.text, palette.header(ofGroup: group)) >= 7)
@@ -45,6 +49,7 @@ struct DiagramPaletteTests {
         for palette in [DiagramPalette.light, .dark] {
             #expect(contrast(palette.withIncreasedContrast.line, palette.canvas) >= 4.5)
             #expect(contrast(palette.withIncreasedContrast.border, palette.canvas) >= 3)
+            #expect(palette.veil > 0 && palette.withIncreasedContrast.veil == 0)
         }
     }
 }
@@ -116,6 +121,73 @@ struct DiagramPainterTests {
         }
         #expect(different == 0)
         #expect(part[10, 10] == DiagramColor(0))
+    }
+
+    // MARK: Aids
+
+    /// What a person points at shows by its width and its outline, and not
+    /// only by a colour.
+    @Test func aLineThatIsPointedAtIsThicker() throws {
+        let scene = try DiagramSample.chain.scene()
+        let (id, link) = try #require(scene.links.first)
+        let line = try #require(link.line?.strokes.first)
+        let x = min(line.points[0].x, line.points[1].x) + 15
+        func thickness(_ aids: DiagramAids?) throws -> Int {
+            let pixels = Pixels(context: try WindowPicture(scene, size: scene.size, zoom: 1, aids: aids).context)
+            return (0..<Int(scene.size.height) * 2).count { pixels[Int(x * 2), $0] != DiagramPalette.light.canvas }
+        }
+        #expect(try thickness(nil) == 3)
+        #expect(try thickness(DiagramAids()) == 3)
+        #expect(try thickness(DiagramAids(pointed: .keys([id]))) == 5)
+    }
+
+    @Test func theRestOfTheDiagramIsFainterWhileATableIsSelected() throws {
+        let scene = try DiagramSample.chain.scene()
+        func pixels(_ aids: DiagramAids, _ palette: DiagramPalette = .light) throws -> (String) throws -> DiagramColor? {
+            let pixels = Pixels(context: try WindowPicture(scene, size: scene.size, zoom: 1, palette: palette, aids: aids).context)
+            return { name in
+                let frame = try #require(scene.cards.first { $0.name.string == name }).frame
+                return pixels[Int(frame.midX * 2), Int((frame.minY + 4) * 2)]
+            }
+        }
+        let plain = try pixels(DiagramAids())
+        let selected = DiagramAids(selected: .table(DiagramNodeID(TableRef(name: "b"))))
+        let chosen = try pixels(selected)
+        for name in ["a", "b", "c"] { #expect(try chosen(name) == plain(name)) }
+        let light = DiagramPalette.light
+        let faint = light.header.covered(by: light.canvas, share: light.veil)
+        for name in ["d", "e"] { #expect(try chosen(name) == faint && plain(name) == light.header) }
+
+        // With increased contrast, nothing gets fainter.
+        let contrast = DiagramPalette.light.withIncreasedContrast
+        let strong = try pixels(selected, contrast)
+        #expect(try strong("e") == pixels(DiagramAids(), contrast)("e"))
+    }
+
+    @Test func aPictureSaysNothingOfFolding() throws {
+        let sample = DiagramSample.hub(children: 2)
+        let content = CardContent(expanded: [DiagramNodeID(TableRef(name: "hub"))])
+        let picture = DiagramPicture(try sample.scene(content), painter: DiagramPainter(fonts: .system))
+        let pdf = try #require(picture.pdf())
+        let text = try #require(PDFDocument(data: pdf)?.string)
+        #expect(text.contains("note") && text.contains("2 more columns"))
+        #expect(!text.contains("fewer"))
+    }
+
+    @Test func everySymbolOfTheLegendLooksDifferent() throws {
+        let painter = DiagramPainter(fonts: .system)
+        let pictures = try DiagramSymbol.allCases.map { symbol in
+            let context = try #require(CGContext(
+                data: nil, width: 96, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.translateBy(x: 0, y: 32)
+            context.scaleBy(x: 2, y: -2)
+            painter.draw(symbol, in: context, palette: .light)
+            return Data(bytes: try #require(context.data), count: context.bytesPerRow * context.height)
+        }
+        #expect(Set(pictures).count == DiagramSymbol.allCases.count)
+        #expect(pictures.allSatisfy { $0.contains { $0 != 0 } })
     }
 
     @Test func theZoomDecidesHowMuchIsDrawn() {

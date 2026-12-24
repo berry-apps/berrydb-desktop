@@ -50,6 +50,25 @@ public struct ColumnText: Sendable {
         }
     }
 
+    /// Whether an empty text can be a value of a column of the catalog's
+    /// `catalogType`. Elsewhere a server refuses it, or stores what nobody
+    /// wrote: SQL Server has 0 and 1900-01-01 for it. A type with a name that
+    /// is not known here can be one of characters.
+    public static func takesEmptyText(_ catalogType: String) -> Bool {
+        switch kind(of: catalogType) {
+        case .binary, .integer, .number, .unconvertedNumber: return false
+        case .text, .unknown: break
+        }
+        let name = ReadValueExactness.typeName(catalogType)
+        switch name.split(separator: " ").first ?? "" {
+        case "date", "time", "timetz", "datetime", "datetime2", "smalldatetime", "datetimeoffset", "timestamp", "timestamptz",
+             "interval", "bit", "bool", "boolean", "uuid", "uniqueidentifier", "json", "jsonb", "enum":
+            return false
+        default:
+            return !name.hasSuffix("[]")
+        }
+    }
+
     /// Whether the catalog's `catalogType` is `bit` or `bit varying`.
     static func isBit(_ catalogType: String?) -> Bool {
         guard let catalogType else { return false }

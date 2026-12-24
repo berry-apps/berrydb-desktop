@@ -1,14 +1,18 @@
 import BerryDriverKit
 import Foundation
 
-/// A CSV file read for an import, with what is wrong with its form, so that
-/// it can be said before a row is written.
+/// What a CSV file holds, found by reading it once before a row is written:
+/// what is wrong with its form can be said then. The rows are not kept; an
+/// import reads them again (`rows(hasHeader:removesFormulaProtection:)`).
 public struct CSVFile: Sendable {
-    /// How a file without a byte order mark is read. Nothing in such a file
-    /// names its encoding, and bytes that are not UTF-8 mean other letters in
-    /// each of the older ones, so those are for the person to choose.
+    /// How the bytes of a file are read as text. Only UTF-16 and some UTF-8
+    /// files say so themselves, with a byte order mark. Bytes that are not
+    /// UTF-8 mean other letters in each of the older encodings, so those are
+    /// for the person to choose.
     public enum Encoding: Sendable, CaseIterable {
         case utf8
+        case utf16LittleEndian
+        case utf16BigEndian
         /// The older encoding of Western European languages on Windows.
         case windows1252
         /// The older encoding of the same languages on a Mac.
@@ -21,6 +25,17 @@ public struct CSVFile: Sendable {
         public let line: Int
     }
 
+    /// A record is longer than `CSVRecordReader.recordByteLimit`.
+    public struct RecordTooLong: Error, Equatable {
+        /// The line it starts on.
+        public let line: Int
+    }
+
+    /// The file is not the one that was read before.
+    public struct Changed: LocalizedError {
+        public var errorDescription: String? { "The file has changed since it was chosen." }
+    }
+
     /// Records whose number of values differs from the first record's.
     public struct OddRecords: Sendable, Equatable {
         /// The line the first of them starts on.
@@ -30,7 +45,12 @@ public struct CSVFile: Sendable {
         public let count: Int
     }
 
-    public let records: [CSVParser.Record]
+    /// The first records, a header included.
+    public let head: [CSVParser.Record]
+    public let recordCount: Int
+    public let encoding: Encoding
+    /// A byte order mark names the encoding, so there is nothing to choose.
+    public let namesItsEncoding: Bool
     public let delimiter: Character
     /// Records with fewer values than the first. They are no sign of a broken
     /// file on their own: Excel can leave out the delimiters of empty cells at
@@ -52,79 +72,145 @@ public struct CSVFile: Sendable {
     /// without such values.
     public let isFormulaProtected: Bool
 
+    /// Whether a field is `\N`, which `mysqldump` and PostgreSQL's `COPY`
+    /// write for NULL
+    /// (https://dev.mysql.com/doc/refman/8.4/en/load-data.html,
+    /// https://www.postgresql.org/docs/current/sql-copy.html).
+    public let holdsNullMarker: Bool
+    public static let usualNullMarker = #"\N"#
+
+    /// The empty fields of a column.
+    public struct EmptyFields: OptionSet, Sendable {
+        public let rawValue: Int
+        public init(rawValue: Int) { self.rawValue = rawValue }
+        /// Nothing between two delimiters, or a record that ends before.
+        public static let bare = EmptyFields(rawValue: 1)
+        /// `""`
+        public static let quoted = EmptyFields(rawValue: 2)
+
+        init(_ record: CSVParser.Record, column: Int) {
+            guard column < record.fields.count else { self = .bare; return }
+            guard record.fields[column].isEmpty else { self = []; return }
+            self = record.isQuotedEmpty(column) ? .quoted : .bare
+        }
+    }
+    /// Those of the records after the first, by column.
+    private let emptyFields: [EmptyFields]
+
+    /// The empty fields that the rows have in `column`.
+    public func emptyFields(in column: Int, hasHeader: Bool) -> EmptyFields {
+        guard !hasHeader, let first = head.first else { return emptyFields[column] }
+        return emptyFields[column].union(EmptyFields(first, column: column))
+    }
+
+    private let url: URL
+    private let version: Version
+
     /// The number of values in the first record.
-    public var columnCount: Int { records.first?.fields.count ?? 0 }
+    public var columnCount: Int { head.first?.fields.count ?? 0 }
 
-    /// Reads `url`. Without a `delimiter` the file's own is found: Excel
-    /// writes semicolons where the decimal separator is a comma
+    /// Reads `url` once from start to end. Without a `delimiter` the file's
+    /// own is found: Excel writes semicolons where the decimal separator is a
+    /// comma
     /// (https://support.microsoft.com/en-us/office/import-or-export-text-txt-or-csv-files-5250ac4c-663c-47ce-937b-339e391393ba).
-    /// A byte order mark wins over `encoding`. Throws `UndecodableText`, or the error of
-    /// reading the file.
+    /// A byte order mark wins over `encoding`. Throws `UndecodableText`, the
+    /// error of reading the file, or `CancellationError`.
     public init(contentsOf url: URL, encoding: Encoding = .utf8, delimiter: Character? = nil) throws {
-        try self.init(Data(contentsOf: url), encoding: encoding, delimiter: delimiter)
-    }
-
-    init(_ data: Data, encoding: Encoding = .utf8, delimiter: Character? = nil) throws {
-        guard let other = Self.encodingToConvert(data, chosen: encoding) else {
-            self = try data.withUnsafeBytes { raw in
-                let bytes = raw.bindMemory(to: UInt8.self)
-                if let line = Self.firstLineNotInUTF8(bytes) { throw UndecodableText(line: line) }
-                return Self(utf8: bytes, delimiter: delimiter)
-            }
-            return
-        }
-        guard var text = String(data: data, encoding: other) else { throw UndecodableText(line: 1) }
-        self = text.withUTF8 { Self(utf8: $0, delimiter: delimiter) }
-    }
-
-    /// Nil for UTF-8.
-    private static func encodingToConvert(_ data: Data, chosen: Encoding) -> String.Encoding? {
-        // `.utf16` reads the byte order from the mark.
-        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) { return .utf16 }
-        if data.starts(with: [0xEF, 0xBB, 0xBF]) { return nil }
-        return switch chosen {
-        case .utf8: nil
-        case .windows1252: .windowsCP1252
-        case .macRoman: .macOSRoman
-        }
-    }
-
-    private init(utf8 bytes: UnsafeBufferPointer<UInt8>, delimiter chosen: Character?) {
-        var start = CSVParser.skippingByteOrderMark(bytes)
-        var firstLine = 1
-        let hint = Self.delimiterHint(bytes[start...])
-        if let hint {
-            start = hint.end
-            firstLine = 2
-        }
-        let delimiter = chosen ?? hint?.delimiter ?? Self.likelyDelimiter(bytes[start...])
-        var records: [CSVParser.Record] = []
+        self.url = url
+        version = try Version(of: url)
+        let reader = try CSVRecordReader(url, encoding: encoding, delimiter: delimiter)
+        var head: [CSVParser.Record] = []
+        var count = 0
         var short = OddRecordCounter(), long = OddRecordCounter()
         var protected = 0, bare = 0
-        openQuoteLine = CSVParser.parse(
-            bytes[start...], delimiter: CSVParser.byte(delimiter), firstLine: firstLine
-        ) { record in
-            let expected = records.first?.fields.count ?? record.fields.count
+        var emptyFields: [EmptyFields] = []
+        var holdsNullMarker = false
+        func look(at record: CSVParser.Record) {
+            count += 1
+            if head.count <= Self.previewedRows { head.append(record) }
+            if emptyFields.isEmpty { emptyFields = record.fields.map { _ in [] } }
+            let expected = emptyFields.count
             if record.fields.count < expected {
                 short.add(record)
+                for column in record.fields.count..<expected { emptyFields[column].insert(.bare) }
             } else if record.fields.dropFirst(expected).contains(where: { !$0.isEmpty }) {
                 long.add(record)
             }
-            for field in record.fields {
+            for (column, field) in record.fields.enumerated() {
+                if field.isEmpty {
+                    if count > 1, column < expected { emptyFields[column].formUnion(EmptyFields(record, column: column)) }
+                    continue
+                }
                 switch Self.formulaStart(of: field) {
                 case .protected: protected += 1
                 case .bare: bare += 1
-                case nil: break
+                case nil: if field == Self.usualNullMarker { holdsNullMarker = true }
                 }
             }
-            records.append(record)
         }
-        self.records = records
-        self.delimiter = delimiter
+        while try reader.readPart(look) { try Task.checkCancellation() }
+        self.head = head
+        recordCount = count
+        self.encoding = reader.encoding
+        namesItsEncoding = reader.isMarked
+        self.delimiter = reader.delimiter
+        openQuoteLine = reader.openQuoteLine
         shortRecords = short.found
         longRecords = long.found
         protectedValueCount = protected
         isFormulaProtected = protected > 0 && bare == 0
+        self.emptyFields = emptyFields
+        self.holdsNullMarker = holdsNullMarker
+    }
+
+    public static let previewedRows = 8
+
+    /// The rows below the header, read from the file again as they are asked
+    /// for. `removesFormulaProtection` leaves out the apostrophes an export
+    /// put in front of formula characters.
+    public func rows(hasHeader: Bool, removesFormulaProtection: Bool) -> Rows {
+        Rows(file: self, hasHeader: hasHeader, removesFormulaProtection: removesFormulaProtection)
+    }
+
+    public struct Rows: CSVRowSource {
+        let file: CSVFile
+        let hasHeader: Bool
+        let removesFormulaProtection: Bool
+
+        public var count: Int { max(file.recordCount - (hasHeader ? 1 : 0), 0) }
+
+        /// Throws `Changed` when the file is not as it was looked at, now or
+        /// behind the last row: its rows were neither checked nor counted then.
+        public func makeReader() throws -> () throws -> CSVParser.Record? {
+            try checkVersion()
+            let reader = try CSVRecordReader(file.url, encoding: file.encoding, delimiter: file.delimiter)
+            if hasHeader { _ = try reader.next() }
+            return {
+                guard let record = try reader.next() else {
+                    try checkVersion()
+                    return nil
+                }
+                return removesFormulaProtection ? record.removingFormulaProtection() : record
+            }
+        }
+
+        private func checkVersion() throws {
+            guard try Version(of: file.url) == file.version else { throw Changed() }
+        }
+    }
+
+    private struct Version: Equatable {
+        let size: Int?
+        let modified: Date?
+
+        init(of url: URL) throws {
+            var url = url
+            // A URL keeps the values it was asked for before.
+            url.removeAllCachedResourceValues()
+            let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            size = values.fileSize
+            modified = values.contentModificationDate
+        }
     }
 
     private enum FormulaStart { case protected, bare }
@@ -156,29 +242,28 @@ public struct CSVFile: Sendable {
     /// The delimiters a file is searched for, the usual one first.
     public static let delimiters: [Character] = [",", ";", "\t"]
 
-    /// A first line such as `sep=;`, which some tools write for spreadsheets,
-    /// names the delimiter and is no record. `end` is where the next line starts.
-    private static func delimiterHint(_ slice: Slice<UnsafeBufferPointer<UInt8>>) -> (delimiter: Character, end: Int)? {
-        let bytes = slice.base
-        let named = slice.startIndex + 4
-        guard slice.count > 5, slice.prefix(4).elementsEqual("sep=".utf8),
-              let delimiter = delimiters.first(where: { $0.asciiValue == bytes[named] })
-        else { return nil }
-        let lineEnd = named + 1
-        if CSVParser.endsLine(bytes, at: lineEnd, end: slice.endIndex) { return (delimiter, lineEnd + 1) }
-        return bytes[lineEnd] == UInt8(ascii: "\r") ? (delimiter, lineEnd + 2) : nil
+    /// The delimiter of a text that starts with `bytes`, and the length of a
+    /// first line such as `sep=;`, which some tools write for spreadsheets. It
+    /// names the delimiter and is no record.
+    static func delimiter(of bytes: UnsafeBufferPointer<UInt8>) -> (delimiter: Character, hintLength: Int) {
+        if bytes.count > 5, bytes.prefix(4).elementsEqual("sep=".utf8),
+           let delimiter = delimiters.first(where: { $0.asciiValue == bytes[4] }) {
+            if CSVParser.endsLine(bytes, at: 5, end: bytes.count) { return (delimiter, 6) }
+            if bytes[5] == UInt8(ascii: "\r") { return (delimiter, 7) }
+        }
+        return (likelyDelimiter(bytes), 0)
     }
 
     /// The delimiter found most often in the first record outside quotes, and
     /// a comma when there is none. Commas that all stand between digits are
     /// decimal ones when there is another delimiter: `1,5;2,5`.
-    private static func likelyDelimiter(_ slice: Slice<UnsafeBufferPointer<UInt8>>) -> Character {
+    private static func likelyDelimiter(_ bytes: UnsafeBufferPointer<UInt8>) -> Character {
         var counts = [Int](repeating: 0, count: delimiters.count)
         var decimalCommas = 0
         var isQuoted = false
         var isBlank = true
-        for index in slice.indices {
-            let byte = slice.base[index]
+        for index in bytes.indices {
+            let byte = bytes[index]
             if byte == UInt8(ascii: "\"") {
                 isQuoted.toggle()
             } else if !isQuoted {
@@ -187,8 +272,8 @@ public struct CSVFile: Sendable {
                     break
                 }
                 if let position = delimiters.firstIndex(where: { $0.asciiValue == byte }) { counts[position] += 1 }
-                if byte == UInt8(ascii: ","), index > slice.startIndex, index + 1 < slice.endIndex,
-                   isDigit(slice.base[index - 1]), isDigit(slice.base[index + 1]) { decimalCommas += 1 }
+                if byte == UInt8(ascii: ","), index > 0, index + 1 < bytes.count,
+                   isDigit(bytes[index - 1]), isDigit(bytes[index + 1]) { decimalCommas += 1 }
             }
             isBlank = false
         }
@@ -198,45 +283,4 @@ public struct CSVFile: Sendable {
     }
 
     private static func isDigit(_ byte: UInt8) -> Bool { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) }
-
-    // MARK: - Encoding
-
-    /// The first line that is not UTF-8, or nil. `String(decoding:as:)` would
-    /// put U+FFFD in place of such bytes without saying so. The text is
-    /// checked in blocks, because `String` makes a copy of what it checks.
-    ///
-    /// A zero byte among the first two is UTF-16 without its mark, which is
-    /// valid UTF-8 as long as every letter is ASCII.
-    private static func firstLineNotInUTF8(_ bytes: UnsafeBufferPointer<UInt8>) -> Int? {
-        if bytes.prefix(2).contains(0) { return 1 }
-        let blockSize = 1 << 20
-        var start = 0
-        while start < bytes.count {
-            var end = min(start + blockSize, bytes.count)
-            // Not inside a character, which has at most three bytes behind
-            // its first.
-            for _ in 0..<3 where end < bytes.count && isInsideCharacter(bytes[end]) { end -= 1 }
-            if !isUTF8(bytes[start..<end]) { return firstLineNotInUTF8(bytes, from: start, to: end) }
-            start = end
-        }
-        return nil
-    }
-
-    private static func firstLineNotInUTF8(_ bytes: UnsafeBufferPointer<UInt8>, from blockStart: Int, to blockEnd: Int) -> Int {
-        var line = 1
-        for index in 0..<blockStart where CSVParser.endsLine(bytes, at: index, end: bytes.count) { line += 1 }
-        var lineStart = blockStart
-        for index in blockStart..<blockEnd where CSVParser.endsLine(bytes, at: index, end: bytes.count) {
-            guard isUTF8(bytes[lineStart...index]) else { return line }
-            line += 1
-            lineStart = index + 1
-        }
-        return line
-    }
-
-    private static func isInsideCharacter(_ byte: UInt8) -> Bool { byte & 0xC0 == 0x80 }
-
-    private static func isUTF8(_ bytes: Slice<UnsafeBufferPointer<UInt8>>) -> Bool {
-        String(bytes: UnsafeBufferPointer(rebasing: bytes), encoding: .utf8) != nil
-    }
 }

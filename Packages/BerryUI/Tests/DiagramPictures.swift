@@ -1,5 +1,4 @@
 import AppKit
-import BerryDiagram
 import BerryDriverKit
 import BerryDriverSQLite
 import BerryDriverTestKit
@@ -7,6 +6,7 @@ import SwiftUI
 import Testing
 
 @testable import BerryCore
+@testable import BerryDiagram
 @testable import BerryUI
 
 /// Every state of the diagram tab, for a person to look at.
@@ -36,7 +36,7 @@ struct DiagramPictures {
     ) async throws {
         try await ViewSnapshot.write(
             name, size: size, looks: looks, settle: .milliseconds(400), prepare: prepare,
-            DiagramTabView(state: state, isProduction: isProduction, isConnectionLost: isConnectionLost, onOpen: { _ in })
+            DiagramTabView(state: state, isProduction: isProduction, isConnectionLost: isConnectionLost, onTable: { _, _ in })
         )
     }
 
@@ -73,7 +73,7 @@ struct DiagramPictures {
             for width in [700.0, 1_000] {
                 try await ViewSnapshot.write(
                     "table-tab-\(Int(width))", size: CGSize(width: width, height: 300), settle: .milliseconds(400),
-                    TableTabView(state: table, session: vm.session, isProduction: false)
+                    TableTabView(state: table, session: vm.session, isProduction: false, confirmReread: { $0() })
                 )
             }
         }
@@ -115,6 +115,70 @@ struct DiagramPictures {
                     .write(to: folder.appendingPathComponent("\(name).mmd"), atomically: true, encoding: .utf8)
             }
         }
+    }
+
+    /// What a person sees who points, clicks and opens cards.
+    @Test func reading() async throws {
+        let large = CGSize(width: 1_000, height: 640)
+        func canvas(_ view: NSView) throws -> DiagramCanvasView { try #require(Self.scrollView(in: view)).canvas }
+        /// Points at the line of the key that has this column.
+        func point(at column: String, of table: String, on state: DiagramTabState) -> (NSView) async throws -> Void {
+            { view in
+                let drawing = try #require(state.drawing)
+                let key = try #require(drawing.model.relationships.first {
+                    $0.constraint.source.name == table && $0.constraint.pairs[0].column == column
+                })
+                let line = try #require(drawing.scene.links[key.id]?.line?.marks.first { if case .child = $0.kind { true } else { false } })
+                try canvas(view).point(at: CGPoint(x: line.point.x + 8 * line.direction, y: line.point.y))
+                try await Task.sleep(for: .milliseconds(900))
+            }
+        }
+        try await withSample { vm in
+            let orders = try await diagram(of: "orders", in: vm)
+            for (name, size) in [("", large), ("-700", Self.narrow), ("-320", CGSize(width: 320, height: 460))] {
+                try await write(orders, "point-line-sqlite" + name, size: size, prepare: point(at: "order_id", of: "order_items", on: orders))
+            }
+            let id = try #require(orders.drawing?.root)
+            let customers = try #require(orders.reading?.model.tables.first { $0.ref.name == "customers" }).id
+            let frame = try #require(orders.drawing?.frame(of: id))
+            for (name, y) in [("card", 10.0), ("shared", 43.0)] {
+                try await write(orders, "point-" + name, size: large) { view in
+                    try canvas(view).point(at: CGPoint(x: frame.minX + 60, y: frame.minY + y))
+                    try await Task.sleep(for: .milliseconds(900))
+                }
+            }
+            for (name, target) in [("root", DiagramTarget.table(id)), ("customers", .table(customers))] {
+                try await write(orders, "selected-" + name, size: large) { try canvas($0).select(target) }
+                orders.selection = nil
+            }
+            // With the arrow keys, onto the line to a parent.
+            for (name, size) in [("", large), ("-320", CGSize(width: 320, height: 460))] {
+                try await write(orders, "followed-line" + name, size: size) { view in
+                    let canvas = try canvas(view)
+                    canvas.select(nil)
+                    for (key, modifiers) in [(NSEvent.SpecialKey.downArrow, NSEvent.ModifierFlags()), (.leftArrow, .option), (.downArrow, [])] {
+                        canvas.keyDown(with: try DiagramKeyboardTests.event(key, modifiers, in: try #require(canvas.window)))
+                    }
+                    try await Task.sleep(for: .milliseconds(200))
+                }
+                orders.selection = nil
+            }
+            let shown = orders.drawing?.id
+            orders.toggleColumns(of: customers)
+            try await within { while await orders.drawing?.id == shown { try await Task.sleep(for: .milliseconds(5)) } }
+            try await write(orders, "opened-customers", size: large)
+        }
+        let server = Server(tables: Server.shopTables, keys: Server.shopKeys.map { key in
+            ForeignKeyConstraint(
+                source: key.source, target: key.target, name: key.name, ordinal: 0, pairs: key.pairs, onDelete: .cascade,
+                isEnforced: key.source.name != "addresses", isValidated: true
+            )
+        })
+        let shop = state(server, of: "orders")
+        try await finish(shop)
+        try await write(shop, "point-line-postgres", prepare: point(at: "order_id", of: "order_items", on: shop))
+        try await write(shop, "point-not-enforced", prepare: point(at: "customer_id", of: "addresses", on: shop))
+        try await ViewSnapshot.write("legend", size: CGSize(width: 320, height: 260), DiagramLegend())
     }
 
     @Test func manyNeighbours() async throws {

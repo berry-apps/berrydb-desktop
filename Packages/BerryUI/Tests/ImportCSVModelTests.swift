@@ -1,5 +1,8 @@
+import AppKit
 import BerryDriverKit
+import BerryDriverTestKit
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import BerryCore
@@ -10,14 +13,14 @@ import Testing
 @MainActor
 @Suite("Import CSV model")
 struct ImportCSVModelTests {
-    private func open(_ data: Data, _ body: @MainActor (ImportCSVModel) async throws -> Void) async throws {
+    private func open(_ data: Data, on driver: DriverID = .postgres, _ body: @MainActor (ImportCSVModel) async throws -> Void) async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("berry-\(UUID().uuidString).csv")
         try data.write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        let model = ImportCSVModel()
+        let model = ImportCSVModel(driver: driver)
         model.open(url)
         #expect(model.isReading)
-        #expect(!model.canImport)
+        #expect(!model.isFileReady)
         await model.reading?.value
         #expect(!model.isReading)
         try await body(model)
@@ -27,17 +30,40 @@ struct ImportCSVModelTests {
         try await open(Data(text.utf8), body)
     }
 
+    /// `columns` are those of a table `t`.
+    private func open(
+        _ text: String, into columns: [ColumnInfo], on driver: DriverID = .postgres,
+        _ body: @MainActor (ImportCSVModel) async throws -> Void
+    ) async throws {
+        try await open(Data(text.utf8), on: driver) { model in
+            await model.choose(SchemaObject(kind: .table, name: "t", database: "public")) { _ in columns }
+            try await body(model)
+        }
+    }
+
+    private func column(_ name: String, _ type: String = "text", isNullable: Bool = true) -> ColumnInfo {
+        ColumnInfo(name: name, declaredType: type, isNullable: isNullable, defaultValue: nil, isPrimaryKey: false)
+    }
+
+    /// None when they cannot be read.
+    private func rows(_ model: ImportCSVModel) -> [CSVParser.Record] {
+        guard let next = try? model.rows?.makeReader() else { return [] }
+        var rows: [CSVParser.Record] = []
+        while let row = try? next() { rows.append(row) }
+        return rows
+    }
+
     private func english() throws -> Bundle { try ExternalToolFixture.english() }
 
     @Test func aFileFromExcelIsReadyToImport() async throws {
         try await open("\u{FEFF}code;name\r\n00123;An\r\n00124;Bình\r\n") { model in
             #expect(model.delimiter == ";")
             #expect(model.sourceColumns == ["code", "name"])
-            #expect(model.rows.map(\.fields) == [["00123", "An"], ["00124", "Bình"]])
+            #expect(rows(model).map(\.fields) == [["00123", "An"], ["00124", "Bình"]])
             #expect(model.notes() == [])
-            #expect(model.canImport)
+            #expect(model.isFileReady)
             model.hasHeader = false
-            #expect(model.rows.count == 3)
+            #expect(model.rows?.count == 3)
             #expect(model.sourceColumns.count == 2)
         }
     }
@@ -49,10 +75,10 @@ struct ImportCSVModelTests {
             let notes = try model.notes(bundle: english())
             #expect(notes == [.init(
                 text: "Line 3 holds fewer values (2) than the first line (3). Other lines like it: 1. "
-                    + "The missing values are imported as NULL. If that is not right, correct the file and choose it again.",
+                    + "The missing values count as empty fields. If that is not right, correct the file and choose it again.",
                 isBlocking: false
             )])
-            #expect(model.canImport)
+            #expect(model.isFileReady)
         }
     }
 
@@ -65,7 +91,7 @@ struct ImportCSVModelTests {
                     + "Otherwise put quotes around the value that contains the delimiter, and choose the file again.",
                 isBlocking: true
             )])
-            #expect(!model.canImport)
+            #expect(!model.isFileReady)
             model.choose(delimiter: ";")
             await model.reading?.value
             #expect(model.notes() == [])
@@ -81,16 +107,16 @@ struct ImportCSVModelTests {
             #expect(model.file?.protectedValueCount == 2)
             #expect(model.removesFormulaProtection)
             let expected = [["+84 90", "-5"], ["'=x", "1"], ["'tis", "2"]]
-            #expect(model.previewRows.map(\.fields) == expected)
-            #expect(await model.rowsToImport().value.map(\.fields) == expected)
-            #expect(await model.rowsToImport().value.map(\.line) == [2, 3, 4])
+            #expect(model.previewRows == expected)
+            #expect(rows(model).map(\.fields) == expected)
+            #expect(rows(model).map(\.line) == [2, 3, 4])
             model.removesFormulaProtection = false
-            #expect(await model.rowsToImport().value.first?.fields == ["'+84 90", "-5"])
+            #expect(rows(model).first?.fields == ["'+84 90", "-5"])
         }
         try await open("phone\n'+84 90\n+84 91\n") { model in
             #expect(model.file?.protectedValueCount == 1)
             #expect(!model.removesFormulaProtection)
-            #expect(await model.rowsToImport().value.map(\.fields) == [["'+84 90"], ["+84 91"]])
+            #expect(rows(model).map(\.fields) == [["'+84 90"], ["+84 91"]])
         }
         // A choice of the person outlasts another reading of the same file.
         try await open("phone\n'+84 90\n") { model in
@@ -111,10 +137,10 @@ struct ImportCSVModelTests {
         try await open("a,b\r\n") { model in
             let notes = try model.notes(bundle: english())
             #expect(notes.first?.text.contains("taken as the header") == true)
-            #expect(!model.canImport)
+            #expect(!model.isFileReady)
             model.hasHeader = false
             #expect(model.notes() == [])
-            #expect(model.canImport)
+            #expect(model.isFileReady)
         }
     }
 
@@ -123,7 +149,7 @@ struct ImportCSVModelTests {
             let notes = try model.notes(bundle: english())
             #expect(notes.map(\.isBlocking) == [true])
             #expect(notes.first?.text.contains("line 3") == true)
-            #expect(!model.canImport)
+            #expect(!model.isFileReady)
         }
     }
 
@@ -133,22 +159,20 @@ struct ImportCSVModelTests {
             let note = try #require(try model.notes(bundle: english()).first)
             #expect(note.text.contains("Line 2 is not UTF-8"))
             #expect(note.isBlocking)
-            #expect(model.asksForEncoding)
-            #expect(!model.canImport)
+            #expect(!model.isFileReady)
             model.choose(encoding: .windows1252)
             await model.reading?.value
-            #expect(model.rows.map(\.fields) == [["1", "José"]])
+            #expect(rows(model).map(\.fields) == [["1", "José"]])
             #expect(model.notes() == [])
-            #expect(model.canImport)
+            #expect(model.isFileReady)
         }
     }
 
     @Test func aFileThatCannotBeReadSaysWhy() async throws {
-        let model = ImportCSVModel()
+        let model = ImportCSVModel(driver: .postgres)
         model.open(URL(fileURLWithPath: "/nonexistent/people.csv"))
         await model.reading?.value
         #expect(model.notes().map(\.isBlocking) == [true])
-        #expect(!model.asksForEncoding)
         #expect(model.file == nil)
     }
 
@@ -167,6 +191,207 @@ struct ImportCSVModelTests {
         }
     }
 
+    // MARK: Columns
+
+    @Test func columnsAreMatchedByNameAsASpreadsheetWritesIt() async throws {
+        let table = [column("id", "integer"), column("first_name"), column("firstname"), column("email"), column("city")]
+        try await open("ID,First Name,E-Mail,Thành phố\n1,An,a@example.com,Huế\n", into: table) { model in
+            #expect(model.targets == ["id", "first_name", "email", nil])
+            let notes = try model.notes(bundle: english())
+            #expect(notes == [.init(
+                text: "Not imported from the file: “Thành phố”. To import a column, choose where it goes.", isBlocking: false
+            )])
+            #expect(model.canImport)
+            model.choose(target: "city", for: 3)
+            #expect(model.notes() == [])
+            #expect(model.mapping.map(\.tableColumn) == ["id", "first_name", "email", "city"])
+            #expect(model.mapping.first?.catalogType == "integer")
+            // One table column cannot take two values.
+            model.choose(target: "city", for: 1)
+            #expect(model.targets == ["id", "city", "email", nil])
+        }
+    }
+
+    /// The exact name wins, wherever it stands in the file.
+    @Test func theSameNameComesBeforeASimilarOne() async throws {
+        try await open("first name,first_name\n1,2\n", into: [column("first_name"), column("firstName")]) { model in
+            #expect(model.targets == ["firstName", "first_name"])
+        }
+        // PostgreSQL has room for both.
+        try await open("name,Name\n1,2\n", into: [column("Name"), column("name")]) { model in
+            #expect(model.targets == ["name", "Name"])
+        }
+    }
+
+    @Test func aColumnWithoutANameIsCalledByItsPlace() async throws {
+        let key = ColumnInfo(name: "id", declaredType: "String (S)", isNullable: false, defaultValue: nil, isPrimaryKey: true)
+        try await open("id, \n1,2\n", into: [key], on: .dynamodb) { model in
+            #expect(model.sourceColumns == ["id", L("Column \(2)")])
+            #expect(model.targets == ["id", nil])
+        }
+    }
+
+    /// Taken for data, a header is said to be, since it would go into the
+    /// table with the rows.
+    @Test func theFirstRowIsAHeaderWhenItNamesAColumn() async throws {
+        let table = [column("id"), column("first_name")]
+        try await open("Nr;First Name\n1;An\n", into: table) { #expect($0.hasHeader) }
+        try await open("1;An\n2;Bình\n") { model in
+            // Without a table there is nothing to compare with.
+            #expect(model.hasHeader)
+            await model.choose(SchemaObject(kind: .table, name: "t", database: "public")) { _ in table }
+            #expect(!model.hasHeader)
+            #expect(model.rows?.count == 2)
+            #expect(model.previewRows.first == ["1", "An"])
+            #expect(model.sourceColumns == [L("Column \(1)"), L("Column \(2)")])
+            let notes = try model.notes(bundle: english()).map(\.text)
+            #expect(notes.first == "No column of the table has a name from the first row, so that row is imported too. "
+                + "If it holds names, turn on “First row is header”.")
+            // Another file has another first row.
+            let url = try #require(model.url)
+            try Data("ID;First Name\n1;An\n".utf8).write(to: url)
+            model.open(url)
+            await model.reading?.value
+            #expect(model.hasHeader)
+            #expect(model.targets == ["id", "first_name"])
+        }
+    }
+
+    @Test func aChosenHeaderIsKept() async throws {
+        let table = [column("id"), column("name")]
+        try await open("1,An\n2,Bình\n", into: table) { model in
+            for choice in [true, false] {
+                model.hasHeader = choice
+                #expect(model.hasHeader == choice)
+                let notes = try model.notes(bundle: english())
+                #expect(!notes.contains { $0.text.contains("turn on") })
+                model.choose(delimiter: ",")
+                await model.reading?.value
+                #expect(model.hasHeader == choice)
+                await model.choose(SchemaObject(kind: .table, name: "u", database: "public")) { _ in [column("1")] }
+                #expect(model.hasHeader == choice)
+            }
+        }
+    }
+
+    @Test func withoutAMatchNothingCanBeImported() async throws {
+        try await open("a,b\n1,2\n", into: [column("x"), column("y")]) { model in
+            #expect(!model.canImport)
+            model.choose(target: "x", for: 0)
+            #expect(model.canImport)
+            await model.choose(nil) { _ in [] }
+            #expect(!model.canImport)
+        }
+    }
+
+    /// Read again with a delimiter that gives the same columns, the file
+    /// keeps what was chosen for them.
+    @Test func chosenColumnsOutlastAnotherReading() async throws {
+        try await open("a,b\n1,2\n", into: [column("x"), column("b")]) { model in
+            model.choose(target: "x", for: 0)
+            model.choose(delimiter: ",")
+            await model.reading?.value
+            #expect(model.targets == ["x", "b"])
+        }
+    }
+
+    /// Its table names only the columns of the key.
+    @Test func dynamoDBTakesEveryColumnOfTheFile() async throws {
+        let key = ColumnInfo(name: "orderId", declaredType: "String (S)", isNullable: false, defaultValue: nil, isPrimaryKey: true)
+        try await open("Order ID,note\n1,x\n", into: [key], on: .dynamodb) { model in
+            #expect(model.targets == ["orderId", "note"])
+            let notes = try model.notes(bundle: english())
+            #expect(notes == [.init(
+                text: "Stored as text, numbers too, since the table defines no type for them: “note”.", isBlocking: false
+            )])
+            model.hasHeader = false
+            #expect(model.targets == [nil, nil])
+        }
+    }
+
+    /// The menus of the columns that are gone ask for their selection once
+    /// more.
+    @Test func aFileWithFewerColumnsTakesThePlaceOfAWiderOne() async throws {
+        let names = (1...20).map { "c\($0)" }
+        try await open(names.joined(separator: ",") + "\n1\n", into: names.map { column($0) }) { model in
+            let host = NSHostingView(rootView: ImportCSVSheet(
+                model: model, tables: [], loadColumns: { _ in [] }, onImport: {}, onClose: {}
+            ))
+            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 900, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil }
+            host.layoutSubtreeIfNeeded()
+            let url = try #require(model.url)
+            try Data("c1,c2\n1,2\n".utf8).write(to: url)
+            model.open(url)
+            host.layoutSubtreeIfNeeded()
+            await model.reading?.value
+            host.layoutSubtreeIfNeeded()
+            #expect(model.targets == ["c1", "c2"])
+        }
+    }
+
+    // MARK: Empty fields
+
+    @Test func thePreviewShowsWhatIsStored() async throws {
+        let table = [column("n", "integer"), column("a"), column("b", isNullable: false), column("c")]
+        try await open("n,a,b,c\n,,,x\n1,\"\",\"\",\\N\n2\n", into: table) { model in
+            #expect(model.nullMarker == "\\N")
+            #expect(model.previewRows == [[nil, nil, "", "x"], ["1", "", "", nil], ["2", nil, "", nil]])
+            #expect(model.emptyFieldChoices(for: 0) == [.null])
+            #expect(model.emptyFieldChoices(for: 1) == [.asWritten, .null, .text])
+            #expect(model.emptyFieldChoices(for: 3) == [.null, .text])
+            model.choose(emptyFields: .null, for: 1)
+            model.nullMarker = ""
+            #expect(model.previewRows == [[nil, nil, "", "x"], ["1", nil, "", "\\N"], ["2", nil, "", nil]])
+            model.choose(target: nil, for: 0)
+            #expect(model.emptyFieldChoices(for: 0) == [])
+        }
+    }
+
+    /// SQL Server stores an empty text as 0 in a column of numbers.
+    @Test func anEmptyTextDoesNotFollowToAColumnOfNumbers() async throws {
+        try await open("a\n\"\"\n", into: [column("a"), column("n", "integer")]) { model in
+            #expect(model.emptyFieldValue(for: 0) == .text)
+            model.choose(emptyFields: .text, for: 0)
+            model.choose(target: "n", for: 0)
+            #expect(model.emptyFieldValue(for: 0) == .null)
+            #expect(model.previewRows == [[nil]])
+        }
+    }
+
+    // MARK: The import
+
+    @Test func aRunningImportCanBeStoppedAndIsNotStartedTwice() async throws {
+        try await open("a\n1\n", into: [column("a")]) { model in
+            var starts = 0
+            @MainActor func start() {
+                model.run { onProgress in
+                    starts += 1
+                    onProgress(7)
+                    try? await Task.sleep(for: .seconds(60))
+                    return ImportOutcome(text: "", kind: Task.isCancelled ? .cancelled : .done)
+                }
+            }
+            start()
+            try await until { await model.rowsDone == 7 }
+            #expect(model.isRunning)
+            #expect(!model.canImport)
+            start()
+            model.stop()
+            try await until { await !model.isRunning }
+            #expect(starts == 1)
+            #expect(model.outcome?.kind == .cancelled)
+            #expect(model.rowsDone == nil)
+            #expect(model.canImport)
+            model.run { _ in ImportOutcome(text: "", kind: .done) }
+            try await until { await model.outcome?.kind == .done }
+            // The same rows would be in the table twice.
+            #expect(!model.canImport)
+        }
+    }
+
     @Test(arguments: ["en", "vi"])
     func messagesAreTranslated(language: String) throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -178,10 +403,17 @@ struct ImportCSVModelTests {
             "Line %lld holds more values (%lld) than the first line (%lld).",
             "If the columns in the preview look wrong, choose another delimiter. Otherwise put quotes around the value that contains the delimiter, and choose the file again.",
             "Line %lld holds fewer values (%lld) than the first line (%lld).",
-            "The missing values are imported as NULL. If that is not right, correct the file and choose it again.",
+            "The missing values count as empty fields. If that is not right, correct the file and choose it again.",
+            "Not imported from the file: %@. To import a column, choose where it goes.", "%lld of %lld rows",
+            "Stored as text, numbers too, since the table defines no type for them: %@.",
+            "The row that starts on line %lld is longer than 256 MB, so a quote probably opens there and is never closed. Correct the line and choose the file again.",
+            "Empty text", #"NULL, "" as empty text"#, "Empty fields", "In the file", "In the table", "(do not import)", "More options", "Text for NULL", "None",
+            "A field with exactly this text is imported as NULL.", "Choose a file and a target table to map their columns",
+            "Import cancelled. Nothing was imported.",
+            "The file has changed since it was chosen. Choose it again to import it. Nothing was imported.",
             "Other lines like it: %lld.",
             "Line %lld is not UTF-8 text. Choose the encoding the file was saved with and check the letters in the preview. Or save the file again as UTF-8, in Excel as “CSV UTF-8 (Comma delimited)”, and choose it again.",
-            "The file cannot be read with this encoding. Choose another one.", "The file could not be read: %@",
+            "Line %lld cannot be read with this encoding. Choose another one.", "The file could not be read: %@",
             "Nothing was pasted: a quote opens on line %lld of the text and is never closed.",
             "Some pasted values were left out: line %lld holds %lld, the grid has %lld columns. Discard the new rows if those values are needed.",
             "Remove the apostrophe before =, +, - and @",

@@ -48,6 +48,11 @@ public struct DiagramPalette: Sendable, Equatable {
     public var rootHeader: DiagramColor
     public var rootText: DiagramColor
     public var rootSecondaryText: DiagramColor
+    /// What is pointed at or selected.
+    public var accent: DiagramColor
+    /// How much of the canvas is in the colours of what does not belong to the
+    /// selection.
+    public var veil: Double
     /// One for each schema when there are several.
     public var groups: [DiagramColor]
 
@@ -55,6 +60,7 @@ public struct DiagramPalette: Sendable, Equatable {
         canvas: .init(0xF5F5F7), card: .init(0xFFFFFF), header: .init(0xF0F1F4), border: .init(0xC9CCD2),
         text: .init(0x1D1D1F), secondaryText: .init(0x5F636B), line: .init(0x7A808A), key: .init(0x8A5A00),
         bar: .init(0xE1E3E8), rootHeader: .init(0x3A3F4A), rootText: .init(0xFFFFFF), rootSecondaryText: .init(0xC9CCD2),
+        accent: .init(0x007AFF), veil: 0.65,
         groups: [0x2F6FDE, 0x0F7F86, 0x2E7D32, 0x6B7300, 0xB35300, 0xC22F45, 0x7B4BC9, 0x5F6673].map { DiagramColor($0) }
     )
 
@@ -62,6 +68,7 @@ public struct DiagramPalette: Sendable, Equatable {
         canvas: .init(0x1E1E1E), card: .init(0x2A2A2D), header: .init(0x343438), border: .init(0x48484D),
         text: .init(0xF2F2F4), secondaryText: .init(0xA6ABB5), line: .init(0x8B919C), key: .init(0xF0B84A),
         bar: .init(0x44444A), rootHeader: .init(0xDDE1E8), rootText: .init(0x1D1D1F), rootSecondaryText: .init(0x5F636B),
+        accent: .init(0x0A84FF), veil: 0.65,
         groups: [0x6FA3FF, 0x4CC3CB, 0x6CCB74, 0xC3CC4B, 0xFFA35C, 0xFF8093, 0xB794FF, 0xA8AFBD].map { DiagramColor($0) }
     )
 
@@ -74,13 +81,29 @@ public struct DiagramPalette: Sendable, Equatable {
         return palette
     }()
 
-    /// The palette for a Mac that is set to increase contrast.
+    /// The palette for a Mac that is set to increase contrast. Nothing is
+    /// made fainter there.
     public var withIncreasedContrast: DiagramPalette {
         var palette = self
         palette.border = line
         palette.line = secondaryText
+        palette.veil = 0
         return palette
     }
+
+    /// For what does not belong to the selection. A see-through layer over the
+    /// picture looks the same, but to blend every pixel took most of a frame.
+    var faint: DiagramPalette {
+        func faint(_ color: DiagramColor) -> DiagramColor { color.covered(by: canvas, share: veil) }
+        return DiagramPalette(
+            canvas: canvas, card: faint(card), header: faint(header), border: faint(border), text: faint(text),
+            secondaryText: faint(secondaryText), line: faint(line), key: faint(key), bar: faint(bar), rootHeader: faint(rootHeader),
+            rootText: faint(rootText), rootSecondaryText: faint(rootSecondaryText), accent: faint(accent), veil: veil, groups: groups.map(faint)
+        )
+    }
+
+    /// The ground of a row whose key is pointed at or selected.
+    var litRow: DiagramColor { card.covered(by: accent, share: 0.16) }
 
     /// The ground of a card's header: the colour of its schema over the plain
     /// one, light enough to read text on.
