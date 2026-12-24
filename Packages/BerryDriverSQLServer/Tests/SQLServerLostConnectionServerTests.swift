@@ -128,7 +128,12 @@ struct SQLServerLostConnectionServerTests {
         _ victim: SQLServerConnection, session: ServerSessionID, observer: SQLServerConnection, _ how: String
     ) async throws {
         try await within(.seconds(60)) {
-            let sql = "SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE session_id = \(session)"
+            // The server gives a free number to the next session, which can be
+            // one of its own that stays for minutes.
+            let sql = """
+                SELECT COUNT(*) FROM sys.dm_exec_sessions
+                WHERE session_id = \(session) AND host_process_id = \(ProcessInfo.processInfo.processIdentifier)
+                """
             while try await SQLServerRepro.run(observer, sql).rows != [[.int(0)]] {
                 try await Task.sleep(for: .milliseconds(100))
             }
