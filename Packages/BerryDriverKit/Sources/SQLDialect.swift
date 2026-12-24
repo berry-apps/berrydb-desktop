@@ -29,6 +29,11 @@ public protocol SQLDialect: Sendable {
     /// blindly appending `limitClause` to arbitrary SQL text and producing a
     /// broken statement.
     func requiresOrderByForLimit() -> Bool
+    /// Words, and pairs of words with one space between them, that keep
+    /// `limitClause` from being added to a query that has them outside
+    /// parentheses. The server refuses a limit after them, or, with INTO,
+    /// takes it and stores only that many rows.
+    var limitBlockers: Set<String> { get }
     /// Boolean literal — SQLite/MySQL/SQL Server use 1/0, Postgres TRUE/FALSE.
     func boolLiteral(_ value: Bool) -> String
     /// Blob literal — X'..' for SQLite/MySQL, '\x..' for Postgres.
@@ -185,6 +190,10 @@ extension SQLDialect {
     }
 
     public func requiresOrderByForLimit() -> Bool { false }
+
+    /// PostgreSQL takes `LIMIT` after `OFFSET` and `FOR UPDATE` (checked on
+    /// servers by `PostgresRowLimitTests`).
+    public var limitBlockers: Set<String> { ["LIMIT", "INTO", "FETCH FIRST", "FETCH NEXT"] }
 
     /// `likePattern` for an engine whose only wildcards are `%` and `_`:
     /// they and `!` each preceded by `!`, with `!` named in the `ESCAPE`

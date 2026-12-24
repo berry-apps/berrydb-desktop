@@ -49,7 +49,7 @@ struct BufferStatusBar: View {
                     if buffer.isCutShort {
                         Label(L("More rows left out"), systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.orange)
-                            .help(L("The values of these rows already fill the memory set aside for one result, so the rows after them are not shown. Filter the rows, leave out large columns, or export every row to a file."))
+                            .help(L("The statement was sent without the automatic row limit, or the values of these rows already fill the memory set aside for one result. The rows after them are not shown. Filter the rows, set a limit in the statement, leave out large columns, or export every row to a file."))
                     }
                     if let stats = buffer.stats {
                         if let affected = stats.rowsAffected {

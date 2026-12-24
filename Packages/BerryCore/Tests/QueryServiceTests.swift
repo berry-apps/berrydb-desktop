@@ -11,7 +11,7 @@ struct QueryServiceAutoLimitTests {
     private let dialect = TestSQLDialect()
 
     private func apply(_ sql: String, limit: Int? = 1000) -> String {
-        QueryService.applyAutoLimitIfNeeded(sql, dialect: dialect, limit: limit)
+        QueryService.applyAutoLimitIfNeeded(sql, dialect: dialect, driver: nil, limit: limit)
     }
 
     @Test func appendsLimitToBareSelect() {

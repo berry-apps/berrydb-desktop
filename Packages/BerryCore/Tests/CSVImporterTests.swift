@@ -311,14 +311,14 @@ struct CSVImporterTests {
     }
 
     /// The limit is added to text, and a name that reads like a LIMIT clause
-    /// keeps it away. The whole table is not read to find one row.
-    @Test func aTableWhoseNameHidesTheLimitIsNotRead() async throws {
+    /// must not keep it away: the whole table would be read to find one row.
+    @Test func aTableNamedLikeALimitIsReadWithOne() async throws {
         let connection = RecordedConnection(matching: .contains)
         let session = session(on: connection)
 
-        #expect(try await QueryService.contents(of: TableRef(name: "credit limit log"), on: session) == .unknown)
+        #expect(try await QueryService.contents(of: TableRef(name: "credit limit log"), on: session) == .empty)
 
-        #expect(connection.statements.isEmpty)
+        #expect(connection.statements.last { $0.contains("credit") } == "SELECT * FROM \"credit limit log\" LIMIT 1")
     }
 }
 

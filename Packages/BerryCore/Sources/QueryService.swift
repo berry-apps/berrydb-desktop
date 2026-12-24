@@ -69,7 +69,9 @@ public enum QueryService {
         countingRows: Bool = false,
         via runner: StatementRunner? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
-        let effectiveSQL = applyAutoLimitIfNeeded(sql, dialect: session.dialect, limit: autoLimit)
+        let effectiveSQL = applyAutoLimitIfNeeded(
+            sql, dialect: session.dialect, driver: session.config.driver, limit: autoLimit
+        )
         return instrumented(
             sql: effectiveSQL, approvalSQL: sql, session: session, recordHistory: recordHistory,
             authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil
@@ -183,9 +185,9 @@ public enum QueryService {
     static func contents(of table: TableRef, on session: Session) async throws -> RowImportEstimate.TableContents {
         let session = session.requiring(database: table.catalog)
         let sql = session.dialect.selectAll(from: table, limit: nil)
-        // A table name can keep the limit from being added, and the read
-        // would then return the whole table.
-        guard applyAutoLimitIfNeeded(sql, dialect: session.dialect, limit: 1) != sql else { return .unknown }
+        // Without the limit the read would return the whole table.
+        guard applyAutoLimitIfNeeded(sql, dialect: session.dialect, driver: session.config.driver, limit: 1) != sql
+        else { return .unknown }
         var options = TransactionScope.Options(recordHistory: false, work: .csvImport)
         options.joinsOnly = true
         do {
@@ -462,37 +464,92 @@ public enum QueryService {
 
     // MARK: - Auto-LIMIT
 
-    /// Add a LIMIT to a single SELECT that has none. Simple token-level check;
-    /// it does not parse the SQL.
-    package static func applyAutoLimitIfNeeded(_ sql: String, dialect: any SQLDialect, limit: Int?) -> String {
-        guard let limit else { return sql }
-        var trimmed = sql.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Only applies to a single statement (multi-statement strings are left as-is).
-        guard !trimmed.isEmpty else { return sql }
-        var hadTrailingSemicolon = false
-        if trimmed.hasSuffix(";") {
-            hadTrailingSemicolon = true
-            trimmed = String(trimmed.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard !trimmed.contains(";") else { return sql }
-
-        let lowered = trimmed.lowercased()
-        let isSelect = lowered.hasPrefix("select") || lowered.hasPrefix("with")
-        guard isSelect else { return sql }
-
-        let tokens = lowered.split(whereSeparator: { $0.isWhitespace || $0 == "(" || $0 == ")" })
-        guard !tokens.contains("limit") else { return sql }
-
-        // T-SQL's OFFSET...FETCH (SQL Server's limitClause) requires an
-        // ORDER BY — a plain `SELECT * FROM t` has none, so append a no-op
-        // sort key first rather than emit a statement that fails to parse.
-        // A real ORDER BY already present (e.g. a sorted grid column) is left
-        // untouched — adding a second one would itself be a syntax error.
-        var orderByPrefix = ""
-        if dialect.requiresOrderByForLimit(), !lowered.contains("order by") {
-            orderByPrefix = " ORDER BY (SELECT NULL)"
-        }
-
-        return trimmed + orderByPrefix + " " + dialect.limitClause(limit) + (hadTrailingSemicolon ? ";" : "")
+    /// The text of `limited`.
+    package static func applyAutoLimitIfNeeded(
+        _ sql: String, dialect: any SQLDialect, driver: DriverID?, limit: Int?
+    ) -> String {
+        limited(sql, dialect: dialect, driver: driver, limit: limit).sql
     }
+
+    /// Adds the row limit to a single SELECT, and only where the server takes
+    /// it there: `sql` comes back as written when it has a limit of its own,
+    /// changes or stores rows, or ends in a clause that no limit may follow.
+    /// Only words outside parentheses, literals and comments count.
+    package static func limited(
+        _ sql: String, dialect: any SQLDialect, driver: DriverID?, limit: Int?
+    ) -> LimitedStatement {
+        guard let limit else { return LimitedStatement(sql: sql) }
+        let text = sql.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lexed = SQLLexer.lex(text, driver: driver)
+        // Without a `;`, a second statement can follow on SQL Server only.
+        // MySQL can skip the SELECT of `/*!99999 SELECT 1 */ DELETE FROM t`.
+        let needsOneStatement = driver == .sqlserver || lexed.hazards.contains(.executableComment)
+        guard lexed.statements.count == 1, let statement = lexed.statements.first,
+              !needsOneStatement || statement.transactSQLBoundaries.isEmpty, !lexed.hazards.contains(.unterminated)
+        else { return LimitedStatement(sql: sql) }
+
+        var tokens = statement.tokens
+        var end = text.endIndex
+        if let last = tokens.last, last.kind == .punctuation(";") {
+            end = last.range.lowerBound
+            tokens.removeLast()
+        }
+        let words = keywords(of: tokens, in: text)
+        // A WITH can open a change, and MySQL would take the limit there and
+        // leave the other rows unchanged.
+        guard let last = tokens.last, words.first == "SELECT" || words.first == "WITH",
+              words.first(where: ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"].contains) == "SELECT"
+        else { return LimitedStatement(sql: sql) }
+        let clauses = Set(words + zip(words, words.dropFirst()).map { "\($0) \($1)" })
+        let asWritten = LimitedStatement(sql: sql, rowsToKeep: clauses.isDisjoint(with: ownBounds) ? limit : nil)
+        guard clauses.isDisjoint(with: dialect.limitBlockers) else { return asWritten }
+
+        var clause = dialect.limitClause(limit)
+        if dialect.requiresOrderByForLimit(), !clauses.contains("ORDER BY") {
+            // The server sorts these only by the columns they return. The first
+            // one can be sorted by where rows are compared, which UNION ALL does
+            // not: it also returns xml.
+            guard !clauses.contains("UNION ALL") else { return asWritten }
+            let comparesRows = !clauses.isDisjoint(with: ["SELECT DISTINCT", "UNION", "EXCEPT", "INTERSECT"])
+            clause = "ORDER BY \(comparesRows ? "1" : "(SELECT NULL)") " + clause
+        }
+        // A comment at the end can reach to the end of its line.
+        let endsInComment = !text.unicodeScalars[last.range.upperBound..<end].allSatisfy(\.properties.isWhitespace)
+        let body = String(text.unicodeScalars[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return LimitedStatement(
+            sql: body + (endsInComment ? "\n" : " ") + clause + String(text.unicodeScalars[end...]), addedLimit: limit
+        )
+    }
+
+    /// A query with one of these says itself how many rows it returns, or
+    /// returns one text cut into rows
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/json/format-query-results-as-json-with-for-json-sql-server).
+    private static let ownBounds: Set<String> = [
+        "TOP", "LIMIT", "FETCH FIRST", "FETCH NEXT", "FOR JSON", "FOR XML",
+    ]
+
+    /// The words outside parentheses, uppercased, without those that can only
+    /// be names: after a dot or an AS. A comma stays, so that no pair of words
+    /// reaches over it.
+    private static func keywords(of tokens: [SQLToken], in text: String) -> [String] {
+        var words: [String] = []
+        var namesNext = false
+        for token in tokens where token.depth == 0 {
+            let word = token.kind == .word ? token.text(in: text).uppercased() : nil
+            if let word, !namesNext { words.append(word) }
+            if token.kind == .punctuation(",") { words.append(",") }
+            namesNext = word == "AS" || token.kind == .punctuation(".")
+        }
+        return words
+    }
+}
+
+/// A statement as it is sent under a row limit.
+package struct LimitedStatement {
+    package let sql: String
+    /// The limit `sql` carries, nil where none was added.
+    package var addedLimit: Int?
+    /// How many rows of the result to keep, where a query was to be limited
+    /// and could not be.
+    package var rowsToKeep: Int?
 }

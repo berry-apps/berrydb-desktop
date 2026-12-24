@@ -216,7 +216,9 @@ public struct PlanRouter: Sendable {
     package func captureAside(
         of statement: String, rowLimit: Int?, mayMeasure: Bool, on session: Session
     ) async throws -> (plan: RawPlan, kind: PlanKind) {
-        let text = QueryService.applyAutoLimitIfNeeded(statement, dialect: session.dialect, limit: rowLimit)
+        let text = QueryService.applyAutoLimitIfNeeded(
+            statement, dialect: session.dialect, driver: session.config.driver, limit: rowLimit
+        )
         let estimate = try QueryService.planSteps(for: text, on: session)
         do {
             let place = try sidePlace(for: estimate, on: session, mindingSettings: true)

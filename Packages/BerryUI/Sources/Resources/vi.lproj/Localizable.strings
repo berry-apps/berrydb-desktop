@@ -1444,7 +1444,8 @@
 "Nothing was saved and your changes are kept." = "Không có gì được lưu và các thay đổi vẫn được giữ lại.";
 "%@: was \"%@\", is now \"%@\"" = "%1$@: trước là \"%2$@\", nay là \"%3$@\"";
 "More rows left out" = "Còn dòng chưa hiển thị";
-"The values of these rows already fill the memory set aside for one result, so the rows after them are not shown. Filter the rows, leave out large columns, or export every row to a file." = "Giá trị của các dòng này đã dùng hết bộ nhớ dành cho một kết quả, nên các dòng sau không được hiển thị. Hãy lọc bớt dòng, bỏ các cột lớn, hoặc xuất mọi dòng ra tệp.";
+"The statement was sent without the automatic row limit, or the values of these rows already fill the memory set aside for one result. The rows after them are not shown. Filter the rows, set a limit in the statement, leave out large columns, or export every row to a file." = "Câu lệnh được gửi đi mà không kèm giới hạn dòng tự động, hoặc giá trị của các dòng này đã dùng hết bộ nhớ dành cho một kết quả. Các dòng sau không được hiển thị. Hãy lọc bớt dòng, đặt giới hạn trong câu lệnh, bỏ các cột lớn, hoặc xuất mọi dòng ra tệp.";
+"No limit added" = "Không thêm giới hạn";
 "More items left out" = "Còn mục chưa hiển thị";
 "Only the first items are shown. Search for others in a new query tab." = "Chỉ hiển thị các mục đầu tiên. Hãy tìm các mục khác trong một tab truy vấn mới.";
 "Not every item that matches is shown. Add \"size\" to the search to see more." = "Không phải mục khớp nào cũng được hiển thị. Hãy thêm \"size\" vào lệnh tìm kiếm để xem thêm.";
