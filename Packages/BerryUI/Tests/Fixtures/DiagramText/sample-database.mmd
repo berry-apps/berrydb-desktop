@@ -1,0 +1,100 @@
+erDiagram
+    addresses {
+        INTEGER id PK
+        INTEGER customer_id FK
+        TEXT street
+        TEXT postal_code
+        TEXT city
+        TEXT country
+    }
+    categories {
+        INTEGER id PK
+        INTEGER parent_id FK
+        TEXT name UK
+    }
+    customers {
+        INTEGER id PK
+        TEXT name
+        TEXT email UK
+        TEXT city
+        TEXT created_at
+    }
+    order_items {
+        INTEGER id PK
+        INTEGER order_id FK
+        INTEGER product_id FK
+        INTEGER quantity
+        REAL unit_price
+    }
+    orders {
+        INTEGER id PK
+        INTEGER customer_id FK
+        INTEGER shipping_address_id FK
+        INTEGER billing_address_id FK
+        TEXT status
+        TEXT ordered_at
+    }
+    payments {
+        INTEGER id PK
+        INTEGER order_id FK, UK
+        TEXT method
+        REAL amount
+        TEXT paid_at
+        TEXT refunded_at
+    }
+    product_suppliers {
+        INTEGER product_id PK, FK
+        INTEGER supplier_id PK, FK
+        REAL unit_cost
+        INTEGER lead_time_days
+    }
+    products {
+        INTEGER id PK
+        TEXT name UK
+        INTEGER category_id FK
+        REAL price
+    }
+    reviews {
+        INTEGER id PK
+        INTEGER product_id FK
+        INTEGER customer_id FK
+        INTEGER rating
+        TEXT body
+        TEXT created_at
+    }
+    shipment_items {
+        INTEGER id PK
+        INTEGER shipment_id FK
+        INTEGER order_id FK
+        INTEGER product_id FK
+        INTEGER quantity
+    }
+    shipments {
+        INTEGER id PK
+        INTEGER order_id FK
+        TEXT tracking_code UK
+        TEXT shipped_at
+        TEXT delivered_at
+    }
+    suppliers {
+        INTEGER id PK
+        TEXT name UK
+        TEXT email
+        TEXT country
+    }
+    customers ||--o{ addresses : "customer_id"
+    categories |o--o{ categories : "parent_id"
+    orders ||--o{ order_items : "order_id"
+    products ||--o{ order_items : "product_id"
+    addresses |o--o{ orders : "billing_address_id"
+    customers ||--o{ orders : "customer_id"
+    addresses ||--o{ orders : "shipping_address_id"
+    orders ||--o| payments : "order_id"
+    products ||--o{ product_suppliers : "product_id"
+    suppliers ||--o{ product_suppliers : "supplier_id"
+    categories ||--o{ products : "category_id"
+    customers |o--o{ reviews : "customer_id"
+    products ||--o{ reviews : "product_id"
+    order_items ||--o{ shipment_items : "(order_id, product_id) → (order_id, product_id)"
+    shipments ||--o{ shipment_items : "shipment_id"
+    orders ||--o{ shipments : "order_id"

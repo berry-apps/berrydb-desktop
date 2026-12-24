@@ -34,7 +34,7 @@ bench:
 	BERRYDB_BENCH_TABLES=$${BENCH_TABLES:-20000} \
 	BERRYDB_TEST_POSTGRES=$${BERRYDB_TEST_POSTGRES:-127.0.0.1:54329:berry:berrypass:berrydb_test} \
 	BERRYDB_TEST_MYSQL=$${BERRYDB_TEST_MYSQL:-127.0.0.1:33069:root:berrypass:berrydb_test} \
-	swift test --filter Benchmarks 2>&1 | grep -E 'BENCH |Test .* (passed|failed)|Suite|known issue'
+	swift test --filter 'Benchmarks|EditorLineNumberSpeedTests' 2>&1 | grep -E 'BENCH |Test .* (passed|failed)|Suite|known issue'
 
 # Build once and (re)launch the app — no file watching. Stops a previous dev
 # instance first so you always see the fresh build.

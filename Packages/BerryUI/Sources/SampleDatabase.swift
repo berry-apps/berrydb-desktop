@@ -14,7 +14,10 @@ import SQLite3
 /// repository; no prebuilt database file is committed.
 enum SampleDatabase {
     static let folderName = "Samples"
-    static let fileName = "BerryDB Sample.sqlite"
+    /// The number tells the file from "BerryDB Sample.sqlite", the store of
+    /// four tables that version 1.2.2 built. That file may hold changes a
+    /// person made, so it stays as it is and keeps its connection.
+    static let fileName = "BerryDB Sample 2.sqlite"
     static let scriptName = "SampleDatabase"
 
     struct BuildError: Error, LocalizedError, Equatable {

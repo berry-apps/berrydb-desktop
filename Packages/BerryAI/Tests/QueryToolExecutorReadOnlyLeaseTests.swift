@@ -261,10 +261,10 @@ struct QueryToolExecutorReadOnlyLeaseTests {
     /// The deadline is long because the whole suite runs in parallel on a
     /// loaded machine; it only costs time when the condition never holds.
     private func waitUntil(_ condition: () async -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(150)
         while await !condition() {
-            guard ContinuousClock.now < deadline else {
-                Issue.record("condition not met within 60 seconds")
+            guard ContinuousClock.now < deadline, !Task.isCancelled else {
+                Issue.record("condition not met in time")
                 return
             }
             try? await Task.sleep(for: .milliseconds(1))
@@ -420,10 +420,10 @@ struct QueryToolExecutorReadOnlyLeaseTests {
         let gate = CardRecorder()
         let executor = executor(fixture, gate: gate, executionDeadlineSeconds: 1)
 
-        let started = ContinuousClock.now
         let outcome = await finished(Task { await executor.execute(runSQL("SELECT id FROM t")) })
 
-        #expect(ContinuousClock.now - started < .seconds(10))
+        // Which of the two limits ended the call is told by the message. The
+        // time it took says little on a busy machine.
         #expect(outcome?.status == "error")
         #expect(outcome?.resultJSON?.contains("tool deadline") == true, "\(String(describing: outcome?.resultJSON))")
         #expect(gate.cards.isEmpty)

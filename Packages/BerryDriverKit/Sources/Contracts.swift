@@ -213,6 +213,15 @@ public protocol Introspector: Sendable {
     func objectSummaries(scope: SchemaScope) async throws -> [SchemaObjectSummary]
     /// Every foreign key in `scope`, one element per column pair.
     func foreignKeys(scope: SchemaScope) async throws -> [ForeignKeyRelation]
+    /// Whole foreign keys, each with its columns in order and its actions.
+    /// A driver without them throws `DriverError.unsupported`: an empty list
+    /// means that there are none.
+    func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint]
+    /// The tables in `scope`, without a `catalog`: no views, and not the
+    /// partitions of a partitioned table. For a caller that needs only names
+    /// and a count, so a driver whose `objectSummaries` computes fingerprints
+    /// can answer with a cheaper query.
+    func tableRefs(in scope: SchemaScope) async throws -> [TableRef]
     /// Columns and indexes of `refs` (at most a few hundred per call) in a
     /// few queries; the result may omit a ref that vanished meanwhile.
     func tableDetails(_ refs: [TableRef]) async throws -> [TableDetail]
@@ -243,6 +252,16 @@ extension Introspector {
                 )
             }
         }
+    }
+
+    public func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
+        throw DriverError.unsupported("This connection does not list whole foreign keys")
+    }
+
+    public func tableRefs(in scope: SchemaScope) async throws -> [TableRef] {
+        try await objectSummaries(scope: scope)
+            .filter { $0.kind == .table }
+            .map { TableRef(database: $0.ref.database, name: $0.ref.name) }
     }
 
     public func tableDetails(_ refs: [TableRef]) async throws -> [TableDetail] {

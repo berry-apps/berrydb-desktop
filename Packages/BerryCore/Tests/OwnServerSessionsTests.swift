@@ -137,6 +137,8 @@ struct OwnServerSessionsTests {
         #expect(SideConnectionPurpose.metadata.applicationName == "BerryDB metadata")
         #expect(SideConnectionPurpose.monitor.applicationName == "BerryDB monitor")
         #expect(SideConnectionPurpose.plan.applicationName == "BerryDB plan")
+        #expect(SideConnectionPurpose.diagram.applicationName == "BerryDB diagram")
+        #expect(SideConnectionPurpose.diagram.ownRole == .diagram)
         #expect(SideConnectionPurpose.aiReadOnly.applicationName == "BerryDB AI (read-only)")
         #expect(SideConnectionPurpose.monitor.ownRole == .monitor)
     }

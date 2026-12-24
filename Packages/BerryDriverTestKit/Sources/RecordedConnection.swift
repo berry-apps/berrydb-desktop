@@ -37,19 +37,23 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         case execute
         case prepareReadOnly
         case executeReadOnly
+        /// A read of whole foreign keys through the introspector.
+        case foreignKeyConstraints(ForeignKeyReach)
     }
 
     /// One recorded call.
     public struct Call: Sendable, Equatable {
         public let connection: UUID
         public let entryPoint: EntryPoint
-        /// Nil for `prepareReadOnly`, which runs no statement of the caller's.
+        /// Nil for `prepareReadOnly` and `foreignKeyConstraints`, which run
+        /// no statement of the caller's.
         public let sql: String?
         /// The timeout an `executeReadOnly` call was given, or the bound
-        /// `boundEachStatement` had set when `execute` was called.
+        /// `boundEachStatement` had set when any other call was made; nil
+        /// for `prepareReadOnly`.
         public let timeout: Duration?
         public let parameterCount: Int
-        /// `CatalogReadScope.current` in the task that ran the statement.
+        /// `CatalogReadScope.current` in the task that made the call.
         public let scope: CatalogReadScope?
 
         public init(
@@ -201,6 +205,7 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
     private let readOnlySetup: (any Error)?
     private let hold: (@Sendable (String) async -> Void)?
     private nonisolated let tableDetail: TableDetail?
+    private nonisolated let foreignKeys: [ForeignKeyConstraint]?
     private nonisolated let state = State()
 
     /// - Parameters:
@@ -218,10 +223,14 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
     ///     it is answered, so a test can keep a statement running.
     ///   - tableDetail: what the introspector answers for any table, without
     ///     a recorded call. Nil makes it fail.
+    ///   - foreignKeys: the keys of the scripted database, of which the
+    ///     introspector answers those within the reach it is asked for. Each
+    ///     read is recorded. Nil makes it fail.
     public init(
         id: UUID = UUID(), matching: Matching = .exact, replies: [Reply] = [], log: Log = Log(),
         scopesReads: Bool = false, boundsStatements: Bool = false, readOnlySetup: (any Error)? = nil,
-        hold: (@Sendable (String) async -> Void)? = nil, tableDetail: TableDetail? = nil
+        hold: (@Sendable (String) async -> Void)? = nil, tableDetail: TableDetail? = nil,
+        foreignKeys: [ForeignKeyConstraint]? = nil
     ) {
         self.id = id
         self.matching = matching
@@ -232,6 +241,7 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         self.readOnlySetup = readOnlySetup
         self.hold = hold
         self.tableDetail = tableDetail
+        self.foreignKeys = foreignKeys
     }
 
     /// This connection's calls, in order.
@@ -267,7 +277,14 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
     /// Only counted: a statement here ends when its stream does.
     public nonisolated func cancelCurrentQuery() { state.requestCancel() }
     public func setDatabase(_ name: String) async throws {}
-    public nonisolated var introspector: any Introspector { ScriptedIntrospector(detail: tableDetail) }
+    public nonisolated var introspector: any Introspector {
+        ScriptedIntrospector(detail: tableDetail, foreignKeys: foreignKeys) { reach in
+            self.log.append(Call(
+                connection: self.id, entryPoint: .foreignKeyConstraints(reach), sql: nil,
+                timeout: self.state.statementBound, parameterCount: 0, scope: CatalogReadScope.current
+            ))
+        }
+    }
     public func ping() async -> Bool { true }
     public func close() async {}
 
@@ -427,11 +444,13 @@ extension RecordedConnection.Reply {
     }
 }
 
-/// Fails every read but the scripted table's, so a test whose code
-/// introspects through a recorded connection fails that test instead of
-/// crashing the shared test process.
+/// Fails every read but those of the scripted table and foreign keys, so a
+/// test whose code introspects through a recorded connection fails that test
+/// instead of crashing the shared test process.
 private struct ScriptedIntrospector: Introspector {
     let detail: TableDetail?
+    let foreignKeys: [ForeignKeyConstraint]?
+    let recordRead: @Sendable (ForeignKeyReach) -> Void
     private var refusal: DriverError { .unsupported("RecordedConnection scripts statements, not introspection") }
 
     func databases() async throws -> [DatabaseInfo] { throw refusal }
@@ -442,4 +461,19 @@ private struct ScriptedIntrospector: Introspector {
     }
     func tableStats(_ ref: TableRef) async throws -> TableStats { throw refusal }
     func ddl(of object: SchemaObject) async throws -> String { throw refusal }
+
+    /// Tables are compared whole. A key names its tables without a catalog,
+    /// so a caller that asks with one gets nothing and its test shows it.
+    func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
+        recordRead(reach)
+        guard let foreignKeys else { throw refusal }
+        return foreignKeys.filter { key in
+            switch reach {
+            case .touching(let tables): tables.contains(key.source) || tables.contains(key.target)
+            case .from(let tables): tables.contains(key.source)
+            case .inScope(.allUserSchemas): true
+            case .inScope(.schemas(let names)): key.source.database.map(names.contains) ?? false
+            }
+        }
+    }
 }

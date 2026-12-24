@@ -98,6 +98,8 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
     case alterTable(TableDesignDraft)
  /// A Mermaid diagram from the AI chat, opened full-size with zoom.
     case mermaidDiagram(MermaidTabState)
+    /// The entity-relationship diagram of a table and those next to it.
+    case diagram(DiagramTabState)
     /// A Mongo collection / Qdrant point-collection tab.
     case collection(CollectionTabState)
     /// A Mongo shell query tab — sibling of `.editor` for the NoSQL side.
@@ -120,6 +122,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .qdrantQuery(let state): "qdrantQuery:\(state.id.uuidString)"
         case .elasticsearchQuery(let state): "elasticsearchQuery:\(state.id.uuidString)"
         case .mermaidDiagram(let state): "mermaidDiagram:\(state.id.uuidString)"
+        case .diagram(let state): Self.diagramID(of: state.table)
         }
     }
 
@@ -131,6 +134,10 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
 
     static func alterID(of design: TableDesign) -> String {
         "alter:\(scope(design.catalog))\(design.database ?? "").\(design.name)"
+    }
+
+    static func diagramID(of object: SchemaObject) -> String {
+        "diagram:\(scope(object.catalog))\(object.id)"
     }
 
     static func tableID(of object: SchemaObject) -> String {
@@ -158,6 +165,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .qdrantQuery(let state): state.title
         case .elasticsearchQuery(let state): state.title
         case .mermaidDiagram(let state): state.title
+        case .diagram(let state): L("\(state.table.name) – Diagram")
         }
     }
 
@@ -172,6 +180,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .qdrantQuery: "point.3.filled.connected.trianglepath.dotted"
         case .elasticsearchQuery: "magnifyingglass"
         case .mermaidDiagram: "point.3.connected.trianglepath.dotted"
+        case .diagram: DiagramText.systemImage
         }
     }
 }
@@ -443,6 +452,15 @@ public final class WorkspaceViewModel {
     /// of the transaction's first read
     /// (https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-STATS-VIEWS).
     let monitorConnections = MetadataConnections(purpose: .monitor)
+    /// One connection per open session for its diagrams, apart from the
+    /// catalog connection: a pass holds that one from its first statement to
+    /// its last, and a diagram would open only after it. Replaced by tests.
+    @ObservationIgnored var diagramConnections = MetadataConnections(purpose: .diagram)
+    @ObservationIgnored private(set) lazy var diagramReader = DiagramReader(connections: diagramConnections)
+    /// The readings of the open diagrams.
+    @ObservationIgnored var diagramLoaders: [DiagramLoader] = []
+    /// The last close of the connection that the diagrams share.
+    @ObservationIgnored var diagramRelease: Task<Void, Never>?
     /// Shared with every window on the same store; see `sharedGraphWork`.
     let embeddingDrains: SchemaEmbeddingDrains
     /// Shared with every window on the same store; see `sharedGraphWork`.
@@ -632,6 +650,7 @@ public final class WorkspaceViewModel {
         let coordinator = harvestCoordinator
         let connections = metadataConnections
         let monitor = monitorConnections
+        let diagrams = closeDiagramsOfWindow()
         let readOnly = readOnlyConnections
         let plans = planRouter
         let hold = beforeClosingConnections
@@ -641,6 +660,7 @@ public final class WorkspaceViewModel {
             await hold?()
             await connections.closeAll()
             await monitor.closeAll()
+            await diagrams?.closeAll()
             await readOnly.closeAll()
             await plans.closeAll()
             await end?()
@@ -689,6 +709,7 @@ public final class WorkspaceViewModel {
             case .mongoShell(let state): state.cancel()
             case .qdrantQuery(let state): state.cancel()
             case .elasticsearchQuery(let state): state.cancel()
+            case .diagram(let state): closeDiagram(state)
             case .tool, .alterTable, .mermaidDiagram: break
             }
         }
@@ -713,6 +734,7 @@ public final class WorkspaceViewModel {
             await workspace.harvestCoordinator?.cancelAll()
             await workspace.metadataConnections.closeAll()
             await workspace.monitorConnections.closeAll()
+            await workspace.diagramConnections.closeAll()
         }
     }
 
@@ -1338,9 +1360,11 @@ public final class WorkspaceViewModel {
     /// that through `storeError` and leaves `profiles` unchanged.
     func sampleDatabaseProfile(at url: URL) -> ConnectionProfile? {
         if let existing = SampleDatabase.existingProfile(for: url, in: profiles) { return existing }
+        let name = L("Sample Database")
         let profile = ConnectionProfile(
             driverID: DriverID.sqlite.rawValue,
-            name: L("Sample Database"),
+            // An earlier sample file has the name already.
+            name: profiles.contains { $0.name == name } ? name + " 2" : name,
             sortOrder: (profiles.map(\.sortOrder).max() ?? 0) + 1,
             filePath: url.path
         )
@@ -2025,6 +2049,8 @@ public final class WorkspaceViewModel {
         let coordinator = harvestCoordinator
         let connections = metadataConnections
         let monitor = monitorConnections
+        closeDiagramLoaders()
+        let diagrams = diagramConnections
         let readOnly = readOnlyConnections
         let plans = planRouter
         closingGraphWork = Task.detached {
@@ -2036,6 +2062,7 @@ public final class WorkspaceViewModel {
             if let profileID { await coordinator?.cancel(profileID: profileID) }
             await connections.close(sessionID: sessionID)
             await monitor.close(sessionID: sessionID)
+            await diagrams.close(sessionID: sessionID)
             await readOnlyClosed
             await plansClosed
         }
@@ -3060,6 +3087,12 @@ public final class WorkspaceViewModel {
         activeTabID = "mermaidDiagram:\(state.id.uuidString)"
     }
 
+    /// Adds a tab whose ID no open tab has, and shows it.
+    func openTab(_ tab: WorkspaceTab) {
+        tabs.append(tab)
+        activeTabID = tab.id
+    }
+
     public func newEditorTab(text: String = "", title: String? = nil) {
         editorCounter += 1
         let resolved = SnippetPlaceholder.resolve(text)
@@ -3183,6 +3216,8 @@ public final class WorkspaceViewModel {
             logWorkspaceAction("tab_closed", description: "Closed tab \"\(document.title)\"")
         case .tool(.newTable):
             newTableDraft = nil
+        case .diagram(let state):
+            closeDiagram(state)
         case .tool, .alterTable, .mermaidDiagram:
             break // no per-tab resources to tear down
         case .collection(let state):
@@ -3262,6 +3297,13 @@ public final class WorkspaceViewModel {
     public func toggleCommentFocusedEditor() {
         if case .editor(let document) = activeTab {
             document.commentToggleRequestID += 1
+        }
+    }
+
+    /// Opens the Go to Line box in the focused editor.
+    public func goToLineInFocusedEditor() {
+        if case .editor(let document) = activeTab {
+            document.goToLineRequestID += 1
         }
     }
 
@@ -3410,7 +3452,7 @@ public final class WorkspaceViewModel {
         case .mongoShell(let state): state.initialText = state.text
         case .qdrantQuery(let state): state.markSaved()
         case .elasticsearchQuery(let state): state.initialText = state.rawJSON
-        case .table, .tool, .alterTable, .mermaidDiagram, .collection: break
+        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .collection: break
         }
     }
 
@@ -3576,6 +3618,7 @@ public final class WorkspaceViewModel {
             case .qdrantQuery(let state): kind = "qdrantQuery"; sql = state.rawJSON
             case .elasticsearchQuery(let state): kind = "elasticsearchQuery"; sql = state.rawJSON
             case .mermaidDiagram: kind = "mermaidDiagram"
+            case .diagram: kind = "diagram"
             }
             return OpenTabsSnapshot.Pane(
                 id: tab.id,
@@ -3613,6 +3656,7 @@ public final class WorkspaceViewModel {
             case .qdrantQuery: kind = "qdrantQuery"
             case .elasticsearchQuery: kind = "elasticsearchQuery"
             case .mermaidDiagram: kind = "mermaidDiagram"
+            case .diagram: kind = "diagram"
             }
             return UIGraphSnapshot.Tab(id: tab.id, kind: kind, title: tab.title)
         }
@@ -4071,7 +4115,7 @@ public final class WorkspaceViewModel {
             linked = (state.rawJSON, state.title, state.savedQueryID)
         case .elasticsearchQuery(let state):
             linked = (state.rawJSON, state.title, state.savedQueryID)
-        case .table, .tool, .alterTable, .mermaidDiagram, .collection:
+        case .table, .tool, .alterTable, .mermaidDiagram, .diagram, .collection:
             return nil
         }
         guard let linkedID = linked.savedQueryID,

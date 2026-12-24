@@ -1,0 +1,221 @@
+erDiagram
+    Enum {
+        int id PK
+        Enum Enum FK
+    }
+    Indexes {
+        int id PK
+        Indexes Indexes FK
+    }
+    Note {
+        int id PK
+        Note Note FK
+    }
+    PK {
+        int id PK
+        _PK _PK FK "PK, PK"
+    }
+    Project {
+        int id PK
+        Project Project FK
+    }
+    Records {
+        int id PK
+        Records Records FK
+    }
+    Ref {
+        int id PK
+        Ref Ref FK
+    }
+    TB {
+        int id PK
+        TB TB FK
+    }
+    Table {
+        int id PK
+        Table Table FK
+    }
+    TableGroup {
+        int id PK
+        TableGroup TableGroup FK
+    }
+    TablePartial {
+        int id PK
+        TablePartial TablePartial FK
+    }
+    "accDescr" {
+        int id PK
+        accDescr accDescr FK
+    }
+    "accTitle" {
+        int id PK
+        accTitle accTitle FK
+    }
+    as {
+        int id PK
+        as as FK
+    }
+    checks {
+        int id PK
+        checks checks FK
+    }
+    "class" {
+        int id PK
+        class class FK
+    }
+    "classDef" {
+        int id PK
+        classDef classDef FK
+    }
+    click {
+        int id PK
+        click click FK
+    }
+    constructor {
+        int id PK
+        constructor constructor FK
+    }
+    default {
+        int id PK
+        default default FK
+    }
+    "direction" {
+        int id PK
+        direction direction FK
+    }
+    "end" {
+        int id PK
+        end end FK
+    }
+    "erDiagram" {
+        int id PK
+        erDiagram erDiagram FK
+    }
+    fk {
+        int id PK
+        _fk _fk FK "fk, fk"
+    }
+    indexes {
+        int id PK
+        indexes indexes FK
+    }
+    "many" {
+        int id PK
+        many many FK
+    }
+    "not null" {
+        int id PK
+        not_null not_null FK "not null"
+    }
+    note {
+        int id PK
+        note note FK
+    }
+    null {
+        int id PK
+        null null FK
+    }
+    o {
+        int id PK
+        o o FK
+    }
+    "one" {
+        int id PK
+        one one FK
+    }
+    "only" {
+        int id PK
+        only only FK
+    }
+    "optionally" {
+        int id PK
+        optionally optionally FK
+    }
+    pk {
+        int id PK
+        _pk _pk FK "pk, pk"
+    }
+    "pk-id" {
+        int id PK
+        pk_id pk_id FK "pk-id, pk-id"
+    }
+    ref {
+        int id PK
+        ref ref FK
+    }
+    "style" {
+        int id PK
+        style style FK
+    }
+    "subgraph" {
+        int id PK
+        subgraph subgraph FK
+    }
+    table {
+        int id PK
+        table table FK
+    }
+    "title" {
+        int id PK
+        title title FK
+    }
+    "to" {
+        int id PK
+        to to FK
+    }
+    "u" {
+        int id PK
+        u u FK
+    }
+    uk {
+        int id PK
+        _uk _uk FK "uk, uk"
+    }
+    "zero" {
+        int id PK
+        zero zero FK
+    }
+    indexes ||--o{ Enum : "Enum"
+    note ||--o{ Indexes : "Indexes"
+    Project ||--o{ Note : "Note"
+    pk ||--o{ PK : "PK"
+    TableGroup ||--o{ Project : "Project"
+    checks ||--o{ Records : "Records"
+    ref ||--o{ Ref : "Ref"
+    click ||--o{ TB : "TB"
+    table ||--o{ Table : "Table"
+    TablePartial ||--o{ TableGroup : "TableGroup"
+    Records ||--o{ TablePartial : "TablePartial"
+    "accTitle" ||--o{ "accDescr" : "accDescr"
+    "class" ||--o{ "accTitle" : "accTitle"
+    constructor ||--o{ as : "as"
+    null ||--o{ checks : "checks"
+    "classDef" ||--o{ "class" : "class"
+    "direction" ||--o{ "classDef" : "classDef"
+    "accDescr" ||--o{ click : "click"
+    TB ||--o{ constructor : "constructor"
+    as ||--o{ default : "default"
+    "end" ||--o{ "direction" : "direction"
+    "erDiagram" ||--o{ "end" : "end"
+    "many" ||--o{ "erDiagram" : "erDiagram"
+    uk ||--o{ fk : "fk"
+    Indexes ||--o{ indexes : "indexes"
+    "one" ||--o{ "many" : "many"
+    default ||--o{ "not null" : "not null"
+    Note ||--o{ note : "note"
+    "not null" ||--o{ null : "null"
+    "zero" ||--o{ o : "o"
+    "only" ||--o{ "one" : "one"
+    "optionally" ||--o{ "only" : "only"
+    "style" ||--o{ "optionally" : "optionally"
+    fk ||--o{ pk : "pk"
+    Table ||--o{ "pk-id" : "pk-id"
+    Enum ||--o{ ref : "ref"
+    "subgraph" ||--o{ "style" : "style"
+    "title" ||--o{ "subgraph" : "subgraph"
+    Ref ||--o{ table : "table"
+    "to" ||--o{ "title" : "title"
+    "u" ||--o{ "to" : "to"
+    o ||--o{ "u" : "u"
+    "pk-id" ||--o{ uk : "uk"
+    PK ||--o{ "zero" : "zero"

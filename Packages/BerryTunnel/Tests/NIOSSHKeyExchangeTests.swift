@@ -60,7 +60,7 @@ struct NIOSSHKeyExchangeTests {
         // on their own, which only a failure does that early.
         var keyExchanges = 0
         var duringTransfer = 0
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(150)
         while echo.bytesEchoed < total, !done.withLockedValue({ $0 }), ContinuousClock.now < deadline {
             let bytesWereMoving = echo.bytesEchoed > 0
             try await server.keyExchange()
@@ -370,7 +370,7 @@ private func hop(
 /// only ends a wait that would otherwise never end: on a 3-vCPU CI runner,
 /// with the whole suite in one process, the work a condition waits for can
 /// itself wait 40 s or more for a thread of the cooperative pool.
-private func waitUntil(timeout: Duration = .seconds(60), _ condition: () -> Bool) async throws {
+private func waitUntil(timeout: Duration = .seconds(150), _ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + timeout
     while !condition(), ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(20))

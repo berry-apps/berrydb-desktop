@@ -1,0 +1,25 @@
+erDiagram
+    customers {
+        INTEGER tenant_id PK, FK
+        INTEGER id PK
+        INTEGER referrer_id FK
+    }
+    orders {
+        INTEGER tenant_id PK, FK
+        INTEGER id PK
+        INTEGER customer_id FK
+        INTEGER product_id FK
+    }
+    products {
+        INTEGER tenant_id PK, FK
+        INTEGER id PK
+    }
+    tenants {
+        INTEGER id PK
+    }
+    tenants ||--o{ customers : "tenant_id"
+    customers |o--o{ customers : "(tenant_id, referrer_id)"
+    tenants ||--o{ orders : "tenant_id"
+    customers ||--o{ orders : "(tenant_id, customer_id)"
+    products ||--o{ orders : "(tenant_id, product_id)"
+    tenants ||--o{ products : "tenant_id"

@@ -13,9 +13,6 @@ struct QdrantQueryTabView: View {
     let onApplyWrites: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     var onRefreshSchema: (() -> Void)? = nil
     var onSave: (() -> Void)? = nil
-    /// Same reasoning as MongoShellTabView.onFocus: without this,
-    /// focusedGroupID never follows a Qdrant tab into a split pane.
-    var onFocus: (() -> Void)?
 
     @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
 
@@ -122,10 +119,6 @@ struct QdrantQueryTabView: View {
             }
             .padding(12)
         }
-        // Form mode has no NSTextView to hook a first-responder callback on
-        // (unlike jsonEditor/MongoShellTextView) — notice a tap anywhere in
-        // the form without stealing it from the TextFields/Picker underneath.
-        .simultaneousGesture(TapGesture().onEnded { onFocus?() })
     }
 
     private var jsonEditor: some View {
@@ -136,7 +129,6 @@ struct QdrantQueryTabView: View {
             completionItems: { text, cursor in
                 QdrantCompletionProvider.suggestions(text: text, utf16Cursor: cursor, collections: collections)
             },
-            onFocus: onFocus,
             pendingFocus: state.pendingFocus,
             onDidFocus: { state.pendingFocus = false }
         )

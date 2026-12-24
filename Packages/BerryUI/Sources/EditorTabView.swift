@@ -16,9 +16,6 @@ struct EditorTabView: View {
     var transaction: TransactionController?
     /// Chooses the connection an EXPLAIN runs on.
     var planRouter: PlanRouter?
-    /// Fires when this editor takes focus, so the workspace activates its split
- /// pane.
-    var onFocus: (() -> Void)?
  /// Debounced session persistence — wired to the view model.
     var onPersist: (() -> Void)?
     var onRefreshSchema: (() -> Void)?
@@ -211,6 +208,7 @@ struct EditorTabView: View {
 
             SQLEditorTextView(
                 text: $document.text,
+                documentID: document.id,
                 onCursorMove: { document.cursorLocation = $0 },
                 onSelectionChange: { document.selectedRange = $0 },
                 // Execution rule: ⌘R/⌘↩ run the selection if there is
@@ -223,6 +221,7 @@ struct EditorTabView: View {
                 // must not change.
                 onFormat: { refusal in DispatchQueue.main.async { document.formatRefusal = refusal } },
                 commentToggleRequestID: document.commentToggleRequestID,
+                goToLineRequestID: document.goToLineRequestID,
                 completionItems: { script, cursor in
                     let dialect = session?.dialect
                     let builtins = session.map { SQLBuiltins.functions(for: $0.config.driver) } ?? []
@@ -246,7 +245,6 @@ struct EditorTabView: View {
                         )
                     }
                 },
-                onFocus: onFocus,
                 pendingFocus: document.pendingFocus,
                 pendingSelection: document.pendingSelection,
                 onDidFocus: { document.pendingFocus = false }

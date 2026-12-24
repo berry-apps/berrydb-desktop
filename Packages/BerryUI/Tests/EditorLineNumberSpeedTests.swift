@@ -1,0 +1,139 @@
+import AppKit
+import SwiftUI
+import Testing
+
+@testable import BerryUI
+
+/// What typing and scrolling cost is measured by `make bench`: beside the other
+/// suites, the times say how busy the machine is. The limits are three times
+/// what the editor has to keep to.
+private let benchEnabled = ProcessInfo.processInfo.environment["BERRYDB_BENCH"] != nil
+
+@MainActor
+@Suite("Speed of the line numbers", .serialized)
+struct EditorLineNumberSpeedTests {
+    private static let script = (1...50_000)
+        .map { "SELECT id, name FROM orders WHERE id = \($0);" }.joined(separator: "\n")
+
+    /// The same text view without the numbers.
+    private struct PlainEditor {
+        let textView: RunnableTextView
+        let window: NSWindow
+        let coordinator: SQLEditorTextView.Coordinator
+    }
+
+    private func plainEditor(_ text: String) -> PlainEditor {
+        final class Script { var text = "" }
+        let script = Script()
+        let coordinator = SQLEditorTextView(
+            text: Binding(get: { script.text }, set: { script.text = $0 }),
+            onCursorMove: { _ in }, onRunCurrent: { _ in }, onRunAll: {}
+        ).makeCoordinator()
+        let textView = RunnableTextView(usingTextLayoutManager: true)
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        textView.textContainerInset = NSSize(width: 6, height: 8)
+        textView.autoresizingMask = [.width]
+        textView.delegate = coordinator
+        coordinator.textView = textView
+        textView.string = text
+        coordinator.highlight(textView)
+        let scrollView = NSScrollView()
+        scrollView.documentView = textView
+        scrollView.hasVerticalScroller = true
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = scrollView
+        window.layoutIfNeeded()
+        return PlainEditor(textView: textView, window: window, coordinator: coordinator)
+    }
+
+    private func milliseconds(_ work: () -> Void) -> Double {
+        let time = ContinuousClock().measure(work)
+        return Double(time.components.attoseconds) / 1e15 + Double(time.components.seconds) * 1_000
+    }
+
+    /// The median and the value 95 of 100 stay under.
+    private func summary(_ times: [Double]) -> (median: Double, p95: Double) {
+        let sorted = times.sorted()
+        return (sorted[sorted.count / 2], sorted[sorted.count * 95 / 100])
+    }
+
+    /// A letter moves no line, so only a new line includes drawing the
+    /// numbers. `EditorLineNumberTests` checks that this is so. The keys go
+    /// to both editors in turn, so that other work on the machine slows both.
+    @Test(.enabled(if: benchEnabled), arguments: [("letters", 0), ("every fifth key a new line", 5)])
+    func typingInFiftyThousandLines(_ name: String, _ lineEvery: Int) {
+        let plain = plainEditor(Self.script)
+        let host = EditorHost(Self.script, width: 900, height: 700)
+        for (textView, window) in [(plain.textView, plain.window), (host.textView, host.window)] {
+            textView.setSelectedRange(NSRange(location: (textView.string as NSString).length / 2, length: 0))
+            textView.scrollRangeToVisible(textView.selectedRange())
+            window.layoutIfNeeded()
+        }
+        var without: [Double] = [], with: [Double] = []
+        for key in 0..<200 {
+            let isNewLine = lineEvery > 0 && key % lineEvery == 0
+            let typed = isNewLine ? "\n" : "x"
+            without.append(milliseconds {
+                plain.textView.insertText(typed, replacementRange: plain.textView.selectedRange())
+                plain.window.layoutIfNeeded()
+            })
+            with.append(milliseconds {
+                host.textView.insertText(typed, replacementRange: host.textView.selectedRange())
+                host.window.layoutIfNeeded()
+                if isNewLine { host.drawGutter() }
+            })
+        }
+        let before = summary(without), after = summary(with)
+        print("BENCH typing, \(name), median and p95 in ms: without numbers \(before), with numbers \(after)")
+        #expect(after.p95 - before.p95 < 6)
+    }
+
+    @Test(.enabled(if: benchEnabled)) func scrollingThroughFiftyThousandLines() {
+        let plain = plainEditor(Self.script)
+        let host = EditorHost(Self.script, width: 900, height: 700)
+        func times(_ textView: NSTextView, _ window: NSWindow) -> (median: Double, p95: Double) {
+            summary((0..<100).map { step in
+                let y = textView.bounds.height * CGFloat(step * 37 % 100) / 100
+                return milliseconds {
+                    textView.scroll(NSPoint(x: 0, y: y))
+                    window.layoutIfNeeded()
+                }
+            })
+        }
+        let before = times(plain.textView, plain.window), after = times(host.textView, host.window)
+        let gutter = host.editor.gutter
+        let drawing = summary((0..<100).map { step in
+            host.textView.scroll(NSPoint(x: 0, y: host.textView.bounds.height * CGFloat(step * 37 % 100) / 100))
+            host.window.layoutIfNeeded()
+            return milliseconds { host.drawGutter() }
+        })
+        print("BENCH scrolling, median and p95 in ms: without numbers \(before), with numbers \(after), drawing \(gutter.lines.count) numbers \(drawing)")
+        #expect(drawing.p95 < 48)
+    }
+
+    /// The first edit after a jump moves the line starts between the two
+    /// places. No other key may depend on the length of the text.
+    @Test func aKeyCostsTheSameInAShortAndInALongText() {
+        func cost(_ lines: Int) -> Double {
+            let text = NSMutableString(string: String(repeating: "SELECT 1;\n", count: lines))
+            var index = LineStartIndex(text)
+            var place = text.length / 2
+            return summary((0..<2_000).map { _ in
+                text.insert("\n", at: place)
+                place += 1
+                return milliseconds {
+                    index.textChanged(in: NSRange(location: place - 1, length: 1), changeInLength: 1, of: text)
+                }
+            }).p95
+        }
+        let short = cost(50), long = cost(500_000)
+        print("BENCH line index, p95 of a key in ms: 50 lines \(short), 500,000 lines \(long)")
+        #expect(long < 0.1)
+    }
+}

@@ -74,6 +74,7 @@ public struct WorkspaceMenuActions {
     public var runAll: () -> Void
     public var format: () -> Void
     public var toggleComment: () -> Void
+    public var goToLine: () -> Void
     /// Carries out `saveCommand`.
     public var save: () -> Void
     public var splitEditor: () -> Void
@@ -107,6 +108,8 @@ public struct WorkspaceMenuActions {
  /// Global quick-open: fuzzy-search tables/views/collections from
     /// anywhere, not just via the sidebar's own filter field.
     public var goToTable: () -> Void
+    /// Opens the diagram of the table at hand; nil when there is none.
+    public var openDiagram: (() -> Void)?
  /// Global command palette (⌘K): fuzzy-search and run a workspace
     /// action from anywhere.
     public var commandPalette: () -> Void
@@ -133,6 +136,7 @@ public struct WorkspaceMenuActions {
         runAll: @escaping () -> Void,
         format: @escaping () -> Void,
         toggleComment: @escaping () -> Void,
+        goToLine: @escaping () -> Void = {},
         save: @escaping () -> Void,
         splitEditor: @escaping () -> Void,
         warnsOnDataDeletion: Bool,
@@ -157,6 +161,7 @@ public struct WorkspaceMenuActions {
         backup: @escaping () -> Void,
         restoreDump: @escaping () -> Void = {},
         goToTable: @escaping () -> Void,
+        openDiagram: (() -> Void)? = nil,
         commandPalette: @escaping () -> Void,
         importLegacyData: (() -> Void)? = nil
     ) {
@@ -178,6 +183,7 @@ public struct WorkspaceMenuActions {
         self.runAll = runAll
         self.format = format
         self.toggleComment = toggleComment
+        self.goToLine = goToLine
         self.save = save
         self.splitEditor = splitEditor
         self.warnsOnDataDeletion = warnsOnDataDeletion
@@ -202,6 +208,7 @@ public struct WorkspaceMenuActions {
         self.backup = backup
         self.restoreDump = restoreDump
         self.goToTable = goToTable
+        self.openDiagram = openDiagram
         self.commandPalette = commandPalette
         self.importLegacyData = importLegacyData
     }
@@ -294,6 +301,9 @@ public struct WorkspaceCommands: Commands {
             Button(L("Toggle Comment")) { actions?.toggleComment() }
                 .keyboardShortcut(combo(.toggleComment))
                 .disabled(actions?.focusedTabIsEditor != true)
+            Button(L("Go to Line…")) { actions?.goToLine() }
+                .keyboardShortcut(combo(.goToLine))
+                .disabled(actions?.focusedTabIsEditor != true)
             Button((actions?.saveCommand ?? .saveSQL(isEnabled: false)).title) { actions?.save() }
                 .keyboardShortcut(combo(.saveSQL))
                 .disabled(actions?.saveCommand.isEnabled != true)
@@ -319,6 +329,9 @@ public struct WorkspaceCommands: Commands {
             Button(L("Go to Table…")) { actions?.goToTable() }
                 .keyboardShortcut(combo(.goToTable))
                 .disabled(actions?.hasAnySession != true)
+            Button(L("Open Diagram")) { actions?.openDiagram?() }
+                .keyboardShortcut(combo(.openDiagram))
+                .disabled(actions?.openDiagram == nil)
             Divider()
             Button(L("New Table…")) { actions?.newTable() }
                 .disabled(actions?.hasSession != true)

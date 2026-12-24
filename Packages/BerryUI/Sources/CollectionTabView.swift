@@ -54,14 +54,9 @@ struct CollectionTabView: View {
 
     private var headerBar: some View {
         HStack(spacing: 8) {
-            Button {
-                state.run()
-            } label: {
-                Label(L("Reload"), systemImage: "arrow.clockwise")
-            }
+            ReloadButton { state.run() }
             .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
-            .keyboardShortcut("r", modifiers: .command)
 
             if state.buffer.state == .running {
                 ProgressView().controlSize(.small)

@@ -1,0 +1,29 @@
+erDiagram
+    %% Keys as declared. Whether every row follows them is not known.
+    children {
+        int id PK
+        int off FK
+        int unchecked FK
+        int unknown FK
+        int hidden FK
+        int elsewhere FK
+        int part FK
+        int tenant FK
+        tstzrange during FK
+        int vague FK
+        text code FK
+    }
+    parents {
+        int id PK
+        tstzrange day
+        text code UK
+    }
+    parents ||--o{ children : "code → code"
+    %% "children.elsewhere" refers to "elsewhere", which is not on this diagram
+    %% "children.hidden" refers to a table that is not known
+    parents |o--o{ children : "off (not enforced)"
+    parents |o--o{ children : "part_fk (part, tenant) → (id, day)"
+    parents }|--o{ children : "period_fk (tenant, during) → (id, day) (by period)"
+    parents |o--o{ children : "unchecked (existing rows not checked)"
+    parents |o--o{ children : "unknown"
+    parents ||--o{ children : "vague"

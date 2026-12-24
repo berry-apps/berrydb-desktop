@@ -211,6 +211,29 @@ struct MetadataConnectionsTests {
         #expect(await script.connects == 2)
     }
 
+    /// The next read must neither get the connection that was given up nor
+    /// wait until it is closed.
+    @Test func anAbandonedConnectionIsForgottenBeforeItIsClosed() async throws {
+        let gate = Gate()
+        let script = Script(gate: gate)
+        let session = await Self.session(driver: .mysql, script: script)
+        let pool = Self.pool()
+        defer { Task { await pool.closeAll() } }
+
+        let givenUp = Task { try await pool.connection(for: session) }
+        await gate.waitUntilReached()
+        await pool.abandon(sessionID: session.id)
+        #expect(await pool.cachedSessionCount == 0)
+        #expect(await script.closes == 0)
+
+        await gate.open()
+        await #expect(throws: CancellationError.self) { _ = try await givenUp.value }
+        await Self.waitUntil { await script.closes == 1 }
+        _ = try await pool.connection(for: session)
+        #expect(await script.connects == 2)
+        #expect(await script.closes == 1)
+    }
+
     @Test func mysqlFallsBackToMariaDBsTimeoutWhenTheFirstStatementIsRejected() async throws {
         let script = Script(rejecting: [Self.maxExecutionTime])
         let session = await Self.session(driver: .mysql, script: script)

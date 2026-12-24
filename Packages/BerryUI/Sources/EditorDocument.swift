@@ -97,6 +97,8 @@ public final class EditorDocument: Identifiable {
  /// One-shot ⌘/ trigger: the editor view toggles line comments on
     /// the current selection when this changes.
     public var commentToggleRequestID: Int = 0
+    /// Opens the Go to Line box of the editor view when it changes.
+    public var goToLineRequestID: Int = 0
  /// One-shot request for this editor to take keyboard focus
     /// set when a new tab/split opens so the caret lands in the right pane.
     public var pendingFocus = false

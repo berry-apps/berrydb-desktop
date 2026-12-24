@@ -1,0 +1,31 @@
+Table "a" {
+  "id" INTEGER [pk, not null]
+}
+
+Table "b" {
+  "id" INTEGER [pk, not null]
+  "a_id" INTEGER [not null]
+}
+
+Table "c" {
+  "id" INTEGER [pk, not null]
+  "b_id" INTEGER [not null]
+}
+
+Table "d" {
+  "id" INTEGER [pk, not null]
+  "c_id" INTEGER [not null]
+}
+
+Table "e" {
+  "id" INTEGER [pk, not null]
+  "d_id" INTEGER [not null]
+}
+
+Ref: "a"."id" <? "b"."a_id"
+
+Ref: "b"."id" <? "c"."b_id"
+
+Ref: "c"."id" <? "d"."c_id"
+
+Ref: "d"."id" <? "e"."d_id"

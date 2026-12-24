@@ -15,7 +15,7 @@ import UniformTypeIdentifiers
 /// All strings go through `L(_:)` — the app follows the
 /// system language.
 public struct WorkspaceView: View {
-    @State private var viewModel = WorkspaceViewModel()
+    @State private var viewModel: WorkspaceViewModel
     @State private var connectionSheetTarget: ConnectionSheetTarget?
     @State private var showLicense = false
     @State private var showAIPanel = false
@@ -118,10 +118,17 @@ public struct WorkspaceView: View {
         // License and AI panel share ONE LicenseManager so activation updates
         // both the toolbar badge and the AI entitlement/token together.
         let license = LicenseManager.makeDefault()
+        self.init(
+            viewModel: WorkspaceViewModel(), license: license,
+            aiController: AIPanelController(license: license, backendURL: LicenseManager.backendURL()), checkForUpdates: checkForUpdates
+        )
+    }
+
+    /// Without the store and the account of whoever runs the app, for tests.
+    init(viewModel: WorkspaceViewModel, license: LicenseManager, aiController: AIPanelController, checkForUpdates: (() -> Void)? = nil) {
+        _viewModel = State(initialValue: viewModel)
         _license = State(initialValue: license)
-        _aiController = State(initialValue: AIPanelController(
-            license: license, backendURL: LicenseManager.backendURL()
-        ))
+        _aiController = State(initialValue: aiController)
         self.checkForUpdates = checkForUpdates
     }
 
@@ -806,7 +813,7 @@ public struct WorkspaceView: View {
 
     /// Everything the menu bar can trigger (WorkspaceCommands reads this via
     /// `.focusedSceneValue`). Rebuilt each render so the gating flags stay live.
-    private var menuActions: WorkspaceMenuActions {
+    var menuActions: WorkspaceMenuActions {
         WorkspaceMenuActions(
             hasSession: viewModel.session != nil,
             // Any SQL or data-source session: `newQueryTab()` opens the
@@ -865,6 +872,7 @@ public struct WorkspaceView: View {
             },
             format: { viewModel.formatFocusedEditor() },
             toggleComment: { viewModel.toggleCommentFocusedEditor() },
+            goToLine: { viewModel.goToLineInFocusedEditor() },
             save: {
                 if case .table(let state) = viewModel.activeTab {
                     guard let session = viewModel.session else { return }
@@ -899,6 +907,7 @@ public struct WorkspaceView: View {
             backup: { viewModel.openTool(.backup) },
             restoreDump: { showRestoreDumpSheet = true },
             goToTable: { showQuickOpen = true },
+            openDiagram: viewModel.diagramTarget.map { table in { viewModel.openDiagram(of: table) } },
             commandPalette: { showCommandPalette = true },
             importLegacyData: LegacyDataImportPresenter.folder == nil ? nil : { showLegacyImport = true }
         )
@@ -1748,6 +1757,9 @@ public struct WorkspaceView: View {
             if object.kind.isRelational {
                 Button(L("Open Data")) { viewModel.select(object) }
             }
+            if object.kind == .table, let session = viewModel.session, WorkspaceViewModel.hasDiagrams(session.config.driver) {
+                Button(L("Open Diagram")) { viewModel.openDiagram(of: object) }
+            }
             if object.kind == .table {
                 Button(L("Edit Table…")) {
                     Task {
@@ -2196,13 +2208,18 @@ public struct WorkspaceView: View {
                 description: Text(L("Create a connection (⇧⌘N) or open a SQLite file (⌘O)"))
             )
         } else {
-            ContentUnavailableView(
-                L("Select a table"),
-                systemImage: "tablecells",
-                description: Text(viewModel.dataSourceSession != nil
+            ContentUnavailableView {
+                Label(L("Select a table"), systemImage: "tablecells")
+            } description: {
+                Text(viewModel.dataSourceSession != nil
                     ? L("Pick a collection from the sidebar")
                     : L("Pick a table from the sidebar, or open an SQL tab (⌘T)"))
-            )
+            } actions: {
+                // For the table that is still selected after its tab is closed.
+                if let table = viewModel.diagramTarget {
+                    Button(L("Open Diagram of \(table.name)")) { viewModel.openDiagram(of: table) }
+                }
+            }
         }
     }
 
@@ -2337,7 +2354,7 @@ public struct WorkspaceView: View {
  /// The split grid (VS Code-style): rows stack vertically, each row
     /// is a horizontal strip of panes. "Split right" adds a column; "split down"
     /// adds a row. Drag a tab onto another pane to move it there.
-    private var paneContainer: some View {
+    var paneContainer: some View {
  // Custom resizable split: drag a divider to resize, double-
         // click it to collapse; the hairline turns macOS-blue on hover. Rows
         // stack vertically; each row splits into columns horizontally.
@@ -2353,13 +2370,16 @@ public struct WorkspaceView: View {
     }
 
     private func pane(_ group: EditorGroup) -> some View {
+        @Bindable var viewModel = viewModel
         let isFocused = group.id == viewModel.focusedGroupID && viewModel.groups.count > 1
         return GeometryReader { geo in
             VStack(spacing: 0) {
                 tabStrip(group)
                 Divider()
                 tabContent(viewModel.tab(for: group.activeTabID ?? ""), groupID: group.id)
+                    .environment(\.isInFocusedPane, isFocused || viewModel.groups.count < 2)
             }
+            .background(PaneKeyboard(pane: group.id, focusedPane: $viewModel.focusedGroupID))
             // A slim accent line marks the focused pane when more than one is open.
             .overlay(alignment: .top) {
                 Rectangle()
@@ -2550,7 +2570,8 @@ public struct WorkspaceView: View {
                 state: state,
                 session: viewModel.session,
                 isProduction: viewModel.isProductionSession,
-                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) }
+                onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) },
+                onOpenDiagram: { viewModel.openDiagram(of: state.object) }
             )
             .openTransactionBanner(viewModel.transaction, session: viewModel.session)
         case .editor(let document):
@@ -2562,7 +2583,6 @@ public struct WorkspaceView: View {
                 catalog: viewModel.catalog,
                 transaction: viewModel.transaction,
                 planRouter: viewModel.planRouter,
-                onFocus: { viewModel.focusedGroupID = groupID },
                 onPersist: { viewModel.persistEditor(document) },
                 onRefreshSchema: { viewModel.refreshSchema(harvestReason: .ownDDL) },
                 listedDatabase: viewModel.listedDatabase,
@@ -2597,8 +2617,7 @@ public struct WorkspaceView: View {
                 isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
-                onRefreshSchema: { viewModel.refreshSchema() },
-                onFocus: { viewModel.focusedGroupID = groupID }
+                onRefreshSchema: { viewModel.refreshSchema() }
             )
         case .qdrantQuery(let state):
             QdrantQueryTabView(
@@ -2608,8 +2627,7 @@ public struct WorkspaceView: View {
                 collections: viewModel.collections.map(\.name),
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
                 onRefreshSchema: { viewModel.refreshSchema() },
-                onSave: { viewModel.saveActiveQdrantQuery() },
-                onFocus: { viewModel.focusedGroupID = groupID }
+                onSave: { viewModel.saveActiveQdrantQuery() }
             )
         case .elasticsearchQuery(let state):
             ElasticsearchQueryTabView(
@@ -2619,8 +2637,14 @@ public struct WorkspaceView: View {
                 collections: viewModel.collections.map(\.name),
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
                 onRefreshSchema: { viewModel.refreshSchema() },
-                onSave: { viewModel.saveActiveElasticsearchQuery() },
-                onFocus: { viewModel.focusedGroupID = groupID }
+                onSave: { viewModel.saveActiveElasticsearchQuery() }
+            )
+        case .diagram(let state):
+            DiagramTabView(
+                state: state,
+                isProduction: viewModel.isProductionSession,
+                isConnectionLost: viewModel.isConnectionLost,
+                onOpen: { viewModel.openData(of: $0, from: state) }
             )
         case .mermaidDiagram(let state):
             MermaidTabView(source: state.source)

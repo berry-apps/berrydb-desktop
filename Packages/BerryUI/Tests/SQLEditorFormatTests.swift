@@ -80,6 +80,24 @@ struct SQLEditorFormatTests {
         #expect(editor.reports == [.unterminated, nil])
     }
 
+    /// Leaving a tab drops its editor view and coming back makes a new one,
+    /// which must not take the last Toggle Comment for a new one.
+    @Test func aTabShownAgainDoesNotToggleCommentsAgain() async throws {
+        let document = EditorDocument(title: "Script", text: "select 1;")
+        document.commentToggleRequestID = 1
+        let root = NSHostingView(rootView: EditorTabView(document: document, session: nil, isProduction: false))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = root
+        root.layoutSubtreeIfNeeded()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(document.text == "select 1;")
+        window.contentView = nil
+    }
+
     @Test func everyReasonIsTranslated() throws {
         func texts(_ language: String) throws -> [String] {
             let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))

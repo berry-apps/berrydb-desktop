@@ -45,7 +45,7 @@ struct AIPanelWriteTests {
     }
 
     /// Starts `statement` as a `run_sql` call and returns once it shows a
-    /// card or ends without one, waiting up to 60 seconds.
+    /// card or ends without one, waiting up to 150 seconds.
     private func start(
         _ statement: String, on executor: QueryToolExecutor, controller: AIPanelController
     ) async throws -> (call: Task<ToolOutcome, Never>, finished: Finished) {
@@ -57,7 +57,7 @@ struct AIPanelWriteTests {
             finished.value = true
             return outcome
         }
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(150)
         while controller.pendingApproval == nil, !finished.value, ContinuousClock.now < deadline {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
@@ -69,7 +69,7 @@ struct AIPanelWriteTests {
     private func outcome(
         of started: (call: Task<ToolOutcome, Never>, finished: Finished), controller: AIPanelController
     ) async throws -> ToolOutcome {
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(150)
         while !started.finished.value, ContinuousClock.now < deadline {
             if controller.pendingApproval != nil {
                 Issue.record("a second card was shown")

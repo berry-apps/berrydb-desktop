@@ -15,7 +15,7 @@ public struct SQLiteIntrospector: Introspector {
         let rows = try await connection.queryAll(
             """
             SELECT type, name FROM sqlite_master
-            WHERE type IN ('table', 'view', 'trigger') AND name NOT LIKE 'sqlite_%'
+            WHERE type IN ('table', 'view', 'trigger') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
             ORDER BY type, name
             """
         )
@@ -46,6 +46,7 @@ public struct SQLiteIntrospector: Introspector {
         // PRAGMA index_list: seq, name, unique, origin, partial
         let indexRows = try await connection.queryAll("PRAGMA index_list(\(quoted))")
         var indexes: [IndexInfo] = []
+        var indexInfos: [String: [[BerryValue]]] = [:]
         for row in indexRows {
             guard case .text(let indexName) = row[1] else { continue }
             let isUnique: Bool = if case .int(let u) = row[2] { u != 0 } else { false }
@@ -56,6 +57,7 @@ public struct SQLiteIntrospector: Introspector {
                 if case .text(let c) = r[2] { return c } else { return nil }
             }
             indexes.append(IndexInfo(name: indexName, isUnique: isUnique, columns: cols))
+            indexInfos[indexName] = infoRows
         }
 
         // PRAGMA foreign_key_list: id, seq, table, from, to, on_update, on_delete, match
@@ -80,7 +82,10 @@ public struct SQLiteIntrospector: Introspector {
             ))
         }
 
-        return TableDetail(ref: ref, columns: columns, indexes: indexes, foreignKeys: foreignKeys)
+        return TableDetail(
+            ref: ref, columns: columns, indexes: indexes, foreignKeys: foreignKeys,
+            uniqueKeys: SQLiteKeys.uniqueKeys(columns: columnRows, indexes: indexRows, infos: indexInfos)
+        )
     }
 
  /// SQLite has no catalog row-count estimate (no `ANALYZE`-free
@@ -162,7 +167,7 @@ public struct SQLiteIntrospector: Introspector {
         let objectRows = try await connection.queryAll(
             """
             SELECT type, name, sql FROM sqlite_schema
-            WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'
+            WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
             ORDER BY type, name
             """
         )
@@ -256,6 +261,16 @@ public struct SQLiteIntrospector: Introspector {
         }
         return relations
     }
+
+    private var keys: SQLiteKeys {
+        SQLiteKeys(dialect: dialect) { [connection] in try await connection.queryAll($0) }
+    }
+
+    public func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
+        try await keys.foreignKeys(reach)
+    }
+
+    public func tableRefs(in scope: SchemaScope) async throws -> [TableRef] { try await keys.tableRefs() }
 
     /// One `tableDetail` per ref: everything is in-process, so a chunked query
     /// would save no round trip. A table dropped since the listing is left

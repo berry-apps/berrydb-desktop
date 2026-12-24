@@ -1,0 +1,187 @@
+erDiagram
+    addresses {
+        INTEGER id PK
+        INTEGER customers_id FK
+        INTEGER regions_id FK
+        TEXT street
+    }
+    brands {
+        INTEGER id PK
+    }
+    carriers {
+        INTEGER id PK
+    }
+    cart_items {
+        INTEGER id PK
+        INTEGER carts_id FK
+        INTEGER product_variants_id FK
+        INTEGER quantity
+    }
+    carts {
+        INTEGER id PK
+        INTEGER customers_id FK
+    }
+    categories {
+        INTEGER id PK
+        INTEGER parent_id FK
+    }
+    countries {
+        INTEGER id PK
+        TEXT code UK
+    }
+    coupons {
+        INTEGER id PK
+    }
+    customer_groups {
+        INTEGER id PK
+    }
+    customers {
+        INTEGER id PK
+        INTEGER group_id FK
+        INTEGER default_address_id FK
+        TEXT email UK
+    }
+    employees {
+        INTEGER id PK
+        INTEGER manager_id FK
+        INTEGER warehouse_id FK
+    }
+    order_coupons {
+        INTEGER id PK
+        INTEGER orders_id FK
+        INTEGER coupons_id FK
+    }
+    order_items {
+        INTEGER id PK
+        INTEGER orders_id FK
+        INTEGER product_variants_id FK
+        INTEGER quantity
+    }
+    orders {
+        INTEGER id PK
+        INTEGER customer_id FK
+        INTEGER shipping_id FK
+        INTEGER billing_id FK
+        TEXT placed_at
+    }
+    payments {
+        INTEGER id PK
+        INTEGER orders_id FK
+        REAL amount
+    }
+    price_list_items {
+        INTEGER id PK
+        INTEGER price_lists_id FK
+        INTEGER product_variants_id FK
+        REAL price
+    }
+    price_lists {
+        INTEGER id PK
+        INTEGER customer_groups_id FK
+    }
+    product_images {
+        INTEGER id PK
+        INTEGER products_id FK
+        TEXT url
+    }
+    product_suppliers {
+        INTEGER id PK
+        INTEGER products_id FK
+        INTEGER suppliers_id FK
+    }
+    product_variants {
+        INTEGER id PK
+        INTEGER products_id FK
+        TEXT sku UK
+    }
+    products {
+        INTEGER id PK
+        INTEGER brands_id FK
+        INTEGER categories_id FK
+        TEXT name
+    }
+    refunds {
+        INTEGER id PK
+        INTEGER payments_id FK
+        REAL amount
+    }
+    regions {
+        INTEGER id PK
+        INTEGER countries_id FK
+    }
+    reviews {
+        INTEGER id PK
+        INTEGER products_id FK
+        INTEGER customers_id FK
+        INTEGER rating
+    }
+    shipment_items {
+        INTEGER id PK
+        INTEGER shipments_id FK
+        INTEGER order_items_id FK
+    }
+    shipments {
+        INTEGER id PK
+        INTEGER orders_id FK
+        INTEGER carriers_id FK
+        INTEGER warehouses_id FK
+    }
+    stock_levels {
+        INTEGER id PK
+        INTEGER warehouses_id FK
+        INTEGER product_variants_id FK
+        INTEGER quantity
+    }
+    suppliers {
+        INTEGER id PK
+        INTEGER countries_id FK
+    }
+    tax_rates {
+        INTEGER id PK
+        INTEGER regions_id FK
+    }
+    warehouses {
+        INTEGER id PK
+        INTEGER regions_id FK
+    }
+    customers ||--o{ addresses : "customers_id"
+    regions ||--o{ addresses : "regions_id"
+    carts ||--o{ cart_items : "carts_id"
+    product_variants ||--o{ cart_items : "product_variants_id"
+    customers ||--o{ carts : "customers_id"
+    categories |o--o{ categories : "parent_id"
+    addresses |o--o{ customers : "default_address_id"
+    customer_groups ||--o{ customers : "group_id"
+    employees |o--o{ employees : "manager_id"
+    warehouses ||--o{ employees : "warehouse_id"
+    coupons ||--o{ order_coupons : "coupons_id"
+    orders ||--o{ order_coupons : "orders_id"
+    orders ||--o{ order_items : "orders_id"
+    product_variants ||--o{ order_items : "product_variants_id"
+    addresses |o--o{ orders : "billing_id"
+    customers ||--o{ orders : "customer_id"
+    addresses ||--o{ orders : "shipping_id"
+    orders ||--o{ payments : "orders_id"
+    price_lists ||--o{ price_list_items : "price_lists_id"
+    product_variants ||--o{ price_list_items : "product_variants_id"
+    customer_groups ||--o{ price_lists : "customer_groups_id"
+    products ||--o{ product_images : "products_id"
+    products ||--o{ product_suppliers : "products_id"
+    suppliers ||--o{ product_suppliers : "suppliers_id"
+    products ||--o{ product_variants : "products_id"
+    brands ||--o{ products : "brands_id"
+    categories ||--o{ products : "categories_id"
+    payments ||--o{ refunds : "payments_id"
+    countries ||--o{ regions : "countries_id"
+    customers ||--o{ reviews : "customers_id"
+    products ||--o{ reviews : "products_id"
+    order_items ||--o{ shipment_items : "order_items_id"
+    shipments ||--o{ shipment_items : "shipments_id"
+    carriers ||--o{ shipments : "carriers_id"
+    orders ||--o{ shipments : "orders_id"
+    warehouses ||--o{ shipments : "warehouses_id"
+    product_variants ||--o{ stock_levels : "product_variants_id"
+    warehouses ||--o{ stock_levels : "warehouses_id"
+    countries ||--o{ suppliers : "countries_id"
+    regions ||--o{ tax_rates : "regions_id"
+    regions ||--o{ warehouses : "regions_id"

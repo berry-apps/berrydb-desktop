@@ -58,13 +58,8 @@ struct ProcessListView: View {
             if model.state == .loading {
                 ProgressView().controlSize(.small)
             }
-            Button {
-                model.reloadOnRequest()
-            } label: {
-                Label(L("Reload"), systemImage: "arrow.clockwise")
-            }
-            .keyboardShortcut("r", modifiers: .command)
-            .disabled(model.state == .loading)
+            ReloadButton { model.reloadOnRequest() }
+                .disabled(model.state == .loading)
         }
         .padding(10)
     }
@@ -196,6 +191,7 @@ enum ProcessListText {
         case .metadata: L("BerryDB (metadata)")
         case .monitor: L("BerryDB (monitor)")
         case .plan: L("BerryDB (query plans)")
+        case .diagram: L("BerryDB (diagram)")
         case .aiReadOnly: L("BerryDB (AI, read-only)")
         case .privilegeCheck: L("BerryDB (privilege check)")
         case .mcpRelay: L("BerryDB (MCP)")

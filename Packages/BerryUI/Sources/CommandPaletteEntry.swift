@@ -44,6 +44,14 @@ public enum CommandPaletteEntries {
                 isEnabled: actions.hasAnySession, action: "go_to_table", perform: actions.goToTable
             ),
             CommandPaletteEntry(
+                title: L("Open Diagram"), subtitle: L("Tables connected to the open or selected one"),
+                isEnabled: actions.openDiagram != nil, action: "open_diagram", perform: actions.openDiagram ?? {}
+            ),
+            CommandPaletteEntry(
+                title: L("Go to Line…"), subtitle: L("Move to a line in the SQL editor"),
+                isEnabled: actions.focusedTabIsEditor, action: "go_to_line", perform: actions.goToLine
+            ),
+            CommandPaletteEntry(
                 title: L("New Table…"), subtitle: L("Create a table"),
                 isEnabled: actions.hasSession, action: "new_table", perform: actions.newTable
             ),
