@@ -93,7 +93,7 @@ extension EditorDocument {
     func failureNotes(driver: DriverID?) -> [String] {
         let total = results.count + notRunCount
         guard total > 1, let index = results.firstIndex(where: { $0.failure != nil }) else { return [] }
-        let hasLine = failurePlace?.marked.isEmpty == false
+        let hasLine = failurePlace?.hasLine == true
         let place = L("Statement \(index + 1) of \(total)") + (hasLine ? "" : ": " + results[index].label(driver: driver))
         switch notRunCount {
         case 0: return [place]

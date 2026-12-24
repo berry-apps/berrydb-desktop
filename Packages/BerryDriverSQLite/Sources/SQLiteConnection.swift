@@ -191,18 +191,12 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
 
     /// SQLite knows the place of most errors in a text it could not compile,
     /// but not of a missing table or of a column that is only written to
-    /// (https://www.sqlite.org/c3ref/errcode.html). Those it names. A name
-    /// with a dot can be one in a trigger, which it qualifies itself.
+    /// (https://www.sqlite.org/c3ref/errcode.html). Those it names.
     private static func place(of message: String, inTextOf length: Int, at offset: Int, _ db: OpaquePointer) -> ErrorPlace? {
         let found = sqlite3_error_offset(db)
         if found >= 0 { return .utf8(offset + Int(found)) }
         if message == "incomplete input" { return .utf8(offset + length) }
-        for phrase in ["no such table: ", "no such column: ", " has no column named "] {
-            guard let end = message.range(of: phrase)?.upperBound else { continue }
-            let name = String(message[end...])
-            return name.contains(".") ? nil : .name(name)
-        }
-        return nil
+        return ErrorPlace(sqliteMessage: message)
     }
 
     // MARK: - Control

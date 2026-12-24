@@ -720,7 +720,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         }
         var fields = ServerErrorFields()
         fields.code = state
-        fields.isStop = state == "57014"
+        fields.isStop = state == "57014" || state == "55P03"   // lock_not_available
         // In characters from 1. An error in a statement the server made
         // itself has `internalPosition` instead.
         fields.place = value(.position).flatMap { Int($0) }.map(ErrorPlace.scalar)

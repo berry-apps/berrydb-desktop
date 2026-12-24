@@ -71,6 +71,23 @@ struct MySQLClosedConnectionTests {
         #expect(message.contains("Query execution was interrupted"))
     }
 
+    /// MySQLNIO has kinds of its own for two errors and drops their numbers.
+    @Test(arguments: [
+        (MySQLError.duplicateEntry("Duplicate entry '7' for key 'PRIMARY'"), 1062, "23000", nil),
+        (.invalidSyntax("You have an error … near 'WHER name = 'x' LIMIT 1000' at line 12"), 1064, "42000",
+         .rest("WHER name = 'x' LIMIT 1000", line: 12)),
+        (.invalidSyntax("… near '' at line 1"), 1064, "42000", .rest("", line: 1)),
+        (.invalidSyntax("Query was empty"), 1064, "42000", nil),
+    ] as [(MySQLError, Int32, String, ErrorPlace?)])
+    func aFailureHasItsNumberAndPlace(error: MySQLError, number: Int32, state: String, place: ErrorPlace?) {
+        guard case .queryFailed(let message, let code, let fields?) = MySQLDriverConnection.mapError(error) else {
+            Issue.record("no fields")
+            return
+        }
+        #expect(!message.hasPrefix("MySQL error"))
+        #expect(code == number && fields.sqlState == state && fields.place == place)
+    }
+
     @Test func anErrorOfAnOpenConnectionIsAFailedStatement() {
         let errors: [any Error] = [
             MySQLError.invalidSyntax("near 'uncleanShutdown'"), MySQLError.duplicateEntry("closed"), MySQLError.protocolError,

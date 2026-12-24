@@ -119,8 +119,17 @@ final class SQLServerErrorBox: @unchecked Sendable {
     static let shared = SQLServerErrorBox()
     private let lock = NSLock()
 
+    struct Message: Equatable {
+        let text: String
+        /// Zero for a text of the library.
+        var number: Int32 = 0
+        var fields: ServerErrorFields?
+
+        var error: DriverError { .queryFailed(message: text, code: number == 0 ? nil : number, fields: fields) }
+    }
+
     private struct Slot {
-        var message: String?
+        var message: Message?
         /// The server refused something, and `message` says what.
         var isServerError = false
     }
@@ -146,11 +155,12 @@ final class SQLServerErrorBox: @unchecked Sendable {
     /// The first error the server sent each registered connection since the
     /// last `clear(dbproc:)`. DB-Library reports a statement that fails after
     /// its column metadata as complete, so this is all that tells such a
-    /// result from a whole one. Not part of `Slot`, which a later message
-    /// replaces.
-    private var serverErrors: [UInt: String] = [:]
+    /// result from a whole one. It is also the cause where the last one only
+    /// refers to it ("See previous errors", 1750). Not part of `Slot`, which
+    /// a later message replaces.
+    private var serverErrors: [UInt: Message] = [:]
 
-    func takeServerError(dbproc: OpaquePointer) -> String? {
+    func takeServerError(dbproc: OpaquePointer) -> Message? {
         lock.withLock { serverErrors.removeValue(forKey: UInt(bitPattern: dbproc)) }
     }
 
@@ -161,7 +171,7 @@ final class SQLServerErrorBox: @unchecked Sendable {
     func takeLogin() -> String? {
         lock.withLock {
             defer { login = Slot() }
-            return login.message
+            return login.message?.text
         }
     }
 
@@ -192,10 +202,13 @@ final class SQLServerErrorBox: @unchecked Sendable {
     /// first and close the connection after it, as SQL Server 2022 and 2025 do
     /// with error 596 for a `KILL` during a statement, so DB-Library finds out
     /// only with the next statement.
-    func recordServer(dbproc: OpaquePointer?, message: String, severity: Int32, number: Int32) {
+    func recordServer(
+        dbproc: OpaquePointer?, message text: String, severity: Int32, number: Int32, fields: ServerErrorFields? = nil
+    ) {
         // An aggregate left out NULL: no reason for anything that fails later
         // (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-ansi-warnings-transact-sql).
         guard number != 8153 else { return }
+        let message = Message(text: text, number: number, fields: fields)
         record(dbproc) { slot in slot = Slot(message: message, isServerError: severity > 10) }
         guard let dbproc else { return }
         lock.withLock {
@@ -221,7 +234,7 @@ final class SQLServerErrorBox: @unchecked Sendable {
     func recordLibrary(dbproc: OpaquePointer?, message: String, isConsequence: Bool) {
         record(dbproc) { slot in
             guard !slot.isServerError, !isConsequence || slot.message == nil else { return }
-            slot.message = message
+            slot.message = Message(text: message)
         }
     }
 
@@ -248,7 +261,7 @@ final class SQLServerErrorBox: @unchecked Sendable {
         lock.lock(); notes.removeValue(forKey: UInt(bitPattern: dbproc)); lock.unlock()
     }
 
-    func take(dbproc: OpaquePointer) -> String? {
+    func take(dbproc: OpaquePointer) -> Message? {
         lock.withLock {
             let message = perConnection[UInt(bitPattern: dbproc)]?.message
             if message != nil { perConnection[UInt(bitPattern: dbproc)] = Slot() }
@@ -290,6 +303,36 @@ let sqlServerErrorHandler: EHANDLEFUNC = { dbproc, severity, dberr, oserr, dberr
 let sqlServerMessageHandler: MHANDLEFUNC = { dbproc, msgno, msgstate, severity, msgtext, srvname, procname, line in
     guard severity > 0 else { return 0 }
     let message = msgtext.map { String(cString: $0) } ?? "Unknown FreeTDS message #\(msgno)"
-    SQLServerErrorBox.shared.recordServer(dbproc: dbproc, message: message, severity: severity, number: Int32(msgno))
+    var fields = ServerErrorFields()
+    fields.severity = Int(severity)
+    fields.state = Int(msgstate)
+    fields.isStop = msgno == SQLServerErrorBox.Note.lockTimeout.rawValue
+    let procedure = procname.map { String(cString: $0) } ?? ""
+    if procedure.isEmpty {
+        fields.place = sqlServerPlace(of: Int32(msgno), in: message, line: Int(line))
+    } else {
+        fields.procedure = procedure
+        fields.procedureLine = Int(line)
+    }
+    SQLServerErrorBox.shared.recordServer(
+        dbproc: dbproc, message: message, severity: severity, number: Int32(msgno), fields: fields
+    )
     return 0
+}
+
+/// The server names a line, and in quotes what is wrong there: the token for
+/// a syntax error (102, 156), the name for a column (207) or an object (208)
+/// that does not exist
+/// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-0-to-999).
+func sqlServerPlace(of number: Int32, in message: String, line: Int) -> ErrorPlace? {
+    guard line > 0 else { return nil }
+    let quoted = message.firstIndex(of: "'").flatMap { open -> String? in
+        let rest = message[message.index(after: open)...]
+        return rest.lastIndex(of: "'").map { String(rest[..<$0]) }
+    }
+    return switch (number, quoted) {
+    case (102, let token?), (156, let token?): .word(token, line: line)
+    case (207, let name?), (208, let name?): .name(name, line: line)
+    default: .word("", line: line)
+    }
 }

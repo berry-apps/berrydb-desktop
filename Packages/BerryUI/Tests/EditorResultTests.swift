@@ -192,6 +192,24 @@ struct FailedStatementTests {
         #expect(!copied.contains("hunter2"))
     }
 
+    /// The driver puts the name before the message, which reads twice beside
+    /// the code.
+    @Test func aNameBeforeTheMessageIsTheCodeOnly() {
+        var fields = ServerErrorFields()
+        fields.code = "ValidationException"
+        let failure = QueryFailure(DriverError.queryFailed(message: "ValidationException: Unexpected token", code: 400, fields: fields))
+        #expect(failure.text(withMore: true) == "Unexpected token\n\(L("Code")): ValidationException")
+    }
+
+    @Test func theGradeOfSQLServerIsBehindMore() {
+        var fields = ServerErrorFields()
+        (fields.severity, fields.state, fields.procedure, fields.procedureLine) = (16, 1, "dbo.add_order", 4)
+        let failure = QueryFailure(DriverError.queryFailed(message: "m", code: 50000, fields: fields))
+        #expect(failure.parts.map { $0.label } == [L("Procedure"), L("Code")])
+        #expect(failure.text(withMore: true) == "m\n\(L("Procedure")): \(L("\("dbo.add_order"), line \(4)"))\n\(L("Code")): 50000"
+            + "\n\(L("Severity")): 16\n\(L("State")): 1")
+    }
+
     /// In a statement a function ran, whatever the part that quotes it and
     /// the language of the server.
     @Test(arguments: [
@@ -219,7 +237,7 @@ struct FailedStatementTests {
 
     /// The line and column of the last failure, and the word marked there.
     private func place(in document: EditorDocument) -> [String] {
-        document.failurePlace.map { ["\($0.line):\($0.column)", $0.marked] } ?? []
+        document.failurePlace.map { ["\($0.line):\($0.column ?? 0)", $0.marked] } ?? []
     }
 
     /// In the text of the editor, with statements before it on the same line
@@ -353,7 +371,7 @@ struct FailedStatementTests {
             "Connection lost", "Detail", "Hint",
             "Table", "Column", "Constraint", "Data Type", "Code", "More", "Context", "Internal Query", "Copy Error", "Copy Message",
             "Copy Error and Statement", "Copy options", "The connection to the server was lost. Connect again to go on.",
-            "Line %lld, column %lld",
+            "Line %lld, column %lld", "Line %lld", "Procedure", "%@, line %lld", "Severity", "State",
             "BerryDB added %@ after this word. To send the statement as you wrote it, choose No limit.",
         ] {
             #expect(strings[key] != nil, "\(key)")
@@ -439,12 +457,15 @@ struct FailedStatementTests {
         inFunction.code = "22012"
         inFunction.context = "PL/pgSQL function share(integer) line 3 at RETURN"
         inFunction.internalQuery = "SELECT 100 / n"
+        var graded = ServerErrorFields()
+        (graded.severity, graded.state, graded.place) = (16, 1, .word("", line: 1))
         for (name, error) in [
             ("duplicate", DriverError.queryFailed(
                 message: "duplicate key value violates unique constraint \"customers_email_key\"", code: nil, fields: duplicate
             )),
             ("hint", .queryFailed(message: "column \"nmae\" does not exist", code: nil, fields: column)),
             ("in-function", .queryFailed(message: "division by zero", code: nil, fields: inFunction)),
+            ("server-line", .queryFailed(message: "Divide by zero error encountered.", code: 8134, fields: graded)),
             ("lost", .connectionLost("PostgreSQL client error: serverClosedConnection")),
         ] {
             let connection = RecordedConnection(matching: .contains, replies: [.fails("SELECT", with: error)])

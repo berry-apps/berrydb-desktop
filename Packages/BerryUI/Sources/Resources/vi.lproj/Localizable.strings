@@ -793,6 +793,10 @@
 "The connection to the server was lost. Connect again to go on." = "Đã mất kết nối tới máy chủ. Hãy kết nối lại để tiếp tục.";
 "Line %lld, column %lld" = "Dòng %1$lld, cột %2$lld";
 "BerryDB added %@ after this word. To send the statement as you wrote it, choose No limit." = "BerryDB đã thêm %@ vào sau từ này. Để gửi đúng câu lệnh đã viết, hãy chọn Không giới hạn.";
+"Severity" = "Mức nghiêm trọng";
+"%@, line %lld" = "%@, dòng %lld";
+"Procedure" = "Thủ tục";
+"Line %lld" = "Dòng %lld";
 "Copy Error and Statement" = "Sao chép lỗi và câu lệnh";
 
 /* Working block action status + detail */

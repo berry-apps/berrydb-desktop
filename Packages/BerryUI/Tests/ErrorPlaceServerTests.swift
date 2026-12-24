@@ -1,5 +1,7 @@
 import BerryDriverKit
+import BerryDriverMySQL
 import BerryDriverPostgres
+import BerryDriverSQLServer
 import BerryDriverTestKit
 import Foundation
 import Testing
@@ -29,7 +31,9 @@ private struct ErrorOnServer {
         await manager.close(session.id)
         try #require(isDone)
         failure = try #require(document.failedResult?.failure)
-        place = document.failurePlace.map { ["\($0.line):\($0.column)", $0.marked] + [$0.addition].compactMap(\.self) } ?? []
+        place = document.failurePlace.map { place in
+            [place.column.map { "\(place.line):\($0)" } ?? "\(place.line)", place.marked] + [place.addition].compactMap(\.self)
+        } ?? []
     }
 }
 
@@ -75,5 +79,68 @@ struct PostgresErrorPlaceServerTests {
             """)
         #expect(error.failure.fields?.internalQuery?.contains("nmae") == true)
         #expect(error.place.isEmpty)
+    }
+}
+
+@MainActor
+@Suite("Errors of MySQL and MariaDB in an editor tab", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
+struct MySQLErrorPlaceServerTests {
+    @Test(arguments: TestServer.mysqlFamily)
+    func theNumberAndTheWordAreShown(server: TestServer) async throws {
+        func error(_ script: String) async throws -> ErrorOnServer { try await ErrorOnServer(MySQLDriver.self, server, script) }
+        let table = "CREATE TEMPORARY TABLE people (id int PRIMARY KEY, name text);\n"
+
+        let syntax = try await error("SELECT 'Hà Nội';\n\nSELECT 'é',\n 'it''s'\nFORM information_schema.tables WHERE table_name = 'x'")
+        #expect(syntax.place == ["5:1", "FORM"] || syntax.place == ["5:6", "information_schema.tables"], "\(syntax.place)")
+        #expect(syntax.failure.code == "1064" && syntax.failure.fields?.sqlState == "42000")
+        #expect(!syntax.failure.message.contains("MySQL error"))
+        #expect(try await error("SELECT * FROM information_schema.tables WHERE").place == ["1:41", "WHERE", "LIMIT 1000"])
+
+        let column = try await error(table + "SELECT id,\n  nmae FROM people")
+        #expect(column.place == ["3:3", "nmae"] && column.failure.code == "1054", "\(column.place)")
+        let missing = try await error("SELECT 1; SELECT * FROM custmers")
+        #expect(missing.place == ["1:25", "custmers"] && missing.failure.code == "1146", "\(missing.place)")
+
+        let duplicate = try await error(table + "INSERT INTO people VALUES (1, 'a'), (1, 'b')")
+        #expect(duplicate.place.isEmpty && duplicate.failure.code == "1062" && duplicate.failure.fields?.sqlState == "23000")
+    }
+}
+
+@MainActor
+@Suite("Errors of SQL Server in an editor tab", .serialized, .enabled(if: !TestServer.sqlServerFamily.isEmpty))
+struct SQLServerErrorPlaceServerTests {
+    @Test(arguments: TestServer.sqlServerFamily)
+    func theNumberAndTheWordAreShown(server: TestServer) async throws {
+        func error(_ script: String) async throws -> ErrorOnServer { try await ErrorOnServer(SQLServerDriver.self, server, script) }
+
+        let column = try await error("SELECT N'Hà Nội';\n\nSELECT name,\n  nmae\nFROM sys.objects")
+        #expect(column.place == ["4:3", "nmae"], "\(column.place)")
+        let fields = try #require(column.failure.fields)
+        #expect(column.failure.code == "207" && fields.severity == 16 && fields.state == 1 && fields.procedure == nil)
+
+        let missing = try await error("SELECT 1; SELECT * FROM custmers")
+        #expect(missing.place == ["1:25", "custmers"] && missing.failure.code == "208", "\(missing.place)")
+        let syntax = try await error("SELECT 1\nFROM sys.objects\nWHERE )")
+        #expect(syntax.place == ["3:7", ")"] && syntax.failure.code == "102", "\(syntax.place)")
+        let unfinished = try await error("SELECT * FROM sys.objects WHERE")
+        #expect(unfinished.place.prefix(2) == ["1:27", "WHERE"] && unfinished.place.last?.hasPrefix("ORDER BY") == true, "\(unfinished.place)")
+        let divided = try await error("SELECT 1;\n\nSELECT 1 / 0")
+        #expect(divided.place == ["3", ""] && divided.failure.code == "8134", "\(divided.place)")
+    }
+
+    /// The reason comes before "See previous errors", and an error in a
+    /// procedure names it.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func theReasonIsShown(server: TestServer) async throws {
+        let key = try await ErrorOnServer(
+            SQLServerDriver.self, server, "CREATE TABLE berry_error_child (id int REFERENCES berry_error_missing (id))"
+        )
+        #expect(key.failure.code == "1767")
+        #expect(key.failure.message.contains("berry_error_missing"))
+
+        let inside = try await ErrorOnServer(SQLServerDriver.self, server, "EXEC sp_rename 'berry_error_missing', 'x'")
+        #expect(inside.failure.fields?.procedure == "sp_rename")
+        #expect((inside.failure.fields?.procedureLine ?? 0) > 0)
+        #expect(inside.place.isEmpty)
     }
 }

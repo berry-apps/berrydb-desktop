@@ -447,10 +447,11 @@ struct LibSQLDriverTests {
             _ = try await collect(conn.execute("INSERT INTO t VALUES (1); SELECT * FROM missing_tbl; SELECT 99"))
             Issue.record("Expected step 1 error to halt script")
         } catch let error as DriverError {
-            guard case .queryFailed(let message, _, _) = error else {
+            guard case .queryFailed(let message, _, let fields) = error else {
                 Issue.record("Expected queryFailed, got \(error)")
                 return
             }
+            #expect(fields?.code == "SQLITE_ERROR" && fields?.place == .name("missing_tbl"))
             #expect(message.contains("no such table: missing_tbl"))
         }
 

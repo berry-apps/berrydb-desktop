@@ -381,8 +381,9 @@ extension DynamoDBConnectionTests {
         do {
             _ = try await drain(connection.execute(Self.gridSelect))
             Issue.record("expected ResourceNotFoundException")
-        } catch DriverError.queryFailed(let message, _, _) {
+        } catch DriverError.queryFailed(let message, let status, let fields) {
             #expect(message.hasPrefix("ResourceNotFoundException:"))
+            #expect(status == 400 && fields?.code == "ResourceNotFoundException")
         }
         #expect(Self.targets(calls) == ["ExecuteStatement"])
     }

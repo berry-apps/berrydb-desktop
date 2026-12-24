@@ -11,7 +11,8 @@ struct StatementPlaceTests {
         _ place: ErrorPlace, in sent: String? = nil, of statement: String, driver: DriverID = .postgres
     ) -> [String] {
         guard let found = StatementPlace(place, in: sent ?? statement, of: statement, driver: driver) else { return [] }
-        return [(statement as NSString).substring(with: found.range)] + [found.addition].compactMap(\.self)
+        let words = (statement as NSString).substring(with: found.range)
+        return [found.isLine ? "line of \(words)" : words] + [found.addition].compactMap(\.self)
     }
 
     /// A letter of two scalars, one of four bytes and a line end of two
@@ -54,6 +55,43 @@ struct StatementPlaceTests {
         #expect(marked(.scalar(1), in: "EXPLAIN SELECT 1", of: "SELECT 1").isEmpty)
         #expect(marked(.scalar(1), in: "SELECT 2", of: "SELECT 1").isEmpty)
         #expect(marked(.scalar(1), of: "-- nothing").isEmpty)
+    }
+
+    /// MySQL and MariaDB send the text from the place on, of which they cut
+    /// the end.
+    @Test(arguments: [
+        ("SELECT 1\nFROM t WHER a = ')'", "WHER a = ')'", 2, ["WHER"]),
+        ("SELECT ((1)", ")", 1, [")"]),
+        ("SELECT 1 +\n;", "", 1, ["+"]),
+        ("INSERT INTO t VALUES (1,,\n 2, 'é')", ",\n 2, '\u{FFFD}", 1, [","]),
+        // Written twice in the line, so only the line is known.
+        ("a FROM x,\n b FROM y, b FROM y, c", "FROM y", 2, ["line of b"]),
+        ("SELECT 1", "nothing of it", 4, []),
+    ])
+    func theRestOfTheTextLeadsToTheWord(statement: String, rest: String, line: Int, expected: [String]) {
+        #expect(marked(.rest(rest, line: line), of: statement, driver: .mysql) == expected)
+    }
+
+    @Test func theRestCanBeWhatTheAppAdded() {
+        #expect(marked(.rest("LIMIT 1000", line: 1), in: "SELECT * FROM t WHERE LIMIT 1000", of: "SELECT * FROM t WHERE", driver: .mysql)
+            == ["WHERE", "LIMIT 1000"])
+    }
+
+    /// SQL Server names a token or a name with its line.
+    @Test func aWordIsLookedForInItsLine() {
+        let statement = "SELECT id,\n  nmae,, id\nFROM people"
+        #expect(marked(.word("FROM", line: 3), of: statement, driver: .sqlserver) == ["FROM"])
+        #expect(marked(.word("from", line: 3), of: statement, driver: .sqlserver) == ["FROM"])
+        #expect(marked(.word(",", line: 2), of: statement, driver: .sqlserver) == ["line of nmae"])
+        #expect(marked(.word("people", line: 1), of: statement, driver: .sqlserver) == ["line of SELECT"])
+        #expect(marked(.name("nmae", line: 1), of: statement, driver: .sqlserver) == ["nmae"])
+        #expect(marked(.name("id", line: 1), of: statement, driver: .sqlserver) == ["line of SELECT"])
+        #expect(marked(.word("", line: 9), of: statement, driver: .sqlserver).isEmpty)
+        let sent = "SELECT * FROM t WHERE ORDER BY (SELECT NULL) OFFSET 0 ROWS"
+        #expect(marked(.word("ORDER", line: 1), in: sent, of: "SELECT * FROM t WHERE", driver: .sqlserver)
+            == ["WHERE", "ORDER BY (SELECT NULL) OFFSET 0 ROWS"])
+        #expect(marked(.word(")", line: 1), in: "SELECT 1 WHERE ) ORDER BY (SELECT NULL) OFFSET 0 ROWS", of: "SELECT 1 WHERE )", driver: .sqlserver)
+            == [")"])
     }
 
     @Test(arguments: [

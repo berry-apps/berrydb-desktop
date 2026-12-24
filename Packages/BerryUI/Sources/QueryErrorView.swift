@@ -131,13 +131,17 @@ extension QueryFailure {
         return Self.filled([
             (L("Detail"), fields?.detail), (L("Hint"), fields?.hint), (L("Table"), fields?.table == nil ? nil : table),
             (L("Column"), fields?.column), (L("Constraint"), fields?.constraint), (L("Data Type"), fields?.dataType),
+            (L("Procedure"), fields?.procedure.map { name in fields?.procedureLine.map { L("\(name), line \($0)") } ?? name }),
             (L("Code"), code),
         ])
     }
 
     /// For somebody who looks into a function of the server.
     var moreParts: [Part] {
-        Self.filled([(L("Context"), fields?.context), (L("Internal Query"), fields?.internalQuery)])
+        Self.filled([
+            (L("Context"), fields?.context), (L("Internal Query"), fields?.internalQuery), ("SQLSTATE", fields?.sqlState),
+            (L("Severity"), fields?.severity.map(String.init)), (L("State"), fields?.state.map(String.init)),
+        ])
     }
 
     private static func filled(_ parts: [(String, String?)]) -> [Part] {

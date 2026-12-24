@@ -19,8 +19,16 @@ public struct ServerErrorFields: Sendable, Equatable {
     public var column: String?
     public var constraint: String?
     public var dataType: String?
-    /// The server stopped the statement, for a time limit of its own or for
-    /// somebody else, and found nothing wrong with it.
+    public var sqlState: String?
+    /// How SQL Server grades an error, and the procedure or trigger it is
+    /// from with the line there.
+    public var severity: Int?
+    public var state: Int?
+    public var procedure: String?
+    public var procedureLine: Int?
+    /// The server stopped the statement, for a time limit of its own, also
+    /// for the wait for a lock, or for somebody else, and found nothing wrong
+    /// with it.
     public var isStop = false
 
     public init() {}
@@ -32,6 +40,24 @@ public enum ErrorPlace: Sendable, Equatable {
     case scalar(Int)
     /// A byte of the text in UTF-8, counted from 0.
     case utf8(Int)
-    /// A name in the text, from a server that says no more than that.
-    case name(String)
+    /// A name in the text, from a server that says no more than that, or
+    /// the line as well, counted from 1.
+    case name(String, line: Int? = nil)
+    /// A token in a line, or an empty text when only the line is known.
+    case word(String, line: Int)
+    /// The text from there on, cut when it is long.
+    case rest(String, line: Int)
+
+    /// SQLite's three errors for a name that does not exist have no place.
+    public init?(sqliteMessage message: String) {
+        for phrase in ["no such table: ", "no such column: ", " has no column named "] {
+            guard let end = message.range(of: phrase)?.upperBound else { continue }
+            // A name with a dot can be one in a trigger, which SQLite
+            // qualifies itself.
+            guard !message[end...].contains(".") else { return nil }
+            self = .name(String(message[end...]))
+            return
+        }
+        return nil
+    }
 }

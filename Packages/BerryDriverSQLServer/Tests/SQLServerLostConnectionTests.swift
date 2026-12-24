@@ -224,21 +224,41 @@ struct SQLServerErrorBoxTests {
         box.register(dbproc: handle)
         server("refused", severity: 16, on: handle)
         library("Unexpected EOF", on: handle)
-        #expect(box.take(dbproc: handle) == "refused")
+        #expect(box.take(dbproc: handle)?.text == "refused")
         // Taken with the message, so the next one is not held back.
         library("Unexpected EOF", on: handle)
-        #expect(box.take(dbproc: handle) == "Unexpected EOF")
+        #expect(box.take(dbproc: handle)?.text == "Unexpected EOF")
         server("refused", severity: 16, on: handle)
         box.clear(dbproc: handle)
         library("Unexpected EOF", on: handle)
-        #expect(box.take(dbproc: handle) == "Unexpected EOF")
+        #expect(box.take(dbproc: handle)?.text == "Unexpected EOF")
+    }
+
+    /// The last message of a foreign key to a missing table is only "See
+    /// previous errors".
+    @Test func theFirstErrorOfTheServerIsKept() {
+        box.register(dbproc: handle)
+        server("invalid table", severity: 16, number: 1767, on: handle)
+        server("See previous errors.", severity: 16, number: 1750, on: handle)
+        #expect(box.take(dbproc: handle)?.number == 1750)
+        #expect(box.takeServerError(dbproc: handle)?.number == 1767)
+        #expect(box.takeServerError(dbproc: handle) == nil)
+    }
+
+    @Test(arguments: [
+        (102, "Incorrect syntax near ')'.", .word(")", line: 3)), (102, "Incorrect syntax near '''.", .word("'", line: 3)),
+        (207, "Invalid column name 'nmae'.", .name("nmae", line: 3)), (8134, "Divide by 'zero'.", .word("", line: 3)),
+    ] as [(Int32, String, ErrorPlace)])
+    func aMessageLeadsToItsPlace(number: Int32, message: String, place: ErrorPlace) {
+        #expect(sqlServerPlace(of: number, in: message, line: 3) == place)
+        #expect(sqlServerPlace(of: number, in: message, line: 0) == nil)
     }
 
     @Test func aNoticeOfTheServerDoesNotHideAnError() {
         box.register(dbproc: handle)
         server("notice", severity: 10, on: handle)
         library("Unexpected EOF", on: handle)
-        #expect(box.take(dbproc: handle) == "Unexpected EOF")
+        #expect(box.take(dbproc: handle)?.text == "Unexpected EOF")
     }
 
     /// SQL Server sends this one for a statement that worked.
@@ -246,7 +266,7 @@ struct SQLServerErrorBoxTests {
         box.register(dbproc: handle)
         server("Null value is eliminated by an aggregate or other SET operation.", severity: 10, number: 8153, on: handle)
         library("DBPROCESS is dead or not enabled", on: handle, isConsequence: true)
-        #expect(box.take(dbproc: handle) == "DBPROCESS is dead or not enabled")
+        #expect(box.take(dbproc: handle)?.text == "DBPROCESS is dead or not enabled")
     }
 
     /// It holds for the connection, whatever has been read or cleared since.
@@ -255,7 +275,7 @@ struct SQLServerErrorBoxTests {
         server("refused", severity: 19, on: handle)
         #expect(!box.hasEnded(dbproc: handle))
         server("killed", severity: 20, on: handle)
-        #expect(box.take(dbproc: handle) == "killed")
+        #expect(box.take(dbproc: handle)?.text == "killed")
         box.clear(dbproc: handle)
         #expect(box.hasEnded(dbproc: handle))
     }

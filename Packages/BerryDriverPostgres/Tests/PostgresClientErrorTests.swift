@@ -79,6 +79,7 @@ struct PostgresServerErrorTests {
         }
         #expect(fields.code == "57014")
         #expect(mapped.isStopByServer)
+        #expect(error([.sqlState: "55P03"]).isStopByServer)
     }
 
     /// Terminated by an administrator, and a shutdown. Another error of a

@@ -651,18 +651,21 @@ final class LibSQLHTTPClient: Sendable {
         if isStreamExpiredError(code: payload.code, message: payload.message) {
             return streamExpiredError()
         }
+        var fields = ServerErrorFields()
+        fields.code = payload.code
+        fields.place = ErrorPlace(sqliteMessage: payload.message)
         let rawCode = payload.code?.uppercased() ?? ""
         let lowerMsg = payload.message.lowercased()
         if rawCode.contains("READONLY")
             || lowerMsg.contains("readonly")
             || lowerMsg.contains("read-only")
             || lowerMsg.contains("unauthorized") && rawCode == "AUTHORIZATION" {
-            return .queryFailed(message: payload.message, code: 8)
+            return .queryFailed(message: payload.message, code: 8, fields: fields)
         }
         if rawCode == "SQL_AUTH_ERROR" || rawCode == "AUTH_ERROR" {
             return .connectionFailed("Authentication failed: \(payload.message)")
         }
-        return .queryFailed(message: payload.message, code: nil)
+        return .queryFailed(message: payload.message, code: nil, fields: fields)
     }
 
     static func isStreamError(code: String?, message: String) -> Bool {

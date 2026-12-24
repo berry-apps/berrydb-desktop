@@ -10,6 +10,8 @@ package struct StatementPlace: Equatable {
     /// What the app added to the statement, when the server stopped there.
     /// The range is then the last word of the user.
     package private(set) var addition: String?
+    /// The server names only the line, and `range` is where it begins.
+    package private(set) var isLine = false
 
     /// `sent` is the text the server got for `statement`: the same, or with
     /// the row limit after it, or with an EXPLAIN before it.
@@ -17,13 +19,23 @@ package struct StatementPlace: Equatable {
         let tokens = SQLLexer.lex(statement, driver: driver).statements.flatMap(\.tokens)
         guard let last = tokens.last(where: { $0.kind != .punctuation(";") }) else { return nil }
         let marked: Range<String.Index>
-        switch place {
-        case .name(let name):
-            guard let only = Self.onlyUse(of: name, among: tokens, in: statement) else { return nil }
+        let line: Int? = switch place {
+        case .scalar, .utf8: nil
+        case .name(_, let line): line
+        case .word(_, let line), .rest(_, let line): line
+        }
+        if case .name(let name, _) = place, let only = Self.onlyUse(of: name, among: tokens, in: statement) {
             marked = only
-        case .scalar, .utf8:
-            guard let offset = Self.offset(of: place, in: sent) else { return nil }
+        } else {
             let written = statement.utf8[..<last.range.upperBound]
+            var word = Self.offset(of: place, in: sent, driver: driver)
+            if word == nil, case .word = place, sent.utf8.starts(with: written) {
+                // The row limit has a bracket and words the line can have
+                // too. It is right by itself, so the user's one is meant.
+                word = Self.offset(of: place, in: statement, driver: driver)
+            }
+            isLine = word == nil
+            guard let offset = word ?? line.flatMap({ Self.offset(ofLine: $0, in: sent, driver: driver) }) else { return nil }
             let start: Int
             if sent.utf8.starts(with: written) {
                 start = 0
@@ -49,8 +61,24 @@ package struct StatementPlace: Equatable {
         range = NSRange(marked, in: statement)
     }
 
-    /// In bytes from the start of `text`; nil outside it.
-    private static func offset(of place: ErrorPlace, in text: String) -> Int? {
+    /// The first token of a line.
+    private static func offset(ofLine line: Int, in text: String, driver: DriverID?) -> Int? {
+        tokens(onLine: line, of: text, driver: driver).first.map { text.utf8.distance(from: text.startIndex, to: $0.range.lowerBound) }
+    }
+
+    private static func tokens(onLine line: Int, of text: String, driver: DriverID?) -> [SQLToken] {
+        var start = text.startIndex
+        for _ in 1..<max(line, 1) {
+            guard let end = text.utf8[start...].firstIndex(of: UInt8(ascii: "\n")) else { return [] }
+            start = text.utf8.index(after: end)
+        }
+        let end = text.utf8[start...].firstIndex(of: UInt8(ascii: "\n")) ?? text.endIndex
+        return SQLLexer.lex(text, driver: driver).statements.flatMap(\.tokens).filter { (start..<end).contains($0.range.lowerBound) }
+    }
+
+    /// In bytes from the start of `text`; nil outside it, and for a word that
+    /// can be meant in more than one place.
+    private static func offset(of place: ErrorPlace, in text: String, driver: DriverID?) -> Int? {
         switch place {
         case .scalar(let number):
             let scalars = text.unicodeScalars
@@ -61,6 +89,21 @@ package struct StatementPlace: Equatable {
             return (0...text.utf8.count).contains(offset) ? offset : nil
         case .name:
             return nil
+        case .word(let word, let line):
+            let found = tokens(onLine: line, of: text, driver: driver).filter {
+                $0.text(in: text).caseInsensitiveCompare(word) == .orderedSame
+            }
+            return found.count == 1 ? text.utf8.distance(from: text.startIndex, to: found[0].range.lowerBound) : nil
+        case .rest(let rest, let line):
+            // The server leaves out what ends the text, and half a letter
+            // where it cuts.
+            let end = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ";"))
+            let rest = rest.trimmingCharacters(in: CharacterSet(charactersIn: "\u{FFFD}"))
+            let whole = String(text.reversed().drop { $0.unicodeScalars.allSatisfy(end.contains) }.reversed())
+            let ending = rest.trimmingCharacters(in: end)
+            if whole.hasSuffix(ending) { return whole.utf8.count - ending.utf8.count }
+            let found = tokens(onLine: line, of: text, driver: driver).filter { text[$0.range.lowerBound...].hasPrefix(rest) }
+            return found.count == 1 ? text.utf8.distance(from: text.startIndex, to: found[0].range.lowerBound) : nil
         }
     }
 

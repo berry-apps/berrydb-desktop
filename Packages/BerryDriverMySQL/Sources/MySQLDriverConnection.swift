@@ -917,12 +917,40 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             return .rowTooLong(limit: MySQLLongPackets.longestPayload)
         }
         if let detail = lostConnection(error) { return .connectionLost(detail) }
-        guard case MySQLError.server(let packet) = error, cancelErrorCodes.contains(packet.errorCode) else {
-            return .queryFailed(message: describe(error), code: nil)
+        // MySQLNIO keeps only the message of these two.
+        let (number, state): (UInt16, String?) = switch error {
+        case MySQLError.server(let packet): (packet.errorCode.rawValue, packet.sqlState)
+        case MySQLError.duplicateEntry: (1062, "23000")
+        case MySQLError.invalidSyntax: (1064, "42000")
+        default: (0, nil)
         }
+        let message = describe(error)
+        guard number > 0 else { return .queryFailed(message: message, code: nil) }
         var fields = ServerErrorFields()
-        fields.isStop = true
-        return .queryFailed(message: describe(error), code: nil, fields: fields)
+        fields.sqlState = state
+        // 1205 is a wait for a lock past `innodb_lock_wait_timeout`.
+        fields.isStop = cancelErrorCodes.contains { $0.rawValue == number } || number == 1205
+        fields.place = place(of: number, in: message)
+        return .queryFailed(message: message, code: Int32(number), fields: fields)
+    }
+
+    /// Both servers name the rest of the text and its line for a syntax error
+    /// (1064), and the column (1054) or the table (1146) that does not exist,
+    /// in single quotes in every language.
+    private static func place(of number: UInt16, in message: String) -> ErrorPlace? {
+        guard let open = message.firstIndex(of: "'") else { return nil }
+        let quoted = message[message.index(after: open)...]
+        switch number {
+        case 1064:
+            // The text can hold quotes of its own.
+            guard let close = quoted.lastIndex(of: "'"),
+                  let line = quoted[close...].split(whereSeparator: { !$0.isNumber }).last.flatMap({ Int($0) }) else { return nil }
+            return .rest(String(quoted[..<close]), line: line)
+        case 1054, 1146:
+            return quoted.firstIndex(of: "'").map { .name(String(quoted[..<$0])) }
+        default:
+            return nil
+        }
     }
 
     /// What to say of the lost connection a statement failed with; nil when
@@ -963,8 +991,11 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     }
 
     private static func describe(_ error: Error) -> String {
-        if let mysqlError = error as? MySQLError {
-            return String(reflecting: mysqlError)
+        switch error as? MySQLError {
+        case .server(let packet)?: return packet.errorMessage
+        case .duplicateEntry(let message)?, .invalidSyntax(let message)?: return message
+        case let error?: return String(reflecting: error)
+        case nil: break
         }
         // Their localizedDescription is only "NIOSSLExtraError error 1";
         // the description names the failure and the host name checked.

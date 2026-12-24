@@ -6,8 +6,9 @@ import SwiftUI
 /// stopped at. The words are empty when the statement holds a password.
 struct ErrorExcerpt: Equatable {
     let line: Int
-    /// In characters as the user counts them, from 1.
-    let column: Int
+    /// In characters as the user counts them, from 1. Nil when the server
+    /// names no more than the line.
+    let column: Int?
     let before: String
     let marked: String
     let after: String
@@ -35,8 +36,8 @@ struct ErrorExcerpt: Equatable {
         let rest = whole.substring(with: NSRange(location: start, length: content.upperBound - start))
             .trimmingCharacters(in: .newlines) as NSString
         let isShown = SQLSecretRedactor.redact(statement.sql, driver: driver) == statement.sql
-        let length = min(place.range.length, rest.length)
-        column = before.count + 1
+        let length = place.isLine ? 0 : min(place.range.length, rest.length)
+        column = place.isLine ? nil : before.count + 1
         let end = before.count > Self.reach ? "…" + before.suffix(Self.reach) : String(before.drop(while: \.isWhitespace))
         self.before = isShown ? Self.shown(end) : ""
         marked = isShown ? Self.start(of: rest.substring(to: length)) : ""
@@ -51,7 +52,9 @@ struct ErrorExcerpt: Equatable {
     /// A tab is as wide as a space, so that the mark in a copy fits.
     private static func shown(_ text: String) -> String { text.replacingOccurrences(of: "\t", with: " ") }
 
-    var place: String { L("Line \(line), column \(column)") }
+    var place: String { column.map { L("Line \(line), column \($0)") } ?? L("Line \(line)") }
+
+    var hasLine: Bool { !(marked.isEmpty && after.isEmpty) }
 
     var note: String? {
         addition.map { L("BerryDB added \($0) after this word. To send the statement as you wrote it, choose No limit.") }
@@ -60,8 +63,8 @@ struct ErrorExcerpt: Equatable {
     /// As it is copied, the word marked below the line.
     var text: String {
         let marks = String(repeating: " ", count: before.count) + String(repeating: "^", count: marked.count)
-        return ([place] + (marked.isEmpty ? [] : [before + marked + after, marks]) + [note].compactMap(\.self))
-            .joined(separator: "\n")
+        return [place, hasLine ? before + marked + after : nil, marked.isEmpty ? nil : marks, note]
+            .compactMap(\.self).joined(separator: "\n")
     }
 }
 
@@ -72,8 +75,8 @@ struct ErrorExcerptView: View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
             Text(verbatim: excerpt.place)
                 .foregroundStyle(.secondary)
-                .accessibilityLabel(Text(verbatim: [excerpt.place, excerpt.marked].filter { !$0.isEmpty }.joined(separator: ": ")))
-            if !excerpt.marked.isEmpty { Text(line).font(.system(.body, design: .monospaced)) }
+                .accessibilityLabel(Text(verbatim: [excerpt.place, excerpt.marked.isEmpty ? excerpt.after : excerpt.marked].filter { !$0.isEmpty }.joined(separator: ": ")))
+            if excerpt.hasLine { Text(line).font(.system(.body, design: .monospaced)) }
             if let note = excerpt.note { Text(verbatim: note).font(.callout).foregroundStyle(.secondary) }
         }
     }

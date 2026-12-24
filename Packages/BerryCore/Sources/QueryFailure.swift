@@ -38,6 +38,8 @@ public struct QueryFailure: Sendable, Equatable {
             // What SQLite calls every error that has no name of its own, so
             // it adds nothing to the message, also for a search.
             self.code = code == "SQLITE_ERROR" ? nil : code
+            // DynamoDB's driver puts the name before the message.
+            if let name = fields?.code, message.hasPrefix(name + ": ") { self.message.removeFirst(name.count + 2) }
             self.fields = fields
         case .connectionLost(let detail)?, .connectionFailed(let detail)?:
             message = detail
