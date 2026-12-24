@@ -793,6 +793,7 @@
 "Data Type" = "Data Type";
 "Copy options" = "Copy options";
 "The connection to the server was lost. Connect again to go on." = "The connection to the server was lost. Connect again to go on.";
+"BerryDB cannot read a column of this type yet. List the columns instead of using *, and cast this one to text, for example relacl::text[]." = "BerryDB cannot read a column of this type yet. List the columns instead of using *, and cast this one to text, for example relacl::text[].";
 "Line %@, column %@" = "Line %@, column %@";
 "The server stopped after this word, so something may be missing here. BerryDB added %@ at the end; choose No limit to send only what you wrote." = "The server stopped after this word, so something may be missing here. BerryDB added %@ at the end; choose No limit to send only what you wrote.";
 "The line is counted in the text as it was run." = "The line is counted in the text as it was run.";

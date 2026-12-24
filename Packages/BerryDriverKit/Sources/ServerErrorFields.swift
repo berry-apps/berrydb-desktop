@@ -30,6 +30,9 @@ public struct ServerErrorFields: Sendable, Equatable {
     /// for the wait for a lock, or for somebody else, and found nothing wrong
     /// with it.
     public var isStop = false
+    /// The server can write a type in the statement's result only as text,
+    /// and the driver asks for another form.
+    public var needsTextCast = false
 
     public init() {}
 }

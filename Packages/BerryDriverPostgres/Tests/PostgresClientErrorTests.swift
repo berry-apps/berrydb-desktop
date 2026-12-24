@@ -82,6 +82,16 @@ struct PostgresServerErrorTests {
         #expect(error([.sqlState: "55P03"]).isStopByServer)
     }
 
+    /// The code is also that of a function that does not exist.
+    @Test(arguments: [("getTypeBinaryOutputInfo", true), ("array_send", true), ("ParseFuncOrColumn", false)])
+    func aTypeWithoutABinaryFormIsToldFromAMissingFunction(routine: String, needsTextCast: Bool) {
+        guard case .queryFailed(_, nil, let fields?) = error([.sqlState: "42883", .routine: routine, .message: "m"]) else {
+            Issue.record("mapped otherwise")
+            return
+        }
+        #expect(fields.needsTextCast == needsTextCast)
+    }
+
     /// Terminated by an administrator, and a shutdown. Another error of a
     /// statement leaves the session open.
     @Test(arguments: [("57P01", "FATAL", true), ("57P02", "PANIC", true), ("42P01", "ERROR", false)])

@@ -793,6 +793,7 @@
 "Data Type" = "Kiểu dữ liệu";
 "Copy options" = "Tùy chọn sao chép";
 "The connection to the server was lost. Connect again to go on." = "Đã mất kết nối tới máy chủ. Hãy kết nối lại để tiếp tục.";
+"BerryDB cannot read a column of this type yet. List the columns instead of using *, and cast this one to text, for example relacl::text[]." = "BerryDB chưa đọc được cột có kiểu này. Hãy liệt kê các cột thay cho dấu * và chuyển cột này sang văn bản, ví dụ relacl::text[].";
 "Line %@, column %@" = "Dòng %1$@, cột %2$@";
 "The server stopped after this word, so something may be missing here. BerryDB added %@ at the end; choose No limit to send only what you wrote." = "Máy chủ dừng lại sau từ này, có thể câu lệnh còn thiếu một phần. BerryDB đã thêm %@ vào cuối; chọn Không giới hạn để chỉ gửi phần đã viết.";
 "The line is counted in the text as it was run." = "Số dòng tính theo văn bản lúc chạy.";

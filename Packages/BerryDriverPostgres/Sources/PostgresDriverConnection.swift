@@ -733,6 +733,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         var fields = ServerErrorFields()
         fields.code = state
         fields.isStop = state == "57014" || state == "55P03"   // lock_not_available
+        fields.needsTextCast = state == "42883" && textOnlyRoutines.contains(value(.routine) ?? "")
         // In characters from 1. An error in a statement the server made
         // itself has `internalPosition` instead.
         fields.place = value(.position).flatMap { Int($0) }.map(ErrorPlace.scalar)
@@ -751,6 +752,20 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let message = value(.message) ?? "PostgreSQL server error \(state ?? "with no SQLSTATE")"
         return .queryFailed(message: message, code: nil, fields: fields)
     }
+
+    /// The functions of the server that refuse a type without a binary form,
+    /// such as `aclitem` in `pg_class.relacl`: the first for a column of the
+    /// type, the second for an array of it. The code alone is also that of a
+    /// function that does not exist, and the message can be translated.
+    /// Verified against PostgreSQL 16.16 and 19.0.
+    ///
+    /// PostgresNIO 1.33.0 asks for every column in binary form and has no way
+    /// to ask for text (`PostgresFrontendMessageEncoder.bind`,
+    /// https://github.com/vapor/postgres-nio/blob/1.33.0/Sources/PostgresNIO/New/PostgresFrontendMessageEncoder.swift).
+    /// Remove this with `ServerErrorFields.needsTextCast` once a release lets
+    /// the caller choose the form of each column and such types are read as
+    /// text.
+    private static let textOnlyRoutines: Set = ["getTypeBinaryOutputInfo", "array_send"]
 
     /// A `PSQLError` without server information is PostgresNIO's own, and
     /// `String(reflecting:)` of it is its `debugDescription`, which carries

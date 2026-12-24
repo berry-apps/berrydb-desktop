@@ -70,6 +70,20 @@ struct PostgresErrorPlaceServerTests {
         #expect(unfinished.place == ["2:24", "WHERE", "LIMIT 1000"])
     }
 
+    /// `aclitem` has no binary form, and neither has an array of it. The cast
+    /// the advice names returns the rows, so the error is the division's.
+    @Test(arguments: TestServer.postgresFamily)
+    func aColumnThatHasToBeCastSaysHow(server: TestServer) async throws {
+        func failure(_ script: String) async throws -> QueryFailure { try await ErrorOnServer(PostgresDriver.self, server, script).failure }
+        for sql in ["SELECT * FROM pg_class", "SELECT makeaclitem(10, 10, 'SELECT', false)"] {
+            let error = try await failure(sql)
+            #expect(error.advice?.contains("relacl::text[]") == true, "\(sql): \(error)")
+        }
+        #expect(try await failure("SELECT relacl::text[] FROM pg_class; SELECT 1 / 0").code == "22012")
+        let missing = try await failure("SELECT no_such_function(1)")
+        #expect(missing.code == "42883" && missing.advice == nil)
+    }
+
     /// The place is in the function then, and not in the statement.
     @Test(arguments: TestServer.postgresFamily)
     func anErrorInsideAFunctionHasNoPlace(server: TestServer) async throws {
