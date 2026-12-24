@@ -84,7 +84,7 @@ struct DynamoDBHTTPClient: Sendable {
 
     // MARK: - Request plumbing
 
-    private func send(target: String, body: [String: Any]) async throws -> [String: Any] {
+    private func send(target: String, body: [String: Any], effect: HTTPRequestEffect) async throws -> [String: Any] {
         var request = URLRequest(url: baseURL)
         request.httpMethod = "POST"
         request.setValue("application/x-amz-json-1.0", forHTTPHeaderField: "Content-Type")
@@ -100,20 +100,7 @@ struct DynamoDBHTTPClient: Sendable {
         request.httpBody = bodyData
         SigV4Signer.sign(&request, body: bodyData, credentials: credentials, region: region, service: "dynamodb")
 
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch let error as URLError where error.code == .cancelled {
-            throw DriverError.cancelled
-        } catch is CancellationError {
-            // A task that was already cancelled when the request started fails with this
-            // instead of the URLError. That holds on every path through `send`, so a
-            // cancelled task that used to surface as `connectionFailed` is now `cancelled`.
-            throw DriverError.cancelled
-        } catch {
-            throw DriverError.connectionFailed(error.localizedDescription)
-        }
+        let (data, response) = try await session.data(for: request, effect: effect)
         guard let http = response as? HTTPURLResponse else {
             throw DriverError.connectionFailed("Non-HTTP response from DynamoDB")
         }
@@ -156,14 +143,15 @@ struct DynamoDBHTTPClient: Sendable {
 
     /// One page. `limit` is the API's page-size cap ("max items to
     /// evaluate", distinct from a SQL LIMIT — see `PartiQLDialect.limitClause`);
-    /// `nextToken` continues a previous page.
+    /// `nextToken` continues a previous page. `effect` is the statement's,
+    /// which this client does not read.
     func executeStatement(
-        _ statement: String, nextToken: String?, limit: Int?
+        _ statement: String, nextToken: String?, limit: Int?, effect: HTTPRequestEffect
     ) async throws -> DynamoDBPage {
         var body: [String: Any] = ["Statement": statement, "ReturnConsumedCapacity": "TOTAL"]
         if let nextToken { body["NextToken"] = nextToken }
         if let limit { body["Limit"] = limit }
-        let json = try await send(target: "DynamoDB_20120810.ExecuteStatement", body: body)
+        let json = try await send(target: "DynamoDB_20120810.ExecuteStatement", body: body, effect: effect)
         return DynamoDBPage(
             items: (json["Items"] as? [[String: Any]]) ?? [],
             nextToken: json["NextToken"] as? String,
@@ -198,7 +186,7 @@ struct DynamoDBHTTPClient: Sendable {
         var body: [String: Any] = ["TableName": table, "ReturnConsumedCapacity": "TOTAL"]
         if let limit { body["Limit"] = limit }
         if let key = previous?.lastEvaluatedKey { body["ExclusiveStartKey"] = key }
-        let json = try await send(target: "DynamoDB_20120810.Scan", body: body)
+        let json = try await send(target: "DynamoDB_20120810.Scan", body: body, effect: .reads)
         return ScanPage(
             items: (json["Items"] as? [[String: Any]]) ?? [],
             lastEvaluatedKey: json["LastEvaluatedKey"] as? [String: Any],
@@ -207,7 +195,7 @@ struct DynamoDBHTTPClient: Sendable {
     }
 
     func nativeWrite(_ request: NativeWriteRequest) async throws {
-        _ = try await send(target: request.operation.target, body: request.body)
+        _ = try await send(target: request.operation.target, body: request.body, effect: .writes)
     }
 
     /// The partition-key name targeted by a native INSERT's
@@ -225,7 +213,7 @@ struct DynamoDBHTTPClient: Sendable {
         repeat {
             var body: [String: Any] = [:]
             if let start { body["ExclusiveStartTableName"] = start }
-            let json = try await send(target: "DynamoDB_20120810.ListTables", body: body)
+            let json = try await send(target: "DynamoDB_20120810.ListTables", body: body, effect: .reads)
             names += (json["TableNames"] as? [String]) ?? []
             start = json["LastEvaluatedTableName"] as? String
         } while start != nil
@@ -233,7 +221,7 @@ struct DynamoDBHTTPClient: Sendable {
     }
 
     func describeTable(name: String) async throws -> [String: Any] {
-        let json = try await send(target: "DynamoDB_20120810.DescribeTable", body: ["TableName": name])
+        let json = try await send(target: "DynamoDB_20120810.DescribeTable", body: ["TableName": name], effect: .reads)
         guard let table = json["Table"] as? [String: Any] else {
             throw DriverError.queryFailed(message: "DescribeTable returned no Table for \(name)", code: nil)
         }
@@ -251,7 +239,7 @@ struct DynamoDBHTTPClient: Sendable {
     /// One `Query` call and its one page; never follows `LastEvaluatedKey`.
     /// https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Query.html
     func query(_ request: DynamoDBQueryRequestBody) async throws -> DynamoDBQueryPage {
-        let json = try await send(target: "DynamoDB_20120810.Query", body: request.body)
+        let json = try await send(target: "DynamoDB_20120810.Query", body: request.body, effect: .reads)
         return try DynamoDBPartitionQueryRequest.page(json: json)
     }
 

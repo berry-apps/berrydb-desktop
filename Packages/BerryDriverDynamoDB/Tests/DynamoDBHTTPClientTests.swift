@@ -31,7 +31,7 @@ struct DynamoDBHTTPClientTests {
             return (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON(["Items": []]))
         }
         let page = try await client.executeStatement(
-            #"SELECT * FROM "Music""#, nextToken: nil, limit: nil
+            #"SELECT * FROM "Music""#, nextToken: nil, limit: nil, effect: .reads
         )
         #expect(page.items.isEmpty)
         #expect(page.nextToken == nil)
@@ -45,7 +45,7 @@ struct DynamoDBHTTPClientTests {
             #expect(json["Limit"] as? Int == 500)
             return (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON(["Items": []]))
         }
-        _ = try await client.executeStatement("SELECT * FROM \"T\"", nextToken: "page-2-token", limit: 500)
+        _ = try await client.executeStatement("SELECT * FROM \"T\"", nextToken: "page-2-token", limit: 500, effect: .reads)
     }
 
     @Test func executeStatementParsesItemsAndNextToken() async throws {
@@ -57,7 +57,7 @@ struct DynamoDBHTTPClientTests {
             ]
             return (dynamoStubResponse(request.url!, status: 200), dynamoStubJSON(body))
         }
-        let page = try await client.executeStatement("SELECT * FROM \"T\"", nextToken: nil, limit: nil)
+        let page = try await client.executeStatement("SELECT * FROM \"T\"", nextToken: nil, limit: nil, effect: .reads)
         #expect(page.items.count == 1)
         #expect(page.nextToken == "abc123")
     }
@@ -107,7 +107,7 @@ struct DynamoDBHTTPClientTests {
             return (dynamoStubResponse(request.url!, status: 400), dynamoStubJSON(body))
         }
         do {
-            _ = try await client.executeStatement("SELECT * FROM \"Ghost\"", nextToken: nil, limit: nil)
+            _ = try await client.executeStatement("SELECT * FROM \"Ghost\"", nextToken: nil, limit: nil, effect: .reads)
             Issue.record("expected throw")
         } catch let DriverError.queryFailed(message, code) {
             #expect(message.contains("ResourceNotFoundException"))
@@ -295,7 +295,7 @@ struct DynamoDBHTTPClientTests {
                 "Items": [], "ConsumedCapacity": ["TableName": "T", "CapacityUnits": units.wrappedValue],
             ]))
         }
-        let statement = try await client.executeStatement("SELECT * FROM \"T\"", nextToken: nil, limit: 10)
+        let statement = try await client.executeStatement("SELECT * FROM \"T\"", nextToken: nil, limit: 10, effect: .reads)
         // A whole number arrives in the JSON without a fraction.
         units.mutate { $0 = 3 }
         let scan = try await client.scan(table: "T", limit: 10, after: nil)

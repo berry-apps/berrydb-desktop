@@ -21,6 +21,10 @@ struct DataSourceStatusBar: View {
                 if let stats = buffer.stats {
                     Text(BufferStatusBar.format(stats.duration)).foregroundStyle(.secondary)
                 }
+                if let missing = buffer.stats?.missing?.localizedDescription {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(missing).lineLimit(1).textSelection(.enabled).help(missing)
+                }
             case .cancelled:
                 Text(L("Cancelled — kept \(buffer.itemCount) received items"))
             case .failed(let message):

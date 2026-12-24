@@ -55,8 +55,27 @@ public final class HTTPDriverSession: Sendable {
     /// passed in by a test refuses redirects too; the session's own
     /// delegate still answers server-trust challenges, observed on macOS
     /// 27.2 with `requestUsesCAFile` in the tests.
-    public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         try await urlSession.data(for: request, delegate: RedirectRefusingDelegate.shared)
+    }
+
+    /// Sends `request`, and once more when its connection goes and `effect`
+    /// allows it. Throws `DriverError` only.
+    public func data(for request: URLRequest, effect: HTTPRequestEffect) async throws -> (Data, URLResponse) {
+        try await effect.send(request) { request, onNewConnection in
+            guard onNewConnection else { return try await data(for: request) }
+            // A session of its own: after `flush`, which Apple documents to
+            // open a new connection for later requests, a second request
+            // still took another idle connection of the pool in 49 of 50 runs
+            // on macOS 27.3.
+            let session = HTTPDriverSession(connectingLike: urlSession)
+            return try await session.data(for: request)
+        }
+    }
+
+    private init(connectingLike other: URLSession) {
+        urlSession = URLSession(configuration: other.configuration, delegate: other.delegate, delegateQueue: nil)
+        owned = true
     }
 
     /// Whether `response` is a redirect that `data(for:)` did not follow.

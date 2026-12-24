@@ -1,5 +1,9 @@
 import BerryCore
 import BerryDataSourceKit
+import BerryDriverElasticsearch
+import BerryDriverKit
+import BerryDriverQdrant
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -226,6 +230,62 @@ struct DataSourceBackupServiceTests {
         }
         #expect(prompter.prompts.isEmpty)
         #expect(await target.inserted.isEmpty)
+    }
+
+    /// Qdrant closes a connection that was idle for 5 seconds, and a restore
+    /// lists a request that failed instead of ending with it.
+    @Test func aRestoreKeepsAPointWhoseConnectionWasClosed() async throws {
+        let server = try LoopbackHTTPStub { request in
+            if request.line.hasPrefix("PUT /collections/c/points"), request.turn > 1 { return .close }
+            return .answer(#"{"result":{"points":[{"id":1,"vector":[3,4],"payload":{}}]},"status":"ok"}"#)
+        }
+        defer { server.stop() }
+        let bundle = FileManager.default.temporaryDirectory
+            .appendingPathComponent("berry-bundle-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        let manifest = DataSourceBackupService.Manifest(
+            kind: "vector", driver: "Qdrant", createdAt: "", collections: [.init(name: "c", vectorSize: 2, distance: "Dot")]
+        )
+        try JSONEncoder().encode(manifest).write(to: bundle.appendingPathComponent("manifest.json"))
+        try Data(#"{"id":1,"vector":[3,4]}"#.utf8).write(to: bundle.appendingPathComponent("c.ndjson"))
+
+        let restored = try await within {
+            let connection = try await QdrantDriver().connect(ConnectionConfig(
+                driver: .qdrant, name: "test", host: "127.0.0.1", port: server.port, tlsMode: .disable
+            ))
+            let session = GateTestSessions.dataSource(connection, isProduction: false, kind: .vector)
+            return try await DataSourceBackupService.restore(session: session, from: bundle, presenter: nil)
+        }
+
+        #expect(restored == DataSourceBackupService.RestoreResult(collections: 1, documents: 1))
+    }
+
+    /// Elasticsearch answers 200 with the documents of the other shards when
+    /// one shard fails, which ends the scroll like its last page does.
+    @Test(arguments: [
+        #""timed_out":false,"_shards":{"total":2,"successful":1,"failed":1,"failures":[{"shard":0,"index":"things","reason":{"type":"no_shard_available_action_exception","reason":"no copy of the shard"}}]}"#,
+        #""timed_out":true,"_shards":{"total":2,"successful":2,"failed":0}"#,
+    ])
+    func aBackupWithMissingDocumentsFails(status: String) async throws {
+        let server = try LoopbackHTTPStub { request in
+            if request.line.contains("/_resolve/") { return .answer(#"{"indices":[{"name":"things"}]}"#) }
+            if request.line.contains("/_pit") { return .answer(#"{"id":"p"}"#) }
+            return .answer(#"{\#(status),"hits":{"hits":[{"_id":"1","_source":{"a":1},"sort":[1]}]}}"#)
+        }
+        defer { server.stop() }
+        let bundle = FileManager.default.temporaryDirectory
+            .appendingPathComponent("berry-bundle-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let connection = try await ElasticsearchDriver().connect(ConnectionConfig(
+            driver: .elasticsearch, name: "test", host: "127.0.0.1", port: server.port, tlsMode: .disable
+        ))
+        let session = GateTestSessions.dataSource(connection, isProduction: false, kind: .search)
+
+        await #expect(throws: MissingResults.self) {
+            try await within { try await DataSourceBackupService.backup(session: session, to: bundle, createdAt: "") }
+        }
+        #expect(!FileManager.default.fileExists(atPath: bundle.path))
     }
 
     /// A backup that fails leaves the bundle of the same name as it was, and

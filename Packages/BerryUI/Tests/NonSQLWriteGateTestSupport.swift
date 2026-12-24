@@ -143,7 +143,7 @@ enum GateTestSessions {
     static let connectionName = "orders-db"
 
     static func dataSource(
-        _ connection: GateTestDataSourceConnection, isProduction: Bool, kind: DataSourceKind = .document
+        _ connection: any DataSourceConnection, isProduction: Bool, kind: DataSourceKind = .document
     ) -> DataSourceSession {
         DataSourceSession(
             profileID: nil, isProduction: isProduction, connection: connection, kind: kind,

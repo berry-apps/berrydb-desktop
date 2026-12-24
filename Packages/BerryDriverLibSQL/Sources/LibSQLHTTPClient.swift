@@ -391,14 +391,7 @@ private final class PipelineSessionDelegate: NSObject, URLSessionDataDelegate, S
             return
         }
         if let error {
-            if let urlError = error as? URLError, urlError.code == .cancelled {
-                state.continuation.resume(throwing: DriverError.cancelled)
-            } else if (error as NSError).domain == NSURLErrorDomain,
-                      (error as NSError).code == NSURLErrorCancelled {
-                state.continuation.resume(throwing: DriverError.cancelled)
-            } else {
-                state.continuation.resume(throwing: DriverError.connectionFailed(error.localizedDescription))
-            }
+            state.continuation.resume(throwing: error)
             return
         }
         guard let response = state.response ?? task.response else {
@@ -418,8 +411,10 @@ private final class PipelineSessionDelegate: NSObject, URLSessionDataDelegate, S
 
 private struct InFlightTaskState: @unchecked Sendable {
     var isInvalidated = false
-    var tasksByID: [Int: URLSessionDataTask] = [:]
-    var userQueryTaskIDs: Set<Int> = []
+    /// By object: `taskIdentifier` repeats across URLSessions, and a request
+    /// sent again runs in a session of its own.
+    var tasksByID: [ObjectIdentifier: URLSessionDataTask] = [:]
+    var userQueryTaskIDs: Set<ObjectIdentifier> = []
 }
 
 private final class RequestCancellationBox: @unchecked Sendable {
@@ -542,6 +537,7 @@ final class LibSQLHTTPClient: Sendable {
         _ requests: [HranaStreamRequest],
         baton: String?,
         stickyBaseURL: URL?,
+        effect: HTTPRequestEffect,
         timeoutOverride: TimeInterval? = nil,
         isUserQuery: Bool = false,
         ignoreTaskCancellation: Bool = false
@@ -564,11 +560,21 @@ final class LibSQLHTTPClient: Sendable {
         let payload = HranaPipelineRequest(baton: baton, requests: requests)
         urlRequest.httpBody = try JSONEncoder().encode(payload)
 
-        let (data, response) = try await performDataRequest(
-            urlRequest,
-            isUserQuery: isUserQuery,
-            ignoreTaskCancellation: ignoreTaskCancellation
-        )
+        let (data, response) = try await effect.send(urlRequest) { request, onNewConnection in
+            guard onNewConnection else {
+                return try await performDataRequest(
+                    request, in: session, delegate: delegate,
+                    isUserQuery: isUserQuery, ignoreTaskCancellation: ignoreTaskCancellation
+                )
+            }
+            let ownDelegate = PipelineSessionDelegate()
+            let ownSession = URLSession(configuration: session.configuration, delegate: ownDelegate, delegateQueue: nil)
+            defer { ownSession.finishTasksAndInvalidate() }
+            return try await performDataRequest(
+                request, in: ownSession, delegate: ownDelegate,
+                isUserQuery: isUserQuery, ignoreTaskCancellation: ignoreTaskCancellation
+            )
+        }
         guard let http = response as? HTTPURLResponse else {
             throw DriverError.connectionFailed("Invalid non-HTTP response from libSQL server")
         }
@@ -686,6 +692,8 @@ final class LibSQLHTTPClient: Sendable {
 
     private func performDataRequest(
         _ request: URLRequest,
+        in session: URLSession,
+        delegate: PipelineSessionDelegate,
         isUserQuery: Bool,
         ignoreTaskCancellation: Bool
     ) async throws -> (Data, URLResponse) {
@@ -693,6 +701,8 @@ final class LibSQLHTTPClient: Sendable {
         if ignoreTaskCancellation {
             return try await startDataTask(
                 request,
+                in: session,
+                delegate: delegate,
                 isUserQuery: isUserQuery,
                 ignoreTaskCancellation: true,
                 cancellationBox: cancellationBox
@@ -701,6 +711,8 @@ final class LibSQLHTTPClient: Sendable {
         return try await withTaskCancellationHandler {
             try await startDataTask(
                 request,
+                in: session,
+                delegate: delegate,
                 isUserQuery: isUserQuery,
                 ignoreTaskCancellation: false,
                 cancellationBox: cancellationBox
@@ -712,15 +724,17 @@ final class LibSQLHTTPClient: Sendable {
 
     private func startDataTask(
         _ request: URLRequest,
+        in session: URLSession,
+        delegate: PipelineSessionDelegate,
         isUserQuery: Bool,
         ignoreTaskCancellation: Bool,
         cancellationBox: RequestCancellationBox
     ) async throws -> (Data, URLResponse) {
         try await withCheckedThrowingContinuation { continuation in
-            let registeredTask: (task: URLSessionDataTask, id: Int)? = taskState.withLock { state in
+            let registeredTask: (task: URLSessionDataTask, id: ObjectIdentifier)? = taskState.withLock { state in
                 guard !state.isInvalidated else { return nil }
                 let task = session.dataTask(with: request)
-                let taskID = task.taskIdentifier
+                let taskID = ObjectIdentifier(task)
                 state.tasksByID[taskID] = task
                 if isUserQuery {
                     state.userQueryTaskIDs.insert(taskID)
@@ -734,7 +748,7 @@ final class LibSQLHTTPClient: Sendable {
 
             cancellationBox.set(task)
             delegate.register(
-                taskID: taskID,
+                taskID: task.taskIdentifier,
                 maxBytes: maxResponseBytes,
                 continuation: continuation,
                 onComplete: { [weak self] in
