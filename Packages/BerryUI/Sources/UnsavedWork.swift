@@ -11,9 +11,11 @@ struct UnsavedWork {
         case disconnecting
         case connecting
         case reconnecting
-        /// Reading the rows of a table again, or running a text again, whose
-        /// results then go. The tabs stay.
+        /// Reading the rows of a table again. The tab stays.
         case rereading
+        /// Running a text again, or its plan, in place of the results shown.
+        /// The tab stays, and its text.
+        case replacingResults
         /// The name of the connection.
         case deletingConnection(String)
         case quitting
@@ -27,7 +29,7 @@ struct UnsavedWork {
         var keepsStoredText: Bool {
             switch self {
             case .closingTabs, .deletingConnection, .resetting: false
-            case .closingWindow, .disconnecting, .connecting, .reconnecting, .rereading, .quitting: true
+            case .closingWindow, .disconnecting, .connecting, .reconnecting, .rereading, .replacingResults, .quitting: true
             }
         }
 
@@ -46,7 +48,7 @@ struct UnsavedWork {
         /// without ending it, and the one of a dead connection is gone.
         var endsTransaction: Bool {
             switch self {
-            case .closingTabs, .reconnecting, .rereading: false
+            case .closingTabs, .reconnecting, .rereading, .replacingResults: false
             case .closingWindow, .disconnecting, .connecting, .deletingConnection, .quitting, .resetting: true
             }
         }
@@ -122,7 +124,7 @@ extension WorkspaceViewModel {
         case .editor(let document):
             let rows = document.results.reduce(0) { $0 + $1.editing.pendingCount }
             let changes = Self.rowChanges(rows, in: tab.title)
-            if case .rereading = step { return changes }
+            if case .replacingResults = step { return changes }
             let losesText = document.isDirty && !(step.keepsStoredText && comesBack(document))
             return changes + (losesText ? [.text(of: tab.title)] : [])
         case .alterTable(let draft):
@@ -211,7 +213,8 @@ extension WorkspaceViewModel {
     /// reads the rows it touched itself.
     func confirmingReread(of tab: WorkspaceTab, then read: @escaping @MainActor () -> Void) {
         if case .table(let state) = tab, state.isApplying { return }
-        confirmingUnsavedWork(in: [tab], before: .rereading, then: read)
+        let step: UnsavedWork.Step = if case .editor = tab { .replacingResults } else { .rereading }
+        confirmingUnsavedWork(in: [tab], before: step, then: read)
     }
 
     private var editableGrids: [any EditableGrid] {
@@ -350,6 +353,7 @@ enum UnsavedWorkAlert {
         case .connecting: String(localized: "Connect without saving?", bundle: bundle)
         case .reconnecting: String(localized: "Reconnect without saving?", bundle: bundle)
         case .rereading: String(localized: "Reload the rows without saving?", bundle: bundle)
+        case .replacingResults: String(localized: "Replace the results without saving?", bundle: bundle)
         case .deletingConnection(let name): String(localized: "Delete the connection “\(name)”?", bundle: bundle)
         case .quitting: String(localized: "Quit BerryDB without saving?", bundle: bundle)
         case .resetting: String(localized: "Delete all local data and quit?", bundle: bundle)

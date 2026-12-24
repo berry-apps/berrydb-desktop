@@ -1226,6 +1226,7 @@
 "Connect without saving?" = "Connect without saving?";
 "Reconnect without saving?" = "Reconnect without saving?";
 "Reload the rows without saving?" = "Reload the rows without saving?";
+"Replace the results without saving?" = "Replace the results without saving?";
 "Delete the connection “%@”?" = "Delete the connection “%@”?";
 "Its settings, saved passwords and saved queries go with it. The database itself is not changed." = "Its settings, saved passwords and saved queries go with it. The database itself is not changed.";
 "Quit BerryDB without saving?" = "Quit BerryDB without saving?";

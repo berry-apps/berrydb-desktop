@@ -509,6 +509,8 @@ struct UnsavedWorkQuestionTests {
             workspace.runFocusedEditor()
             #expect(asked.works.map(\.items) == [[.rowChanges(count: 1, in: document.title)]])
             #expect(document.results.first?.id == result.id)
+            let alert = UnsavedWorkAlert.make(for: asked.works[0], bundle: try ExternalToolFixture.english())
+            #expect(alert.messageText == "Replace the results without saving?")
         }
     }
 
@@ -925,8 +927,8 @@ struct UnsavedWorkQuestionTests {
             return try #require(Bundle(path: path))
         }
         let steps: [UnsavedWork.Step] = [
-            .closingTabs, .closingWindow, .disconnecting, .connecting, .reconnecting, .rereading, .deletingConnection("x"),
-            .quitting, .resetting,
+            .closingTabs, .closingWindow, .disconnecting, .connecting, .reconnecting, .rereading, .replacingResults,
+            .deletingConnection("x"), .quitting, .resetting,
         ]
         for step in steps {
             let titles = bundles.map { UnsavedWorkAlert.make(for: UnsavedWork(step: step, items: [.newTable]), bundle: $0).messageText }
