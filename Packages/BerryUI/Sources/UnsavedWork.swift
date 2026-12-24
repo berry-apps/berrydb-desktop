@@ -134,8 +134,6 @@ extension WorkspaceViewModel {
         case .tool(.newTable):
             return newTableDraft?.hasEdits == true ? [.newTable] : []
         case .tool(.importCSV):
-            // One without the user's transaction outlives the window.
-            if case .closingWindow = step { return [] }
             guard let csvImport, csvImport.isRunning, let url = csvImport.url else { return [] }
             return [.runningImport(of: url.lastPathComponent)]
         case .collection(let state):

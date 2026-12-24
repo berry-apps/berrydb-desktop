@@ -712,10 +712,10 @@ struct UnsavedWorkQuestionTests {
         }
     }
 
-    /// Closing its tab is asked about and ends the import. A closed window
-    /// lets it finish.
+    /// Closing its tab or the window is asked about and ends the import. The
+    /// app quits with its last window, so no import can outlive that one.
     @Test(arguments: [true, false])
-    func aRunningImportEndsWithItsTabAndNotWithTheWindow(closesTab: Bool) async throws {
+    func aRunningImportEndsWithItsTabAndWithTheWindow(closesTab: Bool) async throws {
         try await UnsavedWorkFixture.with { fixture in
             let workspace = fixture.workspace
             let shop = try await fixture.profile("shop")
@@ -749,14 +749,15 @@ struct UnsavedWorkQuestionTests {
                 #expect(workspace.csvImport == nil)
                 try await until { await !model.isRunning }
             } else {
+                #expect(workspace.unsavedWork(before: .closingWindow).items == [.runningImport(of: "t.csv")])
                 workspace.closeWorkspace()
                 await workspace.closingGraphWork?.value
             }
             release.finish()
             try await holding.value
             try await until { await !model.isRunning }
-            #expect(model.outcome?.kind == (closesTab ? .cancelled : .done))
-            #expect(try await fixture.names(in: shop) == (closesTab ? [] : [.text("a")]))
+            #expect(model.outcome?.kind == .cancelled)
+            #expect(try await fixture.names(in: shop).isEmpty)
         }
     }
 

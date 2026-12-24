@@ -618,6 +618,9 @@ public final class WorkspaceViewModel {
         guard !isClosed else { return }
         isClosed = true
         saveEditorTexts()
+        // The app quits with its last window, which would end the import
+        // without a word.
+        csvImport?.stop()
         graphSession = nil
         statisticsRefresh?.cancel()
         statisticsRefresh = nil
