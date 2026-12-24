@@ -43,6 +43,7 @@ extension PostgresPlanTree {
             let known = certainties[id]
             var now = Certainty(runs: known.runs || found.runs, ends: known.ends || found.ends)
             if let measured = steps[id].measured { now.runs = measured.runs > 0 }
+            if !whateverIsEmpty { now.runs = true }
             guard now != known else { continue }
             certainties[id] = now
             for child in nodes[id].children {

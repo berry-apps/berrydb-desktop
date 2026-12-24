@@ -490,6 +490,10 @@ struct PostgresPlanReaderTests {
         #expect(try marks(step("Limit", [:], [join])) == [false, true])
         #expect(try marks(step("Merge Join", [:], [scan("a", outer), scan("b", inner)])) == [false, false])
         #expect(try marks(step("Sort", [:], [scan("a", outer)])) == [false])
+        // A subquery that adds up takes every row each time it runs.
+        let subquery: [String: Any] = ["Parent Relationship": "SubPlan", "Subplan Name": "SubPlan 1", "Strategy": "Plain"]
+        #expect(try marks(step("Result", ["Output": "(SubPlan 1)"], [step("Aggregate", subquery, [scan("a", outer)])])) == [true])
+        #expect(try marks(step("Result", ["Output": "(SubPlan 1)"], [step("Result", subquery, [scan("a", outer)])])) == [false])
     }
 
     @Test func otherStepsLeaveOutWhatIsNotNeeded() throws {
