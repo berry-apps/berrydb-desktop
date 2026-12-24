@@ -598,6 +598,15 @@ struct DiagramTabTests {
         let opening = DiagramViewport.opening(large, in: window)
         #expect(large.model.tables.first { $0.id == large.start }?.ref.name.hasSuffix("_account") == true)
         #expect(opening == DiagramViewport(zoom: 0.75, center: CGPoint(x: start.midX, y: start.midY)))
+
+        // All of it would be too small to see, so it fits one way.
+        let scroll = DiagramScrollView()
+        scroll.frame = CGRect(origin: .zero, size: window)
+        scroll.show(large, restoring: nil)
+        scroll.zoomToFit()
+        let visible = scroll.contentView.bounds
+        #expect(scroll.magnification > 0.15)
+        #expect(visible.minX <= 0 && visible.maxX >= large.scene.size.width && visible.minY <= 0 && visible.maxY < large.scene.size.height)
     }
 
     @Test func nothingOpensForAnEngineWithoutForeignKeys() throws {

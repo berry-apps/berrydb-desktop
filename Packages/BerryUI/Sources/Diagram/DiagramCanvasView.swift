@@ -156,7 +156,7 @@ final class DiagramScrollView: NSScrollView {
         guard let drawing = canvas.drawing, bounds.width > 0, bounds.height > 0 else { return }
         switch aim {
         case .opening: place(.opening(drawing, in: bounds.size))
-        case .all: place(.fitting(drawing.scene.size, in: bounds.size))
+        case .all: place(.overview(of: drawing.scene.size, in: bounds.size))
         case .chosen(let viewport): place(viewport)
         }
     }

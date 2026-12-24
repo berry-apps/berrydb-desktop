@@ -163,6 +163,19 @@ struct DiagramViewport: Equatable {
         )
     }
 
+    /// All of the scene for a person who asks for it. Where that would be too
+    /// small to be seen, all of its width or height from the beginning, so it
+    /// is scrolled in one direction.
+    static func overview(of scene: CGSize, in window: CGSize) -> DiagramViewport {
+        let whole = fitting(scene, in: window)
+        guard whole.zoom <= zooms.lowerBound else { return whole }
+        let wide = fitting(CGSize(width: scene.width, height: 0), in: window).zoom
+        let tall = fitting(CGSize(width: 0, height: scene.height), in: window).zoom
+        return wide >= tall
+            ? DiagramViewport(zoom: wide, center: CGPoint(x: scene.width / 2, y: 0))
+            : DiagramViewport(zoom: tall, center: CGPoint(x: 0, y: scene.height / 2))
+    }
+
     /// What a diagram opens with: all of it, unless its text would be too
     /// small to read. Then the table to start from is in the middle, or at
     /// the top when it is taller than the window. Of a schema, all tables with

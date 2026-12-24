@@ -199,12 +199,12 @@ struct DiagramPictures {
             try await finish(state)
             try await write(state, "schema-sample", size: large)
         }
-        for count in [30, 200, 2_000] {
+        for count in [30, 60, 120, 200, 2_000] {
             let state = open(Server.large(tables: count))
             try await finish(state)
             try await write(state, "schema-\(count)", size: large)
-            guard count == 200 else { continue }
-            try await write(state, "schema-200-end", size: large, looks: [.light]) { try #require(Self.scrollView(in: $0)).zoomToFit() }
+            guard count < 2_000 else { continue }
+            try await write(state, "schema-\(count)-fit", size: large, looks: [.light]) { try #require(Self.scrollView(in: $0)).zoomToFit() }
         }
         for (name, server) in [("no-keys", Server(tables: Server.shopTables, keys: [])), ("empty", Server(tables: [], keys: []))] {
             let state = open(server)
@@ -219,6 +219,16 @@ struct DiagramPictures {
         try await finish(state)
         try await write(state, "schema-stopped", size: large, looks: [.light])
         slow.answer()
+
+        let portions = Server.large(tables: 120)
+        portions.ignore([.details])
+        let second = open(portions)
+        await portions.waitUntilIgnoring()
+        portions.answerWaiting()
+        await portions.waitUntilIgnoring()
+        try await write(second, "schema-portion", size: large) { _ in try await Task.sleep(for: .milliseconds(1_300)) }
+        second.loader.stop()
+        portions.answer()
     }
 
     /// Before and after tables were added and taken off.
