@@ -1,4 +1,5 @@
 import BerryCore
+import BerryDriverKit
 import Foundation
 
 /// What is open in the results pane of an editor. It belongs to the document,
@@ -87,16 +88,18 @@ extension EditorDocument {
         return resultSets.first.map { .result($0.result.id) } ?? .message
     }
 
+    func count(of state: ResultBuffer.State) -> Int { results.count(where: { $0.buffer.state == state }) }
+
     /// Which statement of a script failed, and how many were left out after
-    /// it. Nil for a single statement.
-    var failureNote: String? {
+    /// it. Empty for a single statement.
+    func failureNotes(driver: DriverID?) -> [String] {
         let total = results.count + notRunCount
-        guard total > 1, let index = results.firstIndex(where: { $0.failure != nil }) else { return nil }
-        let place = L("Statement \(index + 1) of \(total)") + ": " + results[index].label
+        guard total > 1, let index = results.firstIndex(where: { $0.failure != nil }) else { return [] }
+        let place = L("Statement \(index + 1) of \(total)") + ": " + results[index].label(driver: driver)
         switch notRunCount {
-        case 0: return place
-        case 1: return place + "\n" + L("1 statement was not run.")
-        default: return place + "\n" + L("\(notRunCount) statements were not run.")
+        case 0: return [place]
+        case 1: return [place, L("1 statement was not run.")]
+        default: return [place, L("\(notRunCount) statements were not run.")]
         }
     }
 }

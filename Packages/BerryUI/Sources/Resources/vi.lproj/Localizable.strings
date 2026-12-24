@@ -777,7 +777,7 @@
 "Show the error" = "Xem lỗi";
 "1 statement was not run." = "1 câu lệnh chưa chạy.";
 "%lld statements were not run." = "%lld câu lệnh chưa chạy.";
-"Only the first %lld characters are shown. Copying takes the whole message." = "Chỉ hiện %lld ký tự đầu. Khi sao chép sẽ có đủ nội dung.";
+"The first %lld of %lld characters are shown. Copying takes the whole message." = "Chỉ hiện %lld ký tự đầu trong tổng số %lld. Khi sao chép sẽ có đủ nội dung.";
 
 /* Working block action status + detail */
 "Running" = "Đang chạy";
@@ -1467,7 +1467,6 @@
 "That does not mean the statement does little: it can still write or delete rows." = "Điều đó không có nghĩa là câu lệnh làm ít việc: nó vẫn có thể ghi hoặc xoá dòng.";
 "Waiting for the plan… %@" = "Đang chờ kế hoạch… %@";
 "Stopped before the plan was ready." = "Đã dừng trước khi có kế hoạch.";
-"No plan" = "Không có kế hoạch";
 "Original" = "Bản gốc";
 "Show the plan as" = "Xem kế hoạch dưới dạng";
 "Requested at %@" = "Yêu cầu lúc %@";

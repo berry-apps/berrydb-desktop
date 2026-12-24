@@ -31,7 +31,6 @@ struct EditorDocumentTests {
         #expect(document.results[1].sql == "SELECT 2")
         #expect(document.results[1].buffer.columns.map(\.name) == ["c"])
         #expect(document.results[1].buffer.rows == [[.text("y")]])
-        #expect(document.selectedResultID == document.results.last?.id)
     }
 
     @Test func loadSnapshotResultsIsANoOpForAnEmptyList() {
@@ -273,7 +272,7 @@ struct EditorDocumentShowplanTests {
         let document = EditorDocument(title: "Plan", text: sql)
         document.explain(on: session, presenter: nil)
         while document.isRunning { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(document.selectedResultID == document.results.first?.id)
+        #expect(document.results.count == 1)
         return try #require(document.results.first)
     }
 
@@ -326,7 +325,7 @@ struct EditorDocumentShowplanTests {
         #expect(result.buffer.state == .complete)
         #expect(connection.batches == ["SET SHOWPLAN_XML ON", "DELETE FROM orders", "SET SHOWPLAN_XML OFF"])
         // The run log must not read as if the DELETE had run.
-        #expect(result.label == "EXPLAIN DELETE FROM orders")
+        #expect(result.label(driver: .sqlserver) == "EXPLAIN DELETE FROM orders")
     }
 
     @Test func aRefusalIsShownAsTheResult() async throws {

@@ -43,13 +43,15 @@ public struct EditorResult: Identifiable {
     /// that ran here and finished has a measured time to keep.
     var offersSaveForReplay: Bool { origin == .run && buffer.stats != nil }
 
-    /// Short label for the result tab and the run log. A plan is always
-    /// named as one, also where the text that was sent is the statement
-    /// itself, which would read as if it had run.
-    public var label: String {
-        let isUnmarkedPlan = origin == .plan && !sql.lowercased().hasPrefix("explain")
-        let flat = ((isUnmarkedPlan ? "EXPLAIN " : "") + sql).replacingOccurrences(of: "\n", with: " ")
-        return flat.count > 32 ? String(flat.prefix(32)) + "…" : flat
+    /// The start of the statement on one line, for the run log and the error
+    /// panel, without the comments before it, which can be the same for many
+    /// statements. A plan is always named as one, also where the text that
+    /// was sent is the statement itself, which would read as if it had run.
+    func label(driver: DriverID?) -> String {
+        let start = String(sql.prefix(2_000))
+        let first = SQLLexer.lex(start, driver: driver).statements.first?.tokens.first?.range.lowerBound
+        let line = start[(first ?? start.startIndex)...].split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return origin == .plan && !line.lowercased().hasPrefix("explain") ? "EXPLAIN " + line : line
     }
 
     /// Same rule as `TableTabState.canLoadMore`.
@@ -76,7 +78,6 @@ public final class EditorDocument: Identifiable {
     public var title: String
     public var text: String = ""
     public private(set) var results: [EditorResult] = []
-    public var selectedResultID: EditorResult.ID?
     public private(set) var isRunning = false
     /// How many statements the last run left out, after a failure or a stop.
     private(set) var notRunCount = 0
@@ -315,7 +316,6 @@ public final class EditorDocument: Identifiable {
             sql: sql, buffer: buffer, origin: .plan, sessionID: session.id, rowLimit: nil, plan: plan
         )
         results.append(result)
-        selectedResultID = result.id
         if plan != nil {
             // Explain was pressed to see the plan, whatever was open before.
             pane.open(nil)
@@ -365,12 +365,13 @@ public final class EditorDocument: Identifiable {
             sql: refusedLine(of: refusal), buffer: buffer, origin: origin, sessionID: session.id, rowLimit: nil
         )
         results.append(result)
-        selectedResultID = result.id
         buffer.consume(AsyncThrowingStream { $0.finish(throwing: refusal) })
-        isRunning = false
         Task {
             await buffer.waitUntilFinished()
             openFailure(of: result)
+            // Only now, or a run that starts first would have its pane opened
+            // for this reason.
+            isRunning = false
         }
     }
 
@@ -379,8 +380,11 @@ public final class EditorDocument: Identifiable {
     private func openFailure(of result: EditorResult) {
         guard let failure = result.failure else { return }
         pane.open(.error(result.id))
-        NSAccessibility.announce(L("Error") + ": " + failure.prefix(200))
+        NSAccessibility.announce(announcement(of: failure))
     }
+
+    /// Names the tab, which need not be the one in front.
+    func announcement(of failure: String) -> String { "\(L("Error")), \(title): \(failure.prefix(200))" }
 
     private func refusedLine(of refusal: any Error) -> String {
         let lines = text.components(separatedBy: "\n")
@@ -425,7 +429,6 @@ public final class EditorDocument: Identifiable {
         for result in results { result.buffer.cancel() }
         results = []
         notRunCount = 0
-        selectedResultID = nil
     }
 
     private func runStatements(
@@ -463,15 +466,11 @@ public final class EditorDocument: Identifiable {
                     sessionID: session.id, rowLimit: autoLimit
                 )
                 self.results.append(result)
-                if self.selectedResultID == nil {
-                    self.selectedResultID = result.id
-                }
                 buffer.consume(QueryService.execute(
                     statement, on: session, autoLimit: autoLimit,
                     authorization: authorization
                 ))
                 await buffer.waitUntilFinished()
-                self.selectedResultID = result.id
                 if result.failure != nil { break }
                 if PlanReader.isPlan(buffer.columns, buffer.rows, of: statement, driver: session.config.driver),
                    let index = self.results.firstIndex(where: { $0.id == result.id }) {
@@ -523,7 +522,6 @@ public final class EditorDocument: Identifiable {
             )
         }
         results = newResults
-        selectedResultID = newResults.last?.id
     }
 
     /// Internal (not private) so WorkspaceViewModel can reuse this exact

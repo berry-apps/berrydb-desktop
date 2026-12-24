@@ -98,7 +98,9 @@ struct FailedStatementTests {
         #expect(failed.failure?.contains("no such table: custmers") == true)
         #expect(document.shownTab == .error(failed.id))
         #expect(document.resultSets.isEmpty)
-        #expect(document.failureNote == nil)
+        #expect(document.failureNotes(driver: .sqlite).isEmpty)
+        // It can stand behind another tab.
+        #expect(document.announcement(of: String(repeating: "x", count: 900)) == "Error, One: " + String(repeating: "x", count: 200))
     }
 
     /// The results before it stay, and what is open afterwards is up to the
@@ -110,7 +112,7 @@ struct FailedStatementTests {
         #expect(document.shownTab == document.failedResult.map { .error($0.id) })
         #expect(document.resultSets.map(\.result.sql) == ["SELECT 1"])
         #expect(document.notRunCount == 1)
-        #expect(document.failureNote == "Statement 2 of 3: SELCT 2\n1 statement was not run.")
+        #expect(document.failureNotes(driver: .sqlite) == ["Statement 2 of 3: SELCT 2", "1 statement was not run."])
 
         let first = ResultTabKey.result(try #require(document.resultSets.first?.result.id))
         for chosen in [.message, .summary, first] {
@@ -126,6 +128,25 @@ struct FailedStatementTests {
         #expect(document.failedResult == nil)
         #expect(document.notRunCount == 0)
         #expect(document.shownTab == document.resultSets.first.map { .result($0.result.id) })
+    }
+
+    /// By its own words, however long, and not by a comment above it.
+    @Test func theNoteNamesTheStatement() async throws {
+        let document = EditorDocument(title: "Commented")
+        await run("SELECT 1;\n/* names */ -- of all\nSELCT first_name,\n  last_name FROM customers ORDER BY 1", in: document, on: try await sqlite())
+        #expect(document.failureNotes(driver: .sqlite) == [
+            "Statement 2 of 2: SELCT first_name, last_name FROM customers ORDER BY 1",
+        ])
+    }
+
+    @Test func aMessageOfMegabytesIsCutAndSaysSo() {
+        let limit = QueryErrorView.shownLimit
+        let whole = String(repeating: "é", count: limit)
+        #expect(QueryErrorView.shown(of: whole).text == whole)
+        #expect(QueryErrorView.shown(of: whole).cut == nil)
+        let cut = QueryErrorView.shown(of: whole + "é")
+        #expect(cut.text == whole + "…")
+        #expect(cut.cut == L("The first \(limit) of \(limit + 1) characters are shown. Copying takes the whole message."))
     }
 
     /// With and without rows before the row that cannot be computed.
@@ -159,6 +180,8 @@ struct FailedStatementTests {
         #expect(document.shownTab == .summary)
         #expect(document.pane.isCollapsed)
         #expect(document.notRunCount == 2)
+        #expect(document.count(of: .cancelled) == 1)
+        #expect(document.count(of: .complete) == 0)
     }
 
     /// In both ways the menu runs a text, with and without Auto-commit.
@@ -181,9 +204,9 @@ struct FailedStatementTests {
             .appendingPathComponent("Sources/Resources/\(language).lproj/Localizable.strings")
         let strings = try #require(NSDictionary(contentsOf: file) as? [String: String])
         for key in [
-            "Error", "Show the error", "Not run", "Statement %lld of %lld", "1 statement was not run.",
+            "Error", "Show the error", "Not run", "Stopped", "Results", "Copy", "Statement %lld of %lld", "1 statement was not run.",
             "%lld statements were not run.",
-            "Only the first %lld characters are shown. Copying takes the whole message.",
+            "The first %lld of %lld characters are shown. Copying takes the whole message.",
         ] {
             #expect(strings[key] != nil, "\(key)")
         }
@@ -216,12 +239,28 @@ struct FailedStatementTests {
         // The smallest pane.
         try await picture("small", document, on: session, height: 240)
 
-        await run("SELECT 1 AS id; SELECT * FROM custmers; SELECT 3; SELECT 4", in: document, on: session)
+        await run("""
+            SELECT 1 AS id;
+            -- Everybody who bought something this year
+            SELECT first_name, last_name, email FROM custmers WHERE last_order >= '2026-01-01' ORDER BY last_name, first_name LIMIT 50;
+            SELECT 3; SELECT 4
+            """, in: document, on: session)
         try await picture("script", document, on: session, looks: ViewSnapshot.Look.allCases)
         document.pane.selected = .message
         try await picture("script-message", document, on: session, looks: ViewSnapshot.Look.allCases)
         document.pane.selected = .summary
         try await picture("script-summary", document, on: session)
+
+        let stuck = HeldStatement()
+        let held = self.session(on: RecordedConnection(matching: .contains, hold: stuck.hold))
+        document.text = "SELECT 1; SELECT 2; SELECT 3"
+        document.run(.all, on: held)
+        await wait { await !document.results.isEmpty }
+        document.cancel(session: held)
+        stuck.release()
+        await wait { await !document.isRunning }
+        document.pane.selected = .summary
+        try await picture("stopped-summary", document, on: session)
 
         await run(String(repeating: "SELECT 1; ", count: 200) + "SELCT 2; SELECT 3", in: document, on: session)
         try await picture("after-200-results", document, on: session)

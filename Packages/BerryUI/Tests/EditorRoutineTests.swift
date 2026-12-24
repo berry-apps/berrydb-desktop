@@ -46,8 +46,6 @@ struct EditorRoutineTests {
         document.autoLimit = nil
         document.run(mode, on: session, presenter: Approving())
         try await until { await !document.isRunning }
-        // The reason of a refused run arrives after the run has ended.
-        for result in document.results { await result.buffer.waitUntilFinished() }
         return (connection.statements, document)
     }
 
@@ -231,8 +229,9 @@ struct EditorRoutineTests {
         // The whole reason is shown, and nothing says how many statements the
         // text has.
         let refused = try #require(document.results.first?.id)
-        try await until { await document.shownTab == .error(refused) }
-        #expect(document.failureNote == nil)
+        // Open once the run is over, so that it cannot open over the next one.
+        #expect(document.shownTab == .error(refused))
+        #expect(document.failureNotes(driver: .mysql).isEmpty)
     }
 
     /// Statements sent as one text are each part of what is approved.

@@ -525,11 +525,16 @@ struct EditorTabView: View {
             summaryView
         case .error:
             if let failed = document.failedResult, let message = failed.failure {
-                if failed.plan != nil {
-                    resultBody(failed)
-                } else {
-                    QueryErrorView(message: message, note: document.failureNote)
+                // The tabs of a pane share this view, and neither the scroll
+                // position nor the copy tick belongs to the next failure.
+                Group {
+                    if failed.plan != nil {
+                        resultBody(failed)
+                    } else {
+                        QueryErrorView(message: message, notes: document.failureNotes(driver: session?.config.driver))
+                    }
                 }
+                .id(failed.id)
             }
         case .result(let id):
             if let result = document.results.first(where: { $0.id == id }) {
@@ -629,22 +634,20 @@ struct EditorTabView: View {
                     HStack(alignment: .top, spacing: 8) {
                         statusDot(result.buffer)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: "[\(index + 1)] \(result.label)")
+                            Text(verbatim: "[\(index + 1)] \(result.label(driver: session?.config.driver))")
                                 .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                            if let failure = result.failure {
-                                Button { document.pane.selected = .error(result.id) } label: {
-                                    Text(verbatim: failure).lineLimit(3).multilineTextAlignment(.leading)
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.red)
+                            let isFailure = result.failure != nil
+                            Text(messageLine(result))
                                 .font(.caption)
-                                .help(L("Show the error"))
-                            } else {
-                                Text(messageLine(result))
+                                .textSelection(.enabled)
+                                .foregroundStyle(isFailure ? .red : .primary)
+                                .lineLimit(isFailure ? 3 : nil)
+                            if isFailure {
+                                Button(L("Show the error")) { document.pane.selected = .error(result.id) }
+                                    .buttonStyle(.link)
                                     .font(.caption)
-                                    .textSelection(.enabled)
                             }
                         }
                     }
@@ -657,14 +660,14 @@ struct EditorTabView: View {
 
     /// Aggregate overview of the whole run ("Summary").
     private var summaryView: some View {
-        let total = document.results.count
-        let failed = document.failedResult == nil ? 0 : 1
+        let stopped = document.count(of: .cancelled)
         let rows = document.results.reduce(0) { $0 + $1.buffer.rowCount }
         return ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                summaryRow(L("Statements"), "\(total + document.notRunCount)")
-                summaryRow(L("Succeeded"), "\(total - failed)")
-                if failed > 0 { summaryRow(L("Failed"), "\(failed)") }
+                summaryRow(L("Statements"), "\(document.results.count + document.notRunCount)")
+                summaryRow(L("Succeeded"), "\(document.count(of: .complete))")
+                if document.failedResult != nil { summaryRow(L("Failed"), "1") }
+                if stopped > 0 { summaryRow(L("Stopped"), "\(stopped)") }
                 if document.notRunCount > 0 { summaryRow(L("Not run"), "\(document.notRunCount)") }
                 summaryRow(L("Result sets"), "\(document.resultSets.count)")
                 summaryRow(L("Rows returned"), "\(rows)")

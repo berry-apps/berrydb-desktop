@@ -777,7 +777,7 @@
 "Show the error" = "Show the error";
 "1 statement was not run." = "1 statement was not run.";
 "%lld statements were not run." = "%lld statements were not run.";
-"Only the first %lld characters are shown. Copying takes the whole message." = "Only the first %lld characters are shown. Copying takes the whole message.";
+"The first %lld of %lld characters are shown. Copying takes the whole message." = "The first %lld of %lld characters are shown. Copying takes the whole message.";
 
 /* Working block action status + detail */
 "Running" = "Running";
@@ -1467,7 +1467,6 @@
 "That does not mean the statement does little: it can still write or delete rows." = "That does not mean the statement does little: it can still write or delete rows.";
 "Waiting for the plan… %@" = "Waiting for the plan… %@";
 "Stopped before the plan was ready." = "Stopped before the plan was ready.";
-"No plan" = "No plan";
 "Original" = "Original";
 "Show the plan as" = "Show the plan as";
 "Requested at %@" = "Requested at %@";
