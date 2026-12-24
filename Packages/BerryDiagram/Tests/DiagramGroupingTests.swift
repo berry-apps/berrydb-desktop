@@ -104,6 +104,37 @@ struct DiagramGroupingTests {
         #expect(Self.names(grouping) == ["orders_0 – 150", "orders_151 – 299"])
     }
 
+    /// `tbl_cust_*` has a card of its own, in the middle of the first part.
+    @Test func aRangeOfNamesHoldsForAllBetweenItsEnds() throws {
+        let letters = (97...122).map { String(UnicodeScalar(UInt8($0))) }
+        let names = letters.prefix(10).flatMap { first in letters.prefix(25).map { "tbl_" + first + $0 } }
+        let grouping = try Self.grouping(names + ["a", "b", "c"].map { "tbl_cust_" + $0 })
+        #expect(Self.names(grouping).contains("tbl_cust_*"))
+        let ranges = grouping.groups.filter { $0.name?.contains(" – ") == true }
+        #expect(!ranges.isEmpty)
+        for range in ranges {
+            let tables = range.tables.map(\.name)
+            let between = (names + ["tbl_cust_a"]).filter { $0 >= tables[0] && $0 <= tables[tables.count - 1] }.sorted()
+            #expect(tables == between, "\(range.name ?? "")")
+        }
+    }
+
+    /// The names of groups are the ids of their cards.
+    @Test func twoSpellingsOfOneLetterAreTwoNames() throws {
+        let grouping = try DiagramGrouping(
+            tables: ["caf\u{E9}", "cafe\u{301}"].flatMap { hub in [hub] + (0..<4).map { "\(hub.unicodeScalars.count)x\($0)y" } }.map { TableRef(name: $0) },
+            keys: ["caf\u{E9}", "cafe\u{301}"].flatMap { hub in (0..<4).map { index in
+                ForeignKeyConstraint(
+                    source: TableRef(name: "\(hub.unicodeScalars.count)x\(index)y"), target: TableRef(name: hub), ordinal: index,
+                    pairs: [.init(column: "a", referencedColumn: "id")], isEnforced: true, isValidated: true
+                )
+            } },
+            largest: 6, count: 60
+        )
+        let names = Self.names(grouping).compactMap(\.self)
+        #expect(Set(names).count == names.count)
+    }
+
     /// A name that promises one kind of table holds for nine of ten.
     @Test(arguments: [(1, "billing_*"), (3, "billing_*, …"), (9, "center, …")])
     func theNameOfAGroupHoldsForItsTables(others: Int, name: String) throws {

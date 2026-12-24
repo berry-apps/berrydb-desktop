@@ -91,6 +91,8 @@ public struct DiagramGrouping: Sendable, Equatable {
             if name.map(names.contains) ?? true, let most = byUse.first ?? group.first {
                 name = known[most].table.name + ", …"
                 if names.contains(name ?? ""), let database = known[most].table.database { name = database + "." + (name ?? "") }
+                // Two spellings of one letter are different tables, but equal.
+                if names.contains(name ?? "") { name = "\(name ?? "") \(index + 1)" }
             }
             names.formUnion(name.map { [$0] } ?? [])
             return Group(name: name, tables: tables, mostReferenced: mostReferenced)
@@ -247,9 +249,11 @@ private struct Names {
         isTelling(beginning.tables[0], beginning.length) ? beginning.text : nil
     }
 
-    /// `orders_000 – 127`, the first and the last of the tables of a part.
+    /// `orders_000 – 127`, the first and the last of the tables of a part. Nil
+    /// when a table between them is in another group.
     func part(_ beginning: Beginning) -> String? {
-        guard let first = beginning.tables.first, let last = beginning.tables.last, words[last].count > beginning.length,
+        guard let first = beginning.tables.first, let last = beginning.tables.last, last - first < beginning.tables.count,
+            words[first].count > beginning.length, words[last].count > beginning.length,
             parts.contains(where: { $0.isSuperset(of: beginning.tables) }) else { return nil }
         return names[first] + " – " + names[last][words[last][beginning.length].startIndex...]
     }
