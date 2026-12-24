@@ -79,12 +79,16 @@ struct PaneFocusTests {
             sendCommandR(to: workspace.menuActions)
         }
 
-        func sendCommandR(to menu: WorkspaceMenuActions) {
+        /// Whether a view of the window took the key, rather than the menu.
+        @discardableResult
+        func sendCommandR(to menu: WorkspaceMenuActions) -> Bool {
             guard let event = NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber, context: nil,
                 characters: "r", charactersIgnoringModifiers: "r", isARepeat: false, keyCode: 15
-            ) else { return }
-            if !window.performKeyEquivalent(with: event), menu.focusedTabIsQueryable { menu.runAll() }
+            ) else { return false }
+            if window.performKeyEquivalent(with: event) { return true }
+            if menu.focusedTabIsQueryable { menu.runAll() }
+            return false
         }
     }
 
@@ -276,10 +280,8 @@ struct PaneFocusTests {
             // The button that takes the keys may still be drawn as disabled:
             // the first reading has only just ended.
             let menu = desk.workspace.menuActions
-            try await wait("⌘R reads the diagram again") {
-                desk.sendCommandR(to: menu)
-                return diagram.isReading
-            }
+            try await wait("A button takes ⌘R") { desk.sendCommandR(to: menu) }
+            #expect(diagram.isReading)
             #expect(table.loadedFilter == nil)
             try await wait("The diagram was read again") { !diagram.isReading }
 
