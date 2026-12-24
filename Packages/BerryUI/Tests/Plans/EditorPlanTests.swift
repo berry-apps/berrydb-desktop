@@ -254,11 +254,13 @@ struct EditorPlanTests {
         #expect(connection.statements == [])
     }
 
-    /// A write is asked for in the table form, which has a row for a table.
+    /// The server has no plan in the document for most writes.
     @Test func mysqlAnswersWithADocumentOrATable() async throws {
         let scan = #"{"query_block": {"table": {"table_name": "customers", "access_type": "ALL", "rows_examined_per_scan": 40}}}"#
+        let empty = #"{"query_plan": {"operation": "<not executable by iterator executor>"}, "query_type": "update"}"#
         let connection = RecordedConnection(matching: .contains, replies: [
             .rows("EXPLAIN FORMAT=JSON SELECT", columns: ["EXPLAIN"], rows: [[.text(scan)]]),
+            .rows("EXPLAIN FORMAT=JSON UPDATE", columns: ["EXPLAIN"], rows: [[.text(empty)]]),
             .rows(
                 "EXPLAIN FORMAT=TRADITIONAL UPDATE", columns: ["id", "select_type", "table", "type", "key", "rows"],
                 rows: [[.int(1), .text("UPDATE"), .text("customers"), .text("range"), .text("PRIMARY"), .int(1)]]

@@ -1414,8 +1414,8 @@
 "This plan has a step BerryDB does not know: %@" = "This plan has a step BerryDB does not know: %@";
 "The table has about %@ rows, by the server's estimate." = "The table has about %@ rows, by the server's estimate.";
 "That is about %@ rows if it goes on to the end." = "That is about %@ rows if it goes on to the end.";
-"The server has the answer before the statement runs, so nothing is left to read." = "The server has the answer before the statement runs, so nothing is left to read.";
-"Has the answer before the statement runs" = "Has the answer before the statement runs";
+"The server read everything it needs while planning, so no table is left to read." = "The server read everything it needs while planning, so no table is left to read.";
+"Has its rows before the steps run" = "Has its rows before the steps run";
 "Collects the rows in a temporary table" = "Collects the rows in a temporary table";
 "Keeps the rows that match" = "Keeps the rows that match";
 "Counts the rows" = "Counts the rows";

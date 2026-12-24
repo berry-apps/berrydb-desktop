@@ -28,6 +28,8 @@ struct PlainSelect {
         var isEquality = false
         /// `<>`, which no index answers.
         var isInequality = false
+        /// Whether the column is compared with a bare number.
+        var hasNumber = false
         /// The source whose LEFT JOIN it belongs to.
         var optionalSource: Int?
 
@@ -50,16 +52,16 @@ struct PlainSelect {
 
 extension PlainSelect {
     /// What the statement compares with a constant by an operator that an
-    /// index answers, where a row has to meet all of it, the columns that an
-    /// index helps most first. Any SELECT with one WHERE of its own is read,
-    /// whatever else it has.
-    static func columnsForAnIndex(of statement: String, driver: DriverID) -> [Column] {
+    /// index answers, where a row has to meet all of it, what an index helps
+    /// most first. Any SELECT with one WHERE of its own is read, whatever else
+    /// it has.
+    static func conditionsForAnIndex(of statement: String, driver: DriverID) -> [Comparison] {
         guard let parser = PlainSelectParser(statement, driver: driver) else { return [] }
         let conditions = parser.conditionsOfWhere().filter { $0.other == nil && !$0.isInequality }
         // For a range SQLite can prefer to read the table in the order that is
         // asked for.
         let ranges = conditions.filter { !$0.isEquality && parser.givesOrder(by: $0.column) }
-        return (conditions.filter(\.isEquality) + ranges).map(\.column)
+        return conditions.filter(\.isEquality) + ranges
     }
 
     /// Whether every table is known and nothing in the conditions could turn
@@ -325,6 +327,13 @@ private struct PlainSelectParser {
     }
 
     private mutating func comparison() -> PlainSelect.Comparison? {
+        let start = position
+        guard var comparison = comparisonOfAColumn() else { return nil }
+        comparison.hasNumber = tokens[start..<position].contains { $0.kind == .number }
+        return comparison
+    }
+
+    private mutating func comparisonOfAColumn() -> PlainSelect.Comparison? {
         if let column = column() {
             if take("BETWEEN") {
                 guard constant(), take("AND"), constant() else { return nil }

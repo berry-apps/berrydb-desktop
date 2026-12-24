@@ -1414,8 +1414,8 @@
 "This plan has a step BerryDB does not know: %@" = "Kế hoạch này có một bước BerryDB không nhận ra: %@";
 "The table has about %@ rows, by the server's estimate." = "Theo ước tính của máy chủ, bảng có khoảng %@ dòng.";
 "That is about %@ rows if it goes on to the end." = "Nếu đọc đến hết thì khoảng %@ dòng.";
-"The server has the answer before the statement runs, so nothing is left to read." = "Máy chủ có kết quả từ trước khi chạy câu lệnh, nên không còn gì phải đọc.";
-"Has the answer before the statement runs" = "Có kết quả từ trước khi chạy câu lệnh";
+"The server read everything it needs while planning, so no table is left to read." = "Máy chủ đã đọc xong mọi thứ cần thiết khi lập kế hoạch, nên không còn bảng nào phải đọc.";
+"Has its rows before the steps run" = "Có sẵn các dòng trước khi các bước chạy";
 "Collects the rows in a temporary table" = "Gom các dòng vào bảng tạm";
 "Keeps the rows that match" = "Giữ các dòng thỏa điều kiện";
 "Counts the rows" = "Đếm số dòng";

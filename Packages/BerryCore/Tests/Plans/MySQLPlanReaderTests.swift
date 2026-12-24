@@ -67,6 +67,7 @@ struct MySQLPlanReaderTests {
         ("group", rowByRow("orders")),
         ("window", rowByRow("orders")),
         ("partitions-pruned", rowByRow("events")),
+        ("partition-named", rowByRow("events")),
         ("empty-table", rowByRow("empty_table")),
         ("key-missing", .settledBeforehand),
         ("largest", .settledBeforehand),
@@ -88,7 +89,8 @@ struct MySQLPlanReaderTests {
         ("derived-limit", rowByRow("orders", others: 1)),
         ("subquery-value", rowByRow("products", "orders")),
         ("common-table-read-twice", rowByRow("orders")),
-        ("update", along("PRIMARY", covers: false)),
+        ("update", rowByRow("orders")),
+        ("update-commented", rowByRow("orders")),
         ("update-key", finds("orders", .primaryKey)),
         ("delete", rowByRow("orders")),
         ("insert", .readsNoTable),
@@ -197,6 +199,57 @@ struct MySQLPlanReaderTests {
         #expect(subquery?.role == .expression(name: "") && subquery?.value("dependent") == "true")
     }
 
+    /// The plan does not tell how many rounds there are.
+    @Test(arguments: MySQLPlanFixture.servers)
+    func aRecursiveQueryReadsAgain(server: String) throws {
+        let (graph, summary) = try read("recursive-no-index", on: server)
+        let scan = try #require(graph.steps.last { $0.object?.name == "customers" })
+        #expect(scan.operation == .fullScan && scan.estimate?.runs == nil && summary.rowsToTheEnd == nil)
+    }
+
+    /// The first row of the table form is read once, about the others the
+    /// server says nothing.
+    @Test(arguments: MySQLPlanFixture.servers)
+    func aSubqueryOfAnUpdateIsReadAgain(server: String) throws {
+        let (graph, summary) = try read("update-subquery", on: server)
+        let scan = try #require(graph.steps.last)
+        #expect(scan.operation == .fullScan && scan.object?.name == "orders" && scan.estimate?.runs == nil)
+        #expect(summary.rowsToTheEnd == nil && summary.finding == Self.rowByRow("orders", others: 1))
+    }
+
+    @Test func anUpdateOfTwoTablesShowsTheJoin() throws {
+        for server in MySQLPlanFixture.servers {
+            let steps = try read("update-join", on: server).graph.steps
+            let join = try #require(steps.first { $0.operation == .nestedLoop })
+            #expect(steps.filter { $0.object?.kind == .table && $0.operation != .modify }.allSatisfy {
+                $0.depth > join.depth
+            })
+        }
+    }
+
+    /// MariaDB before 11 does not say how often.
+    @Test func aTableFurtherInWithoutTheNumberOfRuns() {
+        let text = """
+            {"query_block": {"nested_loop": [{"table": {"table_name": "c", "access_type": "ALL", "rows": 2000}}, \
+            {"table": {"table_name": "o", "access_type": "ALL", "rows": 900}}]}}
+            """
+        guard case .plan(let graph, _)? = document(text, of: "SELECT * FROM customers c JOIN orders o") else {
+            Issue.record("no plan")
+            return
+        }
+        #expect(graph.steps.map { $0.estimate?.runs } == [nil, 1, nil])
+    }
+
+    /// The order of the primary key is asked for here.
+    @Test func anUpdateAlongThePrimaryKey() {
+        let update = #"{"query_block": {"table": {"update": true, "table_name": "orders", "access_type": "index", "key": "PRIMARY"}}}"#
+        for (order, finding) in [("", Self.rowByRow("orders")), (" ORDER BY id LIMIT 5", Self.along("PRIMARY", covers: false))] {
+            #expect(MySQLPlanWorkload.finding(RawPlan(
+                format: .mysqlJSON, columns: [ColumnMeta(name: "EXPLAIN", declaredType: "")], rows: [[.text(update)]]
+            ), of: "UPDATE orders SET total = 0" + order) == finding)
+        }
+    }
+
     @Test func emptyingATableHasNoSteps() {
         let columns = ["id", "select_type", "table", "Extra"].map { ColumnMeta(name: $0, declaredType: "") }
         let row: [BerryValue] = [.int(1), .text("SIMPLE"), .null, .text("Deleting all rows")]
@@ -257,6 +310,18 @@ struct MySQLPlanReaderTests {
         #expect(summary.unmatched == ["o"])
     }
 
+    /// Which of the two is meant is not looked into.
+    @Test func namesThatDifferOnlyInCaseAreNotMatched() {
+        func meaning(of table: String) -> PlanNames.Meaning {
+            PlanNames(
+                statement: "SELECT * FROM \(table)",
+                objects: ["Orders", "orders", "stock"].map { SchemaObject(kind: .table, name: $0, database: "shop") },
+                driver: .mysql
+            ).meaning(of: table)
+        }
+        #expect(meaning(of: "orders") == .unmatched && meaning(of: "stock") == .table("stock"))
+    }
+
     /// What only MySQL writes behind the name of a table.
     @Test(arguments: [
         ("SELECT * FROM orders o USE INDEX (orders_customer_id) WHERE id = 1", false),
@@ -276,22 +341,24 @@ struct MySQLPlanReaderTests {
     }
 
     @Test func noIndexIsSuggestedOnALongText() {
-        let types = ["id": "int", "code": "varchar(20)", "body": "longtext", "data": "json"]
+        let types = ["id": "int", "amount": "int", "code": "varchar(20)", "body": "longtext", "data": "json"]
         let table = PlanSchema.Table(TableDetail(
             ref: TableRef(database: "shop", name: "orders"),
             columns: types.map { ColumnInfo(name: $0, declaredType: $1, isNullable: true, defaultValue: nil, isPrimaryKey: $0 == "id") },
             indexes: [], foreignKeys: []
         ), driver: .mysql)
-        func advice(_ column: String) -> String? {
+        func advice(_ column: String, _ value: String = "'x'") -> String? {
             let scan = #"{"query_block": {"table": {"table_name": "orders", "access_type": "ALL", "rows_examined_per_scan": 900}}}"#
             let raw = RawPlan(format: .mysqlJSON, columns: [ColumnMeta(name: "EXPLAIN", declaredType: "")], rows: [[.text(scan)]])
             guard case .plan(_, let summary)? = PlanReader.read(
-                raw, statement: "SELECT * FROM orders WHERE \(column) = 'x'", objects: MySQLPlanWorkload.objects,
+                raw, statement: "SELECT * FROM orders WHERE \(column) = \(value)", objects: MySQLPlanWorkload.objects,
                 schema: PlanSchema(tables: ["orders": table]), driver: .mysql
             ) else { return nil }
             return summary.advice?.column
         }
-        #expect(["id", "code", "body", "data"].map(advice) == [nil, "code", nil, nil])
+        #expect(["id", "code", "body", "data"].map { advice($0) } == [nil, "code", nil, nil])
+        // Compared as two numbers, for which the server does not use the index.
+        #expect(advice("code", "7") == nil && advice("amount", "7") == "amount")
     }
 
     // MARK: What is no plan

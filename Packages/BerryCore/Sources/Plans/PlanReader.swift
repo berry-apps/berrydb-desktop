@@ -10,6 +10,8 @@ public struct PlanSchema: Sendable {
         public var indexedFirst: Set<String>
         /// The columns that a plain index cannot be made on, in lower case.
         public var notIndexable: Set<String> = []
+        /// The columns whose index does not find a number, in lower case.
+        public var texts: Set<String> = []
 
         public init(columns: Set<String>, indexedFirst: Set<String> = []) {
             self.columns = columns
@@ -24,12 +26,17 @@ public struct PlanSchema: Sendable {
             if key.count == 1 { indexedFirst.insert(key[0].name.lowercased()) }
             // MySQL takes an index on such a column only with a length
             // (https://dev.mysql.com/doc/refman/8.4/en/column-indexes.html)
-            // and none on a JSON column.
+            // and none on a JSON column. It compares a text with a number as
+            // two numbers, for which the index of the text is of no use
+            // (https://dev.mysql.com/doc/refman/8.4/en/type-conversion.html).
             if driver == .mysql {
-                notIndexable = Set(detail.columns.filter { column in
-                    let type = column.declaredType.uppercased()
-                    return ["TEXT", "BLOB", "JSON"].contains { type.contains($0) }
-                }.map { $0.name.lowercased() })
+                func columns(of types: String...) -> Set<String> {
+                    Set(detail.columns.filter { column in
+                        types.contains { column.declaredType.uppercased().contains($0) }
+                    }.map { $0.name.lowercased() })
+                }
+                notIndexable = columns(of: "TEXT", "BLOB", "JSON")
+                texts = columns(of: "CHAR", "BINARY")
             }
         }
     }
@@ -118,7 +125,7 @@ public enum PlanReader {
         // Columns only matter where conditions can be read.
         guard names.viewsRead.isEmpty,
               PlainSelect(statement, driver: driver) != nil
-                || !PlainSelect.columnsForAnIndex(of: statement, driver: driver).isEmpty else { return schema }
+                || !PlainSelect.conditionsForAnIndex(of: statement, driver: driver).isEmpty else { return schema }
         for name in names.tablesNamed {
             guard !Task.isCancelled, let table = known[name.lowercased()] else { continue }
             let ref = TableRef(database: table.database, name: table.name, catalog: table.catalog)
@@ -158,6 +165,7 @@ public enum PlanReader {
             // A measured plan has times, which are not read, and says nothing
             // about them otherwise.
             guard columns.map(\.name) == ["EXPLAIN"], rows.first?.first?.displayString?.first == "{",
+                  !MySQLPlanReader.holdsNoPlan(RawPlan(format: .mysqlJSON, columns: columns, rows: rows)),
                   !PlanRouter.mayRunStatement(statement, driver: driver) else { return false }
         default: return false
         }

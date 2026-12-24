@@ -172,6 +172,13 @@ enum MySQLPlanWorkload {
                 """
         ),
         Statement(
+            name: "recursive-no-index",
+            sql: """
+                WITH RECURSIVE below AS (SELECT id FROM customers WHERE id = 1 UNION SELECT c.id FROM below JOIN \
+                customers c ON c.invited_by = below.id) SELECT * FROM below
+                """
+        ),
+        Statement(
             name: "union",
             sql: "SELECT id FROM orders WHERE product_id = 7 UNION SELECT id FROM orders WHERE customer_id = 5"
         ),
@@ -182,6 +189,7 @@ enum MySQLPlanWorkload {
         Statement(name: "except", sql: "SELECT id FROM customers EXCEPT SELECT product_id FROM orders"),
         Statement(name: "window", sql: "SELECT id, row_number() OVER (ORDER BY total) FROM orders"),
         Statement(name: "partitions-pruned", sql: "SELECT * FROM events WHERE month = 2"),
+        Statement(name: "partition-named", sql: "SELECT COUNT(*) FROM events PARTITION (p1)"),
         Statement(name: "partitions-none", sql: "SELECT * FROM events WHERE month = 40"),
         Statement(name: "empty-table", sql: "SELECT * FROM empty_table"),
         Statement(name: "or-two-indexes", sql: "SELECT * FROM orders WHERE customer_id = 5 OR id < 3000"),
@@ -195,6 +203,14 @@ enum MySQLPlanWorkload {
             name: "update-join",
             sql: "UPDATE orders o JOIN customers c ON c.id = o.customer_id SET o.total = 0 WHERE c.id < 100"
         ),
+        Statement(
+            name: "update-subquery",
+            sql: """
+                UPDATE customers c SET city = (SELECT max(o.status) FROM orders o WHERE o.product_id = c.id) WHERE \
+                c.id < 100
+                """
+        ),
+        Statement(name: "update-commented", sql: "-- old ones\nUPDATE orders SET status = 'done' WHERE product_id = 7"),
         Statement(name: "delete", sql: "DELETE FROM orders WHERE product_id = 7"),
         Statement(name: "insert", sql: "INSERT INTO small_table VALUES (41, 'x')"),
         Statement(name: "replace", sql: "REPLACE INTO products VALUES (1, 'x', 1)"),

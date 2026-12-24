@@ -41,10 +41,10 @@ struct PlanNames: Sendable {
     private(set) var temporaryNamesakes: Set<String> = []
 
     init(statement: String, objects: [SchemaObject], schema: PlanSchema = PlanSchema(), driver: DriverID) {
-        tables = Dictionary(
-            objects.filter { $0.kind == .table }.map { ($0.name.lowercased(), $0.name) },
-            uniquingKeysWith: { first, _ in first }
-        )
+        // MySQL can have `Orders` beside `orders`, and which one a plan means
+        // is not looked into.
+        tables = Dictionary(grouping: Set(objects.filter { $0.kind == .table }.map(\.name))) { $0.lowercased() }
+            .compactMapValues { $0.count == 1 ? $0[0] : nil }
         views = Set(objects.filter { $0.kind == .view }.map { $0.name.lowercased() })
         temporaryNames = schema.temporaryNames
         mainSchema = driver == .mysql ? objects.first?.database?.lowercased() : "main"

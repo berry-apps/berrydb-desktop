@@ -49,8 +49,14 @@ extension QueryService {
         guard steps.kind == .estimated || runner != nil else { throw PlanRequestRefused.wouldRunTheStatement }
         try PlanText.check(steps, driver: session.config.driver)
         guard steps.switchesSession else {
-            return try await plan(
+            let answer = try await plan(
                 steps, on: session, via: runner, authorization: authorization, isBackground: isBackground
+            )
+            guard let fallback = steps.fallback, MySQLPlanReader.holdsNoPlan(answer) else { return answer }
+            // An approval covers one text, so the gate looks at this one anew.
+            return try await capturePlan(
+                PlanSteps(plan: fallback, format: steps.format, kind: steps.kind), on: session, via: runner,
+                isBackground: isBackground
             )
         }
         guard runner == nil, let connection = session.connection as? any PlanCapturing else {

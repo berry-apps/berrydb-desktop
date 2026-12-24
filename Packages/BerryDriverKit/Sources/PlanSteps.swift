@@ -69,6 +69,9 @@ public struct PlanSteps: Sendable, Equatable {
     /// `plan` asks for a plan by itself.
     public var setup: [String]
     public var plan: String
+    /// Asked for instead when the server answers `plan` with a document that
+    /// holds no plan. Nil on an engine that does not do that.
+    public var fallback: String?
     /// Switch it back.
     public var cleanup: [String]
     public var format: PlanFormat
@@ -76,10 +79,12 @@ public struct PlanSteps: Sendable, Equatable {
     public var kind: PlanKind
 
     public init(
-        setup: [String] = [], plan: String, cleanup: [String] = [], format: PlanFormat, kind: PlanKind = .estimated
+        setup: [String] = [], plan: String, fallback: String? = nil, cleanup: [String] = [], format: PlanFormat,
+        kind: PlanKind = .estimated
     ) {
         self.setup = setup
         self.plan = plan
+        self.fallback = fallback
         self.cleanup = cleanup
         self.format = format
         self.kind = kind

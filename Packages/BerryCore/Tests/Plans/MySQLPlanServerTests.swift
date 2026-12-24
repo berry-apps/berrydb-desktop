@@ -54,8 +54,14 @@ struct MySQLPlanServerTests {
         let steps = try MySQLDialect().planSteps(
             for: PlanRequest(statement: statement, kind: .estimated, detail: .structured)
         )
-        var plan = RawPlan(format: steps.format, columns: [], rows: [])
-        for try await event in connection.execute(steps.plan) {
+        let answer = try await collect(connection.execute(steps.plan), format: steps.format)
+        guard let fallback = steps.fallback, MySQLPlanReader.holdsNoPlan(answer) else { return answer }
+        return try await collect(connection.execute(fallback), format: steps.format)
+    }
+
+    private func collect(_ events: AsyncThrowingStream<ResultEvent, any Error>, format: PlanFormat) async throws -> RawPlan {
+        var plan = RawPlan(format: format, columns: [], rows: [])
+        for try await event in events {
             if case .columns(let columns) = event { plan.columns = columns }
             if case .rows(let rows) = event { plan.rows += rows }
         }
@@ -122,12 +128,14 @@ struct MySQLPlanServerTests {
         // MariaDB has no `EXPLAIN ANALYZE`.
         for form in ["FORMAT=JSON"] + (isMariaDB == true ? [] : ["ANALYZE"]) {
             let started = ContinuousClock.now
-            do {
+            await #expect("\(form)") {
                 for try await _ in readOnly.executeReadOnly(
-                    "EXPLAIN \(form) SELECT * FROM (SELECT SLEEP(2)) AS d", timeout: .milliseconds(200)
+                    "EXPLAIN \(form) SELECT * FROM (SELECT SLEEP(10)) AS d", timeout: .milliseconds(200)
                 ) {}
-            } catch {}
-            #expect(ContinuousClock.now - started < .milliseconds(1_500), "\(form)")
+            } throws: { error in
+                if case .cancelled? = error as? DriverError { true } else { false }
+            }
+            #expect(ContinuousClock.now - started < .seconds(5), "\(form)")
         }
     }
 }

@@ -86,9 +86,9 @@ struct PlanStepText: Equatable {
         case .indexSeek: return search(step, text)
         case .virtualTable: return text("Reads what the virtual table gives")
         case .constant:
-            return step.nativeName == "Result"
+            return ["Result", "No tables used"].contains(step.nativeName)
                 ? text("Works out values without a table") : text("Takes values written in the statement")
-        case .settled: return text("Has the answer before the statement runs")
+        case .settled: return text("Has its rows before the steps run")
         case .sort:
             if step.nativeName.contains("DISTINCT") { return text("Removes duplicates") }
             return step.nativeName.hasSuffix(" GROUP BY") ? text("Sorts rows to group them") : text("Sorts the rows")
@@ -121,7 +121,9 @@ struct PlanStepText: Equatable {
 
     private static func aggregate(_ native: String, _ text: Lookup) -> String {
         if native == "Unique" { return text("Removes duplicates") }
-        if native.contains("SetOp") { return text("Compares the rows of two queries") }
+        if native.contains("SetOp") || native.hasPrefix("Except ") || native.hasPrefix("Intersect ") {
+            return text("Compares the rows of two queries")
+        }
         return native.hasSuffix("GroupAggregate") || native.hasSuffix("HashAggregate")
             || native.hasSuffix("MixedAggregate") || native == "Group" || native.hasPrefix("Group aggregate")
             || native == "Aggregate using temporary table" || native == "grouping_operation"

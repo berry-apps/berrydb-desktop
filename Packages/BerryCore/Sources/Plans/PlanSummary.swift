@@ -111,7 +111,7 @@ public struct PlanSummary: Sendable, Equatable {
     }
 
     static func make(
-        of graph: PlanGraph, names: PlanNames, tables: [String: PlanSchema.Table], candidates: [PlainSelect.Column]
+        of graph: PlanGraph, names: PlanNames, tables: [String: PlanSchema.Table], candidates: [PlainSelect.Comparison]
     ) -> PlanSummary {
         // The result of a subquery is not a table, and the steps that build
         // it are in the plan as well.
@@ -226,7 +226,7 @@ public struct PlanSummary: Sendable, Equatable {
     /// Only where one table is read row by row, so that it is clear which
     /// read the index avoids.
     private static func advice(
-        for reads: [PlanStep], _ tables: [String: PlanSchema.Table], _ candidates: [PlainSelect.Column]
+        for reads: [PlanStep], _ tables: [String: PlanSchema.Table], _ candidates: [PlainSelect.Comparison]
     ) -> Advice? {
         let scans = reads.filter { $0.operation == .fullScan }.compactMap(\.object)
         guard scans.count == 1, let object = scans.first, object.kind == .table,
@@ -234,12 +234,14 @@ public struct PlanSummary: Sendable, Equatable {
               let table = tables[object.name.lowercased()] else { return nil }
         // A column without a qualifier that two tables have is an error, so
         // the one that has it is meant.
-        let column = candidates.first { column in
-            (column.qualifier ?? object.planName.lowercased()) == object.planName.lowercased()
-                && table.columns.subtracting(table.notIndexable).contains(column.name)
+        let condition = candidates.first { condition in
+            let column = condition.column
+            guard (column.qualifier ?? object.planName.lowercased()) == object.planName.lowercased() else { return false }
+            if condition.hasNumber, table.texts.contains(column.name) { return false }
+            return table.columns.subtracting(table.notIndexable).contains(column.name)
                 && !table.indexedFirst.contains(column.name)
         }
-        return column.map { Advice(table: object.name, column: $0.name) }
+        return condition.map { Advice(table: object.name, column: $0.column.name) }
     }
 
     /// The columns of `city=? AND country=?`; empty when the text has any

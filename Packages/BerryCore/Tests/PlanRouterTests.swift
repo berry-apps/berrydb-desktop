@@ -127,6 +127,29 @@ struct PlanRouterTests {
         await router.closeAll()
     }
 
+    /// The JSON form has no plan of some statements, whatever they begin
+    /// with, and the server says so in the document.
+    @Test(arguments: ["-- old ones\nUPDATE t SET a = 1", "WITH d AS (SELECT 1) DELETE FROM t"])
+    func aDocumentWithoutAPlanIsAskedForAgainAsATable(statement: String) async throws {
+        let empty = #"{"query_plan": {"operation": "<not executable by iterator executor>"}, "query_type": "update"}"#
+        let side = RecordedConnection(matching: .contains, replies: [
+            .rows("FORMAT=JSON", columns: ["EXPLAIN"], rows: [[.text(empty)]]),
+            .rows("FORMAT=TRADITIONAL", columns: ["id", "select_type"], rows: [[.int(1), .text("UPDATE")]]),
+        ])
+        let session = await PlanScript(connections: [side]).session(.mysql, on: recorded(.mysql))
+        let router = router()
+
+        let steps = try QueryService.planSteps(for: statement, detail: .structured, on: session)
+        let plan = try await router.capture(steps, on: session)
+
+        #expect(plan.columns.map(\.name) == ["id", "select_type"] && plan.format == .mysqlJSON)
+        #expect(side.statements.suffix(2) == ["EXPLAIN FORMAT=JSON \(statement)", "EXPLAIN FORMAT=TRADITIONAL \(statement)"])
+        #expect(!PlanReader.isPlan(
+            [ColumnMeta(name: "EXPLAIN", declaredType: "")], [[.text(empty)]], of: steps.plan, driver: .mysql
+        ))
+        await router.closeAll()
+    }
+
     @Test func whatMySQLPlansInAReadOnlyTransaction() async throws {
         let session = await PlanScript().session(.mysql, on: recorded())
         for write in [

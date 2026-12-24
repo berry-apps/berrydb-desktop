@@ -3,15 +3,15 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 16.7469542,
+    "cost": 16.7568972,
     "nested_loop": [
       {
         "table": {
           "table_name": "orders",
           "access_type": "ALL",
           "loops": 1,
-          "rows": 99487,
-          "cost": 16.7469542,
+          "rows": 99548,
+          "cost": 16.7568972,
           "filtered": 100
         }
       }
@@ -22,15 +22,15 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 16.7469542,
+    "cost": 16.7568972,
     "nested_loop": [
       {
         "table": {
           "table_name": "orders",
           "access_type": "ALL",
           "loops": 1,
-          "rows": 99487,
-          "cost": 16.7469542,
+          "rows": 99548,
+          "cost": 16.7568972,
           "filtered": 100,
           "attached_condition": "orders.product_id = 7"
         }
@@ -42,15 +42,15 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 16.7469542,
+    "cost": 16.7568972,
     "nested_loop": [
       {
         "table": {
           "table_name": "orders",
           "access_type": "ALL",
           "loops": 1,
-          "rows": 99487,
-          "cost": 16.7469542,
+          "rows": 99548,
+          "cost": 16.7568972,
           "filtered": 100
         }
       }
@@ -61,15 +61,15 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 16.7469542,
+    "cost": 16.7568972,
     "nested_loop": [
       {
         "table": {
           "table_name": "orders",
           "access_type": "ALL",
           "loops": 1,
-          "rows": 99487,
-          "cost": 16.7469542,
+          "rows": 99548,
+          "cost": 16.7568972,
           "filtered": 100,
           "attached_condition": "orders.product_id = 7"
         }
@@ -208,7 +208,7 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 14.66144211,
+    "cost": 14.6703899,
     "nested_loop": [
       {
         "table": {
@@ -218,8 +218,8 @@
           "key_length": "5",
           "used_key_parts": ["customer_id"],
           "loops": 1,
-          "rows": 99487,
-          "cost": 14.66144211,
+          "rows": 99548,
+          "cost": 14.6703899,
           "filtered": 100,
           "using_index": true
         }
@@ -231,7 +231,7 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 16.7469542,
+    "cost": 16.7568972,
     "nested_loop": [
       {
         "table": {
@@ -242,7 +242,7 @@
           "used_key_parts": ["id"],
           "loops": 1,
           "rows": 10,
-          "cost": 16.7469542,
+          "cost": 16.7568972,
           "filtered": 100
         }
       }
@@ -253,7 +253,7 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 14.66144211,
+    "cost": 14.6703899,
     "nested_loop": [
       {
         "table": {
@@ -263,8 +263,8 @@
           "key_length": "5",
           "used_key_parts": ["customer_id"],
           "loops": 1,
-          "rows": 99487,
-          "cost": 14.66144211,
+          "rows": 99548,
+          "cost": 14.6703899,
           "filtered": 100,
           "using_index": true
         }
@@ -281,67 +281,65 @@
     }
   }
 }
-== join-of-three-tables == 3002 100000
+== join-of-three-tables == 0 100000
 {
   "query_block": {
     "select_id": 1,
-    "cost": 253.4584383,
-    "filesort": {
-      "sort_key": "o.`id`",
-      "temporary_table": {
-        "nested_loop": [
-          {
-            "table": {
-              "table_name": "c",
-              "access_type": "ALL",
-              "possible_keys": ["PRIMARY"],
-              "loops": 1,
-              "rows": 2000,
-              "cost": 0.3436932,
-              "filtered": 100
-            }
-          },
-          {
-            "table": {
-              "table_name": "o",
-              "access_type": "ref",
-              "possible_keys": ["orders_customer_id"],
-              "key": "orders_customer_id",
-              "key_length": "5",
-              "used_key_parts": ["customer_id"],
-              "ref": ["berry_plans.c.id"],
-              "loops": 2000,
-              "rows": 49,
-              "cost": 99.5692544,
-              "filtered": 100,
-              "attached_condition": "o.`status` = 'late' and o.product_id is not null"
-            }
-          },
-          {
-            "table": {
-              "table_name": "p",
-              "access_type": "eq_ref",
-              "possible_keys": ["PRIMARY"],
-              "key": "PRIMARY",
-              "key_length": "4",
-              "used_key_parts": ["id"],
-              "ref": ["berry_plans.o.product_id"],
-              "loops": 98000,
-              "rows": 1,
-              "cost": 87.6575776,
-              "filtered": 100
-            }
-          }
-        ]
+    "cost": 261.7809146,
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "o",
+          "access_type": "index",
+          "possible_keys": ["orders_customer_id"],
+          "key": "PRIMARY",
+          "key_length": "4",
+          "used_key_parts": ["id"],
+          "loops": 1,
+          "rows": 99548,
+          "cost": 16.7568972,
+          "filtered": 100,
+          "attached_condition": "o.`status` = 'late' and o.customer_id is not null and o.product_id is not null"
+        }
+      },
+      {
+        "table": {
+          "table_name": "c",
+          "access_type": "eq_ref",
+          "possible_keys": ["PRIMARY"],
+          "key": "PRIMARY",
+          "key_length": "4",
+          "used_key_parts": ["id"],
+          "ref": ["berry_plans.o.customer_id"],
+          "loops": 99548,
+          "rows": 1,
+          "cost": 89.04708592,
+          "filtered": 100
+        }
+      },
+      {
+        "table": {
+          "table_name": "p",
+          "access_type": "eq_ref",
+          "possible_keys": ["PRIMARY"],
+          "key": "PRIMARY",
+          "key_length": "4",
+          "used_key_parts": ["id"],
+          "ref": ["berry_plans.o.product_id"],
+          "loops": 99548,
+          "rows": 1,
+          "cost": 89.04217072,
+          "filtered": 100
+        }
       }
-    }
+    ]
   }
 }
 == join-lookups == 2001 100000
 {
   "query_block": {
     "select_id": 1,
-    "cost": 99.9129476,
+    "cost": 103.8867076,
     "nested_loop": [
       {
         "table": {
@@ -364,8 +362,8 @@
           "used_key_parts": ["customer_id"],
           "ref": ["berry_plans.c.id"],
           "loops": 2000,
-          "rows": 49,
-          "cost": 99.5692544,
+          "rows": 51,
+          "cost": 103.5430144,
           "filtered": 100
         }
       }
@@ -411,7 +409,7 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 99.9129476,
+    "cost": 103.8867076,
     "nested_loop": [
       {
         "table": {
@@ -434,8 +432,8 @@
           "used_key_parts": ["customer_id"],
           "ref": ["berry_plans.c.id"],
           "loops": 2000,
-          "rows": 49,
-          "cost": 99.5692544,
+          "rows": 51,
+          "cost": 103.5430144,
           "filtered": 100
         }
       }
@@ -446,7 +444,7 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 16.4320648,
+    "cost": 17.0188048,
     "nested_loop": [
       {
         "table": {
@@ -468,8 +466,8 @@
           "used_key_parts": ["customer_id"],
           "ref": ["berry_plans.c.id"],
           "loops": 2000,
-          "rows": 49,
-          "cost": 16.0883716,
+          "rows": 51,
+          "cost": 16.6751116,
           "filtered": 100,
           "attached_condition": "trigcond(o.`id` is null)",
           "using_index": true,
@@ -555,7 +553,7 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 25.99699261,
+    "cost": 26.01260043,
     "nested_loop": [
       {
         "table": {
@@ -573,8 +571,8 @@
             "table_name": "o",
             "access_type": "ALL",
             "loops": 1,
-            "rows": 99487,
-            "cost": 25.98597481,
+            "rows": 99548,
+            "cost": 26.00158263,
             "filtered": 100
           },
           "buffer_type": "flat",
@@ -590,7 +588,7 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 83.64046145,
+    "cost": 83.69165799,
     "filesort": {
       "sort_key": "orders.`status`",
       "temporary_table": {
@@ -600,8 +598,8 @@
               "table_name": "orders",
               "access_type": "ALL",
               "loops": 1,
-              "rows": 99487,
-              "cost": 16.7469542,
+              "rows": 99548,
+              "cost": 16.7568972,
               "filtered": 100
             }
           }
@@ -614,7 +612,7 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 81.55494937,
+    "cost": 81.60515069,
     "nested_loop": [
       {
         "table": {
@@ -624,8 +622,8 @@
           "key_length": "5",
           "used_key_parts": ["customer_id"],
           "loops": 1,
-          "rows": 99487,
-          "cost": 14.66144211,
+          "rows": 99548,
+          "cost": 14.6703899,
           "filtered": 100,
           "using_index": true
         }
@@ -637,7 +635,7 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 16.7469542,
+    "cost": 16.7568972,
     "filesort": {
       "sort_key": "sum(orders.total) desc",
       "temporary_table": {
@@ -647,8 +645,8 @@
               "table_name": "orders",
               "access_type": "ALL",
               "loops": 1,
-              "rows": 99487,
-              "cost": 16.7469542,
+              "rows": 99548,
+              "cost": 16.7568972,
               "filtered": 100
             }
           }
@@ -661,7 +659,7 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 16.7469542,
+    "cost": 16.7568972,
     "temporary_table": {
       "nested_loop": [
         {
@@ -669,8 +667,8 @@
             "table_name": "orders",
             "access_type": "ALL",
             "loops": 1,
-            "rows": 99487,
-            "cost": 16.7469542,
+            "rows": 99548,
+            "cost": 16.7568972,
             "filtered": 100
           }
         }
@@ -682,7 +680,7 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 83.64046145,
+    "cost": 83.69165799,
     "nested_loop": [
       {
         "read_sorted_file": {
@@ -692,8 +690,8 @@
               "table_name": "orders",
               "access_type": "ALL",
               "loops": 1,
-              "rows": 99487,
-              "cost": 16.7469542,
+              "rows": 99548,
+              "cost": 16.7568972,
               "filtered": 100
             }
           }
@@ -706,7 +704,7 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 16.7469542,
+    "cost": 16.7568972,
     "nested_loop": [
       {
         "read_sorted_file": {
@@ -716,8 +714,8 @@
               "table_name": "orders",
               "access_type": "ALL",
               "loops": 1,
-              "rows": 99487,
-              "cost": 16.7469542,
+              "rows": 99548,
+              "cost": 16.7568972,
               "filtered": 100
             }
           }
@@ -730,7 +728,7 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 11.2508094,
+    "cost": 11.2926234,
     "nested_loop": [
       {
         "table": {
@@ -753,13 +751,13 @@
           "used_key_parts": ["product_id"],
           "ref": ["berry_plans.p.id"],
           "loops": 500,
-          "rows": 198,
-          "cost": 11.156745,
+          "rows": 199,
+          "cost": 11.198559,
           "filtered": 100,
           "materialized": {
             "query_block": {
               "select_id": 2,
-              "cost": 83.64046145,
+              "cost": 83.69165799,
               "filesort": {
                 "sort_key": "orders.product_id",
                 "temporary_table": {
@@ -769,8 +767,8 @@
                         "table_name": "orders",
                         "access_type": "ALL",
                         "loops": 1,
-                        "rows": 99487,
-                        "cost": 16.7469542,
+                        "rows": 99548,
+                        "cost": 16.7568972,
                         "filtered": 100
                       }
                     }
@@ -802,7 +800,7 @@
           "materialized": {
             "query_block": {
               "select_id": 2,
-              "cost": 16.7469542,
+              "cost": 16.7568972,
               "nested_loop": [
                 {
                   "read_sorted_file": {
@@ -812,8 +810,8 @@
                         "table_name": "orders",
                         "access_type": "ALL",
                         "loops": 1,
-                        "rows": 99487,
-                        "cost": 16.7469542,
+                        "rows": 99548,
+                        "cost": 16.7568972,
                         "filtered": 100
                       }
                     }
@@ -864,15 +862,15 @@
       {
         "query_block": {
           "select_id": 2,
-          "cost": 16.7469542,
+          "cost": 16.7568972,
           "nested_loop": [
             {
               "table": {
                 "table_name": "orders",
                 "access_type": "ALL",
                 "loops": 1,
-                "rows": 99487,
-                "cost": 16.7469542,
+                "rows": 99548,
+                "cost": 16.7568972,
                 "filtered": 100,
                 "attached_condition": "orders.note like '%7f7%'"
               }
@@ -911,15 +909,15 @@
           "state": "uninitialized",
           "query_block": {
             "select_id": 2,
-            "cost": 16.7469542,
+            "cost": 16.7568972,
             "nested_loop": [
               {
                 "table": {
                   "table_name": "o",
                   "access_type": "ALL",
                   "loops": 1,
-                  "rows": 99487,
-                  "cost": 16.7469542,
+                  "rows": 99548,
+                  "cost": 16.7568972,
                   "filtered": 100,
                   "attached_condition": "o.product_id = p.`id`"
                 }
@@ -935,7 +933,7 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 33.75288045,
+    "cost": 33.77278499,
     "nested_loop": [
       {
         "table": {
@@ -970,8 +968,8 @@
                     "access_type": "ALL",
                     "possible_keys": ["orders_customer_id"],
                     "loops": 1,
-                    "rows": 99487,
-                    "cost": 16.7469542,
+                    "rows": 99548,
+                    "cost": 16.7568972,
                     "filtered": 100,
                     "attached_condition": "orders.`status` = 'late'"
                   }
@@ -1007,7 +1005,7 @@
         "materialization": {
           "query_block": {
             "select_id": 2,
-            "cost": 0.18007576,
+            "cost": 0.18732632,
             "nested_loop": [
               {
                 "table": {
@@ -1015,8 +1013,8 @@
                   "access_type": "ALL",
                   "possible_keys": ["orders_customer_id"],
                   "loops": 1,
-                  "rows": 99487,
-                  "cost": 16.7469542,
+                  "rows": 99548,
+                  "cost": 16.7568972,
                   "filtered": 100,
                   "attached_condition": "o.note like '%7f7%'"
                 }
@@ -1050,15 +1048,15 @@
       {
         "query_block": {
           "select_id": 2,
-          "cost": 16.7469542,
+          "cost": 16.7568972,
           "nested_loop": [
             {
               "table": {
                 "table_name": "orders",
                 "access_type": "ALL",
                 "loops": 1,
-                "rows": 99487,
-                "cost": 16.7469542,
+                "rows": 99548,
+                "cost": 16.7568972,
                 "filtered": 100,
                 "attached_condition": "orders.note = 'x'"
               }
@@ -1073,21 +1071,21 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 4.4555368,
+    "cost": 4.458262561,
     "nested_loop": [
       {
         "table": {
           "table_name": "<derived2>",
           "access_type": "ALL",
           "loops": 1,
-          "rows": 99487,
-          "cost": 4.4555368,
+          "rows": 99548,
+          "cost": 4.458262561,
           "filtered": 100,
           "attached_condition": "noted.n > 1",
           "materialized": {
             "query_block": {
               "select_id": 2,
-              "cost": 83.64046145,
+              "cost": 83.69165799,
               "having_condition": "n > 1",
               "filesort": {
                 "sort_key": "orders.product_id",
@@ -1098,8 +1096,8 @@
                         "table_name": "orders",
                         "access_type": "ALL",
                         "loops": 1,
-                        "rows": 99487,
-                        "cost": 16.7469542,
+                        "rows": 99548,
+                        "cost": 16.7568972,
                         "filtered": 100,
                         "attached_condition": "orders.note like '%7f7%'"
                       }
@@ -1118,20 +1116,20 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 131.6230552,
+    "cost": 131.7040718,
     "nested_loop": [
       {
         "table": {
           "table_name": "<derived2>",
           "access_type": "ALL",
           "loops": 1,
-          "rows": 99487,
-          "cost": 4.4555368,
+          "rows": 99548,
+          "cost": 4.458262561,
           "filtered": 100,
           "materialized": {
             "query_block": {
               "select_id": 2,
-              "cost": 83.64046145,
+              "cost": 83.69165799,
               "filesort": {
                 "sort_key": "orders.product_id",
                 "temporary_table": {
@@ -1141,8 +1139,8 @@
                         "table_name": "orders",
                         "access_type": "ALL",
                         "loops": 1,
-                        "rows": 99487,
-                        "cost": 16.7469542,
+                        "rows": 99548,
+                        "cost": 16.7568972,
                         "filtered": 100,
                         "attached_condition": "orders.note like '%7f7%'"
                       }
@@ -1163,15 +1161,15 @@
           "key_length": "8",
           "used_key_parts": ["n"],
           "ref": ["func"],
-          "loops": 99487,
+          "loops": 99548,
           "rows": 10,
-          "cost": 127.1675184,
+          "cost": 127.2458093,
           "filtered": 100,
           "attached_condition": "b.n = a.n + 1",
           "materialized": {
             "query_block": {
               "select_id": 3,
-              "cost": 83.64046145,
+              "cost": 83.69165799,
               "filesort": {
                 "sort_key": "orders.product_id",
                 "temporary_table": {
@@ -1181,8 +1179,8 @@
                         "table_name": "orders",
                         "access_type": "ALL",
                         "loops": 1,
-                        "rows": 99487,
-                        "cost": 16.7469542,
+                        "rows": 99548,
+                        "cost": 16.7568972,
                         "filtered": 100,
                         "attached_condition": "orders.note like '%7f7%'"
                       }
@@ -1281,6 +1279,90 @@
     ]
   }
 }
+== recursive-no-index == 328185 0
+{
+  "query_block": {
+    "select_id": 1,
+    "cost": 0.010089369,
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "<derived2>",
+          "access_type": "ALL",
+          "loops": 1,
+          "rows": 2,
+          "cost": 0.010089369,
+          "filtered": 100,
+          "materialized": {
+            "query_block": {
+              "recursive_union": {
+                "table_name": "<union2,3>",
+                "access_type": "ALL",
+                "query_specifications": [
+                  {
+                    "query_block": {
+                      "select_id": 2,
+                      "nested_loop": [
+                        {
+                          "table": {
+                            "table_name": "customers",
+                            "access_type": "const",
+                            "possible_keys": ["PRIMARY"],
+                            "key": "PRIMARY",
+                            "key_length": "4",
+                            "used_key_parts": ["id"],
+                            "ref": ["const"],
+                            "rows": 1,
+                            "filtered": 100
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "query_block": {
+                      "select_id": 3,
+                      "operation": "UNION",
+                      "cost": 0.725368301,
+                      "nested_loop": [
+                        {
+                          "table": {
+                            "table_name": "<derived2>",
+                            "access_type": "ALL",
+                            "loops": 1,
+                            "rows": 2,
+                            "cost": 0.010089369,
+                            "filtered": 100
+                          }
+                        },
+                        {
+                          "block-nl-join": {
+                            "table": {
+                              "table_name": "c",
+                              "access_type": "ALL",
+                              "loops": 2,
+                              "rows": 2000,
+                              "cost": 0.715278932,
+                              "filtered": 100
+                            },
+                            "buffer_type": "flat",
+                            "buffer_size": "65",
+                            "join_type": "BNL",
+                            "attached_condition": "c.invited_by = below.`id`"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}
 == union == 100252 50
 {
   "query_block": {
@@ -1291,15 +1373,15 @@
         {
           "query_block": {
             "select_id": 1,
-            "cost": 16.7469542,
+            "cost": 16.7568972,
             "nested_loop": [
               {
                 "table": {
                   "table_name": "orders",
                   "access_type": "ALL",
                   "loops": 1,
-                  "rows": 99487,
-                  "cost": 16.7469542,
+                  "rows": 99548,
+                  "cost": 16.7568972,
                   "filtered": 100,
                   "attached_condition": "orders.product_id = 7"
                 }
@@ -1346,15 +1428,15 @@
         {
           "query_block": {
             "select_id": 1,
-            "cost": 16.7469542,
+            "cost": 16.7568972,
             "nested_loop": [
               {
                 "table": {
                   "table_name": "orders",
                   "access_type": "ALL",
                   "loops": 1,
-                  "rows": 99487,
-                  "cost": 16.7469542,
+                  "rows": 99548,
+                  "cost": 16.7568972,
                   "filtered": 100,
                   "attached_condition": "orders.product_id = 7"
                 }
@@ -1414,15 +1496,15 @@
           "query_block": {
             "select_id": 2,
             "operation": "EXCEPT",
-            "cost": 16.7469542,
+            "cost": 16.7568972,
             "nested_loop": [
               {
                 "table": {
                   "table_name": "orders",
                   "access_type": "ALL",
                   "loops": 1,
-                  "rows": 99487,
-                  "cost": 16.7469542,
+                  "rows": 99548,
+                  "cost": 16.7568972,
                   "filtered": 100
                 }
               }
@@ -1437,7 +1519,7 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 16.7469542,
+    "cost": 16.7568972,
     "window_functions_computation": {
       "sorts": [
         {
@@ -1453,8 +1535,8 @@
               "table_name": "orders",
               "access_type": "ALL",
               "loops": 1,
-              "rows": 99487,
-              "cost": 16.7469542,
+              "rows": 99548,
+              "cost": 16.7568972,
               "filtered": 100
             }
           }
@@ -1479,6 +1561,26 @@
           "cost": 1.0333864,
           "filtered": 100,
           "attached_condition": "`events`.`month` = 2"
+        }
+      }
+    ]
+  }
+}
+== partition-named == 6001 0
+{
+  "query_block": {
+    "select_id": 1,
+    "cost": 1.0333864,
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "events",
+          "partitions": ["p1"],
+          "access_type": "ALL",
+          "loops": 1,
+          "rows": 6000,
+          "cost": 1.0333864,
+          "filtered": 100
         }
       }
     ]
@@ -1612,21 +1714,21 @@
 {
   "query_block": {
     "select_id": 1,
-    "cost": 0.100709738,
+    "cost": 0.097179655,
     "nested_loop": [
       {
         "table": {
           "table_name": "<derived2>",
           "access_type": "ALL",
           "loops": 1,
-          "rows": 2030,
-          "cost": 0.100709738,
+          "rows": 1951,
+          "cost": 0.097179655,
           "filtered": 100,
           "attached_condition": "order_counts.orders > 100",
           "materialized": {
             "query_block": {
               "select_id": 2,
-              "cost": 81.55494937,
+              "cost": 81.60515069,
               "having_condition": "orders > 100",
               "nested_loop": [
                 {
@@ -1637,8 +1739,8 @@
                     "key_length": "5",
                     "used_key_parts": ["customer_id"],
                     "loops": 1,
-                    "rows": 99487,
-                    "cost": 14.66144211,
+                    "rows": 99548,
+                    "cost": 14.6703899,
                     "filtered": 100,
                     "using_index": true
                   }
@@ -1652,18 +1754,144 @@
   }
 }
 == update == 100001 0
-id	select_type	table	type	possible_keys	key	key_len	ref	rows	Extra
-1	SIMPLE	orders	index	NULL	PRIMARY	4	NULL	99487	Using where
+{
+  "query_block": {
+    "select_id": 1,
+    "table": {
+      "update": 1,
+      "table_name": "orders",
+      "access_type": "index",
+      "key": "PRIMARY",
+      "key_length": "",
+      "used_key_parts": ["id"],
+      "rows": 99548,
+      "attached_condition": "orders.product_id = 7"
+    }
+  }
+}
 == update-key == 0 0
-id	select_type	table	type	possible_keys	key	key_len	ref	rows	Extra
-1	SIMPLE	orders	range	PRIMARY	PRIMARY	4	NULL	1	Using where
+{
+  "query_block": {
+    "select_id": 1,
+    "table": {
+      "update": 1,
+      "table_name": "orders",
+      "access_type": "range",
+      "possible_keys": ["PRIMARY"],
+      "key": "PRIMARY",
+      "key_length": "4",
+      "used_key_parts": ["id"],
+      "rows": 1,
+      "attached_condition": "orders.`id` = 7"
+    }
+  }
+}
 == update-join == 4951 5049
-id	select_type	table	type	possible_keys	key	key_len	ref	rows	Extra
-1	SIMPLE	c	range	PRIMARY	PRIMARY	4	NULL	99	Using where
-1	SIMPLE	o	ref	orders_customer_id	orders_customer_id	5	berry_plans.c.id	49	
+{
+  "query_block": {
+    "select_id": 1,
+    "cost": 5.68041481,
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "c",
+          "access_type": "range",
+          "possible_keys": ["PRIMARY"],
+          "key": "PRIMARY",
+          "key_length": "4",
+          "used_key_parts": ["id"],
+          "loops": 1,
+          "rows": 99,
+          "cost": 0.02399657,
+          "filtered": 100,
+          "attached_condition": "c.`id` < 100"
+        }
+      },
+      {
+        "table": {
+          "table_name": "o",
+          "access_type": "ref",
+          "possible_keys": ["orders_customer_id"],
+          "key": "orders_customer_id",
+          "key_length": "5",
+          "used_key_parts": ["customer_id"],
+          "ref": ["berry_plans.c.id"],
+          "loops": 99,
+          "rows": 51,
+          "cost": 5.65641824,
+          "filtered": 100
+        }
+      }
+    ]
+  }
+}
+== update-subquery == 9900099 99
+{
+  "query_block": {
+    "select_id": 1,
+    "table": {
+      "update": 1,
+      "table_name": "c",
+      "access_type": "range",
+      "possible_keys": ["PRIMARY"],
+      "key": "PRIMARY",
+      "key_length": "4",
+      "used_key_parts": ["id"],
+      "rows": 99,
+      "attached_condition": "c.`id` < 100"
+    },
+    "subqueries": [
+      {
+        "query_block": {
+          "select_id": 2,
+          "cost": 16.7568972,
+          "nested_loop": [
+            {
+              "table": {
+                "table_name": "o",
+                "access_type": "ALL",
+                "loops": 1,
+                "rows": 99548,
+                "cost": 16.7568972,
+                "filtered": 100,
+                "attached_condition": "o.product_id = c.`id`"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
+== update-commented == 100001 0
+{
+  "query_block": {
+    "select_id": 1,
+    "table": {
+      "update": 1,
+      "table_name": "orders",
+      "access_type": "index",
+      "key": "PRIMARY",
+      "key_length": "",
+      "used_key_parts": ["id"],
+      "rows": 99548,
+      "attached_condition": "orders.product_id = 7"
+    }
+  }
+}
 == delete == 100001 0
-id	select_type	table	type	possible_keys	key	key_len	ref	rows	Extra
-1	SIMPLE	orders	ALL	NULL	NULL	NULL	NULL	99487	Using where
+{
+  "query_block": {
+    "select_id": 1,
+    "table": {
+      "delete": 1,
+      "table_name": "orders",
+      "access_type": "ALL",
+      "rows": 99548,
+      "attached_condition": "orders.product_id = 7"
+    }
+  }
+}
 == insert == 0 0
 {
   "query_block": {

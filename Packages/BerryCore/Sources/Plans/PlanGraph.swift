@@ -204,8 +204,8 @@ public enum PlanOperation: Sendable, Equatable {
     case sort
     /// Rows written in the statement itself.
     case constant
-    /// Rows that the server has before the statement runs, or knows there are
-    /// none of.
+    /// Rows that the server has before the steps run, or knows there are none
+    /// of.
     case settled
     /// Builds a result that other steps read.
     case subquery

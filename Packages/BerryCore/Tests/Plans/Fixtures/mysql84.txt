@@ -4,19 +4,19 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "10128.25"
+      "query_cost": "9864.25"
     },
     "table": {
       "table_name": "orders",
       "access_type": "ALL",
-      "rows_examined_per_scan": 99760,
-      "rows_produced_per_join": 99760,
+      "rows_examined_per_scan": 97120,
+      "rows_produced_per_join": 97120,
       "filtered": "100.00",
       "cost_info": {
         "read_cost": "152.25",
-        "eval_cost": "9976.00",
-        "prefix_cost": "10128.25",
-        "data_read_per_join": "44M"
+        "eval_cost": "9712.00",
+        "prefix_cost": "9864.25",
+        "data_read_per_join": "42M"
       },
       "used_columns": [
         "id",
@@ -34,18 +34,18 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "10128.25"
+      "query_cost": "9864.25"
     },
     "table": {
       "table_name": "orders",
       "access_type": "ALL",
-      "rows_examined_per_scan": 99760,
-      "rows_produced_per_join": 9976,
+      "rows_examined_per_scan": 97120,
+      "rows_produced_per_join": 9712,
       "filtered": "10.00",
       "cost_info": {
-        "read_cost": "9130.65",
-        "eval_cost": "997.60",
-        "prefix_cost": "10128.25",
+        "read_cost": "8893.05",
+        "eval_cost": "971.20",
+        "prefix_cost": "9864.25",
         "data_read_per_join": "4M"
       },
       "used_columns": [
@@ -65,19 +65,19 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "10128.25"
+      "query_cost": "9864.25"
     },
     "table": {
       "table_name": "orders",
       "access_type": "ALL",
-      "rows_examined_per_scan": 99760,
-      "rows_produced_per_join": 99760,
+      "rows_examined_per_scan": 97120,
+      "rows_produced_per_join": 97120,
       "filtered": "100.00",
       "cost_info": {
         "read_cost": "152.25",
-        "eval_cost": "9976.00",
-        "prefix_cost": "10128.25",
-        "data_read_per_join": "44M"
+        "eval_cost": "9712.00",
+        "prefix_cost": "9864.25",
+        "data_read_per_join": "42M"
       },
       "used_columns": [
         "id",
@@ -95,18 +95,18 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "10128.25"
+      "query_cost": "9864.25"
     },
     "table": {
       "table_name": "orders",
       "access_type": "ALL",
-      "rows_examined_per_scan": 99760,
-      "rows_produced_per_join": 9976,
+      "rows_examined_per_scan": 97120,
+      "rows_produced_per_join": 9712,
       "filtered": "10.00",
       "cost_info": {
-        "read_cost": "9130.65",
-        "eval_cost": "997.60",
-        "prefix_cost": "10128.25",
+        "read_cost": "8893.05",
+        "eval_cost": "971.20",
+        "prefix_cost": "9864.25",
         "data_read_per_join": "4M"
       },
       "used_columns": [
@@ -335,7 +335,7 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "10128.25"
+      "query_cost": "9864.25"
     },
     "table": {
       "table_name": "orders",
@@ -345,15 +345,15 @@
         "customer_id"
       ],
       "key_length": "5",
-      "rows_examined_per_scan": 99760,
-      "rows_produced_per_join": 99760,
+      "rows_examined_per_scan": 97120,
+      "rows_produced_per_join": 97120,
       "filtered": "100.00",
       "using_index": true,
       "cost_info": {
         "read_cost": "152.25",
-        "eval_cost": "9976.00",
-        "prefix_cost": "10128.25",
-        "data_read_per_join": "44M"
+        "eval_cost": "9712.00",
+        "prefix_cost": "9864.25",
+        "data_read_per_join": "42M"
       },
       "used_columns": [
         "customer_id"
@@ -366,7 +366,7 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "10128.25"
+      "query_cost": "9864.25"
     },
     "ordering_operation": {
       "using_filesort": false,
@@ -379,13 +379,13 @@
         ],
         "key_length": "4",
         "rows_examined_per_scan": 10,
-        "rows_produced_per_join": 99760,
+        "rows_produced_per_join": 97120,
         "filtered": "100.00",
         "cost_info": {
           "read_cost": "152.25",
-          "eval_cost": "9976.00",
-          "prefix_cost": "10128.25",
-          "data_read_per_join": "44M"
+          "eval_cost": "9712.00",
+          "prefix_cost": "9864.25",
+          "data_read_per_join": "42M"
         },
         "used_columns": [
           "id",
@@ -404,7 +404,7 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "10128.25"
+      "query_cost": "9864.25"
     },
     "table": {
       "table_name": "orders",
@@ -414,15 +414,15 @@
         "customer_id"
       ],
       "key_length": "5",
-      "rows_examined_per_scan": 99760,
-      "rows_produced_per_join": 99760,
+      "rows_examined_per_scan": 97120,
+      "rows_produced_per_join": 97120,
       "filtered": "100.00",
       "using_index": true,
       "cost_info": {
         "read_cost": "152.25",
-        "eval_cost": "9976.00",
-        "prefix_cost": "10128.25",
-        "data_read_per_join": "44M"
+        "eval_cost": "9712.00",
+        "prefix_cost": "9864.25",
+        "data_read_per_join": "42M"
       }
     }
   }
@@ -439,7 +439,7 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "17111.45"
+      "query_cost": "16662.65"
     },
     "ordering_operation": {
       "using_filesort": false,
@@ -456,13 +456,13 @@
               "id"
             ],
             "key_length": "4",
-            "rows_examined_per_scan": 99760,
-            "rows_produced_per_join": 9976,
+            "rows_examined_per_scan": 97120,
+            "rows_produced_per_join": 9712,
             "filtered": "10.00",
             "cost_info": {
-              "read_cost": "9130.65",
-              "eval_cost": "997.60",
-              "prefix_cost": "10128.25",
+              "read_cost": "8893.05",
+              "eval_cost": "971.20",
+              "prefix_cost": "9864.25",
               "data_read_per_join": "4M"
             },
             "used_columns": [
@@ -490,12 +490,12 @@
               "berry_plans.o.customer_id"
             ],
             "rows_examined_per_scan": 1,
-            "rows_produced_per_join": 9976,
+            "rows_produced_per_join": 9712,
             "filtered": "100.00",
             "cost_info": {
-              "read_cost": "2494.00",
-              "eval_cost": "997.60",
-              "prefix_cost": "13619.85",
+              "read_cost": "2428.00",
+              "eval_cost": "971.20",
+              "prefix_cost": "13263.45",
               "data_read_per_join": "3M"
             },
             "used_columns": [
@@ -520,12 +520,12 @@
               "berry_plans.o.product_id"
             ],
             "rows_examined_per_scan": 1,
-            "rows_produced_per_join": 9976,
+            "rows_produced_per_join": 9712,
             "filtered": "100.00",
             "cost_info": {
-              "read_cost": "2494.00",
-              "eval_cost": "997.60",
-              "prefix_cost": "17111.45",
+              "read_cost": "2428.00",
+              "eval_cost": "971.20",
+              "prefix_cost": "16662.65",
               "data_read_per_join": "2M"
             },
             "used_columns": [
@@ -543,7 +543,7 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "35631.98"
+      "query_cost": "35101.63"
     },
     "nested_loop": [
       {
@@ -583,13 +583,13 @@
           "ref": [
             "berry_plans.c.id"
           ],
-          "rows_examined_per_scan": 50,
-          "rows_produced_per_join": 101227,
+          "rows_examined_per_scan": 49,
+          "rows_produced_per_join": 99712,
           "filtered": "100.00",
           "cost_info": {
-            "read_cost": "25306.95",
-            "eval_cost": "10122.78",
-            "prefix_cost": "35631.98",
+            "read_cost": "24928.13",
+            "eval_cost": "9971.25",
+            "prefix_cost": "35101.63",
             "data_read_per_join": "44M"
           },
           "used_columns": [
@@ -655,7 +655,7 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "35631.98"
+      "query_cost": "35101.63"
     },
     "nested_loop": [
       {
@@ -695,13 +695,13 @@
           "ref": [
             "berry_plans.c.id"
           ],
-          "rows_examined_per_scan": 50,
-          "rows_produced_per_join": 101227,
+          "rows_examined_per_scan": 49,
+          "rows_produced_per_join": 99712,
           "filtered": "100.00",
           "cost_info": {
-            "read_cost": "25306.95",
-            "eval_cost": "10122.78",
-            "prefix_cost": "35631.98",
+            "read_cost": "24928.13",
+            "eval_cost": "9971.25",
+            "prefix_cost": "35101.63",
             "data_read_per_join": "44M"
           },
           "used_columns": [
@@ -718,7 +718,7 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "10852.26"
+      "query_cost": "10700.32"
     },
     "nested_loop": [
       {
@@ -755,15 +755,15 @@
           "ref": [
             "berry_plans.c.id"
           ],
-          "rows_examined_per_scan": 50,
-          "rows_produced_per_join": 10122,
+          "rows_examined_per_scan": 49,
+          "rows_produced_per_join": 9971,
           "filtered": "10.00",
           "not_exists": true,
           "using_index": true,
           "cost_info": {
-            "read_cost": "527.23",
-            "eval_cost": "1012.28",
-            "prefix_cost": "10852.26",
+            "read_cost": "526.81",
+            "eval_cost": "997.13",
+            "prefix_cost": "10700.32",
             "data_read_per_join": "4M"
           },
           "used_columns": [
@@ -919,7 +919,7 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "10128.65"
+      "query_cost": "9864.65"
     },
     "nested_loop": [
       {
@@ -945,14 +945,14 @@
         "table": {
           "table_name": "o",
           "access_type": "ALL",
-          "rows_examined_per_scan": 99760,
-          "rows_produced_per_join": 9976,
+          "rows_examined_per_scan": 97120,
+          "rows_produced_per_join": 9712,
           "filtered": "10.00",
           "using_join_buffer": "hash join",
           "cost_info": {
             "read_cost": "152.30",
-            "eval_cost": "997.60",
-            "prefix_cost": "10128.65",
+            "eval_cost": "971.20",
+            "prefix_cost": "9864.65",
             "data_read_per_join": "4M"
           },
           "used_columns": [
@@ -974,7 +974,7 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "10128.25"
+      "query_cost": "9864.25"
     },
     "grouping_operation": {
       "using_temporary_table": true,
@@ -982,14 +982,14 @@
       "table": {
         "table_name": "orders",
         "access_type": "ALL",
-        "rows_examined_per_scan": 99760,
-        "rows_produced_per_join": 99760,
+        "rows_examined_per_scan": 97120,
+        "rows_produced_per_join": 97120,
         "filtered": "100.00",
         "cost_info": {
           "read_cost": "152.25",
-          "eval_cost": "9976.00",
-          "prefix_cost": "10128.25",
-          "data_read_per_join": "44M"
+          "eval_cost": "9712.00",
+          "prefix_cost": "9864.25",
+          "data_read_per_join": "42M"
         },
         "used_columns": [
           "id",
@@ -1004,7 +1004,7 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "10128.25"
+      "query_cost": "9864.25"
     },
     "grouping_operation": {
       "using_filesort": false,
@@ -1019,15 +1019,15 @@
           "customer_id"
         ],
         "key_length": "5",
-        "rows_examined_per_scan": 99760,
-        "rows_produced_per_join": 99760,
+        "rows_examined_per_scan": 97120,
+        "rows_produced_per_join": 97120,
         "filtered": "100.00",
         "using_index": true,
         "cost_info": {
           "read_cost": "152.25",
-          "eval_cost": "9976.00",
-          "prefix_cost": "10128.25",
-          "data_read_per_join": "44M"
+          "eval_cost": "9712.00",
+          "prefix_cost": "9864.25",
+          "data_read_per_join": "42M"
         },
         "used_columns": [
           "id",
@@ -1042,7 +1042,7 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "10128.25"
+      "query_cost": "9864.25"
     },
     "ordering_operation": {
       "using_filesort": true,
@@ -1052,14 +1052,14 @@
         "table": {
           "table_name": "orders",
           "access_type": "ALL",
-          "rows_examined_per_scan": 99760,
-          "rows_produced_per_join": 99760,
+          "rows_examined_per_scan": 97120,
+          "rows_produced_per_join": 97120,
           "filtered": "100.00",
           "cost_info": {
             "read_cost": "152.25",
-            "eval_cost": "9976.00",
-            "prefix_cost": "10128.25",
-            "data_read_per_join": "44M"
+            "eval_cost": "9712.00",
+            "prefix_cost": "9864.25",
+            "data_read_per_join": "42M"
           },
           "used_columns": [
             "id",
@@ -1076,7 +1076,7 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "10128.25"
+      "query_cost": "9864.25"
     },
     "duplicates_removal": {
       "using_temporary_table": true,
@@ -1084,14 +1084,14 @@
       "table": {
         "table_name": "orders",
         "access_type": "ALL",
-        "rows_examined_per_scan": 99760,
-        "rows_produced_per_join": 99760,
+        "rows_examined_per_scan": 97120,
+        "rows_produced_per_join": 97120,
         "filtered": "100.00",
         "cost_info": {
           "read_cost": "152.25",
-          "eval_cost": "9976.00",
-          "prefix_cost": "10128.25",
-          "data_read_per_join": "44M"
+          "eval_cost": "9712.00",
+          "prefix_cost": "9864.25",
+          "data_read_per_join": "42M"
         },
         "used_columns": [
           "id",
@@ -1106,24 +1106,24 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "109888.25"
+      "query_cost": "106984.25"
     },
     "ordering_operation": {
       "using_filesort": true,
       "cost_info": {
-        "sort_cost": "99760.00"
+        "sort_cost": "97120.00"
       },
       "table": {
         "table_name": "orders",
         "access_type": "ALL",
-        "rows_examined_per_scan": 99760,
-        "rows_produced_per_join": 99760,
+        "rows_examined_per_scan": 97120,
+        "rows_produced_per_join": 97120,
         "filtered": "100.00",
         "cost_info": {
           "read_cost": "152.25",
-          "eval_cost": "9976.00",
-          "prefix_cost": "10128.25",
-          "data_read_per_join": "44M"
+          "eval_cost": "9712.00",
+          "prefix_cost": "9864.25",
+          "data_read_per_join": "42M"
         },
         "used_columns": [
           "id",
@@ -1142,21 +1142,21 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "10128.25"
+      "query_cost": "9864.25"
     },
     "ordering_operation": {
       "using_filesort": true,
       "table": {
         "table_name": "orders",
         "access_type": "ALL",
-        "rows_examined_per_scan": 99760,
-        "rows_produced_per_join": 99760,
+        "rows_examined_per_scan": 97120,
+        "rows_produced_per_join": 97120,
         "filtered": "100.00",
         "cost_info": {
           "read_cost": "152.25",
-          "eval_cost": "9976.00",
-          "prefix_cost": "10128.25",
-          "data_read_per_join": "44M"
+          "eval_cost": "9712.00",
+          "prefix_cost": "9864.25",
+          "data_read_per_join": "42M"
         },
         "used_columns": [
           "id",
@@ -1175,7 +1175,7 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "34966.75"
+      "query_cost": "34042.75"
     },
     "nested_loop": [
       {
@@ -1215,13 +1215,13 @@
           "ref": [
             "berry_plans.p.id"
           ],
-          "rows_examined_per_scan": 199,
-          "rows_produced_per_join": 99760,
+          "rows_examined_per_scan": 194,
+          "rows_produced_per_join": 97120,
           "filtered": "100.00",
           "cost_info": {
-            "read_cost": "24940.00",
-            "eval_cost": "9976.00",
-            "prefix_cost": "34966.75",
+            "read_cost": "24280.00",
+            "eval_cost": "9712.00",
+            "prefix_cost": "34042.75",
             "data_read_per_join": "2M"
           },
           "used_columns": [
@@ -1235,7 +1235,7 @@
             "query_block": {
               "select_id": 2,
               "cost_info": {
-                "query_cost": "10128.25"
+                "query_cost": "9864.25"
               },
               "grouping_operation": {
                 "using_temporary_table": true,
@@ -1243,14 +1243,14 @@
                 "table": {
                   "table_name": "orders",
                   "access_type": "ALL",
-                  "rows_examined_per_scan": 99760,
-                  "rows_produced_per_join": 99760,
+                  "rows_examined_per_scan": 97120,
+                  "rows_produced_per_join": 97120,
                   "filtered": "100.00",
                   "cost_info": {
                     "read_cost": "152.25",
-                    "eval_cost": "9976.00",
-                    "prefix_cost": "10128.25",
-                    "data_read_per_join": "44M"
+                    "eval_cost": "9712.00",
+                    "prefix_cost": "9864.25",
+                    "data_read_per_join": "42M"
                   },
                   "used_columns": [
                     "id",
@@ -1302,21 +1302,21 @@
             "query_block": {
               "select_id": 2,
               "cost_info": {
-                "query_cost": "10128.25"
+                "query_cost": "9864.25"
               },
               "ordering_operation": {
                 "using_filesort": true,
                 "table": {
                   "table_name": "orders",
                   "access_type": "ALL",
-                  "rows_examined_per_scan": 99760,
-                  "rows_produced_per_join": 99760,
+                  "rows_examined_per_scan": 97120,
+                  "rows_produced_per_join": 97120,
                   "filtered": "100.00",
                   "cost_info": {
                     "read_cost": "152.25",
-                    "eval_cost": "9976.00",
-                    "prefix_cost": "10128.25",
-                    "data_read_per_join": "44M"
+                    "eval_cost": "9712.00",
+                    "prefix_cost": "9864.25",
+                    "data_read_per_join": "42M"
                   },
                   "used_columns": [
                     "id",
@@ -1399,18 +1399,18 @@
           "query_block": {
             "select_id": 2,
             "cost_info": {
-              "query_cost": "10128.25"
+              "query_cost": "9864.25"
             },
             "table": {
               "table_name": "orders",
               "access_type": "ALL",
-              "rows_examined_per_scan": 99760,
-              "rows_produced_per_join": 11083,
+              "rows_examined_per_scan": 97120,
+              "rows_produced_per_join": 10790,
               "filtered": "11.11",
               "cost_info": {
-                "read_cost": "9019.92",
-                "eval_cost": "1108.33",
-                "prefix_cost": "10128.25",
+                "read_cost": "8785.25",
+                "eval_cost": "1079.00",
+                "prefix_cost": "9864.25",
                 "data_read_per_join": "4M"
               },
               "used_columns": [
@@ -1465,18 +1465,18 @@
         "query_block": {
           "select_id": 2,
           "cost_info": {
-            "query_cost": "10128.25"
+            "query_cost": "9864.25"
           },
           "table": {
             "table_name": "o",
             "access_type": "ALL",
-            "rows_examined_per_scan": 99760,
-            "rows_produced_per_join": 9976,
+            "rows_examined_per_scan": 97120,
+            "rows_produced_per_join": 9712,
             "filtered": "10.00",
             "cost_info": {
               "read_cost": "152.25",
-              "eval_cost": "997.60",
-              "prefix_cost": "10128.25",
+              "eval_cost": "971.20",
+              "prefix_cost": "9864.25",
               "data_read_per_join": "4M"
             },
             "used_columns": [
@@ -1494,7 +1494,7 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "11529.10"
+      "query_cost": "11238.70"
     },
     "nested_loop": [
       {
@@ -1540,13 +1540,13 @@
                 "possible_keys": [
                   "orders_customer_id"
                 ],
-                "rows_examined_per_scan": 99760,
-                "rows_produced_per_join": 9976,
+                "rows_examined_per_scan": 97120,
+                "rows_produced_per_join": 9712,
                 "filtered": "10.00",
                 "cost_info": {
-                  "read_cost": "9130.65",
-                  "eval_cost": "997.60",
-                  "prefix_cost": "10128.25",
+                  "read_cost": "8893.05",
+                  "eval_cost": "971.20",
+                  "prefix_cost": "9864.25",
                   "data_read_per_join": "4M"
                 },
                 "used_columns": [
@@ -1606,7 +1606,7 @@
               "query_block": {
                 "select_id": 2,
                 "cost_info": {
-                  "query_cost": "10128.25"
+                  "query_cost": "9864.25"
                 },
                 "table": {
                   "table_name": "o",
@@ -1614,13 +1614,13 @@
                   "possible_keys": [
                     "orders_customer_id"
                   ],
-                  "rows_examined_per_scan": 99760,
-                  "rows_produced_per_join": 11083,
+                  "rows_examined_per_scan": 97120,
+                  "rows_produced_per_join": 10790,
                   "filtered": "11.11",
                   "cost_info": {
-                    "read_cost": "9019.92",
-                    "eval_cost": "1108.33",
-                    "prefix_cost": "10128.25",
+                    "read_cost": "8785.25",
+                    "eval_cost": "1079.00",
+                    "prefix_cost": "9864.25",
                     "data_read_per_join": "4M"
                   },
                   "used_columns": [
@@ -1642,21 +1642,21 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "10179.00"
+      "query_cost": "9915.00"
     },
     "nested_loop": [
       {
         "table": {
           "table_name": "orders",
           "access_type": "ALL",
-          "rows_examined_per_scan": 99760,
+          "rows_examined_per_scan": 97120,
           "rows_produced_per_join": 1,
           "filtered": "10.00",
           "first_match": true,
           "cost_info": {
-            "read_cost": "9130.65",
+            "read_cost": "8893.05",
             "eval_cost": "0.10",
-            "prefix_cost": "10128.25",
+            "prefix_cost": "9864.25",
             "data_read_per_join": "464"
           },
           "used_columns": [
@@ -1676,7 +1676,7 @@
           "cost_info": {
             "read_cost": "0.75",
             "eval_cost": "50.00",
-            "prefix_cost": "10179.00",
+            "prefix_cost": "9915.00",
             "data_read_per_join": "125K"
           },
           "used_columns": [
@@ -1694,19 +1694,19 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "1249.34"
+      "query_cost": "1216.37"
     },
     "table": {
       "table_name": "noted",
       "access_type": "ALL",
-      "rows_examined_per_scan": 11083,
-      "rows_produced_per_join": 11083,
+      "rows_examined_per_scan": 10790,
+      "rows_produced_per_join": 10790,
       "filtered": "100.00",
       "cost_info": {
-        "read_cost": "141.04",
-        "eval_cost": "1108.30",
-        "prefix_cost": "1249.34",
-        "data_read_per_join": "259K"
+        "read_cost": "137.38",
+        "eval_cost": "1079.00",
+        "prefix_cost": "1216.38",
+        "data_read_per_join": "252K"
       },
       "used_columns": [
         "product_id",
@@ -1719,7 +1719,7 @@
         "query_block": {
           "select_id": 2,
           "cost_info": {
-            "query_cost": "10128.25"
+            "query_cost": "9864.25"
           },
           "grouping_operation": {
             "using_temporary_table": true,
@@ -1727,13 +1727,13 @@
             "table": {
               "table_name": "orders",
               "access_type": "ALL",
-              "rows_examined_per_scan": 99760,
-              "rows_produced_per_join": 11083,
+              "rows_examined_per_scan": 97120,
+              "rows_produced_per_join": 10790,
               "filtered": "11.11",
               "cost_info": {
-                "read_cost": "9019.92",
-                "eval_cost": "1108.33",
-                "prefix_cost": "10128.25",
+                "read_cost": "8785.25",
+                "eval_cost": "1079.00",
+                "prefix_cost": "9864.25",
                 "data_read_per_join": "4M"
               },
               "used_columns": [
@@ -1754,21 +1754,21 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "40050.34"
+      "query_cost": "38981.37"
     },
     "nested_loop": [
       {
         "table": {
           "table_name": "a",
           "access_type": "ALL",
-          "rows_examined_per_scan": 11083,
-          "rows_produced_per_join": 11083,
+          "rows_examined_per_scan": 10790,
+          "rows_produced_per_join": 10790,
           "filtered": "100.00",
           "cost_info": {
-            "read_cost": "141.04",
-            "eval_cost": "1108.30",
-            "prefix_cost": "1249.34",
-            "data_read_per_join": "259K"
+            "read_cost": "137.38",
+            "eval_cost": "1079.00",
+            "prefix_cost": "1216.38",
+            "data_read_per_join": "252K"
           },
           "used_columns": [
             "product_id",
@@ -1781,7 +1781,7 @@
             "query_block": {
               "select_id": 2,
               "cost_info": {
-                "query_cost": "10128.25"
+                "query_cost": "9864.25"
               },
               "grouping_operation": {
                 "using_temporary_table": true,
@@ -1789,13 +1789,13 @@
                 "table": {
                   "table_name": "orders",
                   "access_type": "ALL",
-                  "rows_examined_per_scan": 99760,
-                  "rows_produced_per_join": 11083,
+                  "rows_examined_per_scan": 97120,
+                  "rows_produced_per_join": 10790,
                   "filtered": "11.11",
                   "cost_info": {
-                    "read_cost": "9019.92",
-                    "eval_cost": "1108.33",
-                    "prefix_cost": "10128.25",
+                    "read_cost": "8785.25",
+                    "eval_cost": "1079.00",
+                    "prefix_cost": "9864.25",
                     "data_read_per_join": "4M"
                   },
                   "used_columns": [
@@ -1826,12 +1826,12 @@
             "func"
           ],
           "rows_examined_per_scan": 10,
-          "rows_produced_per_join": 110860,
+          "rows_produced_per_join": 107900,
           "filtered": "100.00",
           "cost_info": {
-            "read_cost": "27715.00",
-            "eval_cost": "11086.00",
-            "prefix_cost": "40050.34",
+            "read_cost": "26975.00",
+            "eval_cost": "10790.00",
+            "prefix_cost": "38981.38",
             "data_read_per_join": "2M"
           },
           "used_columns": [
@@ -1988,6 +1988,136 @@
     }
   }
 }
+== recursive-no-index == 26012 0
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "47.61"
+    },
+    "table": {
+      "table_name": "below",
+      "access_type": "ALL",
+      "rows_examined_per_scan": 401,
+      "rows_produced_per_join": 401,
+      "filtered": "100.00",
+      "cost_info": {
+        "read_cost": "7.51",
+        "eval_cost": "40.10",
+        "prefix_cost": "47.61",
+        "data_read_per_join": "6K"
+      },
+      "used_columns": [
+        "id"
+      ],
+      "materialized_from_subquery": {
+        "using_temporary_table": true,
+        "dependent": false,
+        "cacheable": true,
+        "query_block": {
+          "union_result": {
+            "using_temporary_table": true,
+            "select_id": 5,
+            "table_name": "<union2,3>",
+            "access_type": "ALL",
+            "query_specifications": [
+              {
+                "dependent": false,
+                "cacheable": true,
+                "query_block": {
+                  "select_id": 2,
+                  "cost_info": {
+                    "query_cost": "1.00"
+                  },
+                  "table": {
+                    "table_name": "customers",
+                    "access_type": "const",
+                    "possible_keys": [
+                      "PRIMARY"
+                    ],
+                    "key": "PRIMARY",
+                    "used_key_parts": [
+                      "id"
+                    ],
+                    "key_length": "4",
+                    "ref": [
+                      "const"
+                    ],
+                    "rows_examined_per_scan": 1,
+                    "rows_produced_per_join": 1,
+                    "filtered": "100.00",
+                    "using_index": true,
+                    "cost_info": {
+                      "read_cost": "0.00",
+                      "eval_cost": "0.10",
+                      "prefix_cost": "0.00",
+                      "data_read_per_join": "416"
+                    },
+                    "used_columns": [
+                      "id"
+                    ]
+                  }
+                }
+              },
+              {
+                "dependent": false,
+                "cacheable": true,
+                "query_block": {
+                  "select_id": 3,
+                  "recursive": true,
+                  "cost_info": {
+                    "query_cost": "404.97"
+                  },
+                  "nested_loop": [
+                    {
+                      "table": {
+                        "table_name": "below",
+                        "access_type": "ALL",
+                        "rows_examined_per_scan": 2,
+                        "rows_produced_per_join": 2,
+                        "filtered": "100.00",
+                        "cost_info": {
+                          "read_cost": "2.52",
+                          "eval_cost": "0.20",
+                          "prefix_cost": "2.73",
+                          "data_read_per_join": "32"
+                        },
+                        "used_columns": [
+                          "id"
+                        ]
+                      }
+                    },
+                    {
+                      "table": {
+                        "table_name": "c",
+                        "access_type": "ALL",
+                        "rows_examined_per_scan": 2000,
+                        "rows_produced_per_join": 400,
+                        "filtered": "10.00",
+                        "using_join_buffer": "hash join",
+                        "cost_info": {
+                          "read_cost": "2.25",
+                          "eval_cost": "40.00",
+                          "prefix_cost": "404.98",
+                          "data_read_per_join": "162K"
+                        },
+                        "used_columns": [
+                          "id",
+                          "invited_by"
+                        ],
+                        "attached_condition": "(`berry_plans`.`c`.`invited_by` = `below`.`id`)"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}
 == union == 100252 50
 {
   "query_block": {
@@ -2003,18 +2133,18 @@
           "query_block": {
             "select_id": 1,
             "cost_info": {
-              "query_cost": "10128.25"
+              "query_cost": "9864.25"
             },
             "table": {
               "table_name": "orders",
               "access_type": "ALL",
-              "rows_examined_per_scan": 99760,
-              "rows_produced_per_join": 9976,
+              "rows_examined_per_scan": 97120,
+              "rows_produced_per_join": 9712,
               "filtered": "10.00",
               "cost_info": {
-                "read_cost": "9130.65",
-                "eval_cost": "997.60",
-                "prefix_cost": "10128.25",
+                "read_cost": "8893.05",
+                "eval_cost": "971.20",
+                "prefix_cost": "9864.25",
                 "data_read_per_join": "4M"
               },
               "used_columns": [
@@ -2084,18 +2214,18 @@
           "query_block": {
             "select_id": 1,
             "cost_info": {
-              "query_cost": "10128.25"
+              "query_cost": "9864.25"
             },
             "table": {
               "table_name": "orders",
               "access_type": "ALL",
-              "rows_examined_per_scan": 99760,
-              "rows_produced_per_join": 9976,
+              "rows_examined_per_scan": 97120,
+              "rows_produced_per_join": 9712,
               "filtered": "10.00",
               "cost_info": {
-                "read_cost": "9130.65",
-                "eval_cost": "997.60",
-                "prefix_cost": "10128.25",
+                "read_cost": "8893.05",
+                "eval_cost": "971.20",
+                "prefix_cost": "9864.25",
                 "data_read_per_join": "4M"
               },
               "used_columns": [
@@ -2189,19 +2319,19 @@
           "query_block": {
             "select_id": 2,
             "cost_info": {
-              "query_cost": "10128.25"
+              "query_cost": "9864.25"
             },
             "table": {
               "table_name": "orders",
               "access_type": "ALL",
-              "rows_examined_per_scan": 99760,
-              "rows_produced_per_join": 99760,
+              "rows_examined_per_scan": 97120,
+              "rows_produced_per_join": 97120,
               "filtered": "100.00",
               "cost_info": {
                 "read_cost": "152.25",
-                "eval_cost": "9976.00",
-                "prefix_cost": "10128.25",
-                "data_read_per_join": "44M"
+                "eval_cost": "9712.00",
+                "prefix_cost": "9864.25",
+                "data_read_per_join": "42M"
               },
               "used_columns": [
                 "product_id"
@@ -2218,7 +2348,7 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "109888.25"
+      "query_cost": "106984.25"
     },
     "windowing": {
       "windows": [
@@ -2234,19 +2364,19 @@
         }
       ],
       "cost_info": {
-        "sort_cost": "99760.00"
+        "sort_cost": "97120.00"
       },
       "table": {
         "table_name": "orders",
         "access_type": "ALL",
-        "rows_examined_per_scan": 99760,
-        "rows_produced_per_join": 99760,
+        "rows_examined_per_scan": 97120,
+        "rows_produced_per_join": 97120,
         "filtered": "100.00",
         "cost_info": {
           "read_cost": "152.25",
-          "eval_cost": "9976.00",
-          "prefix_cost": "10128.25",
-          "data_read_per_join": "44M"
+          "eval_cost": "9712.00",
+          "prefix_cost": "9864.25",
+          "data_read_per_join": "42M"
         },
         "used_columns": [
           "id",
@@ -2284,6 +2414,31 @@
         "kind"
       ],
       "attached_condition": "(`berry_plans`.`events`.`month` = 2)"
+    }
+  }
+}
+== partition-named == 0 0
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "604.50"
+    },
+    "table": {
+      "table_name": "events",
+      "partitions": [
+        "p1"
+      ],
+      "access_type": "ALL",
+      "rows_examined_per_scan": 6000,
+      "rows_produced_per_join": 6000,
+      "filtered": "100.00",
+      "cost_info": {
+        "read_cost": "4.50",
+        "eval_cost": "600.00",
+        "prefix_cost": "604.50",
+        "data_read_per_join": "328K"
+      }
     }
   }
 }
@@ -2466,18 +2621,18 @@
   "query_block": {
     "select_id": 1,
     "cost_info": {
-      "query_cost": "11225.50"
+      "query_cost": "10928.50"
     },
     "table": {
       "table_name": "order_counts",
       "access_type": "ALL",
-      "rows_examined_per_scan": 99760,
-      "rows_produced_per_join": 99760,
+      "rows_examined_per_scan": 97120,
+      "rows_produced_per_join": 97120,
       "filtered": "100.00",
       "cost_info": {
-        "read_cost": "1249.50",
-        "eval_cost": "9976.00",
-        "prefix_cost": "11225.50",
+        "read_cost": "1216.50",
+        "eval_cost": "9712.00",
+        "prefix_cost": "10928.50",
         "data_read_per_join": "2M"
       },
       "used_columns": [
@@ -2491,7 +2646,7 @@
         "query_block": {
           "select_id": 2,
           "cost_info": {
-            "query_cost": "10128.25"
+            "query_cost": "9864.25"
           },
           "grouping_operation": {
             "using_filesort": false,
@@ -2506,15 +2661,15 @@
                 "customer_id"
               ],
               "key_length": "5",
-              "rows_examined_per_scan": 99760,
-              "rows_produced_per_join": 99760,
+              "rows_examined_per_scan": 97120,
+              "rows_produced_per_join": 97120,
               "filtered": "100.00",
               "using_index": true,
               "cost_info": {
                 "read_cost": "152.25",
-                "eval_cost": "9976.00",
-                "prefix_cost": "10128.25",
-                "data_read_per_join": "44M"
+                "eval_cost": "9712.00",
+                "prefix_cost": "9864.25",
+                "data_read_per_join": "42M"
               },
               "used_columns": [
                 "id",
@@ -2528,18 +2683,211 @@
   }
 }
 == update == 100001 0
-id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
-1	UPDATE	orders	NULL	index	NULL	PRIMARY	4	NULL	99760	100.0	Using where
+{
+  "query_block": {
+    "select_id": 1,
+    "table": {
+      "update": true,
+      "table_name": "orders",
+      "access_type": "index",
+      "key": "PRIMARY",
+      "used_key_parts": [
+        "id"
+      ],
+      "key_length": "4",
+      "rows_examined_per_scan": 97120,
+      "filtered": "100.00",
+      "attached_condition": "(`berry_plans`.`orders`.`product_id` = 7)"
+    }
+  }
+}
 == update-key == 0 0
-id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
-1	UPDATE	orders	NULL	range	PRIMARY	PRIMARY	4	const	1	100.0	Using where
+{
+  "query_block": {
+    "select_id": 1,
+    "table": {
+      "update": true,
+      "table_name": "orders",
+      "access_type": "range",
+      "possible_keys": [
+        "PRIMARY"
+      ],
+      "key": "PRIMARY",
+      "used_key_parts": [
+        "id"
+      ],
+      "key_length": "4",
+      "ref": [
+        "const"
+      ],
+      "rows_examined_per_scan": 1,
+      "filtered": "100.00",
+      "attached_condition": "(`berry_plans`.`orders`.`id` = 7)"
+    }
+  }
+}
 == update-join == 4951 5049
-id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
-1	SIMPLE	c	NULL	range	PRIMARY	PRIMARY	4	NULL	99	100.0	Using where; Using index
-1	UPDATE	o	NULL	ref	orders_customer_id	orders_customer_id	5	berry_plans.c.id	50	100.0	NULL
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "1747.60"
+    },
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "c",
+          "access_type": "range",
+          "possible_keys": [
+            "PRIMARY"
+          ],
+          "key": "PRIMARY",
+          "used_key_parts": [
+            "id"
+          ],
+          "key_length": "4",
+          "rows_examined_per_scan": 99,
+          "rows_produced_per_join": 99,
+          "filtered": "100.00",
+          "using_index": true,
+          "cost_info": {
+            "read_cost": "10.19",
+            "eval_cost": "9.90",
+            "prefix_cost": "20.09",
+            "data_read_per_join": "40K"
+          },
+          "used_columns": [
+            "id"
+          ],
+          "attached_condition": "(`berry_plans`.`c`.`id` < 100)"
+        }
+      },
+      {
+        "table": {
+          "update": true,
+          "table_name": "o",
+          "access_type": "ref",
+          "possible_keys": [
+            "orders_customer_id"
+          ],
+          "key": "orders_customer_id",
+          "used_key_parts": [
+            "customer_id"
+          ],
+          "key_length": "5",
+          "ref": [
+            "berry_plans.c.id"
+          ],
+          "rows_examined_per_scan": 49,
+          "rows_produced_per_join": 4935,
+          "filtered": "100.00",
+          "cost_info": {
+            "read_cost": "1233.94",
+            "eval_cost": "493.58",
+            "prefix_cost": "1747.61",
+            "data_read_per_join": "2M"
+          },
+          "used_columns": [
+            "id",
+            "customer_id",
+            "product_id",
+            "status",
+            "total",
+            "note"
+          ]
+        }
+      }
+    ]
+  }
+}
+== update-subquery == 9900099 99
+{
+  "query_block": {
+    "select_id": 1,
+    "table": {
+      "update": true,
+      "table_name": "c",
+      "access_type": "range",
+      "possible_keys": [
+        "PRIMARY"
+      ],
+      "key": "PRIMARY",
+      "used_key_parts": [
+        "id"
+      ],
+      "key_length": "4",
+      "ref": [
+        "const"
+      ],
+      "rows_examined_per_scan": 99,
+      "filtered": "100.00",
+      "attached_condition": "(`berry_plans`.`c`.`id` < 100)"
+    },
+    "update_value_subqueries": [
+      {
+        "dependent": true,
+        "cacheable": false,
+        "query_block": {
+          "select_id": 2,
+          "cost_info": {
+            "query_cost": "9864.25"
+          },
+          "table": {
+            "table_name": "o",
+            "access_type": "ALL",
+            "rows_examined_per_scan": 97120,
+            "rows_produced_per_join": 9712,
+            "filtered": "10.00",
+            "cost_info": {
+              "read_cost": "152.25",
+              "eval_cost": "971.20",
+              "prefix_cost": "9864.25",
+              "data_read_per_join": "4M"
+            },
+            "used_columns": [
+              "product_id",
+              "status"
+            ],
+            "attached_condition": "(`berry_plans`.`o`.`product_id` = `berry_plans`.`c`.`id`)"
+          }
+        }
+      }
+    ]
+  }
+}
+== update-commented == 100001 0
+{
+  "query_block": {
+    "select_id": 1,
+    "table": {
+      "update": true,
+      "table_name": "orders",
+      "access_type": "index",
+      "key": "PRIMARY",
+      "used_key_parts": [
+        "id"
+      ],
+      "key_length": "4",
+      "rows_examined_per_scan": 97120,
+      "filtered": "100.00",
+      "attached_condition": "(`berry_plans`.`orders`.`product_id` = 7)"
+    }
+  }
+}
 == delete == 100001 0
-id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
-1	DELETE	orders	NULL	ALL	NULL	NULL	NULL	NULL	99760	100.0	Using where
+{
+  "query_block": {
+    "select_id": 1,
+    "table": {
+      "delete": true,
+      "table_name": "orders",
+      "access_type": "ALL",
+      "rows_examined_per_scan": 97120,
+      "filtered": "100.00",
+      "attached_condition": "(`berry_plans`.`orders`.`product_id` = 7)"
+    }
+  }
+}
 == insert == 0 0
 {
   "query_block": {

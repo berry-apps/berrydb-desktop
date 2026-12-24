@@ -61,9 +61,21 @@ struct MySQLPlanWordingTests {
     @Test func anAnswerThatIsThereBeforehand() async throws {
         let plan = #"{"query_block": {"select_id": 1, "message": "Impossible WHERE"}}"#
         let (words, outline) = try await read(plan, of: "SELECT * FROM orders WHERE 1 = 0")
-        #expect(words.headline == "The server has the answer before the statement runs, so nothing is left to read.")
+        #expect(words.headline == "The server read everything it needs while planning, so no table is left to read.")
         #expect(outline.items[0].text.native == "Impossible WHERE")
         #expect(try await read(plan, of: "SELECT 1").words.headline == "This plan reads no ordinary table.")
+    }
+
+    /// Nothing is known of what the statement works out.
+    @Test func aStatementWithoutATable() async throws {
+        let plan = #"{"query_block": {"select_id": 1, "message": "No tables used"}}"#
+        #expect(try await read(plan, of: "SELECT SLEEP(5)").outline.items[0].text.action == "Works out values without a table")
+        let insert = """
+            {"operation": "Insert into orders", "access_type": "insert_values", "table_name": "orders", "schema_name": "shop", \
+            "inputs": [{"operation": "Rows fetched before execution", "access_type": "rows_fetched_before_execution"}]}
+            """
+        #expect(try await read(insert, of: "INSERT INTO orders VALUES (1, 2)").outline.items[1].text.action
+            == "Takes values written in the statement")
     }
 
     /// The query blocks name a step by one word, so the table and the index
@@ -93,7 +105,8 @@ struct MySQLPlanWordingTests {
             Materialize CTE noted if needed|materialize;Sort: x|sort;Group aggregate: count(0)|aggregate;\
             Aggregate using temporary table|temp_table_aggregate;Window aggregate: rank() OVER ()|window;Limit: 5 row(s)|limit;\
             Zero rows (Impossible WHERE)|zero_rows;Insert into t|insert_values;Replace into t|replace_values;\
-            Count rows in orders|count_rows
+            Count rows in orders|count_rows;Union materialize with deduplication|materialize;\
+            Except materialize with deduplication|materialize
             """
         var actions: [String] = []
         for path in paths.split(separator: ";") {
@@ -107,7 +120,8 @@ struct MySQLPlanWordingTests {
             "Passes the rows on", "Combines several index searches", "Keeps the rows in common", "Removes duplicates",
             "Puts several results together", "Builds a result that other steps read", "Sorts the rows", "Groups the rows",
             "Groups the rows", "Works out window functions", "Stops after enough rows",
-            "Has the answer before the statement runs", "Adds rows", "Adds, changes or deletes rows", "Counts the rows",
+            "Has its rows before the steps run", "Adds rows", "Adds, changes or deletes rows", "Counts the rows",
+            "Puts several results together", "Compares the rows of two queries",
         ])
     }
 

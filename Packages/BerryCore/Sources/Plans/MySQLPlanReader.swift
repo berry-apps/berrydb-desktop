@@ -18,11 +18,18 @@ import Foundation
 /// temporary table has no cost, sorting is often left out of it, and MariaDB
 /// can count a sort that the plan does not do.
 enum MySQLPlanReader {
+    /// Whether the server says that it has no plan in this form, which MySQL
+    /// does from 9.5 on for an UPDATE or DELETE of one table.
+    static func holdsNoPlan(_ plan: RawPlan) -> Bool {
+        plan.rows.first?.first?.displayString?.contains("<not executable by iterator executor>") == true
+    }
+
     static func read(
         _ plan: RawPlan, statement: String, objects: [SchemaObject], schema: PlanSchema, driver: DriverID
     ) -> PlanReading {
         let names = PlanNames(statement: statement, objects: objects, schema: schema, driver: driver)
         var tree = MySQLPlanTree(names: names)
+        tree.givesOrder = statement.range(of: #"\border\s+by\b"#, options: [.regularExpression, .caseInsensitive]) != nil
         do throws(PlanReadFailure) {
             if plan.columns.count == 1 {
                 try tree.read(OrderedJSON(plan))
@@ -35,8 +42,8 @@ enum MySQLPlanReader {
         if tree.steps.isEmpty { return .noSteps }
         tree.markWholeReads(of: statement, tables: schema.tables, driver: driver)
         let graph = PlanGraph(kind: .estimated, steps: tree.steps)
-        let columns = PlainSelect.columnsForAnIndex(of: statement, driver: driver)
-        return .plan(graph, .make(of: graph, names: names, tables: schema.tables, candidates: columns))
+        let conditions = PlainSelect.conditionsForAnIndex(of: statement, driver: driver)
+        return .plan(graph, .make(of: graph, names: names, tables: schema.tables, candidates: conditions))
     }
 }
 
@@ -63,6 +70,8 @@ private struct MySQLPlanTree {
     /// with version 2.1 of the access paths and 9.7.4 does not with 2.0.
     private var showsPartitions = true
     private let names: PlanNames
+    /// Whether the statement asks for an order somewhere.
+    var givesOrder = false
 
     init(names: PlanNames) { self.names = names }
 
@@ -81,12 +90,14 @@ private struct MySQLPlanTree {
     /// The rows of `FORMAT=TRADITIONAL`, one for each table.
     mutating func read(_ plan: RawPlan) throws(PlanReadFailure) {
         guard plan.columns.contains(where: { $0.name == "select_type" }) else { throw .missing("select_type") }
-        for row in plan.rows {
+        for (index, row) in plan.rows.enumerated() {
             try PlanReadFailure.checkCancellation()
             let attributes = zip(plan.columns, row).compactMap { column, value in
                 value.displayString.map { PlanAttribute(name: column.name, values: [$0]) }
             }
-            try addTable(PlanStepValues(attributes), attributes, isBuilt: false, at: Place())
+            // The rows do not tell how often the server comes back to a table
+            // after the first.
+            try addTable(PlanStepValues(attributes), attributes, isBuilt: false, at: Place(runs: index == 0 ? 1 : nil))
         }
     }
 
@@ -121,7 +132,11 @@ private struct MySQLPlanTree {
             }
             let values = PlanStepValues(attributes)
             guard let native = values["operation"] else { throw .missing("operation") }
-            let operation = operation(ofPath: values, native)
+            var operation = operation(ofPath: values, native)
+            // Those of VALUES stand in the statement.
+            if operation == .settled, let parent = place.parent, steps[parent].value("access_type")?.hasSuffix("_values") == true {
+                operation = .constant
+            }
             let estimate = values.number("estimated_rows").map {
                 PlanEstimate(
                     rows: $0, cost: values.number("estimated_total_cost"),
@@ -134,7 +149,11 @@ private struct MySQLPlanTree {
             )
             let id = steps.count - 1
             for (index, input) in below.enumerated().reversed() {
-                var next = Place(parent: id, runs: operation == .subquery ? place.forBuilding : place.runs)
+                let isBuilt = values["access_type"] == "materialize"
+                var next = Place(parent: id, runs: isBuilt ? place.forBuilding : place.runs)
+                // The first one gives the rows to start with, the others run
+                // until no new rows come.
+                if index > 0, values["recursive"] == "true" { next.runs = nil }
                 if json.member("subquery", of: input) != nil {
                     next.role = .expression(name: "")
                     next.runs = nil
@@ -171,6 +190,8 @@ private struct MySQLPlanTree {
         case "window": .window
         case "limit": .limit
         case "append": .append
+        case "materialize" where native.hasPrefix("Union "): .append
+        case "materialize" where ["Except ", "Intersect "].contains { native.hasPrefix($0) }: .aggregate
         case "materialize", "materialize_information_schema": .subquery
         case "constant_row": .constant
         case "rows_fetched_before_execution", "zero_rows", "zero_rows_aggregated": .settled
@@ -239,6 +260,9 @@ private struct MySQLPlanTree {
                     }
                 }
                 place.attributes = attributes
+                // The second part of a recursive query runs until no new rows
+                // come.
+                if name == "query_block", attributes.contains(where: { $0.name == "recursive" }) { place.runs = nil }
                 if try addStep(name, attributes, below: below.map(\.name), at: place) {
                     place = Place(parent: steps.count - 1, runs: place.runs)
                 }
@@ -248,6 +272,9 @@ private struct MySQLPlanTree {
             for (index, next) in below.enumerated().reversed() {
                 var nextPlace = place
                 if index > 0 { nextPlace.attributes = [] }
+                if name == "query_specifications", index > 0, place.parent.map({ steps[$0].nativeName }) == "recursive_union" {
+                    nextPlace.runs = nil
+                }
                 if next.name.hasSuffix("subqueries") {
                     nextPlace.role = .expression(name: "")
                     nextPlace.runs = nil
@@ -305,7 +332,7 @@ private struct MySQLPlanTree {
             return try addTable(values, attributes, isBuilt: below.contains { $0.hasPrefix("materializ") }, at: place)
         case "query_block":
             guard below.isEmpty, let message = values["message"] else { return false }
-            try add(.settled, message, at: place, attributes: attributes)
+            try add(Self.operation(ofMessage: message), message, at: place, attributes: attributes)
             return true
         case "ordering_operation":
             guard values["using_filesort"] == "true" else { return false }
@@ -333,7 +360,7 @@ private struct MySQLPlanTree {
             let message = values["message"] ?? extra
             // Emptying the table is no read that the server tells about.
             guard message != "Deleting all rows" else { return false }
-            try add(.settled, message, at: place, attributes: attributes)
+            try add(Self.operation(ofMessage: message), message, at: place, attributes: attributes)
             return true
         }
         let access = values["access_type"] ?? values["type"]
@@ -344,6 +371,10 @@ private struct MySQLPlanTree {
         }
         var object = object(name, isBuilt: isBuilt)
         var operation = Self.operation(access)
+        // An UPDATE goes through a table that no index helps with along its
+        // primary key, which is the table itself.
+        if access == "index", values["key"] == "PRIMARY", !givesOrder,
+           values["update"] != nil || values["select_type"] == "UPDATE" { operation = .fullScan }
         // Which index is used, if any, is settled for each row.
         if values["range_checked_for_each_record"] != nil || values["range-checked-for-each-record"] != nil
             || extra.contains("Range checked for each record") { operation = .searchWithoutCondition }
@@ -356,6 +387,8 @@ private struct MySQLPlanTree {
         let isFirst = place.role != .inner
         var runs = place.runs
         if let loops = values.number("loops"), runs != nil { runs = loops }
+        // MariaDB before 11 leaves out how often, for a table further in too.
+        if !isFirst, values["rows"] != nil, values["loops"] == nil { runs = nil }
         if values["using_join_buffer"] != nil { runs = nil }
         let estimate = (values.number("rows_examined_per_scan") ?? values.number("rows")).map { rows in
             PlanEstimate(
@@ -367,6 +400,11 @@ private struct MySQLPlanTree {
         }
         try add(operation, access, at: place, object: object, estimate: estimate, attributes: attributes)
         return true
+    }
+
+    /// What the server says in place of a table.
+    private static func operation(ofMessage message: String) -> PlanOperation {
+        message == "No tables used" ? .constant : .settled
     }
 
     /// The join types (https://dev.mysql.com/doc/refman/8.4/en/explain-output.html#explain-join-types).
@@ -400,7 +438,12 @@ private struct MySQLPlanTree {
     /// equal, so the statement has to tell. A table whose partitions are all
     /// left out is still shown as read, with one row.
     mutating func markWholeReads(of statement: String, tables: [String: PlanSchema.Table], driver: DriverID) {
-        for id in steps.indices where steps[id].value("access_type") == "count_rows" { steps[id].mayStopEarly = false }
+        // Counted to the end, but perhaps in the partitions the statement or
+        // a view names.
+        let namesPartitions = !names.viewsRead.isEmpty || statement.range(of: "partition", options: .caseInsensitive) != nil
+        for id in steps.indices where steps[id].value("access_type") == "count_rows" {
+            steps[id].mayStopEarly = steps[id].value("partitions") != nil || namesPartitions
+        }
         guard let select = PlainSelect(statement, driver: driver), select.isCertain(in: tables) else { return }
         let sources = select.sources + select.total.flatMap(\.sources), reads = steps.filter { $0.object != nil }
         guard select.sources.count == 1, sources.count <= 2, sources.count == select.total.count + 1,

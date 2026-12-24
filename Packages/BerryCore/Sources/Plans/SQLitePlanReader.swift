@@ -29,9 +29,9 @@ enum SQLitePlanReader {
             }
             settleDerivedNames(in: &steps, names: names)
             SQLitePlanProof.mark(&steps, of: statement, tables: schema.tables, driver: driver)
-            let columns = PlainSelect.columnsForAnIndex(of: statement, driver: driver)
+            let conditions = PlainSelect.conditionsForAnIndex(of: statement, driver: driver)
             let graph = PlanGraph(kind: .estimated, steps: steps)
-            return .plan(graph, .make(of: graph, names: names, tables: schema.tables, candidates: columns))
+            return .plan(graph, .make(of: graph, names: names, tables: schema.tables, candidates: conditions))
         } catch {
             return .unreadable(error)
         }

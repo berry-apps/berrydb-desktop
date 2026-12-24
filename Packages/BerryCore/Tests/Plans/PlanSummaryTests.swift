@@ -308,7 +308,7 @@ struct PlanSummaryTests {
         ("SELECT max(y) x FROM t WHERE x > 3 GROUP BY x", false),
     ])
     func anIndexForARangeAlsoGivesTheOrder(statement: String, isSuggested: Bool) {
-        #expect(PlainSelect.columnsForAnIndex(of: statement, driver: .sqlite).isEmpty == !isSuggested)
+        #expect(PlainSelect.conditionsForAnIndex(of: statement, driver: .sqlite).isEmpty == !isSuggested)
     }
 
     @Test func noIndexIsSuggestedWhenAnotherReadIsMeant() {

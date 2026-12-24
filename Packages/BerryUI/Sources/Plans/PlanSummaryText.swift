@@ -59,7 +59,7 @@ struct PlanSummaryText: Equatable {
         case .readsNoTable:
             headline = text("This plan reads no ordinary table.")
         case .settledBeforehand:
-            headline = text("The server has the answer before the statement runs, so nothing is left to read.")
+            headline = text("The server read everything it needs while planning, so no table is left to read.")
         case .findsRows(let search):
             headline = Self.search(search, text)
             if let range = search.range { notes = [text("Searching by \(range) can still cover many rows.")] }

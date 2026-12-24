@@ -15,8 +15,8 @@
       "total",
       "note"
     ],
-    "estimated_rows": 99487.0,
-    "estimated_total_cost": 10100.95
+    "estimated_rows": 99669.0,
+    "estimated_total_cost": 10119.150000000001
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -39,18 +39,18 @@
           "total",
           "note"
         ],
-        "estimated_rows": 99487.0,
-        "estimated_total_cost": 10100.95
+        "estimated_rows": 99669.0,
+        "estimated_total_cost": 10119.15
       }
     ],
     "condition": "(orders.product_id = 7)",
     "operation": "Filter: (orders.product_id = 7)",
     "access_type": "filter",
-    "estimated_rows": 9948.700148247182,
+    "estimated_rows": 9966.900148518384,
     "filter_columns": [
       "berry_plans.orders.product_id"
     ],
-    "estimated_total_cost": 10100.95
+    "estimated_total_cost": 10119.15
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -74,15 +74,15 @@
           "total",
           "note"
         ],
-        "estimated_rows": 99487.0,
-        "estimated_total_cost": 10100.95
+        "estimated_rows": 99669.0,
+        "estimated_total_cost": 10119.150000000001
       }
     ],
     "operation": "Limit: 10 row(s)",
     "access_type": "limit",
     "limit_offset": 0,
     "estimated_rows": 10.0,
-    "estimated_total_cost": 10100.95
+    "estimated_total_cost": 10119.150000000001
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -108,25 +108,25 @@
               "total",
               "note"
             ],
-            "estimated_rows": 99487.0,
-            "estimated_total_cost": 10100.95
+            "estimated_rows": 99669.0,
+            "estimated_total_cost": 10119.15
           }
         ],
         "condition": "(orders.product_id = 7)",
         "operation": "Filter: (orders.product_id = 7)",
         "access_type": "filter",
-        "estimated_rows": 9948.700148247182,
+        "estimated_rows": 9966.900148518384,
         "filter_columns": [
           "berry_plans.orders.product_id"
         ],
-        "estimated_total_cost": 10100.95
+        "estimated_total_cost": 10119.15
       }
     ],
     "operation": "Limit: 10 row(s)",
     "access_type": "limit",
     "limit_offset": 0,
     "estimated_rows": 10.0,
-    "estimated_total_cost": 10100.95
+    "estimated_total_cost": 10119.15
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -322,9 +322,9 @@
     "used_columns": [
       "customer_id"
     ],
-    "estimated_rows": 99487.0,
+    "estimated_rows": 99669.0,
     "index_access_type": "index_scan",
-    "estimated_total_cost": 10100.95
+    "estimated_total_cost": 10119.150000000001
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -352,14 +352,14 @@
         ],
         "estimated_rows": 10.0,
         "index_access_type": "index_scan",
-        "estimated_total_cost": 0.015404022636123312
+        "estimated_total_cost": 0.015375894209834552
       }
     ],
     "operation": "Limit: 10 row(s)",
     "access_type": "limit",
     "limit_offset": 0,
     "estimated_rows": 10.0,
-    "estimated_total_cost": 0.015404022636123312
+    "estimated_total_cost": 0.015375894209834552
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -412,21 +412,21 @@
                   "product_id",
                   "status"
                 ],
-                "estimated_rows": 99487.0,
+                "estimated_rows": 99669.0,
                 "index_access_type": "index_scan",
-                "estimated_total_cost": 10100.95
+                "estimated_total_cost": 10119.15
               }
             ],
             "condition": "((o.`status` = 'late') and (o.customer_id is not null) and (o.product_id is not null))",
             "operation": "Filter: ((o.`status` = 'late') and (o.customer_id is not null) and (o.product_id is not null))",
             "access_type": "filter",
-            "estimated_rows": 9948.700148247182,
+            "estimated_rows": 9966.900148518384,
             "filter_columns": [
               "o.`status`",
               "o.customer_id",
               "o.product_id"
             ],
-            "estimated_total_cost": 10100.95
+            "estimated_total_cost": 10119.15
           },
           {
             "alias": "c",
@@ -449,15 +449,15 @@
             "lookup_references": [
               "berry_plans.o.customer_id"
             ],
-            "estimated_total_cost": 0.2500100515643762
+            "estimated_total_cost": 0.25001003320977533
           }
         ],
         "join_type": "inner join",
         "operation": "Nested loop inner join",
         "access_type": "join",
-        "estimated_rows": 9948.700148247182,
+        "estimated_rows": 9966.900148518384,
         "join_algorithm": "nested_loop",
-        "estimated_total_cost": 13582.995051886515
+        "estimated_total_cost": 13607.565051981433
       },
       {
         "alias": "p",
@@ -480,15 +480,15 @@
         "lookup_references": [
           "berry_plans.o.product_id"
         ],
-        "estimated_total_cost": 0.2500100515643762
+        "estimated_total_cost": 0.25001003320977533
       }
     ],
     "join_type": "inner join",
     "operation": "Nested loop inner join",
     "access_type": "join",
-    "estimated_rows": 9948.700148247182,
+    "estimated_rows": 9966.900148518384,
     "join_algorithm": "nested_loop",
-    "estimated_total_cost": 17065.04010377303
+    "estimated_total_cost": 17095.98010396287
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -526,21 +526,21 @@
           "customer_id",
           "total"
         ],
-        "estimated_rows": 49.743499755859375,
+        "estimated_rows": 49.68544387817383,
         "lookup_condition": "customer_id = c.id",
         "index_access_type": "index_lookup",
         "lookup_references": [
           "berry_plans.c.id"
         ],
-        "estimated_total_cost": 12.438362113952637
+        "estimated_total_cost": 12.423845241737366
       }
     ],
     "join_type": "inner join",
     "operation": "Nested loop inner join",
     "access_type": "join",
-    "estimated_rows": 99486.99951171875,
+    "estimated_rows": 99370.88775634766,
     "join_algorithm": "nested_loop",
-    "estimated_total_cost": 35022.69982910156
+    "estimated_total_cost": 34982.06071472168
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -640,28 +640,28 @@
               "customer_id",
               "note"
             ],
-            "estimated_rows": 49.743499755859375,
+            "estimated_rows": 49.68544387817383,
             "lookup_condition": "customer_id = c.id",
             "index_access_type": "index_lookup",
             "lookup_references": [
               "berry_plans.c.id"
             ],
-            "estimated_total_cost": 12.438362113952637
+            "estimated_total_cost": 12.423845241737366
           }
         ],
         "join_type": "inner join",
         "operation": "Nested loop inner join",
         "access_type": "join",
-        "estimated_rows": 99486.99951171875,
+        "estimated_rows": 99370.88775634766,
         "join_algorithm": "nested_loop",
-        "estimated_total_cost": 35022.69982910156
+        "estimated_total_cost": 34982.06071472168
       }
     ],
     "operation": "Limit: 20 row(s)",
     "access_type": "limit",
     "limit_offset": 0,
     "estimated_rows": 20.0,
-    "estimated_total_cost": 35022.69982910156
+    "estimated_total_cost": 34982.06071472168
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -701,31 +701,31 @@
               "id",
               "customer_id"
             ],
-            "estimated_rows": 49.743499755859375,
+            "estimated_rows": 49.68544387817383,
             "lookup_condition": "customer_id = c.id",
             "index_access_type": "index_lookup",
             "lookup_references": [
               "berry_plans.c.id"
             ],
-            "estimated_total_cost": 0.2636250895540385
+            "estimated_total_cost": 0.26360886736529193
           }
         ],
         "join_type": "antijoin",
         "operation": "Nested loop antijoin",
         "access_type": "join",
-        "estimated_rows": 99486.99951171875,
+        "estimated_rows": 99370.88775634766,
         "join_algorithm": "nested_loop",
-        "estimated_total_cost": 100216.00077335008
+        "estimated_total_cost": 100099.85715589047
       }
     ],
     "condition": "(o.id is null)",
     "operation": "Filter: (o.id is null)",
     "access_type": "filter",
-    "estimated_rows": 99486.99951171875,
+    "estimated_rows": 99370.88775634766,
     "filter_columns": [
       "o.id"
     ],
-    "estimated_total_cost": 100216.00077335008
+    "estimated_total_cost": 100099.85715589047
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -846,8 +846,8 @@
           "total",
           "note"
         ],
-        "estimated_rows": 99487.0,
-        "estimated_total_cost": 1147.1699625633657
+        "estimated_rows": 99669.0,
+        "estimated_total_cost": 1148.989962590486
       },
       {
         "alias": "e",
@@ -871,12 +871,12 @@
       "e.id",
       "o.product_id"
     ],
-    "estimated_rows": 9948.700148247182,
+    "estimated_rows": 9966.900148518384,
     "hash_condition": [
       "(o.product_id = e.id)"
     ],
     "join_algorithm": "hash",
-    "estimated_total_cost": 10101.349947738649
+    "estimated_total_cost": 10119.54994773865
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -897,8 +897,8 @@
               "id",
               "status"
             ],
-            "estimated_rows": 99487.0,
-            "estimated_total_cost": 10100.95
+            "estimated_rows": 99669.0,
+            "estimated_total_cost": 10119.150000000001
           }
         ],
         "operation": "Aggregate using temporary table",
@@ -928,9 +928,9 @@
           "id",
           "customer_id"
         ],
-        "estimated_rows": 99487.0,
+        "estimated_rows": 99669.0,
         "index_access_type": "index_scan",
-        "estimated_total_cost": 10100.95
+        "estimated_total_cost": 10119.150000000001
       }
     ],
     "group_by": true,
@@ -939,8 +939,8 @@
     ],
     "operation": "Group aggregate: count(0)",
     "access_type": "aggregate",
-    "estimated_rows": 2000.0,
-    "estimated_total_cost": 33024.22188940093
+    "estimated_rows": 2006.0,
+    "estimated_total_cost": 33084.357373271894
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -967,8 +967,8 @@
                       "product_id",
                       "total"
                     ],
-                    "estimated_rows": 99487.0,
-                    "estimated_total_cost": 10100.95
+                    "estimated_rows": 99669.0,
+                    "estimated_total_cost": 10119.150000000001
                   }
                 ],
                 "operation": "Aggregate using temporary table",
@@ -1011,25 +1011,25 @@
               "id",
               "status"
             ],
-            "estimated_rows": 99487.0,
-            "estimated_total_cost": 10100.95
+            "estimated_rows": 99669.0,
+            "estimated_total_cost": 10119.150000000001
           }
         ],
         "operation": "Temporary table with deduplication",
         "temp_table": true,
         "access_type": "materialize",
         "deduplication": true,
-        "estimated_rows": 99487.0,
-        "estimated_total_cost": 33024.22188940093,
-        "estimated_first_row_cost": 33024.22188940093
+        "estimated_rows": 99669.0,
+        "estimated_total_cost": 33084.357373271894,
+        "estimated_first_row_cost": 33084.357373271894
       }
     ],
     "operation": "Table scan on <temporary>",
     "table_name": "<temporary>",
     "access_type": "table",
-    "estimated_rows": 99487.0,
-    "estimated_total_cost": 34270.30938940093,
-    "estimated_first_row_cost": 33024.23441452984
+    "estimated_rows": 99669.0,
+    "estimated_total_cost": 34332.7198732719,
+    "estimated_first_row_cost": 33084.36989835492
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -1052,8 +1052,8 @@
           "total",
           "note"
         ],
-        "estimated_rows": 99487.0,
-        "estimated_total_cost": 10100.95
+        "estimated_rows": 99669.0,
+        "estimated_total_cost": 10119.150000000001
       }
     ],
     "operation": "Sort: orders.note",
@@ -1061,8 +1061,8 @@
     "sort_fields": [
       "orders.note"
     ],
-    "estimated_rows": 99487.0,
-    "estimated_total_cost": 10100.95
+    "estimated_rows": 99669.0,
+    "estimated_total_cost": 10119.150000000001
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -1088,8 +1088,8 @@
               "total",
               "note"
             ],
-            "estimated_rows": 99487.0,
-            "estimated_total_cost": 10100.95
+            "estimated_rows": 99669.0,
+            "estimated_total_cost": 10119.150000000001
           }
         ],
         "operation": "Sort: orders.note, limit input to 10 row(s) per chunk",
@@ -1097,16 +1097,16 @@
         "sort_fields": [
           "orders.note"
         ],
-        "estimated_rows": 99487.0,
+        "estimated_rows": 99669.0,
         "per_chunk_limit": 10,
-        "estimated_total_cost": 10100.95
+        "estimated_total_cost": 10119.150000000001
       }
     ],
     "operation": "Limit: 10 row(s)",
     "access_type": "limit",
     "limit_offset": 0,
     "estimated_rows": 10.0,
-    "estimated_total_cost": 10100.95
+    "estimated_total_cost": 10119.150000000001
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -1146,8 +1146,8 @@
                           "id",
                           "product_id"
                         ],
-                        "estimated_rows": 99487.0,
-                        "estimated_total_cost": 10100.95
+                        "estimated_rows": 99669.0,
+                        "estimated_total_cost": 10119.150000000001
                       }
                     ],
                     "operation": "Aggregate using temporary table",
@@ -1178,14 +1178,14 @@
           "product_id",
           "n"
         ],
-        "estimated_rows": 198.974,
+        "estimated_rows": 199.338,
         "lookup_condition": "product_id = p.id",
         "index_access_type": "index_lookup",
         "lookup_references": [
           "berry_plans.p.id"
         ],
-        "estimated_total_cost": 49.7832948,
-        "estimated_first_row_cost": 0.25020000000000003
+        "estimated_total_cost": 49.8743676,
+        "estimated_first_row_cost": 0.2502
       }
     ],
     "join_type": "inner join",
@@ -1193,7 +1193,7 @@
     "access_type": "join",
     "estimated_rows": 0.0,
     "join_algorithm": "nested_loop",
-    "estimated_total_cost": 24922.5
+    "estimated_total_cost": 24968.0
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -1227,8 +1227,8 @@
                               "total",
                               "note"
                             ],
-                            "estimated_rows": 99487.0,
-                            "estimated_total_cost": 10100.95
+                            "estimated_rows": 99669.0,
+                            "estimated_total_cost": 10119.150000000001
                           }
                         ],
                         "operation": "Sort: orders.note, limit input to 100 row(s) per chunk",
@@ -1236,23 +1236,23 @@
                         "sort_fields": [
                           "orders.note"
                         ],
-                        "estimated_rows": 99487.0,
+                        "estimated_rows": 99669.0,
                         "per_chunk_limit": 100,
-                        "estimated_total_cost": 10100.95
+                        "estimated_total_cost": 10119.150000000001
                       }
                     ],
                     "operation": "Limit: 100 row(s)",
                     "access_type": "limit",
                     "limit_offset": 0,
                     "estimated_rows": 100.0,
-                    "estimated_total_cost": 10100.95
+                    "estimated_total_cost": 10119.150000000001
                   }
                 ],
                 "operation": "Materialize",
                 "access_type": "materialize",
                 "estimated_rows": 100.0,
-                "estimated_total_cost": 10123.991474654378,
-                "estimated_first_row_cost": 10123.991474654378
+                "estimated_total_cost": 10142.191474654379,
+                "estimated_first_row_cost": 10142.191474654379
               }
             ],
             "operation": "Table scan on t",
@@ -1267,8 +1267,8 @@
               "note"
             ],
             "estimated_rows": 100.0,
-            "estimated_total_cost": 10127.741474654378,
-            "estimated_first_row_cost": 10124.028974654379
+            "estimated_total_cost": 10145.941474654379,
+            "estimated_first_row_cost": 10142.22897465438
           }
         ],
         "condition": "(t.customer_id is not null)",
@@ -1347,18 +1347,18 @@
                   "product_id",
                   "note"
                 ],
-                "estimated_rows": 99487.0,
-                "estimated_total_cost": 10100.95
+                "estimated_rows": 99669.0,
+                "estimated_total_cost": 10119.15
               }
             ],
             "condition": "(orders.note like '%7f7%')",
             "operation": "Filter: (orders.note like '%7f7%')",
             "access_type": "filter",
-            "estimated_rows": 11053.006010726094,
+            "estimated_rows": 11073.226211294532,
             "filter_columns": [
               "berry_plans.orders.note"
             ],
-            "estimated_total_cost": 10100.95
+            "estimated_total_cost": 10119.15
           }
         ],
         "heading": "Select #2 (subquery in condition; run only once)",
@@ -1371,7 +1371,7 @@
         "access_type": "aggregate",
         "estimated_rows": 1.0,
         "subquery_location": "condition",
-        "estimated_total_cost": 12647.725578508318
+        "estimated_total_cost": 12670.584610897356
       }
     ],
     "condition": "(products.price > (select #2))",
@@ -1435,19 +1435,19 @@
                 "used_columns": [
                   "product_id"
                 ],
-                "estimated_rows": 99487.0,
-                "estimated_total_cost": 1147.1200148247183
+                "estimated_rows": 99669.0,
+                "estimated_total_cost": 1148.9400148518384
               }
             ],
             "condition": "(o.product_id = p.id)",
             "operation": "Filter: (o.product_id = p.id)",
             "access_type": "filter",
-            "estimated_rows": 9948.700148247182,
+            "estimated_rows": 9966.900148518384,
             "filter_columns": [
               "o.product_id",
               "p.id"
             ],
-            "estimated_total_cost": 1147.1200148247183
+            "estimated_total_cost": 1148.9400148518384
           }
         ],
         "heading": "Select #2 (subquery in projection; dependent)",
@@ -1460,7 +1460,7 @@
         "access_type": "aggregate",
         "estimated_rows": 1.0,
         "subquery_location": "projection",
-        "estimated_total_cost": 3439.4472379231474
+        "estimated_total_cost": 3445.460786399853
       }
     ]
   },
@@ -1503,36 +1503,36 @@
                           "customer_id",
                           "status"
                         ],
-                        "estimated_rows": 99487.0,
-                        "estimated_total_cost": 10100.95
+                        "estimated_rows": 99669.0,
+                        "estimated_total_cost": 10119.15
                       }
                     ],
                     "condition": "(orders.`status` = 'late')",
                     "operation": "Filter: (orders.`status` = 'late')",
                     "access_type": "filter",
-                    "estimated_rows": 9948.700148247182,
+                    "estimated_rows": 9966.900148518384,
                     "filter_columns": [
                       "berry_plans.orders.`status`"
                     ],
-                    "estimated_total_cost": 10100.95
+                    "estimated_total_cost": 10119.15
                   }
                 ],
                 "condition": "(orders.customer_id is not null)",
                 "operation": "Filter: (orders.customer_id is not null)",
                 "access_type": "filter",
-                "estimated_rows": 9948.700148247182,
+                "estimated_rows": 9966.900148518384,
                 "filter_columns": [
                   "berry_plans.orders.customer_id"
                 ],
-                "estimated_total_cost": 10100.95
+                "estimated_total_cost": 10119.15
               }
             ],
             "operation": "Materialize with deduplication",
             "access_type": "materialize",
             "deduplication": true,
-            "estimated_rows": 9948.700148247182,
-            "estimated_total_cost": 12393.27722309843,
-            "estimated_first_row_cost": 12393.27722309843
+            "estimated_rows": 9966.900148518384,
+            "estimated_total_cost": 12415.670771548015,
+            "estimated_first_row_cost": 12415.670771548015
           }
         ],
         "covering": false,
@@ -1552,16 +1552,16 @@
         "lookup_references": [
           "berry_plans.customers.id"
         ],
-        "estimated_total_cost": 12393.297336278747,
-        "estimated_first_row_cost": 12393.297336278747
+        "estimated_total_cost": 12415.690848000775,
+        "estimated_first_row_cost": 12415.690848000775
       }
     ],
     "join_type": "inner join",
     "operation": "Nested loop inner join",
     "access_type": "join",
-    "estimated_rows": 19897400.296494365,
+    "estimated_rows": 19933800.297036767,
     "join_algorithm": "nested_loop",
-    "estimated_total_cost": 1990142.2796494365
+    "estimated_total_cost": 1993782.2797036767
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -1607,26 +1607,26 @@
                               "customer_id",
                               "note"
                             ],
-                            "estimated_rows": 99487.0,
-                            "estimated_total_cost": 10100.95
+                            "estimated_rows": 99669.0,
+                            "estimated_total_cost": 10119.15
                           }
                         ],
                         "condition": "(o.note like '%7f7%')",
                         "operation": "Filter: (o.note like '%7f7%')",
                         "access_type": "filter",
-                        "estimated_rows": 11053.006010726094,
+                        "estimated_rows": 11073.226211294532,
                         "filter_columns": [
                           "o.note"
                         ],
-                        "estimated_total_cost": 10100.95
+                        "estimated_total_cost": 10119.15
                       }
                     ],
                     "operation": "Materialize with deduplication",
                     "access_type": "materialize",
                     "deduplication": true,
-                    "estimated_rows": 11053.006010726094,
-                    "estimated_total_cost": 12647.725578508318,
-                    "estimated_first_row_cost": 12647.725578508318
+                    "estimated_rows": 11073.226211294532,
+                    "estimated_total_cost": 12670.584610897356,
+                    "estimated_first_row_cost": 12670.584610897356
                   }
                 ],
                 "covering": false,
@@ -1648,8 +1648,8 @@
             "access_type": "limit",
             "limit_offset": 0,
             "estimated_rows": 1.0,
-            "estimated_total_cost": 12647.725578508318,
-            "estimated_first_row_cost": 12647.725578508318
+            "estimated_total_cost": 12670.584610897356,
+            "estimated_first_row_cost": 12670.584610897356
           }
         ],
         "heading": "Select #2 (subquery in condition; run only once)",
@@ -1664,8 +1664,8 @@
           "c.id"
         ],
         "subquery_location": "condition",
-        "estimated_total_cost": 12647.783182194953,
-        "estimated_first_row_cost": 12647.783182194953
+        "estimated_total_cost": 12670.642214583992,
+        "estimated_first_row_cost": 12670.642214583992
       }
     ],
     "condition": "<in_optimizer>(c.id,c.id in (select #2) is false)",
@@ -1711,18 +1711,18 @@
                 "used_columns": [
                   "note"
                 ],
-                "estimated_rows": 99487.0,
-                "estimated_total_cost": 100491322.76243739
+                "estimated_rows": 99669.0,
+                "estimated_total_cost": 100856557.6378798
               }
             ],
             "condition": "(orders.note = 'x')",
             "operation": "Filter: (orders.note = 'x')",
             "access_type": "filter",
-            "estimated_rows": 9948.700148247182,
+            "estimated_rows": 9966.900148518384,
             "filter_columns": [
               "berry_plans.orders.note"
             ],
-            "estimated_total_cost": 100491322.76243739
+            "estimated_total_cost": 100856557.6378798
           }
         ],
         "heading": "Hash",
@@ -1730,7 +1730,7 @@
         "access_type": "limit",
         "limit_offset": 0,
         "estimated_rows": 1.0,
-        "estimated_total_cost": 100491322.76243739
+        "estimated_total_cost": 100856557.6378798
       }
     ],
     "join_type": "inner join",
@@ -1741,7 +1741,7 @@
     "hash_condition": [],
     "join_algorithm": "hash",
     "semijoin_strategy": "firstmatch",
-    "estimated_total_cost": 100491373.51359038
+    "estimated_total_cost": 100856608.3890328
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -1772,18 +1772,18 @@
                               "product_id",
                               "note"
                             ],
-                            "estimated_rows": 99487.0,
-                            "estimated_total_cost": 10100.95
+                            "estimated_rows": 99669.0,
+                            "estimated_total_cost": 10119.15
                           }
                         ],
                         "condition": "(orders.note like '%7f7%')",
                         "operation": "Filter: (orders.note like '%7f7%')",
                         "access_type": "filter",
-                        "estimated_rows": 11053.006010726094,
+                        "estimated_rows": 11073.226211294532,
                         "filter_columns": [
                           "berry_plans.orders.note"
                         ],
-                        "estimated_total_cost": 10100.95
+                        "estimated_total_cost": 10119.15
                       }
                     ],
                     "operation": "Aggregate using temporary table",
@@ -1848,18 +1848,18 @@
                               "product_id",
                               "note"
                             ],
-                            "estimated_rows": 99487.0,
-                            "estimated_total_cost": 10100.95
+                            "estimated_rows": 99669.0,
+                            "estimated_total_cost": 10119.15
                           }
                         ],
                         "condition": "(orders.note like '%7f7%')",
                         "operation": "Filter: (orders.note like '%7f7%')",
                         "access_type": "filter",
-                        "estimated_rows": 11053.006010726094,
+                        "estimated_rows": 11073.226211294532,
                         "filter_columns": [
                           "berry_plans.orders.note"
                         ],
-                        "estimated_total_cost": 10100.95
+                        "estimated_total_cost": 10119.15
                       }
                     ],
                     "operation": "Aggregate using temporary table",
@@ -1914,25 +1914,25 @@
               "product_id",
               "n"
             ],
-            "estimated_rows": 10.002714932126697,
+            "estimated_rows": 10.002710027100271,
             "lookup_condition": "n = (a.n + 1)",
             "index_access_type": "index_lookup",
             "lookup_references": [
               "func"
             ],
-            "estimated_total_cost": 2.500769230769231,
-            "estimated_first_row_cost": 0.25000904731747037
+            "estimated_total_cost": 2.5007678410117435,
+            "estimated_first_row_cost": 0.25000903097624855
           }
         ],
         "condition": "(b.n = (a.n + 1))",
         "operation": "Filter: (b.n = (a.n + 1))",
         "access_type": "filter",
-        "estimated_rows": 10.002714932126697,
+        "estimated_rows": 10.002710027100271,
         "filter_columns": [
           "a.n",
           "b.n"
         ],
-        "estimated_total_cost": 2.500769230769231
+        "estimated_total_cost": 2.5007678410117435
       }
     ],
     "join_type": "inner join",
@@ -1940,7 +1940,7 @@
     "access_type": "join",
     "estimated_rows": 0.0,
     "join_algorithm": "nested_loop",
-    "estimated_total_cost": 27642.502036199094
+    "estimated_total_cost": 27692.502032520326
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -2053,6 +2053,86 @@
   "query_type": "select",
   "json_schema_version": "2.1"
 }
+== recursive-no-index == 26012 0
+{
+  "query": "with recursive `below` as (/* select#2 */ select '1' AS `id` from `berry_plans`.`customers` where true union /* select#3 */ select `c`.`id` AS `id` from `below` join `berry_plans`.`customers` `c` where (`c`.`invited_by` = `below`.`id`)) /* select#1 */ select `below`.`id` AS `id` from `below`",
+  "query_plan": {
+    "inputs": [
+      {
+        "cte": true,
+        "inputs": [
+          {
+            "operation": "Rows fetched before execution",
+            "access_type": "rows_fetched_before_execution",
+            "estimated_rows": 1.0,
+            "estimated_total_cost": 0.0,
+            "estimated_first_row_cost": 0.0
+          },
+          {
+            "inputs": [
+              {
+                "alias": "c",
+                "operation": "Table scan on c",
+                "table_name": "customers",
+                "access_type": "table",
+                "schema_name": "berry_plans",
+                "used_columns": [
+                  "id",
+                  "invited_by"
+                ],
+                "estimated_rows": 2000.0,
+                "estimated_total_cost": 11.12504306435585
+              },
+              {
+                "heading": "Hash",
+                "operation": "Scan new records on below",
+                "table_name": "below",
+                "access_type": "scan_new_records",
+                "used_columns": [
+                  "id"
+                ],
+                "estimated_rows": 2.0,
+                "estimated_total_cost": 2.725
+              }
+            ],
+            "heading": "Repeat until convergence",
+            "join_type": "inner join",
+            "operation": "Inner hash join (c.invited_by = below.id)",
+            "access_type": "join",
+            "join_columns": [
+              "below.id",
+              "c.invited_by"
+            ],
+            "estimated_rows": 400.0000059604645,
+            "hash_condition": [
+              "(c.invited_by = below.id)"
+            ],
+            "join_algorithm": "hash",
+            "estimated_total_cost": 404.9750858306885
+          }
+        ],
+        "operation": "Materialize recursive CTE below with deduplication",
+        "recursive": true,
+        "access_type": "materialize",
+        "deduplication": true,
+        "estimated_rows": 401.0000059604645,
+        "estimated_total_cost": 497.3714005681227,
+        "estimated_first_row_cost": 497.3714005681227
+      }
+    ],
+    "operation": "Table scan on below",
+    "table_name": "below",
+    "access_type": "table",
+    "used_columns": [
+      "id"
+    ],
+    "estimated_rows": 401.0000059604645,
+    "estimated_total_cost": 504.88390056812267,
+    "estimated_first_row_cost": 497.3901349818093
+  },
+  "query_type": "select",
+  "json_schema_version": "2.1"
+}
 == union == 100252 50
 {
   "query": "/* select#1 */ select `berry_plans`.`orders`.`id` AS `id` from `berry_plans`.`orders` where (`berry_plans`.`orders`.`product_id` = 7) union /* select#2 */ select `berry_plans`.`orders`.`id` AS `id` from `berry_plans`.`orders` where (`berry_plans`.`orders`.`customer_id` = 5)",
@@ -2072,18 +2152,18 @@
                   "id",
                   "product_id"
                 ],
-                "estimated_rows": 99487.0,
-                "estimated_total_cost": 10100.95
+                "estimated_rows": 99669.0,
+                "estimated_total_cost": 10119.15
               }
             ],
             "condition": "(orders.product_id = 7)",
             "operation": "Filter: (orders.product_id = 7)",
             "access_type": "filter",
-            "estimated_rows": 9948.700148247182,
+            "estimated_rows": 9966.900148518384,
             "filter_columns": [
               "berry_plans.orders.product_id"
             ],
-            "estimated_total_cost": 10100.95
+            "estimated_total_cost": 10119.15
           },
           {
             "covering": true,
@@ -2111,9 +2191,9 @@
         "operation": "Union materialize with deduplication",
         "access_type": "materialize",
         "deduplication": true,
-        "estimated_rows": 9998.700148247182,
-        "estimated_total_cost": 12410.061407187419,
-        "estimated_first_row_cost": 12410.061407187419
+        "estimated_rows": 10016.900148518384,
+        "estimated_total_cost": 12432.454955637004,
+        "estimated_first_row_cost": 12432.454955637004
       }
     ],
     "operation": "Table scan on <union temporary>",
@@ -2122,9 +2202,9 @@
     "used_columns": [
       "id"
     ],
-    "estimated_rows": 9998.700148247182,
-    "estimated_total_cost": 12537.53640718742,
-    "estimated_first_row_cost": 12410.07415634462
+    "estimated_rows": 10016.900148518384,
+    "estimated_total_cost": 12560.154955637005,
+    "estimated_first_row_cost": 12432.467704091925
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -2153,18 +2233,18 @@
                           "id",
                           "product_id"
                         ],
-                        "estimated_rows": 99487.0,
-                        "estimated_total_cost": 10100.95
+                        "estimated_rows": 99669.0,
+                        "estimated_total_cost": 10119.15
                       }
                     ],
                     "condition": "(orders.product_id = 7)",
                     "operation": "Filter: (orders.product_id = 7)",
                     "access_type": "filter",
-                    "estimated_rows": 9948.700148247182,
+                    "estimated_rows": 9966.900148518384,
                     "filter_columns": [
                       "berry_plans.orders.product_id"
                     ],
-                    "estimated_total_cost": 10100.95
+                    "estimated_total_cost": 10119.15
                   },
                   {
                     "covering": true,
@@ -2183,9 +2263,9 @@
                 ],
                 "operation": "Union all materialize",
                 "access_type": "materialize",
-                "estimated_rows": 11948.700148247182,
-                "estimated_total_cost": 13056.356716185986,
-                "estimated_first_row_cost": 13056.356716185986
+                "estimated_rows": 11966.900148518384,
+                "estimated_total_cost": 13078.750264635572,
+                "estimated_first_row_cost": 13078.750264635572
               }
             ],
             "operation": "Table scan on <union temporary>",
@@ -2194,9 +2274,9 @@
             "used_columns": [
               "id"
             ],
-            "estimated_rows": 11948.700148247182,
-            "estimated_total_cost": 13208.206716185987,
-            "estimated_first_row_cost": 13056.369424681314
+            "estimated_rows": 11966.900148518384,
+            "estimated_total_cost": 13230.825264635572,
+            "estimated_first_row_cost": 13078.762972604896
           }
         ],
         "operation": "Sort: id, limit input to 5 row(s) per chunk",
@@ -2206,16 +2286,16 @@
         ],
         "estimated_rows": 5.0,
         "per_chunk_limit": 5,
-        "estimated_total_cost": 17338.316294996403,
-        "estimated_first_row_cost": 17338.316294996403
+        "estimated_total_cost": 17367.225166120363,
+        "estimated_first_row_cost": 17367.225166120363
       }
     ],
     "operation": "Limit: 5 row(s)",
     "access_type": "limit",
     "limit_offset": 0,
     "estimated_rows": 5.0,
-    "estimated_total_cost": 17338.316294996403,
-    "estimated_first_row_cost": 17338.316294996403
+    "estimated_total_cost": 17367.225166120363,
+    "estimated_first_row_cost": 17367.225166120363
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -2252,26 +2332,26 @@
                 "used_columns": [
                   "product_id"
                 ],
-                "estimated_rows": 99487.0,
-                "estimated_total_cost": 10100.95
+                "estimated_rows": 99669.0,
+                "estimated_total_cost": 10119.149338909967
               }
             ],
             "condition": "(orders.product_id is not null)",
             "operation": "Filter: (orders.product_id is not null)",
             "access_type": "filter",
-            "estimated_rows": 89538.29762804508,
+            "estimated_rows": 89702.09168297052,
             "filter_columns": [
               "berry_plans.orders.product_id"
             ],
-            "estimated_total_cost": 10100.95
+            "estimated_total_cost": 10119.149338909967
           }
         ],
         "operation": "Except materialize with deduplication",
         "access_type": "materialize",
         "deduplication": true,
         "estimated_rows": 2000.0,
-        "estimated_total_cost": 10764.029493087559,
-        "estimated_first_row_cost": 10764.029493087559
+        "estimated_total_cost": 10782.228831997525,
+        "estimated_first_row_cost": 10782.228831997525
       }
     ],
     "operation": "Table scan on <except temporary>",
@@ -2283,8 +2363,8 @@
       "id"
     ],
     "estimated_rows": 2000.0,
-    "estimated_total_cost": 10791.529493087559,
-    "estimated_first_row_cost": 10764.043243087559
+    "estimated_total_cost": 10809.728831997525,
+    "estimated_first_row_cost": 10782.242581997525
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -2305,8 +2385,8 @@
               "id",
               "total"
             ],
-            "estimated_rows": 99487.0,
-            "estimated_total_cost": 10100.95
+            "estimated_rows": 99669.0,
+            "estimated_total_cost": 10119.150000000001
           }
         ],
         "operation": "Sort: orders.total",
@@ -2314,8 +2394,8 @@
         "sort_fields": [
           "orders.total"
         ],
-        "estimated_rows": 99487.0,
-        "estimated_total_cost": 10100.95
+        "estimated_rows": 99669.0,
+        "estimated_total_cost": 10119.150000000001
       }
     ],
     "functions": [
@@ -2323,7 +2403,7 @@
     ],
     "operation": "Window aggregate: row_number() OVER (ORDER BY orders.total ) ",
     "access_type": "window",
-    "estimated_rows": 99487.0,
+    "estimated_rows": 99669.0,
     "estimated_total_cost": 0.0
   },
   "query_type": "select",
@@ -2359,6 +2439,21 @@
       "berry_plans.`events`.`month`"
     ],
     "estimated_total_cost": 604.5
+  },
+  "query_type": "select",
+  "json_schema_version": "2.1"
+}
+== partition-named == 0 0
+{
+  "query": "/* select#1 */ select count(0) AS `COUNT(*)` from `berry_plans`.`events` PARTITION (`p1`)",
+  "query_plan": {
+    "operation": "Count rows in events over partitions (p1)",
+    "partitions": [
+      "p1"
+    ],
+    "table_name": "events",
+    "access_type": "count_rows",
+    "schema_name": "berry_plans"
   },
   "query_type": "select",
   "json_schema_version": "2.1"
@@ -2606,9 +2701,9 @@
                       "id",
                       "customer_id"
                     ],
-                    "estimated_rows": 99487.0,
+                    "estimated_rows": 99669.0,
                     "index_access_type": "index_scan",
-                    "estimated_total_cost": 10100.95
+                    "estimated_total_cost": 10119.150000000001
                   }
                 ],
                 "group_by": true,
@@ -2617,23 +2712,23 @@
                 ],
                 "operation": "Group aggregate: count(0)",
                 "access_type": "aggregate",
-                "estimated_rows": 2000.0,
-                "estimated_total_cost": 33024.22188940093
+                "estimated_rows": 2006.0,
+                "estimated_total_cost": 33084.357373271894
               }
             ],
             "condition": "(count(0) > 100)",
             "operation": "Filter: (count(0) > 100)",
             "access_type": "filter",
-            "estimated_rows": 2000.0,
+            "estimated_rows": 2006.0,
             "filter_columns": [],
-            "estimated_total_cost": 33024.22188940093
+            "estimated_total_cost": 33084.357373271894
           }
         ],
         "operation": "Materialize",
         "access_type": "materialize",
-        "estimated_rows": 2000.0,
-        "estimated_total_cost": 33485.051382488484,
-        "estimated_first_row_cost": 33485.051382488484
+        "estimated_rows": 2006.0,
+        "estimated_total_cost": 33546.56935483871,
+        "estimated_first_row_cost": 33546.56935483871
       }
     ],
     "operation": "Table scan on order_counts",
@@ -2643,26 +2738,110 @@
       "customer_id",
       "orders"
     ],
-    "estimated_rows": 2000.0,
-    "estimated_total_cost": 33512.551382488484,
-    "estimated_first_row_cost": 33485.06513248848
+    "estimated_rows": 2006.0,
+    "estimated_total_cost": 33574.14435483871,
+    "estimated_first_row_cost": 33546.58310109993
   },
   "query_type": "select",
   "json_schema_version": "2.1"
 }
 == update == 100001 0
 id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
-1	UPDATE	orders	NULL	index	NULL	PRIMARY	4	NULL	99487	100.0	Using where
+1	UPDATE	orders	NULL	index	NULL	PRIMARY	4	NULL	99669	100.0	Using where
 == update-key == 0 0
 id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
 1	UPDATE	orders	NULL	range	PRIMARY	PRIMARY	4	const	1	100.0	Using where
 == update-join == 4951 5049
+{
+  "query": "update `berry_plans`.`orders` `o` join `berry_plans`.`customers` `c` set `o`.`total` = 0 where ((`o`.`customer_id` = `c`.`id`) and (`c`.`id` < 100))",
+  "query_plan": {
+    "inputs": [
+      {
+        "inputs": [
+          {
+            "inputs": [
+              {
+                "alias": "c",
+                "ranges": [
+                  "(id < 100)"
+                ],
+                "covering": true,
+                "operation": "Covering index range scan on c using PRIMARY over (id < 100)",
+                "index_name": "PRIMARY",
+                "table_name": "customers",
+                "access_type": "index",
+                "key_columns": [
+                  "id"
+                ],
+                "schema_name": "berry_plans",
+                "used_columns": [
+                  "id"
+                ],
+                "estimated_rows": 99.0,
+                "index_access_type": "index_range_scan",
+                "estimated_total_cost": 20.086342242194892
+              }
+            ],
+            "condition": "(c.id < 100)",
+            "operation": "Filter: (c.id < 100)",
+            "access_type": "filter",
+            "estimated_rows": 99.0,
+            "filter_columns": [
+              "c.id"
+            ],
+            "estimated_total_cost": 20.086342242194892
+          },
+          {
+            "alias": "o",
+            "covering": false,
+            "operation": "Index lookup on o using orders_customer_id (customer_id = c.id)",
+            "index_name": "orders_customer_id",
+            "table_name": "orders",
+            "access_type": "index",
+            "key_columns": [
+              "customer_id"
+            ],
+            "schema_name": "berry_plans",
+            "used_columns": [
+              "id",
+              "customer_id",
+              "product_id",
+              "status",
+              "total",
+              "note"
+            ],
+            "estimated_rows": 49.68544387817383,
+            "lookup_condition": "customer_id = c.id",
+            "index_access_type": "index_lookup",
+            "lookup_references": [
+              "berry_plans.c.id"
+            ],
+            "estimated_total_cost": 12.471548286592117
+          }
+        ],
+        "join_type": "inner join",
+        "operation": "Nested loop inner join",
+        "access_type": "join",
+        "estimated_rows": 4918.858943939209,
+        "join_algorithm": "nested_loop",
+        "estimated_total_cost": 1741.686972620918
+      }
+    ],
+    "operation": "Update o (buffered)"
+  },
+  "query_type": "update",
+  "json_schema_version": "2.1"
+}
+== update-subquery == 9900099 99
 id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
-1	SIMPLE	c	NULL	range	PRIMARY	PRIMARY	4	NULL	99	100.0	Using where; Using index
-1	UPDATE	o	NULL	ref	orders_customer_id	orders_customer_id	5	berry_plans.c.id	49	100.0	NULL
+1	UPDATE	c	NULL	range	PRIMARY	PRIMARY	4	const	99	100.0	Using where
+2	DEPENDENT SUBQUERY	o	NULL	ALL	NULL	NULL	NULL	NULL	99669	10.0	Using where
+== update-commented == 100001 0
+id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
+1	UPDATE	orders	NULL	index	NULL	PRIMARY	4	NULL	99669	100.0	Using where
 == delete == 100001 0
 id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
-1	DELETE	orders	NULL	ALL	NULL	NULL	NULL	NULL	99487	100.0	Using where
+1	DELETE	orders	NULL	ALL	NULL	NULL	NULL	NULL	99669	100.0	Using where
 == insert == 0 0
 {
   "query": "insert into `berry_plans`.`small_table` values (41,'x')",
