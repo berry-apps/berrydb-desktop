@@ -129,7 +129,7 @@ struct SQLitePlanReaderTests {
         ("USING ROWID SEARCH ON TABLE customers FOR IN-OPERATOR", .indexSeek, .primaryKey, nil),
     ])
     func formsThatReadATable(detail: String, operation: PlanOperation, index: PlanIndex?, condition: String?) throws {
-        let step = try #require(step(detail))
+        let step = try #require(self.step(detail))
 
         #expect(step.operation == operation)
         #expect(step.object == PlanObject(kind: .table, name: "customers", planName: "customers", index: index))
@@ -141,7 +141,7 @@ struct SQLitePlanReaderTests {
         "SCAN CONSTANT ROW", "SCAN 2 CONSTANT ROWS", "SCAN 3-ROW VALUES CLAUSE",
     ])
     func constantRowsAreNoTable(detail: String) throws {
-        let step = try #require(step(detail))
+        let step = try #require(self.step(detail))
         #expect(step.operation == .constant)
         #expect(step.object == nil)
     }
@@ -180,7 +180,7 @@ struct SQLitePlanReaderTests {
     }
 
     @Test func namesWithSpacesAreWhole() throws {
-        let step = try #require(step(
+        let step = try #require(self.step(
             "SEARCH order items USING COVERING INDEX ix a b (a b=?)", of: #"SELECT * FROM "order items" WHERE "a b" = 1"#
         ))
         #expect(step.object?.name == "order items")

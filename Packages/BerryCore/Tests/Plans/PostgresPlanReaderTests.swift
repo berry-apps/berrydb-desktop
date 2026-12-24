@@ -586,15 +586,20 @@ struct PostgresPlanReaderTests {
     /// On a task, whose thread has a small stack.
     @Test func aPlanOfManyLevelsIsRead() async throws {
         let levels = 900
-        let document = "[{\"Plan\": " + (1...levels).reversed().map { level in
-            #"{"Node Type": "Append", "Total Cost": \#(level), "Plan Rows": 1"# + (level > 1 ? #", "Plans": ["# : "")
-        }.joined() + "}" + String(repeating: "]}", count: levels - 1) + "}]"
+        let nodes = (1...levels).reversed().map { level -> String in
+            let children = level > 1 ? #", "Plans": ["# : ""
+            return #"{"Node Type": "Append", "Total Cost": \#(level), "Plan Rows": 1\#(children)"#
+        }
+        let ends = String(repeating: "]}", count: levels - 1)
+        let document = #"[{"Plan": \#(nodes.joined())}\#(ends)}]"#
         let graph = try await Task.detached {
             try PostgresPlanReader.graph(of: PostgresPlanFixture.raw(document))
         }.value
         #expect(graph.steps.count == levels)
         #expect(graph.steps.last?.depth == levels - 1)
-        #expect(abs((graph.weights.weights?.shares.reduce(0, +) ?? 0) - 1) < 1e-9)
+        let shares: [Double] = graph.weights.weights?.shares ?? []
+        let sum: Double = shares.reduce(0, +)
+        #expect(abs(sum - 1) < 1e-9)
     }
 
     private func append(of count: Int, outputs: Int) throws -> RawPlan {
