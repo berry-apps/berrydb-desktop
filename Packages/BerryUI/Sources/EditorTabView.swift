@@ -211,6 +211,7 @@ struct EditorTabView: View {
 
             SQLEditorTextView(
                 text: $document.text,
+                documentID: document.id,
                 onCursorMove: { document.cursorLocation = $0 },
                 onSelectionChange: { document.selectedRange = $0 },
                 // Execution rule: ⌘R/⌘↩ run the selection if there is

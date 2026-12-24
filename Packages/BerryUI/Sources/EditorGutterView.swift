@@ -62,11 +62,11 @@ class EditorGutterView: NSView {
     }
 
     /// Makes room for the numbers up to `lineCount` and reports whether the
-    /// width changed. It never gets narrower, so deleting and undoing around
-    /// a power of ten does not move the text back and forth.
+    /// width changed. It gets narrower for another text only, so deleting and
+    /// undoing around a power of ten does not move the text back and forth.
     @discardableResult
-    func fit(lineCount: Int) -> Bool {
-        let needed = max(String(lineCount).utf8.count, digits)
+    func fit(lineCount: Int, isAnotherText: Bool = false) -> Bool {
+        let needed = max(String(lineCount).utf8.count, isAnotherText ? Self.fewestDigits : digits)
         guard needed != digits else { return false }
         digits = needed
         return true
@@ -171,8 +171,9 @@ class EditorGutterView: NSView {
     /// further event arrives.
     private func startAutoscroll() {
         guard autoscroll == nil else { return }
-        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scrollOn() }
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] timer in
+            guard let self else { return timer.invalidate() }
+            MainActor.assumeIsolated { self.scrollOn() }
         }
         RunLoop.main.add(timer, forMode: .common)
         autoscroll = timer

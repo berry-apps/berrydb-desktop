@@ -7,6 +7,9 @@ import SwiftUI
 /// line numbers.
 struct SQLEditorTextView: NSViewRepresentable {
     @Binding var text: String
+    /// The tabs of a pane share one view. When this changes, it shows another
+    /// tab, and what belongs to the last one must not reach this one.
+    var documentID: UUID?
     let onCursorMove: (Int) -> Void
  /// Reports the full selection so the Run action can honor it.
     var onSelectionChange: ((NSRange) -> Void)?
@@ -69,9 +72,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         textView.string = text
         let editor = NumberedEditorView(textView: textView)
         coordinator.editor = editor
-        coordinator.lastFormatID = formatRequestID
-        coordinator.lastCommentToggleID = commentToggleRequestID
-        coordinator.lastGoToLineID = goToLineRequestID
+        coordinator.takeOver(self)
         coordinator.lastTextLength = (text as NSString).length
         coordinator.highlight(textView)
         grabFocusIfNeeded(textView)
@@ -86,7 +87,9 @@ struct SQLEditorTextView: NSViewRepresentable {
  // stale, ⌘R (which RunnableTextView claims before the menu) fires
         // against a nil session and silently no-ops on those tabs.
         wireCallbacks(textView)
-        if textView.string != text {
+        let isAnotherDocument = context.coordinator.documentID != documentID
+        // `text` does not hold what is still being composed.
+        if textView.string != text, isAnotherDocument || !textView.hasMarkedText() {
             let selection = textView.selectedRange()
             textView.string = text
             textView.setSelectedRange(NSRange(
@@ -95,6 +98,12 @@ struct SQLEditorTextView: NSViewRepresentable {
             ))
             context.coordinator.lastTextLength = (text as NSString).length
             context.coordinator.highlight(textView)
+            // Its steps name places in the text that was replaced.
+            context.coordinator.undoManager.removeAllActions()
+        }
+        if isAnotherDocument {
+            context.coordinator.takeOver(self)
+            editor.startOver()
         }
         if context.coordinator.lastFormatID != formatRequestID {
             context.coordinator.lastFormatID = formatRequestID
@@ -164,9 +173,32 @@ struct SQLEditorTextView: NSViewRepresentable {
         /// Previous document length, to tell insertion from deletion for
  /// auto-completion.
         var lastTextLength = 0
+        private(set) var documentID: UUID?
+        /// Its own, because the one of the window is shared with every other
+        /// editor and field.
+        let undoManager = UndoManager()
 
         init(_ parent: SQLEditorTextView) {
             self.parent = parent
+            super.init()
+            // With TextKit 2 a text view reports no undo and redo as a change.
+            for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(textDidChange), name: name, object: undoManager
+                )
+            }
+        }
+
+        func undoManager(for view: NSTextView) -> UndoManager? { undoManager }
+
+        /// Shows the document of `view`, whose earlier requests are done.
+        func takeOver(_ view: SQLEditorTextView) {
+            documentID = view.documentID
+            lastFormatID = view.formatRequestID
+            lastCommentToggleID = view.commentToggleRequestID
+            lastGoToLineID = view.goToLineRequestID
+            undoManager.removeAllActions()
+            popup.hide()
         }
 
         /// Where the caret belongs after a Format of the whole text, which

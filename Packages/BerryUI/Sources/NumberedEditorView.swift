@@ -112,6 +112,17 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
 
     // MARK: Lines
 
+    /// The text view holds the text of another tab from now on.
+    func startOver() {
+        gutter.fit(lineCount: lineStarts.lineCount, isAnotherText: true)
+        needsLayout = true
+        // Moves the keyboard focus, which must not change while SwiftUI
+        // updates its views.
+        DispatchQueue.main.async { [weak self] in
+            if self?.goToLineBox != nil { self?.hideGoToLine() }
+        }
+    }
+
     func textStorage(
         _ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
         range editedRange: NSRange, changeInLength delta: Int
