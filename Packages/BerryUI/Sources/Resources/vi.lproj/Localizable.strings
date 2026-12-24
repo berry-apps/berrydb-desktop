@@ -1528,3 +1528,13 @@
 "One row or none" = "Một dòng hoặc không có dòng nào";
 "Any number of rows" = "Số dòng bất kỳ";
 "Key the database does not enforce" = "Khóa mà database không kiểm tra";
+"table in schema %@" = "bảng trong schema %@";
+"1 column" = "1 cột";
+"%lld columns" = "%lld cột";
+"1 relationship" = "1 quan hệ";
+"%lld relationships" = "%lld quan hệ";
+"may be NULL" = "có thể NULL";
+"%@ references %@" = "%1$@ tham chiếu %2$@";
+"required" = "bắt buộc";
+"many to one" = "nhiều dòng tới một dòng";
+"one to one" = "một dòng tới một dòng";

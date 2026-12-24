@@ -134,6 +134,20 @@ struct DiagramPictureFiles {
         }
     }
 
+    /// What is selected has to stand out in every palette, and without colour.
+    @Test func aids() throws {
+        let sample = DiagramSample.sampleDatabase
+        let scene = try sample.scene()
+        let key = try #require(sample.model.relationships.first { $0.constraint.source.name == "orders" })
+        for (part, target) in [("table", DiagramTarget.table(key.parent)), ("key", .keys([key.id]))] {
+            func picture(_ palette: DiagramPalette) throws -> WindowPicture {
+                try WindowPicture(scene, size: scene.size, zoom: 1, palette: palette, aids: DiagramAids(selected: target))
+            }
+            for (name, palette) in Self.palettes { try write(picture(palette).png(), "selected-\(part)-\(name).png") }
+            try write(picture(.light).png(gray: true), "selected-\(part)-gray.png")
+        }
+    }
+
     /// The whole of each sample at a zoom of each level of detail.
     @Test(arguments: DiagramSample.all)
     func everySample(sample: DiagramSample) throws {

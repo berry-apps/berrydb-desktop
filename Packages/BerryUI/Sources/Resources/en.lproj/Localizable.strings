@@ -1528,3 +1528,13 @@
 "One row or none" = "One row or none";
 "Any number of rows" = "Any number of rows";
 "Key the database does not enforce" = "Key the database does not enforce";
+"table in schema %@" = "table in schema %@";
+"1 column" = "1 column";
+"%lld columns" = "%lld columns";
+"1 relationship" = "1 relationship";
+"%lld relationships" = "%lld relationships";
+"may be NULL" = "may be NULL";
+"%@ references %@" = "%@ references %@";
+"required" = "required";
+"many to one" = "many to one";
+"one to one" = "one to one";

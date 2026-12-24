@@ -42,6 +42,11 @@ extension DiagramText {
 
     /// From the columns that have the key to those it refers to.
     static func columns(of key: DiagramRelationship, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> String {
+        let (child, parent) = ends(of: key, in: model, bundle: bundle)
+        return child + " → " + parent
+    }
+
+    static func ends(of key: DiagramRelationship, in model: DiagramModel, bundle: Bundle) -> (child: String, parent: String) {
         func side(_ table: TableRef, _ columns: [String]) -> String {
             let list = columns.joined(separator: ", ")
             return name(of: table, in: model) + (columns.isEmpty ? "" : columns.count == 1 ? "." + list : " (" + list + ")")
@@ -49,7 +54,7 @@ extension DiagramText {
         let (constraint, pairs) = (key.constraint, key.constraint.pairs)
         let parent = constraint.isTargetKnown
             ? side(constraint.target, pairs.compactMap(\.referencedColumn)) : localized("a table this account cannot see", bundle)
-        return side(constraint.source, pairs.map(\.column)) + " → " + parent
+        return (side(constraint.source, pairs.map(\.column)), parent)
     }
 
     /// What the key means for the rows of both tables. "Refer to" also fits a

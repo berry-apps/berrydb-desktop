@@ -324,7 +324,14 @@ private final class CenteringClipView: NSClipView {
 /// Draws the diagram. Its coordinates are those of the scene; the margin
 /// around it has negative ones, so a change of the margin moves nothing.
 final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
-    fileprivate(set) var drawing: DiagramDrawing? { didSet { needsDisplay = true } }
+    fileprivate(set) var drawing: DiagramDrawing? {
+        didSet {
+            needsDisplay = true
+            guard elements != nil else { return }
+            elements = nil
+            NSAccessibility.post(element: self, notification: .layoutChanged)
+        }
+    }
     var onTable: (DiagramTableAction, DiagramNodeID) -> Void = { _, _ in }
     /// Nil while there is no finished diagram to copy.
     var onCopy: ((DiagramCopyFormat) -> Void)?
@@ -335,6 +342,10 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
 
     /// What the pointer is over and what is selected.
     private(set) var aids = DiagramAids()
+    /// The way the arrow keys came to the selected key.
+    private var trail: DiagramTrail?
+    /// Made when VoiceOver asks for them.
+    private var elements: [DiagramElement]?
     private var hasNote = false
     private var resting: Task<Void, Never>?
 
@@ -353,7 +364,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         super.init(frame: .zero)
         focusRingType = .none
         setAccessibilityElement(true)
-        setAccessibilityRole(.image)
+        setAccessibilityRole(.group)
     }
 
     @available(*, unavailable)
@@ -399,6 +410,13 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         focusWhenShown()
     }
 
+    /// Tab shows where it has come to. Opening a diagram selects nothing, so
+    /// that the first look is at all of it.
+    override func becomeFirstResponder() -> Bool {
+        if aids.selected == nil, let window, window.keyViewSelectionDirection != .directSelection { walk(.down) }
+        return super.becomeFirstResponder()
+    }
+
     private func focusWhenShown() {
         guard window != nil, wantsFocus else { return }
         // After the click or the key that opened the tab has been handled:
@@ -439,14 +457,31 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     }
 
     override func keyDown(with event: NSEvent) {
+        if let step = DiagramStep(event) { return walk(step) }
+        let isPlain = event.modifierFlags.isDisjoint(with: [.command, .shift, .option, .control])
         // Space moves the canvas together with the mouse in drawing programs.
         // A drag does so here with and without it, so it only must not beep.
         switch event.charactersIgnoringModifiers {
         case " ": break
-        case "\u{1B}" where aids.selected != nil: select(nil)
+        case "\u{1B}" where aids.selected != nil:
+            select(nil)
+            say(nil, at: .zero)
+        case "\r" where isPlain, "\u{3}" where isPlain:
+            if case .table(let id)? = aids.selected, isRead(id) { onTable(.openData, id) }
+        // Not to the next table: out of a large diagram it would take as many
+        // presses as there are tables.
+        case "\t" where !event.modifierFlags.contains(.control): window?.selectKeyView(following: self)
+        case "\u{19}" where !event.modifierFlags.contains(.control): window?.selectKeyView(preceding: self)
         default: super.keyDown(with: event)
         }
     }
+
+    private func walk(_ step: DiagramStep) {
+        guard let next = drawing?.target(step, from: aids.selected, on: trail) else { return }
+        go(to: next.target, on: next.trail)
+    }
+
+    private func isRead(_ table: DiagramNodeID) -> Bool { drawing?.model.tables.first { $0.id == table }?.state == .loaded }
 
     @objc func copy(_ sender: Any?) { onCopy?(.picture) }
 
@@ -460,6 +495,23 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         menu(for: drawing?.target(at: convert(event.locationInWindow, from: nil), zoom: zoom))
     }
 
+    /// Also for the keyboard and VoiceOver: below the name of the selected
+    /// table, or where the selected line starts.
+    override func showContextMenuForSelection(_ sender: Any?) {
+        menu(for: aids.selected).popUp(positioning: nil, at: menuPlace, in: self)
+    }
+
+    var menuPlace: CGPoint {
+        let shown = visibleRect.intersection(bounds)
+        let place: CGPoint? = switch aids.selected {
+        case .table(let id): drawing?.frame(of: id).map { CGPoint(x: $0.minX + 12, y: $0.minY + 28) }
+        case .keys(let ids): ids.first.flatMap { drawing?.scene.place(ofKey: $0)?.start }
+        case nil: nil
+        }
+        guard let place else { return CGPoint(x: shown.midX, y: shown.midY) }
+        return CGPoint(x: min(max(place.x, shown.minX), shown.maxX), y: min(max(place.y, shown.minY), shown.maxY))
+    }
+
     func menu(for target: DiagramTarget?) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -469,7 +521,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         switch target {
         case .table(let id):
             let table = drawing?.model.tables.first { $0.id == id }
-            let isRead = table?.state == .loaded
+            let isRead = isRead(id)
             add(L("Open Data"), isEnabled: isRead) { [onTable] in onTable(.openData, id) }
             if id != drawing?.root { add(L("Open Diagram"), isEnabled: isRead) { [onTable] in onTable(.openDiagram, id) } }
             if let isExpanded = drawing?.scene.isExpanded(id) {
@@ -544,14 +596,46 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     /// Selects a table or keys, and makes the rest of the diagram fainter.
     func select(_ target: DiagramTarget?) {
         guard target != aids.selected else { return }
+        trail = nil
         change { $0.selected = target }
         onSelect(target)
     }
 
-    private func go(to target: DiagramTarget) {
+    /// Selects it, scrolls there, and says what a line means.
+    func go(to target: DiagramTarget, on trail: DiagramTrail? = nil) {
         select(target)
-        if case .table(let id) = target, let frame = drawing?.frame(of: id) { scrollView?.reveal(frame) }
+        self.trail = trail
+        say(nil, at: .zero)
+        switch target {
+        case .table(let id):
+            if let frame = drawing?.frame(of: id) { scrollView?.reveal(frame) }
+        case .keys(let ids):
+            guard let place = ids.first.flatMap({ drawing?.scene.place(ofKey: $0) }) else { break }
+            scrollView?.reveal(place.area)
+            // Of a line longer than the window, the end with the child.
+            scrollView?.reveal(CGRect(origin: place.start, size: .zero))
+            say(target, at: place.start)
+        }
+        NSAccessibility.post(element: elements?.first { $0.target == target } ?? self, notification: .focusedUIElementChanged)
     }
+
+    // MARK: Accessibility
+
+    private var madeElements: [DiagramElement] {
+        if elements == nil { elements = drawing?.elements(in: self) }
+        return elements ?? []
+    }
+
+    nonisolated override func accessibilityChildren() -> [Any]? { MainActor.assumeIsolated { madeElements } }
+
+    nonisolated override var accessibilityFocusedUIElement: Any? {
+        let selected = MainActor.assumeIsolated {
+            aids.selected.flatMap { selected in madeElements.first { $0.target == selected } }
+        }
+        return selected ?? self
+    }
+
+    func frameOnScreen(of area: CGRect) -> CGRect { window?.convertToScreen(convert(area, to: nil)) ?? .zero }
 
     private func change(_ body: (inout DiagramAids) -> Void) {
         let before = aids

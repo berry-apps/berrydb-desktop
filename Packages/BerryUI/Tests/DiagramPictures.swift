@@ -151,6 +151,18 @@ struct DiagramPictures {
                 try await write(orders, "selected-" + name, size: large) { try canvas($0).select(target) }
                 orders.selection = nil
             }
+            // With the arrow keys, onto the line to a parent.
+            for (name, size) in [("", large), ("-320", CGSize(width: 320, height: 460))] {
+                try await write(orders, "followed-line" + name, size: size) { view in
+                    let canvas = try canvas(view)
+                    canvas.select(nil)
+                    for (key, modifiers) in [(NSEvent.SpecialKey.downArrow, NSEvent.ModifierFlags()), (.leftArrow, .option), (.downArrow, [])] {
+                        canvas.keyDown(with: try DiagramKeyboardTests.event(key, modifiers, in: try #require(canvas.window)))
+                    }
+                    try await Task.sleep(for: .milliseconds(200))
+                }
+                orders.selection = nil
+            }
             let shown = orders.drawing?.id
             orders.toggleColumns(of: customers)
             try await within { while await orders.drawing?.id == shown { try await Task.sleep(for: .milliseconds(5)) } }
