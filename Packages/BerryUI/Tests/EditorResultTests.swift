@@ -100,7 +100,7 @@ struct FailedStatementTests {
         #expect(document.resultSets.isEmpty)
         #expect(document.failureNotes(driver: .sqlite).isEmpty)
         // It can stand behind another tab.
-        #expect(document.announcement(of: String(repeating: "x", count: 900)) == "Error, One: " + String(repeating: "x", count: 200))
+        #expect(document.announcement(of: QueryFailure(message: String(repeating: "x", count: 900))) == "Error, One: " + String(repeating: "x", count: 200))
     }
 
     /// The results before it stay, and what is open afterwards is up to the
@@ -169,24 +169,49 @@ struct FailedStatementTests {
     /// with the statement, but no password.
     @Test func thePartsOfAnErrorAreShownAndCopied() {
         var fields = ServerErrorFields()
-        (fields.code, fields.detail, fields.context) = ("23505", "Key (id)=(7) already exists.", "PL/pgSQL function f()")
+        (fields.code, fields.detail) = ("23505", "Key (id)=(7) already exists.")
+        fields.context = "SQL statement \"CREATE ROLE bob PASSWORD 'x9'\"\nPL/pgSQL function f()"
         (fields.schema, fields.table, fields.constraint) = ("sales", "orders", "orders_pkey")
+        let sql = "ALTER ROLE ann PASSWORD 'hunter2'"
         let failure = QueryFailure(DriverError.queryFailed(message: "duplicate key near 'hunter2'", code: nil, fields: fields))
+            .masked(in: sql, driver: .postgres)
         let shown = """
-            duplicate key near 'hunter2'
+            duplicate key near '\(SQLSecretRedactor.mask)'
             \(L("Detail")): Key (id)=(7) already exists.
             \(L("Table")): sales.orders
             \(L("Constraint")): orders_pkey
             \(L("Code")): 23505
             """
         #expect(failure.text(withMore: false) == shown)
-        #expect(failure.text(withMore: true) == shown + "\n\(L("Context")): PL/pgSQL function f()")
-        let copied = failure.text(
-            withStatement: "ALTER ROLE ann PASSWORD 'hunter2'", driver: .postgres, engine: "PostgreSQL"
-        )
+        #expect(failure.text(withMore: true) == shown + "\n\(L("Context")): "
+            + "SQL statement \"CREATE ROLE bob PASSWORD '\(SQLSecretRedactor.mask)'\"\nPL/pgSQL function f()")
+        let copied = failure.text(withStatement: sql, driver: .postgres, engine: "PostgreSQL")
         #expect(copied.hasPrefix("PostgreSQL\n\nALTER ROLE ann PASSWORD "))
         #expect(copied.contains("orders_pkey") && copied.contains("PL/pgSQL"))
         #expect(!copied.contains("hunter2"))
+    }
+
+    /// In a statement a function ran, whatever the part that quotes it and
+    /// the language of the server.
+    @Test(arguments: [
+        "SQL statement \"CREATE ROLE bob PASSWORD 'x9'\"", "SQL-Anweisung »CREATE ROLE bob PASSWORD 'x9'«",
+        "l'instruction SQL « CREATE ROLE bob PASSWORD 'x9' »", "CREATE ROLE bob PASSWORD 'x9'",
+    ])
+    func noPartShowsAPassword(quoted: String) throws {
+        var fields = ServerErrorFields()
+        (fields.detail, fields.hint, fields.context, fields.internalQuery) = (quoted, quoted, quoted, quoted)
+        let failure = QueryFailure(DriverError.queryFailed(message: quoted, code: nil, fields: fields))
+            .masked(in: "SELECT add_login('bob')", driver: .postgres)
+        let text = failure.text(withMore: true)
+        #expect(!text.contains("x9"))
+        #expect(text.components(separatedBy: SQLSecretRedactor.mask).count == 6)
+        #expect(text.contains("bob"))
+    }
+
+    @Test func aGeneralCodeOfSQLiteIsLeftOut() async throws {
+        let document = EditorDocument(title: "Code")
+        await run("SELECT * FROM custmers", in: document, on: try await sqlite())
+        #expect(document.failedResult?.failure?.parts.isEmpty == true)
     }
 
     @Test func aLostConnectionIsNoErrorOfTheStatement() async throws {
@@ -196,6 +221,8 @@ struct FailedStatementTests {
         let failure = try #require(document.failedResult?.failure)
         #expect(failure.isConnectionLost)
         #expect(failure.parts.isEmpty)
+        #expect(document.announcement(of: failure) == "\(L("Connection lost")), Lost: closed")
+        #expect(failure.text(withMore: true) == L("The connection to the server was lost. Connect again to go on.") + "\nclosed")
     }
 
     @Test func aStoppedStatementHasNoErrorTab() async throws {
@@ -241,7 +268,8 @@ struct FailedStatementTests {
             "%lld statements were not run.",
             "The first %lld of %lld characters are shown. Copying takes the whole message.",
             "Connection lost", "Detail", "Hint",
-            "Table", "Column", "Constraint", "Type", "Code", "More", "Context", "Internal Query", "Copy Error", "Copy Message",
+            "Table", "Column", "Constraint", "Data Type", "Code",
+            "Copy options", "The connection to the server was lost. Connect again to go on.", "More", "Context", "Internal Query", "Copy Error", "Copy Message",
             "Copy Error and Statement",
         ] {
             #expect(strings[key] != nil, "\(key)")

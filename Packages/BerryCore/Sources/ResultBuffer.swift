@@ -20,7 +20,7 @@ public final class ResultBuffer {
     public private(set) var stats: QueryStats?
     public private(set) var state: State = .running
     /// The parts of the error while `state` is `.failed`.
-    public private(set) var failure: QueryFailure?
+    public package(set) var failure: QueryFailure?
 
     /// True while `append` or `refresh` reads. `state` stays `.complete` meanwhile: what
     /// is shown is a finished result, and the grid, the edits staged on it

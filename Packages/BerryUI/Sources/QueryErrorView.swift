@@ -33,10 +33,11 @@ struct QueryErrorView: View {
             HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.sm) {
                 Image(systemName: "xmark.octagon.fill")
                     .foregroundStyle(.red)
-                    .accessibilityLabel(L("Error"))
+                    .accessibilityLabel(failure.name)
                 VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
                     if let title { Text(verbatim: title).font(.headline) }
-                    Text(verbatim: shown.text)
+                    if let advice = failure.advice { Text(verbatim: advice) }
+                    Text(verbatim: shown.text).foregroundStyle(failure.isConnectionLost ? .secondary : .primary)
                     if let cut = shown.cut { Text(verbatim: cut).foregroundStyle(.secondary) }
                     rows(failure.parts)
                     if !failure.moreParts.isEmpty {
@@ -60,8 +61,8 @@ struct QueryErrorView: View {
                         .foregroundStyle(.secondary)
                         .menuIndicator(.hidden)
                         .fixedSize()
-                        .help(L("More"))
-                        .accessibilityLabel(L("More"))
+                        .help(L("Copy options"))
+                        .accessibilityLabel(L("Copy options"))
                 }
             }
             .padding(BerryTheme.Space.md)
@@ -93,8 +94,12 @@ struct QueryErrorView: View {
                         Text(verbatim: part.label)
                             .foregroundStyle(.secondary)
                             .accessibilityHidden(true)
-                        Text(verbatim: part.value)
-                            .accessibilityLabel(Text(verbatim: "\(part.label): \(part.value)"))
+                        let shown = Self.shown(of: part.value)
+                        VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
+                            Text(verbatim: shown.text)
+                                .accessibilityLabel(Text(verbatim: "\(part.label): \(shown.text)"))
+                            if let cut = shown.cut { Text(verbatim: cut).foregroundStyle(.secondary) }
+                        }
                     }
                 }
             }
@@ -109,12 +114,20 @@ extension QueryErrorView {
 extension QueryFailure {
     typealias Part = (label: String, value: String)
 
+    /// What the tab and VoiceOver call it.
+    var name: String { isConnectionLost ? L("Connection lost") : L("Error") }
+
+    /// Comes before a message only somebody technical can read.
+    var advice: String? {
+        isConnectionLost ? L("The connection to the server was lost. Connect again to go on.") : nil
+    }
+
     /// What the server sent besides the message, in the order it helps.
     var parts: [Part] {
         let table = [fields?.schema, fields?.table].compactMap(\.self).joined(separator: ".")
         return Self.filled([
             (L("Detail"), fields?.detail), (L("Hint"), fields?.hint), (L("Table"), fields?.table == nil ? nil : table),
-            (L("Column"), fields?.column), (L("Constraint"), fields?.constraint), (L("Type"), fields?.dataType),
+            (L("Column"), fields?.column), (L("Constraint"), fields?.constraint), (L("Data Type"), fields?.dataType),
             (L("Code"), code),
         ])
     }
@@ -129,15 +142,13 @@ extension QueryFailure {
     }
 
     func text(withMore: Bool) -> String {
-        ([message] + (parts + (withMore ? moreParts : [])).map { "\($0.label): \($0.value)" }).joined(separator: "\n")
+        ([advice, message].compactMap(\.self) + (parts + (withMore ? moreParts : [])).map { "\($0.label): \($0.value)" }).joined(separator: "\n")
     }
 
-    /// Every part, with the statement and its engine. Passwords are masked,
-    /// since this is meant for somebody else.
+    /// Every part, with the statement and its engine, for somebody else.
     func text(withStatement sql: String, driver: DriverID?, engine: String?) -> String {
         [
-            engine, SQLSecretRedactor.redact(sql, driver: driver),
-            SQLSecretRedactor.redact(message: text(withMore: true), of: [sql], driver: driver),
+            engine, SQLSecretRedactor.redact(sql, driver: driver), text(withMore: true),
         ].compactMap(\.self).joined(separator: "\n\n")
     }
 }

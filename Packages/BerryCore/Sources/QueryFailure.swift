@@ -5,7 +5,7 @@ import BerryDriverKit
 /// the parts that can hold values of rows.
 public struct QueryFailure: Sendable, Equatable {
     /// The server's own words, without the app's "Query failed" before them.
-    public let message: String
+    public private(set) var message: String
     public private(set) var code: String?
     /// Nil when the server did not answer, or its driver keeps only the
     /// message.
@@ -14,13 +14,35 @@ public struct QueryFailure: Sendable, Equatable {
 
     public init(message: String) { self.message = message }
 
+    /// Without the passwords of `statement`, and without those in statements
+    /// a function of the server ran for it, which any part can quote.
+    package func masked(in statement: String, driver: DriverID?) -> QueryFailure {
+        func mask(_ text: String) -> String {
+            // In quotes a statement reads as one long name.
+            let statements = [statement, text, text.replacingOccurrences(of: "\"", with: " ")]
+            return SQLSecretRedactor.redact(message: text, of: statements, driver: driver)
+        }
+        var masked = self
+        masked.message = mask(message)
+        for field in [\ServerErrorFields.detail, \.hint, \.context, \.internalQuery] {
+            masked.fields?[keyPath: field] = fields?[keyPath: field].map(mask)
+        }
+        return masked
+    }
+
     public init(_ error: any Error) {
         switch error as? DriverError {
         case .queryFailed(let message, let code, let fields)?:
             self.message = message
-            self.code = fields?.code ?? code.map(String.init)
+            let code = fields?.code ?? code.map(String.init)
+            // What SQLite calls every error that has no name of its own, so
+            // it adds nothing to the message, also for a search.
+            self.code = code == "SQLITE_ERROR" ? nil : code
             self.fields = fields
-        case .connectionLost?, .connectionFailed?, .notConnected?:
+        case .connectionLost(let detail)?, .connectionFailed(let detail)?:
+            message = detail
+            isConnectionLost = true
+        case .notConnected?:
             message = error.localizedDescription
             isConnectionLost = true
         default:

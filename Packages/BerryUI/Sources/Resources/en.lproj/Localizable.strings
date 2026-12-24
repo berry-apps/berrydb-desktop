@@ -788,6 +788,9 @@
 "Connection lost" = "Connection lost";
 "Copy Error" = "Copy Error";
 "Copy Message" = "Copy Message";
+"Data Type" = "Data Type";
+"Copy options" = "Copy options";
+"The connection to the server was lost. Connect again to go on." = "The connection to the server was lost. Connect again to go on.";
 "Copy Error and Statement" = "Copy Error and Statement";
 
 /* Working block action status + detail */

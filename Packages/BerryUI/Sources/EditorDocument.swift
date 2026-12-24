@@ -323,7 +323,7 @@ public final class EditorDocument: Identifiable {
         }
         buffer.consume(events)
         await buffer.waitUntilFinished()
-        openFailure(of: result)
+        openFailure(of: result, on: session)
         await readPlan(of: result.id, on: session, objects: objects)
     }
 
@@ -368,7 +368,7 @@ public final class EditorDocument: Identifiable {
         buffer.consume(AsyncThrowingStream { $0.finish(throwing: refusal) })
         Task {
             await buffer.waitUntilFinished()
-            openFailure(of: result)
+            openFailure(of: result, on: session)
             // Only now, or a run that starts first would have its pane opened
             // for this reason.
             isRunning = false
@@ -377,14 +377,15 @@ public final class EditorDocument: Identifiable {
 
     /// Opens the reason when `result` failed, whatever was open before. The
     /// keyboard stays in the editor, so VoiceOver is told.
-    private func openFailure(of result: EditorResult) {
-        guard let failure = result.failure else { return }
+    private func openFailure(of result: EditorResult, on session: Session) {
+        guard let failure = result.failure?.masked(in: result.sql, driver: session.config.driver) else { return }
+        result.buffer.failure = failure
         pane.open(.error(result.id))
-        NSAccessibility.announce(announcement(of: failure.message))
+        NSAccessibility.announce(announcement(of: failure))
     }
 
     /// Names the tab, which need not be the one in front.
-    func announcement(of failure: String) -> String { "\(L("Error")), \(title): \(failure.prefix(200))" }
+    func announcement(of failure: QueryFailure) -> String { "\(failure.name), \(title): \(failure.message.prefix(200))" }
 
     private func refusedLine(of refusal: any Error) -> String {
         let lines = text.components(separatedBy: "\n")
@@ -480,7 +481,7 @@ public final class EditorDocument: Identifiable {
                 if buffer.state == .cancelled { break }
             }
             self.notRunCount = statements.count - self.results.count
-            if let failed = self.failedResult { self.openFailure(of: failed) }
+            if let failed = self.failedResult { self.openFailure(of: failed, on: session) }
             self.isRunning = false
             onCompleted?()
         }

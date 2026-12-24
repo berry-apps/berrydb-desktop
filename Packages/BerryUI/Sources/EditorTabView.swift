@@ -335,9 +335,8 @@ struct EditorTabView: View {
                         // Before the results, of which a script can have
                         // more than the bar shows.
                         if let failed = document.failedResult {
-                            let isLost = failed.failure?.isConnectionLost == true
                             resultTab(
-                                .error(failed.id), shown: shown, label: isLost ? L("Connection lost") : L("Error"),
+                                .error(failed.id), shown: shown, label: failed.failure?.name ?? L("Error"),
                                 icon: "xmark.octagon.fill", tint: .red
                             )
                         }
@@ -734,7 +733,7 @@ struct EditorTabView: View {
         switch result.buffer.state {
         case .running: return L("Running…")
         case .cancelled: return L("Cancelled — kept \(result.buffer.rowCount) received rows")
-        case .failed(let message): return result.failure?.message ?? message
+        case .failed(let message): return result.failure.map { [$0.advice, $0.message].compactMap(\.self).joined(separator: " ") } ?? message
         case .complete:
             let time = result.buffer.stats.map { " · " + BufferStatusBar.format($0.duration) } ?? ""
             if let affected = result.buffer.stats?.rowsAffected {
