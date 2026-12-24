@@ -30,6 +30,8 @@ public final class ElasticsearchQueryTabState: Identifiable {
     public var artifactID: UUID?
 
     private var lastSession: DataSourceSession?
+    /// Cancelled by Stop. The writes ask for that before each document.
+    private var writeTask: Task<Void, Never>?
 
     public init(id: UUID = UUID(), title: String, rawJSON: String = "", index: String = "") {
         self.id = id
@@ -86,19 +88,10 @@ public final class ElasticsearchQueryTabState: Identifiable {
                 onComplete?()
             }
         } else if let changes = query.changeSets {
-            Task { [weak self] in
+            writeTask = Task { [weak self] in
                 guard let self else { return }
                 // One approval for every change of the script.
-                let batch = await applyWrites(changes)
-                switch batch.outcome {
-                case .succeeded:
-                    self.buffer.consume(Self.ackStream(count: batch.succeeded))
-                case .cancelled:
-                    self.buffer.consume(Self.ackStream(count: batch.succeeded, cancelled: true, total: changes.count))
-                case .failed(let message):
-                    self.buffer.consume(Self.failedStream(message))
-                }
-                await self.buffer.waitUntilFinished()
+                self.buffer.show(await applyWrites(changes), of: changes.count)
                 self.record(startedAt: startedAt, duration: clock.now - began, session: session)
                 self.isRunning = false
                 onComplete?()
@@ -109,6 +102,7 @@ public final class ElasticsearchQueryTabState: Identifiable {
     }
 
     public func cancel() {
+        writeTask?.cancel()
         lastSession?.connection.cancelCurrentQuery()
         buffer.cancel()
     }
@@ -127,29 +121,5 @@ public final class ElasticsearchQueryTabState: Identifiable {
             profileID: session.profileID, sql: rawJSON, startedAt: startedAt, duration: duration,
             status: status, rowCount: buffer.itemCount, errorMessage: errorMessage
         ))
-    }
-
-    private struct PlainMessageError: Error, LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
-    }
-
-    private static func failedStream(_ message: String) -> AsyncThrowingStream<DataSourceEvent, Error> {
-        AsyncThrowingStream { $0.finish(throwing: PlainMessageError(message: message)) }
-    }
-
-    /// One-row synthetic acknowledgement, reusing the grid rendering path
-    /// (mirrors `QdrantQueryTabState.ackStream`).
-    private static func ackStream(count: Int, cancelled: Bool = false, total: Int? = nil) -> AsyncThrowingStream<DataSourceEvent, Error> {
-        AsyncThrowingStream { continuation in
-            var fields: [(String, BerryDocument)] = [
-                ("acknowledged", .bool(!cancelled)),
-                ("count", .int(Int64(count))),
-            ]
-            if cancelled { fields.append(("cancelled", .bool(true))); fields.append(("total", .int(Int64(total ?? count)))) }
-            continuation.yield(.items([.object(fields)]))
-            continuation.yield(.complete(DataSourceStats(itemsReturned: 1, duration: .zero)))
-            continuation.finish()
-        }
     }
 }

@@ -108,10 +108,6 @@ public final class EditorDocument: Identifiable {
     /// By result. Cancelled when the user stops the run or closes the tab: a
     /// large plan takes a while to read.
     @ObservationIgnored private var planReadings: [EditorResult.ID: Task<PlanResult.Reading, Never>] = [:]
-    /// How often `cancel` was called. A run compares it with the count at its
-    /// own start before each thing it sends: between two statements there is
-    /// no result left that `cancel` could end.
-    @ObservationIgnored private var stops = 0
 
     /// Whether a statement is running that was sent without the row limit
     /// that is set.
@@ -126,6 +122,10 @@ public final class EditorDocument: Identifiable {
     /// The results whose Save for Replay has not ended. Kept here because
     /// the view's own state is lost when its tab is left and shown again.
     private(set) var savingForReplay: Set<EditorResult.ID> = []
+    /// How often `cancel` was called. A run compares it with the count at its
+    /// own start before each thing it sends: between two statements there is
+    /// no result left that `cancel` could end.
+    @ObservationIgnored private var stops = 0
     /// UTF-16 cursor location, kept in sync by the editor view (⌘↩ target).
     public var cursorLocation: Int = 0
     /// Current selection, kept in sync by the editor view. Drives the execution

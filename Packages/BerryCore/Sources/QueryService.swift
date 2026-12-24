@@ -345,7 +345,9 @@ public enum QueryService {
                     return
                 }
 
-                guard await isApproved(approvalSQL, on: session, authorization: authorization) else {
+                // The run can be stopped before this task starts, or while
+                // the question is open.
+                guard await isApproved(approvalSQL, on: session, authorization: authorization), !Task.isCancelled else {
                     report(.cancelled)
                     continuation.finish(throwing: DriverError.cancelled)
                     return
