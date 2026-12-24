@@ -23,7 +23,7 @@ public struct DiagramCardinality: Sendable, Equatable {
         let primaryKeyCount = columns.count(where: \.isPrimaryKey)
         let required = Set(
             columns
-                .filter { !$0.isNullable || Self.isRowID($0, primaryKeyCount: primaryKeyCount) }
+                .filter { !$0.isNullable || Self.isRowID(type: $0.declaredType, isPrimaryKey: $0.isPrimaryKey, primaryKeyCount: primaryKeyCount) }
                 .map(\.name.spelledOut)
         )
         let isRequired = key.pairs.allSatisfy { required.contains($0.column.spelledOut) }
@@ -43,7 +43,7 @@ public struct DiagramCardinality: Sendable, Equatable {
     /// be null, and never stores a null in it. A primary key of any other
     /// type can hold nulls there
     /// (https://www.sqlite.org/lang_createtable.html#rowid).
-    private static func isRowID(_ column: ColumnInfo, primaryKeyCount: Int) -> Bool {
-        column.isPrimaryKey && primaryKeyCount == 1 && column.declaredType.uppercased() == "INTEGER"
+    static func isRowID(type: String, isPrimaryKey: Bool, primaryKeyCount: Int) -> Bool {
+        isPrimaryKey && primaryKeyCount == 1 && type.uppercased() == "INTEGER"
     }
 }

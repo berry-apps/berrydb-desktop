@@ -33,28 +33,21 @@ public enum MermaidWriter {
         }
 
         var lines = ["erDiagram"]
-        // Without a name from the database, so nothing to escape.
-        if content.keys.contains(where: { $0.parent != nil && $0.hasUnknownEnforcement }) {
-            lines.append("    %% Keys as declared. Whether every row follows them is not known.")
-        }
+        if let remark = content.remark { lines.append("    %% " + remark) }
         for (table, name) in zip(content.tables, names) {
             lines += entity(table, name: name)
             addLosses(of: table, to: &losses)
         }
-        var selfReferences: [Int: [String]] = [:]
+        let selfReferences = Dictionary(grouping: content.keys.filter { $0.parent == $0.child }, by: \.child)
         for key in content.keys {
             guard let parent = key.parent else {
-                lines.append("    %% " + unplaced(key, in: content, losses: &losses))
+                lines.append("    %% " + unplaced(key, in: content))
                 continue
             }
             let label = MermaidText.quoted(label(of: key, parent: content.tables[parent]))
             lines.append("    \(names[parent]) \(ends(of: key)) \(names[key.child]) : \(label)")
             addLosses(of: key, to: &losses)
-            if parent == key.child { selfReferences[parent, default: []].append(key.name) }
-        }
-        for table in content.tables.indices {
-            guard let keys = selfReferences[table], keys.count > 1 else { continue }
-            for key in keys { losses.add(.severalSelfReferences, key) }
+            if parent == key.child, selfReferences[parent, default: []].count > 1 { losses.add(.severalSelfReferences, key.name) }
         }
 
         let text = lines.joined(separator: "\n") + "\n"
@@ -65,13 +58,12 @@ public enum MermaidWriter {
     private static func entity(_ table: TextContent.Table, name: String) -> [String] {
         // An empty block is not in the documentation; the name alone is.
         guard !table.columns.isEmpty else { return ["    " + name] }
-        let primaryKey = Set(table.primaryKey.map(\.spelledOut))
         let unique = Set(table.uniqueKeys.filter { $0.columns.count == 1 }.map { $0.columns[0].spelledOut })
         let columns = table.columns.map { column in
             let type = MermaidText.typeWord(column.type), word = MermaidText.columnWord(column.name)
             var line = "        \(type.word) \(word.word)"
             let keys = [
-                primaryKey.contains(column.name.spelledOut) ? "PK" : nil, column.isForeignKey ? "FK" : nil,
+                column.isPrimaryKey ? "PK" : nil, column.isForeignKey ? "FK" : nil,
                 unique.contains(column.name.spelledOut) ? "UK" : nil,
             ].compactMap { $0 }
             if !keys.isEmpty { line += " " + keys.joined(separator: ", ") }
@@ -120,13 +112,9 @@ public enum MermaidWriter {
 
     /// A relationship would add a card for the parent, which the diagram does
     /// not have.
-    private static func unplaced(_ key: TextContent.Key, in content: TextContent, losses: inout TextLosses) -> String {
+    private static func unplaced(_ key: TextContent.Key, in content: TextContent) -> String {
         let name = MermaidText.quoted(key.name)
-        guard key.hasNamedParent else {
-            losses.add(.parentNotKnown, key.name)
-            return "\(name) refers to a table that is not known"
-        }
-        losses.add(.parentNotOnDiagram, key.name)
+        guard key.hasNamedParent else { return "\(name) refers to a table that is not known" }
         return "\(name) refers to \(MermaidText.quoted(content.name(of: key.constraint.target))), which is not on this diagram"
     }
 
@@ -185,19 +173,11 @@ enum MermaidText {
         return name
     }
 
-    /// A control character as its code, which a drawing cannot show otherwise,
-    /// and something to read for an empty name, which has no quoted form.
+    /// A control character as its code, which a drawing cannot show otherwise.
     static func visible(_ name: String) -> String {
-        guard !name.isEmpty else { return "(no name)" }
-        var result = String.UnicodeScalarView()
-        for scalar in name.unicodeScalars {
-            if scalar.properties.generalCategory == .control {
-                result.append(contentsOf: "\\u{\(String(scalar.value, radix: 16))}".unicodeScalars)
-            } else {
-                result.append(scalar)
-            }
-        }
-        return String(result)
+        name.orNoName.unicodeScalars.map { scalar in
+            scalar.properties.generalCategory == .control ? "\\u{\(String(scalar.value, radix: 16))}" : String(scalar)
+        }.joined()
     }
 
     /// False for a name that `visible` changes, and for one with a pair of
@@ -206,14 +186,8 @@ enum MermaidText {
     /// (https://github.com/mermaid-js/mermaid/blob/mermaid%4011.17.2/packages/mermaid/src/utils.ts,
     /// `decodeEntities`).
     static func isDrawnAsItIs(_ name: String) -> Bool {
-        guard visible(name) == name else { return false }
-        let scalars = name.unicodeScalars
-        return !zip(scalars, scalars.dropFirst()).contains { first, second in
-            switch (first, second) {
-            case ("\u{FB02}", "\u{B0}"), ("\u{B6}", "\u{DF}"): true
-            default: false
-            }
-        }
+        let placeholders = ["\u{FB02}\u{B0}", "\u{B6}\u{DF}"]
+        return visible(name) == name && !placeholders.contains { name.unicodeScalars.contains($0.unicodeScalars) }
     }
 
     static func quoted(_ text: String) -> String {

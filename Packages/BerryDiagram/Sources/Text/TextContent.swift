@@ -41,10 +41,7 @@ struct TextContent {
         }
 
         /// Enforced for new rows, and not checked for those that were there.
-        var hasUncheckedRows: Bool {
-            if constraint.isEnforced == false { return false }
-            return constraint.isValidated == false
-        }
+        var hasUncheckedRows: Bool { constraint.isEnforced != false && constraint.isValidated == false }
 
         var hasUnknownEnforcement: Bool {
             switch constraint.isEnforced {
@@ -60,14 +57,10 @@ struct TextContent {
     let hasSeveralSchemas: Bool
 
     init(_ model: DiagramModel, detail: DiagramDetail) {
-        let sorted = model.tables.sorted { $0.id.rawValue.isOrderedBefore($1.id.rawValue) }
-        let hasSeveralSchemas = Set(sorted.map { $0.ref.database?.spelledOut }).count > 1
+        let sorted = model.tables.sorted { $0.id.rawValue < $1.id.rawValue }
+        let hasSeveralSchemas = sorted.haveSeveralSchemas
         self.hasSeveralSchemas = hasSeveralSchemas
-
-        var referenced: [DiagramNodeID: Set<String>] = [:]
-        for key in model.relationships {
-            referenced[key.parent, default: []].formUnion(key.constraint.pairs.compactMap { $0.referencedColumn?.spelledOut })
-        }
+        let referenced = model.relationships.referencedColumns
         tables = sorted.map { table in
             Table(table, name: Self.name(of: table.ref, withSchema: hasSeveralSchemas), detail: detail, referenced: referenced[table.id] ?? [])
         }
@@ -98,7 +91,7 @@ struct TextContent {
     private static func name(of table: TableRef, withSchema: Bool) -> String {
         guard withSchema, let schema = table.database else { return table.name }
         return [schema, table.name].map { part in
-            part.contains { ".\"".contains($0) } ? "\"" + part.replacing("\"", with: "\"\"") + "\"" : part
+            part.contains { ".\"".contains($0) } ? SQLQuoting.quoted(part, open: "\"", close: "\"") : part
         }.joined(separator: ".")
     }
 
@@ -117,6 +110,13 @@ struct TextContent {
         return parts.joined(separator: "\u{1}")
     }
 
+    /// What a comment at the top says. It has no name from the database, so
+    /// there is nothing to escape.
+    var remark: String? {
+        guard keys.contains(where: { $0.parent != nil && $0.hasUnknownEnforcement }) else { return nil }
+        return "Keys as declared. Whether every row follows them is not known."
+    }
+
     /// What was not read, or is not in a text of this detail, in any format.
     func addLosses(to losses: inout TextLosses) {
         for table in tables {
@@ -125,6 +125,7 @@ struct TextContent {
             if table.columns.count < table.table.columns.count { losses.add(.columnsLeftOut, table.name) }
         }
         for key in keys {
+            if key.parent == nil { losses.add(key.hasNamedParent ? .parentNotOnDiagram : .parentNotKnown, key.name) }
             if key.constraint.isEnforced == false { losses.add(.notEnforced, key.name) }
             if key.hasUncheckedRows { losses.add(.notValidated, key.name) }
             if key.hasUnknownEnforcement { losses.add(.enforcementNotKnown, key.name) }
@@ -141,16 +142,15 @@ extension TextContent.Table {
         listedPrimaryKey = marked
         // The columns that take part in a key are those of a card.
         columns = table.columns.map { column in
-            // SQLite reports this column as one that may be null, and never
-            // stores a null in it, as in `DiagramCardinality`.
-            guard column.isPrimaryKey, marked.count == 1, column.type.uppercased() == "INTEGER" else { return column }
             var column = column
-            column.isNullable = false
+            if DiagramCardinality.isRowID(type: column.type, isPrimaryKey: column.isPrimaryKey, primaryKeyCount: marked.count) {
+                column.isNullable = false
+            }
             return column
         }.filter { column in
             switch detail {
             case .names: false
-            case .keys: column.isPrimaryKey || column.isForeignKey || referenced.contains(column.name.spelledOut)
+            case .keys: column.isInKey(referenced: referenced)
             case .all: true
             }
         }
@@ -162,7 +162,7 @@ extension TextContent.Table {
         let unique = (table.uniqueKeys ?? []).filter { !$0.columns.isEmpty }
             .map { key in key.name == "" ? UniqueKey(name: nil, columns: key.columns) : key }
             .map { (key: $0, order: order($0)) }
-            .sorted { $0.order.isOrderedBefore($1.order) }
+            .sorted { $0.order < $1.order }
         // Nothing says which of the keys is the primary one, and a server can
         // list them by name. Of several over its columns, the one in the
         // order of the table is the likeliest.
@@ -180,11 +180,8 @@ extension TextContent.Table {
 }
 
 extension String {
-    /// By Unicode scalars. `<` finds neither of two normalization forms of a
-    /// word to be first, which leaves their order to chance.
-    func isOrderedBefore(_ other: String) -> Bool {
-        unicodeScalars.lexicographicallyPrecedes(other.unicodeScalars)
-    }
+    /// Something to read for an empty name, which neither format can write.
+    var orNoName: String { isEmpty ? "(no name)" : self }
 }
 
 extension Unicode.Scalar {
@@ -196,8 +193,8 @@ extension Unicode.Scalar {
     }
 }
 
-/// Gives each table a name of its own in the text. Two can get the same one
-/// where a character has to be replaced.
+/// Gives each table, or column of a table, a name of its own in the text. Two
+/// can get the same one where a character has to be replaced.
 struct DistinctNames {
     private var taken: Set<String> = []
 

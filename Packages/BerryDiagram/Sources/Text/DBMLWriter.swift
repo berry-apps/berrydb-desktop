@@ -21,17 +21,14 @@ public enum DBMLWriter {
             // The schema that a table without one belongs to.
             let schema = ref.database ?? "public"
             let prefix = schema.spelledOut + "\u{1}"
-            let name = String(distinct.distinct(prefix + visible(ref.name)).dropFirst(prefix.count))
+            let name = String(distinct.distinct(prefix + ref.name.orNoName).dropFirst(prefix.count))
             if name != ref.name { losses.add(.names, table.name) }
             return [ref.database, name].compactMap { $0 }.map(quoted).joined(separator: ".")
         }
 
         let columns = content.tables.map(ColumnNames.init)
 
-        var blocks: [String] = []
-        if content.keys.contains(where: { $0.parent != nil && $0.hasUnknownEnforcement }) {
-            blocks.append("// Keys as declared. Whether every row follows them is not known.")
-        }
+        var blocks = content.remark.map { ["// " + $0] } ?? []
         for (index, table) in content.tables.enumerated() {
             let name = names[index]
             if table.columns.isEmpty {
@@ -56,15 +53,17 @@ public enum DBMLWriter {
         init(_ table: TextContent.Table) {
             // The others keep their names, wherever the empty one is.
             var distinct = DistinctNames()
-            for column in table.columns where !column.name.isEmpty { written[column.name.spelledOut] = distinct.distinct(column.name) }
-            for column in table.columns where column.name.isEmpty { written[""] = distinct.distinct(visible("")) }
+            let names = table.columns.map(\.name)
+            for name in names.filter({ !$0.isEmpty }) + names.filter(\.isEmpty) {
+                written[name.spelledOut] = distinct.distinct(name.orNoName)
+            }
         }
 
         func contains(_ names: [String]) -> Bool { names.allSatisfy { written[$0.spelledOut] != nil } }
 
         /// `"a"`, or `("a", "b")`.
         func list(_ names: [String]) -> String {
-            TextContent.list(names.map { quoted(written[$0.spelledOut] ?? visible($0)) })
+            TextContent.list(names.map { quoted(written[$0.spelledOut] ?? $0.orNoName) })
         }
     }
 
@@ -113,15 +112,15 @@ public enum DBMLWriter {
             return "// \(child) \(words)"
         }
 
-        guard key.hasNamedParent else { return comment(.parentNotKnown, "refers to a table that is not known.") }
+        guard key.hasNamedParent else { return "// \(child) refers to a table that is not known." }
         let referenced = constraint.pairs.compactMap(\.referencedColumn)
         let target = [constraint.target.database, constraint.target.name].compactMap { $0 }.map(quoted).joined(separator: ".")
         var parent = key.parent.map { names[$0] } ?? target
         if referenced.count == constraint.pairs.count, !referenced.isEmpty {
-            parent += "." + (key.parent.map { columns[$0].list(referenced) } ?? TextContent.list(referenced.map { quoted(visible($0)) }))
+            parent += "." + (key.parent.map { columns[$0].list(referenced) } ?? TextContent.list(referenced.map { quoted($0.orNoName) }))
         }
         guard let parentIndex = key.parent else {
-            return comment(.parentNotOnDiagram, "refers to \(parent), which is not in this file.")
+            return "// \(child) refers to \(parent), which is not in this file."
         }
         // A relationship to one row is not what the key says.
         if constraint.matchesPeriod {
@@ -187,9 +186,6 @@ public enum DBMLWriter {
         let areNumbers = numbers.allSatisfy { number in !number.isEmpty && number.allSatisfy(digits.contains) }
         return areNumbers ? type : quoted(type)
     }
-
-    /// The parser takes no empty name.
-    private static func visible(_ name: String) -> String { name.isEmpty ? "(no name)" : name }
 
     static func quoted(_ name: String) -> String { literal(name, quote: "\"") }
 
