@@ -37,8 +37,7 @@ struct ErrorExcerpt: Equatable {
         let rest = whole.substring(with: NSRange(location: start, length: content.upperBound - start))
             .trimmingCharacters(in: .newlines) as NSString
         // The line can have a part of another statement.
-        let isShown = SQLSecretRedactor.redact(statement.sql, driver: driver) == statement.sql
-            && !SQLSecretRedactor.showsPassword(in: content, of: text, driver: driver)
+        let isShown = !SQLSecretRedactor.showsPassword(in: content, of: text, driver: driver)
         let length = place.isLine ? 0 : min(place.range.length, rest.length)
         column = place.isLine ? nil : before.count + 1
         let end = before.count > Self.reach ? "…" + before.suffix(Self.reach) : String(before.drop(while: \.isWhitespace))

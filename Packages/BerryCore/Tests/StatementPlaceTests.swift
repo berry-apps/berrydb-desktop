@@ -102,6 +102,21 @@ struct StatementPlaceTests {
         #expect(marked(.word("OFFSET", line: 1), in: statement + " " + limit, of: statement, driver: .sqlserver) == ["ONLY", limit])
     }
 
+    /// The limit begins with a word the user can have written too. An `offset`
+    /// can be a column, and `FORCE ORDER` is right.
+    @Test(arguments: [
+        ("SELECT id, order FROM items", "ORDER", ["order"]), ("SELECT * FROM t WHERE order = 5", "ORDER", ["order"]),
+        ("SELECT * FROM order", "ORDER", ["order"]),
+        ("SELECT id FROM t ORDER  BY id,", "ORDER", [",", "ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 1000 ROWS ONLY"]),
+        ("SELECT * FROM t OPTION (FORCE ORDER)", "ORDER", ["line of SELECT"]),
+        ("SELECT order, order FROM t", "ORDER", ["line of SELECT"]),
+        ("SELECT offset FROM t ORDER BY", "OFFSET", ["line of SELECT"]), ("SELECT 0 FROM t ORDER BY", "0", ["line of SELECT"]),
+    ])
+    func aWordOfTheLimitCanBeTheUsers(statement: String, word: String, expected: [String]) {
+        let limit = (word == "ORDER" ? " ORDER BY (SELECT NULL)" : "") + " OFFSET 0 ROWS FETCH NEXT 1000 ROWS ONLY"
+        #expect(marked(.word(word, line: 1), in: statement + limit, of: statement, driver: .sqlserver) == expected)
+    }
+
     /// The place is in the text that runs, not in the one that runs it.
     @Test(arguments: [
         ("DECLARE @s nvarchar(99) = N'SELCT 1';\nEXEC (@s)", .word("1", line: 1), .sqlserver),
@@ -110,6 +125,13 @@ struct StatementPlaceTests {
     ] as [(String, ErrorPlace, DriverID)])
     func aStatementThatRunsATextHasNoPlace(statement: String, place: ErrorPlace, driver: DriverID) {
         #expect(marked(place, of: statement, driver: driver).isEmpty)
+    }
+
+    /// What a procedure will run does not run when it is created.
+    @Test func aStatementThatCreatesAProcedureHasAPlace() {
+        #expect(marked(.rest("SELCT 1; END", line: 1), of: "CREATE PROCEDURE p() BEGIN CALL log_it(); SELCT 1; END", driver: .mysql) == ["SELCT"])
+        #expect(marked(.word("FORM", line: 2), of: "CREATE OR ALTER PROC p AS EXEC (N'x')\nSELECT 1 FORM t", driver: .sqlserver) == ["FORM"])
+        #expect(marked(.word("1", line: 1), of: "CREATE TABLE #t (id int)\nEXEC (@s)", driver: .sqlserver).isEmpty)
     }
 
     @Test(arguments: [

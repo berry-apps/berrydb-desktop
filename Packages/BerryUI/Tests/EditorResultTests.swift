@@ -332,6 +332,7 @@ struct FailedStatementTests {
     @Test(arguments: [
         ("SELCT 1; ALTER ROLE ann PASSWORD 'hunter2'", false), ("ALTER ROLE ann PASSWORD 'hunter2'; SELCT 1", false),
         ("ALTER ROLE ann PASSWORD\n'hunter2'; SELCT 1", false), ("ALTER ROLE ann PASSWORD 'hunter2';\nSELCT 1", true),
+        ("SELCT 1; -- ALTER ROLE ann PASSWORD 'hunter2'", false), ("SELCT 1\nWHERE password = 'hunter2'", true),
     ])
     func aLineWithThePasswordOfANeighbourIsNotShown(script: String, isShown: Bool) throws {
         let statement = try #require(try StatementSplitter.split(script, driver: .postgres).first { $0.sql.hasPrefix("SELCT") })

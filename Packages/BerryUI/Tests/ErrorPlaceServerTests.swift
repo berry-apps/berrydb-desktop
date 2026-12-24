@@ -137,6 +137,15 @@ struct SQLServerErrorPlaceServerTests {
         #expect(syntax.place == ["3:7", ")"] && syntax.failure.code == "102", "\(syntax.place)")
         let unfinished = try await error("SELECT * FROM sys.objects WHERE")
         #expect(unfinished.place.prefix(2) == ["1:27", "WHERE"] && unfinished.place.last?.hasPrefix("ORDER BY") == true, "\(unfinished.place)")
+        for (script, place) in [
+            ("SELECT name, order FROM sys.objects", ["1:14", "order"]),
+            ("SELECT name FROM sys.objects WHERE order = 5", ["1:36", "order"]),
+            ("SELECT name FROM sys.objects OPTION (FORCE ORDER)", ["1", ""]),
+            ("SELECT 1 AS offset ORDER BY", ["1:26", "BY", "OFFSET 0 ROWS FETCH NEXT 1000 ROWS ONLY"]),
+        ] {
+            let word = try await error(script)
+            #expect(word.place == place, "\(word.place) \(word.failure.message)")
+        }
         let divided = try await error("SELECT 1;\n\nSELECT 1 / 0")
         #expect(divided.place == ["3", ""] && divided.failure.code == "8134", "\(divided.place)")
 

@@ -25,24 +25,14 @@ package struct StatementPlace: Equatable {
         case .word(_, let number), .rest(_, let number): number
         }
         // The server counts in the text that runs, which can be another one.
-        if place.isRead, tokens.contains(where: { $0.kind == .word && Self.runsText.contains($0.text(in: statement).lowercased()) }) {
-            return nil
-        }
+        if place.isRead, Self.runsText(tokens, of: statement) { return nil }
         if case .name(let name, _) = place, let only = Self.onlyUse(of: name, among: tokens, in: statement) {
             marked = only
         } else {
             let written = statement.utf8[..<last.range.upperBound]
             var word = Self.offset(of: place, in: sent, driver: driver)
             if word == nil, case .word(let text, let number) = place, sent.utf8.starts(with: written) {
-                // The row limit has a bracket and words the line can have
-                // too. Only its first word can be wrong where it stands, as
-                // behind a limit of the user's own.
-                let added = Self.tokens(onLine: number, of: sent, driver: driver).first { Self.offset(of: $0, in: sent) >= written.count }
-                word = if let added, added.text(in: sent).caseInsensitiveCompare(text) == .orderedSame {
-                    Self.offset(of: added, in: sent)
-                } else {
-                    Self.offset(of: place, in: statement, driver: driver)
-                }
+                word = Self.offset(of: text, onLine: number, of: sent, limitedFrom: written.count, driver: driver)
             }
             isLine = word == nil
             guard let offset = word ?? line.flatMap({ Self.offset(ofLine: $0, in: sent, driver: driver) }) else { return nil }
@@ -71,9 +61,43 @@ package struct StatementPlace: Equatable {
         range = NSRange(marked, in: statement)
     }
 
-    /// Words that run a text or a procedure: `EXEC (@text)` on SQL Server, and
-    /// a `PREPARE` inside what MySQL calls.
-    private static let runsText: Set = ["exec", "execute", "sp_executesql", "call", "prepare"]
+    /// Whether the statement runs a text or a procedure: `EXEC (@text)` on SQL
+    /// Server, and a `PREPARE` inside what MySQL calls. One that creates a
+    /// procedure runs nothing of it.
+    private static func runsText(_ tokens: [SQLToken], of statement: String) -> Bool {
+        let words = tokens.filter { $0.kind == .word }.map { $0.text(in: statement).lowercased() }
+        let creates = ["create", "alter"].contains(words.first)
+            && words.prefix(4).contains { ["procedure", "proc", "function", "trigger", "event"].contains($0) }
+        return !creates && words.contains { ["exec", "execute", "sp_executesql", "call", "prepare"].contains($0) }
+    }
+
+    /// Where `word` is wrong in a line that has it more than once, since the
+    /// row limit from `end` on has a bracket and words of the user too. Its
+    /// first word is the wrong one only when the user's own stand right, as in
+    /// a limit behind another one. Nil when it can be either.
+    private static func offset(of word: String, onLine line: Int, of sent: String, limitedFrom end: Int, driver: DriverID?) -> Int? {
+        let all = SQLLexer.lex(sent, driver: driver).statements.flatMap(\.tokens)
+        let inLine = tokens(onLine: line, of: sent, driver: driver).filter {
+            $0.text(in: sent).caseInsensitiveCompare(word) == .orderedSame
+        }
+        let own = inLine.filter { offset(of: $0, in: sent) < end }
+        func following(_ token: SQLToken) -> SQLToken? { all.first { $0.range.lowerBound >= token.range.upperBound } }
+        guard let limit = all.first(where: { offset(of: $0, in: sent) >= end }), let next = following(limit) else { return nil }
+        guard inLine.contains(limit) else {
+            // Behind `ORDER BY` the server reads OFFSET as a name and stops
+            // at the number.
+            let isEither = next.kind == .number && inLine.contains(next)
+            return own.count == 1 && !isEither ? offset(of: own[0], in: sent) : nil
+        }
+        let standRight = own.allSatisfy {
+            guard let after = following($0), after.kind == next.kind else { return false }
+            return after.kind != .word || after.text(in: sent).caseInsensitiveCompare("by") == .orderedSame
+        }
+        if standRight { return offset(of: limit, in: sent) }
+        // ORDER is no name without quotes, and in brackets `FORCE ORDER` is
+        // right. OFFSET can be a column.
+        return own.count == 1 && own[0].depth == 0 && word.lowercased() == "order" ? offset(of: own[0], in: sent) : nil
+    }
 
     /// The first token of a line.
     private static func offset(ofLine line: Int, in text: String, driver: DriverID?) -> Int? {
