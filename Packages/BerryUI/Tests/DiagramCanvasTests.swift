@@ -232,8 +232,7 @@ struct DiagramCanvasTests {
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = scroll
-        for _ in 0..<100 where window.firstResponder !== scroll.canvas { try await Task.sleep(for: .milliseconds(2)) }
-        #expect(window.firstResponder === scroll.canvas)
+        try await Server.wait { window.firstResponder === scroll.canvas }
     }
 
     // MARK: Pointing and selecting
@@ -271,17 +270,18 @@ struct DiagramCanvasTests {
     }
 
     /// A pass of the layout puts the diagram on whole pixels.
-    @Test func aMoveOfLessThanAPixelLeavesWhatIsPointedAt() throws {
+    @Test(arguments: [CGFloat(0.5), 1, 2])
+    func aMoveOfLessThanAPointLeavesWhatIsPointedAt(zoom: CGFloat) throws {
         let canvas = Canvas(size: CGSize(width: 300, height: 200))
         canvas.scroll.show(try Self.shop(), restoring: nil)
-        canvas.scroll.zoom(to: 1)
+        canvas.scroll.zoom(to: zoom)
         let view = canvas.scroll.canvas
         let line = try #require(view.drawing?.scene.place(ofKey: Self.ordersKey)?.start)
         view.point(at: line)
         let pointed = try #require(view.aids.pointed)
         let start = canvas.visible.origin
         func scroll(by distance: CGFloat) {
-            canvas.scroll.contentView.scroll(to: CGPoint(x: start.x + distance, y: start.y))
+            canvas.scroll.contentView.scroll(to: CGPoint(x: start.x + distance / zoom, y: start.y))
         }
         scroll(by: 0.4)
         #expect(canvas.visible.origin != start)
@@ -290,6 +290,12 @@ struct DiagramCanvasTests {
         #expect(view.aids.pointed == pointed)
         // Small steps add up.
         scroll(by: 1.2)
+        #expect(view.aids.pointed == nil)
+
+        // Another drawing at the same place.
+        view.point(at: line)
+        #expect(view.aids.pointed == pointed)
+        canvas.scroll.show(try Self.shop(), restoring: nil)
         #expect(view.aids.pointed == nil)
     }
 
