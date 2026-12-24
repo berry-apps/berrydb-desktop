@@ -282,6 +282,20 @@ struct SQLServerBackupRoundTripTests {
         }
     }
 
+    /// A procedure made with two settings off is made again with them off.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aRestoreThatStopsLeavesTheSettingsOn(server: TestServer) async throws {
+        let setup = ["SET QUOTED_IDENTIFIER OFF", "SET ANSI_NULLS OFF", "CREATE PROCEDURE quoted AS SELECT \"it's\" AS a"]
+        try await BackupRoundTrip.run(.sqlserver, server, setup: setup) { trip in
+            let failures = try await trip.restoreUntilFailure()
+            #expect(failures == 1)
+            // 32 is ANSI_NULLS and 256 QUOTED_IDENTIFIER
+            // (https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/configure-the-user-options-server-configuration-option).
+            let settings = try await trip.target("SELECT @@OPTIONS & 288")
+            #expect(settings == [[.int(288)]])
+        }
+    }
+
     /// Read as version 1.2.2 wrote it, which marks no end of a body.
     @Test(arguments: TestServer.sqlServerFamily)
     func aBackupOfAnEarlierVersionComesBack(server: TestServer) async throws {

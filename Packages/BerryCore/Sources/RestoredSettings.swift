@@ -22,8 +22,9 @@ public struct RestoredSettings: Sendable {
     /// the comments before it.
     public mutating func didRun(_ sql: String) {
         if let settings {
-            if sql.hasSuffix(settings.saving) { isChanged = true }
             if let last = settings.puttingBack.last, sql.hasSuffix(last) { isChanged = false }
+            // After the check above, since it can be the same statement.
+            if sql.hasSuffix(settings.saving) { isChanged = true }
         }
         let line = sql.split(whereSeparator: \.isNewline).last ?? ""
         guard line.hasPrefix("SET IDENTITY_INSERT ") else { return }

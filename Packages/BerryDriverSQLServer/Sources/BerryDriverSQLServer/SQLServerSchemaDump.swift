@@ -255,6 +255,15 @@ struct SQLServerDumpBuilder {
     private let needsFirst: [String: Set<String>]
     private var dump = SchemaDump()
 
+    /// The settings a filtered index, an indexed view and an index on a
+    /// computed column need. The session that runs the file can have them
+    /// off, as one of sqlcmd has QUOTED_IDENTIFIER
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-index-transact-sql#required-set-options-for-filtered-indexes).
+    /// They stay on, as after a script of SQL Server's own tools: every
+    /// other client has them on, and a session cannot be asked to put an
+    /// unknown value back.
+    static let opening = "SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON"
+
     init(_ catalog: SQLServerCatalog) {
         self.catalog = catalog
         objects = Dictionary(catalog.objects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -285,14 +294,7 @@ struct SQLServerDumpBuilder {
             selected = select(chosen)
         }
         dump.leftOut += catalog.missingParts.filter { selected.contains("o\($0.object)") }.map(\.leftOut)
-        // The settings a filtered index, an indexed view and an index on a
-        // computed column need. The session that runs the file can have them
-        // off, as one of sqlcmd has QUOTED_IDENTIFIER
-        // (https://learn.microsoft.com/en-us/sql/t-sql/statements/create-index-transact-sql#required-set-options-for-filtered-indexes).
-        // They stay on, as after a script of SQL Server's own tools: every
-        // other client has them on, and a session cannot be asked to put an
-        // unknown value back.
-        dump.opening = ["SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON"]
+        dump.opening = [Self.opening]
         writeSchemas(selected, wholeDatabase: wholeDatabase)
         writeObjects(selected, wholeDatabase: wholeDatabase)
         return dump
@@ -484,6 +486,13 @@ struct SQLServerDumpBuilder {
 // MARK: - SchemaDumping
 
 extension SQLServerIntrospector: SchemaDumping {
+    /// A view or procedure can be one that is made with two of them off
+    /// (`SQLServerCatalog.createModule`), so a restore that stops there turns
+    /// them on again.
+    public var restoreSettings: SchemaDump.SessionSettings? {
+        .init(saving: SQLServerDumpBuilder.opening, puttingBack: [SQLServerDumpBuilder.opening])
+    }
+
     public func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool) async throws -> SchemaDump {
         let catalog = try await SQLServerCatalogReader(connection: connection, database: database)
             .everything(withOthers: wholeDatabase)

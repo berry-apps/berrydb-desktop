@@ -18,6 +18,14 @@ struct RestoredSettingsTests {
         #expect(pending(after: ["SAVE", "BACK 1", "BACK 2"]) == [])
     }
 
+    /// What the file starts with is then what holds after it.
+    @Test func theFirstStatementCanBeTheOneThatPutsBack() {
+        var settings = RestoredSettings(settings: .init(saving: "SET A, B ON", puttingBack: ["SET A, B ON"]))
+        #expect(settings.pending == [])
+        for sql in ["-- BerryDB backup\nSET A, B ON", "SET B OFF"] { settings.didRun(sql) }
+        #expect(settings.pending == ["SET A, B ON"])
+    }
+
     @Test func identityInsertIsTurnedOff() {
         let on = "-- Data: t\nSET IDENTITY_INSERT [dbo].[t] ON"
         #expect(pending(after: [on]) == ["SET IDENTITY_INSERT [dbo].[t] OFF"])
