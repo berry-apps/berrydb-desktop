@@ -150,6 +150,8 @@ public enum DiagramTableState: Sendable, Equatable {
     case noAccess
     /// The table was gone when its columns were read.
     case missing
+    /// Not a table but several, on the diagram of a large schema.
+    case group
 }
 
 /// One foreign key, however many columns it has.
@@ -160,16 +162,20 @@ public struct DiagramRelationship: Sendable, Equatable {
     public let parent: DiagramNodeID
     public var constraint: ForeignKeyConstraint
     public var cardinality: DiagramCardinality
+    /// How many keys the line between two groups stands for. Its ends then say
+    /// nothing about rows. Nil for the key of a table.
+    public var keyCount: Int?
 
     public init(
         id: String, child: DiagramNodeID, parent: DiagramNodeID, constraint: ForeignKeyConstraint,
-        cardinality: DiagramCardinality
+        cardinality: DiagramCardinality, keyCount: Int? = nil
     ) {
         self.id = id
         self.child = child
         self.parent = parent
         self.constraint = constraint
         self.cardinality = cardinality
+        self.keyCount = keyCount
     }
 
     /// The same for one key whichever read returned it. A key's name is

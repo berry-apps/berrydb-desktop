@@ -34,6 +34,19 @@ enum DiagramText {
         count == 1 ? localized("1 more table", bundle) : localized("\(count) more tables", bundle)
     }
 
+    static func name(of group: DiagramGrouping.Group, bundle: Bundle = berryModuleBundle) -> String {
+        group.name ?? localized("Other tables", bundle)
+    }
+
+    /// On its card, in the size of a name, which can be read at any zoom.
+    static func title(of group: DiagramGrouping.Group, bundle: Bundle = berryModuleBundle) -> String {
+        name(of: group, bundle: bundle) + " · " + tables(group.tables.count, bundle)
+    }
+
+    private static func tables(_ count: Int, _ bundle: Bundle) -> String {
+        count == 1 ? localized("1 table", bundle) : localized("\(count) tables", bundle)
+    }
+
     static func labels(for reading: DiagramReading, bundle: Bundle = berryModuleBundle) -> DiagramLabels {
         DiagramLabels(
             moreColumns: { $0 == 1 ? localized("1 more column", bundle) : localized("\($0) more columns", bundle) },
@@ -51,6 +64,7 @@ enum DiagramText {
     private static func titleOfUnconnectedCard(in reading: DiagramReading, bundle: Bundle) -> String {
         // After that, there can be cards of any kind.
         guard reading.choice.removed.isEmpty else { return "" }
+        if !reading.groups.isEmpty { return reading.model.relationships.isEmpty ? "" : localized("No foreign keys to other groups", bundle) }
         if reading.root == nil, !reading.model.relationships.isEmpty { return localized("No foreign keys to tables on this diagram", bundle) }
         if let whole = reading.partitionedRoot { return localized("Partition of \(whole)", bundle) }
         return reading.omittedTableCount > 0 ? localized("Also related", bundle) : ""
@@ -71,6 +85,9 @@ enum DiagramText {
         case .stopped: return localized("Stopped before everything was read.", bundle)
         case .failed(let reason): return localized("The diagram is not complete. \(reason)", bundle)
         case nil: break
+        }
+        if !reading.groups.isEmpty {
+            return localized("\(table) has \(reading.tablesToChoose.count) tables, too many for one diagram. Open a group to see its tables, or type the name of a table.", bundle)
         }
         if !reading.tablesToChoose.isEmpty {
             return localized("\(table) has \(reading.tablesToChoose.count) tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram.", bundle)
@@ -145,7 +162,7 @@ enum DiagramText {
         if reading.omittedTableCount > 0 {
             return localized("\(count) of \(count + reading.omittedTableCount) tables", bundle)
         }
-        return count == 1 ? localized("1 table", bundle) : localized("\(count) tables", bundle)
+        return tables(count, bundle)
     }
 
     /// - Parameter isConnectionLost: the diagram stays, and nothing can say
@@ -170,12 +187,15 @@ enum DiagramText {
         }
     }
 
-    static func copied(tableCount count: Int, hasPNG: Bool, hasPDF: Bool, bundle: Bundle = berryModuleBundle) -> String {
+    static func copied(
+        tableCount count: Int, areGroups: Bool = false, hasPNG: Bool, hasPDF: Bool, bundle: Bundle = berryModuleBundle
+    ) -> String {
         guard hasPNG else {
             return hasPDF
                 ? localized("Copied as PDF only. The diagram is too large for a PNG picture.", bundle)
                 : localized("This diagram is too large to copy as a picture. Open fewer tables.", bundle)
         }
+        if areGroups { return localized("Picture of \(count) groups copied.", bundle) }
         return count == 1 ? localized("Picture of 1 table copied.", bundle) : localized("Picture of \(count) tables copied.", bundle)
     }
 
@@ -226,6 +246,10 @@ enum DiagramText {
         case 1: localized("Diagram of \(schema) with 1 table", bundle)
         case .some(let count): localized("Diagram of \(schema) with \(count) tables", bundle)
         }
+    }
+
+    static func summary(ofSchema schema: String, groupCount: Int, bundle: Bundle = berryModuleBundle) -> String {
+        localized("Diagram of \(schema) with \(groupCount) groups of tables", bundle)
     }
 
     /// - Parameter neighbourCount: nil while it is not known.

@@ -1520,6 +1520,13 @@
 "Diagram of %@" = "Diagram of %@";
 "Diagram of %@ and 1 related table" = "Diagram of %@ and 1 related table";
 "Diagram of %@ and %lld related tables" = "Diagram of %@ and %lld related tables";
+"Open Group" = "Open Group";
+"Other tables" = "Other tables";
+"No foreign keys to other groups" = "No foreign keys to other groups";
+"%@ has %lld tables, too many for one diagram. Open a group to see its tables, or type the name of a table." = "%@ has %lld tables, too many for one diagram. Open a group to see its tables, or type the name of a table.";
+"Diagram of %@ with %lld groups of tables" = "Diagram of %@ with %lld groups of tables";
+"Picture of %lld groups copied." = "Picture of %lld groups copied.";
+"group" = "group";
 "No foreign keys to tables on this diagram" = "No foreign keys to tables on this diagram";
 "%@ has no tables." = "%@ has no tables.";
 "%@ has %lld tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram." = "%@ has %lld tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram.";

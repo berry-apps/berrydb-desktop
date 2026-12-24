@@ -12,6 +12,7 @@ struct WorkspaceDiagramTab: View {
         DiagramTabView(
             state: state, isProduction: viewModel.isProductionSession, isConnectionLost: viewModel.isConnectionLost
         ) { action, id in
+            if let group = state.group(id) { return viewModel.openDiagram(group) }
             guard let table = viewModel.table(id, on: state) else { return }
             switch action {
             case .openData: viewModel.select(table)
@@ -50,22 +51,30 @@ struct DiagramTabView: View {
                 noticeRow(notice, interruption: reading.interruption)
                 Divider()
             }
-            if let tables = state.reading?.tablesToChoose, !tables.isEmpty {
-                QuickOpenView(
-                    objects: tables.map { SchemaObject(kind: .table, name: $0.name, database: $0.database) }, collections: [],
-                    prompt: L("Table name"), listHeight: .infinity,
-                    onSelect: { if case .object(let table) = $0 { onTable(.openDiagram, DiagramNodeID(DiagramModelBuilder.ref(of: table))) } },
-                    onCancel: {}
-                )
-                .id(ObjectIdentifier(state))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            } else {
+            let tables = state.reading?.tablesToChoose ?? []
+            if tables.isEmpty || state.hasGroups {
                 canvas
+                    .padding(.top, tables.isEmpty ? 0 : 37)
+                    .overlay(alignment: .top) { if !tables.isEmpty { search(tables) } }
+            } else {
+                search(tables)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
             Divider()
             statusBar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func search(_ tables: [TableRef]) -> some View {
+        QuickOpenView(
+            objects: tables.map { SchemaObject(kind: .table, name: $0.name, database: $0.database) }, collections: [],
+            prompt: L("Table name"), listHeight: state.hasGroups ? 320 : .infinity, isCompact: state.hasGroups,
+            onSelect: { if case .object(let table) = $0 { onTable(.openDiagram, DiagramNodeID(DiagramModelBuilder.ref(of: table))) } },
+            onCancel: { state.wantsFocus = state.hasGroups }
+        )
+        .background(.bar)
+        .id(ObjectIdentifier(state))
     }
 
     private var canvas: some View {
@@ -89,7 +98,7 @@ struct DiagramTabView: View {
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
             .disabled(!canReload)
             Menu {
-                ForEach(DiagramCopyFormat.allCases, id: \.self) { format in
+                ForEach(state.copyFormats, id: \.self) { format in
                     Button(format.title) { state.copy(as: format) }
                 }
             } label: {

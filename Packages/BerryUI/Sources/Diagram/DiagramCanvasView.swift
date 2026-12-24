@@ -34,6 +34,7 @@ struct DiagramCanvas: NSViewRepresentable {
         view.canvas.onSelect = { state.selection = $0 }
         view.canvas.onNote = { [controls] in controls.note = $0 }
         view.canvas.onCopy = state.canCopy ? { state.copy(as: $0) } : nil
+        view.canvas.copyFormats = state.copyFormats
         view.canvas.setAccessibilityLabel(state.summary)
         view.onViewport = { [controls] viewport, zoom in
             state.viewport = viewport
@@ -360,6 +361,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     var onTable: (DiagramTableAction, DiagramNodeID) -> Void = { _, _ in }
     /// Nil while there is no finished diagram to copy.
     var onCopy: ((DiagramCopyFormat) -> Void)?
+    var copyFormats = DiagramCopyFormat.allCases
     var onReload: (() -> Void)?
     /// Nil while nothing can be read.
     var onAdd: ((DiagramAddition) -> Void)?
@@ -502,7 +504,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         case "\u{1B}" where aids.selected != nil: select(nil)
         case "\r" where isPlain, "\u{3}" where isPlain:
             switch aids.selected {
-            case .table(let id)?: if isRead(id) { onTable(.openData, id) }
+            case .table(let id)?: if isRead(id) || isGroup(id) { onTable(firstAction(for: id), id) }
             case .keys(let ids)?: addParents(of: ids)
             case nil: break
             }
@@ -522,6 +524,11 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     }
 
     private func isRead(_ table: DiagramNodeID) -> Bool { drawing?.model.tables.first { $0.id == table }?.state == .loaded }
+
+    private func isGroup(_ table: DiagramNodeID) -> Bool { drawing?.model.tables.first { $0.id == table }?.state == .group }
+
+    /// What Return and a double click do.
+    private func firstAction(for table: DiagramNodeID) -> DiagramTableAction { isGroup(table) ? .openDiagram : .openData }
 
     /// What adds the tables that keys refer to and that are not here, with
     /// their names. Nil when all are here.
@@ -593,6 +600,8 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
             if let onPutBack { add(L("Put Back Tables Taken Off"), onPutBack) }
         }
         switch target {
+        case .table(let id) where isGroup(id):
+            add(L("Open Group")) { [onTable] in onTable(.openDiagram, id) }
         case .table(let id):
             let table = drawing?.model.tables.first { $0.id == id }
             let isRead = isRead(id)
@@ -628,7 +637,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
                 add(L("Add \(parents.names)"), isEnabled: onAdd != nil) { [onAdd] in onAdd?(parents.addition) }
             }
         case nil:
-            for format in DiagramCopyFormat.allCases {
+            for format in copyFormats {
                 add(format.title, key: format == .picture ? "c" : "", isEnabled: onCopy != nil) { [onCopy] in onCopy?(format) }
             }
             menu.addItem(.separator())
@@ -766,7 +775,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         dragged = event.locationInWindow
         if event.clickCount == 1 { hasToggled = false }
         if event.clickCount == 2, !hasToggled,
-           case .table(let table)? = drawing?.target(at: convert(event.locationInWindow, from: nil), zoom: zoom) { onTable(.openData, table) }
+           case .table(let table)? = drawing?.target(at: convert(event.locationInWindow, from: nil), zoom: zoom) { onTable(firstAction(for: table), table) }
     }
 
     override func mouseDragged(with event: NSEvent) {

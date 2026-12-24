@@ -203,7 +203,23 @@ struct DiagramPictures {
             let state = open(Server.large(tables: count))
             try await finish(state)
             try await write(state, "schema-\(count)", size: large)
-            guard count < 2_000 else { continue }
+            guard count < 2_000 else {
+                try await write(state, "groups-search", size: large, prepare: { view in
+                    func fields(_ view: NSView) -> [NSTextField] { [view as? NSTextField].compactMap { $0 } + view.subviews.flatMap(fields) }
+                    let field = try #require(fields(view).first { $0.isEditable })
+                    view.window?.makeFirstResponder(field)
+                    field.currentEditor()?.insertText("bill")
+                    try await Task.sleep(for: .milliseconds(400))
+                })
+                try await write(state, "groups-point", size: large, prepare: { view in
+                    let canvas = try #require(Self.scrollView(in: view)).canvas
+                    let key = try #require(state.reading?.model.relationships.first).id
+                    let line = try #require(state.drawing?.scene.place(ofKey: key)).start
+                    canvas.point(at: CGPoint(x: line.x - 6, y: line.y))
+                    try await Task.sleep(for: .milliseconds(900))
+                })
+                continue
+            }
             try await write(state, "schema-\(count)-fit", size: large, looks: [.light]) { try #require(Self.scrollView(in: $0)).zoomToFit() }
         }
         for (name, server) in [("no-keys", Server(tables: Server.shopTables, keys: [])), ("empty", Server(tables: [], keys: []))] {

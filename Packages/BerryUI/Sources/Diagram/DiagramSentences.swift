@@ -31,12 +31,16 @@ extension DiagramText {
                 return DiagramNote(title: columns(of: first, in: model, bundle: bundle), sentences: hasPlus ? Array(sentences.prefix(2)) : sentences)
             }
             var lines = keys.prefix(listedKeys).map { key in
-                [columns(of: key, in: model, bundle: bundle), key.constraint.onDelete.map { "ON DELETE \($0.rawValue)" }]
+                [columns(of: key, in: model, bundle: bundle), key.constraint.onDelete.map { "ON DELETE \($0.rawValue)" }, key.keyCount?.formatted()]
                     .compactMap { $0 }.joined(separator: "  ")
             }
             if keys.count > listedKeys { lines.append(localized("And \(keys.count - listedKeys) more", bundle)) }
-            return DiagramNote(title: localized("\(keys.count) foreign keys", bundle), sentences: lines)
+            return DiagramNote(title: foreignKeys(keys.reduce(0) { $0 + ($1.keyCount ?? 1) }, bundle), sentences: lines)
         }
+    }
+
+    static func foreignKeys(_ count: Int, _ bundle: Bundle) -> String {
+        count == 1 ? localized("1 foreign key", bundle) : localized("\(count) foreign keys", bundle)
     }
 
     /// With the schema where the diagram has several.
@@ -77,6 +81,7 @@ extension DiagramText {
     static func sentences(
         on key: DiagramRelationship, in model: DiagramModel, hasPlus: Bool = false, bundle: Bundle = berryModuleBundle
     ) -> [String] {
+        if let count = key.keyCount { return [foreignKeys(count, bundle)] }
         let constraint = key.constraint
         guard constraint.isTargetKnown else { return [] }
         let (child, parent) = (name(of: constraint.source, in: model), name(of: constraint.target, in: model))

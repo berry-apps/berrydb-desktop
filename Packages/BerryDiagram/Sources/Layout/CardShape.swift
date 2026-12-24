@@ -63,7 +63,7 @@ struct CardShape: Sendable, Equatable {
         // one that leaves columns out has a line that counts them. One that was
         // opened keeps the line, to be folded with.
         let isNamesOnly = content.detail == .names && !listsMore && !isExpanded
-        let hasFootnote = !isNamesOnly && (table.state != .loaded || hiddenColumnCount > 0 || isExpanded)
+        let hasFootnote = !isNamesOnly && (![.loaded, .group].contains(table.state) || hiddenColumnCount > 0 || isExpanded)
         height = headerHeight + Self.rowHeight * (columns.count + (hasFootnote ? 1 : 0))
 
         var widest = measuring.width(of: table.ref.name, as: .tableName)

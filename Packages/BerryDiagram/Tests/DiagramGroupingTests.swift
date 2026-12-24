@@ -128,6 +128,17 @@ struct DiagramGroupingTests {
         #expect(grouping.links == [.init(child: 0, parent: 1, keys: 3), .init(child: 2, parent: 0, keys: 1)])
     }
 
+    /// How many rows are at each end is known of a key and not of several.
+    @Test func theLineBetweenTwoGroupsHasNoEnds() throws {
+        let grouping = Self.grouping(["a_1", "a_2", "a_3", "b_1", "b_2", "b_3"], [("a_2", "a_1"), ("a_3", "a_1"), ("b_2", "b_1"), ("b_3", "b_1"), ("a_1", "b_1")])
+        let model = DiagramModel(grouping) { "\($0.name ?? "") \($0.tables.count)" }
+        #expect(model.tables.map(\.ref.name) == ["a_* 3", "b_* 3"] && Set(model.tables.map(\.id)).count == 2)
+        let scene = DiagramScene(try DiagramLayout.arrange(model, measuring: FixedWidthText()), of: model, measuring: FixedWidthText())
+        #expect(scene.trunks.count == 1 && scene.trunks.allSatisfy { $0.marks.isEmpty })
+        #expect(scene.cards.allSatisfy { $0.footnote == nil })
+        #expect(scene.place(ofKey: try #require(model.relationships.first).id) != nil)
+    }
+
     @Test func noTablesHaveNoGroups() {
         #expect(Self.grouping([]).groups.isEmpty)
         #expect(Self.names(Self.grouping(["a"])) == [nil])

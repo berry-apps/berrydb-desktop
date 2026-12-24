@@ -1520,6 +1520,13 @@
 "Diagram of %@" = "Sơ đồ của %@";
 "Diagram of %@ and 1 related table" = "Sơ đồ của %@ và 1 bảng liên quan";
 "Diagram of %@ and %lld related tables" = "Sơ đồ của %1$@ và %2$lld bảng liên quan";
+"Open Group" = "Mở nhóm";
+"Other tables" = "Các bảng khác";
+"No foreign keys to other groups" = "Không có khóa ngoại tới nhóm khác";
+"%@ has %lld tables, too many for one diagram. Open a group to see its tables, or type the name of a table." = "%1$@ có %2$lld bảng, quá nhiều cho một sơ đồ. Mở một nhóm để xem các bảng trong đó, hoặc nhập tên bảng.";
+"Diagram of %@ with %lld groups of tables" = "Sơ đồ của %1$@ gồm %2$lld nhóm bảng";
+"Picture of %lld groups copied." = "Đã sao chép ảnh của %lld nhóm.";
+"group" = "nhóm";
 "No foreign keys to tables on this diagram" = "Không có khóa ngoại tới bảng nào trên sơ đồ này";
 "%@ has no tables." = "%@ chưa có bảng nào.";
 "%@ has %lld tables, too many for one diagram. Choose the table to start with. Related tables can be added to its diagram." = "%1$@ có %2$lld bảng, quá nhiều cho một sơ đồ. Chọn bảng để bắt đầu, rồi có thể thêm các bảng liên quan vào sơ đồ đó.";

@@ -127,6 +127,7 @@ extension DiagramScene.Card {
         case .noAccess: labels.noPermission
         case .missing: labels.noLongerExists
         case .failed(let reason): reason
+        case .group: nil
         case .loaded:
             if card.isExpanded { labels.fewerColumns } else {
                 card.hiddenColumnCount > 0 ? labels.moreColumns(card.hiddenColumnCount) : nil

@@ -117,6 +117,7 @@ extension DiagramDrawing {
 
 extension DiagramText {
     static func description(of table: DiagramTable, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> String {
+        if table.state == .group { return table.ref.name + ", " + localized("group", bundle) }
         let (columns, keys) = (table.columns.count, model.relationships.count { $0.child == table.id || $0.parent == table.id })
         return [
             table.ref.name,
@@ -140,7 +141,7 @@ extension DiagramText {
         let (child, parent) = ends(of: key, in: model, bundle: bundle)
         let isKnown = knownEnds(of: key, in: model)
         return [
-            localized("\(child) references \(parent)", bundle),
+            localized("\(child) references \(parent)", bundle), key.keyCount.map { foreignKeys($0, bundle) },
             !isKnown.parent ? nil : key.cardinality.parent == .exactlyOne ? localized("required", bundle) : localized("optional", bundle),
             !isKnown.child ? nil : key.cardinality.child == .zeroOrMany ? localized("many to one", bundle) : localized("one to one", bundle),
         ].compactMap { $0 }.joined(separator: ", ")

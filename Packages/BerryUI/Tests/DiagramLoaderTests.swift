@@ -138,9 +138,44 @@ struct DiagramLoaderTests {
     @Test func aSchemaBeyondTheLimitIsCountedAndNotRead() async throws {
         let server = Server.large(tables: 201)
         let reading = try await reading(loader(ofSchemaOn: server))
-        #expect(reading.tablesToChoose.count == 201 && reading.model.tables.isEmpty)
-        #expect(server.reads == [.connect, .names(.schemas(["public"]), database: "shop")])
+        #expect(reading.tablesToChoose.count == 201 && reading.groups.values.reduce(0) { $0 + $1.tables.count } == 201)
+        // No columns: what is shown is the groups.
+        let scope = SchemaScope.schemas(["public"])
+        #expect(server.reads == [.connect, .names(scope, database: "shop"), .keys(.inScope(scope), database: "shop")])
         #expect(try await self.reading(loader(ofSchemaOn: Server.large(tables: 200))).model.tables.count == 200)
+    }
+
+    @Test func theGroupsOfALargeSchemaAreItsAreas() async throws {
+        let reading = try await reading(loader(ofSchemaOn: Server.large(tables: 210)))
+        let names = reading.model.tables.map(\.ref.name)
+        #expect(names.count == 9 && names.prefix(8).allSatisfy { $0.hasSuffix("_* · 25 tables") } && names.last == "billing2_* · 10 tables")
+        #expect(reading.model.tables.allSatisfy { $0.state == .group })
+        // One key leads from each area to the next one.
+        #expect(reading.model.relationships.allSatisfy { $0.keyCount == 1 } && !reading.model.relationships.isEmpty)
+    }
+
+    /// Without keys and with names that have nothing in common there is
+    /// nothing to group by.
+    @Test func tablesWithoutGroupsAreAListOfNames() async throws {
+        let tables = (0..<201).map { index in
+            Server.table(String(index, radix: 26).map { String(UnicodeScalar(97 + UInt8($0.hexDigitValue ?? 25))) }.joined() + "\(index)", columns: ["id"])
+        }
+        let reading = try await reading(loader(ofSchemaOn: Server(tables: tables, keys: [])))
+        #expect(reading.tablesToChoose.count == 201 && reading.groups.isEmpty && reading.model.tables.isEmpty)
+    }
+
+    /// The names are there before the groups are.
+    @Test func aLargeSchemaStoppedAtItsKeysHasTheNames() async throws {
+        let server = Server.large(tables: 210)
+        server.ignore([.inScope])
+        let loader = loader(ofSchemaOn: server)
+        var ended: DiagramReading?
+        loader.onEnd = { ended = $0 }
+        loader.start()
+        await server.waitUntilIgnoring()
+        loader.stop()
+        #expect(ended?.tablesToChoose.count == 210 && ended?.groups.isEmpty == true && ended?.interruption == .stopped)
+        server.answer()
     }
 
     /// A table of another schema has its own keys read too.

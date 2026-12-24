@@ -140,6 +140,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         switch subject {
         case .table(let table): "diagram:\(scope(table.catalog))\(table.id)"
         case .schema(let schema, _, let catalog): "diagram:\(scope(catalog))schema:\(schema ?? "")"
+        case .group(_, let name, let schema, let catalog): "diagram:\(scope(catalog))schema:\(schema ?? "")\u{1F}\(name)"
         }
     }
 

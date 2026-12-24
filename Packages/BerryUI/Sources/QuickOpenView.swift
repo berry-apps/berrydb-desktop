@@ -14,6 +14,9 @@ struct QuickOpenView: View {
     let collections: [CollectionRef]
     var prompt = L("Go to table or collection…")
     var listHeight: CGFloat = 320
+    /// Lists nothing before something is typed, and leaves the keyboard where
+    /// it is.
+    var isCompact = false
     let onSelect: (QuickOpenItem) -> Void
     let onCancel: () -> Void
 
@@ -36,7 +39,9 @@ struct QuickOpenView: View {
             }
             .padding(10)
             Divider()
-            if items.isEmpty {
+            if isCompact, query.isEmpty {
+                EmptyView()
+            } else if items.isEmpty {
                 Text(L("No matches")).foregroundStyle(.secondary).padding(24)
             } else {
                 ScrollView {
@@ -66,11 +71,15 @@ struct QuickOpenView: View {
         }
         .frame(width: 420)
         .onAppear {
-            searchFocused = true
+            searchFocused = !isCompact
             selectedID = items.first?.id
         }
         .onChange(of: query) { _, _ in selectedID = items.first?.id }
-        .onKeyPress(.escape) { onCancel(); return .handled }
+        .onKeyPress(.escape) {
+            query = ""
+            onCancel()
+            return .handled
+        }
         .onKeyPress(.downArrow) { moveSelection(by: 1); return .handled }
         .onKeyPress(.upArrow) { moveSelection(by: -1); return .handled }
         .onKeyPress(.return, action: { selectHighlightedOrFirst(); return .handled })

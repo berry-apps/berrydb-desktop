@@ -103,6 +103,30 @@ public struct DiagramGrouping: Sendable, Equatable {
     }
 }
 
+extension DiagramModel {
+    /// A card for each group, and one line for the keys between two.
+    /// - Parameter title: What the card of a group says.
+    public init(_ grouping: DiagramGrouping, title: (DiagramGrouping.Group) -> String) {
+        let refs = grouping.groups.map { TableRef(database: nil, name: title($0)) }
+        // Its name can also be that of a table. No two groups have one table.
+        let ids = grouping.groups.map { group in
+            DiagramNodeID(rawValue: "\u{1F}group" + (group.tables.first.map { DiagramNodeID($0).rawValue } ?? ""))
+        }
+        self.init(
+            tables: zip(ids, refs).map { DiagramTable(id: $0, ref: $1, state: .group) },
+            relationships: grouping.links.map { link in
+                DiagramRelationship(
+                    id: ids[link.child].rawValue + ids[link.parent].rawValue, child: ids[link.child], parent: ids[link.parent],
+                    constraint: ForeignKeyConstraint(
+                        source: refs[link.child], target: refs[link.parent], ordinal: 0, pairs: [], isEnforced: nil, isValidated: nil
+                    ),
+                    cardinality: DiagramCardinality(parent: .zeroOrOne, child: .zeroOrMany), keyCount: link.keys
+                )
+            }
+        )
+    }
+}
+
 private struct Pair: Hashable, Comparable {
     let child: Int
     let parent: Int
