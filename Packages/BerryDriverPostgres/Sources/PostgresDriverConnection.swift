@@ -13,6 +13,8 @@ final class PostgresCancelBox: @unchecked Sendable {
     private var _backendPID: Int32?
     private var _transactionPID: Int32?
     private var running: [UUID: String] = [:]
+    /// The statements of `running` a cancel was sent for.
+    private var cancelAsked: Set<UUID> = []
     private var closed = false
     let config: ConnectionConfig
 
@@ -54,15 +56,22 @@ final class PostgresCancelBox: @unchecked Sendable {
         }
     }
 
-    func ended(_ id: UUID) {
-        lock.withLock { running[id] = nil }
+    /// Returns whether a cancel was sent for the statement.
+    @discardableResult
+    func ended(_ id: UUID) -> Bool {
+        lock.withLock {
+            running[id] = nil
+            return cancelAsked.remove(id) != nil
+        }
     }
 
     /// The backend a cancel sent now goes to and the statements it may stop
-    /// there; nil when nothing runs or no backend is known.
-    var cancelTarget: (pid: Int32, statements: [String])? {
+    /// there, which count as asked to stop from here on; nil when nothing
+    /// runs or no backend is known.
+    func startCancel() -> (pid: Int32, statements: [String])? {
         lock.withLock {
             guard !running.isEmpty, let pid = _transactionPID ?? _backendPID else { return nil }
+            cancelAsked.formUnion(running.keys)
             return (pid, Array(running.values))
         }
     }
@@ -302,7 +311,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let clock = ContinuousClock()
         let started = clock.now
         do {
-            let affected = try await inTurn { try await rowsAffected(by: sql) }
+            let affected = try await inTurn { try await recorded(sql) { try await rowsAffected(by: sql) } }
             continuation.yield(.complete(QueryStats(rowsAffected: affected, duration: clock.now - started)))
             continuation.finish()
         } catch {
@@ -319,10 +328,12 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let started = clock.now
         do {
             try await inTurn {
-                if TransactionDialect.postgres.mayRollBackInsteadOfCommitting(sql) {
-                    try await commit(sql)
-                } else {
-                    try await streamRows(sql, into: continuation)
+                try await recorded(sql) {
+                    if TransactionDialect.postgres.mayRollBackInsteadOfCommitting(sql) {
+                        try await commit(sql)
+                    } else {
+                        try await streamRows(sql, into: continuation)
+                    }
                 }
             }
             // The row sequence `streamRows` reads does not hand on the
@@ -334,14 +345,32 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         }
     }
 
+    /// Runs `body`, which sends `sql`, with the statement recorded as running,
+    /// so that a cancel finds it. The server ends a statement with the same
+    /// SQLSTATE for a cancel, for its own `statement_timeout` and for a
+    /// cancel by somebody else; only here is it known which one it was.
+    /// `isBounded` says that the app itself limited the statement's time, as
+    /// it does in a catalog read scope.
+    private func recorded<T: Sendable>(
+        _ sql: String, isBounded: Bool = false, _ body: () async throws -> T
+    ) async throws -> T {
+        let running = cancelBox.started(sql)
+        do {
+            let value = try await body()
+            cancelBox.ended(running)
+            return value
+        } catch {
+            let isAsked = cancelBox.ended(running) || Task.isCancelled
+            throw Self.mapError(error, isOwnStop: isAsked || isBounded || openScope != nil)
+        }
+    }
+
     /// Streams the rows of `sql` into `continuation` in batches, leaving the
     /// stream open for the caller to complete.
     private func streamRows(
         _ sql: String, parameters: [SQLParameter] = [],
         into continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async throws {
-        let running = cancelBox.started(sql)
-        defer { cancelBox.ended(running) }
         let rows = try await send(PostgresQuery(unsafeSQL: sql, binds: Self.bindings(for: parameters)))
         var sentColumns = false
         var batch: [[BerryValue]] = []
@@ -373,8 +402,6 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     /// this can go.
     private func rowsAffected(by sql: String) async throws -> Int64? {
         try requireOpenConnection()
-        let running = cancelBox.started(sql)
-        defer { cancelBox.ended(running) }
         return try await connection.query(PostgresQuery(unsafeSQL: sql), logger: Self.logger) { _ in }
             .map { $0.rows.map(Int64.init) }
             .get()
@@ -393,8 +420,6 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     /// return none.
     private func commit(_ sql: String) async throws {
         try requireOpenConnection()
-        let running = cancelBox.started(sql)
-        defer { cancelBox.ended(running) }
         let tag = try await connection.query(PostgresQuery(unsafeSQL: sql), logger: Self.logger) { _ in }
             .map { $0.command }
             .get()
@@ -608,20 +633,21 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         return .unknown(raw: data, typeName: String(describing: cell.dataType))
     }
 
-    static func mapError(_ error: Error) -> DriverError {
+    /// `isOwnStop` is false when nothing here can have stopped the statement.
+    static func mapError(_ error: Error, isOwnStop: Bool = true) -> DriverError {
         if let driverError = error as? DriverError { return driverError }
         if let psql = error as? PSQLError {
             guard let serverInfo = psql.serverInfo else { return clientError(psql.code) }
-            return serverError { serverInfo[$0] }
+            return serverError(isOwnStop: isOwnStop) { serverInfo[$0] }
         }
         return .queryFailed(message: describe(error), code: nil)
     }
 
     /// The error whose fields `value` reads
     /// (https://www.postgresql.org/docs/16/protocol-error-fields.html).
-    static func serverError(_ value: (PSQLError.ServerInfo.Field) -> String?) -> DriverError {
+    static func serverError(isOwnStop: Bool = true, _ value: (PSQLError.ServerInfo.Field) -> String?) -> DriverError {
         let state = value(.sqlState)
-        if state == "57014" { return .cancelled }   // query_canceled
+        if state == "57014", isOwnStop { return .cancelled }   // query_canceled
         var fields = ServerErrorFields()
         fields.code = state
         fields.detail = value(.detail)
@@ -680,7 +706,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     /// running one of this connection's statements
     /// (`cancelStatement(pid:statements:)`).
     public nonisolated func cancelCurrentQuery() {
-        guard let target = cancelBox.cancelTarget else { return }
+        guard let target = cancelBox.startCancel() else { return }
         let config = cancelBox.config
         Task {
             guard let companion = try? await Self.makeRawConnection(config) else { return }
@@ -759,14 +785,14 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         guard !isClosed else { throw DriverError.notConnected }
         do {
             return try await inTurn {
-                let running = cancelBox.started(sql)
-                defer { cancelBox.ended(running) }
-                let rows = try await send(PostgresQuery(unsafeSQL: sql))
-                var result: [[BerryValue]] = []
-                for try await row in rows {
-                    result.append(Array(row).map(Self.berryValue(from:)))
+                try await recorded(sql) {
+                    let rows = try await send(PostgresQuery(unsafeSQL: sql))
+                    var result: [[BerryValue]] = []
+                    for try await row in rows {
+                        result.append(Array(row).map(Self.berryValue(from:)))
+                    }
+                    return result
                 }
-                return result
             }
         } catch {
             throw Self.mapError(error)
@@ -1037,7 +1063,9 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
             return
         }
         do {
-            try await streamRows(sql, parameters: parameters, into: continuation)
+            try await recorded(sql, isBounded: true) {
+                try await streamRows(sql, parameters: parameters, into: continuation)
+            }
             await finishTransaction(commit: true)
             continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: clock.now - started)))
             continuation.finish()

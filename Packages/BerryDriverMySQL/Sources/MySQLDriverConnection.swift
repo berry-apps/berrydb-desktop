@@ -689,8 +689,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             writer.yield(.complete(stats))
             writer.finish()
         } catch {
+            let isOwnStop = statementTimeout != nil || isCancelled(statementTurn)
             await cancelBox.ended(by: statementTurn)
-            writer.finish(throwing: Self.mapError(error))
+            writer.finish(throwing: Self.mapError(error, isOwnStop: isOwnStop))
         }
     }
 
@@ -699,7 +700,11 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// not have yet (verified against MySQL 8.4.11 and MariaDB 11.8.9 for a
     /// cancel during the read-only preamble).
     private func requireNotCancelled(_ owner: StatementTurn) throws {
-        guard !Task.isCancelled, !cancelBox.isCancelAsked(of: owner) else { throw DriverError.cancelled }
+        if isCancelled(owner) { throw DriverError.cancelled }
+    }
+
+    private func isCancelled(_ owner: StatementTurn) -> Bool {
+        Task.isCancelled || cancelBox.isCancelAsked(of: owner)
     }
 
     /// Streams the rows of `sql` into `writer` and returns the statement's
@@ -876,14 +881,19 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         return .null
     }
 
-    /// Server errors that end a statement because it was stopped, not
-    /// because it failed: 1317 ER_QUERY_INTERRUPTED, raised by KILL QUERY on
+    /// Server errors that end a statement because it was stopped: 1317 ER_QUERY_INTERRUPTED, raised by KILL QUERY on
     /// both servers; 3024 ER_QUERY_TIMEOUT, MySQL's `MAX_EXECUTION_TIME`;
     /// 1969 ER_STATEMENT_TIMEOUT, MariaDB's `max_statement_time`. Verified
     /// against MySQL 8.4.11 and MariaDB 11.8.9, where MySQLNIO 1.9.1 delivers
     /// each as `MySQLError.server`. MySQL has no error 1969 and MariaDB lists
     /// 3024 as ER_UNUSED_1, so one list serves both.
-    static let cancelErrorCodes: [MySQLProtocol.ErrorCode] = [.QUERY_INTERRUPTED, .QUERY_TIMEOUT, 1969]
+    static let cancelErrorCodes: [MySQLProtocol.ErrorCode] = [.QUERY_INTERRUPTED] + timeLimitErrorCodes
+    private static let timeLimitErrorCodes: [MySQLProtocol.ErrorCode] = [.QUERY_TIMEOUT, 1969]
+
+    private static func isPastTimeLimit(_ error: any Error) -> Bool {
+        guard case MySQLError.server(let packet) = error else { return false }
+        return timeLimitErrorCodes.contains(packet.errorCode)
+    }
 
     /// A cancel is decided by the server's error number. The text cannot
     /// decide it: a syntax error quotes the statement, so `SELECT 1317 1317`
@@ -891,10 +901,12 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// message the same way.
     ///
     /// An error of `lostConnection(_:)` is a lost connection; every other one
-    /// is a failed statement.
-    static func mapError(_ error: Error) -> DriverError {
+    /// is a failed statement. So is one that was stopped while `isOwnStop` is
+    /// false: nothing here can have stopped it, but a limit set on the server
+    /// or a KILL by somebody else did.
+    static func mapError(_ error: Error, isOwnStop: Bool = true) -> DriverError {
         if let driverError = error as? DriverError { return driverError }
-        if case MySQLError.server(let packet) = error, cancelErrorCodes.contains(packet.errorCode) {
+        if isOwnStop, case MySQLError.server(let packet) = error, cancelErrorCodes.contains(packet.errorCode) {
             return .cancelled
         }
         if case MySQLError.server(let packet) = error, packet.errorCode == MySQLLongPackets.payloadTooLong {
@@ -1220,7 +1232,10 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             let rows = try await connection.simpleQuery(sql).get()
             return rows.map(Self.berryValues(from:))
         } catch {
-            throw Self.mapError(error)
+            // Interrupted, it may have met the KILL sent for the statement
+            // before it (`sendCancel(to:)`).
+            let isOwnStop = statementTimeout != nil || Task.isCancelled || !Self.isPastTimeLimit(error)
+            throw Self.mapError(error, isOwnStop: isOwnStop)
         }
     }
 

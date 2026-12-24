@@ -54,6 +54,23 @@ struct MySQLClosedConnectionTests {
         #expect(detail.contains("errno: \(ETIMEDOUT)"), "\(detail)")
     }
 
+    /// A limit set on the server and a KILL by somebody else end a statement
+    /// with the numbers a cancel or the app's own limit does.
+    @Test(arguments: [1317, 3024, 1969] as [UInt16])
+    func onlyAStopFromHereIsACancel(number: UInt16) throws {
+        var payload = ByteBuffer(bytes: [0xFF])
+        payload.writeInteger(number, endianness: .little)
+        payload.writeString("#70100Query execution was interrupted")
+        var packet = MySQLPacket(payload: payload)
+        let error = MySQLError.server(try .decode(from: &packet, capabilities: .clientDefault))
+        guard case .cancelled = MySQLDriverConnection.mapError(error),
+              case .queryFailed(let message, _, _) = MySQLDriverConnection.mapError(error, isOwnStop: false) else {
+            Issue.record("mapped otherwise")
+            return
+        }
+        #expect(message.contains("Query execution was interrupted"))
+    }
+
     @Test func anErrorOfAnOpenConnectionIsAFailedStatement() {
         let errors: [any Error] = [
             MySQLError.invalidSyntax("near 'uncleanShutdown'"), MySQLError.duplicateEntry("closed"), MySQLError.protocolError,

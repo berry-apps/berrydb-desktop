@@ -56,6 +56,9 @@ public struct ServerActivityMonitor: Sendable {
             // A connection the server dropped would fail every later read;
             // the next one connects again.
             if await !connection.ping() { await connections.discard(sessionID: session.id) }
+            // The app's own limit, which is a setting of this session
+            // (`MetadataConnections`), so the driver takes it for the server's.
+            if case DriverError.queryFailed(_, _, let fields?) = error, fields.code == "57014" { throw DriverError.cancelled }
             throw error
         }
     }

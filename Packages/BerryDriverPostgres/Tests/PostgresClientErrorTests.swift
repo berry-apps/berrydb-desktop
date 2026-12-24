@@ -66,6 +66,31 @@ struct PostgresServerErrorTests {
             return
         }
     }
+
+    /// The server's `statement_timeout` and a cancel from another session
+    /// come with the SQLSTATE of a cancel.
+    @Test func aStopNobodyAskedForHereIsAFailure() {
+        let reason = "canceling statement due to statement timeout"
+        let mapped = PostgresDriverConnection.serverError(isOwnStop: false) { [.sqlState: "57014", .message: reason][$0] }
+        guard case .queryFailed(reason, nil, let fields?) = mapped else {
+            Issue.record("\(mapped)")
+            return
+        }
+        #expect(fields.code == "57014")
+    }
+
+    @Test func aCancelCountsForTheStatementsThatRunThen() {
+        let box = PostgresCancelBox(config: ConnectionConfig(driver: .postgres, name: "cancel-box"))
+        let unknown = box.started("SELECT 0")
+        #expect(box.startCancel() == nil)
+        #expect(!box.ended(unknown))
+        box.backendPID = 7
+        let stopped = box.started("SELECT 1")
+        #expect(box.startCancel()?.statements == ["SELECT 1"])
+        let next = box.started("SELECT 2")
+        #expect(box.ended(stopped))
+        #expect(!box.ended(next))
+    }
 }
 
 /// Runs against a real PostgreSQL from `BERRYDB_TEST_POSTGRES`; skipped when
@@ -213,6 +238,29 @@ struct PostgresClientErrorLiveTests {
             #expect(debugText(in: detail ?? "").isEmpty, "\(path): \(detail ?? "")")
         }
         #expect(answered == false)
+    }
+
+    @Test func aLimitOfTheServerAndACancelByAnotherSessionAreFailures() async throws {
+        let connection = try await PostgresDriverConnection(config: config())
+        let other = try await PostgresDriverConnection(config: config())
+        defer { Task { await connection.close(); await other.close() } }
+        let pid = try #require(connection.debugBackendPID)
+        let sleeping = Task { try await drain(connection.execute("SELECT pg_sleep(60)")) }
+        try await until {
+            (try? await drain(other.execute(
+                "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = \(pid) AND query LIKE 'SELECT pg_sleep%' AND state = 'active'"
+            )))?.isEmpty == false
+        }
+        let cancelled = await #expect(throws: DriverError.self) { try await sleeping.value }
+        try await drain(connection.execute("SET statement_timeout = '200ms'"))
+        let executed = await #expect(throws: DriverError.self) { try await drain(connection.execute("SELECT pg_sleep(60)")) }
+        let listed = await #expect(throws: DriverError.self) { try await connection.queryAll("SELECT pg_sleep(60)") }
+        for (path, error) in [("cancelled by another session", cancelled), ("execute", executed), ("queryAll", listed)] {
+            guard case .queryFailed(_, nil, let fields?)? = error, fields.code == "57014" else {
+                Issue.record("\(path): \(String(describing: error))")
+                continue
+            }
+        }
     }
 
     @Test func aDuplicateKeyNamesItsConstraintAndTable() async throws {
