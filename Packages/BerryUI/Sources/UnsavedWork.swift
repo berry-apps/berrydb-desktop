@@ -33,13 +33,10 @@ struct UnsavedWork {
             if case .deletingConnection = self { true } else { false }
         }
 
-        /// Whether what is saved in the store or into the connection outlives
-        /// the step.
-        var keepsSavedText: Bool {
-            switch self {
-            case .deletingConnection, .resetting: false
-            case .closingTabs, .closingWindow, .disconnecting, .connecting, .reconnecting, .quitting: true
-            }
+        /// Whether the saved queries go too, so that saving a text as one
+        /// keeps nothing.
+        var deletesStore: Bool {
+            if case .resetting = self { true } else { false }
         }
 
         /// Whether the server rolls an open transaction back. A tab can close
@@ -85,8 +82,9 @@ extension WorkspaceViewModel {
         let affected = (tabs ?? tabsEnding(with: step)).map { (tab: $0, items: unsavedItems(of: $0, before: step)) }
         var work = UnsavedWork(step: step, items: affected.flatMap(\.items))
         if endsTransaction(step), transaction.isActive { work.items.append(.openTransaction) }
-        if work.items.count == 1, step.keepsSavedText, let only = affected.first(where: { !$0.items.isEmpty }), case .text = work.items[0] {
-            work.save = savingText(of: only.tab)
+        // Saving into a connection that is about to go keeps nothing.
+        if work.items.count == 1, !step.alwaysAsks, let only = affected.first(where: { !$0.items.isEmpty }), case .text = work.items[0] {
+            work.save = savingText(of: only.tab, before: step)
         }
         return work
     }
@@ -152,7 +150,7 @@ extension WorkspaceViewModel {
     }
 
     /// Nil when the text has no place yet, so that saving asks for a name.
-    private func savingText(of tab: WorkspaceTab) -> (@MainActor () -> Void)? {
+    private func savingText(of tab: WorkspaceTab, before step: UnsavedWork.Step) -> (@MainActor () -> Void)? {
         if case .editor(let document) = tab, document.fileURL != nil {
             return { [weak self] in
                 do {
@@ -162,7 +160,7 @@ extension WorkspaceViewModel {
                 }
             }
         }
-        guard linkedSavedQuery(of: tab) != nil else { return nil }
+        guard !step.deletesStore, linkedSavedQuery(of: tab) != nil else { return nil }
         return { [weak self] in self?.updateLinkedSavedQuery(of: tab) }
     }
 
@@ -339,7 +337,8 @@ enum UnsavedWorkAlert {
         case .connecting: String(localized: "Connect without saving?", bundle: bundle)
         case .reconnecting: String(localized: "Reconnect without saving?", bundle: bundle)
         case .deletingConnection(let name): String(localized: "Delete the connection “\(name)”?", bundle: bundle)
-        case .quitting, .resetting: String(localized: "Quit BerryDB without saving?", bundle: bundle)
+        case .quitting: String(localized: "Quit BerryDB without saving?", bundle: bundle)
+        case .resetting: String(localized: "Delete all local data and quit?", bundle: bundle)
         }
     }
 
@@ -356,6 +355,7 @@ enum UnsavedWorkAlert {
         switch answer {
         case .save: String(localized: "Save", bundle: bundle)
         case .discard where step.alwaysAsks: String(localized: "Delete", bundle: bundle)
+        case .discard where step.deletesStore: String(localized: "Reset & Quit", bundle: bundle)
         case .discard: String(localized: "Discard Changes", bundle: bundle)
         case .cancel: String(localized: "Cancel", bundle: bundle)
         }

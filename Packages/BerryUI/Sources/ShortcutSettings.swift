@@ -218,7 +218,7 @@ public struct ShortcutSettingsView: View {
             Button(L("Reset & Quit"), role: .destructive) { resetLocalData() }
             Button(L("Cancel"), role: .cancel) {}
         } message: {
-            Text(L("This permanently deletes all saved queries, connection profiles, and AI chat history on this Mac. This cannot be undone."))
+            Text(L("This permanently deletes all saved queries, the text of query tabs, connection profiles, and AI chat history on this Mac. This cannot be undone."))
         }
     }
 
