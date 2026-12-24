@@ -50,6 +50,15 @@ private final class PaneHost {
         window.layoutIfNeeded()
     }
 
+    /// Puts "vieet" in front of the text, as an input method does until the
+    /// word is finished, with its last letters selected.
+    func compose() {
+        window.makeFirstResponder(editor.textView)
+        editor.textView.setMarkedText(
+            "vieet", selectedRange: NSRange(location: 3, length: 2), replacementRange: NSRange(location: 0, length: 0)
+        )
+    }
+
     func wait(until isDone: () -> Bool) async throws {
         for _ in 0..<300 where !isDone() { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(isDone())
@@ -159,16 +168,11 @@ struct EditorTabSwitchTests {
         #expect(host.editor.gutter.frame.width == width)
     }
 
-    /// Text that is still being composed is not in the document yet. Drawing
-    /// the tab again must not take that for a change from outside.
     @Test func composedTextSurvivesACommandAndAnUpdate() async throws {
         let document = EditorDocument(title: "One", text: "select 1;")
         let host = try PaneHost(document)
         let textView = host.editor.textView
-        host.window.makeFirstResponder(textView)
-        textView.setMarkedText(
-            "vieet", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: 0, length: 0)
-        )
+        host.compose()
         document.goToLineRequestID += 1
         try await host.wait { host.editor.goToLineBox != nil }
         #expect(textView.string == "vieetselect 1;")
@@ -179,5 +183,122 @@ struct EditorTabSwitchTests {
         #expect(!textView.hasMarkedText())
         #expect(textView.string == "vieetselect 1;")
         #expect(document.text == "vieetselect 1;")
+    }
+    /// Run and Save read the document from many places, and use what is shown.
+    @Test func composedTextIsInTheDocumentAtOnce() async throws {
+        let document = EditorDocument(title: "One", text: "select 1;")
+        let host = try PaneHost(document)
+        host.compose()
+        #expect(document.text == "vieetselect 1;")
+        // What the input method selects is not a part to run.
+        #expect(document.selectedRange.length == 0)
+        document.autoLimit = nil
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(host.editor.textView.hasMarkedText())
+    }
+
+    @Test func runAndCommandsEndTheComposition() async throws {
+        let document = EditorDocument(title: "One", text: "select 1;")
+        let host = try PaneHost(document)
+        let textView = host.editor.textView
+        host.compose()
+        document.commentToggleRequestID += 1
+        try await host.wait { document.text == "-- vieetselect 1;" }
+        #expect(!textView.hasMarkedText())
+        host.compose()
+        var wasComposing: Bool?
+        textView.onRunCurrent = { wasComposing = textView.hasMarkedText() }
+        #expect(textView.performKeyEquivalent(with: try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: host.window.windowNumber, context: nil, characters: "r",
+            charactersIgnoringModifiers: "r", isARepeat: false, keyCode: 15
+        ))))
+        #expect(wasComposing == false)
+        #expect(textView.completionPopup?.isVisible == false)
+    }
+
+    /// The second text is the one on screen, so only the tab differs.
+    @Test(arguments: ["select 2;", "vieetselect 1;"])
+    func composedTextStaysInItsTab(_ other: String) async throws {
+        let one = EditorDocument(title: "One", text: "select 1;"), two = EditorDocument(title: "Two", text: other)
+        let host = try PaneHost(one)
+        host.compose()
+        try await host.show(two)
+        #expect(!host.editor.textView.hasMarkedText())
+        #expect(one.text == "vieetselect 1;")
+        #expect(two.text == other)
+        host.editor.textView.insertText("x", replacementRange: NSRange(location: 0, length: 0))
+        #expect(one.text == "vieetselect 1;")
+        #expect(two.text == "x" + other)
+    }
+
+    @Test func aTextSetFromOutsideWinsOverTheComposition() async throws {
+        let document = EditorDocument(title: "One", text: "select 1;")
+        let host = try PaneHost(document)
+        host.compose()
+        document.text = "select 2;"
+        try await host.wait { host.editor.textView.string == "select 2;" }
+        #expect(!host.editor.textView.hasMarkedText())
+        #expect(document.text == "select 2;")
+        host.editor.textView.insertText("x", replacementRange: NSRange(location: 0, length: 0))
+        #expect(document.text == "xselect 2;")
+    }
+
+    @Test func leavingTheEditorKeepsTheWordAndSuggestsNothing() throws {
+        let document = EditorDocument(title: "One", text: "")
+        let host = try PaneHost(document)
+        host.window.makeFirstResponder(host.editor.textView)
+        host.editor.textView.setMarkedText(
+            "sel", selectedRange: NSRange(location: 3, length: 0), replacementRange: NSRange(location: 0, length: 0)
+        )
+        host.window.makeFirstResponder(nil)
+        #expect(document.text == "sel")
+        #expect(!host.editor.textView.hasMarkedText())
+        #expect(host.editor.textView.completionPopup?.isVisible == false)
+    }
+
+    /// Run falls back to the range the document holds, which must be the one
+    /// on screen: in a view made anew, and between tabs with the same text.
+    @Test func theSelectionOfTheDocumentIsTheOneOnScreen() async throws {
+        let one = EditorDocument(title: "One", text: "select 1;"), two = EditorDocument(title: "Two", text: "select 1;")
+        one.selectedRange = NSRange(location: 0, length: 6)
+        two.selectedRange = NSRange(location: 0, length: 6)
+        let host = try PaneHost(one)
+        #expect(one.selectedRange == host.editor.textView.selectedRange())
+        try await host.show(two)
+        #expect(two.selectedRange == host.editor.textView.selectedRange())
+        #expect(two.selectedRange.length == 0)
+        host.editor.textView.setSelectedRange(NSRange(location: 0, length: 6))
+        two.text = "x"
+        try await host.wait { host.editor.textView.string == "x" }
+        #expect(two.selectedRange == host.editor.textView.selectedRange())
+    }
+
+    /// The Elasticsearch and Qdrant tabs use this view as well.
+    @Test(arguments: [false, true])
+    func theMongoEditorKeepsTheWord(whenItsTabCloses: Bool) throws {
+        final class Script { var text = "" }
+        let script = Script()
+        let root = NSHostingView(rootView: MongoShellTextView(
+            text: Binding(get: { script.text }, set: { script.text = $0 }), onCursorMove: { _ in }, onRun: {}
+        ))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = root
+        root.layoutSubtreeIfNeeded()
+        func textView(in view: NSView) -> RunnableTextView? {
+            (view as? RunnableTextView) ?? view.subviews.lazy.compactMap(textView).first
+        }
+        let editor = try #require(textView(in: root))
+        window.makeFirstResponder(editor)
+        editor.setMarkedText(
+            "db", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: 0, length: 0)
+        )
+        if whenItsTabCloses { root.removeFromSuperview() } else { window.makeFirstResponder(nil) }
+        #expect(!editor.hasMarkedText())
+        #expect(script.text == "db")
     }
 }

@@ -80,41 +80,51 @@ struct SQLEditorTextView: NSViewRepresentable {
     }
 
     func updateNSView(_ editor: NumberedEditorView, context: Context) {
-        context.coordinator.parent = self
-        guard let textView = context.coordinator.textView as? RunnableTextView else { return }
+        let coordinator = context.coordinator
+        guard let textView = coordinator.textView as? RunnableTextView else { return }
+        let isAnotherDocument = coordinator.documentID != documentID
+        let isCommand = coordinator.lastFormatID != formatRequestID
+            || coordinator.lastCommentToggleID != commentToggleRequestID
+        let text = text
+        if textView.hasMarkedText(), isAnotherDocument || isCommand || textView.string != text {
+            // Reaches the document that is still the coordinator's. Text set
+            // there from outside counts more, so it is written again. Not
+            // compared first: within an update a binding can be out of date.
+            textView.endComposition()
+            self.text = text
+        }
+        coordinator.parent = self
         // Re-wire every update: the run closures capture `session`, which is nil
         // on the first render of a tab built before its connection is live. Left
  // stale, ⌘R (which RunnableTextView claims before the menu) fires
         // against a nil session and silently no-ops on those tabs.
         wireCallbacks(textView)
-        let isAnotherDocument = context.coordinator.documentID != documentID
-        // `text` does not hold what is still being composed.
-        if textView.string != text, isAnotherDocument || !textView.hasMarkedText() {
+        if textView.string != text {
             let selection = textView.selectedRange()
             textView.string = text
             textView.setSelectedRange(NSRange(
                 location: min(selection.location, (text as NSString).length),
                 length: 0
             ))
-            context.coordinator.lastTextLength = (text as NSString).length
-            context.coordinator.highlight(textView)
+            coordinator.lastTextLength = (text as NSString).length
+            coordinator.highlight(textView)
             // Its steps name places in the text that was replaced.
-            context.coordinator.undoManager.removeAllActions()
+            coordinator.undoManager.removeAllActions()
         }
         if isAnotherDocument {
-            context.coordinator.takeOver(self)
+            coordinator.takeOver(self)
             editor.startOver()
         }
-        if context.coordinator.lastFormatID != formatRequestID {
-            context.coordinator.lastFormatID = formatRequestID
-            context.coordinator.performFormat()
+        if coordinator.lastFormatID != formatRequestID {
+            coordinator.lastFormatID = formatRequestID
+            coordinator.performFormat()
         }
-        if context.coordinator.lastCommentToggleID != commentToggleRequestID {
-            context.coordinator.lastCommentToggleID = commentToggleRequestID
-            context.coordinator.performToggleComment()
+        if coordinator.lastCommentToggleID != commentToggleRequestID {
+            coordinator.lastCommentToggleID = commentToggleRequestID
+            coordinator.performToggleComment()
         }
-        if context.coordinator.lastGoToLineID != goToLineRequestID {
-            context.coordinator.lastGoToLineID = goToLineRequestID
+        if coordinator.lastGoToLineID != goToLineRequestID {
+            coordinator.lastGoToLineID = goToLineRequestID
             // Moves the keyboard focus, which SwiftUI must not see change
             // while it updates its views.
             DispatchQueue.main.async { [weak editor] in editor?.showGoToLine() }
@@ -205,6 +215,7 @@ struct SQLEditorTextView: NSViewRepresentable {
             lastGoToLineID = view.goToLineRequestID
             undoManager.removeAllActions()
             popup.hide()
+            reportSelection()
         }
 
         /// Where the caret belongs after a Format of the whole text, which
@@ -306,11 +317,16 @@ struct SQLEditorTextView: NSViewRepresentable {
             return CharacterSet.alphanumerics.contains(scalar)
         }
 
-        func textViewDidChangeSelection(_ notification: Notification) {
+        func textViewDidChangeSelection(_ notification: Notification) { reportSelection() }
+
+        private func reportSelection() {
             guard let textView else { return }
             editor?.updateLines()
-            parent.onCursorMove(textView.selectedRange().location)
-            parent.onSelectionChange?(textView.selectedRange())
+            var selection = textView.selectedRange()
+            // The part an input method works on is not one the user selected.
+            if textView.hasMarkedText() { selection = NSRange(location: NSMaxRange(selection), length: 0) }
+            parent.onCursorMove(selection.location)
+            parent.onSelectionChange?(selection)
         }
 
  // MARK: Completion — custom floating popup:
@@ -329,6 +345,10 @@ struct SQLEditorTextView: NSViewRepresentable {
             textView.completionPopup = popup
             textView.onManualComplete = { [weak self] in
                 self?.updateCompletionPopup(force: true)
+            }
+            textView.onCompose = { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                parent.text = textView.string
             }
             popup.onAccept = { [weak self] item in
                 self?.acceptCompletion(item)
@@ -420,6 +440,9 @@ final class RunnableTextView: NSTextView {
  /// one, which a SwiftUI tap gesture can't see through the
     /// AppKit text view.
     var onBecomeFirstResponder: (() -> Void)?
+    /// Runs when the text being composed changes. The delegate hears of it
+    /// only at the end.
+    var onCompose: (() -> Void)?
     /// Runs after every text layout, which is when lines have a place on
     /// screen. TextKit 2 lays out what is visible in `layout()`.
     var onLayout: (() -> Void)?
@@ -458,17 +481,31 @@ final class RunnableTextView: NSTextView {
     }
 
     override func resignFirstResponder() -> Bool {
+        endComposition()
         completionPopup?.hide()
-        if hasMarkedText() {
-            // Keeps what is being composed and reports it as typed.
-            unmarkText()
-            didChangeText()
-        }
         return super.resignFirstResponder()
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        onCompose?()
+    }
+
+    /// Accepts the text an input method is still composing as if it had been
+    /// typed. The input method has to be told, or it would go on with the word.
+    func endComposition() {
+        guard hasMarkedText() else { return }
+        inputContext?.discardMarkedText()
+        unmarkText()
+        // Not every system is known to report this end as a change by itself.
+        didChangeText()
+        // Typed text opens the suggestions, but here the typing is over.
+        completionPopup?.hide()
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil {
+            endComposition()
             completionPopup?.hide()
         }
         super.viewWillMove(toWindow: newWindow)
@@ -507,6 +544,7 @@ final class RunnableTextView: NSTextView {
         }
         let isReturn = event.keyCode == 36   // kVK_Return
         if isReturn, event.modifierFlags.contains(.command) {
+            endComposition()
             if event.modifierFlags.contains(.shift) {
                 onRunAll?()
             } else {
@@ -518,6 +556,7 @@ final class RunnableTextView: NSTextView {
         if event.keyCode == 15, // kVK_ANSI_R
            event.modifierFlags.contains(.command),
            !event.modifierFlags.contains(.shift) {
+            endComposition()
             onRunCurrent?()
             return true
         }
