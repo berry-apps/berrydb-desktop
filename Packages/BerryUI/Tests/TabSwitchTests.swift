@@ -17,8 +17,23 @@ private actor ShelfConnection: DataSourceConnection {
     }
 
     nonisolated let id = UUID()
+    struct Refused: LocalizedError {
+        var errorDescription: String? { "refused by the server" }
+    }
+
     /// The ids of the documents that were deleted.
     private(set) var deleted: [String] = []
+    private(set) var isWriting = false
+    private var refusal: CheckedContinuation<Void, Never>?
+    private var refusesWrites = false
+
+    /// Lets the next write wait until `refuse()`.
+    func holdWrites() { refusesWrites = true }
+
+    func refuse() {
+        refusal?.resume()
+        refusal = nil
+    }
 
     func listCollections() async throws -> [CollectionRef] { [] }
     func createCollection(_ ref: CollectionRef, options: BerryDocument) async throws {}
@@ -33,6 +48,13 @@ private actor ShelfConnection: DataSourceConnection {
     }
 
     func write(_ change: DataSourceChangeSet) async throws -> DataSourceWriteResult {
+        if refusesWrites {
+            await withCheckedContinuation {
+                refusal = $0
+                isWriting = true
+            }
+            throw Refused()
+        }
         if case .delete(_, .string(let id)) = change { deleted.append(id) }
         return DataSourceWriteResult(affectedCount: 1)
     }
@@ -85,6 +107,12 @@ struct TabSwitchTests {
             (try grid().view(atColumn: column, row: row, makeIfNecessary: true) as? NSTextField)?.stringValue
         }
 
+        /// Chooses Delete in the menu of a row.
+        func delete(row: Int) throws {
+            let menu = try grid().menu(rightClicking: row)
+            menu.performActionForItem(at: menu.numberOfItems - 1)
+        }
+
         /// Types into a cell and leaves it in editing, as a click on another
         /// tab does.
         func type(_ text: String, row: Int, column: Int) throws {
@@ -127,12 +155,23 @@ struct TabSwitchTests {
             #expect(try pane.grid().selectedRowIndexes.isEmpty)
             #expect(try pane.text(row: 1) == "books 1")
 
-            let shown = try #require(try pane.text(row: 2)), grid = try pane.grid()
-            grid.selectRowIndexes([2], byExtendingSelection: false)
-            // The way of the menu item, which works on the selected rows.
-            try #require(grid.delegate as? NSObject).perform(Selector(("deleteRowsAction")))
+            let shown = try #require(try pane.text(row: 2))
+            try pane.delete(row: 2)
             try await until { await !connection.deleted.isEmpty }
             #expect(await connection.deleted == [shown])
+        }
+    }
+
+    @Test func aDeleteThatFailsAfterASwitchStillSaysSo() async throws {
+        try await withCollections { pane, connection, tabs in
+            guard case .collection(let films) = tabs[1] else { return }
+            await connection.holdWrites()
+            try pane.delete(row: 1)
+            try await until { await connection.isWriting }
+            try await pane.show(tabs[0])
+            await connection.refuse()
+            try await until { await films.writeError != nil }
+            #expect(films.writeError == "refused by the server")
         }
     }
 

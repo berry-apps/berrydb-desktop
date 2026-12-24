@@ -188,7 +188,8 @@ struct PlanResultView: View {
             }
         )
         grid.columnWidths = Self.widths
-        return grid
+        // Two plans of one engine can have the same columns and as many rows.
+        return grid.id(ObjectIdentifier(buffer))
     }
 }
 

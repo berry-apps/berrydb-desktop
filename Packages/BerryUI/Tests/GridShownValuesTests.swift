@@ -55,7 +55,7 @@ struct GridShownValuesTests {
     @Test func anotherResultShowsItsOwnDocuments() async throws {
         let first = await documents("first", count: 3), second = await documents("second", count: 3)
         let host = NSHostingView(rootView: DocumentGridView(buffer: first))
-        let window = window(host)
+        let window = self.window(host)
         defer { window.contentView = nil }
         try await settle(host)
         let table = try #require(Self.views(NSTableView.self, in: host).first)
@@ -70,7 +70,7 @@ struct GridShownValuesTests {
     @Test func documentsReadAgainReplaceThoseShown() async throws {
         let buffer = await documents("before", count: 3)
         let host = NSHostingView(rootView: DocumentGridView(buffer: buffer))
-        let window = window(host)
+        let window = self.window(host)
         defer { window.contentView = nil }
         try await settle(host)
         let table = try #require(Self.views(NSTableView.self, in: host).first)
@@ -79,6 +79,86 @@ struct GridShownValuesTests {
         await buffer.waitUntilFinished()
         try await settle(host)
         #expect(drawn(table, row: 1) == "after 1")
+    }
+
+    /// View and Delete act on what the menu was opened on, whatever is read
+    /// before an item is chosen, and Delete counts what it deletes.
+    @Test func theMenuKeepsTheDocumentsItWasOpenedOn() async throws {
+        let buffer = await documents("before", count: 4)
+        var viewed: [BerryDocument] = [], deleted: [[BerryDocument]] = []
+        let host = NSHostingView(rootView: DocumentGridView(
+            buffer: buffer, onViewDocument: { viewed.append($0) }, onDelete: { deleted.append($0) }
+        ))
+        let window = self.window(host)
+        defer { window.contentView = nil }
+        try await settle(host)
+        let table = try #require(Self.views(NSTableView.self, in: host).first)
+        table.selectRowIndexes([0, 1], byExtendingSelection: false)
+
+        #expect(try table.menu(rightClicking: 3).items.last?.title.contains("1") == true)
+        let menu = try table.menu(rightClicking: 1)
+        #expect(menu.items.last?.title.contains("2") == true)
+
+        buffer.consume(stream("after", count: 4))
+        await buffer.waitUntilFinished()
+        try await settle(host)
+        #expect(drawn(table, row: 1) == "after 1")
+        menu.performActionForItem(at: 0)
+        menu.performActionForItem(at: menu.numberOfItems - 1)
+        #expect(viewed.map { $0["name"] } == [.string("before 1")])
+        #expect(deleted.map { $0.map { $0["name"] } } == [[.string("before 0"), .string("before 1")]])
+
+        let one = try table.menu(rightClicking: 3)
+        one.performActionForItem(at: one.numberOfItems - 1)
+        #expect(deleted.last?.map { $0["name"] } == [.string("after 3")])
+    }
+
+    /// Between a new read and the next drawing the rows on screen are not
+    /// those of the buffer.
+    @Test func theMenuIsEmptyUntilTheDocumentsReadAgainAreDrawn() async throws {
+        final class ClickedTable: NSTableView {
+            override var clickedRow: Int { 1 }
+        }
+        let buffer = await documents("before", count: 3)
+        let coordinator = DocumentGridView.Coordinator(), table = ClickedTable(), menu = NSMenu()
+        coordinator.tableView = table
+        coordinator.parent = DocumentGridView(buffer: buffer, onViewDocument: { _ in })
+        coordinator.sync(buffer: buffer)
+        coordinator.menuNeedsUpdate(menu)
+        #expect(menu.numberOfItems == 1)
+
+        buffer.consume(stream("after", count: 3))
+        await buffer.waitUntilFinished()
+        coordinator.menuNeedsUpdate(menu)
+        #expect(menu.numberOfItems == 0)
+        coordinator.sync(buffer: buffer)
+        coordinator.menuNeedsUpdate(menu)
+        #expect(menu.numberOfItems == 1)
+    }
+
+    /// The array grows in place: a grid that kept a copy of it would make the
+    /// buffer copy every earlier document for each batch.
+    @Test func aBatchDoesNotCopyTheDocumentsBeforeIt() async throws {
+        let (stream, batches) = AsyncThrowingStream<DataSourceEvent, Error>.makeStream()
+        let buffer = DataSourceResultBuffer()
+        buffer.consume(stream)
+        let host = NSHostingView(rootView: DocumentGridView(buffer: buffer))
+        let window = self.window(host)
+        defer { window.contentView = nil }
+        func add(_ count: Int) async throws {
+            let expected = buffer.itemCount + count
+            batches.yield(.items(Array(repeating: .object([("name", .string("x"))]), count: count)))
+            try await until { await buffer.itemCount == expected }
+            try await settle(host)
+        }
+        func storage() -> UnsafePointer<BerryDocument>? { buffer.items.withUnsafeBufferPointer { $0.baseAddress } }
+        // The second batch leaves room for the third.
+        try await add(1_000)
+        try await add(1)
+        let before = storage()
+        try await add(1)
+        #expect(storage() == before)
+        batches.finish()
     }
 
     /// The viewer opens on the value the cell shows, also when it is staged.
@@ -95,7 +175,7 @@ struct GridShownValuesTests {
                 objects: [SchemaObject(kind: .table, name: "t")], catalog: SchemaCatalog(session: fixture.session),
                 confirmReread: { $0() }
             ))
-            let window = window(host)
+            let window = self.window(host)
             defer { window.contentView = nil }
             let result = try #require(document.results.first)
             while !result.editing.canEdit, ContinuousClock.now < deadline { try await settle(host) }

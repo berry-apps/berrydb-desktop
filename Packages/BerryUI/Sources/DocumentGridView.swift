@@ -54,38 +54,40 @@ public struct DocumentGridView: NSViewRepresentable {
 
     public func updateNSView(_ scrollView: NSScrollView, context: Context) {
         // Read the @Observable properties here so SwiftUI re-invokes this when the buffer changes.
-        let columns = buffer.columns
-        let documents = buffer.items
+        _ = (buffer.columns, buffer.itemCount)
         context.coordinator.parent = self
-        context.coordinator.sync(documents: documents, columns: columns)
+        context.coordinator.sync(buffer: buffer)
     }
 
     @MainActor
     public final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         weak var tableView: NSTableView?
         var parent: DocumentGridView?
-        /// The documents and columns the table view shows. View and Delete
-        /// take a document from here, so they never act on one that has come
-        /// in its place since.
-        private var documents: [BerryDocument] = []
+        /// Holds the documents the table view shows. The coordinator keeps no
+        /// copy of the array: the buffer would then copy all of it for each
+        /// batch that arrives.
+        private var buffer: DataSourceResultBuffer?
+        /// The read of `buffer` that was drawn last. Within one read a
+        /// document keeps its row.
+        private var drawnRead = 0
         private var columns: [String] = []
         /// Guards against SwiftUI re-invoking `updateNSView` (→ `sync` → `reloadData`)
         /// while a reload is already in flight — AppKit flags that as a "reentrant
         /// operation in its NSTableView delegate". The nested call is deferred to
         /// the next runloop tick, where it reloads with the latest buffer state.
         private var isReloading = false
-        private var pendingSync: (documents: [BerryDocument], columns: [String])?
+        private var pendingSync: DataSourceResultBuffer?
 
-        func sync(documents: [BerryDocument], columns: [String]) {
+        func sync(buffer: DataSourceResultBuffer) {
             guard let tableView else { return }
             if isReloading {
                 let shouldSchedule = pendingSync == nil
-                pendingSync = (documents, columns)
+                pendingSync = buffer
                 if shouldSchedule {
                     DispatchQueue.main.async { [weak self] in
                         guard let self, let latest = self.pendingSync else { return }
                         self.pendingSync = nil
-                        self.sync(documents: latest.documents, columns: latest.columns)
+                        self.sync(buffer: latest)
                     }
                 }
                 return
@@ -93,8 +95,9 @@ public struct DocumentGridView: NSViewRepresentable {
             isReloading = true
             defer { isReloading = false }
 
-            self.documents = documents
-            self.columns = columns
+            self.buffer = buffer
+            drawnRead = buffer.readCount
+            columns = buffer.columns
             if columnsChanged(columns, in: tableView) { rebuildColumns(columns, in: tableView) }
             // Also for as many rows as before: another buffer, or the same one
             // read again, can hold other documents.
@@ -122,7 +125,7 @@ public struct DocumentGridView: NSViewRepresentable {
         // MARK: NSTableViewDataSource
 
         public func numberOfRows(in tableView: NSTableView) -> Int {
-            documents.count
+            buffer?.itemCount ?? 0
         }
 
         // MARK: NSTableViewDelegate
@@ -134,7 +137,7 @@ public struct DocumentGridView: NSViewRepresentable {
         ) -> NSView? {
             guard let tableColumn,
                   let columnIndex = Int(tableColumn.identifier.rawValue.dropFirst(3)), // "col<i>" → i, O(1)
-                  row < documents.count, columnIndex < columns.count
+                  let buffer, row < buffer.itemCount, columnIndex < columns.count
             else { return nil }
 
             let identifier = NSUserInterfaceItemIdentifier("cell")
@@ -150,7 +153,7 @@ public struct DocumentGridView: NSViewRepresentable {
                 cell.isBordered = false
                 cell.drawsBackground = false
             }
-            let value = documents[row][columns[columnIndex]] ?? .null
+            let value = buffer.items[row][columns[columnIndex]] ?? .null
             cell.stringValue = value.gridCellString
             cell.textColor = value == .null ? .tertiaryLabelColor : .labelColor
             return cell
@@ -169,44 +172,47 @@ public struct DocumentGridView: NSViewRepresentable {
 extension DocumentGridView.Coordinator: NSMenuDelegate {
     public func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        guard let parent, let tableView, tableView.clickedRow >= 0 else { return }
+        // Documents that were read after the last drawing are not the ones the
+        // click was on.
+        guard let parent, let tableView, let buffer, buffer.readCount == drawnRead,
+              buffer.items.indices.contains(tableView.clickedRow)
+        else { return }
 
         if parent.onViewDocument != nil {
             let view = NSMenuItem(
                 title: String(localized: "View Document…", bundle: berryModuleBundle),
-                action: #selector(viewDocumentAction), keyEquivalent: ""
+                action: #selector(viewDocumentAction(_:)), keyEquivalent: ""
             )
             view.target = self
+            view.representedObject = buffer.items[tableView.clickedRow]
             menu.addItem(view)
         }
 
         guard parent.onDelete != nil else { return }
         if parent.onViewDocument != nil { menu.addItem(.separator()) }
-        let selectedCount = max(tableView.selectedRowIndexes.count, 1)
+        let selected = tableView.selectedRowIndexes
+        let rows = selected.contains(tableView.clickedRow) ? selected : [tableView.clickedRow]
+        let documents = rows.filter(buffer.items.indices.contains).map { buffer.items[$0] }
         let delete = NSMenuItem(
-            title: String(localized: "Delete \(selectedCount) row(s)", bundle: berryModuleBundle),
-            action: #selector(deleteRowsAction), keyEquivalent: ""
+            title: String(localized: "Delete \(documents.count) row(s)", bundle: berryModuleBundle),
+            action: #selector(deleteRowsAction(_:)), keyEquivalent: ""
         )
         delete.target = self
+        delete.representedObject = documents
         menu.addItem(delete)
     }
 
-    private func targetDocuments() -> [BerryDocument] {
-        guard let tableView else { return [] }
-        var rows = IndexSet(tableView.selectedRowIndexes)
-        if tableView.clickedRow >= 0, !rows.contains(tableView.clickedRow) {
-            rows = IndexSet(integer: tableView.clickedRow)
-        }
-        return rows.filter(documents.indices.contains).map { documents[$0] }
+    // The documents are those the menu was opened on: the collection can be
+    // read again before an item is chosen.
+
+    @objc private func viewDocumentAction(_ item: NSMenuItem) {
+        guard let document = item.representedObject as? BerryDocument else { return }
+        parent?.onViewDocument?(document)
     }
 
-    @objc private func viewDocumentAction() {
-        guard let tableView, documents.indices.contains(tableView.clickedRow) else { return }
-        parent?.onViewDocument?(documents[tableView.clickedRow])
-    }
-
-    @objc private func deleteRowsAction() {
-        parent?.onDelete?(targetDocuments())
+    @objc private func deleteRowsAction(_ item: NSMenuItem) {
+        guard let documents = item.representedObject as? [BerryDocument] else { return }
+        parent?.onDelete?(documents)
     }
 }
 

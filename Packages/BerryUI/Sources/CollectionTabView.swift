@@ -15,7 +15,6 @@ struct CollectionTabView: View {
 
     @State private var viewerTarget: DocumentTarget?
     @State private var showInsertSheet = false
-    @State private var writeError: String?
 
  /// Label mode for the exec cluster — shared app-wide setting,
     /// matches `EditorTabView`/`MongoShellTabView`'s toolbar.
@@ -99,33 +98,14 @@ struct CollectionTabView: View {
                         id: CollectionTabState.id(of: document, kind: state.kind), document: document, editable: canWrite
                     )
                 },
-                onDelete: { documents in
-                    // The write model carries one id per `.delete`, so the
-                    // selected rows become one change each, approved
-                    // together: one confirmation for the selection, not one
-                    // per row.
-                    Task {
-                        let deletes = documents.map {
-                            DataSourceChangeSet.delete(
-                                collection: state.ref.name, id: CollectionTabState.id(of: $0, kind: state.kind)
-                            )
-                        }
-                        guard !deletes.isEmpty else { return }
-                        if case .failed(let message) = await onWrite(deletes).outcome {
-                            writeError = message
-                        } else {
-                            writeError = nil
-                        }
-                        state.run()
-                    }
-                }
+                onDelete: { documents in Task { await state.delete(documents, write: onWrite) } }
             )
         }
     }
 
     private var statusBar: some View {
         DataSourceStatusBar(
-            buffer: state.buffer, showsProductionBadge: isProduction, writeError: writeError, isBrowsing: true
+            buffer: state.buffer, showsProductionBadge: isProduction, writeError: state.writeError, isBrowsing: true
         )
     }
 }

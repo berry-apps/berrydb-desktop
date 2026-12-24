@@ -31,6 +31,9 @@ public final class CollectionTabState: @preconcurrency Identifiable {
 
     /// Whether the document sheet holds text that was not saved.
     var isEditingDocument = false
+    /// Why the last delete failed. It is kept here because the view goes away
+    /// with the tab.
+    private(set) var writeError: String?
     /// The `_id` of the MongoDB document being inserted. It is chosen before
     /// the first attempt: one that the connection was lost on may have
     /// reached the server, and with an `_id` of its own each further attempt
@@ -161,6 +164,16 @@ public final class CollectionTabState: @preconcurrency Identifiable {
         case .document, .search: return document["_id"] ?? .null
         case .vector: return document["id"] ?? .null
         }
+    }
+
+    /// Deletes `documents`. The write model carries one id per `.delete`, so
+    /// they become one change each, approved together: one confirmation for
+    /// the selection, not one per row.
+    func delete(_ documents: [BerryDocument], write: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome) async {
+        guard !documents.isEmpty else { return }
+        let batch = await write(documents.map { .delete(collection: ref.name, id: Self.id(of: $0, kind: kind)) })
+        writeError = if case .failed(let message) = batch.outcome { message } else { nil }
+        run()
     }
 
     func documentSheetClosed() {
