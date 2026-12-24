@@ -25,17 +25,19 @@ package func boundedAnswer<Value: Sendable>(
 }
 
 /// The first of several answers, for a race whose losers keep running.
-final class FirstAnswer<Value: Sendable>: @unchecked Sendable {
+package final class FirstAnswer<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     /// Kept apart from `answer`, which an optional `Value` may set to nil.
     private var answered = false
     private var answer: Value?
     private var waiter: CheckedContinuation<Value, Never>?
 
+    package init() {}
+
     /// False when another answer came first; `value` is then dropped, and
     /// whatever it holds stays the giver's to dispose of.
     @discardableResult
-    func give(_ value: Value) -> Bool {
+    package func give(_ value: Value) -> Bool {
         let given: (first: Bool, waiter: CheckedContinuation<Value, Never>?) = lock.withLock {
             guard !answered else { return (false, nil) }
             answered = true
@@ -47,7 +49,7 @@ final class FirstAnswer<Value: Sendable>: @unchecked Sendable {
         return given.first
     }
 
-    func value() async -> Value {
+    package func value() async -> Value {
         await withCheckedContinuation { (continuation: CheckedContinuation<Value, Never>) in
             let ready: Value? = lock.withLock {
                 guard answered else {

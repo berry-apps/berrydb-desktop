@@ -140,13 +140,11 @@ final class SandboxedWebRenderer: NSObject {
             let work = Task { @MainActor in
                 do { outcome.finish(.success(try await body())) } catch { outcome.finish(.failure(error)) }
             }
-            let nanoseconds = UInt64(timeout.components.seconds) * 1_000_000_000
-                + UInt64(timeout.components.attoseconds / 1_000_000_000)
             // Task.sleep(nanoseconds:) rather than a Clock-based sleep: the
             // generic one crashed release builds in another view of this
             // module (swiftlang/swift#86204).
             let timer = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: nanoseconds)
+                try? await Task.sleep(nanoseconds: timeout.nanoseconds)
                 guard !Task.isCancelled, outcome.finish(.failure(WebRendererError.timedOut)) else { return }
                 work.cancel()
                 self.dropWebView()

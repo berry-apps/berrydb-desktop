@@ -1,0 +1,13 @@
+erDiagram
+    badges {
+        INTEGER id PK
+        INTEGER employees_id FK
+    }
+    employees {
+        INTEGER id PK
+        INTEGER manager_id FK
+        INTEGER mentor_id FK
+    }
+    employees ||--o{ badges : "employees_id"
+    employees |o--o{ employees : "manager_id"
+    employees |o--o{ employees : "mentor_id"

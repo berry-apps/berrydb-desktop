@@ -144,7 +144,7 @@ extension WorkspaceViewModel {
             return state.isDirty ? [.text(of: tab.title)] : []
         case .elasticsearchQuery(let state):
             return state.isDirty ? [.text(of: tab.title)] : []
-        case .tool, .mermaidDiagram:
+        case .tool, .mermaidDiagram, .diagram:
             return []
         }
     }

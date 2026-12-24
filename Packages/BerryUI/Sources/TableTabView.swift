@@ -15,6 +15,7 @@ struct TableTabView: View {
     /// Runs a read that replaces the rows, after a question when changes are
     /// staged on them.
     let confirmReread: (@escaping @MainActor () -> Void) -> Void
+    var onOpenDiagram: () -> Void = {}
     /// The window has no menu item for the review shortcut, so the button of
     /// the pending-changes bar has it.
     var reviewsWithShortcut = false
@@ -95,16 +96,10 @@ struct TableTabView: View {
 
     private var headerBar: some View {
         HStack(spacing: 4) {
-            Button {
-                reload()
-            } label: {
-                Label(L("Reload"), systemImage: "arrow.clockwise")
-            }
+            ReloadButton { reload() }
             .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
-            .keyboardShortcut("r", modifiers: .command)
             .disabled(session == nil || state.isApplying)
-            .help(Text(L("Reload")) + Text(verbatim: "  ⌘R"))
 
             Button {
                 state.addInsertRow()
@@ -136,7 +131,18 @@ struct TableTabView: View {
             .disabled(state.buffer.rowCount == 0 || session == nil)
             .help(L("Export SQL…"))
 
-            Spacer()
+            if state.object.kind == .table, let session, WorkspaceViewModel.hasDiagrams(session.config.driver) {
+                Button(action: onOpenDiagram) {
+                    Label(L("Diagram"), systemImage: DiagramText.systemImage)
+                }
+                .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
+                .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
+                .help(L("Show the tables that foreign keys connect to this one"))
+            }
+
+            // In a narrow window the field gives way before the buttons'
+            // titles are cut.
+            Spacer().layoutPriority(-2)
 
  // Raw WHERE filter — user-authored, same trust as the editor.
             HStack(spacing: 4) {
@@ -150,9 +156,11 @@ struct TableTabView: View {
                     .onSubmit { reload() }
             }
             .padding(.horizontal, 6)
-            .frame(width: 220, height: 20)
+            .frame(minWidth: 120, maxWidth: 220)
+            .frame(height: 20)
             .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 4))
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.primary.opacity(0.15), lineWidth: 1))
+            .layoutPriority(-1)
 
             Button {
                 showFilterBuilder = true

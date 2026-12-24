@@ -11,12 +11,6 @@ struct MongoShellTabView: View {
     let collections: [String]
     let onApplyWrites: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     var onRefreshSchema: (() -> Void)? = nil
-    /// Fires when this editor takes focus, so the workspace activates its
- /// split pane — same as EditorTabView's onFocus. Without
-    /// this, focusedGroupID never follows a Mongo tab into a split pane, so
-    /// the global Run shortcut and menu keep targeting whichever tab was
-    /// last focused elsewhere instead of the one on screen.
-    var onFocus: (() -> Void)?
 
     /// Whether the results pane is collapsed (only tab bar visible).
     @State private var resultsCollapsed = false
@@ -33,7 +27,6 @@ struct MongoShellTabView: View {
                     completionItems: { script, cursor in
                         MongoShellCompletionProvider.suggestions(script: script, utf16Cursor: cursor, collections: collections)
                     },
-                    onFocus: onFocus,
                     pendingFocus: state.pendingFocus,
                     onDidFocus: { state.pendingFocus = false }
                 )

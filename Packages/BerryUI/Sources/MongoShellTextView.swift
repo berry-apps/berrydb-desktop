@@ -17,9 +17,6 @@ struct MongoShellTextView: NSViewRepresentable {
  /// Completion source: (script, utf16Cursor) → popup rows, already
     /// ranked by the caller.
     var completionItems: ((String, Int) -> [CompletionItem])?
- /// Called when this editor takes keyboard focus so the
-    /// workspace can activate its split pane.
-    var onFocus: (() -> Void)?
  /// One-shot: when true, this editor grabs keyboard focus so a
     /// freshly split/opened pane gets the caret. `onDidFocus` clears it.
     var pendingFocus = false
@@ -31,19 +28,7 @@ struct MongoShellTextView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let textView = RunnableTextView()
-        textView.isRichText = false
-        textView.allowsUndo = true
-        textView.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        textView.isAutomaticQuoteSubstitutionEnabled = false
-        textView.isAutomaticDashSubstitutionEnabled = false
-        textView.isAutomaticSpellingCorrectionEnabled = false
-        textView.isAutomaticTextReplacementEnabled = false
-        textView.textContainerInset = NSSize(width: 6, height: 8)
-        textView.autoresizingMask = [.width]
-        // Don't accept drops — otherwise dragging a workspace tab over the editor
-        // gets inserted as text; the pane's SwiftUI drop handles tab moves/splits
- // The editor never needs drag-in text.
-        textView.unregisterDraggedTypes()
+        textView.setUpForCode()
         textView.delegate = context.coordinator
         context.coordinator.wireCallbacks(textView)
         context.coordinator.textView = textView
@@ -113,12 +98,11 @@ struct MongoShellTextView: NSViewRepresentable {
             self.parent = parent
         }
 
-        /// Point the text view's run/focus callbacks at the CURRENT representable, so
+        /// Point the text view's run callbacks at the CURRENT representable, so
  /// they never keep a stale `session`/`document` from the first render.
         func wireCallbacks(_ textView: RunnableTextView) {
             textView.onRunCurrent = { [weak self] in self?.parent.onRun() }
             textView.onRunAll = { [weak self] in self?.parent.onRun() }
-            textView.onBecomeFirstResponder = { [weak self] in self?.parent.onFocus?() }
         }
 
         func textDidChange(_ notification: Notification) {

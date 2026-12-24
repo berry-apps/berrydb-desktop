@@ -108,6 +108,10 @@ Backup round trip
 Client tools sign in with a password read from a file
 CSV file into DynamoDB
 CSV file into libSQL
+Diagram loading on libSQL
+Diagram loading on MySQL and MariaDB
+Diagram loading on Postgres
+Diagram loading on SQL Server
 DynamoDB driver conformance
 DynamoDB partition query conformance
 Drop object on libSQL
@@ -232,6 +236,10 @@ Table alteration on SQL Server
 TLS through an SSH tunnel
 User grants on real servers
 User passwords in history on real servers
+Whole foreign keys on libSQL
+Whole foreign keys on MySQL and MariaDB
+Whole foreign keys on Postgres
+Whole foreign keys on SQL Server
 Whole table export
 Workspace after USE on MySQL
 Workspace after USE on SQL Server

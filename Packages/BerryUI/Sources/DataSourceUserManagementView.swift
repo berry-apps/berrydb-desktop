@@ -59,12 +59,7 @@ struct DataSourceUserManagementView: View {
             } label: {
                 Label(L("New User…"), systemImage: "plus")
             }
-            Button {
-                Task { await reload() }
-            } label: {
-                Label(L("Reload"), systemImage: "arrow.clockwise")
-            }
-            .keyboardShortcut("r", modifiers: .command)
+            ReloadButton { Task { await reload() } }
         }
         .padding(10)
     }

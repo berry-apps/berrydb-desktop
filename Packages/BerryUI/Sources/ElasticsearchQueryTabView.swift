@@ -15,9 +15,6 @@ struct ElasticsearchQueryTabView: View {
     let onApplyWrites: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     var onRefreshSchema: (() -> Void)? = nil
     var onSave: (() -> Void)? = nil
-    /// Same reasoning as MongoShellTabView.onFocus: without this,
-    /// focusedGroupID never follows an Elasticsearch tab into a split pane.
-    var onFocus: (() -> Void)?
 
     @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
 
@@ -64,7 +61,6 @@ struct ElasticsearchQueryTabView: View {
             onCursorMove: { _ in },
             onRun: run,
             completionItems: { _, _ in [] },
-            onFocus: onFocus,
             pendingFocus: state.pendingFocus,
             onDidFocus: { state.pendingFocus = false }
         )

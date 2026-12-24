@@ -10,6 +10,7 @@ public enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     case format
     case saveSQL
     case toggleComment
+    case goToLine
     case newSQLTab
     case splitEditor
     case history
@@ -17,6 +18,7 @@ public enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     case refreshSchema
     case aiAssistant
     case goToTable
+    case openDiagram
     case commandPalette
 
     public var id: String { rawValue }
@@ -27,6 +29,7 @@ public enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .format: L("Format")
         case .saveSQL: L("Save SQL")
         case .toggleComment: L("Toggle Comment")
+        case .goToLine: L("Go to Line…")
         case .newSQLTab: L("New SQL Tab")
         case .splitEditor: L("Split Editor")
         case .history: L("History")
@@ -34,6 +37,7 @@ public enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .refreshSchema: L("Refresh Schema")
         case .aiAssistant: L("AI Assistant")
         case .goToTable: L("Go to Table…")
+        case .openDiagram: L("Open Diagram")
         case .commandPalette: L("Command Palette")
         }
     }
@@ -44,6 +48,7 @@ public enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .format: StoredShortcut(key: "f", modifiers: ["cmd", "ctrl"])
         case .saveSQL: StoredShortcut(key: "s", modifiers: ["cmd"])
         case .toggleComment: StoredShortcut(key: "/", modifiers: ["cmd"])
+        case .goToLine: StoredShortcut(key: "l", modifiers: ["cmd"])
         case .newSQLTab: StoredShortcut(key: "t", modifiers: ["cmd"])
         case .splitEditor: StoredShortcut(key: "\\", modifiers: ["cmd"])
         case .history: StoredShortcut(key: "y", modifiers: ["cmd"])
@@ -51,6 +56,7 @@ public enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .refreshSchema: StoredShortcut(key: "r", modifiers: ["cmd", "shift"])
         case .aiAssistant: StoredShortcut(key: "j", modifiers: ["cmd"])
         case .goToTable: StoredShortcut(key: "p", modifiers: ["cmd"])
+        case .openDiagram: StoredShortcut(key: "d", modifiers: ["cmd", "shift"])
         case .commandPalette: StoredShortcut(key: "k", modifiers: ["cmd"])
         }
     }

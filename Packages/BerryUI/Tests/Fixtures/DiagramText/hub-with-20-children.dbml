@@ -1,0 +1,185 @@
+Table "child_00" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_01" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_02" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_03" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_04" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_05" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_06" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_07" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_08" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_09" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_10" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_11" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_12" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_13" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_14" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_15" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_16" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_17" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_18" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "child_19" {
+  "id" INTEGER [pk, not null]
+  "hub_id" INTEGER [not null]
+  "name" TEXT [not null]
+  "amount" REAL [not null]
+}
+
+Table "hub" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+  "note" TEXT
+}
+
+Ref: "hub"."id" <? "child_00"."hub_id"
+
+Ref: "hub"."id" <? "child_01"."hub_id"
+
+Ref: "hub"."id" <? "child_02"."hub_id"
+
+Ref: "hub"."id" <? "child_03"."hub_id"
+
+Ref: "hub"."id" <? "child_04"."hub_id"
+
+Ref: "hub"."id" <? "child_05"."hub_id"
+
+Ref: "hub"."id" <? "child_06"."hub_id"
+
+Ref: "hub"."id" <? "child_07"."hub_id"
+
+Ref: "hub"."id" <? "child_08"."hub_id"
+
+Ref: "hub"."id" <? "child_09"."hub_id"
+
+Ref: "hub"."id" <? "child_10"."hub_id"
+
+Ref: "hub"."id" <? "child_11"."hub_id"
+
+Ref: "hub"."id" <? "child_12"."hub_id"
+
+Ref: "hub"."id" <? "child_13"."hub_id"
+
+Ref: "hub"."id" <? "child_14"."hub_id"
+
+Ref: "hub"."id" <? "child_15"."hub_id"
+
+Ref: "hub"."id" <? "child_16"."hub_id"
+
+Ref: "hub"."id" <? "child_17"."hub_id"
+
+Ref: "hub"."id" <? "child_18"."hub_id"
+
+Ref: "hub"."id" <? "child_19"."hub_id"
