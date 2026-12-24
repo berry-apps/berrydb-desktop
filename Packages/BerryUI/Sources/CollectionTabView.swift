@@ -105,27 +105,24 @@ struct CollectionTabView: View {
         } else {
             DocumentGridView(
                 buffer: state.buffer,
-                onViewDocument: { row in
-                    guard row < state.buffer.items.count else { return }
-                    let doc = state.buffer.items[row]
+                onViewDocument: { doc in
                     viewerTarget = DocumentTarget(
                         id: CollectionTabState.id(of: doc, kind: state.kind),
                         document: doc,
                         editable: canWrite
                     )
                 },
-                onDeleteRows: { rows in
+                onDelete: { documents in
                     // Each id deletes individually — the write model carries one
                     // id per `.delete` (no batch delete), so a multi-row delete
-                    // shows one confirm per row (only for the dangerous
-                    // empty-filter case; ordinary by-id deletes are `.safe` and
-                    // skip the alert, see `AlertDataSourceWriteConfirmer`).
+                    // is one write per row. Deletes by id are `.safe`, so
+                    // none of them shows an alert.
+                    guard let deletes = state.deletes(of: documents) else {
+                        writeError = L("Nothing was deleted. A document whose id is missing or empty cannot be deleted by its id.")
+                        return
+                    }
                     Task {
-                        for row in rows.sorted(by: >) where row < state.buffer.items.count {
-                            let doc = state.buffer.items[row]
-                            let id = CollectionTabState.id(of: doc, kind: state.kind)
-                            writeError = await onWrite(.delete(collection: state.ref.name, id: id))
-                        }
+                        for delete in deletes { writeError = await onWrite(delete) }
                         state.run()
                     }
                 }

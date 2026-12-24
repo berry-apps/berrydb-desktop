@@ -134,6 +134,7 @@
 "Apply" = "Apply";
 "Set NULL" = "Set NULL";
 "Delete %lld row(s)" = "Delete %lld row(s)";
+"Nothing was deleted. A document whose id is missing or empty cannot be deleted by its id." = "Nothing was deleted. A document whose id is missing or empty cannot be deleted by its id.";
 "Paste Rows" = "Paste Rows";
 
 /* Copy-as & export */

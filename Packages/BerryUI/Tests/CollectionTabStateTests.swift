@@ -69,6 +69,15 @@ struct CollectionTabStateTests {
         #expect(CollectionTabState.id(of: doc, kind: .document) == .string("abc"))
     }
 
+    /// The drivers take an empty id for every document of the collection.
+    @Test(arguments: [BerryDocument.object([]), .object([("_id", .null)]), .object([("_id", .string(""))])])
+    func aDocumentWithoutAnIDIsNotDeleted(_ nameless: BerryDocument) {
+        let state = CollectionTabState(ref: CollectionRef(name: "c"), kind: .document, connection: RecordingConnection())
+        let named = BerryDocument.object([("_id", .int(1))])
+        #expect(state.deletes(of: [named, nameless])?.count == nil)
+        #expect(state.deletes(of: [named, named])?.count == 2)
+    }
+
     @Test func idOfExtractsQdrantTopLevelID() {
         let doc = BerryDocument.object([("id", .int(7)), ("payload", .object([]))])
         #expect(CollectionTabState.id(of: doc, kind: .vector) == .int(7))

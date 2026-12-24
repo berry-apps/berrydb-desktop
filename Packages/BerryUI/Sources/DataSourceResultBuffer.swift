@@ -28,6 +28,10 @@ public final class DataSourceResultBuffer {
     /// `cancel` leaves the result to say what became of it.
     @ObservationIgnored var isOfWrite = false
 
+    /// How many reads were started. Within one read `items` only grows at its
+    /// end.
+    @ObservationIgnored private(set) var readCount = 0
+
     private var task: Task<Void, Never>?
 
     public init() {}
@@ -36,6 +40,7 @@ public final class DataSourceResultBuffer {
 
     public func consume(_ stream: AsyncThrowingStream<DataSourceEvent, Error>) {
         task?.cancel()
+        readCount += 1
         columns = []
         items = []
         stats = nil

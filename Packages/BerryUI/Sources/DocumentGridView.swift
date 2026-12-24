@@ -15,17 +15,17 @@ import SwiftUI
 /// edit the way `DataGridView` supports for SQL.
 public struct DocumentGridView: NSViewRepresentable {
     private let buffer: DataSourceResultBuffer
-    var onViewDocument: ((Int) -> Void)?
-    var onDeleteRows: (([Int]) -> Void)?
+    var onViewDocument: ((BerryDocument) -> Void)?
+    var onDelete: (([BerryDocument]) -> Void)?
 
     public init(
         buffer: DataSourceResultBuffer,
-        onViewDocument: ((Int) -> Void)? = nil,
-        onDeleteRows: (([Int]) -> Void)? = nil
+        onViewDocument: ((BerryDocument) -> Void)? = nil,
+        onDelete: (([BerryDocument]) -> Void)? = nil
     ) {
         self.buffer = buffer
         self.onViewDocument = onViewDocument
-        self.onDeleteRows = onDeleteRows
+        self.onDelete = onDelete
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -65,6 +65,9 @@ public struct DocumentGridView: NSViewRepresentable {
         weak var tableView: NSTableView?
         var parent: DocumentGridView?
         private var buffer: DataSourceResultBuffer?
+        /// The read of `buffer` that was drawn last. Within one read a
+        /// document keeps its row.
+        private var drawnRead = 0
         private var columnCount = 0
         /// Guards against SwiftUI re-invoking `updateNSView` (→ `sync` → `reloadData`)
         /// while a reload is already in flight — AppKit flags that as a "reentrant
@@ -95,6 +98,7 @@ public struct DocumentGridView: NSViewRepresentable {
                 rebuildColumns(columns, in: tableView)
                 columnCount = columns.count
             }
+            drawnRead = buffer.readCount
             // Also for as many rows as before: another buffer, or the same one
             // read again, can hold other documents.
             tableView.reloadData()
@@ -169,44 +173,47 @@ public struct DocumentGridView: NSViewRepresentable {
 extension DocumentGridView.Coordinator: NSMenuDelegate {
     public func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        guard let parent, let tableView, tableView.clickedRow >= 0 else { return }
+        // Documents that were read after the last drawing are not the ones the
+        // click was on.
+        guard let parent, let tableView, let buffer, buffer.readCount == drawnRead,
+              buffer.items.indices.contains(tableView.clickedRow)
+        else { return }
 
         if parent.onViewDocument != nil {
             let view = NSMenuItem(
                 title: String(localized: "View Document…", bundle: berryModuleBundle),
-                action: #selector(viewDocumentAction), keyEquivalent: ""
+                action: #selector(viewDocumentAction(_:)), keyEquivalent: ""
             )
             view.target = self
+            view.representedObject = buffer.items[tableView.clickedRow]
             menu.addItem(view)
         }
 
-        guard parent.onDeleteRows != nil else { return }
+        guard parent.onDelete != nil else { return }
         if parent.onViewDocument != nil { menu.addItem(.separator()) }
-        let selectedCount = max(tableView.selectedRowIndexes.count, 1)
+        let selected = tableView.selectedRowIndexes
+        let rows = selected.contains(tableView.clickedRow) ? selected : [tableView.clickedRow]
+        let documents = rows.filter(buffer.items.indices.contains).map { buffer.items[$0] }
         let delete = NSMenuItem(
-            title: String(localized: "Delete \(selectedCount) row(s)", bundle: berryModuleBundle),
-            action: #selector(deleteRowsAction), keyEquivalent: ""
+            title: String(localized: "Delete \(documents.count) row(s)", bundle: berryModuleBundle),
+            action: #selector(deleteRowsAction(_:)), keyEquivalent: ""
         )
         delete.target = self
+        delete.representedObject = documents
         menu.addItem(delete)
     }
 
-    private func targetRows() -> [Int] {
-        guard let tableView else { return [] }
-        var rows = IndexSet(tableView.selectedRowIndexes)
-        if tableView.clickedRow >= 0, !rows.contains(tableView.clickedRow) {
-            rows = IndexSet(integer: tableView.clickedRow)
-        }
-        return Array(rows)
+    // The documents are those the menu was opened on: the collection can be
+    // read again before an item is chosen.
+
+    @objc private func viewDocumentAction(_ item: NSMenuItem) {
+        guard let document = item.representedObject as? BerryDocument else { return }
+        parent?.onViewDocument?(document)
     }
 
-    @objc private func viewDocumentAction() {
-        guard let tableView, tableView.clickedRow >= 0 else { return }
-        parent?.onViewDocument?(tableView.clickedRow)
-    }
-
-    @objc private func deleteRowsAction() {
-        parent?.onDeleteRows?(targetRows())
+    @objc private func deleteRowsAction(_ item: NSMenuItem) {
+        guard let documents = item.representedObject as? [BerryDocument] else { return }
+        parent?.onDelete?(documents)
     }
 }
 

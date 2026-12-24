@@ -134,6 +134,7 @@
 "Apply" = "Áp dụng";
 "Set NULL" = "Đặt NULL";
 "Delete %lld row(s)" = "Xóa %lld dòng";
+"Nothing was deleted. A document whose id is missing or empty cannot be deleted by its id." = "Chưa xóa gì. Không thể xóa theo id một tài liệu có id bị thiếu hoặc để trống.";
 "Paste Rows" = "Dán dòng";
 
 /* Copy-as & export */

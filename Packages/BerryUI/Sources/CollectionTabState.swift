@@ -144,6 +144,16 @@ public final class CollectionTabState: @preconcurrency Identifiable {
 
  // MARK: - Edit-in-place support
 
+    /// One delete by id for each document. Nil when one of them has no id,
+    /// or an empty one: the drivers take that for every document of the
+    /// collection.
+    func deletes(of documents: [BerryDocument]) -> [DataSourceChangeSet]? {
+        let deletes = documents.map {
+            DataSourceChangeSet.delete(collection: ref.name, id: Self.id(of: $0, kind: kind))
+        }
+        return deletes.allSatisfy { DataSourceDangerGuard.classify($0) == .safe } ? deletes : nil
+    }
+
     /// The write-model id for a returned document — Mongo carries it in
     /// `_id`; Qdrant's driver folds it into a top-level `id` field
     /// (`QdrantWire.document(fromPointJSON:)`); Elasticsearch's also nests
