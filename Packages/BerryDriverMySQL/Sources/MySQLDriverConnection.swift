@@ -1149,7 +1149,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// again when a result needs it.
     private static let keepsDatabase: Set<String> = [
         "SELECT", "WITH", "TABLE", "SHOW", "EXPLAIN", "INSERT", "UPDATE", "DELETE", "REPLACE",
-        "START", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "CREATE", "ALTER",
+        "START", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "ALTER",
         "TRUNCATE", "DESCRIBE", "DESC", "ANALYZE",
     ]
     /// The same for statements that only their second word tells. The others
@@ -1174,7 +1174,11 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         guard !keepsDatabase.contains(lead) else { return false }
         let rest = sql.drop(while: \.isWhitespace).dropFirst(lead.count)
         if lead == "BEGIN", rest.allSatisfy({ $0.isWhitespace || $0 == ";" }) { return false }
-        return keepsDatabaseBefore[lead]?.contains(leadingWord(of: rest)) != true
+        let second = leadingWord(of: rest)
+        // MariaDB's CREATE OR REPLACE DATABASE drops the database first
+        // (https://mariadb.com/docs/server/reference/sql-statements/data-definition/create/create-database).
+        if lead == "CREATE" { return second.isEmpty || second == "OR" }
+        return keepsDatabaseBefore[lead]?.contains(second) != true
     }
 
     /// For a statement that did not change it. Nil when it cannot be read.

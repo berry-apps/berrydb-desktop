@@ -10,6 +10,7 @@ struct MySQLDatabaseChangeTests {
     @Test(arguments: [
         "BEGIN", " begin ; ", "BEGIN WORK", "TRUNCATE TABLE t", "DESCRIBE t", "desc t", "ANALYZE TABLE t",
         "DROP TABLE IF EXISTS t", "drop  view v", "DROP TEMPORARY TABLE t", "SET NAMES utf8mb4", "SET autocommit = 0",
+        "CREATE TABLE t (id INT)", "CREATE DATABASE shop",
     ])
     func keepsIt(statement: String) {
         #expect(!MySQLDriverConnection.mayChangeDatabase(statement))
@@ -20,6 +21,7 @@ struct MySQLDatabaseChangeTests {
         "USE shop", "DROP DATABASE shop", "drop schema shop", "DROP /* x */ DATABASE shop", "/* x */ USE shop",
         "BEGIN NOT ATOMIC DROP DATABASE shop; END", "BEGIN /* x */ NOT ATOMIC DROP DATABASE shop; END",
         "SET STATEMENT max_statement_time = 1 FOR DROP DATABASE shop", "CALL p()", "EXECUTE s",
+        "CREATE OR REPLACE DATABASE shop", "CREATE /*! OR REPLACE */ DATABASE shop", "EXECUTE IMMEDIATE 'USE shop'",
     ])
     func mayChangeIt(statement: String) {
         #expect(MySQLDriverConnection.mayChangeDatabase(statement))
@@ -113,6 +115,21 @@ struct MySQLCurrentDatabaseTests {
             try await run("DROP DATABASE \(first)", on: connection)
             #expect(connection.announcedDatabase == nil)
             await connection.close()
+            #expect(connection.announcedDatabase == nil)
+        }
+    }
+
+    /// The driver does not take the database for known after either.
+    @Test(arguments: [TestServer.mariadb].compactMap(\.self))
+    func mariaDBChangesTheDatabaseInTwoMoreWays(server: TestServer) async throws {
+        try await withDatabases(server) { connection, first, second in
+            try await run("EXECUTE IMMEDIATE 'USE \(second)'", on: connection)
+            #expect(connection.announcedDatabase == nil)
+            try await run("SELECT 1", on: connection)
+            #expect(connection.announcedDatabase == second)
+            try await run("CREATE OR REPLACE DATABASE \(second)", on: connection)
+            #expect(connection.announcedDatabase == nil)
+            try await run("SELECT 1", on: connection)
             #expect(connection.announcedDatabase == nil)
         }
     }

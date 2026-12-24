@@ -175,7 +175,7 @@ public final class SessionStateTracker: @unchecked Sendable {
     /// than on another connection. Told from the first words of the
     /// statements, so a setting changed by a function, such as PostgreSQL's
     /// `set_config`, is missed. Stays true when the setting is set back.
-    func hasChangedSettings(sessionID: UUID) -> Bool {
+    package func hasChangedSettings(sessionID: UUID) -> Bool {
         lock.withLock { withChangedSettings.contains(sessionID) || names[sessionID] != nil }
     }
 
@@ -627,6 +627,10 @@ public final class SessionStateTracker: @unchecked Sendable {
         case "USE" where driver == .mysql:
             return .changesDatabase
         case "USE", "ATTACH", "PREPARE", "DECLARE":
+            return .sessionLocal
+        case "EXECUTE" where driver == .mysql && rest.first == "IMMEDIATE":
+            // MariaDB runs the text in the string, which is not read here
+            // (https://mariadb.com/docs/server/reference/sql-statements/prepared-statements/execute-immediate).
             return .sessionLocal
         case "SELECT", "WITH":
             // PostgreSQL's SELECT ... INTO TEMP creates a temporary table.

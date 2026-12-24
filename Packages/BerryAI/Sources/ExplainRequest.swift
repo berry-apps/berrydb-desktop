@@ -77,10 +77,11 @@ struct ExplainRequest: Equatable {
             )
             return
         }
-        let state = SessionStateTracker.shared.state(for: session.id)
+        let tracker = SessionStateTracker.shared
+        let state = tracker.state(for: session.id)
         if state.hasOpenTransaction || state.isAutocommitOff {
             self.init(estimate: estimate, analyzeRefusal: .openTransaction)
-        } else if state.hasSessionLocalState {
+        } else if state.hasSessionLocalState || tracker.hasChangedSettings(sessionID: session.id) {
             self.init(estimate: estimate, analyzeRefusal: .sessionState)
         } else {
             self.init(estimate: estimate, measured: measured)
@@ -126,7 +127,8 @@ extension SidePlanRefused {
         case .sessionState:
             "No plan was made: this session chose a database or schema (USE, search_path), or has temporary tables or "
                 + "changed settings. Plans are made on a separate connection, which could read the statement "
-                + "differently. Explain in the editor can show it."
+                + "differently. Explain in the editor can show it. If USE is all that was run, on MySQL or MariaDB, "
+                + "a SELECT in the editor lets the app read the current database, and a plan can be made again."
         case .statement:
             "No plan was made: only the session's own connection can plan this statement. "
                 + "Explain in the editor can show it."

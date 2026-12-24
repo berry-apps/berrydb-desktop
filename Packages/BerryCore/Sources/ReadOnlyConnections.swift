@@ -45,14 +45,15 @@ struct ReadOnlyClock: Sendable {
     )
 }
 
-/// One extra connection per open session and purpose, for the statements the
-/// assistant runs without an approval card or for query plans, each under a
-/// read-only mode the server enforces (`ReadOnlyExecuting`). It is separate
-/// from the session's own connection so such a statement never runs inside
-/// the user's transaction, and a cancel on one connection never stops the
-/// other's statement; and
-/// separate from `MetadataConnections`, whose harvest holds one transaction
-/// for a whole pass and whose statements are bounded at 15 seconds.
+/// One extra connection per open session and purpose, and another one for
+/// each database and character set a session chose (`Surroundings`), for the
+/// statements the assistant runs without an approval card or for query plans,
+/// each under a read-only mode the server enforces (`ReadOnlyExecuting`). They
+/// are separate from the session's own connection so such a statement never
+/// runs inside the user's transaction, and a cancel on one connection never
+/// stops the other's statement; and separate from `MetadataConnections`, whose
+/// harvest holds one transaction for a whole pass and whose statements are
+/// bounded at 15 seconds.
 ///
 /// Like `MetadataConnections`, it reuses the session's configuration and
 /// its SSH tunnel's local port, never prompts for a credential or opens a

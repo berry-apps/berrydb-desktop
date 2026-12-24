@@ -295,7 +295,10 @@ struct PlanRouterTests {
     }
 
     /// More than the database is lost to another connection.
-    @Test(arguments: ["CREATE TEMPORARY TABLE x (id INT)", "PREPARE s FROM 'SELECT 1'", "LOCK TABLES t READ", "SET sql_mode = ''"])
+    @Test(arguments: [
+        "CREATE TEMPORARY TABLE x (id INT)", "PREPARE s FROM 'SELECT 1'", "LOCK TABLES t READ", "SET sql_mode = ''",
+        "EXECUTE IMMEDIATE 'CREATE TEMPORARY TABLE x (id INT)'",
+    ])
     func aChosenDatabaseDoesNotHideWhatElseTheSessionHolds(held: String) async throws {
         let session = await PlanScript(connections: [recorded(.mysql)]).session(.mysql, on: recorded(.mysql))
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }

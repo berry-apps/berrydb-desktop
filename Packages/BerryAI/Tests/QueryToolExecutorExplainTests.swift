@@ -205,6 +205,25 @@ struct QueryToolExecutorExplainTests {
         #expect(explains(side) == ["EXPLAIN \(sql)"])
     }
 
+    /// The connection that measures does not take over what the session
+    /// changed: it would compare text by another collation.
+    @Test(arguments: ["SET NAMES utf8mb4 COLLATE utf8mb4_bin", "USE shop"])
+    func aSessionThatAnotherConnectionFollowsIsNotAnalyzed(held: String) async throws {
+        let main = connection(.mysql), side = connection(.mysql)
+        let session = session(.mysql, on: main)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        try await run(held, on: session)
+        main.announceDatabase("shop")
+        let readOnly = ReadOnlyTwin()
+
+        let outcome = await explain("SELECT * FROM t WHERE id = 1", analyze: true, on: session, plansOn: side, readOnly: readOnly)
+
+        #expect(outcome.status == "ok", "\(outcome.resultJSON ?? "")")
+        #expect(try #require(try refusal(outcome)).contains("temporary tables and settings"))
+        #expect(readOnly.connection.statements.isEmpty)
+        #expect(explains(side) == ["EXPLAIN SELECT * FROM t WHERE id = 1"])
+    }
+
     /// The statement runs, so the server has to keep it from writing: a
     /// function the read calls can.
     @Test func aProvenReadIsAnalyzedOnTheReadOnlyConnectionOnly() async throws {
