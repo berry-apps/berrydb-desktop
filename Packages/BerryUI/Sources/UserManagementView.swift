@@ -68,13 +68,10 @@ struct UserManagementView: View {
             } label: {
                 Label(L("New User…"), systemImage: "plus")
             }
-            Button {
+            ReloadButton {
                 dropError = nil
                 onReload()
-            } label: {
-                Label(L("Reload"), systemImage: "arrow.clockwise")
             }
-            .keyboardShortcut("r", modifiers: .command)
         }
         .padding(10)
     }

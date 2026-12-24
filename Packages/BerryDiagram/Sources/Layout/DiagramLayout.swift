@@ -36,7 +36,7 @@ public enum DiagramLayout {
         /// model always gives the same result.
         public var timeLimit: Duration?
         /// Keeps the layers and the order of an earlier layout, for the parts
-        /// of the diagram that have the same tables and relationships.
+        /// of the diagram that have mostly the same tables.
         public var order: DiagramOrder?
 
         public init(content: CardContent = CardContent(), timeLimit: Duration? = nil, order: DiagramOrder? = nil) {
@@ -74,7 +74,7 @@ public enum DiagramLayout {
             let layered: LayeredGraph
             if let earlier = options.order, let kept = earlier.applied(to: graph) {
                 layered = kept
-                order.add(graph, from: earlier)
+                if earlier.covers(graph) { order.add(graph, from: earlier) } else { order.add(graph, layered) }
             } else {
                 let start = LayeredGraph(graph, ranks: try Ranking.ranks(of: graph, shouldStop: shouldStop))
                 layered = try CrossingReduction.reduce(start, checkCancellation: Task.checkCancellation, shouldStop: shouldStop).graph

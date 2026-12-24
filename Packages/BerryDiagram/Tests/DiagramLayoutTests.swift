@@ -210,12 +210,47 @@ struct DiagramLayoutTests {
     @Test func aModelThatTheOrderDoesNotCoverGetsANewOne() throws {
         let order = try DiagramSample.chain.arranged().order
         #expect(try DiagramSample.shop.arranged(keeping: order) == DiagramSample.shop.arranged())
-        // The same tables with a key that the order does not know.
-        var model = DiagramSample.chain.model
-        let known = try DiagramLayout.arrange(DiagramModel(tables: model.tables, relationships: Array(model.relationships.dropLast())), measuring: FixedWidthText())
-        model.relationships.reverse()
-        let result = try DiagramLayout.arrange(model, options: .init(order: known.order), measuring: FixedWidthText())
-        #expect(result == (try DiagramSample.chain.arranged()))
+    }
+
+    /// The database gets a table, or loses it again, and every other one is
+    /// still where the reader knows it.
+    @Test func aTableMoreOrLessLeavesTheOthersInTheirOrder() throws {
+        func hub(_ children: Range<Int>, more: [SampleTable] = []) -> DiagramSample {
+            DiagramSample("hub", [SampleTable("hub", ["id*", "owner_id"], keys: more.isEmpty ? [] : [
+                .init(columns: ["owner_id"], parent: "owner", parentColumns: ["id"]),
+            ])] + more + children.map {
+                SampleTable("t\(10 + $0)", ["id*", "hub_id"], keys: [.init(columns: ["hub_id"], parent: "hub", parentColumns: ["id"])])
+            })
+        }
+        func layers(_ result: DiagramLayoutResult, without names: Set<String> = []) -> [[DiagramNodeID]] {
+            let cards = result.cards.filter { card in !names.contains { card.id.rawValue.hasSuffix($0) } }
+            return Dictionary(grouping: cards, by: \.frame.minX).sorted { $0.key < $1.key }
+                .map { $0.value.sorted { $0.frame.minY < $1.frame.minY }.map(\.id) }
+        }
+        let before = try hub(1..<21).arranged()
+        let owner = SampleTable("owner", ["id*"])
+        // A child in the middle of the alphabet, and a parent at the left of
+        // what was the first layer.
+        let grown = hub(0..<21, more: [owner])
+        let after = try grown.arranged(keeping: before.order)
+        try check(after, of: grown)
+        #expect(after.cards.count == before.cards.count + 2)
+        #expect(layers(after, without: ["t10", "owner"]) == layers(before))
+        #expect(try grown.arranged(keeping: after.order) == after)
+
+        let shrunk = try hub(1..<21).arranged(keeping: after.order)
+        #expect(layers(shrunk) == layers(before))
+    }
+
+    @Test func linesKeepClearWhenARandomDiagramGrows() throws {
+        for seed in 0..<400 {
+            let sample = DiagramSample.random(seed: UInt64(seed))
+            var model = sample.model
+            let last = model.tables.removeLast().id
+            model.relationships.removeAll { $0.parent == last || $0.child == last }
+            let before = try DiagramLayout.arrange(model, measuring: FixedWidthText())
+            try check(sample.arranged(keeping: before.order), of: sample)
+        }
     }
 
     /// Two cards of one layer have no line between them until one of them

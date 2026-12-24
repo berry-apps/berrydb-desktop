@@ -26,7 +26,9 @@ public final class DiagramTabState {
     /// What `drawing` was made from. Nil until a reading ended.
     private(set) var reading: DiagramReading?
     private(set) var showsProgress = false
-    /// The outcome of the last copy, for a moment.
+    /// Why the diagram could not be read again. The one from before stays.
+    private(set) var reloadFailure: String?
+    /// The outcome of the last copy or reload, for a moment.
     private(set) var message: String?
 
     /// What a person scrolled or zoomed to. Nil before that.
@@ -39,18 +41,16 @@ public final class DiagramTabState {
     /// goes before them would only flicker.
     private let patience: Duration
     private let pasteboard: NSPasteboard
-    /// Nil for a diagram too large for a picture.
-    private let picture: @Sendable (DiagramDrawing) -> Data?
+    private let picture: @Sendable (DiagramDrawing) -> Picture?
     @ObservationIgnored private var waiting: Task<Void, Never>?
     @ObservationIgnored private var arranging: Task<Void, Never>?
     @ObservationIgnored private var copying: Task<Void, Never>?
+    @ObservationIgnored private var announcing: Task<Void, Never>?
 
     init(
         loader: DiagramLoader, database: String, driver: DriverID, patience: Duration = .milliseconds(300),
         pasteboard: NSPasteboard = .general,
-        picture: @escaping @Sendable (DiagramDrawing) -> Data? = {
-            DiagramPicture($0.scene, painter: DiagramDrawing.painter).png()
-        }
+        picture: @escaping @Sendable (DiagramDrawing) -> Picture? = { DiagramTabState.picture(of: $0) }
     ) {
         self.loader = loader
         self.database = database
@@ -63,6 +63,7 @@ public final class DiagramTabState {
 
     var table: SchemaObject { loader.table }
     var isReading: Bool { loader.progress != nil }
+    private var isComplete: Bool { reading != nil && reading?.interruption == nil }
 
     /// The table of a card, when its columns were read. A card without them
     /// stands for a table that is not there or that the account cannot read.
@@ -73,8 +74,11 @@ public final class DiagramTabState {
 
     // MARK: Reading
 
+    /// Reads the tables, or reads them again. A diagram that is complete stays
+    /// on the screen until the next one is.
     func load() {
         guard !isReading else { return }
+        message = nil
         loader.start()
         waiting?.cancel()
         waiting = Task {
@@ -100,21 +104,34 @@ public final class DiagramTabState {
     /// after the other would have to move for each other.
     private func arrange(_ reading: DiagramReading) {
         arranging?.cancel()
+        if let interruption = reading.interruption, isComplete {
+            endProgress()
+            // Whoever stopped it knows, and nothing on the screen changed.
+            if case .failed(let reason) = interruption { reloadFailure = reason }
+            return
+        }
+        let earlier = isComplete ? drawing : nil
         arranging = Task {
-            guard let drawing = await Self.drawing(of: reading), !Task.isCancelled else { return }
-            waiting?.cancel()
-            showsProgress = false
-            // The cards stand elsewhere than on the one before, which was not
-            // complete.
-            if self.reading?.interruption != nil || self.reading == nil { viewport = nil }
+            guard let drawing = await Self.drawing(of: reading, after: earlier), !Task.isCancelled else { return }
+            endProgress()
+            reloadFailure = nil
+            // The cards stand elsewhere than on one that was not complete.
+            viewport = earlier.flatMap { earlier in viewport.map { drawing.viewport($0, after: earlier) } }
             self.reading = reading
             self.drawing = drawing
+            // The diagram often looks the same as before.
+            if earlier != nil { announce(DiagramText.reloaded(at: reading.readAt), for: Self.messageDuration) }
         }
     }
 
+    private func endProgress() {
+        waiting?.cancel()
+        showsProgress = false
+    }
+
     /// Off the main actor. Nil when the task is cancelled.
-    private nonisolated static func drawing(of reading: DiagramReading) async -> DiagramDrawing? {
-        try? DiagramDrawing(reading)
+    private nonisolated static func drawing(of reading: DiagramReading, after earlier: DiagramDrawing? = nil) async -> DiagramDrawing? {
+        try? DiagramDrawing(reading, after: earlier)
     }
 
     /// Stops all work of a tab that is closed.
@@ -123,10 +140,35 @@ public final class DiagramTabState {
         waiting?.cancel()
         arranging?.cancel()
         copying?.cancel()
+        announcing?.cancel()
         showsProgress = false
     }
 
+    // MARK: Messages
+
+    private func announce(_ text: String, for duration: Duration) {
+        message = text
+        if let app = NSApp {
+            NSAccessibility.post(element: app, notification: .announcementRequested, userInfo: [
+                .announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ])
+        }
+        announcing?.cancel()
+        announcing = Task {
+            try? await Task.sleep(nanoseconds: duration.nanoseconds)
+            guard !Task.isCancelled else { return }
+            message = nil
+        }
+    }
+
     // MARK: Copying
+
+    /// Nil for a diagram too large for a picture.
+    typealias Picture = Data
+
+    nonisolated static func picture(of drawing: DiagramDrawing) -> Picture? {
+        DiagramPicture(drawing.scene, painter: DiagramDrawing.painter).png()
+    }
 
     /// False for the card that stands in while the tables are read.
     var canCopy: Bool { reading != nil && drawing != nil }
@@ -137,29 +179,23 @@ public final class DiagramTabState {
         copying?.cancel()
         message = nil
         copying = Task {
-            let png = await Self.make(picture, of: drawing)
+            let made = await Self.make(picture, of: drawing)
             guard !Task.isCancelled else { return }
-            if let png {
+            if let made {
                 pasteboard.clearContents()
-                pasteboard.setData(png, forType: .png)
+                pasteboard.setData(made, forType: .png)
             }
-            let text = DiagramText.copied(tableCount: png == nil ? nil : reading.model.tables.count)
-            message = text
-            if let app = NSApp {
-                NSAccessibility.post(element: app, notification: .announcementRequested, userInfo: [
-                    .announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue,
-                ])
-            }
-            try? await Task.sleep(nanoseconds: (png == nil ? Self.errorDuration : Self.messageDuration).nanoseconds)
-            guard !Task.isCancelled else { return }
-            message = nil
+            announce(
+                DiagramText.copied(tableCount: made == nil ? nil : reading.model.tables.count),
+                for: made == nil ? Self.errorDuration : Self.messageDuration
+            )
         }
     }
 
     /// Off the main actor: a large picture takes a while.
     private nonisolated static func make(
-        _ picture: @Sendable (DiagramDrawing) -> Data?, of drawing: DiagramDrawing
-    ) async -> Data? {
+        _ picture: @Sendable (DiagramDrawing) -> Picture?, of drawing: DiagramDrawing
+    ) async -> Picture? {
         picture(drawing)
     }
 

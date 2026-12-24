@@ -158,6 +158,17 @@ struct DiagramPictures {
         let whole = state(Server.shop(), of: "orders")
         try await finish(whole)
         try await write(whole, "connection-lost", isConnectionLost: true)
+
+        let changed = Server.shop()
+        let state = state(changed, of: "orders")
+        try await finish(state)
+        state.load()
+        try await within { while await state.message == nil { try await Task.sleep(for: .milliseconds(5)) } }
+        try await write(state, "reloaded")
+        changed.fail(.touching, with: DriverError.connectionLost("server closed the connection unexpectedly"))
+        state.load()
+        try await within { while await state.reloadFailure == nil { try await Task.sleep(for: .milliseconds(5)) } }
+        try await write(state, "reload-failed")
     }
 
     @Test func missingPermissions() async throws {

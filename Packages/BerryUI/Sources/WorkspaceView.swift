@@ -2363,6 +2363,7 @@ public struct WorkspaceView: View {
                 tabStrip(group)
                 Divider()
                 tabContent(viewModel.tab(for: group.activeTabID ?? ""), groupID: group.id)
+                    .environment(\.isInFocusedPane, isFocused || viewModel.groups.count < 2)
             }
             // A slim accent line marks the focused pane when more than one is open.
             .overlay(alignment: .top) {
@@ -2632,6 +2633,7 @@ public struct WorkspaceView: View {
                 state: state,
                 isProduction: viewModel.isProductionSession,
                 isConnectionLost: viewModel.isConnectionLost,
+                onFocus: { viewModel.focusedGroupID = groupID },
                 onOpen: { viewModel.openData(of: $0, from: state) }
             )
         case .mermaidDiagram(let state):

@@ -87,16 +87,10 @@ struct TableTabView: View {
 
     private var headerBar: some View {
         HStack(spacing: 4) {
-            Button {
-                if let session { state.reload(session: session) }
-            } label: {
-                Label(L("Reload"), systemImage: "arrow.clockwise")
-            }
+            ReloadButton { if let session { state.reload(session: session) } }
             .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
-            .keyboardShortcut("r", modifiers: .command)
             .disabled(session == nil || state.isApplying)
-            .help(Text(L("Reload")) + Text(verbatim: "  ⌘R"))
 
             Button {
                 state.addInsertRow()

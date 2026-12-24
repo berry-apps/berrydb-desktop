@@ -42,7 +42,7 @@ final class DiagramServer: @unchecked Sendable {
     private var failures: [Step: any Error] = [:]
     private var held: [CheckedContinuation<Void, Never>] = []
     private var connections = 0
-    private let contents: [String: Content]
+    private var contents: [String: Content]
     /// Whether a table's reference says which database it is in.
     let namesCarryDatabase: Bool
     let home: String
@@ -116,7 +116,15 @@ final class DiagramServer: @unchecked Sendable {
         return DiagramServerConnection(server: self, number: number)
     }
 
-    fileprivate func content(of database: String) -> Content { contents[database] ?? Content() }
+    fileprivate func content(of database: String) -> Content { lock.withLock { contents[database] ?? Content() } }
+
+    /// Adds a table and its keys to the database the server starts in.
+    func add(_ table: TableDetail, keys: [ForeignKeyConstraint]) {
+        lock.withLock {
+            contents[home, default: Content()].tables.append(table)
+            contents[home, default: Content()].keys += keys
+        }
+    }
 
     // MARK: Sessions
 

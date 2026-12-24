@@ -6,6 +6,7 @@ import SwiftUI
 struct DiagramCanvas: NSViewRepresentable {
     let state: DiagramTabState
     let controls: DiagramZoomControls
+    let onFocus: () -> Void
     let onOpen: (DiagramNodeID) -> Void
 
     func makeNSView(context: Context) -> DiagramScrollView {
@@ -19,6 +20,7 @@ struct DiagramCanvas: NSViewRepresentable {
     func updateNSView(_ view: DiagramScrollView, context: Context) {
         let state = state
         view.canvas.onOpen = onOpen
+        view.canvas.onFocus = onFocus
         view.canvas.onCopy = state.canCopy ? { state.copyPicture() } : nil
         view.canvas.setAccessibilityLabel(state.summary)
         view.onViewport = { [controls] viewport, zoom in
@@ -96,9 +98,13 @@ final class DiagramScrollView: NSScrollView {
         guard canvas.drawing?.id != drawing.id else { return }
         let isReturning = canvas.drawing == nil && viewport != nil
         canvas.drawing = drawing
-        aim = viewport.map(Aim.chosen) ?? .opening
+        if let viewport {
+            aim = .chosen(viewport)
+        } else if case .chosen = aim {
+            aim = .opening
+        }
         takeAim()
-        if !isReturning { fadeIn() }
+        if !isReturning, !drawing.isReloaded { fadeIn() }
     }
 
     private func fadeIn() {
@@ -279,6 +285,7 @@ private final class CenteringClipView: NSClipView {
 final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     fileprivate(set) var drawing: DiagramDrawing? { didSet { needsDisplay = true } }
     var onOpen: (DiagramNodeID) -> Void = { _ in }
+    var onFocus: () -> Void = {}
     /// Nil while there is no finished diagram to copy.
     var onCopy: (() -> Void)?
 
@@ -325,6 +332,11 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     // MARK: Focus and keys
 
     override var acceptsFirstResponder: Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        onFocus()
+        return super.becomeFirstResponder()
+    }
 
     /// Takes the keyboard as soon as there is a window, so that ⌘C copies
     /// without a click first.

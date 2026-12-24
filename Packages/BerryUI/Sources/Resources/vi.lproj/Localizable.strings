@@ -1456,6 +1456,8 @@
 "%lld of %lld tables" = "%1$lld trên %2$lld bảng";
 "1 table" = "1 bảng";
 "Read at %@" = "Đọc lúc %@";
+"Reloaded at %@" = "Đã tải lại lúc %@";
+"The diagram was not reloaded. %@" = "Chưa tải lại được sơ đồ. %@";
 "May be out of date. Read at %@." = "Có thể đã cũ. Đọc lúc %@.";
 "Reading the foreign keys of %@…" = "Đang đọc khóa ngoại của %@…";
 "Reading 1 table…" = "Đang đọc 1 bảng…";

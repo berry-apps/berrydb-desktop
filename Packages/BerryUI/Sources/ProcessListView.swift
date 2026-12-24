@@ -58,13 +58,8 @@ struct ProcessListView: View {
             if model.state == .loading {
                 ProgressView().controlSize(.small)
             }
-            Button {
-                model.reloadOnRequest()
-            } label: {
-                Label(L("Reload"), systemImage: "arrow.clockwise")
-            }
-            .keyboardShortcut("r", modifiers: .command)
-            .disabled(model.state == .loading)
+            ReloadButton { model.reloadOnRequest() }
+                .disabled(model.state == .loading)
         }
         .padding(10)
     }

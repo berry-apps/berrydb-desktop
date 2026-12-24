@@ -27,20 +27,28 @@ struct DiagramDrawing: Sendable, Identifiable {
     /// The cards with their places, sorted by id.
     let cards: [DiagramLayoutResult.Card]
     let root: DiagramNodeID
+    /// Whether it takes the place of one that shows about the same.
+    let isReloaded: Bool
+    private let order: DiagramOrder
 
     /// Lays out what was read. Not for the main thread. Throws only when the
     /// task is cancelled.
-    init(_ reading: DiagramReading, bundle: Bundle = berryModuleBundle) throws {
+    /// - Parameter earlier: the diagram that this one takes the place of. The
+    ///   tables that are on both stay about where they are.
+    init(_ reading: DiagramReading, after earlier: DiagramDrawing? = nil, bundle: Bundle = berryModuleBundle) throws {
         var model = reading.model
         if let more = Self.cardForOmittedTables(of: reading, bundle: bundle) { model.tables.append(more) }
         let layout = try DiagramLayout.arrange(
-            model, options: .init(content: CardContent(root: reading.root), timeLimit: Self.timeLimit), measuring: DiagramFonts.app
+            model, options: .init(content: CardContent(root: reading.root), timeLimit: Self.timeLimit, order: earlier?.order),
+            measuring: DiagramFonts.app
         )
         scene = DiagramScene(
             layout, of: model, root: reading.root, labels: DiagramText.labels(for: reading, bundle: bundle), measuring: DiagramFonts.app
         )
         cards = layout.cards
         root = reading.root
+        isReloaded = earlier != nil
+        order = layout.order
     }
 
     static let omittedTables = DiagramNodeID(rawValue: "\u{1F}omitted tables")
@@ -63,6 +71,24 @@ struct DiagramDrawing: Sendable, Identifiable {
     }
 
     var rootFrame: CGRect? { cards.first { $0.id == root }?.frame }
+
+    /// What to show of this diagram in place of `viewport` on `earlier`: the
+    /// table nearest the middle of the window stays where it is.
+    func viewport(_ viewport: DiagramViewport, after earlier: DiagramDrawing) -> DiagramViewport {
+        func distance(_ frame: CGRect) -> CGFloat {
+            let (x, y) = (viewport.center.x, viewport.center.y)
+            return hypot(max(frame.minX - x, 0, x - frame.maxX), max(frame.minY - y, 0, y - frame.maxY))
+        }
+        let places = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0.frame) })
+        let kept = earlier.cards.filter { places[$0.id] != nil }
+        guard let nearest = kept.min(by: { distance($0.frame) < distance($1.frame) }), let place = places[nearest.id] else {
+            return viewport
+        }
+        var moved = viewport
+        moved.center.x += place.minX - nearest.frame.minX
+        moved.center.y += place.minY - nearest.frame.minY
+        return moved
+    }
 }
 
 /// Which part of a diagram a window shows.

@@ -1456,6 +1456,8 @@
 "%lld of %lld tables" = "%lld of %lld tables";
 "1 table" = "1 table";
 "Read at %@" = "Read at %@";
+"Reloaded at %@" = "Reloaded at %@";
+"The diagram was not reloaded. %@" = "The diagram was not reloaded. %@";
 "May be out of date. Read at %@." = "May be out of date. Read at %@.";
 "Reading the foreign keys of %@…" = "Reading the foreign keys of %@…";
 "Reading 1 table…" = "Reading 1 table…";

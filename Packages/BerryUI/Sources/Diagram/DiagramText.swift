@@ -73,6 +73,10 @@ enum DiagramText {
             : localized("No foreign key leaves \(table), and none points to it.", bundle)
     }
 
+    static func notReloaded(_ reason: String, bundle: Bundle = berryModuleBundle) -> String {
+        localized("The diagram was not reloaded. \(reason)", bundle)
+    }
+
     // MARK: Below the canvas
 
     /// Whether the server can leave out a key without a sign. MySQL, MariaDB
@@ -111,6 +115,12 @@ enum DiagramText {
         let time = date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale))
         return isConnectionLost
             ? localized("May be out of date. Read at \(time).", bundle) : localized("Read at \(time)", bundle)
+    }
+
+    /// With seconds: a second time within a minute has to look different.
+    static func reloaded(at date: Date, locale: Locale = .current, bundle: Bundle = berryModuleBundle) -> String {
+        let time = date.formatted(Date.FormatStyle(date: .omitted, time: .standard, locale: locale))
+        return localized("Reloaded at \(time)", bundle)
     }
 
     static func progress(_ progress: DiagramLoader.Progress, of table: String, bundle: Bundle = berryModuleBundle) -> String {

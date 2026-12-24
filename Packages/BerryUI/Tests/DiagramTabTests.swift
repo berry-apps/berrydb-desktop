@@ -155,7 +155,7 @@ struct DiagramTabTests {
         try await wait { state.reading != nil }
 
         #expect(!vm.hasUnsavedChanges(try #require(vm.activeTab)))
-        for step in [UnsavedWork.Step.closingTabs, .closingWindow, .disconnecting, .connecting, .reconnecting, .quitting] {
+        for step in [UnsavedWork.Step.closingTabs, .closingWindow, .disconnecting, .connecting, .reconnecting, .quitting, .resetting] {
             #expect(vm.unsavedWork(before: step).items.isEmpty, "\(step)")
         }
         vm.disconnect()
@@ -194,6 +194,121 @@ struct DiagramTabTests {
         #expect((window.firstResponder as? DiagramCanvasView)?.drawing == nil)
         second.cancel()
         slow.answer()
+    }
+
+    // MARK: Reloading
+
+    /// The person looks at one table of a large diagram while the database
+    /// gets another one.
+    @Test func reloadingShowsANewTableAndMovesNothingElse() async throws {
+        let server = Server.hub(children: 20)
+        let state = try await state(server, of: "hub", on: .withUniqueName())
+        let before = try #require(state.drawing)
+        let seen = try #require(before.cards.first { $0.id.rawValue.hasSuffix("child_012") }).frame
+        state.viewport = DiagramViewport(zoom: 1.5, center: CGPoint(x: seen.midX + 7, y: seen.midY - 3))
+        let readAt = try #require(state.reading).readAt
+
+        server.add(Server.table("child_005b", columns: ["id", "hub_id"]), keys: [Server.key("child_005b", "hub_id", to: "hub")])
+        state.load()
+        #expect(state.drawing?.id == before.id)
+        try await wait { state.drawing?.id != before.id }
+
+        let after = try #require(state.drawing)
+        #expect(after.cards.count == before.cards.count + 1)
+        #expect(try #require(state.reading).readAt > readAt)
+        let now = try #require(after.cards.first { $0.id.rawValue.hasSuffix("child_012") }).frame
+        #expect(state.viewport == DiagramViewport(zoom: 1.5, center: CGPoint(x: now.midX + 7, y: now.midY - 3)))
+        // The tables that stay are in the same columns, in the same order.
+        func columns(_ drawing: DiagramDrawing) -> [[DiagramNodeID]] {
+            Dictionary(grouping: drawing.cards.filter { !$0.id.rawValue.hasSuffix("child_005b") }, by: \.frame.minX)
+                .sorted { $0.key < $1.key }.map { $0.value.sorted { $0.frame.minY < $1.frame.minY }.map(\.id) }
+        }
+        #expect(columns(after) == columns(before))
+        state.cancel()
+    }
+
+    @Test func reloadingAnUnchangedDatabaseMovesNothing() async throws {
+        let state = try await state(Server.shop(), of: "orders", on: .withUniqueName())
+        let before = try #require(state.drawing)
+        state.load()
+        try await wait { state.drawing?.id != before.id }
+        #expect(state.drawing?.cards == before.cards)
+        #expect(state.viewport == nil)
+        state.cancel()
+    }
+
+    /// What is on the screen is better than the half of it that a broken
+    /// connection leaves.
+    @Test(arguments: [true, false])
+    func aReloadThatDoesNotEndKeepsTheDiagram(isStopped: Bool) async throws {
+        let server = Server.shop()
+        let state = try await state(server, of: "orders", on: .withUniqueName())
+        let before = try #require(state.drawing)
+        let reading = try #require(state.reading)
+        if isStopped {
+            server.ignore([.details])
+        } else {
+            server.fail(.details, with: DriverError.connectionLost("gone"))
+        }
+
+        state.load()
+        if isStopped {
+            try await wait { state.showsProgress }
+            state.loader.stop()
+        }
+        try await wait { !state.isReading }
+        try await Task.sleep(for: .milliseconds(100))
+
+        #expect(state.drawing?.id == before.id)
+        #expect(state.reading == reading)
+        #expect(!state.showsProgress)
+        #expect(state.canCopy)
+        #expect(state.reloadFailure == (isStopped ? nil : DriverError.connectionLost("gone").localizedDescription))
+
+        server.answer()
+        server.fail(.details, with: nil)
+        state.load()
+        try await wait { state.reading != reading }
+        #expect(state.reading?.interruption == nil)
+        #expect(state.reloadFailure == nil)
+        #expect(state.message?.hasPrefix("Reloaded at ") == true)
+        state.load()
+        #expect(state.message == nil)
+        state.cancel()
+    }
+
+    /// A table in the next pane has a button with the same keys.
+    @Test func commandRGoesToTheFocusedPane() async throws {
+        let state = try await state(Server.shop(), of: "orders", on: .withUniqueName())
+        let before = try #require(state.reading)
+        let panes = TwoPanes()
+        let host = NSHostingView(rootView: TwoPanesView(panes: panes, state: state))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 460), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+        // The canvas takes the keyboard, and its pane the focus.
+        try await wait { panes.isDiagramFocused }
+        #expect(window.firstResponder is DiagramCanvasView)
+        host.layoutSubtreeIfNeeded()
+
+        let event = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "r", charactersIgnoringModifiers: "r", isARepeat: false, keyCode: 15
+        ))
+        #expect(window.performKeyEquivalent(with: event))
+        try await wait { state.reading != before }
+        #expect(panes.reloadCount == 0)
+
+        let reloaded = state.reading
+        panes.isDiagramFocused = false
+        host.layoutSubtreeIfNeeded()
+        #expect(window.performKeyEquivalent(with: event))
+        try await wait { panes.reloadCount == 1 }
+        #expect(!state.isReading)
+        #expect(state.reading == reloaded)
+        state.cancel()
     }
 
     // MARK: Commands
@@ -304,7 +419,7 @@ struct DiagramTabTests {
 
     private func state(
         _ server: Server, of table: String, on pasteboard: NSPasteboard,
-        picture: @escaping @Sendable (DiagramDrawing) -> Data? = { DiagramPicture($0.scene, painter: DiagramDrawing.painter).png() }
+        picture: @escaping @Sendable (DiagramDrawing) -> DiagramTabState.Picture? = { DiagramTabState.picture(of: $0) }
     ) async throws -> DiagramTabState {
         let loader = DiagramLoader(
             table: Server.object(table), session: server.session(), reader: DiagramReader(connections: Server.connections())
@@ -399,6 +514,29 @@ private struct PaneView: View {
 
     var body: some View {
         DiagramTabView(state: pane.front, isProduction: false, isConnectionLost: false, onOpen: { _ in })
+    }
+}
+
+@MainActor
+@Observable
+private final class TwoPanes {
+    var isDiagramFocused = false
+    var reloadCount = 0
+}
+
+private struct TwoPanesView: View {
+    let panes: TwoPanes
+    let state: DiagramTabState
+
+    var body: some View {
+        HStack {
+            ReloadButton { panes.reloadCount += 1 }
+                .environment(\.isInFocusedPane, !panes.isDiagramFocused)
+            DiagramTabView(
+                state: state, isProduction: false, isConnectionLost: false, onFocus: { panes.isDiagramFocused = true }, onOpen: { _ in }
+            )
+            .environment(\.isInFocusedPane, panes.isDiagramFocused)
+        }
     }
 }
 

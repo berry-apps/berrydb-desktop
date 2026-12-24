@@ -9,6 +9,7 @@ struct DiagramTabView: View {
     let isProduction: Bool
     /// Nothing tells the app that the tables changed after this.
     let isConnectionLost: Bool
+    var onFocus: () -> Void = {}
     let onOpen: (DiagramNodeID) -> Void
 
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = true
@@ -18,12 +19,15 @@ struct DiagramTabView: View {
         VStack(spacing: 0) {
             headerBar
             Divider()
-            if let reading = state.reading,
+            if let reason = state.reloadFailure {
+                noticeRow(DiagramText.notReloaded(reason), interruption: .failed(reason))
+                Divider()
+            } else if let reading = state.reading,
                let notice = DiagramText.notice(for: reading, of: state.table.name, on: state.driver) {
                 noticeRow(notice, interruption: reading.interruption)
                 Divider()
             }
-            DiagramCanvas(state: state, controls: zoomControls, onOpen: onOpen)
+            DiagramCanvas(state: state, controls: zoomControls, onFocus: onFocus, onOpen: onOpen)
                 // Two diagrams of one pane are shown in the same place, and
                 // the second would get the canvas of the first with its
                 // picture and without the keyboard.
@@ -36,6 +40,10 @@ struct DiagramTabView: View {
 
     private var headerBar: some View {
         HStack(spacing: 4) {
+            ReloadButton { state.load() }
+            .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
+            .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
+            .disabled(state.reading == nil || isConnectionLost)
             Button {
                 state.copyPicture()
             } label: {

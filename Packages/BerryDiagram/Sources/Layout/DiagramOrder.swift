@@ -1,7 +1,8 @@
 /// Which layer each card of a layout is in, and the order from top to bottom.
 ///
-/// A new layout can keep it when only what the cards list has changed, so
-/// every table is still about where the reader last saw it.
+/// A new layout can keep it when the cards list other columns or a few tables
+/// have come or gone, so every table is still about where the reader last saw
+/// it.
 public struct DiagramOrder: Sendable, Equatable {
     private struct Place: Sendable, Equatable {
         let layer: Int
@@ -35,22 +36,22 @@ public struct DiagramOrder: Sendable, Equatable {
         for edge in graph.edges { lines[edge.id] = earlier.lines[edge.id] }
     }
 
-    /// The graph in this order. Nil when it has a card or a relationship that
-    /// the order does not, and needs a new one.
+    /// Whether nothing in the graph is new.
+    func covers(_ graph: LayoutGraph) -> Bool {
+        graph.ids.allSatisfy { cards[$0] != nil } && graph.edges.allSatisfy { lines[$0.id] != nil }
+    }
+
+    /// The graph in this order. A new card or line comes last in its layer,
+    /// so the others stay as they are. Nil when that does not work or most
+    /// cards are new.
     ///
     /// What the cards list decides which lines leave them as one, so the bend
     /// points can be others than before. Each takes the position of the first
     /// line that it is on.
     func applied(to graph: LayoutGraph) -> LayeredGraph? {
-        let places = graph.ids.compactMap { cards[$0] }
-        guard places.count == graph.ids.count, graph.edges.allSatisfy({ edge in
-            // Neither is known for a new key between two cards of one layer.
-            guard let passed = passedLayers(edge, in: graph) else { return false }
-            return passed == lines[edge.id]?.count
-        }) else { return nil }
-
-        var layered = LayeredGraph(graph, ranks: places.map(\.layer))
-        var positions = places.map(\.position) + layered.bendTrunks.map { _ in Int.max }
+        guard let layers = layers(of: graph) else { return nil }
+        var layered = LayeredGraph(graph, ranks: layers)
+        var positions = graph.ids.map { cards[$0]?.position ?? Int.max } + layered.bendTrunks.map { _ in Int.max }
         for (index, edge) in graph.edges.enumerated() {
             for (bend, position) in zip(layered.trunkBends[layered.edgeTrunks[index]], lines[edge.id] ?? []) {
                 positions[bend] = min(positions[bend], position)
@@ -60,6 +61,30 @@ public struct DiagramOrder: Sendable, Equatable {
             layer.sorted { (positions[$0], $0) < (positions[$1], $1) }
         }
         return layered
+    }
+
+    /// The layer of each card, from 0. A new card goes next to one that it has
+    /// a line to, a parent to the left and a child to the right. Nil when two
+    /// cards with a line between them would be in one layer.
+    private func layers(of graph: LayoutGraph) -> [Int]? {
+        var layers = graph.ids.map { cards[$0]?.layer }
+        guard layers.count(where: { $0 != nil }) * 2 >= layers.count else { return nil }
+        var hasChanged = true
+        while hasChanged {
+            hasChanged = false
+            for edge in graph.edges {
+                switch (layers[edge.parent], layers[edge.child]) {
+                case (let parent?, nil): layers[edge.child] = parent + 1
+                case (nil, let child?): layers[edge.parent] = child - 1
+                default: continue
+                }
+                hasChanged = true
+            }
+        }
+        let known = layers.compactMap { $0 }
+        guard known.count == layers.count, let first = known.min(),
+              graph.edges.allSatisfy({ known[$0.parent] != known[$0.child] }) else { return nil }
+        return known.map { $0 - first }
     }
 
     /// How many layers lie between the two cards. Nil when one of them has no
