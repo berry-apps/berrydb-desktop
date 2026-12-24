@@ -255,7 +255,7 @@ struct DiagramCanvasTests {
         canvas.scroll.canvas.onNote = { notes.append($0) }
         canvas.scroll.canvas.point(at: line)
         #expect(canvas.scroll.canvas.aids.pointed == .keys([Self.ordersKey]))
-        for _ in 0..<150_000 where notes.isEmpty { try await Task.sleep(for: .milliseconds(2)) }
+        try await Server.wait { !notes.isEmpty }
         let note = try #require(notes.first ?? nil)
         #expect(note.text.title == "orders.customer_id → customers.id")
         #expect(note.place == canvas.scroll.canvas.convert(line, to: canvas.scroll))
@@ -263,8 +263,31 @@ struct DiagramCanvasTests {
         // Scrolling puts something else under the pointer.
         canvas.scroll.zoom(to: 2)
         #expect(canvas.scroll.canvas.aids.pointed == nil)
-        for _ in 0..<150_000 where notes.count < 2 { try await Task.sleep(for: .milliseconds(2)) }
+        try await Server.wait { notes.count >= 2 }
         #expect(notes.count == 2 && notes[1] == nil)
+    }
+
+    /// A pass of the layout puts the diagram on whole pixels.
+    @Test func aMoveOfLessThanAPixelLeavesWhatIsPointedAt() throws {
+        let canvas = Canvas(size: CGSize(width: 300, height: 200))
+        canvas.scroll.show(try Self.shop(), restoring: nil)
+        canvas.scroll.zoom(to: 1)
+        let view = canvas.scroll.canvas
+        let line = try #require(view.drawing?.scene.place(ofKey: Self.ordersKey)?.start)
+        view.point(at: line)
+        let pointed = try #require(view.aids.pointed)
+        let start = canvas.visible.origin
+        func scroll(by distance: CGFloat) {
+            canvas.scroll.contentView.scroll(to: CGPoint(x: start.x + distance, y: start.y))
+        }
+        scroll(by: 0.4)
+        #expect(canvas.visible.origin != start)
+        #expect(view.aids.pointed == pointed)
+        scroll(by: 0.8)
+        #expect(view.aids.pointed == pointed)
+        // Small steps add up.
+        scroll(by: 1.2)
+        #expect(view.aids.pointed == nil)
     }
 
     /// Also when its tab is left with the keyboard: the next diagram of the
@@ -275,7 +298,7 @@ struct DiagramCanvasTests {
         var notes: [DiagramNote?] = []
         view.onNote = { notes.append($0?.text) }
         func waitForNotes(_ count: Int) async throws {
-            for _ in 0..<2_000 where notes.count < count { try await Task.sleep(for: .milliseconds(2)) }
+            try await Server.wait { notes.count >= count }
             try #require(notes.count == count)
         }
         view.go(to: .keys([Self.ordersKey]))

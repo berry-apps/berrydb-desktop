@@ -1,6 +1,7 @@
 import BerryDriverKit
 import BerryDriverTestKit
 import Foundation
+import Testing
 
 @testable import BerryCore
 
@@ -36,6 +37,15 @@ final class DiagramServer: @unchecked Sendable {
 
     /// The connection the person works on. The others count from 1.
     static let own = 0
+
+    /// Fails where it was called instead of hanging: a wait longer than CI
+    /// lets a run be silent would end the whole run without naming the test.
+    @MainActor
+    static func wait(_ location: SourceLocation = #_sourceLocation, until isTrue: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + hangLimit
+        while !isTrue(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        try #require(isTrue(), sourceLocation: location)
+    }
 
     private let lock = NSLock()
     private var entries: [Entry] = []

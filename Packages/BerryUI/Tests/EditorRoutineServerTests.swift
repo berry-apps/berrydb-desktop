@@ -64,6 +64,8 @@ private struct EditorOnServer {
         let document = EditorDocument(title: "Script", text: text)
         document.run(.all, on: session, presenter: Approving())
         try await until { await !document.isRunning }
+        // The reason why a script was refused arrives after the run has ended.
+        for result in document.results { await result.buffer.waitUntilFinished() }
         return document.results
     }
 }
