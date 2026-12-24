@@ -112,7 +112,7 @@ public enum DBMLWriter {
             return "// \(child) \(words)"
         }
 
-        guard key.hasNamedParent else { return "// \(child) refers to a table that is not known." }
+        guard constraint.isTargetKnown else { return "// \(child) refers to a table that is not known." }
         let referenced = constraint.pairs.compactMap(\.referencedColumn)
         let target = [constraint.target.database, constraint.target.name].compactMap { $0 }.map(quoted).joined(separator: ".")
         var parent = key.parent.map { names[$0] } ?? target

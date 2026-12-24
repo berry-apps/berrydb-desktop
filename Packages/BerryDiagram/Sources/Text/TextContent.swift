@@ -29,10 +29,6 @@ struct TextContent {
         /// `orders.customer_id`
         let name: String
 
-        /// SQL Server lists a key without its parent when the account may not
-        /// see that table. The key then has a parent without a name.
-        var hasNamedParent: Bool { !constraint.target.name.isEmpty }
-
         /// A row may have no parent also where the key is not checked, or was
         /// not when the row was written.
         var needsParent: Bool {
@@ -75,7 +71,7 @@ struct TextContent {
                     constraint: key.constraint, child: child,
                     // SQLite can have a table without a name, which is not
                     // the parent of a key whose parent is not known.
-                    parent: key.constraint.target.name.isEmpty ? nil : indexes[key.parent], cardinality: key.cardinality,
+                    parent: key.constraint.isTargetKnown ? indexes[key.parent] : nil, cardinality: key.cardinality,
                     name: names[child] + "." + Self.list(key.constraint.pairs.map(\.column))
                 )
             }
@@ -125,7 +121,7 @@ struct TextContent {
             if table.columns.count < table.table.columns.count { losses.add(.columnsLeftOut, table.name) }
         }
         for key in keys {
-            if key.parent == nil { losses.add(key.hasNamedParent ? .parentNotOnDiagram : .parentNotKnown, key.name) }
+            if key.parent == nil { losses.add(key.constraint.isTargetKnown ? .parentNotOnDiagram : .parentNotKnown, key.name) }
             if key.constraint.isEnforced == false { losses.add(.notEnforced, key.name) }
             if key.hasUncheckedRows { losses.add(.notValidated, key.name) }
             if key.hasUnknownEnforcement { losses.add(.enforcementNotKnown, key.name) }

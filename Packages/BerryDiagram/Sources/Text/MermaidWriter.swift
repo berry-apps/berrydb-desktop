@@ -114,7 +114,7 @@ public enum MermaidWriter {
     /// not have.
     private static func unplaced(_ key: TextContent.Key, in content: TextContent) -> String {
         let name = MermaidText.quoted(key.name)
-        guard key.hasNamedParent else { return "\(name) refers to a table that is not known" }
+        guard key.constraint.isTargetKnown else { return "\(name) refers to a table that is not known" }
         return "\(name) refers to \(MermaidText.quoted(content.name(of: key.constraint.target))), which is not on this diagram"
     }
 
