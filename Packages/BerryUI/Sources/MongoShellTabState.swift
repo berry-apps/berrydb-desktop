@@ -48,6 +48,8 @@ public final class MongoShellTabState: Identifiable {
     /// — cancelling the local buffer alone stops consumption but leaves the
     /// server-side query running, unlike SQL's `EditorDocument.cancel(session:)`.
     private var lastSession: DataSourceSession?
+    /// Cancelled by Stop. The writes ask for that before each document.
+    private var runTask: Task<Void, Never>?
 
     public init(id: UUID = UUID(), title: String, text: String = "") {
         self.id = id
@@ -83,7 +85,7 @@ public final class MongoShellTabState: Identifiable {
         results = []
         selectedResultID = nil
 
-        Task { [weak self] in
+        runTask = Task { [weak self] in
             guard let self else { return }
             let statements: [MongoShellStatement]
             do {
@@ -102,20 +104,21 @@ public final class MongoShellTabState: Identifiable {
                 return
             }
             for statement in statements {
+                if Task.isCancelled { break }
                 let state = await self.appendAndRun(script: statement.rawText, session: session) { buffer in
                     let action = try MongoShellResolver.resolve(statement)
                     switch action {
                     case .query(let query):
                         if let stream = await DataSourceWriteGate.stream(query, on: session, presenter: presenter) {
                             buffer.consume(stream)
+                            await buffer.waitUntilFinished()
                         } else {
-                            buffer.consume(Self.cancelledStream(succeeded: 0, total: 1))
+                            buffer.show(DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled), of: 1)
                         }
-                        await buffer.waitUntilFinished()
                     case .write(let change):
-                        await Self.report(await applyWrites([change]), total: 1, into: buffer)
+                        buffer.show(await applyWrites([change]), of: 1)
                     case .writeMany(let changes):
-                        await Self.report(await applyWrites(changes), total: changes.count, into: buffer)
+                        buffer.show(await applyWrites(changes), of: changes.count)
                     }
                 }
                 if case .failed = state { break }
@@ -144,8 +147,7 @@ public final class MongoShellTabState: Identifiable {
         do {
             try await body(result.buffer)
         } catch {
-            result.buffer.consume(Self.failedStream("\(error)"))
-            await result.buffer.waitUntilFinished()
+            result.buffer.fail("\(error)")
         }
         selectedResultID = result.id
         Self.recordHistory(
@@ -155,65 +157,10 @@ public final class MongoShellTabState: Identifiable {
         return result.buffer.state
     }
 
-    private static func report(_ batch: DataSourceBatchOutcome, total: Int, into buffer: DataSourceResultBuffer) async {
-        switch batch.outcome {
-        case .succeeded:
-            buffer.consume(acknowledgedStream(count: batch.succeeded))
-        case .cancelled:
-            buffer.consume(cancelledStream(succeeded: batch.succeeded, total: total))
-        case .failed(let message):
-            buffer.consume(failedStream(message))
-        }
-        await buffer.waitUntilFinished()
-    }
-
     public func cancel() {
+        runTask?.cancel()
         lastSession?.connection.cancelCurrentQuery()
         results.last?.buffer.cancel()
-    }
-
-    /// Plain error whose `localizedDescription` is exactly `message` (unlike
-    /// `DataSourceError.queryFailed`, which prefixes "Query failed: ") —
-    /// `applyWrites` failures and parse/resolve errors already carry a
-    /// complete, user-facing message that must land in `buffer.state.failed`
-    /// unmodified.
-    private struct PlainMessageError: Error, LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
-    }
-
-    private static func failedStream(_ message: String) -> AsyncThrowingStream<DataSourceEvent, Error> {
-        AsyncThrowingStream { continuation in
-            continuation.finish(throwing: PlainMessageError(message: message))
-        }
-    }
-
-    /// One-row synthetic acknowledgement for a write statement, reusing the
-    /// existing `DataSourceResultBuffer`/`DocumentGridView` rendering path
-    /// instead of a bespoke "write succeeded" view (mirrors real mongosh
-    /// printing `{ acknowledged: true, insertedId: ... }`).
-    private static func acknowledgedStream(count: Int) -> AsyncThrowingStream<DataSourceEvent, Error> {
-        AsyncThrowingStream { continuation in
-            continuation.yield(.items([.object([("acknowledged", .bool(true)), ("count", .int(Int64(count)))])]))
-            continuation.yield(.complete(DataSourceStats(itemsReturned: 1, duration: .zero)))
-            continuation.finish()
-        }
-    }
-
-    /// One-row synthetic result for a write the user declined at the
-    /// confirmation prompt — distinct from `acknowledgedStream` so the shell
-    /// never reports a cancelled write as having succeeded.
-    private static func cancelledStream(succeeded: Int, total: Int) -> AsyncThrowingStream<DataSourceEvent, Error> {
-        AsyncThrowingStream { continuation in
-            continuation.yield(.items([
-                .object([
-                    ("acknowledged", .bool(false)), ("cancelled", .bool(true)),
-                    ("count", .int(Int64(succeeded))), ("total", .int(Int64(total))),
-                ]),
-            ]))
-            continuation.yield(.complete(DataSourceStats(itemsReturned: 1, duration: .zero)))
-            continuation.finish()
-        }
     }
 
     private static func recordHistory(

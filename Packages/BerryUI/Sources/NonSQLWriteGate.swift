@@ -137,7 +137,8 @@ enum DataSourceWriteGate {
 
     /// The result stream of `query`. A read is returned as it is. A query
     /// that writes, an aggregation with a `$out` or `$merge` stage, is
-    /// approved first like any other write; nil when that is refused.
+    /// approved first like any other write; nil when that is refused, or when
+    /// the task was cancelled meanwhile.
     static func stream(
         _ query: DataSourceQuery, on session: DataSourceSession, presenter: (any WritePrompter)?
     ) async -> AsyncThrowingStream<DataSourceEvent, Error>? {
@@ -145,7 +146,7 @@ enum DataSourceWriteGate {
         guard !operations.isEmpty else { return session.connection.query(query) }
         guard let authorization = await authorize(operations, on: session, presenter: presenter) else { return nil }
         defer { authorization.finish() }
-        guard (try? spend(authorization, on: operations, session: session)) != nil else { return nil }
+        guard !Task.isCancelled, (try? spend(authorization, on: operations, session: session)) != nil else { return nil }
         return session.connection.query(query)
     }
 
@@ -176,7 +177,9 @@ enum DataSourceWriteGate {
     // MARK: Approve, then write
 
     /// One approval for all of `changes`, then each in order until one
-    /// fails.
+    /// fails or the task is cancelled, which is asked before each. A write
+    /// that was sent runs in a task of its own: cancelling its request would
+    /// leave open whether the server carried it out.
     static func apply(
         _ changes: [DataSourceChangeSet], on session: DataSourceSession, presenter: (any WritePrompter)?
     ) async -> DataSourceBatchOutcome {
@@ -187,8 +190,13 @@ enum DataSourceWriteGate {
         var succeeded = 0
         var affected = 0
         for change in changes {
+            if Task.isCancelled {
+                return DataSourceBatchOutcome(succeeded: succeeded, affected: affected, outcome: .cancelled)
+            }
             do {
-                affected += try await write(change, on: session, authorization: authorization).affectedCount
+                affected += try await Task {
+                    try await write(change, on: session, authorization: authorization).affectedCount
+                }.value
                 succeeded += 1
             } catch {
                 return DataSourceBatchOutcome(
