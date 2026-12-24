@@ -95,6 +95,7 @@ struct StatementBoundaryScanner {
         "EXEC", "EXECUTE", "BULK", "BACKUP", "RESTORE", "KILL", "DBCC", "SHUTDOWN", "RECONFIGURE", "CHECKPOINT",
         "WAITFOR", "SET", "USE", "BEGIN", "COMMIT", "ROLLBACK", "SAVE", "SELECT", "WITH",
         "IF", "WHILE", "GOTO", "RETURN", "PRINT", "RAISERROR", "DECLARE", "OPEN", "CLOSE", "FETCH", "READTEXT", "ADD",
+        "WRITETEXT", "UPDATETEXT", "DEALLOCATE", "REVERT", "SETUSER",
     ]
 
     /// Statement keywords that write or call a procedure. On the engines

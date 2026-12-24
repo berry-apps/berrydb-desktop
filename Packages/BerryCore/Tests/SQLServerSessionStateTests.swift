@@ -159,6 +159,75 @@ struct SQLServerSessionStateTests {
         }
     }
 
+    /// About seven million rows on SQL Server 2022.
+    private static let longRead = "SELECT a.object_id, b.name FROM sys.all_objects a CROSS JOIN sys.all_objects b"
+
+    @Test(arguments: [false, true])
+    func aStoppedReadLeavesTheTransactionAsTheServerSays(abortsOnError: Bool) async throws {
+        try await withSession { session, table in
+            try await run("SET XACT_ABORT \(abortsOnError ? "ON" : "OFF")", on: session)
+            try await run("BEGIN TRAN; INSERT INTO \(table) VALUES (1)", on: session)
+            read: for try await event in QueryService.execute(Self.longRead, on: session, autoLimit: nil, recordHistory: false) {
+                if case .rows = event { break read }
+            }
+            // Runs once the stopped one has left.
+            try await run("SELECT 1", on: session)
+            #expect(state(session) == State(hasOpenTransaction: !abortsOnError))
+            let count = try await SQLServerAppTransaction.count("SELECT COUNT(*) FROM \(table)", on: session)
+            #expect(count == (abortsOnError ? 0 : 1))
+        }
+    }
+
+    /// Ended on the server once it is full, by rows or by bytes. With
+    /// XACT_ABORT on that would undo the transaction, so the rest is read.
+    @Test(arguments: [false, true])
+    func aFullResultLeavesTheTransactionOpen(abortsOnError: Bool) async throws {
+        try await withSession { session, table in
+            if abortsOnError { try await run("SET XACT_ABORT ON", on: session) }
+            try await run("BEGIN TRAN; INSERT INTO \(table) VALUES (1)", on: session)
+            // Without the option, more rows than anything could receive.
+            let read = Self.longRead + (abortsOnError ? "" : " CROSS JOIN sys.all_objects c CROSS JOIN sys.all_objects d")
+            for limit in [1000, nil] {
+                let buffer = await ResultBuffer(byteLimit: limit == nil ? 1_000_000 : ResultBuffer.defaultByteLimit)
+                let began = ContinuousClock.now
+                let enough = StopRequest()
+                await buffer.consume(
+                    QueryService.execute(read + " UNION ALL SELECT 1, 'a'", on: session, autoLimit: limit, until: enough),
+                    rowLimit: limit, until: enough
+                )
+                try await within { await buffer.waitUntilFinished() }
+                try await within { try await run("SELECT 1", on: session) }
+                let waited = ContinuousClock.now - began
+                print("SQL Server full result, XACT_ABORT \(abortsOnError ? "ON" : "OFF"): next answer after \(waited)")
+                #expect(await buffer.state == .complete)
+                #expect(await buffer.isCutShort)
+                if let limit { #expect(await buffer.rowCount == limit) }
+                #expect(state(session) == State(hasOpenTransaction: true))
+                let count = try await SQLServerAppTransaction.count("SELECT COUNT(*) FROM \(table)", on: session)
+                #expect(count == 1)
+            }
+        }
+    }
+
+    /// The server has sent the error by the time the result is full. This one
+    /// undoes the transaction.
+    @Test func anErrorBehindAFullResultIsShown() async throws {
+        try await withSession { session, table in
+            try await run("BEGIN TRAN; INSERT INTO \(table) VALUES (1), (2), (3), (4), (5)", on: session)
+            #expect(state(session) == State(hasOpenTransaction: true))
+            let enough = StopRequest()
+            enough.make()
+            let read = "SELECT CAST(CASE WHEN id < 4 THEN '1' ELSE 'x' END AS INT) FROM \(table) ORDER BY id"
+            do {
+                for try await _ in QueryService.execute(read, on: session, autoLimit: nil, until: enough) {}
+                Issue.record("no error")
+            } catch DriverError.queryFailed(_, let code, _) {
+                #expect(code == 245)
+            }
+            #expect(state(session) == State())
+        }
+    }
+
     /// A TRY block that committed, and one whose CATCH rolled back, both end
     /// with no transaction, which the text alone cannot tell.
     @Test func tryCatchBatchEndsWithoutATransaction() async throws {

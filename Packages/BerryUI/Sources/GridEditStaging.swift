@@ -365,6 +365,9 @@ final class GridEditStaging {
 
     // MARK: - Review and save
 
+    /// Reads the rows of the grid until the request is made.
+    typealias ReadAgain = @MainActor (StopRequest) -> AsyncThrowingStream<ResultEvent, Error>?
+
     /// Opens the review of the staged edits, which runs nothing. The sheet
     /// and its Commit hold the same change set, so what was shown is what
     /// runs.
@@ -374,7 +377,7 @@ final class GridEditStaging {
     /// its key from the server. `onSaved` runs once the edits are saved, and
     /// `onEnded` after each Commit, once the grid shows what became of it.
     func openReview(
-        on session: Session, readAgain: @escaping @MainActor () -> AsyncThrowingStream<ResultEvent, Error>?,
+        on session: Session, readAgain: @escaping ReadAgain,
         onSaved: @escaping @MainActor () -> Void = {}, onEnded: @escaping @MainActor () -> Void = {}
     ) {
         guard review == nil, !isApplying, let edits = combinedChangeSet(), !edits.isEmpty else { return }
@@ -401,7 +404,7 @@ final class GridEditStaging {
     /// saved, for the sheet, which then stays open.
     private func save(
         _ edits: ChangeSet, on session: Session, authorization: WriteAuthorization,
-        readAgain: @MainActor () -> AsyncThrowingStream<ResultEvent, Error>?, onSaved: @MainActor () -> Void
+        readAgain: ReadAgain, onSaved: @MainActor () -> Void
     ) async -> String? {
         guard !isApplying else { return nil }
         isApplying = true
@@ -426,7 +429,7 @@ final class GridEditStaging {
             // The statements in the sheet are no longer the ones left to run.
             review = nil
             applyError = gridWriteFailureMessage(partial, on: session)
-            await show(savedFirst: partial.applied.count, of: edits, on: session, readAgain: { nil })
+            await show(savedFirst: partial.applied.count, of: edits, on: session, readAgain: { _ in nil })
             return nil
         } catch {
             let message = gridWriteFailureMessage(error, on: session)
@@ -475,13 +478,14 @@ final class GridEditStaging {
     /// be read is shown as it was sent, with a note saying so.
     private func show(
         savedFirst count: Int, of edits: ChangeSet, on session: Session, alreadyDeleted: Int = 0,
-        readAgain: @MainActor () -> AsyncThrowingStream<ResultEvent, Error>?
+        readAgain: ReadAgain
     ) async {
         guard let buffer else { return }
         let saved = SavedEdits(edits.changes.prefix(count), of: edits, in: buffer, driver: session.config.driver)
         // The rows cannot be found by a key the server made up, so all are
         // read again where that is safe.
-        let everyRow = saved.hasRowWithUnknownKey ? readAgain() : nil
+        let enough = StopRequest()
+        let everyRow = saved.hasRowWithUnknownKey ? readAgain(enough) : nil
         let read = everyRow == nil ? await saved.readBack(on: session) : .nothing
         let rows = saved.rows(with: read)
         buffer.merge(
@@ -493,7 +497,7 @@ final class GridEditStaging {
         )
         guard let everyRow else { return }
         let afterRefresh = StagedEdits.note(notRead: 0, notFound: 0, alreadyDeleted: alreadyDeleted)
-        buffer.refresh(everyRow) { [weak self] in self?.savedRowsNote = afterRefresh }
+        buffer.refresh(everyRow, until: enough) { [weak self] in self?.savedRowsNote = afterRefresh }
         await buffer.waitUntilFinished()
     }
 

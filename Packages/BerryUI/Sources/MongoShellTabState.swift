@@ -46,7 +46,7 @@ public final class MongoShellTabState: Identifiable {
     /// kept only so `cancel()` can also tell the connection to abort the
     /// in-flight request server-side (`DataSourceConnection.cancelCurrentQuery()`)
     /// — cancelling the local buffer alone stops consumption but leaves the
-    /// server-side query running, unlike SQL's `EditorDocument.cancel(session:)`.
+    /// server-side query running, unlike SQL's `EditorDocument.cancel()`.
     private var lastSession: DataSourceSession?
     /// Cancelled by Stop. The writes ask for that before each document.
     private var runTask: Task<Void, Never>?

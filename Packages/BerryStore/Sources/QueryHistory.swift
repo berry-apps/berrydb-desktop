@@ -10,7 +10,7 @@ public struct QueryHistoryEntry: Identifiable, Codable, Sendable {
     public var sql: String
     public var startedAt: Date
     public var durationMS: Int
-    /// "success" | "failed" | "cancelled"
+    /// "success" | "failed" | "cancelled" | "not_sent" | "unconfirmed"
     public var status: String
     public var rowCount: Int?
     public var errorMessage: String?

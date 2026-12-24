@@ -6,7 +6,12 @@ public struct ExecutedStatement: Sendable {
     public enum Status: String, Sendable {
         case success
         case failed
+        /// Stopped, and it only read.
         case cancelled
+        /// Stopped or refused before it was sent.
+        case notSent = "not_sent"
+        /// Stopped after it was sent. It can have changed something.
+        case unconfirmed
     }
 
     public let profileID: UUID?

@@ -19,6 +19,9 @@ public final class ResultBuffer {
     public private(set) var rows: [[BerryValue]] = []
     public private(set) var stats: QueryStats?
     public private(set) var state: State = .running
+    /// What is known of the stopped statement while `state` is `.cancelled`.
+    public private(set) var cancellation = ExecutedStatement.Status.cancelled
+    @ObservationIgnored private var run: StatementRun?
     /// The parts of the error while `state` is `.failed`.
     public package(set) var failure: QueryFailure?
 
@@ -70,9 +73,16 @@ public final class ResultBuffer {
     /// Consume the result stream. The driver already groups batches of 500–1000
  /// rows; one MainActor hop per batch — keeps 60fps.
     /// Keeps the first `rowLimit` rows, for a query that the server was not
-    /// told to limit.
-    public func consume(_ stream: AsyncThrowingStream<ResultEvent, Error>, rowLimit: Int? = nil) {
+    /// told to limit. Once no more rows are kept, `enough` is made, so that
+    /// the server need not send them (`QueryService.execute`), which also
+    /// takes the same `run`. Without one, a stopped statement counts as a
+    /// read.
+    public func consume(
+        _ stream: AsyncThrowingStream<ResultEvent, Error>, rowLimit: Int? = nil, until enough: StopRequest? = nil,
+        run: StatementRun? = nil
+    ) {
         task?.cancel()
+        self.run = run
         self.rowLimit = rowLimit
         columns = []
         rows = []
@@ -110,6 +120,7 @@ public final class ResultBuffer {
                     case .rows(let batch):
                         self.rows.append(contentsOf: intake.take(batch))
                         self.isCutShort = intake.isFull
+                        if intake.isFull { enough?.make() }
                     case .complete(let stats):
                         self.stats = intake.isFull ? stats.withoutResume() : stats
                     }
@@ -123,7 +134,7 @@ public final class ResultBuffer {
                 self?.state = .complete
             } catch let error as DriverError where isCancellation(error) {
                 guard !Task.isCancelled else { return }
-                self?.state = .cancelled
+                self?.markCancelled()
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.failure = QueryFailure(error)
@@ -186,9 +197,10 @@ public final class ResultBuffer {
     /// fails or is cancelled, the rows stay as they are, and so do edits
     /// staged on them. `onReplaced` runs in the same step as the
     /// replacement, so nothing is drawn with the new rows and state that
-    /// still counts the old ones.
+    /// still counts the old ones. `enough` is as for `consume`.
     public func refresh(
-        _ stream: AsyncThrowingStream<ResultEvent, Error>, onReplaced: @escaping @MainActor () -> Void
+        _ stream: AsyncThrowingStream<ResultEvent, Error>, until enough: StopRequest? = nil,
+        onReplaced: @escaping @MainActor () -> Void
     ) {
         guard state != .running, !isAppending else { return }
         isAppending = true
@@ -209,7 +221,9 @@ public final class ResultBuffer {
                             intake = RowIntake(byteLimit: byteLimit, rowLimit: rowLimit)
                         }
                         newColumns = metas
-                    case .rows(let batch): newRows.append(contentsOf: intake.take(batch))
+                    case .rows(let batch):
+                        newRows.append(contentsOf: intake.take(batch))
+                        if intake.isFull { enough?.make() }
                     case .complete(let stats): newStats = intake.isFull ? stats.withoutResume() : stats
                     }
                 }
@@ -296,11 +310,17 @@ public final class ResultBuffer {
     /// Stops the read in progress. Rows received by `consume` stay; an
     /// `append` or a `refresh` leaves the result as it was before it.
     public func cancel() {
-        task?.cancel()
-        isAppending = false
         // The statistics are the last thing a statement sends. Once they are
         // here it has ended, even if its stream has not.
-        if state == .running { state = stats == nil ? .cancelled : .complete }
+        if state == .running, stats != nil { state = .complete }
+        if state == .running { markCancelled() }
+        task?.cancel()
+        isAppending = false
+    }
+
+    private func markCancelled() {
+        cancellation = run?.stop() ?? .cancelled
+        state = .cancelled
     }
 
     /// Awaits stream completion, of `append` and `refresh` too — the editor runs statements sequentially
@@ -312,9 +332,10 @@ public final class ResultBuffer {
 
 /// Lets `rowLimit` rows through, and fewer when their values hold `byteLimit`
 /// bytes. The row that reaches the byte limit still passes, so a single value
-/// of any size can be opened. The stream is read on to its end without keeping the rest: a
-/// reader that leaves cancels the statement on the server, which on
-/// PostgreSQL aborts the user's open transaction.
+/// of any size can be opened. The stream is read on to its end without
+/// keeping the rest: a reader that leaves cancels the statement on the
+/// server, which on PostgreSQL aborts the user's open transaction. A server
+/// that can end the query without that is told to (`EarlyEnding`).
 private struct RowIntake {
     let byteLimit: Int
     let rowLimit: Int?

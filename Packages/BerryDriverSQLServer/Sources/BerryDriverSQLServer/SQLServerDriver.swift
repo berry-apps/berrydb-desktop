@@ -12,25 +12,9 @@ public struct SQLServerDriver: DatabaseDriver {
     public static let id: DriverID = .sqlserver
     public static let displayName = "SQL Server"
 
- // Capability matrix: "SQL Server (V2⚠️)" column
-    // kept in lockstep with that table EXCEPT cancelQuery, which the table
-    // assumed (✅ "attention signal") before this driver actually existed.
     public static let capabilities = Capabilities(
         transactions: true,
- // ❌, contradicting's original assumption
-        // a real finding, not a guess. FreeTDS DB-Library's `execute()` runs
-        // fully BLOCKING calls (no async I/O to suspend/interrupt), and the
-        // one candidate mechanism (a secondary connection issuing
-        // `KILL <spid>`, the same pattern `PostgresDriverConnection` uses)
-        // was implemented, tested against a real Dockerized SQL Server, and
-        // reproducibly DEADLOCKED the process every time — confirmed via a
-        // minimal standalone repro outside the test suite, not just a flaky
-        // test. See `SQLServerConnection.cancelCurrentQuery()`'s doc comment
-        // for the full investigation. Revisit only with real evidence a safe
-        // mechanism exists — this doc comment is exactly the kind of
-        // Record of reasoning before re-attempting
-        // something already tried and reverted.
-        cancelQuery: false,
+        cancelQuery: true,          // TDS attention, sent by the thread that reads
         multipleDatabases: true,    // USE <db> on the same connection
         schemas: true,
         explain: true,

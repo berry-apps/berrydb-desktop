@@ -34,7 +34,7 @@ struct EditorStopTests {
             case .resultComplete: _ = buffer.state
             }
         } onChange: {
-            Task(priority: .high) { @MainActor in document.cancel(session: nil) }
+            Task(priority: .high) { @MainActor in document.cancel() }
         }
         first.release()
         try await until { await !document.isRunning }

@@ -719,11 +719,16 @@ public final class WorkspaceViewModel {
     /// The cancels are on their way to the server when this returns, and the
     /// close of a connection waits for them.
     private func cancelRunningWork(on session: Session?, in ending: [WorkspaceTab]? = nil) {
-        if ending == nil { runningWork.stop() }
+        if ending == nil {
+            runningWork.stop()
+            // A reader that leaves is noticed a moment later. A scope, such as
+            // an import, ends by its own rollback, which must not be stopped.
+            if let session, session.gate.running == nil { session.connection.cancelCurrentQuery() }
+        }
         for tab in ending ?? tabs {
             switch tab {
             case .table(let state): state.buffer.cancel()
-            case .editor(let document): document.cancel(session: session)
+            case .editor(let document): document.cancel()
             case .collection(let state): state.cancel()
             case .mongoShell(let state): state.cancel()
             case .qdrantQuery(let state): state.cancel()
@@ -3381,7 +3386,7 @@ public final class WorkspaceViewModel {
         case .table(let state):
             state.buffer.cancel()
         case .editor(let document):
-            document.cancel(session: session)
+            document.cancel()
             // Closing an editor tab discards its persisted session — it must
  // not resurrect on the next connect.
             try? store?.deleteEditorSession(id: document.id)
@@ -4412,7 +4417,7 @@ public final class WorkspaceViewModel {
             state.buffer.cancel()
         }
         if case .editor(let document) = activeTab {
-            document.cancel(session: session)
+            document.cancel()
         }
     }
 
