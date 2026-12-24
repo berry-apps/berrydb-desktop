@@ -1,9 +1,10 @@
 import BerryDriverKit
 import Foundation
 
-/// The one way to ask a server for a query plan. The editor and the
-/// background analyzer come through here by way of `PlanRouter`, which
-/// chooses the connection; the assistant calls `capturePlan` itself.
+/// The one way to ask a server for a query plan. The callers come through
+/// here by way of `PlanRouter`, which chooses the connection; the assistant
+/// calls `capturePlan` itself only to have a proven read measured, on the
+/// session's read-only connection.
 extension QueryService {
     /// The batches that ask for the plan of `statement`, checked as
     /// `capturePlan` checks them, so that a caller can refuse before it asks
