@@ -1,6 +1,8 @@
+import AppKit
 import BerryDriverKit
 import BerryDriverTestKit
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import BerryCore
@@ -246,6 +248,29 @@ struct ImportCSVModelTests {
             #expect(model.notes() == [])
             model.hasHeader = false
             #expect(model.targets == [nil, nil])
+        }
+    }
+
+    /// The menus of the columns that are gone ask for their selection once
+    /// more.
+    @Test func aFileWithFewerColumnsTakesThePlaceOfAWiderOne() async throws {
+        let names = (1...20).map { "c\($0)" }
+        try await open(names.joined(separator: ",") + "\n1\n", into: names.map { column($0) }) { model in
+            let host = NSHostingView(rootView: ImportCSVSheet(
+                model: model, tables: [], loadColumns: { _ in [] }, onImport: {}, onClose: {}
+            ))
+            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 900, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil }
+            host.layoutSubtreeIfNeeded()
+            let url = try #require(model.url)
+            try Data("c1,c2\n1,2\n".utf8).write(to: url)
+            model.open(url)
+            host.layoutSubtreeIfNeeded()
+            await model.reading?.value
+            host.layoutSubtreeIfNeeded()
+            #expect(model.targets == ["c1", "c2"])
         }
     }
 

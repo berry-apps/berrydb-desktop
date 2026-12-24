@@ -60,7 +60,7 @@ struct ImportCSVSheet: View {
                 Picker(L("Encoding"), selection: Binding(
                     get: { model.encoding }, set: { model.choose(encoding: $0) }
                 )) {
-                    ForEach([CSVFile.Encoding.utf8, .windows1252, .macRoman], id: \.self) { encoding in
+                    ForEach(CSVFile.Encoding.allCases, id: \.self) { encoding in
                         Text(Self.label(of: encoding)).tag(encoding)
                     }
                 }
@@ -134,7 +134,8 @@ struct ImportCSVSheet: View {
     private static func label(of encoding: CSVFile.Encoding) -> String {
         switch encoding {
         case .utf8: "UTF-8"
-        case .utf16LittleEndian, .utf16BigEndian: "UTF-16"
+        case .utf16LittleEndian: "UTF-16"
+        case .utf16BigEndian: "UTF-16 BE"
         case .windows1252: L("Western (Windows Latin 1)")
         case .macRoman: L("Western (Mac OS Roman)")
         }
@@ -161,7 +162,14 @@ struct ImportCSVSheet: View {
                             if hasEmptyFields { Text(L("Empty fields")) }
                         }
                         .font(.caption).foregroundStyle(.secondary)
-                        ForEach(model.targets.indices, id: \.self) { columnRow($0) }
+                        let names = model.sourceColumns, tableColumns = model.tableColumns.map(\.name)
+                        ForEach(model.targets.indices, id: \.self) { index in
+                            ColumnRow(
+                                model: model, index: index, name: names[index], tableColumns: tableColumns,
+                                target: model.targets[index], emptyFields: model.emptyFieldValue(for: index),
+                                emptyFieldChoices: model.emptyFieldChoices(for: index)
+                            )
+                        }
                     }
                     .padding(.trailing, 6)
                 }
@@ -176,39 +184,6 @@ struct ImportCSVSheet: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func columnRow(_ index: Int) -> some View {
-        GridRow {
-            Text(model.sourceColumns[index])
-                .font(.system(.callout, design: .monospaced))
-                .lineLimit(1)
-            Picker(model.sourceColumns[index], selection: Binding(
-                get: { model.targets[index] }, set: { model.choose(target: $0, for: index) }
-            )) {
-                Text(L("(do not import)")).tag(String?.none)
-                ForEach(model.tableColumns, id: \.name) { Text($0.name).tag(Optional($0.name)) }
-            }
-            .frame(width: 170, alignment: .leading)
-            let choices = model.emptyFieldChoices(for: index)
-            if !choices.isEmpty {
-                Picker(L("Empty fields"), selection: Binding(
-                    get: { model.emptyFieldValue(for: index) }, set: { model.choose(emptyFields: $0, for: index) }
-                )) {
-                    ForEach(choices, id: \.self) { Text(Self.label(of: $0)).tag($0) }
-                }
-                .fixedSize()
-            }
-        }
-        .labelsHidden()
-    }
-
-    private static func label(of value: CSVImporter.EmptyFieldValue) -> String {
-        switch value {
-        case .null: "NULL"
-        case .text: L("Empty text")
-        case .asWritten: L("NULL, \"\" as empty text")
-        }
     }
 
     private var previewTable: some View {
@@ -305,6 +280,52 @@ struct ImportCSVSheet: View {
         panel.allowedContentTypes = [.commaSeparatedText, .tabSeparatedText, .plainText]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         model.open(url)
+    }
+}
+
+/// One column of the file. It gets what it shows as values: a menu can ask for
+/// its selection once more after a file with fewer columns was read, and only
+/// the rows that a choice changes are drawn again.
+private struct ColumnRow: View {
+    let model: ImportCSVModel
+    let index: Int
+    let name: String
+    let tableColumns: [String]
+    let target: String?
+    let emptyFields: CSVImporter.EmptyFieldValue
+    let emptyFieldChoices: [CSVImporter.EmptyFieldValue]
+
+    var body: some View {
+        GridRow {
+            Text(name)
+                .font(.system(.callout, design: .monospaced))
+                .lineLimit(1)
+                .help(name)
+            Picker(name, selection: Binding(get: { target }, set: { model.choose(target: $0, for: index) })) {
+                Text(L("(do not import)")).tag(String?.none)
+                ForEach(tableColumns, id: \.self) { Text($0).tag(Optional($0)) }
+            }
+            .frame(width: 170, alignment: .leading)
+            if emptyFieldChoices == [.null] {
+                Text(Self.label(of: .null)).foregroundStyle(.secondary)
+            } else if !emptyFieldChoices.isEmpty {
+                Picker(L("Empty fields"), selection: Binding(
+                    get: { emptyFields }, set: { model.choose(emptyFields: $0, for: index) }
+                )) {
+                    ForEach(emptyFieldChoices, id: \.self) { Text(Self.label(of: $0)).tag($0) }
+                }
+                .fixedSize()
+            }
+        }
+        .labelsHidden()
+    }
+
+    private static func label(of value: CSVImporter.EmptyFieldValue) -> String {
+        switch value {
+        case .null: "NULL"
+        case .text: L("Empty text")
+        case .asWritten: L("NULL, \"\" as empty text")
+        }
     }
 }
 
