@@ -55,7 +55,7 @@ public final class HTTPDriverSession: Sendable {
     /// passed in by a test refuses redirects too; the session's own
     /// delegate still answers server-trust challenges, observed on macOS
     /// 27.2 with `requestUsesCAFile` in the tests.
-    public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         try await urlSession.data(for: request, delegate: RedirectRefusingDelegate.shared)
     }
 

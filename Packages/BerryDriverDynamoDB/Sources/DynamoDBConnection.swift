@@ -224,7 +224,9 @@ public actor DynamoDBConnection: DriverConnection {
         try await streamPages(bounds: bounds, continuation: continuation, yielded: &yielded) { position in
             var token: String?
             if case .token(let value) = position { token = value }
-            let page = try await self.client.executeStatement(sql, nextToken: token, limit: bounds.pageLimit)
+            let page = try await self.client.executeStatement(
+                sql, nextToken: token, limit: bounds.pageLimit, effect: .reads
+            )
             return Page(
                 items: page.items, next: page.nextToken.map { .token($0) }, consumedCapacity: page.consumedCapacity
             )
@@ -351,7 +353,10 @@ public actor DynamoDBConnection: DriverConnection {
             } else {
                 do {
                     let rewritten = PartiQLInsertRewriter.rewrite(sql)
-                    _ = try await client.executeStatement(rewritten, nextToken: nil, limit: nil)
+                    // Never sent again: an UPDATE can add to a number, and
+                    // an INSERT that was carried out is refused as a
+                    // duplicate.
+                    _ = try await client.executeStatement(rewritten, nextToken: nil, limit: nil, effect: .writes)
                 } catch {
                     guard let native, Self.isPartiQLAccessDenied(error) else { throw error }
                     try await performNative(native)

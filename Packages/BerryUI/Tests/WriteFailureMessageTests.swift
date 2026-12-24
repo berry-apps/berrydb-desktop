@@ -111,6 +111,19 @@ struct WriteFailureMessageTests {
         #expect(gridWriteFailureMessage(lost, on: sqlite, bundle: bundle) == lost.localizedDescription)
     }
 
+    /// An error that already says so is not followed by the same in other
+    /// words.
+    @Test func saysOnceThatTheOutcomeIsUnknown() {
+        let unknown = DriverError.writeOutcomeUnknown
+        let dynamoDB = ExternalToolFixture.session(driver: .dynamodb, isProduction: false, transactions: false)
+        let second = partial(applied: ["UPDATE 1"], total: 2, error: unknown, mayBeApplied: true)
+
+        #expect(gridWriteFailureMessage(unknown, on: dynamoDB) == unknown.localizedDescription)
+        let message = gridWriteFailureMessage(second, on: dynamoDB)
+        #expect(message.contains(unknown.localizedDescription))
+        #expect(!message.contains("may have been applied"))
+    }
+
     @Test func translatesTheTransactionErrors() throws {
         let bundle = try vietnamese()
         let errors: [any Error] = [

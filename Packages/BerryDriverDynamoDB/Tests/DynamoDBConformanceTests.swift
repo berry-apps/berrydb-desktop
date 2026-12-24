@@ -148,7 +148,7 @@ struct DynamoDBConformanceTests {
         let client = try DynamoDBHTTPClient(config: config, session: HTTPDriverSession(session: URLSession(configuration: .ephemeral)))
         for i in 0..<5 {
             _ = try await client.executeStatement(
-                "INSERT INTO \"\(table)\" VALUE {'ID': '\(i)'}", nextToken: nil, limit: nil
+                "INSERT INTO \"\(table)\" VALUE {'ID': '\(i)'}", nextToken: nil, limit: nil, effect: .writes
             )
         }
 
@@ -157,7 +157,7 @@ struct DynamoDBConformanceTests {
         var pages = 0
         repeat {
             let page = try await client.executeStatement(
-                "SELECT * FROM \"\(table)\"", nextToken: nextToken, limit: 2
+                "SELECT * FROM \"\(table)\"", nextToken: nextToken, limit: 2, effect: .reads
             )
             allItems += page.items
             nextToken = page.nextToken
