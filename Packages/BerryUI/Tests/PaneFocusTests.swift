@@ -229,6 +229,21 @@ struct PaneFocusTests {
         }
     }
 
+    @Test func aSplitGivesTheKeyboardToTheNewEditor() async throws {
+        try await withPanes(.table("orders"), .editor) { desk in
+            let text = try #require(desk.view(RunnableTextView.self, inPane: 1))
+            desk.window.makeFirstResponder(text)
+            desk.vm.splitRight(desk.vm.groups[1].id)
+            try await wait("The new editor has the keyboard") {
+                desk.window.firstResponder is RunnableTextView && desk.window.firstResponder !== text
+            }
+            // What the pane before it still had to do is done.
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(desk.window.firstResponder is RunnableTextView && desk.window.firstResponder !== text)
+            #expect(desk.vm.focusedGroupID == desk.vm.groups[2].id)
+        }
+    }
+
     @Test func commandRReloadsTheTableLeftWhenTheEditorBesideItIsClosed() async throws {
         try await withPanes(.table("orders"), .editor) { desk in
             let table = try table(0, in: desk), id = desk.vm.tabs[1].id
