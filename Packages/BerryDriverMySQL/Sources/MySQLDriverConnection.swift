@@ -683,7 +683,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                     throw error
                 }
             }
-            if Self.mayChangeDatabase(statement, lead: lead) { current = .unknown }
+            if Self.mayChangeDatabase(statement) { current = .unknown }
             var stats = try await stream(
                 bounded(statement), owner: statementTurn, clock: clock, started: started, into: writer
             )
@@ -1150,6 +1150,16 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     private static let keepsDatabase: Set<String> = [
         "SELECT", "WITH", "TABLE", "SHOW", "EXPLAIN", "INSERT", "UPDATE", "DELETE", "REPLACE",
         "START", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "CREATE", "ALTER",
+        "TRUNCATE", "DESCRIBE", "DESC", "ANALYZE",
+    ]
+    /// The same for statements that only their second word tells. The others
+    /// that begin so can change it: `DROP DATABASE`, MariaDB's
+    /// `BEGIN NOT ATOMIC`, which can hold one, and its
+    /// `SET STATEMENT ... FOR`, which runs another statement
+    /// (https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/set-commands/set-statement).
+    private static let keepsDatabaseBefore: [String: Set<String>] = [
+        "BEGIN": ["WORK"], "DROP": ["TABLE", "TEMPORARY", "VIEW", "INDEX", "TRIGGER", "PROCEDURE", "FUNCTION"],
+        "SET": ["NAMES", "AUTOCOMMIT"],
     ]
     /// First words of statements whose rows can be edited, and the empty
     /// word of a text that starts with something else, such as a comment.
@@ -1159,12 +1169,12 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         sql.drop(while: \.isWhitespace).prefix(while: \.isLetter).uppercased()
     }
 
-    /// `lead` is the first word of `sql`. A `SET` is not trusted as a whole:
-    /// MariaDB's `SET STATEMENT ... FOR` runs another statement
-    /// (https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/set-commands/set-statement).
-    private static func mayChangeDatabase(_ sql: String, lead: String) -> Bool {
-        guard lead == "SET" else { return !keepsDatabase.contains(lead) }
-        return leadingWord(of: sql.drop(while: \.isWhitespace).dropFirst(lead.count)) != "NAMES"
+    static func mayChangeDatabase(_ sql: String) -> Bool {
+        let lead = leadingWord(of: sql)
+        guard !keepsDatabase.contains(lead) else { return false }
+        let rest = sql.drop(while: \.isWhitespace).dropFirst(lead.count)
+        if lead == "BEGIN", rest.allSatisfy({ $0.isWhitespace || $0 == ";" }) { return false }
+        return keepsDatabaseBefore[lead]?.contains(leadingWord(of: rest)) != true
     }
 
     /// For a statement that did not change it. Nil when it cannot be read.
