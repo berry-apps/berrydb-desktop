@@ -101,7 +101,8 @@ struct EditorLineNumberSpeedTests {
     @Test(.enabled(if: benchEnabled)) func aMarkedStatementInFiftyThousandLines() throws {
         let length = Self.script.utf16.count
         let whole = try #require(ErrorMark(
-            .init(sql: Self.script, range: NSRange(location: 0, length: length)), place: nil, in: Self.script, driver: .sqlite
+            .init(sql: Self.script, range: NSRange(location: 0, length: length)), place: nil, among: [], in: Self.script,
+            driver: .sqlite
         ))
         let plain = EditorHost(Self.script, width: 900, height: 700), marked = EditorHost(Self.script, width: 900, height: 700)
         marked.editor.errorMark = whole
@@ -130,8 +131,8 @@ struct EditorLineNumberSpeedTests {
                 })
             }
         }
-        let last = try #require(try StatementSplitter.split(Self.script, driver: .sqlite).last)
-        var mark = try #require(ErrorMark(last, place: nil, in: Self.script, driver: .sqlite)), text = plain.textView.string
+        let all = try StatementSplitter.split(Self.script, driver: .sqlite), last = try #require(all.last)
+        var mark = try #require(ErrorMark(last, place: nil, among: all, in: Self.script, driver: .sqlite)), text = plain.textView.string
         let keys = (0..<100).map { _ in
             plain.textView.insertText("x", replacementRange: plain.textView.selectedRange())
             let next = plain.textView.string
@@ -140,7 +141,7 @@ struct EditorLineNumberSpeedTests {
             return time
         }
         #expect(mark.statement.location == last.range.location + 100)
-        let found = milliseconds { _ = ErrorMark(last, place: nil, in: Self.script, driver: .sqlite) }
+        let found = milliseconds { _ = ErrorMark(last, place: nil, among: all, in: Self.script, driver: .sqlite) }
         print("BENCH marked statement, median and p95 in ms: scrolling \(summary(scrolled[0])), marked \(summary(scrolled[1]))")
         print("BENCH marked statement, median and p95 in ms: typing \(summary(typed[0])), marked \(summary(typed[1])), following a key \(summary(keys)), finding it once \(found)")
         #expect(summary(typed[1]).p95 - summary(typed[0]).p95 < 6)

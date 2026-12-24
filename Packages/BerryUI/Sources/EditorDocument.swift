@@ -488,8 +488,10 @@ public final class EditorDocument: Identifiable {
         failedText = failurePlace.map { _ in script.text }
         guard let failure = failedResult?.failure, !failure.isConnectionLost else { return }
         // The text can have been edited while the statement ran.
-        mark = ErrorMark(statement, place: failurePlace?.range, in: script.text, driver: session.config.driver)?
-            .moved(from: script.text, to: text)
+        mark = ErrorMark(
+            statement, place: failurePlace?.range, among: script.surroundings(session.config.driver), in: script.text,
+            driver: session.config.driver
+        )?.moved(from: script.text, to: text)
     }
 
     private func runStatements(
@@ -605,7 +607,15 @@ public final class EditorDocument: Identifiable {
     private struct Script {
         let text: String
         let statements: [StatementSplitter.Statement]
+        /// Whether `statements` are all there are in `text`.
+        let isWhole: Bool
         var sql: [String] { statements.map(\.sql) }
+
+        /// All statements of `text`, also those that were not to run. None
+        /// when it cannot be cut.
+        func surroundings(_ driver: DriverID?) -> [StatementSplitter.Statement] {
+            isWhole ? statements : (try? StatementSplitter.split(text, driver: driver)) ?? []
+        }
     }
 
     private func script(for mode: RunMode, driver: DriverID?) throws -> Script {
@@ -618,7 +628,8 @@ public final class EditorDocument: Identifiable {
             case .all:
                 try StatementSplitter.split(text, driver: driver)
             }
-            return Script(text: text, statements: statements)
+            let isWhole = if case .all = mode { true } else { false }
+            return Script(text: text, statements: statements, isWhole: isWhole)
         } catch let reason as SQLStreamError {
             throw ScriptRefusal(reason: reason, driver: driver)
         }

@@ -17,8 +17,11 @@ struct ErrorMark: Equatable {
     /// Shown at the place. Without the passwords of the statement.
     var message = ""
 
-    /// Nil when `source` has no word to mark.
-    init?(_ source: StatementSplitter.Statement, place: NSRange?, in text: String, driver: DriverID?) {
+    /// `all` are the statements of `text`. Nil when `source` has no word to
+    /// mark.
+    init?(
+        _ source: StatementSplitter.Statement, place: NSRange?, among all: [StatementSplitter.Statement], in text: String, driver: DriverID?
+    ) {
         // The comments above a statement belong to its text.
         guard let first = SQLLexer.lex(source.sql, driver: driver).statements.first?.tokens.first?.range.lowerBound,
               case let start = source.range.location + first.utf16Offset(in: source.sql), start < source.range.upperBound,
@@ -26,9 +29,6 @@ struct ErrorMark: Equatable {
         else { return nil }
         statement = NSRange(location: start, length: source.range.upperBound - start)
         self.place = place ?? statement
-        // A selection runs without the statements around it. A text that
-        // cannot be cut has none, so that every edit counts as one of this.
-        let all = (try? StatementSplitter.split(text, driver: driver)) ?? []
         previousEnd = all.last { $0.range.upperBound <= start }?.range.upperBound
         nextStart = all.first { $0.range.location >= statement.upperBound }?.range.location
     }
@@ -36,7 +36,18 @@ struct ErrorMark: Equatable {
     /// The mark in `new`, which was `old` before an edit.
     func moved(from old: String, to new: String) -> ErrorMark? {
         let (old, new) = (old as NSString, new as NSString)
-        let start = Self.commonLength(old, new, limit: min(old.length, new.length), fromEnd: false)
+        let change = new.length - old.length
+        // Nearly every key is far from the statement and leaves it and what
+        // is around it as they were, here or moved. Both can hold where the
+        // same text is repeated, and then the edit has to be found.
+        let own = NSRange(location: previousEnd ?? 0, length: (nextStart ?? old.length) - (previousEnd ?? 0))
+        func isOwn(at location: Int) -> Bool {
+            location >= 0 && location + own.length <= new.length
+                && Self.commonLength(old, new, from: own.location, and: location, limit: own.length) == own.length
+        }
+        let stays = nextStart != nil && isOwn(at: own.location), moves = previousEnd != nil && isOwn(at: own.location + change)
+        if stays != moves || stays && change == 0 { return stays ? self : shifted(by: change) }
+        let start = Self.commonLength(old, new, limit: min(old.length, new.length))
         let end = Self.commonLength(old, new, limit: min(old.length, new.length) - start, fromEnd: true)
         let removed = NSRange(location: start, length: old.length - end - start)
         let added = NSRange(location: start, length: new.length - end - start)
@@ -50,20 +61,28 @@ struct ErrorMark: Equatable {
         let isOfNext = nextStart.map { start >= $0 } ?? false
         guard isOfPrevious || isOfNext || (isBefore || isAfter) && isBlank(removed, of: old) && isBlank(added, of: new)
         else { return nil }
-        var mark = self
-        let change = added.length - removed.length
-        if isBefore {
-            mark.statement.location += change
-            mark.place.location += change
-        }
-        if isOfPrevious { mark.previousEnd? += change }
-        if !isOfNext { mark.nextStart? += change }
+        if isOfNext { return self }
+        var mark = isBefore ? shifted(by: change) : self
+        if !isOfPrevious { mark.previousEnd = previousEnd }
+        mark.nextStart = nextStart.map { $0 + change }
         return mark
     }
 
-    /// How many characters are the same from the start or from the end. In
-    /// blocks, since this runs on every key while a statement is marked.
-    private static func commonLength(_ one: NSString, _ other: NSString, limit: Int, fromEnd: Bool) -> Int {
+    private func shifted(by change: Int) -> ErrorMark {
+        var mark = self
+        mark.statement.location += change
+        mark.place.location += change
+        mark.previousEnd? += change
+        mark.nextStart? += change
+        return mark
+    }
+
+    /// How many characters are the same, from a place in each text on or from
+    /// the end back. In blocks, since this runs on every key while a
+    /// statement is marked.
+    private static func commonLength(
+        _ one: NSString, _ other: NSString, from first: Int = 0, and second: Int = 0, limit: Int, fromEnd: Bool = false
+    ) -> Int {
         let size = 1 << 14
         return withUnsafeTemporaryAllocation(of: unichar.self, capacity: 2 * size) { buffer in
             guard let a = buffer.baseAddress else { return 0 }
@@ -71,12 +90,12 @@ struct ErrorMark: Equatable {
             var common = 0
             while common < limit {
                 let count = min(size, limit - common)
-                func read(_ text: NSString, into units: UnsafeMutablePointer<unichar>) {
-                    let location = fromEnd ? text.length - common - count : common
+                func read(_ text: NSString, from start: Int, into units: UnsafeMutablePointer<unichar>) {
+                    let location = fromEnd ? text.length - common - count : start + common
                     text.getCharacters(units, range: NSRange(location: location, length: count))
                 }
-                read(one, into: a)
-                read(other, into: b)
+                read(one, from: first, into: a)
+                read(other, from: second, into: b)
                 if memcmp(a, b, count * MemoryLayout<unichar>.stride) != 0 {
                     let offsets = 0..<count
                     let different = fromEnd ? offsets.last { a[$0] != b[$0] } : offsets.first { a[$0] != b[$0] }

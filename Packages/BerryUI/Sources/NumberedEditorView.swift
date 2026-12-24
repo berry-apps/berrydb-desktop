@@ -118,7 +118,9 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
 
     @objc private func textDidScroll() {
         gutter.needsDisplay = true
-        if errorMark != nil, !isAwaitingLayout { underlineError(in: visibleLines()) }
+        // Not here: until the layout that follows a jump, the lines are
+        // counted from where the text was, through all those in between.
+        if errorMark != nil { textView.needsLayout = true }
     }
 
     // MARK: Lines
@@ -173,22 +175,16 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
 
     /// The lines at least partly on screen, from the layout that is there.
     func visibleLines() -> [EditorLine] {
-        guard let layout = textView.textLayoutManager, let content = layout.textContentManager else { return [] }
-        let visible = textView.visibleRect
-        let origin = textView.textContainerOrigin.y
         guard textView.textStorage?.length != 0 else {
+            let origin = textView.textContainerOrigin.y
             // No text has no layout fragment, but it has a first line.
             let font = textView.font ?? .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
             let height = (font.ascender - font.descender + font.leading).rounded(.up)
             return [EditorLine(number: 1, minY: origin, height: height, baseline: origin + font.ascender.rounded(.up))]
         }
-        guard let start = layout.textViewportLayoutController.viewportRange?.location else { return [] }
         var lines: [EditorLine] = []
-        layout.enumerateTextLayoutFragments(from: start, options: []) { fragment in
-            let frame = fragment.layoutFragmentFrame.offsetBy(dx: 0, dy: origin)
-            guard frame.minY < visible.maxY else { return false }
-            guard frame.maxY > visible.minY, let first = fragment.textLineFragments.first else { return true }
-            let location = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+        forEachVisibleFragment { fragment, frame, location in
+            guard let first = fragment.textLineFragments.first else { return }
             let number = lineStarts.line(at: location)
             // A text that ends with a line break has one more line. TextKit
             // puts it into the last fragment as an empty row, and does so
@@ -204,9 +200,24 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
             }
             lines.append(line(number, first, to: last.map { frame.minY + $0.typographicBounds.minY } ?? frame.maxY))
             if let last { lines.append(line(number + 1, last, to: frame.maxY)) }
-            return true
         }
         return lines
+    }
+
+    /// The paragraphs at least partly on screen, with their frame in the text
+    /// view and where they start in the text.
+    private func forEachVisibleFragment(_ body: (NSTextLayoutFragment, NSRect, Int) -> Void) {
+        guard let layout = textView.textLayoutManager, let content = layout.textContentManager,
+              let start = layout.textViewportLayoutController.viewportRange?.location else { return }
+        let visible = textView.visibleRect, origin = textView.textContainerOrigin
+        layout.enumerateTextLayoutFragments(from: start, options: []) { fragment in
+            let frame = fragment.layoutFragmentFrame.offsetBy(dx: origin.x, dy: origin.y)
+            guard frame.minY < visible.maxY else { return false }
+            if frame.maxY > visible.minY {
+                body(fragment, frame, content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location))
+            }
+            return true
+        }
     }
 
     // MARK: The place of an error
@@ -218,31 +229,29 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
         )
     }
 
-    /// Goes through `lines`, those on screen, because asking for the place
-    /// of a long statement would lay out all of it.
+    /// Reads the rows on screen. Asking the layout for the segments of the
+    /// place would lay out all of a long statement.
     private func underlineError(in lines: [EditorLine]) {
         var rows: [NSRect] = [], signs: [NSRect] = []
-        if let mark = errorMark, let layout = textView.textLayoutManager, let content = layout.textContentManager,
-           let text = textView.textStorage?.mutableString, mark.place.upperBound <= text.length {
-            let origin = textView.textContainerOrigin, visible = textView.visibleRect
-            let marked = errorLines(of: mark).statement
-            for line in lines where marked.contains(line.number) {
-                let y = gutter.convert(NSPoint(x: 0, y: line.minY), from: textView).y
-                signs.append(NSRect(x: 0, y: y, width: EditorGutterView.markWidth, height: line.height))
-                let part = NSIntersectionRange(lineStarts.range(ofLines: line.number...line.number), mark.place)
-                let word = CharacterSet.whitespacesAndNewlines.inverted
-                let first = text.rangeOfCharacter(from: word, range: part)
-                guard first.length > 0,
-                      let start = content.location(content.documentRange.location, offsetBy: first.location),
-                      let end = content.location(
-                          content.documentRange.location,
-                          offsetBy: text.rangeOfCharacter(from: word, options: .backwards, range: part).upperBound
-                      ),
-                      let range = NSTextRange(location: start, end: end) else { continue }
-                layout.enumerateTextSegments(in: range, type: .standard) { _, row, _, _ in
-                    let row = row.offsetBy(dx: origin.x, dy: origin.y)
-                    if row.width > 0, row.maxY > visible.minY, row.minY < visible.maxY { rows.append(row) }
-                    return row.minY < visible.maxY
+        if let mark = errorMark, let text = textView.textStorage?.mutableString, mark.place.upperBound <= text.length {
+            let marked = errorLines(of: mark).statement, word = CharacterSet.whitespacesAndNewlines.inverted
+            signs = lines.filter { marked.contains($0.number) }.map {
+                let y = gutter.convert(NSPoint(x: 0, y: $0.minY), from: textView).y
+                return NSRect(x: 0, y: y, width: EditorGutterView.markWidth, height: $0.height)
+            }
+            let visible = textView.visibleRect
+            forEachVisibleFragment { fragment, frame, location in
+                for row in fragment.textLineFragments {
+                    let bounds = row.typographicBounds.offsetBy(dx: frame.minX, dy: frame.minY)
+                    guard bounds.maxY > visible.minY, bounds.minY < visible.maxY else { continue }
+                    let inRow = NSRange(location: location + row.characterRange.location, length: row.characterRange.length)
+                    let part = NSIntersectionRange(inRow, mark.place)
+                    let first = text.rangeOfCharacter(from: word, range: part)
+                    guard first.length > 0 else { continue }
+                    let end = text.rangeOfCharacter(from: word, options: .backwards, range: part).upperBound
+                    let left = row.locationForCharacter(at: first.location - location).x
+                    let right = end == inRow.upperBound ? bounds.width : row.locationForCharacter(at: end - location).x
+                    rows.append(NSRect(x: bounds.minX + min(left, right), y: bounds.minY, width: abs(right - left), height: bounds.height))
                 }
             }
         }

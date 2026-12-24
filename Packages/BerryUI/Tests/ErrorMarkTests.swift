@@ -144,8 +144,8 @@ extension FailedStatementTests {
     ])
     func theMarkFollowsItsStatementOrGoes(old: String, new: String, isKept: Bool) throws {
         let text = Self.script, statement = "SELECT nmae FROM t", other = text.replacingOccurrences(of: old, with: new)
-        let source = try #require(try StatementSplitter.split(text, driver: .sqlite).first { $0.sql.contains("nmae") })
-        let mark = try #require(ErrorMark(source, place: (text as NSString).range(of: "nmae"), in: text, driver: .sqlite))
+        let all = try StatementSplitter.split(text, driver: .sqlite), source = try #require(all.first { $0.sql.contains("nmae") })
+        let mark = try #require(ErrorMark(source, place: (text as NSString).range(of: "nmae"), among: all, in: text, driver: .sqlite))
         #expect((text as NSString).substring(with: mark.statement) == statement)
         let moved = mark.moved(from: text, to: other)
         #expect((moved != nil) == isKept)
@@ -156,12 +156,27 @@ extension FailedStatementTests {
         #expect(moved.moved(from: other, to: text).map { [$0.statement, $0.place] } == [mark.statement, mark.place])
     }
 
+    /// Between copies of it, the mark stays with the one that failed.
+    @Test(arguments: [
+        ("SELECT 1", "SELECT 10", 1), ("SELECT 1;", "", -9), ("SELECT 2", "SELECT 20", 0), ("SELECT 2;", "", 0),
+        ("SELECT 1;SELECT nmae", "SELECT 1;SELECT name", 0), ("SELECT nmae;SELECT 2", "SELECT nmae, 5;SELECT 2", 0),
+        // As long as the copies.
+        ("SELECT 1;", "SELECT 1;SELECT nmae;", 12), ("SELECT 2;", "SELECT 2;SELECT nmae;", 0),
+    ])
+    func theMarkStaysWithItsCopy(old: String, new: String, change: Int) throws {
+        let text = "SELECT 1;SELECT nmae;SELECT nmae;SELECT nmae;SELECT 2;"
+        let all = try StatementSplitter.split(text, driver: .sqlite)
+        let mark = try #require(ErrorMark(all[2], place: nil, among: all, in: text, driver: .sqlite))
+        let moved = mark.moved(from: text, to: text.replacingOccurrences(of: old, with: new))
+        #expect(moved?.statement == NSRange(location: 21 + change, length: 11))
+    }
+
     /// Text at the start or the end has no other statement to belong to.
     @Test(arguments: [("x", ""), ("", " x"), ("-- x\n", "")])
     func theOnlyStatementTakesWhatIsTypedBesideIt(before: String, after: String) throws {
         let text = "SELECT nmae"
         let source = try #require(try StatementSplitter.split(text, driver: .sqlite).first)
-        let mark = try #require(ErrorMark(source, place: nil, in: text, driver: .sqlite))
+        let mark = try #require(ErrorMark(source, place: nil, among: [source], in: text, driver: .sqlite))
         #expect(mark.moved(from: text, to: before + text + after) == nil)
         let lower = mark.moved(from: text, to: "\n" + text)?.moved(from: "\n" + text, to: "\n" + text + "\n")
         #expect(lower?.statement == NSRange(location: 1, length: 11))
@@ -173,7 +188,8 @@ extension FailedStatementTests {
         let host = EditorHost(text, width: width)
         let range = (text as NSString).range(of: statement)
         var mark = try #require(ErrorMark(
-            StatementSplitter.Statement(sql: statement, range: range), place: (text as NSString).range(of: place), in: text, driver: .sqlite
+            StatementSplitter.Statement(sql: statement, range: range), place: (text as NSString).range(of: place), among: [], in: text,
+            driver: .sqlite
         ))
         mark.message = "no such column"
         host.editor.errorMark = mark
@@ -197,6 +213,14 @@ extension FailedStatementTests {
         #expect(host.editor.gutter.error == .init(statement: 2...3, place: 2))
         host.editor.errorMark = nil
         #expect(host.textView.errorLines.isEmpty && host.editor.gutter.error == nil)
+    }
+
+    /// A word that is longer than a row has a line up to the end of each.
+    @Test func aLongWordIsUnderlinedToTheEndOfItsRow() throws {
+        let word = String(repeating: "ừ😀", count: 60), host = try host("SELECT \(word)", statement: "SELECT \(word)", place: word)
+        let lines = host.textView.errorLines, row = try #require(lines.dropFirst().first)
+        #expect(lines.count > 2)
+        #expect(row.minX == host.textView.textContainerOrigin.x + 5 && row.width > 400, "\(lines)")
     }
 
     /// Every row of a wrapped line has its own, and spaces have none.
@@ -235,7 +259,7 @@ extension FailedStatementTests {
             edits, selector: #selector(Edits.count(_:)), name: NSTextStorage.didProcessEditingNotification, object: host.textView.textStorage
         )
         let source = StatementSplitter.Statement(sql: "SELECT nmae", range: NSRange(location: 0, length: 11))
-        host.editor.errorMark = ErrorMark(source, place: nil, in: host.text, driver: .sqlite)
+        host.editor.errorMark = ErrorMark(source, place: nil, among: [], in: host.text, driver: .sqlite)
         host.layOut()
         #expect(!host.textView.errorLines.isEmpty && edits.count == 0)
         host.textView.selectAll(nil)
