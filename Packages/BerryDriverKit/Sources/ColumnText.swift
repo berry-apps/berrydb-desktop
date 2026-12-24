@@ -50,6 +50,19 @@ public struct ColumnText: Sendable {
         }
     }
 
+    /// Whether a column of the catalog's `catalogType` holds characters, so
+    /// that an empty text is a value of its own in it. A column of SQLite
+    /// without a type takes any value.
+    public static func holdsCharacters(_ catalogType: String) -> Bool {
+        switch ReadValueExactness.typeName(catalogType).split(separator: " ").first ?? "" {
+        case "char", "character", "bpchar", "varchar", "nchar", "nvarchar", "text", "tinytext", "mediumtext", "longtext",
+             "ntext", "citext", "clob", "string", "":
+            true
+        default:
+            false
+        }
+    }
+
     /// Whether the catalog's `catalogType` is `bit` or `bit varying`.
     static func isBit(_ catalogType: String?) -> Bool {
         guard let catalogType else { return false }

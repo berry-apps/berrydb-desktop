@@ -214,7 +214,7 @@ struct CSVImporterTests {
 
         _ = try? await CSVImporter.importRows(
             [CSVParser.Record(line: 2, fields: ["4"])], into: TableRef(name: "people"),
-            mapping: [.init(csvIndex: 0, tableColumn: "id")], treatEmptyAsNull: true, batchSize: 2, on: session,
+            mapping: [.init(csvIndex: 0, tableColumn: "id")], batchSize: 2, on: session,
             authorization: authorization
         )
 

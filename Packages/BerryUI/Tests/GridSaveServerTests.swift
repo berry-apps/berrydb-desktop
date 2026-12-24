@@ -425,10 +425,11 @@ extension GridOnServer {
     }
 
     /// What the CSV export writes is what an import puts back, down to the
-    /// apostrophe the export adds against formulas.
+    /// apostrophe the export adds against formulas, and an empty text next to
+    /// a NULL.
     func anExportedTableIsImportedUnchanged(bits: (type: String, stored: String)) async throws {
         let columns = "note VARCHAR(50) NULL, amount DECIMAL(20,4) NULL, bits \(bits.type) NULL"
-        let notes = ["+84 90 123", "-5 C", "@an", "'=1+1", "it's", "a\r\nb", "a\rb", "say \"hi\", ok", "00123", "1e5", " x"]
+        let notes = ["+84 90 123", "-5 C", "@an", "'=1+1", "it's", "a\r\nb", "a\rb", "say \"hi\", ok", "00123", "1e5", " x", ""]
         try await withTable("_e", columns) { source in
             try await withTable("_i", columns) { target in
                 try await behindTheGrid("INSERT INTO \(source) (id) VALUES (0)")
@@ -442,16 +443,14 @@ extension GridOnServer {
                     stream: session.connection.execute("SELECT * FROM \(source)"), to: file, format: .csv()
                 )
                 let grid = try await open(target)
-                let model = ImportCSVModel()
+                let model = ImportCSVModel(driver: session.config.driver)
                 model.open(file)
                 await model.reading?.value
+                await model.choose(grid.object) { _ in await tableColumns(of: grid.object) }
                 #expect(model.canImport)
+                #expect(model.notes() == [])
                 let result = try await CSVImporter.import(
-                    records: await model.rowsToImport().value, into: grid.object.ref,
-                    mapping: model.sourceColumns.enumerated().map {
-                        .init(csvIndex: $0.offset, tableColumn: $0.element, catalogType: grid.staging.changeSet?.catalogType(of: $0.element))
-                    },
-                    on: session
+                    records: try #require(model.rows), into: grid.object.ref, mapping: model.mapping, on: session
                 )
                 #expect(result == CSVImporter.Result(insertedRows: notes.count + 1, failure: nil))
                 let stored = try await behindTheGrid("SELECT note FROM \(target) WHERE id > 0 ORDER BY id")
@@ -462,6 +461,71 @@ extension GridOnServer {
                 #expect(same.count == notes.count)
                 #expect(try await behindTheGrid("SELECT id FROM \(target) WHERE note IS NULL AND amount IS NULL AND bits IS NULL").count == 1)
             }
+        }
+    }
+
+    private func tableColumns(of table: SchemaObject) async -> [ColumnInfo] {
+        (try? await SchemaCatalog(session: session).tableDetail(table.ref))?.columns ?? []
+    }
+
+    /// The letters are those of the file whatever its encoding, also the ones
+    /// that Windows-1252 has where Latin 1 has none.
+    func aFileOfAnyEncodingIsImported() async throws {
+        let text = "José € “Zoë” Š™"
+        let encodings: [(String.Encoding, mark: String, chosen: CSVFile.Encoding)] = [
+            (.utf8, "", .utf8), (.utf8, "\u{FEFF}", .utf8), (.utf16LittleEndian, "\u{FEFF}", .utf8),
+            (.utf16BigEndian, "\u{FEFF}", .utf8), (.windowsCP1252, "", .windows1252),
+        ]
+        try await withTable("_f", "note VARCHAR(50) NULL") { table in
+            let grid = try await open(table)
+            for (index, (encoding, mark, chosen)) in encodings.enumerated() {
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(table)-\(index).csv")
+                defer { try? FileManager.default.removeItem(at: file) }
+                let data = try #require("\(mark)Id;Note\r\n\(index);\(text)\r\n".data(using: encoding))
+                try data.write(to: file)
+                let model = ImportCSVModel(driver: session.config.driver)
+                model.open(file)
+                model.choose(encoding: chosen)
+                await model.reading?.value
+                await model.choose(grid.object) { _ in await tableColumns(of: grid.object) }
+                #expect(model.previewRows == [["\(index)", text]])
+                let result = try await CSVImporter.import(
+                    records: try #require(model.rows), into: grid.object.ref, mapping: model.mapping, on: session
+                )
+                #expect(result.failure == nil)
+            }
+            #expect(try await behindTheGrid("SELECT note FROM \(table) ORDER BY id") == encodings.map { _ in [.text(text)] })
+        }
+    }
+
+    /// `reader` may read the table and not add to it.
+    func anImportWithoutPermissionSaysWhatTheServerSays(as reader: String, setUp: [String], cleanUp: [String]) async throws {
+        try await withTable("_p", "note VARCHAR(50) NULL") { table in
+            func filled(_ sql: String) -> String {
+                sql.replacingOccurrences(of: "{table}", with: table).replacingOccurrences(of: "{user}", with: reader)
+            }
+            let manager = ConnectionManager()
+            var failure: (any Error)?
+            do {
+                for sql in setUp { try await behindTheGrid(filled(sql)) }
+                let config = session.config
+                let session = try await manager.open(ConnectionConfig(
+                    driver: config.driver, name: reader, host: config.host, port: config.port,
+                    username: reader, password: config.password, database: config.database
+                ))
+                let result = try await CSVImporter.import(
+                    records: [CSVParser.Record(line: 2, fields: ["1", "x"])], into: TableRef(name: table),
+                    mapping: [.init(csvIndex: 0, tableColumn: "id"), .init(csvIndex: 1, tableColumn: "note")], on: session
+                )
+                #expect(result.insertedRows == 0)
+                #expect(result.failure?.message.contains("denied") == true, "\(result.failure?.message ?? "")")
+                await manager.close(session.id)
+                #expect(try await behindTheGrid("SELECT id FROM \(table)").isEmpty)
+            } catch {
+                failure = error
+            }
+            for sql in cleanUp { _ = try? await behindTheGrid(filled(sql)) }
+            if let failure { throw failure }
         }
     }
 
@@ -611,6 +675,24 @@ struct GridSavePostgresTests {
     }
 
     @Test(arguments: TestServer.postgresFamily)
+    func aFileOfAnyEncodingIsImported(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aFileOfAnyEncodingIsImported() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func anImportWithoutPermissionSaysWhatTheServerSays(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.anImportWithoutPermissionSaysWhatTheServerSays(
+                as: "berry_reader_\(UUID().uuidString.prefix(8).lowercased())",
+                setUp: [
+                    "CREATE ROLE {user} LOGIN PASSWORD '\(server.password)'", "GRANT SELECT ON {table} TO {user}",
+                ],
+                cleanUp: ["DROP OWNED BY {user}", "DROP ROLE {user}"]
+            )
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
     func anExportedTableIsImportedUnchanged(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) {
             try await $0.anExportedTableIsImportedUnchanged(bits: ("BIT(4)", "B'0101'"))
@@ -717,6 +799,24 @@ struct GridSaveMySQLTests {
         try await GridOnServer.with(spelling, server) {
             try await $0.bitsKeepTheirValue(
                 type: "BIT(12)", stored: "5", values: [("6", "6"), ("53", "53"), ("0", "0"), ("300", "300"), ("0x0105", "261")], refused: ["x", "true"]
+            )
+        }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aFileOfAnyEncodingIsImported(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aFileOfAnyEncodingIsImported() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func anImportWithoutPermissionSaysWhatTheServerSays(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.anImportWithoutPermissionSaysWhatTheServerSays(
+                as: "berry_reader_\(UUID().uuidString.prefix(8).lowercased())",
+                setUp: [
+                    "CREATE USER '{user}'@'%' IDENTIFIED BY '\(server.password)'", "GRANT SELECT ON {table} TO '{user}'@'%'",
+                ],
+                cleanUp: ["DROP USER '{user}'@'%'"]
             )
         }
     }
@@ -833,6 +933,25 @@ struct GridSaveSQLServerTests {
         try await GridOnServer.with(spelling, server) {
             try await $0.bitsKeepTheirValue(
                 type: "BIT", stored: "1", values: [("1", "1"), ("0", "0"), ("true", "1"), ("5", "1")], refused: ["x"]
+            )
+        }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aFileOfAnyEncodingIsImported(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) { try await $0.aFileOfAnyEncodingIsImported() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func anImportWithoutPermissionSaysWhatTheServerSays(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.anImportWithoutPermissionSaysWhatTheServerSays(
+                as: "berry_reader_\(UUID().uuidString.prefix(8).lowercased())",
+                setUp: [
+                    "CREATE LOGIN {user} WITH PASSWORD = '\(server.password)'", "CREATE USER {user} FOR LOGIN {user}",
+                    "GRANT SELECT ON {table} TO {user}",
+                ],
+                cleanUp: ["DROP USER {user}", "DROP LOGIN {user}"]
             )
         }
     }

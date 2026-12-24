@@ -61,6 +61,8 @@ struct UnsavedWork {
         /// Typed in a cell that has not been left yet.
         case cellText
         case openTransaction
+        /// An import that is still running, of the file with this name.
+        case runningImport(of: String)
     }
 
     enum Answer: Sendable {
@@ -129,6 +131,11 @@ extension WorkspaceViewModel {
             return draft.hasEdits ? [.tableDesign(of: draft.original.name)] : []
         case .tool(.newTable):
             return newTableDraft?.hasEdits == true ? [.newTable] : []
+        case .tool(.importCSV):
+            // One without the user's transaction outlives the window.
+            if case .closingWindow = step { return [] }
+            guard let csvImport, csvImport.isRunning, let url = csvImport.url else { return [] }
+            return [.runningImport(of: url.lastPathComponent)]
         case .collection(let state):
             return state.isEditingDocument ? [.document(in: tab.title)] : []
         case .mongoShell(let state):
@@ -403,6 +410,8 @@ enum UnsavedWorkAlert {
             String(localized: "Text being typed in a cell", bundle: bundle)
         case .openTransaction:
             String(localized: "Open transaction, to be rolled back", bundle: bundle)
+        case .runningImport(let file):
+            String(localized: "Import of “\(file)”, still running", bundle: bundle)
         }
     }
 }

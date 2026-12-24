@@ -2688,18 +2688,16 @@ public struct WorkspaceView: View {
                 .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
             }
         case .importCSV:
-            ImportCSVSheet(
-                tables: viewModel.importableTables(),
-                loadColumns: { object in await viewModel.columnDetails(of: object) },
-                onImport: { records, file, table, mapping, batchSize in
-                    await viewModel.runImport(
-                        records: records, from: CSVImporter.SourceFile(url: file), into: table, mapping: mapping,
-                        batchSize: batchSize
-                    )
-                },
-                onClose: close
-            )
-            .openTransactionBanner(viewModel.transaction, session: viewModel.session)
+            if let model = viewModel.csvImport {
+                ImportCSVSheet(
+                    model: model,
+                    tables: viewModel.importableTables(),
+                    loadColumns: { object in await viewModel.columnDetails(of: object) },
+                    onImport: { viewModel.startCSVImport() },
+                    onClose: close
+                )
+                .openTransactionBanner(viewModel.transaction, session: viewModel.session)
+            }
         case .processes:
             ProcessListView(
                 load: { try await viewModel.serverActivity() },

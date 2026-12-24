@@ -15,6 +15,9 @@ import Foundation
 /// One approval covers every statement of an import, the replay included,
 /// and none of them reaches the query history: they hold the file's rows, and
 /// the assistant can read the history.
+///
+/// The rows are taken from their source as they are sent, so that a file of
+/// any size takes the memory of one batch.
 public enum CSVImporter {
     public struct ColumnMapping: Sendable, Equatable {
         public let csvIndex: Int
@@ -22,10 +25,45 @@ public enum CSVImporter {
         /// The type the catalog names for the column, by which `ColumnText`
         /// reads a field; with nil every field is sent as text.
         public let catalogType: String?
-        public init(csvIndex: Int, tableColumn: String, catalogType: String? = nil) {
+        public let emptyFields: EmptyFieldValue
+        public init(
+            csvIndex: Int, tableColumn: String, catalogType: String? = nil, emptyFields: EmptyFieldValue = .null
+        ) {
             self.csvIndex = csvIndex
             self.tableColumn = tableColumn
             self.catalogType = catalogType
+            self.emptyFields = emptyFields
+        }
+
+        /// The text of the field that goes into the column, nil for NULL. A
+        /// record that ends before the field has an empty one.
+        public func text(in record: CSVParser.Record, nullMarker: String?) -> String? {
+            let field = csvIndex < record.fields.count ? record.fields[csvIndex] : ""
+            guard field.isEmpty else { return field == nullMarker ? nil : field }
+            return switch emptyFields {
+            case .null: nil
+            case .text: field
+            case .asWritten: record.isQuotedEmpty(csvIndex) ? field : nil
+            }
+        }
+    }
+
+    /// What an empty field of a column is stored as.
+    public enum EmptyFieldValue: Sendable, CaseIterable {
+        case null
+        case text
+        /// `""` as an empty text and nothing as NULL. An export of this app
+        /// writes them so, and PostgreSQL's `COPY` reads them so
+        /// (https://www.postgresql.org/docs/current/sql-copy.html).
+        case asWritten
+
+        /// The one that fits `column` when the file has `fields` there. Only
+        /// a column of characters has an empty text, and one without NULL
+        /// takes nothing else.
+        public static func fitting(_ column: ColumnInfo, for fields: CSVFile.EmptyFields) -> EmptyFieldValue {
+            guard ColumnText.holdsCharacters(column.declaredType) else { return .null }
+            guard column.isNullable else { return .text }
+            return fields.contains(.quoted) ? .asWritten : .null
         }
     }
 
@@ -59,17 +97,32 @@ public enum CSVImporter {
 
     public struct Failure: Sendable, Equatable {
         /// The line the failed row starts on, or the first line of the batch
-        /// that failed when the row is not known.
-        public let line: Int
+        /// that failed when the row is not known. Nil when no row had been
+        /// sent that is not accounted for.
+        public let line: Int?
         /// The line the last row of that batch starts on; equal to `line`
         /// when the row is known.
-        public let lastLine: Int
+        public let lastLine: Int?
         public let message: String
+        public let cause: Cause
 
-        public init(line: Int, lastLine: Int? = nil, message: String) {
+        public enum Cause: Sendable {
+            /// The rows between the lines are not in the table.
+            case failed
+            /// The import was stopped on an engine without transactions. The
+            /// server did not confirm the rows between the lines.
+            case stopped
+            /// No answer came, as after a lost connection, so the rows
+            /// between the lines can be in the table. Without lines it was
+            /// the answer to the COMMIT.
+            case unanswered
+        }
+
+        public init(line: Int?, lastLine: Int? = nil, message: String, cause: Cause = .failed) {
             self.line = line
             self.lastLine = lastLine ?? line
             self.message = message
+            self.cause = cause
         }
     }
 
@@ -87,23 +140,47 @@ public enum CSVImporter {
     /// blame.
     public static let batchByteLimit = 4 * 1024 * 1024
 
-    /// The records from `start` that go into one `INSERT`: at most `size`, and
-    /// no more text than `byteLimit`, except for a single longer record.
-    private static func batch(
-        of records: [CSVParser.Record], from start: Int, size: Int, byteLimit: Int, mapping: [ColumnMapping]
-    ) -> ArraySlice<CSVParser.Record> {
-        var end = start
-        var bytes = 0
-        while end < records.count, end - start < size {
-            let fields = records[end].fields
-            for column in mapping where column.csvIndex < fields.count {
-                bytes += fields[column.csvIndex].utf8.count
-            }
-            if bytes > byteLimit, end > start { break }
-            end += 1
+    /// Takes the rows of an import from their source, a batch at a time.
+    private struct Batches {
+        let next: () throws -> CSVParser.Record?
+        let size: Int
+        let byteLimit: Int
+        let mapping: [ColumnMapping]
+        /// Read already, and too long for the batch before it.
+        private var held: CSVParser.Record?
+
+        init(_ rows: some CSVRowSource, size: Int, byteLimit: Int, mapping: [ColumnMapping]) throws {
+            next = try rows.makeReader()
+            self.size = size
+            self.byteLimit = byteLimit
+            self.mapping = mapping
         }
-        return records[start..<end]
+
+        /// The records that go into one `INSERT`: at most `size`, and no more
+        /// text than `byteLimit`, except for a single longer record. Empty
+        /// once there are none left.
+        mutating func batch() throws -> [CSVParser.Record] {
+            var batch: [CSVParser.Record] = []
+            var bytes = 0
+            while batch.count < size, let record = try held ?? next() {
+                held = nil
+                for column in mapping where column.csvIndex < record.fields.count {
+                    bytes += record.fields[column.csvIndex].utf8.count
+                }
+                if bytes > byteLimit, !batch.isEmpty {
+                    held = record
+                    break
+                }
+                batch.append(record)
+            }
+            return batch
+        }
     }
+
+    /// The most rows one `INSERT` brings unless the person chooses otherwise.
+    /// DynamoDB takes one item per statement
+    /// (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.insert.html).
+    public static func batchSize(on driver: DriverID?) -> Int { driver == .dynamodb ? 1 : 100 }
 
     /// One multi-row `INSERT` for `batch`, every field written by
     /// the dialect, so it takes the dialect's escaping.
@@ -111,7 +188,7 @@ public enum CSVImporter {
         _ batch: some Collection<CSVParser.Record>,
         into table: TableRef,
         mapping: [ColumnMapping],
-        treatEmptyAsNull: Bool,
+        nullMarker: String? = nil,
         dialect: any SQLDialect
     ) -> String {
         let columns = mapping.map { dialect.quoteIdentifier($0.tableColumn) }.joined(separator: ", ")
@@ -119,9 +196,7 @@ public enum CSVImporter {
         let literals = mapping.map { dialect.literalWriter(to: $0.catalogType) }
         let tuples = batch.map { record in
             let values = mapping.indices.map { index in
-                let csvIndex = mapping[index].csvIndex
-                let value = csvIndex < record.fields.count ? record.fields[csvIndex] : ""
-                if value.isEmpty, treatEmptyAsNull { return literals[index](.null) }
+                guard let value = mapping[index].text(in: record, nullMarker: nullMarker) else { return literals[index](.null) }
                 // `import` refused the file if this is nil for any field.
                 return literals[index](types[index].imported(value) ?? .text(value))
             }
@@ -131,33 +206,39 @@ public enum CSVImporter {
             + tuples.joined(separator: ",\n  ")
     }
 
-    /// Imports data records (header already stripped by the caller). Rows the
-    /// server refuses are in the result. An error that no line caused, such
-    /// as a refused COMMIT, is thrown, and so is a cancelled import that left
-    /// nothing behind.
+    /// Imports data rows (without a header). Rows the server refuses are in
+    /// the result. An error that no line caused, such as a refused COMMIT, is
+    /// thrown, and so is a cancelled import that left nothing behind.
     ///
     /// Asks through `presenter` once, before anything is written, when the
     /// session's policy asks for it, and throws `DriverError.cancelled` when
     /// refused. `file` is what that question names; without one it names the
     /// table. Throws `IncompleteBinaryValue` before it asks. A batch ends at
-    /// `batchSize` rows or `batchByteLimit`, whichever comes first.
+    /// `batchSize` rows or `batchByteLimit`, whichever comes first, and
+    /// `onProgress` gets the rows sent so far after each one. A field that is
+    /// `nullMarker` is NULL.
     public static func `import`(
-        records: [CSVParser.Record],
+        records: some CSVRowSource,
         into table: TableRef,
         mapping: [ColumnMapping],
-        treatEmptyAsNull: Bool = true,
-        batchSize: Int = 100,
+        nullMarker: String? = nil,
+        batchSize: Int? = nil,
         batchByteLimit: Int = CSVImporter.batchByteLimit,
         from file: SourceFile? = nil,
         on session: Session,
-        presenter: (any WritePrompter)? = QueryService.writePrompter
+        presenter: (any WritePrompter)? = QueryService.writePrompter,
+        onProgress: @Sendable (Int) -> Void = { _ in }
     ) async throws -> Result {
-        guard !records.isEmpty, !mapping.isEmpty else {
+        guard records.count > 0, !mapping.isEmpty else {
             return Result(insertedRows: 0, failure: nil)
         }
-        for column in mapping where BinaryText.isBinary(column.catalogType) {
-            for record in records where column.csvIndex < record.fields.count {
-                guard BinaryText.read(record.fields[column.csvIndex]) != .incomplete else {
+        let binaryColumns = mapping.filter { BinaryText.isBinary($0.catalogType) }
+        if !binaryColumns.isEmpty {
+            let next = try records.makeReader()
+            while let record = try next() {
+                try Task.checkCancellation()
+                for column in binaryColumns {
+                    guard let text = column.text(in: record, nullMarker: nullMarker), BinaryText.read(text) == .incomplete else { continue }
                     throw IncompleteBinaryValue(line: record.line, column: column.tableColumn)
                 }
             }
@@ -166,60 +247,87 @@ public enum CSVImporter {
             from: file, rowCount: records.count, into: table, on: session, presenter: presenter
         ) else { throw DriverError.cancelled }
         return try await importRows(
-            records, into: table, mapping: mapping, treatEmptyAsNull: treatEmptyAsNull, batchSize: batchSize,
-            batchByteLimit: batchByteLimit, on: session, authorization: authorization
+            records, into: table, mapping: mapping, nullMarker: nullMarker,
+            batchSize: batchSize ?? Self.batchSize(on: session.config.driver),
+            batchByteLimit: batchByteLimit, on: session, authorization: authorization, onProgress: onProgress
         )
     }
 
     /// Imports `records` under `authorization`, which ends with the import.
     static func importRows(
-        _ records: [CSVParser.Record],
+        _ records: some CSVRowSource,
         into table: TableRef,
         mapping: [ColumnMapping],
-        treatEmptyAsNull: Bool,
+        nullMarker: String? = nil,
         batchSize: Int,
         batchByteLimit: Int = CSVImporter.batchByteLimit,
         on session: Session,
-        authorization: WriteAuthorization
+        authorization: WriteAuthorization,
+        onProgress: @Sendable (Int) -> Void = { _ in }
     ) async throws -> Result {
         defer { authorization.finish() }
         let session = session.requiring(database: table.catalog)
 
-        @Sendable func insertSQL(_ batch: ArraySlice<CSVParser.Record>) -> String {
-            Self.insertSQL(
-                batch, into: table, mapping: mapping, treatEmptyAsNull: treatEmptyAsNull, dialect: session.dialect
-            )
+        @Sendable func insertSQL(_ batch: [CSVParser.Record]) -> String {
+            Self.insertSQL(batch, into: table, mapping: mapping, nullMarker: nullMarker, dialect: session.dialect)
         }
 
-        let size = max(1, batchSize)
         let options = TransactionScope.Options(recordHistory: false, authorization: authorization, work: .csvImport)
-        let outcome = try await TransactionScope.run(on: session, options: options) { runner -> (FailedBatch?, TransactionScope.End) in
-            var index = 0
-            while index < records.count {
-                let batch = Self.batch(of: records, from: index, size: size, byteLimit: batchByteLimit, mapping: mapping)
+        var inserted = 0
+        // Sent, and not known to be in the table.
+        var sent: [CSVParser.Record] = []
+        let outcome: TransactionScope.Outcome<FailedBatch?>
+        do {
+            outcome = try await TransactionScope.run(on: session, options: options) { runner -> (FailedBatch?, TransactionScope.End) in
                 do {
-                    try await runner.run(insertSQL(batch))
+                    var batches = try Batches(records, size: max(1, batchSize), byteLimit: batchByteLimit, mapping: mapping)
+                    while true {
+                        try Task.checkCancellation()
+                        let batch = try batches.batch()
+                        if batch.isEmpty { break }
+                        sent = batch
+                        try await runner.run(insertSQL(batch))
+                        // Cancelled, a statement can end without an error and
+                        // without an answer.
+                        try Task.checkCancellation()
+                        sent = []
+                        inserted += batch.count
+                        onProgress(inserted)
+                    }
+                    // The file was cut off or grew while it was read.
+                    guard inserted == records.count else { throw CSVFile.Changed() }
+                    return (nil, .commit)
                 } catch {
-                    return (FailedBatch(records: batch, error: error), .rollback)
+                    return (FailedBatch(records: sent, error: error), .rollback)
                 }
-                index += batch.count
             }
-            return (nil, .commit)
+        } catch where error.isCancellation && !session.supportsTransactions && inserted == records.count {
+            // Stopped after the last row.
+            return Result(insertedRows: inserted, failure: nil)
+        } catch where !error.isCancellation && Failure.isUnanswered(error, on: session) && inserted == records.count {
+            return Result(
+                insertedRows: 0, failure: Failure(line: nil, message: error.localizedDescription, cause: .unanswered)
+            )
         }
-        guard let failed = outcome.value else { return Result(insertedRows: records.count, failure: nil) }
-        guard outcome.isAtomic else {
-            return Result(insertedRows: failed.records.startIndex, failure: Failure(failed.records, failed.error))
+        guard let failed = outcome.value else { return Result(insertedRows: inserted, failure: nil) }
+        let failure = Failure(failed, on: session)
+        guard outcome.isAtomic else { return Result(insertedRows: inserted, failure: failure) }
+        // A replay finds the line the server refuses; no line caused these.
+        // A lost connection has undone the transaction.
+        if failure.cause == .unanswered {
+            return Result(insertedRows: 0, failure: Failure(line: failure.line, lastLine: failure.lastLine, message: failure.message))
         }
-        // A replay finds the line the server refuses; no line caused this.
+        if failed.records.isEmpty || failed.error.isCancellation { throw failed.error }
         if case .databaseChanged? = failed.error as? DriverError { throw failed.error }
-        if failed.error.isCancellation { throw failed.error }
-        let failure = try await pinpoint(failed, insertSQL: insertSQL, on: session, options: options)
-        return Result(insertedRows: 0, failure: failure)
+        let line = try await pinpoint(failed, insertSQL: insertSQL, on: session, options: options)
+        // No single row fails when only the batch trips a constraint; the
+        // batch's own error and lines then say what is known.
+        return Result(insertedRows: 0, failure: line ?? failure)
     }
 
     /// The batch an import stopped at, and why.
-    private struct FailedBatch: Sendable {
-        let records: ArraySlice<CSVParser.Record>
+    fileprivate struct FailedBatch: Sendable {
+        let records: [CSVParser.Record]
         let error: any Error
     }
 
@@ -228,12 +336,11 @@ public enum CSVImporter {
     /// Throws only `OpenTransactionLost`, since the replay can then have cost
     /// the user more than the import.
     private static func pinpoint(
-        _ batch: FailedBatch, insertSQL: @Sendable (ArraySlice<CSVParser.Record>) -> String, on session: Session,
+        _ batch: FailedBatch, insertSQL: @Sendable ([CSVParser.Record]) -> String, on session: Session,
         options: TransactionScope.Options
-    ) async throws -> Failure {
-        var found: Failure?
+    ) async throws -> Failure? {
         do {
-            found = try await TransactionScope.run(on: session, options: options) { runner -> (Failure?, TransactionScope.End) in
+            return try await TransactionScope.run(on: session, options: options) { runner -> (Failure?, TransactionScope.End) in
                 for record in batch.records {
                     do {
                         try await runner.run(insertSQL([record]))
@@ -246,19 +353,36 @@ public enum CSVImporter {
         } catch let lost as OpenTransactionLost {
             throw lost
         } catch {
-            found = nil
+            return nil
         }
-        // No single row fails when only the batch trips a constraint; the
-        // batch's own error and lines then say what is known.
-        return found ?? Failure(batch.records, batch.error)
     }
 }
 
 extension CSVImporter.Failure {
-    /// The failure of `records` as a whole.
-    fileprivate init(_ records: ArraySlice<CSVParser.Record>, _ error: any Error) {
+    /// The failure of `batch` as a whole.
+    fileprivate init(_ batch: CSVImporter.FailedBatch, on session: Session) {
         self.init(
-            line: records.first?.line ?? 0, lastLine: records.last?.line, message: error.localizedDescription
+            line: batch.records.first?.line, lastLine: batch.records.last?.line,
+            message: batch.error.localizedDescription,
+            cause: batch.error.isCancellation ? .stopped : Self.isUnanswered(batch.error, on: session) ? .unanswered : .failed
         )
+    }
+
+    fileprivate static func isUnanswered(_ error: any Error, on session: Session) -> Bool {
+        session.mayHaveApplied(error) || error.isLostConnection
+    }
+}
+
+/// The rows of an import, taken one after another.
+public protocol CSVRowSource: Sendable {
+    var count: Int { get }
+    /// Reads from the first row on. The function returns nil behind the last.
+    func makeReader() throws -> () throws -> CSVParser.Record?
+}
+
+extension Array: CSVRowSource where Element == CSVParser.Record {
+    public func makeReader() -> () throws -> CSVParser.Record? {
+        var rows = makeIterator()
+        return { rows.next() }
     }
 }

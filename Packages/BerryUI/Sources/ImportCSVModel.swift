@@ -1,4 +1,5 @@
 import BerryCore
+import BerryDriverKit
 import Foundation
 import Observation
 
@@ -15,11 +16,17 @@ public struct ImportOutcome: Equatable, Sendable {
     public let kind: Kind
 }
 
-/// The file an import takes its rows from: read again when its delimiter or
-/// encoding is chosen, and what is said about it before anything is written.
+/// An import as the tab sets it up and runs it: the file, read again when its
+/// delimiter or encoding is chosen, the table columns its columns go into, and
+/// what is said about both before anything is written. The workspace keeps it,
+/// since a view goes away when another tab comes to the front.
 @MainActor
 @Observable
 final class ImportCSVModel {
+    let driver: DriverID?
+
+    init(driver: DriverID?) { self.driver = driver }
+
     private(set) var url: URL?
     /// The last file that could be read. While `isReading`, still the one
     /// before it.
@@ -28,9 +35,9 @@ final class ImportCSVModel {
     private(set) var isReading = false
     private(set) var delimiter: Character = CSVFile.delimiters[0]
     private(set) var encoding = CSVFile.Encoding.utf8
-    /// The file is not UTF-8, so its encoding is for the person to choose.
-    private(set) var asksForEncoding = false
-    var hasHeader = true
+    var hasHeader = true {
+        didSet { matchColumns() }
+    }
     /// The apostrophes an export put in front of formula characters are left
     /// out, so that an exported table is imported as it was. Nothing in the
     /// file says who wrote them, so the tab offers it whenever there are such
@@ -41,25 +48,35 @@ final class ImportCSVModel {
         set { chosenRemoval = newValue }
     }
     /// Kept when the same file is read again with another delimiter or
-    /// encoding.
+    /// encoding, as `chosenMarker` is.
     private var chosenRemoval: Bool?
+
+    /// A field with this text is NULL. Empty for none.
+    var nullMarker: String {
+        get { chosenMarker ?? (file?.holdsNullMarker == true ? CSVFile.usualNullMarker : "") }
+        set { chosenMarker = newValue }
+    }
+    private var chosenMarker: String?
+    /// Nil for the one that fits the engine.
+    var batchSize: Int?
 
     /// The reading in progress or the last one, for tests to wait for.
     @ObservationIgnored private(set) var reading: Task<Void, Never>?
-    @ObservationIgnored private var readings = 0
 
     enum Failure: Equatable, Sendable {
-        /// `line` is the first that is not UTF-8.
+        /// `line` is the first that cannot be read.
         case notUTF8(line: Int)
-        case notInChosenEncoding
+        case notInChosenEncoding(line: Int)
         case unreadable(String)
     }
 
     func open(_ url: URL) {
         self.url = url
         encoding = .utf8
-        asksForEncoding = false
         chosenRemoval = nil
+        chosenMarker = nil
+        targets = []
+        outcome = nil
         read(delimiter: nil)
     }
 
@@ -74,62 +91,65 @@ final class ImportCSVModel {
         read(delimiter: file == nil ? nil : delimiter)
     }
 
-    /// Off the main actor, since a large file takes a while. A reading that
-    /// was overtaken by another choice changes nothing.
+    /// Off the main actor, since a large file takes a while. Another choice
+    /// stops the reading before it.
     private func read(delimiter: Character?) {
         guard let url else { return }
         let encoding = encoding
-        readings += 1
-        let current = readings
+        reading?.cancel()
         isReading = true
         reading = Task {
-            let read = await Task.detached(priority: .userInitiated) {
-                Result { try CSVFile(contentsOf: url, encoding: encoding, delimiter: delimiter) }
-            }.value
-            guard current == readings else { return }
+            let read = await Self.read(url, encoding: encoding, delimiter: delimiter)
+            guard !Task.isCancelled else { return }
             isReading = false
+            let columns = sourceColumns
             switch read {
             case .success(let file):
                 self.file = file
                 self.delimiter = file.delimiter
+                self.encoding = file.encoding
                 failure = nil
             case .failure(let error):
                 file = nil
-                failure = failure(for: error)
+                failure = if let undecodable = error as? CSVFile.UndecodableText {
+                    encoding == .utf8 ? .notUTF8(line: undecodable.line) : .notInChosenEncoding(line: undecodable.line)
+                } else {
+                    .unreadable(error.localizedDescription)
+                }
             }
+            if columns != sourceColumns || targets.isEmpty { matchColumns() }
         }
     }
 
-    private func failure(for error: any Error) -> Failure {
-        guard let undecodable = error as? CSVFile.UndecodableText else {
-            return .unreadable(error.localizedDescription)
-        }
-        asksForEncoding = true
-        return encoding == .utf8 ? .notUTF8(line: undecodable.line) : .notInChosenEncoding
+    private nonisolated static func read(
+        _ url: URL, encoding: CSVFile.Encoding, delimiter: Character?
+    ) async -> Result<CSVFile, any Error> {
+        Result { try CSVFile(contentsOf: url, encoding: encoding, delimiter: delimiter) }
     }
 
     // MARK: - Rows
 
-    var rows: ArraySlice<CSVParser.Record> { file?.records.dropFirst(hasHeader ? 1 : 0) ?? [] }
+    /// The rows as they are imported, those of the file and the choices at the
+    /// time of the call.
+    var rows: CSVFile.Rows? {
+        file?.rows(hasHeader: hasHeader, removesFormulaProtection: removesFormulaProtection)
+    }
 
     var sourceColumns: [String] {
-        guard let first = file?.records.first else { return [] }
+        guard let first = file?.head.first else { return [] }
         if hasHeader { return shown(first).fields }
         return first.fields.indices.map { L("Column \($0 + 1)") }
     }
 
-    /// The first rows as they are imported.
-    var previewRows: [CSVParser.Record] {
-        rows.prefix(8).map { shown($0) }
-    }
-
-    /// All rows as they are imported, those of the file and the choices at the
-    /// time of the call. Made off the main actor.
-    func rowsToImport() -> Task<[CSVParser.Record], Never> {
-        let rows = rows
-        let removes = removesFormulaProtection
-        return Task.detached(priority: .userInitiated) {
-            removes ? rows.map { $0.removingFormulaProtection() } : Array(rows)
+    /// The first rows, each field as it is stored: nil for NULL.
+    var previewRows: [[String?]] {
+        let byColumn = Dictionary(uniqueKeysWithValues: mapping.map { ($0.csvIndex, $0) })
+        return (file?.head ?? []).dropFirst(hasHeader ? 1 : 0).prefix(CSVFile.previewedRows).map { record in
+            let record = shown(record)
+            return (0..<max(record.fields.count, file?.columnCount ?? 0)).map { index in
+                guard let column = byColumn[index] else { return index < record.fields.count ? record.fields[index] : "" }
+                return column.text(in: record, nullMarker: nullMarker)
+            }
         }
     }
 
@@ -137,8 +157,134 @@ final class ImportCSVModel {
         removesFormulaProtection ? record.removingFormulaProtection() : record
     }
 
+    // MARK: - Columns
+
+    private(set) var table: SchemaObject?
+    private var definedColumns: [ColumnInfo] = []
+    private(set) var isLoadingColumns = false
+    /// Where a column of the file can go. DynamoDB defines the key alone and
+    /// takes any other attribute with an item, so there the names in the file
+    /// are columns too.
+    private(set) var tableColumns: [ColumnInfo] = []
+    /// The table column that each column of the file goes into, nil for none.
+    private(set) var targets: [String?] = []
+    private var chosenEmptyFields: [Int: CSVImporter.EmptyFieldValue] = [:]
+
+    func choose(_ table: SchemaObject?, columns: (SchemaObject) async -> [ColumnInfo]) async {
+        self.table = table
+        definedColumns = []
+        tableColumns = []
+        targets = []
+        outcome = nil
+        isLoadingColumns = table != nil
+        guard let table else { return }
+        let columns = await columns(table)
+        // Another table can have been chosen meanwhile.
+        guard self.table?.id == table.id else { return }
+        definedColumns = columns
+        isLoadingColumns = false
+        matchColumns()
+    }
+
+    /// A table column takes one column of the file, so it leaves the one it
+    /// had.
+    func choose(target: String?, for column: Int) {
+        if let target, let other = targets.firstIndex(of: target) { targets[other] = nil }
+        targets[column] = target
+    }
+
+    /// Finds the table column with the name of each column of the file. A
+    /// spreadsheet has “First Name” where a table has `first_name`.
+    private func matchColumns() {
+        chosenEmptyFields = [:]
+        let names = sourceColumns
+        targets = names.map { _ in nil }
+        tableColumns = definedColumns
+        guard hasHeader else { return }
+        if driver == .dynamodb, !definedColumns.isEmpty {
+            for name in names where !name.isEmpty && !tableColumns.contains(where: { Self.isSame(name, $0.name) }) {
+                tableColumns.append(
+                    ColumnInfo(name: name, declaredType: "", isNullable: true, defaultValue: nil, isPrimaryKey: false)
+                )
+            }
+        }
+        let columns = tableColumns.map(\.name)
+        for isSame in [{ $0.caseInsensitiveCompare($1) == .orderedSame }, Self.isSame] {
+            for index in names.indices where targets[index] == nil {
+                targets[index] = columns.first { !targets.contains($0) && isSame(names[index], $0) }
+            }
+        }
+    }
+
+    private static func isSame(_ name: String, _ other: String) -> Bool {
+        func plain(_ name: String) -> String {
+            name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+                .filter { $0.isLetter || $0.isNumber }
+        }
+        let plainName = plain(name)
+        return plainName.isEmpty ? name == other : plainName == plain(other)
+    }
+
+    /// What the empty fields of a column can be stored as, none when it has
+    /// no empty field or goes nowhere.
+    func emptyFieldChoices(for column: Int) -> [CSVImporter.EmptyFieldValue] {
+        guard targets[column] != nil, let fields = file?.emptyFields(in: column, hasHeader: hasHeader), !fields.isEmpty
+        else { return [] }
+        return fields == [.bare, .quoted] ? [.asWritten, .null, .text] : [.null, .text]
+    }
+
+    func emptyFieldValue(for column: Int) -> CSVImporter.EmptyFieldValue {
+        if let chosen = chosenEmptyFields[column] { return chosen }
+        guard let file, let target = tableColumns.first(where: { $0.name == targets[column] }) else { return .null }
+        return .fitting(target, for: file.emptyFields(in: column, hasHeader: hasHeader))
+    }
+
+    func choose(emptyFields value: CSVImporter.EmptyFieldValue, for column: Int) { chosenEmptyFields[column] = value }
+
+    var mapping: [CSVImporter.ColumnMapping] {
+        targets.indices.compactMap { index in
+            tableColumns.first { $0.name == targets[index] }.map {
+                .init(
+                    csvIndex: index, tableColumn: $0.name, catalogType: $0.declaredType,
+                    emptyFields: emptyFieldValue(for: index)
+                )
+            }
+        }
+    }
+
+    // MARK: - The import
+
+    private(set) var outcome: ImportOutcome?
+    /// The rows sent so far while an import runs, nil before the first.
+    private(set) var rowsDone: Int?
+    @ObservationIgnored private var importing: Task<Void, Never>?
+    private(set) var isRunning = false
+
+    var canImport: Bool {
+        guard isFileReady, !mapping.isEmpty, !isRunning else { return false }
+        // Imported again, the rows would be in the table twice. Another file
+        // or table clears the outcome.
+        return outcome?.kind != .done
+    }
+
+    /// Runs `body`, which gets a function to report the rows sent so far to.
+    func run(_ body: @escaping @MainActor (@escaping @Sendable (Int) -> Void) async -> ImportOutcome) {
+        guard canImport else { return }
+        isRunning = true
+        outcome = nil
+        importing = Task {
+            outcome = await body { count in
+                Task { @MainActor in if self.isRunning { self.rowsDone = max(count, self.rowsDone ?? 0) } }
+            }
+            isRunning = false
+            rowsDone = nil
+        }
+    }
+
+    func stop() { importing?.cancel() }
+
     /// The rows can be written as they were read, or with `notes` said.
-    var canImport: Bool { !isReading && !rows.isEmpty && !notes().contains(where: \.isBlocking) }
+    var isFileReady: Bool { !isReading && file != nil && !notes().contains(where: \.isBlocking) }
 
     // MARK: - What is said about the file
 
@@ -159,8 +305,8 @@ final class ImportCSVModel {
                 bundle: bundle
             ), isBlocking: true)]
         }
-        guard !rows.isEmpty else {
-            let text = file.records.isEmpty
+        guard let rows, rows.count > 0 else {
+            let text = file.recordCount == 0
                 ? String(localized: "The file is empty, so there is nothing to import.", bundle: bundle)
                 : String(localized: "The file has one row, which is taken as the header, so there is nothing to import.", bundle: bundle)
             return [Note(text: text, isBlocking: true)]
@@ -183,10 +329,17 @@ final class ImportCSVModel {
                 bundle: bundle
             )
             let next = String(
-                localized: "The missing values are imported as NULL. If that is not right, correct the file and choose it again.",
+                localized: "The missing values count as empty fields. If that is not right, correct the file and choose it again.",
                 bundle: bundle
             )
             notes.append(Note(text: Self.join(what, short, next, bundle: bundle), isBlocking: false))
+        }
+        let left = targets.indices.filter { !definedColumns.isEmpty && targets[$0] == nil }.map { "“\(sourceColumns[$0])”" }
+        if !left.isEmpty {
+            let names = left.prefix(10).joined(separator: ", ") + (left.count > 10 ? ", …" : "")
+            notes.append(Note(text: String(
+                localized: "Not imported from the file: \(names). To import a column, choose where it goes.", bundle: bundle
+            ), isBlocking: false))
         }
         return notes
     }
@@ -204,8 +357,8 @@ final class ImportCSVModel {
                 localized: "Line \(line) is not UTF-8 text. Choose the encoding the file was saved with and check the letters in the preview. Or save the file again as UTF-8, in Excel as “CSV UTF-8 (Comma delimited)”, and choose it again.",
                 bundle: bundle
             )
-        case .notInChosenEncoding:
-            String(localized: "The file cannot be read with this encoding. Choose another one.", bundle: bundle)
+        case .notInChosenEncoding(let line):
+            String(localized: "Line \(line) cannot be read with this encoding. Choose another one.", bundle: bundle)
         case .unreadable(let reason):
             String(localized: "The file could not be read: \(reason)", bundle: bundle)
         }

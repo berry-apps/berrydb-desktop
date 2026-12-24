@@ -209,7 +209,7 @@ struct DynamoDBGridFilterTests {
         }
     }
 
-    private func withTable(_ body: (Session, TableRef) async throws -> Void) async throws {
+    func withTable(_ body: (Session, TableRef) async throws -> Void) async throws {
         DriverRegistry.register(DynamoDBDriver.self)
         let server = try #require(DynamoDBTestServer.dynamodb)
         let table = TableRef(name: "berry_filter_\(UUID().uuidString.prefix(8))")

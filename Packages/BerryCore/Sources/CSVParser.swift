@@ -21,11 +21,22 @@ public enum CSVParser {
         /// Counted from 1. CR LF is one line break.
         public let line: Int
         public let fields: [String]
+        /// The indexes of the fields written as `""`. An export writes an
+        /// empty text so, and NULL as nothing.
+        let quotedEmptyFields: [Int]
+
+        public init(line: Int, fields: [String], quotedEmptyFields: [Int] = []) {
+            self.line = line
+            self.fields = fields
+            self.quotedEmptyFields = quotedEmptyFields
+        }
+
+        public func isQuotedEmpty(_ index: Int) -> Bool { quotedEmptyFields.contains(index) }
 
         /// The record without the apostrophes an export put in front of
         /// formula characters (`CSVFormulaProtection`).
         public func removingFormulaProtection() -> Record {
-            Record(line: line, fields: fields.map(CSVFormulaProtection.unprotect))
+            Record(line: line, fields: fields.map(CSVFormulaProtection.unprotect), quotedEmptyFields: quotedEmptyFields)
         }
     }
 
@@ -40,7 +51,10 @@ public enum CSVParser {
     ) -> Int? {
         var text = text
         return text.withUTF8 { bytes in
-            parse(bytes[skippingByteOrderMark(bytes)...], delimiter: byte(delimiter), onRecord)
+            var position = Position()
+            // The mark of UTF-8.
+            let start = bytes.starts(with: [0xEF, 0xBB, 0xBF]) ? 3 : 0
+            return parse(bytes[start...], delimiter: byte(delimiter), from: &position, isEnd: true, onRecord).openQuoteLine
         }
     }
 
@@ -56,10 +70,6 @@ public enum CSVParser {
         return byte
     }
 
-    static func skippingByteOrderMark(_ bytes: UnsafeBufferPointer<UInt8>) -> Int {
-        bytes.starts(with: [0xEF, 0xBB, 0xBF]) ? 3 : 0
-    }
-
     private static let quote = UInt8(ascii: "\"")
     private static let lineFeed = UInt8(ascii: "\n")
     private static let carriageReturn = UInt8(ascii: "\r")
@@ -73,17 +83,28 @@ public enum CSVParser {
         }
     }
 
-    /// `slice` starts on the line `firstLine` of its file.
+    /// Where a text that is parsed part by part goes on.
+    struct Position {
+        /// The line the next record starts on.
+        var line = 1
+        /// Known from the end of the first line on.
+        fileprivate var bareReturnEndsRecords: Bool?
+    }
+
+    /// Parses `slice`, whose first record starts at `position`. Unless
+    /// `isEnd`, more text follows. Returns where the last record ended that is
+    /// certain to be whole: the text from there on belongs in front of the
+    /// next part. `openQuoteLine` is found at the end only.
     static func parse(
-        _ slice: Slice<UnsafeBufferPointer<UInt8>>, delimiter: UInt8, firstLine: Int = 1, _ onRecord: (Record) -> Void
-    ) -> Int? {
+        _ slice: Slice<UnsafeBufferPointer<UInt8>>, delimiter: UInt8, from position: inout Position, isEnd: Bool,
+        _ onRecord: (Record) -> Void
+    ) -> (end: Int, openQuoteLine: Int?) {
         let bytes = slice.base
         let end = slice.endIndex
         var index = slice.startIndex
-        var line = firstLine
+        var line = position.line
         var width = 0
-        /// Known from the end of the first line on.
-        var bareReturnEndsRecords: Bool?
+        var bareReturnEndsRecords = position.bareReturnEndsRecords
 
         func text(_ range: Range<Int>) -> String {
             String(decoding: UnsafeBufferPointer(rebasing: bytes[range]), as: UTF8.self)
@@ -129,14 +150,17 @@ public enum CSVParser {
         }
 
         while index < end {
-            let firstLineOfRecord = line
+            let recordStart = index
+            position.line = line
             var fields: [String] = []
+            var quotedEmptyFields: [Int] = []
             fields.reserveCapacity(width)
             var isBlank = true
             while true {
                 if index < end, bytes[index] == quote {
                     let quoteLine = line
-                    guard let field = quotedField() else { return quoteLine }
+                    guard let field = quotedField() else { return (recordStart, isEnd ? quoteLine : nil) }
+                    if field.isEmpty { quotedEmptyFields.append(fields.count) }
                     fields.append(field)
                     isBlank = false
                 } else {
@@ -149,17 +173,22 @@ public enum CSVParser {
                 index += 1
                 isBlank = false
             }
+            // The next part can go on with the record, and a CR at the end of
+            // this one can be the first half of CR LF.
+            guard isEnd || index + 1 < end || (index < end && bytes[index] == lineFeed) else { return (recordStart, nil) }
             if index < end {
                 if bareReturnEndsRecords == nil {
                     bareReturnEndsRecords = bytes[index] == carriageReturn && endsLine(bytes, at: index, end: end)
+                    position.bareReturnEndsRecords = bareReturnEndsRecords
                 }
                 index += endsLine(bytes, at: index, end: end) ? 1 : 2
                 line += 1
             }
             guard !isBlank else { continue }
             width = fields.count
-            onRecord(Record(line: firstLineOfRecord, fields: fields))
+            onRecord(Record(line: position.line, fields: fields, quotedEmptyFields: quotedEmptyFields))
         }
-        return nil
+        position.line = line
+        return (index, nil)
     }
 }

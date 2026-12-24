@@ -172,7 +172,35 @@ struct WriteFailureMessageTests {
             for: CSVImporter.Result(insertedRows: 7, failure: nil), bundle: bundle
         )
 
-        #expect(failed == String(format: bundle.localizedString(forKey: "Import failed at line %lld: %@", value: nil, table: nil), 5, "refused"))
+        #expect(failed == "Nhập thất bại tại dòng 5: refused\nKhông có dòng nào được nhập.")
         #expect(succeeded.contains("7"))
+    }
+
+    /// Rows that were sent and not confirmed would be stored twice when the
+    /// file is imported again.
+    @Test func importMessageSaysWhatMayBeInTheTable() throws {
+        func text(_ inserted: Int, _ failure: CSVImporter.Failure) throws -> String {
+            try WorkspaceViewModel.importMessage(
+                for: .init(insertedRows: inserted, failure: failure), bundle: ExternalToolFixture.english()
+            )
+        }
+        #expect(try text(200, .init(line: 202, lastLine: 301, message: "closed", cause: .unanswered)) == """
+            Import failed between lines 202 and 301: closed
+            Rows imported before it that stay in the table: 200
+            The server did not confirm the rows from line 202 to line 301, so they may be in the table too. Check before you import the file again.
+            """)
+        #expect(try text(0, .init(line: nil, message: "closed", cause: .unanswered)) == """
+            Import failed: closed
+            No answer came while the rows were being saved, so the table may hold all of them or none. Check before you import the file again.
+            """)
+        #expect(try text(200, .init(line: nil, message: "", cause: .stopped)) == """
+            Import stopped.
+            Rows imported before it that stay in the table: 200
+            """)
+        #expect(try text(0, .init(line: 7, message: "", cause: .stopped)) == """
+            Import stopped.
+            The server did not confirm the rows from line 7 to line 7, so they may be in the table too. Check before you import the file again.
+            """)
+        #expect(try text(0, .init(line: nil, message: "", cause: .stopped)) == "Import stopped.\nNothing was imported.")
     }
 }

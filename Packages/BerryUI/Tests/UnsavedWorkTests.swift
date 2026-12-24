@@ -710,6 +710,45 @@ struct UnsavedWorkQuestionTests {
         }
     }
 
+    /// The import of the tab is asked about, and ends with it.
+    @Test func closingTheTabOfARunningImportStopsIt() async throws {
+        try await UnsavedWorkFixture.with { fixture in
+            let workspace = fixture.workspace
+            try await fixture.connect(try await fixture.profile("shop"))
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("berry-\(UUID().uuidString).csv")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try Data("id,name\n1,a\n".utf8).write(to: url)
+            workspace.openTool(.importCSV)
+            let tab = try #require(workspace.activeTab)
+            let model = try #require(workspace.csvImport)
+            model.open(url)
+            await model.reading?.value
+            await model.choose(workspace.objects.first { $0.name == "t" }) { await workspace.columnDetails(of: $0) }
+            #expect(!workspace.hasUnsavedChanges(tab))
+            // Other work keeps the import waiting for its turn.
+            let session = try #require(workspace.session)
+            let (started, start) = AsyncStream.makeStream(of: Void.self)
+            let (released, release) = AsyncStream.makeStream(of: Void.self)
+            let holding = Task {
+                defer { start.finish() }
+                _ = try await TransactionScope.run(on: session, options: .init(work: .csvImport)) { _ in
+                    start.finish()
+                    for await _ in released {}
+                    return ((), .rollback)
+                }
+            }
+            for await _ in started {}
+            workspace.startCSVImport(presenter: nil)
+            #expect(workspace.hasUnsavedChanges(tab))
+            workspace.closeTab(id: tab.id)
+            try await until { await !model.isRunning }
+            #expect(model.outcome?.kind == .cancelled)
+            #expect(workspace.csvImport == nil)
+            release.finish()
+            try await holding.value
+        }
+    }
+
     /// Its settings and passwords cannot be brought back, so the question
     /// comes for a connection that is not open too, and names its texts.
     @Test func deletingAConnectionAlwaysAsks() async throws {
@@ -934,7 +973,7 @@ struct UnsavedWorkQuestionTests {
         }
         let items: [UnsavedWork.Item] = [
             .rowChanges(count: 3, in: "x"), .text(of: "x"), .tableDesign(of: "x"), .newTable, .document(in: "x"),
-            .cellText, .openTransaction,
+            .cellText, .openTransaction, .runningImport(of: "x"),
         ]
         let texts = bundles.map { bundle in
             // One at a time: a longer list is cut.
