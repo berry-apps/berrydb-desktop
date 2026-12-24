@@ -1,0 +1,21 @@
+erDiagram
+    left_a {
+        INTEGER id PK
+    }
+    left_b {
+        INTEGER id PK
+    }
+    right_a {
+        INTEGER id PK
+        INTEGER left_a_id FK
+        INTEGER left_b_id FK
+    }
+    right_b {
+        INTEGER id PK
+        INTEGER left_b_id FK
+        INTEGER left_a_id FK
+    }
+    left_a ||--o{ right_a : "left_a_id"
+    left_b ||--o{ right_a : "left_b_id"
+    left_a ||--o{ right_b : "left_a_id"
+    left_b ||--o{ right_b : "left_b_id"

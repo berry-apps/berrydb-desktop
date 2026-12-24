@@ -1,0 +1,27 @@
+Table "left_a" {
+  "id" INTEGER [pk, not null]
+}
+
+Table "left_b" {
+  "id" INTEGER [pk, not null]
+}
+
+Table "right_a" {
+  "id" INTEGER [pk, not null]
+  "left_a_id" INTEGER [not null]
+  "left_b_id" INTEGER [not null]
+}
+
+Table "right_b" {
+  "id" INTEGER [pk, not null]
+  "left_b_id" INTEGER [not null]
+  "left_a_id" INTEGER [not null]
+}
+
+Ref: "left_a"."id" <? "right_a"."left_a_id" [delete: no action]
+
+Ref: "left_b"."id" <? "right_a"."left_b_id" [delete: no action]
+
+Ref: "left_a"."id" <? "right_b"."left_a_id" [delete: no action]
+
+Ref: "left_b"."id" <? "right_b"."left_b_id" [delete: no action]

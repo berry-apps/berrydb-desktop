@@ -1,0 +1,18 @@
+Table "devices" {
+  "id" INTEGER [pk, not null]
+  "serial" TEXT [unique, not null]
+  "label" TEXT [unique, not null]
+}
+
+Table "readings" {
+  "id" INTEGER [pk, not null]
+  "device_label" TEXT [not null]
+  "device_serial" TEXT [not null]
+  "device_id" INTEGER [not null]
+}
+
+Ref: "devices"."id" <? "readings"."device_id" [delete: no action]
+
+Ref: "devices"."label" <? "readings"."device_label" [delete: no action]
+
+Ref: "devices"."serial" <? "readings"."device_serial" [delete: no action]

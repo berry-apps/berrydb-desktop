@@ -55,16 +55,11 @@ struct LayoutGraph: Sendable, Equatable {
         let relationships = model.relationships.filter { known.insert($0.id).inserted }.sorted { $0.id < $1.id }
         let indexes = Dictionary(uniqueKeysWithValues: tables.enumerated().map { ($0.element.id, $0.offset) })
 
-        var referenced = [Set<String>](repeating: [], count: tables.count)
-        for relationship in relationships {
-            guard let parent = indexes[relationship.parent] else { continue }
-            referenced[parent].formUnion(relationship.constraint.pairs.compactMap { $0.referencedColumn?.spelledOut })
-        }
-
-        let showsSchema = Set(tables.map { $0.ref.database?.spelledOut }).count > 1
-        let shapes = tables.indices.map { index in
+        let referenced = relationships.referencedColumns
+        let showsSchema = tables.haveSeveralSchemas
+        let shapes = tables.map { table in
             CardShape(
-                table: tables[index], content: content, referenced: referenced[index], showsSchema: showsSchema,
+                table: table, content: content, referenced: referenced[table.id] ?? [], showsSchema: showsSchema,
                 measuring: measuring
             )
         }

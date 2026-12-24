@@ -1,0 +1,24 @@
+erDiagram
+    a {
+        INTEGER id PK
+    }
+    b {
+        INTEGER id PK
+        INTEGER a_id FK
+    }
+    c {
+        INTEGER id PK
+        INTEGER b_id FK
+    }
+    d {
+        INTEGER id PK
+        INTEGER c_id FK
+    }
+    e {
+        INTEGER id PK
+        INTEGER d_id FK
+    }
+    a ||--o{ b : "a_id"
+    b ||--o{ c : "b_id"
+    c ||--o{ d : "c_id"
+    d ||--o{ e : "d_id"

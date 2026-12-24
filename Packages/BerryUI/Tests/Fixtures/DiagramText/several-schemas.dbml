@@ -1,0 +1,21 @@
+Table "a"."b.c" {
+  "id" int [pk, not null]
+  "c_id" int [not null]
+}
+
+Table "a.b"."c" {
+  "id" int [pk, not null]
+}
+
+Table "public"."users" {
+  "id" int [pk, not null]
+}
+
+Table "sales"."users" {
+  "id" int [pk, not null]
+  "user_id" int [not null]
+}
+
+Ref "c_fk": "a.b"."c"."id" <? "a"."b.c"."c_id" [delete: no action, update: no action]
+
+Ref "users_fk": "public"."users"."id" <? "sales"."users"."user_id" [delete: no action, update: no action]

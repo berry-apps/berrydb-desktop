@@ -52,8 +52,7 @@ struct CardShape: Sendable, Equatable {
             if isExpanded { return true }
             if content.detail == .names, !listsMore { return false }
             if listsMore, index < Self.columnLimit { return true }
-            let column = table.columns[index]
-            return column.isPrimaryKey || column.isForeignKey || referenced.contains(column.name.spelledOut)
+            return table.columns[index].isInKey(referenced: referenced)
         }
         hiddenColumnCount = all.count - columns.count
         headerHeight = showsSchema ? Self.headerHeightWithSchema : Self.headerHeight

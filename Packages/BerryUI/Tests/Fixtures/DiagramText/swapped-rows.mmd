@@ -1,0 +1,15 @@
+erDiagram
+    devices {
+        INTEGER id PK
+        TEXT serial UK
+        TEXT label UK
+    }
+    readings {
+        INTEGER id PK
+        TEXT device_label FK
+        TEXT device_serial FK
+        INTEGER device_id FK
+    }
+    devices ||--o{ readings : "device_id"
+    devices ||--o{ readings : "device_label → label"
+    devices ||--o{ readings : "device_serial → serial"

@@ -1,0 +1,138 @@
+Table "addresses" {
+  "id" INTEGER [pk, not null]
+  "customer_id" INTEGER [not null]
+  "street" TEXT [not null]
+  "postal_code" TEXT [not null]
+  "city" TEXT [not null]
+  "country" TEXT [not null]
+}
+
+Table "categories" {
+  "id" INTEGER [pk, not null]
+  "parent_id" INTEGER
+  "name" TEXT [unique, not null]
+}
+
+Table "customers" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+  "email" TEXT [unique, not null]
+  "city" TEXT [not null]
+  "created_at" TEXT [not null]
+}
+
+Table "order_items" {
+  "id" INTEGER [pk, not null]
+  "order_id" INTEGER [not null]
+  "product_id" INTEGER [not null]
+  "quantity" INTEGER [not null]
+  "unit_price" REAL [not null]
+
+  indexes {
+    ("order_id", "product_id") [unique]
+  }
+}
+
+Table "orders" {
+  "id" INTEGER [pk, not null]
+  "customer_id" INTEGER [not null]
+  "shipping_address_id" INTEGER [not null]
+  "billing_address_id" INTEGER
+  "status" TEXT [not null]
+  "ordered_at" TEXT [not null]
+}
+
+Table "payments" {
+  "id" INTEGER [pk, not null]
+  "order_id" INTEGER [unique, not null]
+  "method" TEXT [not null]
+  "amount" REAL [not null]
+  "paid_at" TEXT [not null]
+  "refunded_at" TEXT
+}
+
+Table "product_suppliers" {
+  "product_id" INTEGER [not null]
+  "supplier_id" INTEGER [not null]
+  "unit_cost" REAL [not null]
+  "lead_time_days" INTEGER [not null]
+
+  indexes {
+    ("product_id", "supplier_id") [pk]
+  }
+}
+
+Table "products" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [unique, not null]
+  "category_id" INTEGER [not null]
+  "price" REAL [not null]
+}
+
+Table "reviews" {
+  "id" INTEGER [pk, not null]
+  "product_id" INTEGER [not null]
+  "customer_id" INTEGER
+  "rating" INTEGER [not null]
+  "body" TEXT [not null]
+  "created_at" TEXT [not null]
+}
+
+Table "shipment_items" {
+  "id" INTEGER [pk, not null]
+  "shipment_id" INTEGER [not null]
+  "order_id" INTEGER [not null]
+  "product_id" INTEGER [not null]
+  "quantity" INTEGER [not null]
+
+  indexes {
+    ("shipment_id", "product_id") [unique]
+  }
+}
+
+Table "shipments" {
+  "id" INTEGER [pk, not null]
+  "order_id" INTEGER [not null]
+  "tracking_code" TEXT [unique, not null]
+  "shipped_at" TEXT [not null]
+  "delivered_at" TEXT
+}
+
+Table "suppliers" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [unique, not null]
+  "email" TEXT [not null]
+  "country" TEXT [not null]
+}
+
+Ref: "customers"."id" <? "addresses"."customer_id" [delete: cascade]
+
+Ref: "categories"."id" ?<? "categories"."parent_id" [delete: set null]
+
+Ref: "orders"."id" <? "order_items"."order_id" [delete: cascade]
+
+Ref: "products"."id" <? "order_items"."product_id" [delete: no action]
+
+Ref: "addresses"."id" ?<? "orders"."billing_address_id" [delete: no action]
+
+Ref: "customers"."id" <? "orders"."customer_id" [delete: no action]
+
+Ref: "addresses"."id" <? "orders"."shipping_address_id" [delete: no action]
+
+Ref: "orders"."id" -? "payments"."order_id" [delete: cascade]
+
+Ref: "products"."id" <? "product_suppliers"."product_id" [delete: cascade]
+
+Ref: "suppliers"."id" <? "product_suppliers"."supplier_id" [delete: cascade]
+
+Ref: "categories"."id" <? "products"."category_id" [delete: no action]
+
+Ref: "customers"."id" ?<? "reviews"."customer_id" [delete: set null]
+
+Ref: "products"."id" <? "reviews"."product_id" [delete: cascade]
+
+Ref: "order_items".("order_id", "product_id") <? "shipment_items".("order_id", "product_id") [delete: no action]
+
+Ref: "shipments"."id" <? "shipment_items"."shipment_id" [delete: cascade]
+
+Ref: "orders"."id" <? "shipments"."order_id" [delete: cascade]

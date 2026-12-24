@@ -1,0 +1,45 @@
+Table "customers" {
+  "tenant_id" INTEGER [not null]
+  "id" INTEGER [not null]
+  "referrer_id" INTEGER
+
+  indexes {
+    ("tenant_id", "id") [pk]
+  }
+}
+
+Table "orders" {
+  "tenant_id" INTEGER [not null]
+  "id" INTEGER [not null]
+  "customer_id" INTEGER [not null]
+  "product_id" INTEGER [not null]
+
+  indexes {
+    ("tenant_id", "id") [pk]
+  }
+}
+
+Table "products" {
+  "tenant_id" INTEGER [not null]
+  "id" INTEGER [not null]
+
+  indexes {
+    ("tenant_id", "id") [pk]
+  }
+}
+
+Table "tenants" {
+  "id" INTEGER [pk, not null]
+}
+
+Ref: "tenants"."id" <? "customers"."tenant_id" [delete: no action]
+
+Ref: "customers".("tenant_id", "id") ?<? "customers".("tenant_id", "referrer_id") [delete: no action]
+
+Ref: "tenants"."id" <? "orders"."tenant_id" [delete: no action]
+
+Ref: "customers".("tenant_id", "id") <? "orders".("tenant_id", "customer_id") [delete: no action]
+
+Ref: "products".("tenant_id", "id") <? "orders".("tenant_id", "product_id") [delete: no action]
+
+Ref: "tenants"."id" <? "products"."tenant_id" [delete: no action]

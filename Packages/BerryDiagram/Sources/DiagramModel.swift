@@ -165,6 +165,28 @@ public struct DiagramRelationship: Sendable, Equatable {
     }
 }
 
+/// What the drawing and the text formats both need to know of a model.
+extension [DiagramTable] {
+    /// The schema is part of a name only then.
+    var haveSeveralSchemas: Bool { Set(map { $0.ref.database?.spelledOut }).count > 1 }
+}
+
+extension [DiagramRelationship] {
+    /// The columns that keys refer to, spelled out, by their table.
+    var referencedColumns: [DiagramNodeID: Set<String>] {
+        reduce(into: [:]) { columns, key in
+            columns[key.parent, default: []].formUnion(key.constraint.pairs.compactMap { $0.referencedColumn?.spelledOut })
+        }
+    }
+}
+
+extension DiagramColumn {
+    /// - Parameter referenced: From `referencedColumns`.
+    func isInKey(referenced: Set<String>) -> Bool {
+        isPrimaryKey || isForeignKey || referenced.contains(name.spelledOut)
+    }
+}
+
 /// How many columns a card lists.
 public enum DiagramDetail: String, Sendable, Codable {
     /// The table's name only.

@@ -1,0 +1,163 @@
+Table "hub" {
+  "id" INTEGER [pk, not null]
+  "parent_00_id" INTEGER [not null]
+  "parent_01_id" INTEGER [not null]
+  "parent_02_id" INTEGER [not null]
+  "parent_03_id" INTEGER [not null]
+  "parent_04_id" INTEGER [not null]
+  "parent_05_id" INTEGER [not null]
+  "parent_06_id" INTEGER [not null]
+  "parent_07_id" INTEGER [not null]
+  "parent_08_id" INTEGER [not null]
+  "parent_09_id" INTEGER [not null]
+  "parent_10_id" INTEGER [not null]
+  "parent_11_id" INTEGER [not null]
+  "parent_12_id" INTEGER [not null]
+  "parent_13_id" INTEGER [not null]
+  "parent_14_id" INTEGER [not null]
+  "parent_15_id" INTEGER [not null]
+  "parent_16_id" INTEGER [not null]
+  "parent_17_id" INTEGER [not null]
+  "parent_18_id" INTEGER [not null]
+  "parent_19_id" INTEGER [not null]
+}
+
+Table "parent_00" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_01" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_02" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_03" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_04" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_05" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_06" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_07" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_08" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_09" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_10" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_11" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_12" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_13" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_14" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_15" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_16" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_17" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_18" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Table "parent_19" {
+  "id" INTEGER [pk, not null]
+  "name" TEXT [not null]
+}
+
+Ref: "parent_00"."id" <? "hub"."parent_00_id" [delete: no action]
+
+Ref: "parent_01"."id" <? "hub"."parent_01_id" [delete: no action]
+
+Ref: "parent_02"."id" <? "hub"."parent_02_id" [delete: no action]
+
+Ref: "parent_03"."id" <? "hub"."parent_03_id" [delete: no action]
+
+Ref: "parent_04"."id" <? "hub"."parent_04_id" [delete: no action]
+
+Ref: "parent_05"."id" <? "hub"."parent_05_id" [delete: no action]
+
+Ref: "parent_06"."id" <? "hub"."parent_06_id" [delete: no action]
+
+Ref: "parent_07"."id" <? "hub"."parent_07_id" [delete: no action]
+
+Ref: "parent_08"."id" <? "hub"."parent_08_id" [delete: no action]
+
+Ref: "parent_09"."id" <? "hub"."parent_09_id" [delete: no action]
+
+Ref: "parent_10"."id" <? "hub"."parent_10_id" [delete: no action]
+
+Ref: "parent_11"."id" <? "hub"."parent_11_id" [delete: no action]
+
+Ref: "parent_12"."id" <? "hub"."parent_12_id" [delete: no action]
+
+Ref: "parent_13"."id" <? "hub"."parent_13_id" [delete: no action]
+
+Ref: "parent_14"."id" <? "hub"."parent_14_id" [delete: no action]
+
+Ref: "parent_15"."id" <? "hub"."parent_15_id" [delete: no action]
+
+Ref: "parent_16"."id" <? "hub"."parent_16_id" [delete: no action]
+
+Ref: "parent_17"."id" <? "hub"."parent_17_id" [delete: no action]
+
+Ref: "parent_18"."id" <? "hub"."parent_18_id" [delete: no action]
+
+Ref: "parent_19"."id" <? "hub"."parent_19_id" [delete: no action]

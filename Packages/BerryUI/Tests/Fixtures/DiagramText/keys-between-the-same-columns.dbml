@@ -1,0 +1,23 @@
+Table "a" {
+  "id" int [pk, not null]
+  "x" int [not null]
+  "y" int [not null]
+}
+
+Table "b" {
+  "id" int [pk, not null]
+  "x" int [not null]
+  "y" int [not null]
+}
+
+// "a"."id" refers to itself.
+
+Ref "one": "b"."id" -? "a"."id" [delete: no action, update: no action]
+
+// "a"."id" refers to "b"."id" once more.
+
+Ref "pair": "b".("x", "y") <? "a".("x", "y") [delete: no action, update: no action]
+
+// "a".("y", "x") refers to "b".("y", "x") once more.
+
+// "b"."id" refers to "a"."id" once more.
