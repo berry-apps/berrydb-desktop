@@ -655,8 +655,8 @@ public final class WorkspaceViewModel {
 
     /// Ends the open transaction, whose locks would otherwise stay until the
     /// app quits, and forgets what the tracker recorded of the connection.
-    /// Without one the session is left alone, and an import that opened a
-    /// transaction of its own can finish.
+    /// Without one the session is left alone, and an import of a SQL file that
+    /// opened a transaction of its own can finish.
     private func endOfSession() -> @Sendable () async -> Void {
         guard let session else { return {} }
         // What it refreshes is off the screen, over closed connections.
