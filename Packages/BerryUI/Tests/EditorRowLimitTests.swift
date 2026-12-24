@@ -12,7 +12,7 @@ import Testing
 @Suite("Row limit in the editor")
 struct EditorRowLimitTests {
     @MainActor
-    private final class Seen { var labels: [String] = [] }
+    private final class Seen { var withoutLimit: [Bool] = [] }
 
     /// The connection answers every statement with five rows.
     @Test(arguments: [
@@ -23,7 +23,7 @@ struct EditorRowLimitTests {
         document.autoLimit = 2
         let seen = Seen()
         let connection = PagedConnection(columns: ["a"], rows: (0..<5).map { [.int($0)] }, hold: { _ in
-            await MainActor.run { seen.labels.append(document.limitLabel) }
+            await MainActor.run { seen.withoutLimit.append(document.isSentWithoutLimit) }
         })
         let session = Session(
             id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .mysql, name: "rows"),
@@ -34,8 +34,8 @@ struct EditorRowLimitTests {
             document.run(.all, on: session, presenter: nil) { done.resume() }
         }
         let result = try #require(document.results.first)
-        #expect(seen.labels == [addedLimit.map { "LIMIT \($0)" } ?? L("No limit added")])
-        #expect(document.limitLabel == "LIMIT 2")
+        #expect(seen.withoutLimit == [addedLimit == nil])
+        #expect(!document.isSentWithoutLimit)
         #expect(result.buffer.rowCount == rowCount)
         #expect(result.buffer.isCutShort == (rowCount < 5))
         #expect(result.rowLimit == addedLimit)
