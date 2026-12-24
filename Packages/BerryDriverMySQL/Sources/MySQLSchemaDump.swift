@@ -8,12 +8,19 @@ import Foundation
 extension MySQLIntrospector: SchemaDumping {
     public func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool) async throws -> SchemaDump {
         let schema = try await currentSchema(of: objects)
+        let elsewhere = objects.filter { ($0.database ?? schema) != schema }
+        let objects = objects.filter { ($0.database ?? schema) == schema }
         let kinds = try await connection.queryAll(
             "SELECT TABLE_NAME, TABLE_TYPE, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(MySQLStringLiteral.render(schema))"
         )
         // MariaDB lists a sequence among the tables.
         let sequences = Set(kinds.filter { $0.text(1) == "SEQUENCE" }.compactMap { $0.text(0) })
         let remote = Set(kinds.filter { Self.mayHoldPassword(engine: $0.text(2)) }.compactMap { $0.text(0) })
+        let known = Set(kinds.compactMap { $0.text(0) })
+        let tables = objects.filter { $0.kind == .table && known.contains($0.name) }.map(\.name)
+            .filter { !sequences.contains($0) && !remote.contains($0) }
+        let parents = try await foreignKeyParents(of: Set(tables), in: schema)
+        let needs = Dictionary(grouping: parents.filter { $0.schema == schema }, by: \.table).mapValues { Set($0.map(\.parent)) }
         var dump = SchemaDump()
         dump.opening = Self.opening(ansiQuotes: try await usesANSIQuotes())
         dump.closing = Self.closing
@@ -28,6 +35,8 @@ extension MySQLIntrospector: SchemaDumping {
                 dump.sequences.append(TableRef(database: schema, name: object.name))
             case .table where remote.contains(object.name):
                 dump.leftOut.append(.init(kind: "table", name: object.name, reason: .mayHoldSecret))
+            case .table where !known.contains(object.name):
+                dump.leftOut.append(.init(kind: "table", name: object.name, reason: .notFound))
             case .table:
                 dump.beforeRows.append(.init(kind: "TABLE", name: object.name, statements: [try await ddl(of: object)]))
             case .view: views.append((object.name, try await ddl(of: object)))
@@ -35,9 +44,17 @@ extension MySQLIntrospector: SchemaDumping {
             case .index: dump.leftOut.append(.init(kind: "index", name: object.name, reason: .notFound))
             }
         }
-        let tables = objects.filter { $0.kind == .table }.map(\.name).filter { !sequences.contains($0) && !remote.contains($0) }
-        dump.rows = try await rows(of: tables, in: schema)
-        dump.leftOut += try await unchosenParents(of: Set(tables), in: schema)
+        // A sequence stays ahead of the table that takes its values from it.
+        dump.beforeRows = dump.beforeRows.filter { $0.kind == "SEQUENCE" }
+            + DependencyOrder.sorted(dump.beforeRows.filter { $0.kind == "TABLE" }, by: \.name, needs: needs)
+        dump.rows = try await rows(of: DependencyOrder.sorted(tables, needs: needs), in: schema)
+        let missing = parents.filter { $0.schema != schema || !tables.contains($0.parent) }
+            .map { (name: $0.schema == schema ? $0.parent : "\($0.schema).\($0.parent)", table: $0.table) }
+        dump.leftOut += missing.map { .init(kind: "table", name: $0.name, reason: .needs($0.table)) }
+        // The file is for one database.
+        dump.leftOut += elsewhere.map { (kind: $0.kind.rawValue, name: "\($0.database ?? "").\($0.name)") }
+            .filter { object in !missing.contains { $0.name == object.name } }
+            .map { .init(kind: $0.kind, name: $0.name, reason: .notSupported) }
 
         // A view can call a function and read another view; a trigger comes
         // last, so that nothing the restore does fires it.
@@ -198,19 +215,18 @@ extension MySQLIntrospector: SchemaDumping {
 
     // MARK: - What is left out
 
-    private func unchosenParents(of tables: Set<String>, in schema: String) async throws -> [SchemaDump.LeftOut] {
-        let keys = try await connection.queryAll(
+    private func foreignKeyParents(
+        of tables: Set<String>, in schema: String
+    ) async throws -> [(table: String, schema: String, parent: String)] {
+        try await connection.queryAll(
             """
             SELECT DISTINCT TABLE_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME FROM information_schema.KEY_COLUMN_USAGE
             WHERE TABLE_SCHEMA = \(MySQLStringLiteral.render(schema)) AND REFERENCED_TABLE_NAME IS NOT NULL
             ORDER BY TABLE_NAME, REFERENCED_TABLE_NAME
             """
-        )
-        return keys.compactMap { row in
-            guard let table = row.text(0), let other = row.text(1), let parent = row.text(2) else { return nil }
-            guard tables.contains(table) else { return nil }
-            guard other == schema else { return .init(kind: "table", name: "\(other).\(parent)", reason: .needs(table)) }
-            return tables.contains(parent) ? nil : .init(kind: "table", name: parent, reason: .needs(table))
+        ).compactMap { row in
+            guard let table = row.text(0), tables.contains(table), let other = row.text(1), let parent = row.text(2) else { return nil }
+            return (table, other, parent)
         }
     }
 

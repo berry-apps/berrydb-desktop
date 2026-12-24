@@ -212,6 +212,12 @@ public enum DependencyOrder {
         return result
     }
 
+    /// The same for things that `id` tells apart.
+    public static func sorted<Item, ID: Hashable>(_ items: [Item], by id: (Item) -> ID, needs: [ID: Set<ID>]) -> [Item] {
+        let known = Dictionary(items.map { (id($0), $0) }, uniquingKeysWith: { first, _ in first })
+        return sorted(items.map(id), needs: needs).compactMap { known[$0] }
+    }
+
     /// `items` and everything they need, directly or not.
     public static func closure<ID: Hashable>(of items: some Sequence<ID>, needs: [ID: Set<ID>]) -> Set<ID> {
         var result = Set(items)

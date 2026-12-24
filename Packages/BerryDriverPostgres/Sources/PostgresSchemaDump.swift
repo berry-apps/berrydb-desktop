@@ -538,7 +538,17 @@ struct PostgresDumpBuilder {
         }
         let sequences = catalog.sequences.filter { selected.contains("r\($0.oid)") }
         let routines = catalog.routines.filter { selected.contains("f\($0.oid)") }
-        let tables = catalog.relations.filter { $0.isTable && selected.contains("r\($0.oid)") }
+        // A table comes after the ones its foreign keys name, for a person who
+        // reads the file, and for a file with rows only, whose tables have
+        // their keys.
+        var referenced: [Int64: Set<Int64>] = [:]
+        for key in catalog.dependencies where !key.isForCreation {
+            guard let table = Self.relationID(key.object), let other = key.needed.flatMap(Self.relationID) else { continue }
+            referenced[table, default: []].insert(other)
+        }
+        let tables = DependencyOrder.sorted(
+            catalog.relations.filter { $0.isTable && selected.contains("r\($0.oid)") }, by: \.oid, needs: referenced
+        )
         let views = catalog.relations.filter { $0.isView && selected.contains("r\($0.oid)") }
 
         var entries: [String: SchemaDump.Entry] = [:]
@@ -635,20 +645,12 @@ struct PostgresDumpBuilder {
         }
     }
 
-    /// A table comes after the ones its foreign keys name, for a file with
-    /// rows only, whose tables have their keys.
     private mutating func writeRows(_ tables: [PostgresCatalog.Relation]) {
-        var needed: [Int64: Set<Int64>] = [:]
-        for key in catalog.dependencies where !key.isForCreation {
-            guard let table = Self.relationID(key.object), let other = key.needed.flatMap(Self.relationID) else { continue }
-            needed[table, default: []].insert(other)
-        }
-        for oid in DependencyOrder.sorted(tables.map(\.oid), needs: needed) {
-            guard let table = relations[oid], table.kind == "r" else { continue }
+        for table in tables where table.kind == "r" {
             if table.hidesRows {
                 dump.leftOut.append(.init(kind: "table", name: "\(table.schema).\(table.name)", reason: .hiddenRows))
             }
-            if let rows = PostgresCatalog.rows(of: table, columns: columns[oid] ?? []) { dump.rows.append(rows) }
+            if let rows = PostgresCatalog.rows(of: table, columns: columns[table.oid] ?? []) { dump.rows.append(rows) }
         }
     }
 

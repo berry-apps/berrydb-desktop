@@ -386,7 +386,13 @@ struct SQLServerDumpBuilder {
         let types = catalog.types.filter { selected.contains("t\($0.id)") }
         let sequences = catalog.sequences.filter { selected.contains("o\($0.id)") }
         let synonyms = catalog.synonyms.filter { selected.contains("o\($0.id)") }
-        let tables = catalog.objects.filter { $0.isTable && selected.contains("o\($0.id)") }
+        // A table comes after the ones its foreign keys name, for a person who
+        // reads the file, and for a file with rows only, whose tables have
+        // their keys.
+        let referenced = Dictionary(grouping: catalog.foreignKeys, by: \.object).mapValues { Set($0.map(\.referenced)) }
+        let tables = DependencyOrder.sorted(
+            catalog.objects.filter { $0.isTable && selected.contains("o\($0.id)") }, by: \.id, needs: referenced
+        )
         let modules = catalog.objects.filter { !$0.isTable && !$0.isTrigger && selected.contains("o\($0.id)") }
         let triggers = catalog.objects.filter { $0.isTrigger && selected.contains("o\($0.id)") }
 
@@ -462,14 +468,9 @@ struct SQLServerDumpBuilder {
         return .init(kind: kind.uppercased(), name: module.name, statements: statements)
     }
 
-    /// A table comes after the ones its foreign keys name, for a file with
-    /// rows only, whose tables have their keys.
     private mutating func writeRows(_ tables: [SQLServerCatalog.Object]) {
-        var needed: [Int64: Set<Int64>] = [:]
-        for key in catalog.foreignKeys { needed[key.object, default: []].insert(key.referenced) }
-        for id in DependencyOrder.sorted(tables.map(\.id), needs: needed) {
-            guard let table = objects[id] else { continue }
-            if let rows = SQLServerCatalog.rows(of: table, columns: columns[id] ?? []) { dump.rows.append(rows) }
+        for table in tables {
+            if let rows = SQLServerCatalog.rows(of: table, columns: columns[table.id] ?? []) { dump.rows.append(rows) }
         }
     }
 

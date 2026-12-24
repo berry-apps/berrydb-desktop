@@ -15,9 +15,9 @@ package struct SQLiteSchemaDump: Sendable {
         self.query = query
     }
 
-    /// The objects in the order they were made in, which is one their
-    /// statements can run in: indexes and triggers after the rows, views
-    /// after the tables.
+    /// The objects in the order they were made in, except that a table comes
+    /// after the ones it references: indexes and triggers after the rows,
+    /// views after the tables.
     package func dump(of objects: [SchemaObject]) async throws -> SchemaDump {
         // An index of a constraint has no statement; its table makes it.
         let rows = try await query(
@@ -47,6 +47,15 @@ package struct SQLiteSchemaDump: Sendable {
         dump.afterRows += last.filter { $0.kind == "VIEW" } + last.filter { $0.kind == "TRIGGER" }
         dump.leftOut = objects.filter { !found.contains("\($0.kind.rawValue).\($0.name)") }.map {
             .init(kind: $0.kind.rawValue, name: $0.name, reason: .notFound)
+        }
+
+        let keys = try await SQLiteKeys(dialect: dialect, query: query).foreignKeys(.from(tables.sorted().map { TableRef(name: $0) }))
+        let needs = Dictionary(grouping: keys, by: \.source.name).mapValues { Set($0.map(\.target.name)) }
+        dump.beforeRows = DependencyOrder.sorted(dump.beforeRows, by: \.name, needs: needs)
+        dump.rows = DependencyOrder.sorted(dump.rows, by: \.name, needs: needs)
+        let existing = Set(rows.filter { $0.text(0) == "table" }.compactMap { $0.text(1) })
+        dump.leftOut += keys.filter { existing.contains($0.target.name) && !tables.contains($0.target.name) }.map {
+            .init(kind: "table", name: $0.target.name, reason: .needs($0.source.name))
         }
         return dump
     }
