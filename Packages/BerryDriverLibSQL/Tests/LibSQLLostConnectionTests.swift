@@ -49,6 +49,26 @@ struct LibSQLLostConnectionTests {
         #expect(sent.last?.turn == 1)
     }
 
+    @Test("Stop ends the second request")
+    func stopDuringTheSecondRequest() async throws {
+        let server = try LoopbackHTTPStub { request in
+            guard String(decoding: request.body, as: UTF8.self).contains("SELECT 2") else { return .answer(Self.closed) }
+            return request.turn == 1 ? .hold : .close
+        }
+        defer { server.stop() }
+        let connection = try await connection(to: server)
+
+        let read = Task { try await run("SELECT 2", on: connection) }
+        try await within { while requests("SELECT 2", server).count < 2 { try await Task.sleep(nanoseconds: 10_000_000) } }
+        connection.cancelCurrentQuery()
+
+        do {
+            try await read.value
+            Issue.record("expected the read to be cancelled")
+        } catch DriverError.cancelled {}
+        #expect(requests("SELECT 2", server).count == 2)
+    }
+
     @Test("The sidebar's reads are sent once more")
     func introspectionIsSentOnceMore() async throws {
         let server = try server(losing: "SELECT 3")

@@ -237,7 +237,7 @@ struct QdrantHTTPClient: Sendable {
     ///
     /// Writes to points by id can be sent again: Qdrant documents that
     /// carrying one out several times equals doing it once
-    /// (https://qdrant.tech/documentation/concepts/points/#idempotence).
+    /// (https://qdrant.tech/documentation/manage-data/points/#idempotence).
     private static let waitForResult = [URLQueryItem(name: "wait", value: "true")]
 
     func upsertPoint(collection: String, id: Any, vector: [Double], payload: [String: Any]?) async throws {
