@@ -70,11 +70,11 @@ struct AIPanelControllerRunAllSafeTests {
     /// Starts `sql` as a `run_sql` call and returns once it either shows a
     /// card or finishes without one, waiting up to 150 seconds.
     private func start(
-        _ sql: String, on executor: QueryToolExecutor, controller: AIPanelController
+        _ sql: String, tool: String = "run_sql", on executor: QueryToolExecutor, controller: AIPanelController
     ) async throws -> Task<String, Never> {
         let finished = Finished()
         let call = Task { @MainActor in
-            let outcome = await executor.execute(AIToolCall(id: UUID().uuidString, name: "run_sql", args: ["sql": sql]))
+            let outcome = await executor.execute(AIToolCall(id: UUID().uuidString, name: tool, args: ["sql": sql]))
             finished.value = true
             return outcome.status
         }
@@ -83,6 +83,26 @@ struct AIPanelControllerRunAllSafeTests {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
         return call
+    }
+
+    /// The executor `bind` makes, with the router the workspace gives the
+    /// panel afterwards.
+    @Test func theBoundExecutorPlansThroughTheWorkspacesRouter() async throws {
+        defer { store.remove() }
+        let controller = try makeController()
+        controller.useOfflineAccount()
+        let wiring = try await makeExecutor(controller: controller)
+        controller.activeTabStatements = { _ in ["SELECT id FROM t"] }
+        controller.bind(session: wiring.session, catalog: nil, objects: [], profileID: nil)
+        controller.planRouter = wiring.workspace.planRouter
+        let executor = try #require(controller.executor)
+
+        let plan = try await start("", tool: "explain_query", on: executor, controller: controller)
+        controller.resolveApproval(true)
+
+        #expect(await plan.value == "ok")
+        #expect(await wiring.workspace.planRouter.readOnly.cachedSessionCount == 1)
+        await wiring.workspace.planRouter.closeAll()
     }
 
     /// Denies a card a failed expectation left showing, so the call behind

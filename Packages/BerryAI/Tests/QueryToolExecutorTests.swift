@@ -1149,10 +1149,12 @@ struct QueryToolExecutorTests {
 
     @Test func explainQueryReturnsPlanTree() async throws {
         let session = try await makeSession()
+        let router = PlanRouter()
         let executor = QueryToolExecutor(
             session: session, catalog: SchemaCatalog(session: session), gate: ScriptedGate(true),
             onPropose: { _, _ in },
-            activeTabStatements: { mode in mode == "cursor" ? ["SELECT id, name FROM t WHERE id = 1"] : [] }
+            activeTabStatements: { mode in mode == "cursor" ? ["SELECT id, name FROM t WHERE id = 1"] : [] },
+            planRouter: { router }
         )
 
         let outcome = await executor.execute(AIToolCall(id: "c", name: "explain_query", args: [:]))
@@ -1190,10 +1192,12 @@ struct QueryToolExecutorTests {
     @Test func explainQueryAlwaysAsksAndHonorsDenial() async throws {
         let session = try await makeSession()
         let gate = ScriptedGate(false)
+        let router = PlanRouter()
         let executor = QueryToolExecutor(
             session: session, catalog: SchemaCatalog(session: session), gate: gate,
             onPropose: { _, _ in },
-            activeTabStatements: { _ in ["SELECT id FROM t"] }
+            activeTabStatements: { _ in ["SELECT id FROM t"] },
+            planRouter: { router }
         )
 
         let outcome = await executor.execute(AIToolCall(id: "c", name: "explain_query", args: [:]))
@@ -1226,10 +1230,12 @@ struct QueryToolExecutorTests {
     @Test func explainQueryOnProductionIsConfirmedOnTheCardAlone() async throws {
         let session = try await makeSession(isProduction: true)
         let gate = ScriptedGate(true)
+        let router = PlanRouter()
         let executor = QueryToolExecutor(
             session: session, catalog: SchemaCatalog(session: session), gate: gate,
             onPropose: { _, _ in },
-            activeTabStatements: { _ in ["DELETE FROM t WHERE id = 1"] }
+            activeTabStatements: { _ in ["DELETE FROM t WHERE id = 1"] },
+            planRouter: { router }
         )
         let installed = CountsPromptsFor(sessionID: session.id)
         let previousPrompter = QueryService.writePrompter
@@ -1448,12 +1454,14 @@ struct QueryToolExecutorTests {
             }
         }
         let clock = TestClock()
+        let router = PlanRouter()
         let executor = QueryToolExecutor(
             session: session,
             catalog: SchemaCatalog(session: session),
             gate: SlowApprovalGate(clock: clock),
             onPropose: { _, _ in },
             activeTabStatements: { _ in ["SELECT id FROM t"] },
+            planRouter: { router },
             executionDeadlineSeconds: 0.08,
             now: { clock.now }
         )
@@ -1466,12 +1474,14 @@ struct QueryToolExecutorTests {
 
     @Test func explainQueryTimesOutWhenExecutionExceedsRemainingBudget() async throws {
         let session = try await makeSession()
+        let router = PlanRouter()
         let executor = QueryToolExecutor(
             session: session,
             catalog: SchemaCatalog(session: session),
             gate: ScriptedGate(true),
             onPropose: { _, _ in },
             activeTabStatements: { _ in ["SELECT id FROM t"] },
+            planRouter: { router },
             queryTimeoutSeconds: 0
         )
 

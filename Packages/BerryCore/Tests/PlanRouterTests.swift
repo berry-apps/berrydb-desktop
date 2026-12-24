@@ -212,6 +212,78 @@ struct PlanRouterTests {
         #expect(script.configs.isEmpty)
     }
 
+    // MARK: Plans the assistant asks for
+
+    @Test(arguments: [(DriverID.postgres, "BEGIN"), (.mysql, "SET autocommit = 0")])
+    func theAssistantsPlanIsMadeBesideAnOpenTransaction(driver: DriverID, sql: String) async throws {
+        let main = recorded(driver), side = recorded(driver)
+        let session = await PlanScript(connections: [side]).session(driver, on: main)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let router = router()
+        try await run(sql, on: session)
+        let steps = try QueryService.planSteps(for: "SELECT * FROM t", on: session)
+
+        #expect(try !router.assistantUsesOwnConnection(for: steps, on: session))
+        _ = try await router.captureForAssistant(steps, on: session)
+
+        #expect(main.statements == [sql])
+        #expect(side.statements.last == "EXPLAIN SELECT * FROM t")
+        await router.closeAll()
+    }
+
+    @Test(arguments: [
+        (DriverID.postgres, ["CREATE TEMP TABLE t (id INT)"], SidePlanRefused.sessionState),
+        (.postgres, ["BEGIN", "SET search_path = app"], .sessionState),
+        (.postgres, ["SET enable_seqscan = off"], .sessionState), (.mysql, ["USE shop"], .sessionState),
+        (.sqlite, [], .noConnection),
+    ])
+    func theAssistantsPlanIsRefusedWhereAnotherConnectionReadsDifferently(
+        driver: DriverID, held: [String], refusal: SidePlanRefused
+    ) async throws {
+        let main = recorded(driver)
+        let script = PlanScript(connections: [recorded(driver)])
+        let session = await script.session(driver, on: main, filePath: ":memory:")
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let router = router()
+        for sql in held { try await run(sql, on: session) }
+        let steps = try QueryService.planSteps(for: "SELECT * FROM t", on: session)
+
+        #expect(throws: refusal) { try router.assistantUsesOwnConnection(for: steps, on: session) }
+        await #expect(throws: refusal) { try await router.captureForAssistant(steps, on: session) }
+
+        #expect(!main.statements.contains { $0.contains("EXPLAIN") })
+        #expect(script.configs.isEmpty)
+    }
+
+    @Test func theAssistantsPlanIsRefusedWhenNoOtherConnectionOpens() async throws {
+        for statement in ["SELECT 1", "DELETE FROM t"] {
+            let main = recorded(.mysql)
+            let session = await PlanScript(connections: []).session(.mysql, on: main)
+            let router = router()
+            let steps = try QueryService.planSteps(for: statement, on: session)
+
+            await #expect(throws: SidePlanRefused.noConnection) {
+                try await router.captureForAssistant(steps, on: session)
+            }
+            #expect(main.statements.isEmpty)
+            await router.closeAll()
+        }
+    }
+
+    /// The database is not known, so the other connection cannot go there.
+    @Test func theAssistantsPlanKeepsTheFallbackOfSQLServer() async throws {
+        let main = SwitchedPlanConnection()
+        let session = await PlanScript().session(.sqlserver, on: main)
+        let router = router()
+        let steps = try QueryService.planSteps(for: "SELECT 1", on: session)
+
+        #expect(try router.assistantUsesOwnConnection(for: steps, on: session))
+        _ = try await router.captureForAssistant(steps, on: session)
+
+        #expect(main.batches == [Self.on, "SELECT 1", Self.off])
+        await router.closeAll()
+    }
+
     /// A text typed so that the server runs the statement, or stores the plan
     /// in the session, is no plan alone.
     @Test func aRequestThatMayDoMoreStaysOnTheSessionsConnection() async throws {

@@ -21,6 +21,7 @@ private struct ExplainServerFixture {
     let observer: Session
     let table: String
     let readOnly = ReadOnlyConnections()
+    let plans = PlanRouter()
 
     @discardableResult
     func rows(_ sql: String, on session: Session) async throws -> [[BerryValue]] {
@@ -42,7 +43,8 @@ private struct ExplainServerFixture {
         let router = ReadOnlyRouter(connections: readOnly, transactionIsActive: { false })
         let executor = QueryToolExecutor(
             session: session, gate: ApprovesEveryCard(), onPropose: { _, _ in },
-            activeTabStatements: { _ in [statement] }, readOnlyRoute: { await router.route(for: $0) }
+            activeTabStatements: { _ in [statement] }, readOnlyRoute: { await router.route(for: $0) },
+            planRouter: { plans }
         )
         let outcome = await executor.execute(AIToolCall(id: "c", name: "explain_query", args: ["analyze": "true"]))
         let json = outcome.resultJSON ?? "{}"
@@ -78,6 +80,7 @@ private struct ExplainServerFixture {
             failure = error
         }
         await fixture.readOnly.close(sessionID: session.id)
+        await fixture.plans.closeAll()
         _ = try? await fixture.rows("ROLLBACK", on: session)
         _ = try? await fixture.rows("DROP TABLE IF EXISTS \(table)", on: session)
         await manager.close(observer.id)
@@ -142,7 +145,8 @@ struct PostgresExplainToolTests {
 
             #expect(try await fixture.explainAnalyze(call).status == "error")
             #expect(try await advanced() == [[.bool(false)]])
-            #expect(try await fixture.explainAnalyze("EXECUTE berry_saved(1)").status == "ok")
+            // Only the session's own connection knows the prepared statement.
+            #expect(try await fixture.explainAnalyze("EXECUTE berry_saved(1)").status == "error")
 
             // What the tool must never send: a plain EXPLAIN calls it.
             try await fixture.rows("EXPLAIN \(call)", on: session)
@@ -176,6 +180,7 @@ struct PostgresExplainToolTests {
             #expect(write.status == "ok" && write.answer["analyze_refused"] != nil, "\(write.json)")
             #expect(read.status == "ok" && read.answer["analyze_refused"] != nil, "\(read.json)")
             #expect(!read.json.contains("actual time"))
+            #expect(write.answer["plan_scope"] != nil && read.answer["plan_scope"] != nil)
             #expect(missing.status == "error")
             #expect(try await fixture.saved() == ["1:0"])
             try await fixture.rows("COMMIT", on: fixture.session)
@@ -225,6 +230,7 @@ struct MySQLExplainToolTests {
 
                 #expect(write.status == "ok" && write.answer["analyze_refused"] != nil, "\(begin): \(write.json)")
                 #expect(read.status == "ok" && read.answer["analyze_refused"] != nil, "\(begin): \(read.json)")
+                #expect(write.answer["plan_scope"] != nil && read.answer["plan_scope"] != nil, "\(begin)")
                 #expect(try await fixture.saved() == ["1:0"], "\(begin)")
                 try await fixture.rows("COMMIT", on: fixture.session)
                 #expect(try await fixture.saved() == ["1:0", "2:0"], "\(begin)")
