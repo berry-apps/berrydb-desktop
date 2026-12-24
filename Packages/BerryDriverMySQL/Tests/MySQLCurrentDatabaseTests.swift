@@ -67,6 +67,29 @@ struct MySQLCurrentDatabaseTests {
         }
     }
 
+    /// Read without asking the connection, so it must be known as soon as the
+    /// statement ends, and not be given while it is in doubt.
+    @Test(arguments: TestServer.mysqlFamily)
+    func theDatabaseIsAnnouncedAfterEachStatement(server: TestServer) async throws {
+        try await withDatabases(server) { connection, first, second in
+            #expect(connection.announcedDatabase == first)
+            try await run("USE \(second)", on: connection)
+            #expect(connection.announcedDatabase == second)
+            try await run("SET NAMES utf8mb4", on: connection)
+            #expect(connection.announcedDatabase == second)
+            _ = try? await run("USE berry_no_such_database", on: connection)
+            #expect(connection.announcedDatabase == nil)
+            try await run("SELECT 1", on: connection)
+            #expect(connection.announcedDatabase == second)
+            try await connection.setDatabase(first)
+            #expect(connection.announcedDatabase == first)
+            try await run("DROP DATABASE \(first)", on: connection)
+            #expect(connection.announcedDatabase == nil)
+            await connection.close()
+            #expect(connection.announcedDatabase == nil)
+        }
+    }
+
     @Test(arguments: TestServer.mysqlFamily)
     func aBoundStatementRunsOnlyInItsDatabase(server: TestServer) async throws {
         try await withDatabases(server) { connection, first, second in

@@ -5,6 +5,7 @@ import NIOCore
 import NIOPosix
 import NIOSSL
 import MySQLNIO
+import struct os.OSAllocatedUnfairLock
 
 /// What a cancel needs from outside the actor: MySQL cancels a statement
 /// with `KILL QUERY <connection_id>` sent on a second connection, so the box
@@ -162,7 +163,7 @@ final class MySQLCancelBox: @unchecked Sendable {
 }
 
 public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionIdentifying, DatabaseSwitching,
-    TransactionStateProbing {
+    CurrentDatabaseAnnouncing, TransactionStateProbing {
     public nonisolated let id = UUID()
 
     private var connection: MySQLConnection
@@ -215,7 +216,8 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
 
     /// The current database, so that a result can say where it was read
     /// without a round trip for each statement.
-    private var current: CurrentDatabase
+    private var current: CurrentDatabase { didSet { announce() } }
+    private nonisolated let announced = OSAllocatedUnfairLock<String?>(initialState: nil)
     /// Whether names that differ in case are one database, once read.
     private var ignoresDatabaseCase: Bool?
 
@@ -247,6 +249,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         self.loop = connection.eventLoop
         await Self.shareLoop(connection, gate: readGate)
         await refreshConnectionID()
+        announce()
     }
 
     /// Connections, and the SSH tunnel, share the event loops of one group,
@@ -680,12 +683,13 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                     throw error
                 }
             }
-            if !Self.keepsDatabase.contains(lead) { current = .unknown }
+            if Self.mayChangeDatabase(statement, lead: lead) { current = .unknown }
             var stats = try await stream(
                 bounded(statement), owner: statementTurn, clock: clock, started: started, into: writer
             )
             await cancelBox.ended(by: statementTurn)
-            if Self.reads.contains(lead) { stats.database = await databaseOfLastStatement() }
+            let database = Self.reads.contains(lead) || lead == "USE" ? await databaseOfLastStatement() : nil
+            if lead != "USE" { stats.database = database }
             writer.yield(.complete(stats))
             writer.finish()
         } catch {
@@ -1089,6 +1093,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         } catch {
             throw Self.mapError(error)
         }
+        _ = await databaseOfLastStatement()
     }
 
     public nonisolated var introspector: any Introspector {
@@ -1102,6 +1107,15 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     public func currentDatabase() async throws -> String? {
         guard case .text(let name)? = try await queryAll("SELECT DATABASE()").first?.first else { return nil }
         return name
+    }
+
+    // MARK: - CurrentDatabaseAnnouncing
+
+    public nonisolated var announcedDatabase: String? { announced.withLock { $0 } }
+
+    private func announce() {
+        let name: String? = if case .known(let name) = current, !isClosed { name } else { nil }
+        announced.withLock { $0 = name }
     }
 
     /// Every read names its database, so none depends on the current one.
@@ -1141,8 +1155,16 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// word of a text that starts with something else, such as a comment.
     private static let reads: Set<String> = ["SELECT", "WITH", "TABLE", ""]
 
-    private static func leadingWord(of sql: String) -> String {
+    private static func leadingWord(of sql: some StringProtocol) -> String {
         sql.drop(while: \.isWhitespace).prefix(while: \.isLetter).uppercased()
+    }
+
+    /// `lead` is the first word of `sql`. A `SET` is not trusted as a whole:
+    /// MariaDB's `SET STATEMENT ... FOR` runs another statement
+    /// (https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/set-commands/set-statement).
+    private static func mayChangeDatabase(_ sql: String, lead: String) -> Bool {
+        guard lead == "SET" else { return !keepsDatabase.contains(lead) }
+        return leadingWord(of: sql.drop(while: \.isWhitespace).dropFirst(lead.count)) != "NAMES"
     }
 
     /// For a statement that did not change it. Nil when it cannot be read.
@@ -1184,6 +1206,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     public func close() async {
         guard !isClosed else { return }
         isClosed = true
+        announce()
         if await (try? loop.submit({ [readGate] in readGate.hasShut }).get()) ?? false { cancelCurrentQuery() }
         await cancelBox.cancelSettled(within: Self.closeWaitsForCancel)
         cancelBox.markClosed()

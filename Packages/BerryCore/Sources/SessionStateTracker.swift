@@ -57,9 +57,13 @@ public final class SessionStateTracker: @unchecked Sendable {
 
     enum Effect: Equatable {
         case sessionLocal
-        /// SQL Server's `USE`. Session state like `sessionLocal`, but nothing
-        /// is lost with it when the connection ends.
+        /// `USE` on SQL Server, MySQL and MariaDB. Session state like
+        /// `sessionLocal`, but nothing is lost with it when the connection
+        /// ends.
         case changesDatabase
+        /// MySQL's `SET NAMES utf8mb4`, as a statement that has the same
+        /// effect on another connection. A setting like `changesSettings`.
+        case setsNames(String)
         /// Changes something of the session that a query plan can depend on
         /// and that `State` leaves out, such as `SET enable_seqscan = off`.
         /// The rows a statement reads stay the same.
@@ -132,7 +136,10 @@ public final class SessionStateTracker: @unchecked Sendable {
     private var states: [UUID: State] = [:]
     /// Sessions with local state other than the database `USE` chose.
     private var holdingMoreThanDatabase: Set<UUID> = []
+    /// Sessions with a changed setting other than `names`.
     private var withChangedSettings: Set<UUID> = []
+    /// The last `SET NAMES utf8mb4` of each session that ran one.
+    private var names: [UUID: String] = [:]
     /// The savepoints of each session's open transaction, in their own case:
     /// SQL Server compares these names case-sensitively whatever its collation
     /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/save-transaction-transact-sql).
@@ -155,9 +162,10 @@ public final class SessionStateTracker: @unchecked Sendable {
         return states[sessionID] ?? State()
     }
 
-    /// Whether a SQL Server session holds a temporary table, a cursor or a
-    /// setting, which end with its connection. `State` counts a changed
-    /// database as well, since another connection would not be in it.
+    /// Whether a session of SQL Server, MySQL or MariaDB holds a temporary
+    /// table, a prepared statement or the like, which end with its
+    /// connection. `State` counts a changed database as well, since another
+    /// connection would not be in it.
     func holdsMoreThanItsDatabase(sessionID: UUID) -> Bool {
         lock.withLock { holdingMoreThanDatabase.contains(sessionID) }
     }
@@ -168,7 +176,18 @@ public final class SessionStateTracker: @unchecked Sendable {
     /// statements, so a setting changed by a function, such as PostgreSQL's
     /// `set_config`, is missed. Stays true when the setting is set back.
     func hasChangedSettings(sessionID: UUID) -> Bool {
+        lock.withLock { withChangedSettings.contains(sessionID) || names[sessionID] != nil }
+    }
+
+    /// `hasChangedSettings` without the `SET NAMES` that `names` returns.
+    func hasChangedOtherSettings(sessionID: UUID) -> Bool {
         lock.withLock { withChangedSettings.contains(sessionID) }
+    }
+
+    /// The session's last `SET NAMES utf8mb4`, for a connection that is to
+    /// read a statement as the session does. Nil when it ran none.
+    func names(sessionID: UUID) -> String? {
+        lock.withLock { names[sessionID] }
     }
 
     /// Records a text that succeeded on the session's own connection, its
@@ -192,7 +211,8 @@ public final class SessionStateTracker: @unchecked Sendable {
             record(Self.effects(of: sql, driver: driver), sessionID: sessionID)
             return .whetherItChanged
         }
-        let transaction = readings.map { $0.filter { $0 != .sessionLocal && $0 != .changesSettings } }
+        let stateOnly: [Effect] = [.sessionLocal, .changesDatabase, .changesSettings]
+        let transaction = readings.map { $0.filter { !stateOnly.contains($0) } }
         guard areProven, transaction.allSatisfy({ $0 == transaction[0] }) else {
             // Not proven, the server can have read any statement in it, and
             // one that undoes changes is what must not be missed. It has to
@@ -204,10 +224,8 @@ public final class SessionStateTracker: @unchecked Sendable {
         }
         // State that only some servers have made counts: a read on the
         // session's own connection is right with it and without it.
-        let isSessionLocal = readings.contains { $0.contains(.sessionLocal) }
-        let changesSettings = readings.contains { $0.contains(.changesSettings) }
         record(
-            transaction[0] + (isSessionLocal ? [.sessionLocal] : []) + (changesSettings ? [.changesSettings] : []),
+            transaction[0] + stateOnly.filter { effect in readings.contains { $0.contains(effect) } },
             sessionID: sessionID
         )
         return transaction[0].isEmpty ? .whetherItChanged : .nothing
@@ -225,7 +243,11 @@ public final class SessionStateTracker: @unchecked Sendable {
         update(sessionID) {
             let before = states[sessionID] ?? State()
             var state = before
-            if readings.contains(where: { $0.contains(.sessionLocal) }) { state.hasSessionLocalState = true }
+            if readings.contains(where: { $0.contains(.sessionLocal) }) {
+                state.hasSessionLocalState = true
+                holdingMoreThanDatabase.insert(sessionID)
+            }
+            if readings.contains(where: { $0.contains(.changesDatabase) }) { state.hasSessionLocalState = true }
             // With autocommit off the server always reports a transaction
             // (checked on servers by `MySQLTransactionScopeTests`).
             if serverState == .none {
@@ -268,6 +290,7 @@ public final class SessionStateTracker: @unchecked Sendable {
                 holdingMoreThanDatabase.insert(sessionID)
             case .changesDatabase: state.hasSessionLocalState = true
             case .changesSettings: withChangedSettings.insert(sessionID)
+            case .setsNames(let statement): names[sessionID] = statement
             case .beginsTransaction: state.hasOpenTransaction = true
             case .endsTransaction:
                 state.hasOpenTransaction = false
@@ -350,6 +373,7 @@ public final class SessionStateTracker: @unchecked Sendable {
         update(sessionID) {
             states[sessionID] = nil
             holdingMoreThanDatabase.remove(sessionID)
+            names[sessionID] = nil
             withChangedSettings.remove(sessionID)
             savepoints[sessionID] = nil
             origins[sessionID] = nil
@@ -538,7 +562,13 @@ public final class SessionStateTracker: @unchecked Sendable {
         // MariaDB's BEGIN NOT ATOMIC opens no transaction itself
         // (https://mariadb.com/kb/en/begin-end/).
         let isCompound = leads.contains { $0.starts(with: ["BEGIN", "NOT"]) }
-        let effects = leads.map { Self.effects(ofStatement: $0.joined(separator: " "), driver: .mysql) }
+        // Not every server runs what is in the comment, so a `SET NAMES`
+        // there is a changed setting of which no more is known.
+        let effects = leads.map { lead in
+            Self.effects(ofStatement: lead.joined(separator: " "), driver: .mysql).map { effect -> Effect in
+                if case .setsNames = effect { .changesSettings } else { effect }
+            }
+        }
         return (effects, areProven && !isCompound)
     }
 
@@ -576,6 +606,7 @@ public final class SessionStateTracker: @unchecked Sendable {
             if target == "AUTOCOMMIT" {
                 return autocommitEffect(rest.drop { $0 != "AUTOCOMMIT" }.dropFirst().first)
             }
+            if target == "NAMES", driver == .mysql, let names = namesOfFullUnicode(statement) { return .setsNames(names) }
             // SET SCHEMA is PostgreSQL's alias for setting search_path
             // (https://www.postgresql.org/docs/current/sql-set.html).
             let isSessionLocal = ["SEARCH_PATH", "SCHEMA", "ROLE", "AUTHORIZATION"].contains(target ?? "")
@@ -593,6 +624,8 @@ public final class SessionStateTracker: @unchecked Sendable {
             // another open one only when the schema changes (observed on
             // SQLite 3.54.1).
             return .changesSettings
+        case "USE" where driver == .mysql:
+            return .changesDatabase
         case "USE", "ATTACH", "PREPARE", "DECLARE":
             return .sessionLocal
         case "SELECT", "WITH":
@@ -605,6 +638,18 @@ public final class SessionStateTracker: @unchecked Sendable {
         default:
             return nil
         }
+    }
+
+    /// `statement` written anew when it is a `SET NAMES` for utf8mb4, with or
+    /// without a collation, and nil for any other. The app sends every
+    /// statement in that character set, so a literal means the same to a
+    /// connection that runs it too. Under another one, or `DEFAULT`, the
+    /// server reads the bytes of a literal differently
+    /// (https://dev.mysql.com/doc/refman/8.4/en/set-names.html).
+    private static func namesOfFullUnicode(_ statement: String) -> String? {
+        let form = #/\s*SET\s+NAMES\s+['"]?utf8mb4['"]?(?:\s+COLLATE\s+['"]?([A-Za-z0-9_]+)['"]?)?\s*;?\s*/#
+        guard let match = statement.wholeMatch(of: form.ignoresCase()) else { return nil }
+        return "SET NAMES utf8mb4" + (match.output.1.map { " COLLATE \($0)" } ?? "")
     }
 
     /// Whether a statement that ends a transaction starts the next one at
