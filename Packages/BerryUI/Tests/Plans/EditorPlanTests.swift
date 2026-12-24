@@ -103,7 +103,7 @@ struct EditorPlanTests {
 
             | What it does | On | SQLite step |
             |---|---|---|
-            | Reads every row | customers | `SCAN c` |
+            | Reads every row | customers | SCAN c |
 
             """)
         #expect(result.buffer.originalPlan.fileExtension == "csv")

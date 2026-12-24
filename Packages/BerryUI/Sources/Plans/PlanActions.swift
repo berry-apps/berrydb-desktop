@@ -27,15 +27,18 @@ struct PlanActions: View {
         // Also for a plan that could not be read, which is the one to send
         // to somebody else.
         if plan.reading != nil, buffer.rowCount > 0 {
-            action(L("Save Original…"), systemImage: "square.and.arrow.down") { save() }
+            action(
+                L("Save Original…"), systemImage: "square.and.arrow.down",
+                help: L("Save the plan as the server sent it. It contains the values from the statement's conditions.")
+            ) { save() }
             Divider().frame(height: 14)
         }
     }
 
-    private func action(_ title: String, systemImage: String, _ perform: @escaping () -> Void) -> some View {
+    private func action(_ title: String, systemImage: String, help: String? = nil, _ perform: @escaping () -> Void) -> some View {
         Button(action: perform) { Image(systemName: systemImage) }
             .buttonStyle(.iconAction)
-            .help(title)
+            .help(help ?? title)
             .accessibilityLabel(title)
     }
 
@@ -97,8 +100,6 @@ extension PlanResult {
         // Markdown drops ordinary spaces at the start of a cell.
         case .action where item.step.depth > 0:
             return String(repeating: "\u{2003}", count: item.step.depth) + "└ " + text
-        // As code, or `count(*)` and `_` change the type.
-        case .native where !text.contains("`"): return "`\(text)`"
         default: return text
         }
     }

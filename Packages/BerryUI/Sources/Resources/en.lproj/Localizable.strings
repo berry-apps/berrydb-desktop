@@ -1409,6 +1409,7 @@
 "The other %lld tables are searched by index." = "The other %lld tables are searched by index.";
 "BerryDB could not tell which table %@ stands for." = "BerryDB could not tell which table %@ stands for.";
 "BerryDB could not tell which tables these names stand for: %@." = "BerryDB could not tell which tables these names stand for: %@.";
+"A temporary table or view has the same name: %@." = "A temporary table or view has the same name: %@.";
 "Finds the smallest or largest value in %@." = "Finds the smallest or largest value in %@.";
 "This plan has a step BerryDB does not know: %@" = "This plan has a step BerryDB does not know: %@";
 "This plan reads no ordinary table." = "This plan reads no ordinary table.";
@@ -1429,6 +1430,7 @@
 "Requested at %@" = "Requested at %@";
 "On" = "On";
 "Save Original…" = "Save Original…";
+"Save the plan as the server sent it. It contains the values from the statement's conditions." = "Save the plan as the server sent it. It contains the values from the statement's conditions.";
 "Copy Step" = "Copy Step";
 "Plan steps" = "Plan steps";
 "Removes duplicates" = "Removes duplicates";

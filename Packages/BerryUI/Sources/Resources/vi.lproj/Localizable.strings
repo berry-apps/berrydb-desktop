@@ -1409,6 +1409,7 @@
 "The other %lld tables are searched by index." = "%lld bảng còn lại được tìm bằng index.";
 "BerryDB could not tell which table %@ stands for." = "BerryDB không xác định được %@ là bảng nào.";
 "BerryDB could not tell which tables these names stand for: %@." = "BerryDB không xác định được các tên này là bảng nào: %@.";
+"A temporary table or view has the same name: %@." = "Có bảng hoặc view tạm trùng tên: %@.";
 "Finds the smallest or largest value in %@." = "Tìm giá trị nhỏ nhất hoặc lớn nhất trong %@.";
 "This plan has a step BerryDB does not know: %@" = "Kế hoạch này có một bước BerryDB không nhận ra: %@";
 "This plan reads no ordinary table." = "Kế hoạch này không đọc bảng thông thường nào.";
@@ -1429,6 +1430,7 @@
 "Requested at %@" = "Yêu cầu lúc %@";
 "On" = "Trên";
 "Save Original…" = "Lưu bản gốc…";
+"Save the plan as the server sent it. It contains the values from the statement's conditions." = "Lưu kế hoạch đúng như máy chủ gửi. File có chứa các giá trị trong điều kiện của câu lệnh.";
 "Copy Step" = "Sao chép bước";
 "Plan steps" = "Các bước của kế hoạch";
 "Removes duplicates" = "Loại dòng trùng";

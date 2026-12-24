@@ -191,6 +191,22 @@ struct ExportEngineTests {
         #expect(lines[2] == #"| 1 | a\|b | NULL |"#)
     }
 
+    /// Each value is shown as it is where Markdown is read, and an ordinary
+    /// one is not changed.
+    @Test(arguments: [
+        ("snake_case_name", "snake_case_name"), ("_id, _name", "_id, _name"), ("count(*)", "count(*)"), ("a < b", "a < b"),
+        ("2 * 3 * 4", "2 * 3 * 4"), ("https://example.com/a_b?x=1&y=2", "https://example.com/a_b?x=1&y=2"),
+        (#"C:\Users"#, #"C:\Users"#), ("[1, 2]", "[1, 2]"), ("it`s", "it`s"),
+        ("a<b>c", #"a\<b>c"#), ("</p>", #"\</p>"#), ("*a* b", #"\*a\* b"#), ("__init__", #"\_\_init\_\_"#),
+        ("sum(*) - count(*)", #"sum(\*) - count(\*)"#), ("`a`.`b`", #"\`a\`.\`b\`"#), ("~~a~~", #"\~\~a\~\~"#),
+        ("[a](b)", #"[a\](b)"#), ("&lt;", #"\&lt;"#), (#"\d\."#, #"\d\\."#), (#"a\|b"#, #"a\\\|b"#),
+        ("a\r\nb\rc\nd", "a b c d"), ("ấ_ầ_ẩ", "ấ_ầ_ẩ"),
+    ])
+    func markdownShowsAValueAsItIs(value: String, cell: String) {
+        let copied = ClipboardFormatter.markdown(columns: [ColumnMeta(name: value, declaredType: "")], rows: [[.text(value)]])
+        #expect(copied == "| \(cell) |\n|---|\n| \(cell) |")
+    }
+
     @Test func csvClipboardMatchesFileEncoding() {
         let csv = ClipboardFormatter.csv(columns: columns, rows: [[.int(9), .text("x"), .null]])
         #expect(csv == "id,name,note\n9,x,\n")

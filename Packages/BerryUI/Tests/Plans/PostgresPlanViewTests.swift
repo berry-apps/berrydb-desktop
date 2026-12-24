@@ -267,7 +267,7 @@ struct PostgresPlanViewTests {
         #expect(table[1] == "|---|---|---|---|---|---|")
         #expect(table[3].hasPrefix("| \u{2003}└ Reads every row | a\\|b | "))
         #expect(table[3].contains("| 90 | ▲ "))
-        #expect(table[3].hasSuffix(" | `Seq Scan` |"))
+        #expect(table[3].hasSuffix(" | Seq Scan |"))
         #expect(table[5].hasPrefix("| \u{2003}\u{2003}└ "))
         // The server left out how many rows.
         #expect(table[5].contains(" | c | – | "))
