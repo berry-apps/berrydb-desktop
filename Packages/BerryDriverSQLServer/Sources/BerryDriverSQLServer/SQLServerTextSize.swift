@@ -36,22 +36,7 @@ struct SQLServerTextSize: Sendable {
     /// Whether `sql` may change the size for the batches after it. The word
     /// in a name or a comment counts as well: the size is then set again for
     /// nothing.
-    ///
-    /// Every batch is looked through before it is sent, one that restores a
-    /// file of many megabytes included. `range(of:options:)` ignoring case
-    /// takes 150 ms for each megabyte, so the bytes are compared here. Setting
-    /// bit 0x20 turns an ASCII capital into its small letter.
-    static func isNamed(in sql: String) -> Bool {
-        let word = Array("textsize".utf8)
-        var sql = sql
-        return sql.withUTF8 { text in
-            guard text.count >= word.count else { return false }
-            for start in 0...(text.count - word.count) where text[start] | 0x20 == word[0] {
-                if word.indices.allSatisfy({ text[start + $0] | 0x20 == word[$0] }) { return true }
-            }
-            return false
-        }
-    }
+    static func isNamed(in sql: String) -> Bool { sql.names("textsize") }
 
     /// Whether `sql` may set a smaller size for its own results. The text of
     /// a string counts only in a batch that can run it: a result is refused
@@ -129,6 +114,28 @@ struct SQLServerTextSize: Sendable {
         case UInt8(ascii: "'"), UInt8(ascii: "\""): byte
         case UInt8(ascii: "["): UInt8(ascii: "]")
         default: nil
+        }
+    }
+}
+
+extension String {
+    /// Whether the text holds the name of an option, given in small letters,
+    /// in capitals or small ones.
+    ///
+    /// Every batch is looked through before it is sent, one that restores a
+    /// file of many megabytes included. `range(of:options:)` ignoring case
+    /// takes 150 ms for each megabyte, so the bytes are compared here. Setting
+    /// bit 0x20 turns an ASCII capital into its small letter, and `_` into
+    /// DEL, on both sides.
+    func names(_ option: String) -> Bool {
+        let word = option.utf8.map { $0 | 0x20 }
+        var sql = self
+        return sql.withUTF8 { text in
+            guard text.count >= word.count else { return false }
+            for start in 0...(text.count - word.count) where text[start] | 0x20 == word[0] {
+                if word.indices.allSatisfy({ text[start + $0] | 0x20 == word[$0] }) { return true }
+            }
+            return false
         }
     }
 }

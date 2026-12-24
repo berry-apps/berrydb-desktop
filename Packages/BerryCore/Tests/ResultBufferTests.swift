@@ -295,6 +295,22 @@ struct ResultBufferTests {
         #expect(buffer.canLoadMore)
     }
 
+    /// So that the server need not send the others.
+    @Test func aFullResultSaysThatItHasEnough() async {
+        let buffer = ResultBuffer(byteLimit: Self.threeRows)
+        for (count, isFull) in [(3, false), (4, true)] {
+            let rows = Array(Self.tenByteRows.prefix(count))
+            let whole = StopRequest()
+            buffer.consume(stream(rows: rows), until: whole)
+            await buffer.waitUntilFinished()
+            #expect(whole.isMade == isFull)
+            let refreshed = StopRequest()
+            buffer.refresh(stream(rows: rows), until: refreshed) {}
+            await buffer.waitUntilFinished()
+            #expect(refreshed.isMade == isFull)
+        }
+    }
+
     /// A batch of statements shows its last result set. That one is whole,
     /// even with no row to say so.
     @Test func aCutShortResultDoesNotMarkTheNextOne() async {

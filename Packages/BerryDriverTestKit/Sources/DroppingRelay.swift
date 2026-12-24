@@ -20,6 +20,8 @@ public final class DroppingRelay: @unchecked Sendable {
     private var ready: CheckedContinuation<Void, Error>?
     /// Touched on `queue` only.
     private var carried: [NWConnection] = []
+    /// Touched on `queue` only.
+    private var answerDelay = 0.0
 
     public init(host: String, port: Int) throws {
         let parameters = NWParameters.tcp
@@ -57,6 +59,12 @@ public final class DroppingRelay: @unchecked Sendable {
         }
     }
 
+    /// Hands on what the server sends from now on only after `delay`, as a
+    /// slow network does.
+    public func delayAnswers(by delay: Duration) {
+        queue.sync { answerDelay = delay / .seconds(1) }
+    }
+
     public func stop() {
         drop(.close)
         listener.cancel()
@@ -74,20 +82,25 @@ public final class DroppingRelay: @unchecked Sendable {
         client.start(queue: queue)
         server.start(queue: queue)
         relay(from: client, to: server)
-        relay(from: server, to: client)
+        relay(from: server, to: client, isAnswer: true)
     }
 
-    private func relay(from source: NWConnection, to sink: NWConnection) {
+    private func relay(from source: NWConnection, to sink: NWConnection, isAnswer: Bool = false) {
         source.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [self] data, _, isComplete, error in
             if let data, !data.isEmpty {
-                sink.send(content: data, completion: .contentProcessed { _ in })
+                let send: @Sendable () -> Void = { sink.send(content: data, completion: .contentProcessed { _ in }) }
+                if isAnswer, answerDelay > 0 {
+                    queue.asyncAfter(deadline: .now() + answerDelay, execute: send)
+                } else {
+                    send()
+                }
             }
             guard !isComplete, error == nil else {
                 sink.cancel()
                 source.cancel()
                 return
             }
-            relay(from: source, to: sink)
+            relay(from: source, to: sink, isAnswer: isAnswer)
         }
     }
 }

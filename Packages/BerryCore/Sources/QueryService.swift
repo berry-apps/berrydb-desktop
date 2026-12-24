@@ -59,6 +59,10 @@ public enum QueryService {
     /// `countingRows` asks for the number of rows a write changed on a
     /// connection that does not report it by itself. Not a runner: the write
     /// runs on the session's own connection and is tracked there.
+    ///
+    /// `enough` tells that the caller keeps no more rows. A connection that
+    /// can (`EarlyEnding`) then ends the statement on the server, if it is a
+    /// single query; any other one is read to its end.
     public static func execute(
         _ sql: String,
         on session: Session,
@@ -67,6 +71,7 @@ public enum QueryService {
         authorization: WriteAuthorization? = nil,
         isBackground: Bool = false,
         countingRows: Bool = false,
+        until enough: StopRequest? = nil,
         via runner: StatementRunner? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let effectiveSQL = applyAutoLimitIfNeeded(
@@ -79,7 +84,7 @@ public enum QueryService {
             if countingRows, let counting = session.connection as? any AffectedRowCounting {
                 return counting.executeCountingRows(effectiveSQL, in: session.requiredDatabase)
             }
-            return runner?(effectiveSQL) ?? boundedRead(effectiveSQL, on: session, limit: autoLimit)
+            return runner?(effectiveSQL) ?? boundedRead(effectiveSQL, on: session, limit: autoLimit, until: enough)
         }
     }
 
@@ -212,6 +217,8 @@ public enum QueryService {
     /// is sent or recorded. It asks the connection directly: a statement sent
     /// through `execute` or `SchemaCatalog` would wait for the turn this read
     /// has. Such a read is one the user did not ask for, so it waits quietly.
+    ///
+    /// `enough` is as for `execute`.
     public static func selectAll(
         table: TableRef,
         on session: Session,
@@ -219,6 +226,7 @@ public enum QueryService {
         orderBy: (column: String, ascending: Bool)? = nil,
         limit: Int = defaultAutoLimit,
         recordHistory: Bool = true,
+        until enough: StopRequest? = nil,
         check: (@Sendable () async throws -> Void)? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let session = session.requiring(database: table.catalog)
@@ -229,7 +237,7 @@ public enum QueryService {
             sql: sql, approvalSQL: sql, session: session, recordHistory: recordHistory, isBackground: check != nil,
             check: check
         ) {
-            boundedRead(sql, on: session, limit: limit)
+            boundedRead(sql, on: session, limit: limit, until: enough)
         }
     }
 
@@ -238,8 +246,12 @@ public enum QueryService {
     /// stop reading instead; left to `execute`, a SELECT would read, and
     /// bill, the whole table.
     private static func boundedRead(
-        _ sql: String, on session: Session, limit: Int?
+        _ sql: String, on session: Session, limit: Int?, until enough: StopRequest?
     ) -> AsyncThrowingStream<ResultEvent, Error> {
+        if let enough, let ending = session.connection as? any EarlyEnding,
+           SingleQuery(sql, driver: session.config.driver) != nil {
+            return ending.execute(sql, in: session.requiredDatabase, until: enough)
+        }
         if let database = session.requiredDatabase, let switching = session.connection as? any DatabaseSwitching {
             return switching.execute(sql, in: database)
         }
@@ -330,7 +342,9 @@ public enum QueryService {
                     guard tracksSessionState else { return }
                     let tracker = SessionStateTracker.shared
                     var serverState = ServerTransactionState.unknown
-                    if let stateReporter { serverState = await stateReporter.serverTransactionState() }
+                    // In a task of its own, since a stopped statement's is
+                    // cancelled.
+                    if let stateReporter { serverState = await Task { await stateReporter.serverTransactionState() }.value }
                     if serverState == .unknown, tracker.holdsUsersTransaction(sessionID: sessionID),
                        session.dialect.transactions.mayEndTransactionUnannounced(sql, failed: afterFailure) {
                         serverState = await session.probedTransactionState()
@@ -385,16 +399,23 @@ public enum QueryService {
                 began = clock.now
 
                 do {
+                    var hasEnded = false
                     for try await event in makeInner() {
-                        if case .rows(let batch) = event {
+                        switch event {
+                        case .columns: break
+                        case .rows(let batch):
                             sawRows = true
                             rowCount += batch.count
+                        case .complete: hasEnded = true
                         }
                         continuation.yield(event)
                         // A result read as fast as the driver delivers it
                         // would wait here, whole, for a slower reader.
                         await continuation.room()
                     }
+                    // The stream of a cancelled task ends without an error, as
+                    // a finished one does.
+                    if !hasEnded, Task.isCancelled { throw DriverError.cancelled }
                     report(.success)
                     if tracksSessionState {
                         let tracker = SessionStateTracker.shared
@@ -478,28 +499,8 @@ public enum QueryService {
     package static func limited(
         _ sql: String, dialect: any SQLDialect, driver: DriverID?, limit: Int?
     ) -> LimitedStatement {
-        guard let limit else { return LimitedStatement(sql: sql) }
-        let text = sql.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lexed = SQLLexer.lex(text, driver: driver)
-        // Without a `;`, a second statement can follow on SQL Server only.
-        // MySQL can skip the SELECT of `/*!99999 SELECT 1 */ DELETE FROM t`.
-        let needsOneStatement = driver == .sqlserver || lexed.hazards.contains(.executableComment)
-        guard lexed.statements.count == 1, let statement = lexed.statements.first,
-              !needsOneStatement || statement.transactSQLBoundaries.isEmpty, !lexed.hazards.contains(.unterminated)
-        else { return LimitedStatement(sql: sql) }
-
-        var tokens = statement.tokens
-        var end = text.endIndex
-        if let last = tokens.last, last.kind == .punctuation(";") {
-            end = last.range.lowerBound
-            tokens.removeLast()
-        }
-        let words = keywords(of: tokens, in: text)
-        // A WITH can open a change, and MySQL would take the limit there and
-        // leave the other rows unchanged.
-        guard let last = tokens.last, words.first == "SELECT" || words.first == "WITH",
-              words.first(where: ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"].contains) == "SELECT"
-        else { return LimitedStatement(sql: sql) }
+        guard let limit, let query = SingleQuery(sql, driver: driver) else { return LimitedStatement(sql: sql) }
+        let (text, end, words) = (query.text, query.end, query.words)
         let clauses = Set(words + zip(words, words.dropFirst()).map { "\($0) \($1)" })
         let asWritten = LimitedStatement(sql: sql, rowsToKeep: clauses.isDisjoint(with: ownBounds) ? limit : nil)
         guard clauses.isDisjoint(with: dialect.limitBlockers) else { return asWritten }
@@ -514,7 +515,7 @@ public enum QueryService {
             clause = "ORDER BY \(comparesRows ? "1" : "(SELECT NULL)") " + clause
         }
         // A comment at the end can reach to the end of its line.
-        let endsInComment = !text.unicodeScalars[last.range.upperBound..<end].allSatisfy(\.properties.isWhitespace)
+        let endsInComment = !text.unicodeScalars[query.lastWordEnd..<end].allSatisfy(\.properties.isWhitespace)
         let body = String(text.unicodeScalars[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
         return LimitedStatement(
             sql: body + (endsInComment ? "\n" : " ") + clause + String(text.unicodeScalars[end...]), addedLimit: limit
@@ -527,6 +528,44 @@ public enum QueryService {
     private static let ownBounds: Set<String> = [
         "TOP", "LIMIT", "FETCH FIRST", "FETCH NEXT", "FOR JSON", "FOR XML",
     ]
+}
+
+/// SQL text that is one query and nothing else, as far as its words tell.
+/// `SELECT INTO` is one as well: it returns no rows to limit or to stop at.
+private struct SingleQuery {
+    /// Without the whitespace around it.
+    let text: String
+    /// Where the query ends in `text`, before a `;` that closes it.
+    private(set) var end: String.Index
+    /// Where its last token ends. A comment can follow.
+    let lastWordEnd: String.Index
+    let words: [String]
+
+    /// Nil for anything else.
+    init?(_ sql: String, driver: DriverID?) {
+        text = sql.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lexed = SQLLexer.lex(text, driver: driver)
+        // Without a `;`, a second statement can follow on SQL Server only.
+        // MySQL can skip the SELECT of `/*!99999 SELECT 1 */ DELETE FROM t`.
+        let needsOneStatement = driver == .sqlserver || lexed.hazards.contains(.executableComment)
+        guard lexed.statements.count == 1, let statement = lexed.statements.first,
+              !needsOneStatement || statement.transactSQLBoundaries.isEmpty, !lexed.hazards.contains(.unterminated)
+        else { return nil }
+
+        var tokens = statement.tokens
+        end = text.endIndex
+        if let last = tokens.last, last.kind == .punctuation(";") {
+            end = last.range.lowerBound
+            tokens.removeLast()
+        }
+        words = Self.keywords(of: tokens, in: text)
+        // A WITH can open a change, and MySQL would take the limit there and
+        // leave the other rows unchanged.
+        guard let last = tokens.last, words.first == "SELECT" || words.first == "WITH",
+              words.first(where: ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"].contains) == "SELECT"
+        else { return nil }
+        lastWordEnd = last.range.upperBound
+    }
 
     /// The words outside parentheses, uppercased, without those that can only
     /// be names: after a dot or an AS. A comma stays, so that no pair of words

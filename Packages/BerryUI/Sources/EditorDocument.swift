@@ -517,10 +517,11 @@ public final class EditorDocument: Identifiable {
                     sessionID: session.id, rowLimit: limited.addedLimit
                 )
                 self.results.append(result)
+                let enough = StopRequest()
                 buffer.consume(QueryService.execute(
                     statement, on: session, autoLimit: autoLimit,
-                    authorization: authorization
-                ), rowLimit: limited.rowsToKeep)
+                    authorization: authorization, until: enough
+                ), rowLimit: limited.rowsToKeep, until: enough)
                 await buffer.waitUntilFinished()
                 if result.failure != nil {
                     self.findPlace(of: source, sent: limited.sql, in: script, on: session)

@@ -36,10 +36,9 @@ actor SQLServerRuntime {
         }
         dberrhandle(sqlServerErrorHandler)
         dbmsghandle(sqlServerMessageHandler)
-        // `dbopen()` is a single blocking C call with no per-call
-        // cancellation (see `SQLServerConnection.cancelCurrentQuery`'s
-        // comment on why client-side Task cancellation can't interrupt
-        // it), and the whole `open()` sequence is serialized on this
+        // `dbopen()` is a single blocking C call that nothing can stop: an
+        // interrupt handler is set on a DBPROCESS, which it only returns.
+        // And the whole `open()` sequence is serialized on this
         // actor. Without a bound, a bad host/port that accepts-but-never-
         // responds (or a container still starting) hangs `dbopen()`
         // indefinitely and wedges every subsequent connection attempt for
@@ -278,17 +277,21 @@ final class SQLServerErrorBox: @unchecked Sendable {
 /// Registered once via `dberrhandle` — must be a plain top-level `let`
 /// closure capturing no context (C function pointer, not a Swift closure
 /// with state). INT_CANCEL makes DB-Library abandon the operation and return
-/// to the caller. It is the right answer to a timeout as well: that can only
-/// be the bound on the login, or a query timeout the user set in
-/// freetds.conf. INT_CANCEL then closes the connection (`tds_goodread` in
-/// FreeTDS 1.6.5 `src/tds/net.c`), INT_CONTINUE and INT_TIMEOUT wait on. For
-/// anything but a timeout those two end the process, as INT_EXIT always does
+/// to the caller. It is the right answer to a timeout as well when that is
+/// the bound on the login, or a query timeout the user set in freetds.conf.
+/// INT_CANCEL then closes the connection (`tds_goodread` in FreeTDS 1.6.5
+/// `src/tds/net.c`), INT_CONTINUE and INT_TIMEOUT wait on. For anything but a
+/// timeout those two end the process, as INT_EXIT always does
 /// (`_dblib_report_error` in `src/dblib/dblib.c`).
+///
+/// An interrupt is reported as a timeout too. INT_TIMEOUT then sends the
+/// attention first (`tdserror` in `src/tds/util.c`).
 let sqlServerErrorHandler: EHANDLEFUNC = { dbproc, severity, dberr, oserr, dberrstr, oserrstr in
     // Sent after every server message above severity 10, once the message
     // handler has had the message itself (`_dblib_handle_info_message` in
     // `src/dblib/dbutil.c`): "Check messages from the SQL Server".
     if dberr == SYBESMSG { return INT_CANCEL }
+    if dberr == SYBETIME, SQLServerHandle.interrupts(dbproc) { return INT_TIMEOUT }
     let message = dberrstr.map { String(cString: $0) } ?? "Unknown FreeTDS error (severity \(severity), dberr \(dberr))"
     SQLServerErrorBox.shared.recordLibrary(
         dbproc: dbproc, message: message, isConsequence: dberr == SYBEFCON || dberr == SYBEDDNE
