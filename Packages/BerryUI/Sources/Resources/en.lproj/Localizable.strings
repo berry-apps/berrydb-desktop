@@ -1264,11 +1264,11 @@
 "Still running:" = "Still running:";
 "Backup “%@”: it stops, and no backup is saved" = "Backup “%@”: it stops, and no backup is saved";
 "Restore of “%@”: it stops and is undone" = "Restore of “%@”: it stops and is undone";
-"Restore of “%@”: it stops, and what it has saved so far stays" = "Restore of “%@”: it stops, and what it has saved so far stays";
+"Restore of “%@”: it stops, and only what is already committed stays" = "Restore of “%@”: it stops, and only what is already committed stays";
 "Import of “%@”: it stops and is undone" = "Import of “%@”: it stops and is undone";
-"Import of “%@”: it stops, and what it has saved so far stays" = "Import of “%@”: it stops, and what it has saved so far stays";
+"Import of “%@”: it stops, and only what is already committed stays" = "Import of “%@”: it stops, and only what is already committed stays";
 "%@ with “%@”: BerryDB cannot stop it, so it may go on by itself" = "%@ with “%@”: BerryDB cannot stop it, so it may go on by itself";
-"Statements in “%@”: they stop, and what they have saved so far stays" = "Statements in “%@”: they stop, and what they have saved so far stays";
+"Statements in “%@”: they stop, and only what is already committed stays" = "Statements in “%@”: they stop, and only what is already committed stays";
 "The server may still finish what it is working on now." = "The server may still finish what it is working on now.";
 "Close while work is running?" = "Close while work is running?";
 "Close the window while work is running?" = "Close the window while work is running?";

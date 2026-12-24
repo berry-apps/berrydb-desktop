@@ -329,9 +329,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// statement on after its client is gone, and a backup removes its
     /// unfinished file.
     ///
-    /// Bounded at 3s: quitting the app must never hang if an external driver
-    /// connection close takes longer than expected. Whichever finishes first wins;
-    /// any uncompleted cleanup is abandoned as the process terminates.
+    /// Bounded by `WorkspaceViewModel.shutDown`: quitting must never hang when
+    /// a connection takes long to close.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Disarm RelaunchWatchdog: this call proves the host actually
         // received and is acting on a real termination request (Cmd-Q, or
@@ -352,18 +351,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mcpRelay = nil
 
         Task {
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask {
-                    async let sessions: Void = WorkspaceViewModel.stopWorkAndCloseSessions()
-                    async let catalogs: Void = WorkspaceViewModel.closeAllMetadataConnections()
-                    async let readOnly: Void = WorkspaceViewModel.closeAllReadOnlyConnections()
-                    async let relaySessions: Void = Self.stop(relay)
-                    async let turns: Void = AIPanelController.stopRunningTurns()
-                    _ = await (sessions, catalogs, readOnly, relaySessions, turns)
-                }
-                group.addTask { try? await Task.sleep(nanoseconds: 3_000_000_000) }
-                await group.next()
-                group.cancelAll()
+            await WorkspaceViewModel.shutDown {
+                async let relaySessions: Void = Self.stop(relay)
+                async let turns: Void = AIPanelController.stopRunningTurns()
+                _ = await (relaySessions, turns)
             }
             // The end of an AI answer the user has already read may still be
             // on its way to the store. Outside the bound above: it is a local

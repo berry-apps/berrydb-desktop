@@ -756,11 +756,34 @@ public final class WorkspaceViewModel {
         closingWorkspaces[id] = nil
     }
 
-    /// Stops every open workspace's harvest passes and embedding drains and
-    /// closes their catalog connections, for app termination.
-    public static func closeAllMetadataConnections() async {
+    /// For app termination: stops the work of every workspace, closes the
+    /// connections and runs `other` alongside. Returns after three seconds at
+    /// the latest and leaves what is not done by then, since a close can wait
+    /// for a server that does not answer, or for a statement that cannot be
+    /// stopped.
+    public static func shutDown(alongside other: @escaping @Sendable () async -> Void) async {
+        await shutDown(openWorkspaces.allObjects, in: .shared, within: .seconds(3), alongside: other)
+    }
+
+    static func shutDown(
+        _ workspaces: [WorkspaceViewModel], in manager: ConnectionManager, within limit: Duration,
+        alongside other: @escaping @Sendable () async -> Void = {}
+    ) async {
+        _ = await boundedAnswer(within: limit) {
+            async let sessions: Void = Self.stopWorkAndCloseSessions(of: workspaces, in: manager)
+            async let catalogs: Void = Self.closeMetadataConnections(of: workspaces)
+            async let readOnly: Void = Self.closeReadOnlyConnections(of: workspaces)
+            async let others: Void = other()
+            _ = await (sessions, catalogs, readOnly, others)
+        }
+    }
+
+    /// Stops the harvest passes and embedding drains of `workspaces` and
+    /// closes their catalog connections, once the teardowns of closed ones,
+    /// which close theirs, are done.
+    static func closeMetadataConnections(of workspaces: [WorkspaceViewModel]) async {
         for teardown in Array(closingWorkspaces.values) { await teardown.value }
-        for workspace in openWorkspaces.allObjects {
+        for workspace in workspaces {
             workspace.statisticsRefresh?.cancel()
             workspace.embeddingDrains.cancelAll()
             await workspace.harvestCoordinator?.cancelAll()
@@ -770,14 +793,9 @@ public final class WorkspaceViewModel {
         }
     }
 
-    /// Stops all work and closes the SQL sessions, for app termination. A
-    /// closed workspace has stopped its own.
-    public static func stopWorkAndCloseSessions() async {
-        await stopWorkAndCloseSessions(of: openWorkspaces.allObjects, in: .shared)
-    }
-
     /// The backups, restores and imports get the time to undo or remove what
-    /// they leave half done, two seconds for all of them together.
+    /// they leave half done, two seconds for all of them together. A closed
+    /// workspace has stopped its own.
     static func stopWorkAndCloseSessions(of workspaces: [WorkspaceViewModel], in manager: ConnectionManager) async {
         for workspace in workspaces { workspace.cancelRunningWork(on: workspace.session) }
         let end = ContinuousClock.now + .seconds(2)
@@ -787,11 +805,10 @@ public final class WorkspaceViewModel {
         await manager.closeAll()
     }
 
-    /// Closes every open workspace's read-only and plan connections, for app
-    /// termination. A closed workspace closes its own in its teardown, which
-    /// `closeAllMetadataConnections()` waits for.
-    public static func closeAllReadOnlyConnections() async {
-        for workspace in openWorkspaces.allObjects {
+    /// The read-only and plan connections. A closed workspace closes its own
+    /// in its teardown, which `closeMetadataConnections(of:)` waits for.
+    private static func closeReadOnlyConnections(of workspaces: [WorkspaceViewModel]) async {
+        for workspace in workspaces {
             await workspace.readOnlyConnections.closeAll()
             await workspace.planRouter.closeAll()
         }

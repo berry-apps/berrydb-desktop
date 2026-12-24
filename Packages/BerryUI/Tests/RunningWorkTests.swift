@@ -46,6 +46,32 @@ private actor SlowDataSourceConnection: DataSourceConnection {
     func close() async {}
 }
 
+/// Closes only once `gate` ends, as when the server runs a statement that
+/// cannot be stopped.
+private actor StuckConnection: DriverConnection {
+    static let gate = AsyncStream.makeStream(of: Void.self)
+
+    nonisolated let id = UUID()
+    private nonisolated let recorded = RecordedConnection()
+
+    nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> { recorded.execute(sql) }
+    nonisolated func cancelCurrentQuery() {}
+    func setDatabase(_ name: String) async throws {}
+    nonisolated var introspector: any Introspector { recorded.introspector }
+    func ping() async -> Bool { true }
+    /// Cancelling the caller does not end it either.
+    func close() async { await Task.detached { for await _ in Self.gate.stream {} }.value }
+}
+
+private struct StuckDriver: DatabaseDriver {
+    static let id = DriverID.sqlite
+    static let displayName = "Stuck"
+    static let capabilities = Capabilities()
+    static let dialect: any SQLDialect = SQLiteDialect()
+
+    func connect(_ config: ConnectionConfig) async throws -> any DriverConnection { StuckConnection() }
+}
+
 /// Backups, restores, imports and scripts that run when the app is quit or
 /// their window is closed.
 @MainActor
@@ -293,6 +319,16 @@ struct RunningWorkTests {
         #expect(!session(SQLiteDialect(), transactions: false).undoesAll)
     }
 
+    @Test func aConnectionThatDoesNotCloseHoldsUpNoQuit() async throws {
+        let manager = ConnectionManager(driverType: { _ in StuckDriver.self })
+        _ = try await manager.open(.sqlite(path: ":memory:"))
+        let returned = await boundedAnswer(within: hangLimit) {
+            await WorkspaceViewModel.shutDown([], in: manager, within: .milliseconds(200))
+        }
+        #expect(returned != nil)
+        StuckConnection.gate.continuation.finish()
+    }
+
     /// A process of its own is not waited for, and the question says so.
     @Test func aClientIsNotWaitedFor() async throws {
         let list = RunningWorkList()
@@ -338,7 +374,7 @@ struct RunningWorkTests {
         let script = UnsavedWork(step: .quitting, items: [.runningScript(in: "query 1")], mayFinishOnServer: true)
         #expect(UnsavedWorkAlert.make(for: script, bundle: english).informativeText == """
             Still running:
-            • Statements in “query 1”: they stop, and what they have saved so far stays
+            • Statements in “query 1”: they stop, and only what is already committed stays
 
             The server may still finish what it is working on now.
             """)

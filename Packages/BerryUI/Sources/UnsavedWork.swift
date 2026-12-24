@@ -503,15 +503,15 @@ enum UnsavedWorkAlert {
         case .runningRestore(let file, isUndone: true):
             String(localized: "Restore of “\(file)”: it stops and is undone", bundle: bundle)
         case .runningRestore(let file, isUndone: false):
-            String(localized: "Restore of “\(file)”: it stops, and what it has saved so far stays", bundle: bundle)
+            String(localized: "Restore of “\(file)”: it stops, and only what is already committed stays", bundle: bundle)
         case .runningImport(let file, isUndone: true):
             String(localized: "Import of “\(file)”: it stops and is undone", bundle: bundle)
         case .runningImport(let file, isUndone: false):
-            String(localized: "Import of “\(file)”: it stops, and what it has saved so far stays", bundle: bundle)
+            String(localized: "Import of “\(file)”: it stops, and only what is already committed stays", bundle: bundle)
         case .runningClient(let client, let file):
             String(localized: "\(client) with “\(file)”: BerryDB cannot stop it, so it may go on by itself", bundle: bundle)
         case .runningScript(let title):
-            String(localized: "Statements in “\(title)”: they stop, and what they have saved so far stays", bundle: bundle)
+            String(localized: "Statements in “\(title)”: they stop, and only what is already committed stays", bundle: bundle)
         }
     }
 }
