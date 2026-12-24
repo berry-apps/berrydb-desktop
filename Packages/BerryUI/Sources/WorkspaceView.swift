@@ -2200,13 +2200,18 @@ public struct WorkspaceView: View {
                 description: Text(L("Create a connection (⇧⌘N) or open a SQLite file (⌘O)"))
             )
         } else {
-            ContentUnavailableView(
-                L("Select a table"),
-                systemImage: "tablecells",
-                description: Text(viewModel.dataSourceSession != nil
+            ContentUnavailableView {
+                Label(L("Select a table"), systemImage: "tablecells")
+            } description: {
+                Text(viewModel.dataSourceSession != nil
                     ? L("Pick a collection from the sidebar")
                     : L("Pick a table from the sidebar, or open an SQL tab (⌘T)"))
-            )
+            } actions: {
+                // For the table that is still selected after its tab is closed.
+                if let table = viewModel.diagramTarget {
+                    Button(L("Open Diagram")) { viewModel.openDiagram(of: table) }
+                }
+            }
         }
     }
 

@@ -346,6 +346,10 @@ struct DiagramTabTests {
         let payments = try #require(state.reading?.model.tables.first { $0.ref.name == "payments" })
         vm.openData(of: payments.id, from: state)
         #expect(vm.activeTab?.id == WorkspaceTab.tableID(of: try object("payments")))
+
+        // The screen without a tab offers it for the table still selected.
+        vm.closeAllTabs()
+        #expect(vm.diagramTarget?.name == "customers")
         vm.disconnect()
     }
 
