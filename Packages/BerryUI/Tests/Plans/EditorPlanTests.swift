@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverMySQL
 import BerryDriverPostgres
 import BerryDriverSQLite
 import BerryDriverTestKit
@@ -15,11 +16,15 @@ import Testing
 @Suite("Plans in an editor tab")
 struct EditorPlanTests {
     private func sqlite(on connection: any DriverConnection, driver: DriverID = .sqlite) -> Session {
-        Session(
+        let dialect: any SQLDialect = switch driver {
+        case .postgres: PostgresDialect()
+        case .mysql: MySQLDialect()
+        default: SQLiteDialect()
+        }
+        return Session(
             id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: driver, name: "shop"),
             connection: connection, capabilities: Capabilities(transactions: true, explain: true),
-            dialect: driver == .postgres ? PostgresDialect() : SQLiteDialect(), driverDisplayName: "SQLite",
-            tunnel: nil, recordHistory: false
+            dialect: dialect, driverDisplayName: "SQLite", tunnel: nil, recordHistory: false
         )
     }
 
@@ -247,6 +252,30 @@ struct EditorPlanTests {
         }
         try await until { await !document.isRunning }
         #expect(connection.statements == [])
+    }
+
+    /// A write is asked for in the table form, which has a row for a table.
+    @Test func mysqlAnswersWithADocumentOrATable() async throws {
+        let scan = #"{"query_block": {"table": {"table_name": "customers", "access_type": "ALL", "rows_examined_per_scan": 40}}}"#
+        let connection = RecordedConnection(matching: .contains, replies: [
+            .rows("EXPLAIN FORMAT=JSON SELECT", columns: ["EXPLAIN"], rows: [[.text(scan)]]),
+            .rows(
+                "EXPLAIN FORMAT=TRADITIONAL UPDATE", columns: ["id", "select_type", "table", "type", "key", "rows"],
+                rows: [[.int(1), .text("UPDATE"), .text("customers"), .text("range"), .text("PRIMARY"), .int(1)]]
+            ),
+        ])
+        let found = PlanSummary.Finding.findsRows(.init(names: ["customers"], index: .primaryKey, range: nil))
+        for (sql, finding) in [
+            ("SELECT * FROM customers", everyCustomer), ("UPDATE customers SET city = 'Marsh Hill' WHERE id < 3", found),
+        ] {
+            let document = EditorDocument(title: "Plan", text: sql)
+            document.explain(on: sqlite(on: connection, driver: .mysql), objects: objects)
+            guard case .plan(let summary, _) = try await finish(document).plan?.reading else {
+                Issue.record("not read: \(sql)")
+                continue
+            }
+            #expect(summary.finding == finding)
+        }
     }
 
     @Test func otherEnginesKeepTheirRows() async throws {

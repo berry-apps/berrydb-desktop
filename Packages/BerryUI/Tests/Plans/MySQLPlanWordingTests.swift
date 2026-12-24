@@ -78,6 +78,7 @@ struct MySQLPlanWordingTests {
             """
         let (words, outline) = try await read(plan, of: "SELECT * FROM customers c JOIN orders o ON o.customer_id = c.id")
         #expect(words.headline == "Reads customers row by row, without an index.")
+        #expect(words.notes == ["That is about \(number(2_000)) rows if it goes on to the end.", "The other table is searched by index."])
         #expect(outline.items.map(\.text.native) == ["nested_loop", "ALL", "ref"])
         #expect(outline.items[2].text.action == "≤ \(number(2_000)) × Finds rows by index by_customer")
         #expect(outline.items[2].numbers?.amount == "–")

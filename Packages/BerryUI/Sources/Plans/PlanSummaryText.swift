@@ -43,7 +43,8 @@ struct PlanSummaryText: Equatable {
             } else if read.othersSearched > 1 {
                 notes.append(text("The other \(read.othersSearched) tables are searched by index."))
             }
-            notes.append(contentsOf: Self.amount(summary, text))
+            // The number is about the table in the headline.
+            notes.insert(contentsOf: Self.amount(summary, text), at: summary.rowsToTheEnd == nil ? notes.count : 0)
         case .readsAlongIndex(let read):
             headline = Self.alongIndex(read, text)
             notes = Self.amount(summary, text)
