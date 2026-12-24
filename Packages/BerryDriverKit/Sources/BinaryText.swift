@@ -74,13 +74,10 @@ public enum BinaryText {
         return .bytes(Data(bytes))
     }
 
-    /// The value `text` stands for in a column whose type the catalog names
-    /// `catalogType`, or nil when it is only part of a binary value. The type
-    /// decides, not the text alone: `0x41` in a text column is four
-    /// characters.
-    public static func value(of text: String, forColumnOfType catalogType: String?) -> BerryValue? {
-        guard isBinary(catalogType) else { return .text(text) }
-        return switch read(text) {
+    /// The value `text` stands for in a binary column, or nil when it is only
+    /// part of one.
+    static func value(of text: String) -> BerryValue? {
+        switch read(text) {
         case .bytes(let data): .bytes(data)
         case .incomplete: nil
         case .other: .text(text)

@@ -6,7 +6,7 @@ import Foundation
 /// for the real crash this caused. Checks the correct
 /// packaged-app and dev-run locations first; `.module` itself is only a last
 /// resort (in practice, `swift test`, where it's already safe).
-private let dataSourceKitModuleBundle: Bundle = {
+let dataSourceKitModuleBundle: Bundle = {
     let name = "BerryDB_BerryDataSourceKit.bundle"
     if let url = Bundle.main.resourceURL?.appendingPathComponent(name), let bundle = Bundle(url: url) {
         return bundle

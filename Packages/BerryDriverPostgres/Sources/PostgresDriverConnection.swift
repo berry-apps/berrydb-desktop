@@ -489,6 +489,8 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
                 return .timestamp(try cell.decode(Date.self), hasTimezone: true)
             case .json, .jsonb:
                 return .json(try cell.decode(String.self))
+            case .bit, .varbit:
+                return bitDigits(from: cell).map(BerryValue.text) ?? unknownValue(from: cell)
             default:
                 return unknownValue(from: cell)
             }
@@ -496,6 +498,21 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             // Decode failure → keep the raw bytes instead of crashing/losing data.
             return unknownValue(from: cell)
         }
+    }
+
+    /// The digits of a `bit` or `bit varying`, which the wire has as their
+    /// number in 32 bits and then the bits from the left (`bit_send` in
+    /// PostgreSQL's `src/backend/utils/adt/varbit.c`).
+    private static func bitDigits(from cell: PostgresCell) -> String? {
+        guard cell.format == .binary, var bytes = cell.bytes, let count = bytes.readInteger(as: Int32.self).map(Int.init),
+              count >= 0, bytes.readableBytes == (count + 7) / 8
+        else { return nil }
+        var digits = ""
+        for byte in bytes.readableBytesView {
+            let bits = String(byte, radix: 2)
+            digits += String(repeating: "0", count: 8 - bits.count) + bits
+        }
+        return String(digits.prefix(count))
     }
 
     /// A `numeric`, exact. `Decimal` keeps 38 digits and exponents down to

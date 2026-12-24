@@ -8,12 +8,15 @@ import Valkey
 @available(macOS 15, *)
 public actor RedisConnection: KeyValueConnection {
     public nonisolated let id = UUID()
-    private let client: ValkeyClient
-    private let runTask: Task<Void, Never>
+    private let address: ValkeyServerAddress
+    private var configuration: ValkeyClientConfiguration
+    private var client: ValkeyClient
+    private var runTask: Task<Void, Never>
+    private var isClosed = false
+    /// Counts the calls of `selectDatabase`, so that the last one wins.
+    private var selections = 0
 
     public init(config: ConnectionConfig) async throws {
-        let logger = Logger(label: "berrydb.redis")
-
         var configuration = ValkeyClientConfiguration()
         if let password = config.password, !password.isEmpty {
             configuration.authentication = .init(
@@ -28,15 +31,16 @@ public actor RedisConnection: KeyValueConnection {
             configuration.tls = try .enable(tls.configuration, tlsServerName: tls.serverName)
         }
 
-        let client = ValkeyClient(
-            Self.serverAddress(for: config),
-            configuration: configuration,
-            logger: logger
-        )
-        self.client = client
-        let runTask = Task { await client.run() }
-        self.runTask = runTask
+        address = Self.serverAddress(for: config)
+        self.configuration = configuration
+        (client, runTask) = try await Self.open(address, configuration)
+    }
 
+    private static func open(
+        _ address: ValkeyServerAddress, _ configuration: ValkeyClientConfiguration
+    ) async throws -> (ValkeyClient, Task<Void, Never>) {
+        let client = ValkeyClient(address, configuration: configuration, logger: Logger(label: "berrydb.redis"))
+        let runTask = Task { await client.run() }
         // The pool retries a failed connection in the background, so on its
         // own this ping fails only once the pool's circuit breaker trips:
         // 60 seconds after the first failure by default in valkey-swift
@@ -45,11 +49,19 @@ public actor RedisConnection: KeyValueConnection {
         // without shortening the breaker that an open session relies on to
         // ride out a brief outage.
         do {
-            try await Self.ping(client, within: Self.connectTimeout, stopping: runTask)
+            try await ping(client, within: connectTimeout, stopping: runTask)
+            // The client sends SELECT itself on every connection it opens and
+            // ignores the reply (valkey-swift 1.4.0, ValkeyChannelHandler.swift),
+            // so with a number the server refuses it stays on database 0
+            // without a word. Asked once more, the server says why.
+            if configuration.databaseNumber != 0 {
+                try await client.select(index: configuration.databaseNumber)
+            }
         } catch {
             runTask.cancel()
             throw error
         }
+        return (client, runTask)
     }
 
     /// Through an SSH tunnel the tunnel's Unix domain socket, not its TCP
@@ -115,8 +127,22 @@ public actor RedisConnection: KeyValueConnection {
         }
     }
 
+    /// SELECT counts for the connection it is sent on
+    /// (https://valkey.io/commands/select/), and the client keeps several of
+    /// them. So a new client takes over, which opens each of its connections
+    /// on the database.
     public func selectDatabase(_ index: Int) async throws {
-        try await client.select(index: index)
+        selections += 1
+        let selection = selections
+        var selected = configuration
+        selected.databaseNumber = index
+        let (newClient, newTask) = try await Self.open(address, selected)
+        guard !isClosed, selection == selections else {
+            newTask.cancel()
+            throw CancellationError()
+        }
+        runTask.cancel()
+        (configuration, client, runTask) = (selected, newClient, newTask)
     }
 
     /// Caps reads over the collection-shaped types so a full result set is
@@ -130,6 +156,10 @@ public actor RedisConnection: KeyValueConnection {
 
     public func scan(pattern: String, cursor: String?) async throws -> KeyValueScanPage {
         let cursorInt = cursor.flatMap { Int($0) } ?? 0
+        // One client for the whole page: `selectDatabase` can put another in
+        // its place meanwhile. It is captured by the tasks below, not the
+        // actor, so that their waits overlap.
+        let client = self.client
         let response = try await client.scan(
             cursor: cursorInt,
             pattern: pattern.isEmpty ? nil : pattern,
@@ -138,11 +168,7 @@ public actor RedisConnection: KeyValueConnection {
         let keys = try response.keys.map { try $0.decode(as: String.self) }
         // Concurrent, not sequential: this used to be 1 TYPE round trip per
         // key, awaited one at a time — up to 200 serialized network round
-        // trips for a single page. `client` (a plain Sendable value, not
-        // actor-isolated `self`) is captured directly so each child task's
-        // network wait can genuinely overlap instead of queuing on this
-        // actor's serial executor.
-        let client = self.client
+        // trips for a single page.
         let entries = try await withThrowingTaskGroup(of: (Int, KeyValueEntry).self) { group in
             for (index, key) in keys.enumerated() {
                 group.addTask {
@@ -162,7 +188,9 @@ public actor RedisConnection: KeyValueConnection {
     }
 
     public func get(_ key: String) async throws -> KeyValueValue {
-        switch try await keyType(key) {
+        // One client for the type and the value, as in `scan`.
+        let client = self.client
+        switch try await Self.keyType(key, on: client) {
         case .none:
             return .none
         case .string:
@@ -172,10 +200,9 @@ public actor RedisConnection: KeyValueConnection {
             // HSCAN, not HGETALL (see maxCollectionMembers) — bounded to
             // one page instead of the whole hash.
             let response = try await client.hscan(ValkeyKey(key), cursor: 0, count: Self.maxCollectionMembers)
-            let decoded = Dictionary(uniqueKeysWithValues: try response.members.withValues().map {
-                (String(decoding: $0.field, as: UTF8.self), String(decoding: $0.value, as: UTF8.self))
+            return .hash(try response.members.withValues().map {
+                KeyValueField(name: String(decoding: $0.field, as: UTF8.self), value: String(decoding: $0.value, as: UTF8.self))
             })
-            return .hash(decoded)
         case .list:
             // Bounded range, not `0 -1` — a list can hold millions of
             // entries (e.g. an event log).
@@ -204,9 +231,9 @@ public actor RedisConnection: KeyValueConnection {
             let entries = messages.map { message in
                 KeyValueStreamEntry(
                     id: message.id,
-                    fields: Dictionary(
-                        uniqueKeysWithValues: message.fields.map { ($0.key, String(decoding: $0.value, as: UTF8.self)) }
-                    )
+                    fields: message.fields.map {
+                        KeyValueField(name: $0.key, value: String(decoding: $0.value, as: UTF8.self))
+                    }
                 )
             }
             return .stream(entries)
@@ -223,9 +250,11 @@ public actor RedisConnection: KeyValueConnection {
 
     public func write(_ change: KeyValueChangeSet) async throws {
         switch change {
-        case .set(let key, let value, let ttl):
+        case .create(let key, let value, let ttl):
             let expiration: SET<String>.Expiration? = ttl.map { .seconds(Int($0)) }
-            try await client.set(ValkeyKey(key), value: value, expiration: expiration)
+            let reply = try await client.set(ValkeyKey(key), value: value, condition: .nx, expiration: expiration)
+            // SET with NX answers nil when it did nothing.
+            guard reply != nil else { throw KeyValueWriteError.keyExists(key) }
         case .delete(let key):
             _ = try await client.del(keys: [ValkeyKey(key)])
         case .expire(let key, let ttl):
@@ -239,8 +268,8 @@ public actor RedisConnection: KeyValueConnection {
             case .head: _ = try await client.lpush(ValkeyKey(key), elements: [value])
             case .tail: _ = try await client.rpush(ValkeyKey(key), elements: [value])
             }
-        case .listRemove(let key, let value):
-            _ = try await client.lrem(ValkeyKey(key), count: 0, element: value)
+        case .listRemove(let key, let index, let value):
+            try await removeListElement(at: index, holding: value, from: ValkeyKey(key))
         case .setAdd(let key, let member):
             _ = try await client.sadd(ValkeyKey(key), members: [member])
         case .setRemove(let key, let member):
@@ -251,6 +280,43 @@ public actor RedisConnection: KeyValueConnection {
             _ = try await client.zrem(ValkeyKey(key), members: [member])
         case .streamAdd(let key, let field, let value):
             _ = try await client.xadd(ValkeyKey(key), idSelector: .autoId, data: [.init(field: field, value: value)])
+        }
+    }
+
+    /// No command removes the element at an index, LREM takes a value, and
+    /// equal elements are common. So the element is first set to a mark no
+    /// other element has and the mark is then removed, in one transaction.
+    /// WATCH makes the server drop that transaction when the list changed
+    /// after the element was compared
+    /// (https://redis.io/docs/latest/develop/using-commands/transactions/).
+    private func removeListElement(at index: Int, holding value: String, from key: ValkeyKey) async throws {
+        let mark = "berrydb-removed-\(UUID().uuidString)"
+        try await client.withConnection { connection in
+            try await connection.watch(keys: [key])
+            do {
+                let element = try await connection.lindex(key, index: index)
+                guard element.map({ String(decoding: $0, as: UTF8.self) }) == value else {
+                    throw KeyValueWriteError.listChanged
+                }
+            } catch {
+                // The connection goes back to the pool.
+                try? await connection.unwatch()
+                throw error
+            }
+            do {
+                let (marked, removed) = try await connection.transaction(
+                    LSET(key, index: index, element: mark), LREM(key, count: 1, element: mark)
+                )
+                _ = try marked.get()
+                _ = try removed.get()
+            } catch ValkeyTransactionError.transactionAborted {
+                throw KeyValueWriteError.listChanged
+            } catch ValkeyTransactionError.transactionErrors(let queued, let failure) {
+                // The refused command says more than EXEC, which only answers
+                // that an earlier one failed.
+                for case .failure(let refused) in queued { throw refused }
+                throw failure
+            }
         }
     }
 
@@ -265,15 +331,16 @@ public actor RedisConnection: KeyValueConnection {
     }
 
     public func close() async {
+        isClosed = true
         runTask.cancel()
     }
 
-    private func keyType(_ key: String) async throws -> KeyValueType {
+    private static func keyType(_ key: String, on client: ValkeyClient) async throws -> KeyValueType {
         let bulk = try await client.type(ValkeyKey(key))
-        return Self.mapRedisTypeName(bulk.map { String(decoding: $0, as: UTF8.self) })
+        return mapRedisTypeName(bulk.map { String(decoding: $0, as: UTF8.self) })
     }
 
-    /// Shared by `keyType(_:)` (actor-isolated, used by `get()`) and `scan()`'s
+    /// Shared by `keyType(_:on:)` (used by `get()`) and `scan()`'s
     /// concurrent `TYPE` dispatch (plain child tasks, not actor-isolated) — pure
     /// so both can call it without an actor hop.
     private static func mapRedisTypeName(_ name: String?) -> KeyValueType {

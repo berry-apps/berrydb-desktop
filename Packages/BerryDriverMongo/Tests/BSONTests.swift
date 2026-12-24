@@ -172,13 +172,49 @@ struct BSONTests {
         #expect(decoded == original)
     }
 
- /// `.vector` has no native BSON type for general documents
- /// — it's written as a plain array of doubles, and decode never
-    /// re-produces `.vector` for a plain numeric array. Documented, not a bug.
-    @Test func vectorEncodesAsDoubleArrayAndDoesNotRoundTrip() throws {
-        let original = BerryDocument.object([("v", .vector([1.0, 2.0]))])
-        let decoded = try BSON.decode(BSON.encode(original))
-        #expect(decoded["v"] == .array([.double(1.0), .double(2.0)]))
+    // MARK: - bson-corpus: every other type
+
+    /// A value the driver reads is written back byte for byte, whichever
+    /// type it has: a decoded document can end up in an update or in a
+    /// restored backup. One vector per type from the corpus files named on
+    /// the left, with the empty and the extreme values of some.
+    static let corpus: [(String, String)] = [
+        ("int64: 1", "10000000126100010000000000000000"),
+        ("int64: 0", "10000000126100000000000000000000"),
+        ("decimal128: 0.1", "1800000013640001000000000000000000000000003E3000"),
+        ("decimal128: NaN", "180000001364000000000000000000000000000000007C00"),
+        ("binary: subtype 0x01", "0F0000000578000200000001FFFF00"),
+        ("binary: subtype 0x02", "13000000057800060000000202000000FFFF00"),
+        ("binary: subtype 0x04, a UUID", "1D000000057800100000000473FFD26444B34C6990E8E7D1DFC035D400"),
+        ("binary: subtype 0x80", "0F0000000578000200000080FFFF00"),
+        ("binary: subtype 0x09, a float32 vector", "170000000578000A0000000927000000FE420000E04000"),
+        ("binary: subtype 0x09, an empty vector", "0F0000000578000200000009270000"),
+        ("binary: subtype 0x09, an int8 vector", "11000000057800040000000903007F0700"),
+        ("datetime: with milliseconds", "10000000096100C5D8D6CC3B01000000"),
+        ("datetime: the last one 64 bits hold", "10000000096100FFFFFFFFFFFFFF7F00"),
+        ("datetime: before 1970", "10000000096100C33CE7B9BDFFFFFF00"),
+        ("datetime: year 10000", "1000000009610000DC1FD277E6000000"),
+        ("regex: options", "0F0000000B610061626300696D0000"),
+        ("timestamp", "100000001161002A00000015CD5B0700"),
+        ("timestamp: all bits set", "10000000116100FFFFFFFFFFFFFFFF00"),
+        ("code: holding a null character", "190000000D61000D0000006162006261620062616261620000"),
+        ("code_w_scope", "210000000F6100190000000500000061626364000C000000107800010000000000"),
+        ("symbol", "0E0000000E610002000000620000"),
+        ("dbpointer", "1A0000000C610002000000620056E1FC72E0C917E9C471416100"),
+        ("undefined", "0800000006610000"),
+        ("minkey", "08000000FF610000"),
+        ("maxkey", "080000007F610000"),
+    ]
+
+    @Test(arguments: corpus) func everyTypeIsWrittenBackAsItWasRead(name: String, hex: String) throws {
+        #expect(hexString(BSON.encode(try BSON.decode(hexData(hex)))) == hex, "\(name)")
+    }
+
+    /// A document of every type survives as text too, which is what an edit
+    /// and a backup go through.
+    @Test(arguments: corpus) func everyTypeSurvivesAsExtendedJSON(name: String, hex: String) throws {
+        let document = try BSON.decode(hexData(hex))
+        #expect(hexString(BSON.encode(try ExtendedJSON.parse(ExtendedJSON.text(document)))) == hex, "\(name)")
     }
 
     // MARK: - Malformed input

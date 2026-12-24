@@ -19,9 +19,8 @@ public enum CSVImporter {
     public struct ColumnMapping: Sendable, Equatable {
         public let csvIndex: Int
         public let tableColumn: String
-        /// The type the catalog names for the column. Text for a binary
-        /// column is read as bytes (`BinaryText`); with nil every field is
-        /// sent as text.
+        /// The type the catalog names for the column, by which `ColumnText`
+        /// reads a field; with nil every field is sent as text.
         public let catalogType: String?
         public init(csvIndex: Int, tableColumn: String, catalogType: String? = nil) {
             self.csvIndex = csvIndex
@@ -107,7 +106,7 @@ public enum CSVImporter {
     }
 
     /// One multi-row `INSERT` for `batch`, every field written by
-    /// `dialect.literal`, so it takes the dialect's escaping.
+    /// the dialect, so it takes the dialect's escaping.
     static func insertSQL(
         _ batch: some Collection<CSVParser.Record>,
         into table: TableRef,
@@ -116,15 +115,17 @@ public enum CSVImporter {
         dialect: any SQLDialect
     ) -> String {
         let columns = mapping.map { dialect.quoteIdentifier($0.tableColumn) }.joined(separator: ", ")
-        let binaryTypes = mapping.map { BinaryText.isBinary($0.catalogType) ? $0.catalogType : nil }
+        let types = mapping.map { ColumnText(catalogType: $0.catalogType) }
+        let literals = mapping.map { dialect.literalWriter(to: $0.catalogType) }
         let tuples = batch.map { record in
-            let values: [BerryValue] = zip(mapping, binaryTypes).map { column, type in
-                let value = column.csvIndex < record.fields.count ? record.fields[column.csvIndex] : ""
-                if value.isEmpty, treatEmptyAsNull { return .null }
+            let values = mapping.indices.map { index in
+                let csvIndex = mapping[index].csvIndex
+                let value = csvIndex < record.fields.count ? record.fields[csvIndex] : ""
+                if value.isEmpty, treatEmptyAsNull { return literals[index](.null) }
                 // `import` refused the file if this is nil for any field.
-                return BinaryText.value(of: value, forColumnOfType: type) ?? .text(value)
+                return literals[index](types[index].imported(value) ?? .text(value))
             }
-            return "(" + values.map(dialect.literal).joined(separator: ", ") + ")"
+            return "(" + values.joined(separator: ", ") + ")"
         }
         return "INSERT INTO \(dialect.qualifiedName(of: table)) (\(columns)) VALUES\n  "
             + tuples.joined(separator: ",\n  ")

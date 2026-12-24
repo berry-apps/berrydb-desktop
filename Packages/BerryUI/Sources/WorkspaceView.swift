@@ -185,10 +185,15 @@ public struct WorkspaceView: View {
         .navigationTitle(viewModel.connectionTitle)
         // Each window owns its workspace; when the window closes, its AI turn,
         // schema passes, drains and catalog connections stop with it.
-        .background(WindowCloseObserver {
-            aiController.workspaceClosed()
-            viewModel.closeWorkspace()
-        })
+        .background(WindowCloseObserver(
+            mayClose: { window, close in
+                viewModel.confirmingUnsavedWork(before: .closingWindow, window: window, then: close)
+            },
+            onClose: {
+                aiController.workspaceClosed()
+                viewModel.closeWorkspace()
+            }
+        ))
         .toolbar { toolbarContent }
         .focusedSceneValue(\.workspaceMenu, menuActions)
         .modifier(LegacyDataImportPresenter(isPresented: $showLegacyImport, viewModel: viewModel))
@@ -889,7 +894,7 @@ public struct WorkspaceView: View {
             showUsers: { viewModel.openTool(.users) },
             refreshSchema: { viewModel.refreshSchema() },
             showAbout: { showAbout = true },
-            disconnect: { viewModel.disconnect() },
+            disconnect: disconnect,
             toggleAI: { showAIPanel.toggle() },
             backup: { viewModel.openTool(.backup) },
             restoreDump: { showRestoreDumpSheet = true },
@@ -1669,16 +1674,10 @@ public struct WorkspaceView: View {
             return true
         }
         .onTapGesture(count: 2) {
-            DispatchQueue.main.async {
-                guard viewModel.beginConnect() else { return }
-                Task { await connect(profile) }
-            }
+            DispatchQueue.main.async { confirmConnect(to: profile) }
         }
         .contextMenu {
-            Button(L("Connect")) {
-                guard viewModel.beginConnect() else { return }
-                Task { await connect(profile) }
-            }
+            Button(L("Connect")) { confirmConnect(to: profile) }
             Button(L("Edit…")) {
                 connectionSheetTarget = .edit(profile)
             }
@@ -1704,8 +1703,8 @@ public struct WorkspaceView: View {
                 .accessibilityLabel(L("Move Down"))
             }
             Divider()
-            Button(L("Delete"), role: .destructive) {
-                viewModel.delete(profile: profile)
+            Button(L("Delete…"), role: .destructive) {
+                viewModel.confirmingDeletion(of: profile)
             }
         }
     }
@@ -2071,6 +2070,14 @@ public struct WorkspaceView: View {
         }
     }
 
+    private func disconnect() {
+        viewModel.confirmingUnsavedWork(before: .disconnecting) { viewModel.disconnect() }
+    }
+
+    private func confirmConnect(to profile: ConnectionProfile) {
+        viewModel.confirmingConnect { await connect(profile) }
+    }
+
     /// Routes a saved-profile connect to the SQL or NoSQL/vector path by
  /// driver — the two `DriverRegistry`/
     /// `DataSourceRegistry` families stay separate all the way up to here.
@@ -2095,8 +2102,7 @@ public struct WorkspaceView: View {
     }
 
     private func openSampleDatabase() {
-        guard viewModel.beginConnect() else { return }
-        Task {
+        viewModel.confirmingConnect {
             await viewModel.openSampleDatabase(alreadyBegun: true)
             showObjectsIfConnected()
         }
@@ -2144,26 +2150,11 @@ public struct WorkspaceView: View {
     /// together; Cancel there leaves the notice.
     private func reconnectAfterTunnelEnd() {
         guard let profile = viewModel.admitReconnectAfterTunnelEnd() else { return }
-        let unsavedCount = viewModel.tabsLosingChangesOnReconnect
-        guard unsavedCount > 0 else {
-            reconnect(to: profile)
-            return
-        }
         DispatchQueue.main.async {
-            confirmDiscardingUnsavedChanges(
-                message: String(
-                    localized: "There are \(unsavedCount) tab(s) with unsaved changes. Reconnecting closes them and discards the changes.",
-                    bundle: berryModuleBundle
-                ),
-                confirmTitle: String(localized: "Reconnect Anyway", bundle: berryModuleBundle),
-                action: { reconnect(to: profile) }
-            )
+            viewModel.confirmingConnect(.reconnecting) {
+                await viewModel.connect(profile: profile, alreadyBegun: true)
+            }
         }
-    }
-
-    private func reconnect(to profile: ConnectionProfile) {
-        guard viewModel.beginConnect() else { return }
-        Task { await viewModel.connect(profile: profile, alreadyBegun: true) }
     }
 
     @ViewBuilder
@@ -2193,6 +2184,9 @@ public struct WorkspaceView: View {
                 onWrite: { change in await viewModel.writeKeyValue(change) },
                 onSelectDatabase: { index in await viewModel.selectKeyValueDatabase(index) }
             )
+            // The database picker is state of the view, and a new connection
+            // starts on the database of its profile.
+            .id(keyValueSession.id)
         } else if !viewModel.tabs.isEmpty {
             paneContainer
         } else if viewModel.session == nil && viewModel.dataSourceSession == nil {
@@ -2279,7 +2273,7 @@ public struct WorkspaceView: View {
             }
             headerButton(L("Disconnect"), "bolt.slash",
                          enabled: viewModel.session != nil || viewModel.dataSourceSession != nil
-                             || viewModel.keyValueSession != nil) { viewModel.disconnect() }
+                             || viewModel.keyValueSession != nil, action: disconnect)
 
             // AI Assistant button sits on its own at the far right — independent
             // block separated by dividers so it's visually distinct from the
@@ -2489,7 +2483,7 @@ public struct WorkspaceView: View {
                 .font(.callout)
                 .lineLimit(1)
             Button {
-                closeTabWithConfirmation([tab]) {
+                viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs) {
                     viewModel.closeTab(id: tab.id, inGroup: group.id)
                 }
             } label: {
@@ -2527,65 +2521,24 @@ public struct WorkspaceView: View {
                 Divider()
             }
             Button(L("Close Tab")) {
-                closeTabWithConfirmation([tab]) {
+                viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs) {
                     viewModel.closeTab(id: tab.id, inGroup: group.id)
                 }
             }
             Button(L("Close Other Tabs")) {
                 let otherTabs = viewModel.tabs.filter { $0.id != tab.id }
-                closeTabWithConfirmation(otherTabs) {
+                viewModel.confirmingUnsavedWork(in: otherTabs, before: .closingTabs) {
                     viewModel.closeOtherTabs(except: tab.id)
                 }
             }
             Button(L("Close All Tabs")) {
-                closeTabWithConfirmation(viewModel.tabs) {
+                viewModel.confirmingUnsavedWork(in: viewModel.tabs, before: .closingTabs) {
                     viewModel.closeAllTabs()
                 }
             }
         }
         // Drag a tab to another pane to move it there (VS Code).
         .draggable("\(group.id)::\(tab.id)")
-    }
-
-    private func closeTabWithConfirmation(_ targetTabs: [WorkspaceTab], action: @escaping () -> Void) {
-        let unsavedCount = targetTabs.filter { viewModel.hasUnsavedChanges($0) }.count
-        guard unsavedCount > 0 else {
-            action()
-            return
-        }
-        confirmDiscardingUnsavedChanges(
-            message: String(
-                localized: "There are \(unsavedCount) tab(s) with unsaved changes. Are you sure you want to close them?",
-                bundle: berryModuleBundle
-            ),
-            confirmTitle: String(localized: "Close Anyway", bundle: berryModuleBundle),
-            action: action
-        )
-    }
-
-    /// Asks before unsaved changes are dropped: a sheet on the key window,
-    /// or a modal alert when no window is key. `action` runs only on
-    /// `confirmTitle`.
-    private func confirmDiscardingUnsavedChanges(
-        message: String, confirmTitle: String, action: @escaping () -> Void
-    ) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = String(localized: "Unsaved Changes", bundle: berryModuleBundle)
-        alert.informativeText = message
-        alert.addButton(withTitle: confirmTitle)
-        alert.addButton(withTitle: String(localized: "Cancel", bundle: berryModuleBundle))
-        if let window = NSApp.keyWindow ?? NSApp.mainWindow {
-            alert.beginSheetModal(for: window) { response in
-                if response == .alertFirstButtonReturn {
-                    action()
-                }
-            }
-        } else {
-            if alert.runModal() == .alertFirstButtonReturn {
-                action()
-            }
-        }
     }
 
     @ViewBuilder
@@ -2615,7 +2568,9 @@ public struct WorkspaceView: View {
                 listedDatabase: viewModel.listedDatabase,
                 onDatabaseMayHaveChanged: { viewModel.refreshAfterDatabaseChange() },
                 availableProfiles: viewModel.profiles,
-                onAttachProfile: { profile in Task { await viewModel.connect(profile: profile) } },
+                onAttachProfile: { profile in
+                    viewModel.confirmingConnect { await viewModel.connect(profile: profile, alreadyBegun: true) }
+                },
                 onSaveQueryReplay: { sql, durationMS, origin, rowLimit in
                     await viewModel.saveQueryReplay(
                         sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit
@@ -2624,14 +2579,16 @@ public struct WorkspaceView: View {
             )
         case .tool(let kind):
             toolTabView(kind, groupID: groupID)
-        case .alterTable(let original):
-            AlterTableTabView(viewModel: viewModel, original: original, groupID: groupID)
+        case .alterTable(let draft):
+            AlterTableTabView(viewModel: viewModel, draft: draft, onClose: {
+                viewModel.closeTab(id: WorkspaceTab.alterTable(draft).id, inGroup: groupID)
+            })
         case .collection(let state):
             CollectionTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
                 isProduction: viewModel.isProductionSession,
-                onWrite: { changes in await viewModel.applyDataSourceWrite(changes) }
+                onWrite: { changes in await viewModel.applyCollectionWrites(changes) }
             )
         case .mongoShell(let state):
             MongoShellTabView(
@@ -2712,17 +2669,22 @@ public struct WorkspaceView: View {
                 onClose: close
             )
         case .newTable:
-            TableDesignerSheet(
-                review: { design, onApplied in viewModel.reviewNewTable(design, onApplied: onApplied) },
-                onClose: close,
-                alterReview: { viewModel.newTableReview($0) },
-                referenceableTables: viewModel.referenceableTables,
-                columnsProvider: { await viewModel.columns(ofReferenced: $0) },
-                driver: viewModel.session?.config.driver ?? .sqlite,
-                availableSchemas: viewModel.availableSchemas,
-                listedDatabase: viewModel.listedDatabase
-            )
-            .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
+            if let draft = viewModel.newTableDraft {
+                TableDesignerSheet(
+                    draft: draft,
+                    review: { design, onApplied in viewModel.reviewNewTable(design, onApplied: onApplied) },
+                    onClose: close,
+                    onCancel: {
+                        viewModel.confirmingUnsavedWork(in: [.tool(.newTable)], before: .closingTabs) { close() }
+                    },
+                    alterReview: { viewModel.newTableReview($0) },
+                    referenceableTables: viewModel.referenceableTables,
+                    columnsProvider: { await viewModel.columns(ofReferenced: $0) },
+                    driver: viewModel.session?.config.driver ?? .sqlite,
+                    availableSchemas: viewModel.availableSchemas
+                )
+                .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
+            }
         case .importCSV:
             ImportCSVSheet(
                 tables: viewModel.importableTables(),
@@ -2830,8 +2792,7 @@ public struct WorkspaceView: View {
                     }
                 }
             } else {
-                guard viewModel.beginConnect() else { return }
-                Task { await viewModel.openSQLiteFile(at: url, alreadyBegun: true) }
+                viewModel.confirmingConnect { await viewModel.openSQLiteFile(at: url, alreadyBegun: true) }
             }
         }
     }

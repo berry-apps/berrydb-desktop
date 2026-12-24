@@ -8,12 +8,10 @@ import Foundation
 /// hand, same "verify against a real vector" discipline as `SigV4Signer`
 ///
 ///
-/// Deliberately narrower than the full BSON type system: types with no
-/// `BerryDocument` case or no realistic use in a document a BerryDB user
-/// would build (Decimal128, Timestamp, DBPointer, Code-with-scope,
-/// MinKey/MaxKey, Regex) decode best-effort into the closest `BerryDocument`
-/// case (documented per-case below) but are never *encoded* — a caller has
-/// no way to construct e.g. a Decimal128 through `BerryDocument`.
+/// Every type decodes to a value that encodes to the same bytes: a document
+/// read from the server is written back by an edit of one of its fields or by
+/// the restore of a backup. Types with no plain `BerryDocument` case are a
+/// `BSONValue`.
 enum BSON {
     private enum TypeByte {
         static let double: UInt8 = 0x01
@@ -100,11 +98,7 @@ enum BSON {
             appendCString(name, &data)
             appendBSONString(s, &data)
         case .binary(let bytes):
-            data.append(TypeByte.binary)
-            appendCString(name, &data)
-            data.append(int32LE(Int32(bytes.count)))
-            data.append(0x00) // subtype: generic
-            data.append(bytes)
+            encodeBinary(name: name, subtype: 0, bytes, into: &data)
         case .objectID(let hex):
             data.append(TypeByte.objectID)
             appendCString(name, &data)
@@ -112,17 +106,10 @@ enum BSON {
         case .date(let date):
             data.append(TypeByte.datetime)
             appendCString(name, &data)
-            let millis = Int64((date.timeIntervalSince1970 * 1000).rounded())
-            data.append(int64LE(millis))
-        case .vector(let floats):
-            // No general-document BSON vector type — widen to an array of
-            // doubles (lossy Float -> Double). Decode never re-produces
- // `.vector` for a plain numeric array:
-            // this is a one-way write path, not a round-trip.
-            data.append(TypeByte.array)
-            appendCString(name, &data)
-            let items = floats.enumerated().map { (String($0.offset), BerryDocument.double(Double($0.element))) }
-            data.append(encodeDocument(items))
+            data.append(int64LE(date.wholeMilliseconds))
+        case .vector:
+            guard let (subtype, bytes) = value.binaryParts else { return }
+            encodeBinary(name: name, subtype: subtype, bytes, into: &data)
         case .array(let items):
             data.append(TypeByte.array)
             appendCString(name, &data)
@@ -132,8 +119,74 @@ enum BSON {
             data.append(TypeByte.document)
             appendCString(name, &data)
             data.append(encodeDocument(fields))
+        case .bson(let value):
+            encodeElement(name: name, value: value, into: &data)
         }
     }
+
+    private static func encodeElement(name: String, value: BSONValue, into data: inout Data) {
+        func header(_ type: UInt8) {
+            data.append(type)
+            appendCString(name, &data)
+        }
+        switch value {
+        case .int64(let value):
+            header(TypeByte.int64)
+            data.append(int64LE(value))
+        case .decimal128(let value):
+            header(TypeByte.decimal128)
+            data.append(uint64LE(value.low))
+            data.append(uint64LE(value.high))
+        case .binary(let subtype, let bytes):
+            encodeBinary(name: name, subtype: subtype, bytes, into: &data)
+        case .distantDate(let milliseconds):
+            header(TypeByte.datetime)
+            data.append(int64LE(milliseconds))
+        case .regularExpression(let pattern, let options):
+            header(TypeByte.regex)
+            appendCString(pattern, &data)
+            appendCString(options, &data)
+        case .timestamp(let seconds, let increment):
+            header(TypeByte.timestamp)
+            data.append(uint32LE(increment))
+            data.append(uint32LE(seconds))
+        case .code(let code, scope: nil):
+            header(TypeByte.jsCode)
+            appendBSONString(code, &data)
+        case .code(let code, let scope?):
+            header(TypeByte.jsCodeWithScope)
+            var body = Data()
+            appendBSONString(code, &body)
+            body.append(encode(scope))
+            data.append(int32LE(Int32(body.count + 4)))
+            data.append(body)
+        case .symbol(let text):
+            header(TypeByte.symbolDeprecated)
+            appendBSONString(text, &data)
+        case .dbPointer(let namespace, let id):
+            header(TypeByte.dbPointerDeprecated)
+            appendBSONString(namespace, &data)
+            data.append(objectIDBytes(id))
+        case .undefined: header(TypeByte.undefinedDeprecated)
+        case .minKey: header(TypeByte.minKey)
+        case .maxKey: header(TypeByte.maxKey)
+        }
+    }
+
+    /// The old generic subtype, 2, repeats the length inside the payload
+    /// (https://bsonspec.org/spec.html); `decodeValue` strips it, so that the
+    /// bytes are the same ones Extended JSON holds.
+    private static func encodeBinary(name: String, subtype: UInt8, _ bytes: Data, into data: inout Data) {
+        data.append(TypeByte.binary)
+        appendCString(name, &data)
+        let isOldGeneric = subtype == oldGenericSubtype
+        data.append(int32LE(Int32(bytes.count + (isOldGeneric ? 4 : 0))))
+        data.append(subtype)
+        if isOldGeneric { data.append(int32LE(Int32(bytes.count))) }
+        data.append(bytes)
+    }
+
+    private static let oldGenericSubtype: UInt8 = 2
 
     private static func appendCString(_ s: String, _ data: inout Data) {
         data.append(contentsOf: Array(s.utf8))
@@ -222,84 +275,58 @@ enum BSON {
             offset += 1
             let payload = Data(bytes[offset..<offset + Int(len)])
             offset += Int(len)
-            if subtype == 0x09, let vector = decodeVectorSubtype(payload) {
-                return .vector(vector)
-            }
-            return .binary(payload)
+            return .binary(subtype: subtype, subtype == oldGenericSubtype ? Data(payload.dropFirst(4)) : payload)
         case TypeByte.undefinedDeprecated:
-            return .null
+            return .bson(.undefined)
         case TypeByte.objectID:
-            guard offset + 12 <= bytes.count else { throw BSONError.truncated("objectId") }
-            let hex = bytes[offset..<offset + 12].map { String(format: "%02x", $0) }.joined()
-            offset += 12
-            return .objectID(hex)
+            return .objectID(try readObjectID(bytes, &offset))
         case TypeByte.bool:
             guard offset < bytes.count else { throw BSONError.truncated("bool") }
             let b = bytes[offset]
             offset += 1
             return .bool(b != 0)
         case TypeByte.datetime:
-            let millis = try readInt64(bytes, &offset)
-            return .date(Date(timeIntervalSince1970: Double(millis) / 1000))
+            return .date(milliseconds: try readInt64(bytes, &offset))
         case TypeByte.null:
             return .null
         case TypeByte.regex:
             let pattern = try readCString(bytes, &offset)
             let options = try readCString(bytes, &offset)
-            return .string("/\(pattern)/\(options)")
+            return .bson(.regularExpression(pattern: pattern, options: options))
         case TypeByte.dbPointerDeprecated:
-            _ = try readBSONString(bytes, &offset)
-            guard offset + 12 <= bytes.count else { throw BSONError.truncated("dbPointer") }
-            offset += 12
-            return .null
-        case TypeByte.jsCode, TypeByte.symbolDeprecated:
-            return .string(try readBSONString(bytes, &offset))
+            let namespace = try readBSONString(bytes, &offset)
+            return .bson(.dbPointer(namespace: namespace, id: try readObjectID(bytes, &offset)))
+        case TypeByte.jsCode:
+            return .bson(.code(try readBSONString(bytes, &offset), scope: nil))
+        case TypeByte.symbolDeprecated:
+            return .bson(.symbol(try readBSONString(bytes, &offset)))
         case TypeByte.jsCodeWithScope:
-            let start = offset
-            let total = try readInt32(bytes, &offset)
+            _ = try readInt32(bytes, &offset) // the length of the two parts that follow
             let code = try readBSONString(bytes, &offset)
-            offset = start + Int(total) // skip the scope document — best-effort, code only
-            return .string(code)
+            return .bson(.code(code, scope: try decodeDocument(bytes, at: &offset)))
         case TypeByte.int32:
             return .int(Int64(try readInt32(bytes, &offset)))
         case TypeByte.timestamp:
-            // Internal replication type (uint32 increment + uint32 seconds);
-            // no `BerryDocument` case fits it — decode as the raw 8-byte
-            // value, best-effort, never constructed by this driver.
-            return .int(try readInt64(bytes, &offset))
+            let increment = try readUInt32(bytes, &offset)
+            return .bson(.timestamp(seconds: try readUInt32(bytes, &offset), increment: increment))
         case TypeByte.int64:
-            return .int(try readInt64(bytes, &offset))
+            return .int64(try readInt64(bytes, &offset))
         case TypeByte.decimal128:
-            guard offset + 16 <= bytes.count else { throw BSONError.truncated("decimal128") }
-            let payload = Data(bytes[offset..<offset + 16])
-            offset += 16
-            return .binary(payload) // opaque — no BigDecimal type to decode into
-        case TypeByte.minKey, TypeByte.maxKey:
-            return .null
+            let low = try readUInt64(bytes, &offset)
+            return .bson(.decimal128(Decimal128(high: try readUInt64(bytes, &offset), low: low)))
+        case TypeByte.minKey:
+            return .bson(.minKey)
+        case TypeByte.maxKey:
+            return .bson(.maxKey)
         default:
             throw BSONError.truncated("unsupported BSON type 0x\(String(format: "%02x", type))")
         }
     }
 
-    /// Atlas Vector Search binary subtype (0x09): 1 dtype byte + 1 padding
-    /// byte + packed vector data. Only float32 (dtype 0x27) decodes to
-    /// `.vector`; other dtypes (int8/packed-bit quantized vectors) fall back
-    /// to `.binary` via the caller — narrow, best-effort support, not a goal
- /// of this driver (Mongo vector search is out of scope).
-    private static func decodeVectorSubtype(_ payload: Data) -> [Float]? {
-        let bytes = [UInt8](payload)
-        guard bytes.count >= 2, bytes[0] == 0x27 else { return nil }
-        let floatBytes = Array(bytes[2...])
-        guard !floatBytes.isEmpty, floatBytes.count % 4 == 0 else { return nil }
-        var result: [Float] = []
-        var i = 0
-        while i < floatBytes.count {
-            let bits = UInt32(floatBytes[i]) | UInt32(floatBytes[i + 1]) << 8
-                | UInt32(floatBytes[i + 2]) << 16 | UInt32(floatBytes[i + 3]) << 24
-            result.append(Float(bitPattern: bits))
-            i += 4
-        }
-        return result
+    private static func readObjectID(_ bytes: [UInt8], _ offset: inout Int) throws -> String {
+        guard offset + 12 <= bytes.count else { throw BSONError.truncated("objectId") }
+        defer { offset += 12 }
+        return bytes[offset..<offset + 12].map { String(format: "%02x", $0) }.joined()
     }
 
     static func readCString(_ bytes: [UInt8], _ offset: inout Int) throws -> String {

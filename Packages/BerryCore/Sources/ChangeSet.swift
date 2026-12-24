@@ -89,6 +89,15 @@ public struct ChangeSet: Sendable {
         changes.append(.update(pk: pk, cells: cells))
     }
 
+    /// Takes back the edit of one cell. The row's other edits stay where they
+    /// are; without any left there is no statement for the row.
+    public mutating func unstageUpdate(pk: RowKey, column: String) {
+        guard let index = changes.firstIndex(where: { $0.updates(pk) }), case .update(_, var cells) = changes[index]
+        else { return }
+        cells.removeAll { $0.column == column }
+        if cells.isEmpty { changes.remove(at: index) } else { changes[index] = .update(pk: pk, cells: cells) }
+    }
+
     /// Takes `row`, read again under the key `pk`, as what the row's edits
     /// were made on, so that they can be reviewed and saved over it.
     /// `uncompared` names the columns to leave out of the comparison from now
@@ -143,7 +152,7 @@ public struct ChangeSet: Sendable {
                     return writer.insertStatement(into: table, values: columns.map { ($0, values[$0]!) })
                 }
                 let names = columns.map(dialect.quoteIdentifier).joined(separator: ", ")
-                let rendered = columns.map { dialect.literal(values[$0]!) }.joined(separator: ", ")
+                let rendered = columns.map { written(values[$0]!, to: $0, dialect: dialect) }.joined(separator: ", ")
                 return "INSERT INTO \(dialect.qualifiedName(of: table)) (\(names)) VALUES (\(rendered))"
             case .delete(let pk):
                 return "DELETE FROM \(dialect.qualifiedName(of: table))"
@@ -156,8 +165,12 @@ public struct ChangeSet: Sendable {
         if let writer = dialect as? any UpdateStatementWriting {
             return writer.setClause(cells.map { ($0.column, $0.value) })
         }
-        return "SET " + cells.map { "\(dialect.quoteIdentifier($0.column)) = \(dialect.literal($0.value))" }
+        return "SET " + cells.map { "\(dialect.quoteIdentifier($0.column)) = \(written($0.value, to: $0.column, dialect: dialect))" }
             .joined(separator: ", ")
+    }
+
+    private func written(_ value: BerryValue, to column: String, dialect: any SQLDialect) -> String {
+        dialect.literalWriter(to: catalogType(of: column))(value)
     }
 
     /// The conditions under which the edited columns still hold what was

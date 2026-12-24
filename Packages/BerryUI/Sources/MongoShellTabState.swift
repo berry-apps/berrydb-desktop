@@ -53,7 +53,14 @@ public final class MongoShellTabState: Identifiable {
         self.id = id
         self.title = title
         self.text = text
+        initialText = text
     }
+
+    /// The text as a saved query or an artifact holds it, or as the tab was
+    /// opened with.
+    var initialText: String
+    /// Whether closing the tab loses text: nothing else keeps it.
+    var isDirty: Bool { text != initialText && !text.allSatisfy(\.isWhitespace) }
 
     /// Parses `text` and runs every statement in order against `session`,
     /// stopping at the first failure (mirrors `EditorDocument.runStatements`).

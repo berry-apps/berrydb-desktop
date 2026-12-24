@@ -42,29 +42,30 @@ public enum BackupService {
 
         // Only a database that is a level above the schemas is a catalog.
         let database = all.first?.catalog
-        // Asked before the file is created: a connection that moved to another
-        // database is refused here, and an earlier backup of that name stays.
+        // A connection that moved to another database is refused here.
         let version = try await serverVersion(of: session.requiring(database: database))
 
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: url)
-        defer { try? handle.close() }
-        let header = BackupFileHeader.Format2(engine: session.config.driver, server: version, consistency: .none)
-        try write(handle, header.line + "-- Connection: \(commentText(session.displayName))\n")
+        return try await PartialFile.write(to: url) { partial in
+            FileManager.default.createFile(atPath: partial.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: partial)
+            defer { try? handle.close() }
+            let header = BackupFileHeader.Format2(engine: session.config.driver, server: version, consistency: .none)
+            try write(handle, header.line + "-- Connection: \(commentText(session.displayName))\n")
 
-        progress?(0, all.count, "")
-        guard let dump = try await catalog.schemaDump(of: all, wholeDatabase: objects == nil, in: database) else {
-            let leftOut = try await writeEach(
-                all, of: session, catalog: catalog, options: options, to: handle, progress: progress
-            )
+            progress?(0, all.count, "")
+            guard let dump = try await catalog.schemaDump(of: all, wholeDatabase: objects == nil, in: database) else {
+                let leftOut = try await writeEach(
+                    all, of: session, catalog: catalog, options: options, to: handle, progress: progress
+                )
+                try write(handle, BackupFileHeader.endLine + "\n")
+                return BackupResult(objectCount: all.count, leftOut: leftOut)
+            }
+            let leftOut = try await write(
+                dump, of: session.requiring(database: database), options: options, to: handle, progress: progress
+            ) { try await catalog.positions(of: dump, emptyTables: $0, in: database) }
             try write(handle, BackupFileHeader.endLine + "\n")
             return BackupResult(objectCount: all.count, leftOut: leftOut)
         }
-        let leftOut = try await write(
-            dump, of: session.requiring(database: database), options: options, to: handle, progress: progress
-        ) { try await catalog.positions(of: dump, emptyTables: $0, in: database) }
-        try write(handle, BackupFileHeader.endLine + "\n")
-        return BackupResult(objectCount: all.count, leftOut: leftOut)
     }
 
     /// Writes `dump` in its order: what the rows need, the rows, and what is

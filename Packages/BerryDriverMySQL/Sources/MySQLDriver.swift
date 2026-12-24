@@ -28,7 +28,7 @@ public struct MySQLDriver: DatabaseDriver {
     }
 }
 
-public struct MySQLDialect: SQLDialect {
+public struct MySQLDialect: SQLDialect, BitLiteralWriting {
     /// Whether the session's `sql_mode` holds `NO_BACKSLASH_ESCAPES`, or nil
     /// while it has not been read. Only `plainQuotedString` and the password
     /// statements built on it depend on it; see `adjustedForQuotingSettings`.
@@ -136,6 +136,19 @@ public struct MySQLDialect: SQLDialect {
         guard let modes else { return MySQLDialect(noBackslashEscapes: nil) }
         let names = modes.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).uppercased() }
         return MySQLDialect(noBackslashEscapes: names.contains("NO_BACKSLASH_ESCAPES"))
+    }
+
+    /// A `bit` column stores the bytes of a string, so that `'5'` becomes 53,
+    /// its character code (MySQL 8.4.13). Digits are written as the number
+    /// they are, which is how the column is shown, and `0x…` as its bytes.
+    /// Any other text is made a number by the server, which in strict mode
+    /// refuses text that is none
+    /// (https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html#sql-mode-strict).
+    public func bitLiteral(_ value: BerryValue) -> String {
+        guard case .text(let text) = value else { return literal(value) }
+        if !text.isEmpty, text.utf8.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }) { return text }
+        if case .bytes(let data) = BinaryText.read(text) { return blobLiteral(data) }
+        return stringLiteral(text) + " + 0"
     }
 
     /// Only for types the server compares by the very value the driver read;

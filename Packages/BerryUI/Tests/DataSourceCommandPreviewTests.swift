@@ -1,4 +1,5 @@
 import BerryDataSourceKit
+import Foundation
 import Testing
 
 @testable import BerryUI
@@ -23,6 +24,15 @@ struct DataSourceCommandPreviewTests {
         let preview = DataSourceCommandPreview.render(change, kind: .document)
         #expect(preview.hasPrefix("db.users.updateOne("))
         #expect(preview.contains("$set"))
+    }
+
+    /// What is confirmed is what is sent: types and field order show.
+    @Test func mongoValuesShowTheirTypesInTheOrderTheyAreSent() {
+        let change = DataSourceChangeSet.insert(collection: "users", document: .object([
+            ("_id", .objectID("56e1fc72e0c917e9c4714161")), ("at", .date(Date(timeIntervalSince1970: 0))), ("a", .int(1)),
+        ]))
+        #expect(DataSourceCommandPreview.render(change, kind: .document) == #"db.users.insertOne("#
+            + #"{"_id":{"$oid":"56e1fc72e0c917e9c4714161"},"at":{"$date":"1970-01-01T00:00:00Z"},"a":1})"#)
     }
 
     @Test func mongoDeleteByIDRendersDeleteOne() {

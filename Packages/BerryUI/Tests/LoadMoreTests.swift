@@ -323,11 +323,66 @@ struct DynamoDBLoadMoreLiveTests {
         #expect(tab.buffer.rowCount == 6)
     }
 
-    private static func createTable(_ name: String, itemCount: Int, on server: DynamoDBTestServer) async throws {
+    /// DynamoDB converts no string to a number and refuses one for a number
+    /// key, so what is pasted, typed or imported has to be a number already.
+    /// `n` is no key: its type is the one of the values read.
+    @Test func aNumberKeyTakesPastedTypedAndImportedDigits() async throws {
+        let server = try #require(DynamoDBTestServer.dynamodb)
+        let table = "berry_number_\(UUID().uuidString.prefix(8))"
+        try await Self.createTable(table, itemCount: 0, keyType: "N", on: server)
+        defer { Task { try? await Self.call("DeleteTable", ["TableName": table], on: server) } }
+        let config = ConnectionConfig(
+            driver: .dynamodb, name: "test", host: server.host, port: server.port, tlsMode: .disable,
+            awsAccessKeyID: "fakeAccessKeyId", awsSecretAccessKey: "fakeSecretAccessKey", awsRegion: "us-east-1"
+        )
+        let connection = try await DynamoDBDriver().connect(config)
+        defer { Task { await connection.close() } }
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: config, connection: connection,
+            capabilities: DynamoDBDriver.capabilities, dialect: DynamoDBDriver.dialect,
+            driverDisplayName: DynamoDBDriver.displayName, tunnel: nil, recordHistory: false
+        )
+        for try await _ in connection.execute("INSERT INTO \"\(table)\" VALUE {'id': 1, 'n': 5, 's': 'x'}") {}
+
+        let tab = TableTabState(object: SchemaObject(kind: .table, name: table))
+        tab.load(session: session, catalog: SchemaCatalog(session: session))
+        await tab.buffer.waitUntilFinished()
+        while !tab.detailLoaded { try await Task.sleep(for: .milliseconds(10)) }
+        func column(_ name: String) throws -> Int { try #require(tab.buffer.columns.firstIndex { $0.name == name }) }
+        var pasted = ["", "", ""]
+        for (name, text) in [("id", "2"), ("n", "1.50"), ("s", "007")] { pasted[try column(name)] = text }
+        tab.pasteRows(pasted.joined(separator: "\t"))
+        tab.addInsertRow()
+        for (name, text) in [("id", "3"), ("n", "7"), ("s", "00123")] {
+            tab.stageEdit(row: tab.buffer.rowCount + 1, column: try column(name), text: text)
+        }
+        await tab.save(on: session)
+        #expect(tab.applyError == nil)
+
+        let result = try await CSVImporter.import(
+            records: [CSVParser.Record(line: 2, fields: ["4"])], into: TableRef(name: table),
+            mapping: [.init(csvIndex: 0, tableColumn: "id", catalogType: "Number (N)")], on: session
+        )
+        #expect(result == CSVImporter.Result(insertedRows: 1, failure: nil))
+
+        for condition in [
+            "\"id\" = 2 AND \"n\" = 1.5 AND \"s\" = '007'", "\"id\" = 3 AND \"n\" = 7 AND \"s\" = '00123'", "\"id\" = 4",
+        ] {
+            var count = 0
+            for try await event in connection.execute("SELECT * FROM \"\(table)\" WHERE \(condition)") {
+                if case .rows(let rows) = event { count += rows.count }
+            }
+            #expect(count == 1, "\(condition)")
+        }
+    }
+
+    private static func createTable(
+        _ name: String, itemCount: Int, keyType: String = "S", on server: DynamoDBTestServer
+    ) async throws {
         try await call("CreateTable", [
             "TableName": name, "BillingMode": "PAY_PER_REQUEST",
             "KeySchema": [["AttributeName": "id", "KeyType": "HASH"]],
-            "AttributeDefinitions": [["AttributeName": "id", "AttributeType": "S"]],
+            "AttributeDefinitions": [["AttributeName": "id", "AttributeType": keyType]],
         ], on: server)
         // BatchWriteItem takes at most 25 items:
         // https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html

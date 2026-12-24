@@ -16,8 +16,8 @@ struct AlterTableTabViewTests {
         let viewModel: WorkspaceViewModel
 
         var body: some View {
-            if case .alterTable(let original) = viewModel.tab(for: viewModel.activeTabID ?? "") {
-                AlterTableTabView(viewModel: viewModel, original: original, groupID: viewModel.focusedGroupID)
+            if case .alterTable(let draft) = viewModel.tab(for: viewModel.activeTabID ?? "") {
+                AlterTableTabView(viewModel: viewModel, draft: draft, onClose: {})
             }
         }
     }

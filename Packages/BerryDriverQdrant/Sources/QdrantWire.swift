@@ -86,6 +86,7 @@ enum QdrantWire {
         case .vector: return "vector"
         case .array: return "array"
         case .object: return "object"
+        case .bson: return "bson"
         }
     }
 }

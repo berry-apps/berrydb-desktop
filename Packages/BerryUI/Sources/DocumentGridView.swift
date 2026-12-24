@@ -214,12 +214,6 @@ extension DocumentGridView.Coordinator: NSMenuDelegate {
 }
 
 extension BerryDocument {
-    /// Shared across every date cell — `ISO8601DateFormatter()` is costly to
-    /// allocate and `gridCellString` runs per visible cell while scrolling.
-    /// `nonisolated(unsafe)`: only ever read on the main actor (the table
-    /// delegate) and `ISO8601DateFormatter.string(from:)` is read-only here.
-    nonisolated(unsafe) fileprivate static let gridDateFormatter = ISO8601DateFormatter()
-
     /// One-line grid-cell rendering — nested containers collapse to a short
     /// placeholder; the full value opens in `DocumentCellViewerSheet`.
     var gridCellString: String {
@@ -229,11 +223,10 @@ extension BerryDocument {
         case .int(let v): return String(v)
         case .double(let v): return String(v)
         case .string(let v): return v
-        case .binary(let v):
-            let hex = v.prefix(8).map { String(format: "%02x", $0) }.joined()
-            return "0x" + hex + (v.count > 8 ? "…" : "")
+        case .binary(let v): return BSONValue.hexPreview(v)
         case .objectID(let v): return v
-        case .date(let v): return Self.gridDateFormatter.string(from: v)
+        case .date(let v): return ISODate.text(v) ?? v.formatted(.iso8601)
+        case .bson(let v): return v.displayText
         case .vector(let v): return "[\(v.count) dims]"
         case .array: return "[…]"
         case .object: return "{…}"

@@ -70,4 +70,22 @@ struct MySQLRowMappingTests {
         _ = try? await drain(connection.execute("DROP TEMPORARY TABLE \(table)"))
         #expect(rows == [[.int(200), .int(65_000), .int(4_000_000_000)]])
     }
+
+    /// A `bit` arrives as its bytes, the highest first, in both protocols.
+    @Test func bitsAreReadAsTheirNumber() async throws {
+        let connection = try await MySQLDriverConnection(config: Self.config())
+        defer { Task { await connection.close() } }
+        let table = "row_mapping_" + UUID().uuidString.prefix(8).lowercased()
+        _ = try await drain(connection.execute("CREATE TEMPORARY TABLE \(table) (a BIT(1), b BIT(8), c BIT(12), d BIT(64))"))
+        _ = try await drain(connection.execute(
+            "INSERT INTO \(table) VALUES (1, 53, 261, 5), (0, 200, 0, 18446744073709551615)"
+        ))
+        let sql = "SELECT * FROM \(table) ORDER BY a DESC"
+        let expected: [[BerryValue]] = [
+            [.int(1), .int(53), .int(261), .int(5)], [.int(0), .int(200), .int(0), .decimal("18446744073709551615")],
+        ]
+        #expect(try await drain(connection.execute(sql)) == expected)
+        #expect(try await connection.queryAll(sql) == expected)
+        _ = try? await drain(connection.execute("DROP TEMPORARY TABLE \(table)"))
+    }
 }

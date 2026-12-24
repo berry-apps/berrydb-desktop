@@ -5,23 +5,25 @@ import SwiftUI
 /// sheet shows the diff's statements and runs them.
 struct AlterTableTabView: View {
     let viewModel: WorkspaceViewModel
-    let original: TableDesign
-    let groupID: String
+    let draft: TableDesignDraft
+    /// Closes the tab where it is shown, in a pane or in a window of its own.
+    let onClose: () -> Void
+
+    private var tab: WorkspaceTab { .alterTable(draft) }
 
     var body: some View {
         TableDesignerSheet(
+            draft: draft,
             review: { edited, onApplied in
-                viewModel.reviewAlteration(original: original, edited: edited, onApplied: onApplied)
+                viewModel.reviewAlteration(original: draft.original, edited: edited, onApplied: onApplied)
             },
             hasStatements: { edited in
-                !viewModel.plannedAlteration(original: original, edited: edited).isEmpty
+                !viewModel.plannedAlteration(original: draft.original, edited: edited).isEmpty
             },
-            onClose: {
-                viewModel.closeTab(id: WorkspaceTab.alterTable(original).id, inGroup: groupID)
-            },
-            editingExisting: original,
+            onClose: onClose,
+            onCancel: { viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs, then: { onClose() }) },
             alterReview: { edited in
-                viewModel.alterReview(original: original, edited: edited)
+                viewModel.alterReview(original: draft.original, edited: edited)
             },
             migrationPreview: { edited in
                 await viewModel.migrationPreview(editing: edited)
@@ -31,11 +33,10 @@ struct AlterTableTabView: View {
             driver: viewModel.session?.config.driver ?? .sqlite,
             availableSchemas: viewModel.availableSchemas
         )
-        // The designer keeps its edited columns in `@State`, and a pane shows
-        // every tab in the same place. Without an identity of its own the
-        // next tab compared the columns of the tab before with its own table,
-        // planned to drop every column of that table and offered to apply it.
-        .id(WorkspaceTab.alterTable(original).id)
+        // A pane shows every tab in the same place, so without an identity of
+        // its own the designer of the next tab would keep the open review and
+        // the findings of the tab before.
+        .id(tab.id)
         .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
     }
 }

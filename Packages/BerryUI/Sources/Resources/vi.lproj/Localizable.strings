@@ -378,6 +378,27 @@
 "%lld data rows" = "%lld dòng dữ liệu";
 "Column mapping" = "Ánh xạ cột";
 "Pick a target table to map columns" = "Chọn bảng đích để ánh xạ cột";
+"Encoding" = "Bảng mã";
+"Western (Windows Latin 1)" = "Tây Âu (Windows Latin 1)";
+"Western (Mac OS Roman)" = "Tây Âu (Mac OS Roman)";
+"Comma ( , )" = "Dấu phẩy ( , )";
+"Semicolon ( ; )" = "Dấu chấm phẩy ( ; )";
+"Tab" = "Tab";
+"A quote opens on line %lld and is never closed, so the rows from there on cannot be told apart. Correct the line and choose the file again." = "Dấu ngoặc kép mở ở dòng %lld không được đóng nên không tách được các dòng từ đó trở đi. Hãy sửa dòng này rồi chọn lại tệp.";
+"Line %lld holds more values (%lld) than the first line (%lld)." = "Dòng %1$lld có nhiều giá trị (%2$lld) hơn dòng đầu (%3$lld).";
+"If the columns in the preview look wrong, choose another delimiter. Otherwise put quotes around the value that contains the delimiter, and choose the file again." = "Nếu các cột trong phần xem trước bị sai, hãy chọn ký tự phân tách khác. Nếu không, hãy đặt giá trị có chứa ký tự phân tách trong dấu ngoặc kép rồi chọn lại tệp.";
+"Line %lld holds fewer values (%lld) than the first line (%lld)." = "Dòng %1$lld có ít giá trị (%2$lld) hơn dòng đầu (%3$lld).";
+"The missing values are imported as NULL. If that is not right, correct the file and choose it again." = "Các giá trị thiếu sẽ được nhập là NULL. Nếu như vậy là không đúng, hãy sửa tệp rồi chọn lại.";
+"Other lines like it: %lld." = "Số dòng khác cũng bị như vậy: %lld.";
+"Line %lld is not UTF-8 text. Choose the encoding the file was saved with and check the letters in the preview. Or save the file again as UTF-8, in Excel as “CSV UTF-8 (Comma delimited)”, and choose it again." = "Dòng %lld không phải văn bản UTF-8. Hãy chọn bảng mã đã dùng khi lưu tệp và kiểm tra các chữ trong phần xem trước. Hoặc lưu lại tệp bằng UTF-8, trong Excel là “CSV UTF-8 (Comma delimited)”, rồi chọn lại tệp.";
+"The file cannot be read with this encoding. Choose another one." = "Không đọc được tệp bằng bảng mã này. Hãy chọn bảng mã khác.";
+"The file could not be read: %@" = "Không đọc được tệp: %@";
+"Nothing was pasted: a quote opens on line %lld of the text and is never closed." = "Chưa dán gì: dấu ngoặc kép mở ở dòng %lld của văn bản không được đóng.";
+"Some pasted values were left out: line %lld holds %lld, the grid has %lld columns. Discard the new rows if those values are needed." = "Một số giá trị đã bị bỏ ra khi dán: dòng %1$lld có %2$lld giá trị, còn lưới có %3$lld cột. Hãy hủy các dòng mới nếu cần những giá trị đó.";
+"Remove the apostrophe before =, +, - and @" = "Bỏ dấu nháy đơn đứng trước =, +, - và @";
+"Values that start like '=, '+, '- or '@: %lld. An export adds the apostrophe so that a spreadsheet does not run the value as a formula." = "Số giá trị bắt đầu như '=, '+, '- hoặc '@: %lld. Khi xuất, dấu nháy đơn được thêm vào để bảng tính không chạy giá trị như công thức.";
+"The file is empty, so there is nothing to import." = "Tệp trống nên không có gì để nhập.";
+"The file has one row, which is taken as the header, so there is nothing to import." = "Tệp chỉ có một dòng và dòng đó được dùng làm tiêu đề, nên không có gì để nhập.";
 "(skip)" = "(bỏ qua)";
 "Preview" = "Xem trước";
 "Column %lld" = "Cột %lld";
@@ -713,7 +734,7 @@
 "Reset Local Data…" = "Xóa dữ liệu cục bộ…";
 "Reset local data?" = "Xóa dữ liệu cục bộ?";
 "Reset & Quit" = "Xóa & Thoát";
-"This permanently deletes all saved queries, connection profiles, and AI chat history on this Mac. This cannot be undone." = "Thao tác này xóa vĩnh viễn toàn bộ query đã lưu, kết nối, và lịch sử chat AI trên máy này. Không thể hoàn tác.";
+"This permanently deletes all saved queries, the text of query tabs, connection profiles, and AI chat history on this Mac. This cannot be undone." = "Thao tác này xóa vĩnh viễn toàn bộ query đã lưu, nội dung các tab query, kết nối, và lịch sử chat AI trên máy này. Không thể hoàn tác.";
 
 /* Result tabs */
 "Message" = "Thông báo";
@@ -760,6 +781,8 @@
 "Insert…" = "Thêm…";
 "Insert Document" = "Thêm tài liệu";
 "Invalid JSON" = "JSON không hợp lệ";
+"Date" = "Ngày giờ";
+"This document was changed or deleted on the server after you opened it, so nothing was saved. Copy the part you edited, close this window and open the document again. Pasting the whole text back would undo the other change." = "Document này đã bị sửa hoặc xoá trên máy chủ sau khi được mở, nên chưa có gì được lưu. Hãy sao chép phần đã sửa, đóng cửa sổ này rồi mở lại document. Dán lại toàn bộ nội dung sẽ làm mất thay đổi kia.";
 "Pick a collection from the sidebar" = "Chọn một collection từ thanh bên";
 "Collections (%lld)" = "Collections (%lld)";
 "%lld items" = "%lld mục";
@@ -835,6 +858,9 @@
 "%lld document(s) could not be restored." = "Không phục hồi được %lld document.";
 "%@, line %lld: %@" = "%1$@, dòng %2$lld: %3$@";
 "not a JSON document" = "không phải document JSON";
+"%@: its file is missing from the backup" = "%@: thiếu file của collection này trong bản sao lưu";
+"This backup was made by a newer version of BerryDB. Update BerryDB to restore it." = "Bản sao lưu này được tạo bởi một phiên bản BerryDB mới hơn. Hãy cập nhật BerryDB để phục hồi.";
+"This backup cannot be restored: its manifest does not list the collections." = "Không thể phục hồi bản sao lưu này: manifest không liệt kê các collection.";
 
 // Backup/Restore tabs + object selection (feature/04)
 "Backup" = "Sao lưu";
@@ -1194,11 +1220,26 @@
 "The SSH server or the network closed the connection; reconnect to continue." = "Máy chủ SSH hoặc mạng đã đóng kết nối; hãy kết nối lại để tiếp tục.";
 
 /* Asking before a reconnect or a tab close drops unsaved changes */
-"Unsaved Changes" = "Thay đổi chưa lưu";
-"Close Anyway" = "Vẫn đóng";
-"There are %lld tab(s) with unsaved changes. Are you sure you want to close them?" = "Có %lld tab có thay đổi chưa lưu. Đóng các tab này?";
-"Reconnect Anyway" = "Vẫn kết nối lại";
-"There are %lld tab(s) with unsaved changes. Reconnecting closes them and discards the changes." = "Có %lld tab có thay đổi chưa lưu. Kết nối lại sẽ đóng các tab này và bỏ các thay đổi.";
+"Close without saving?" = "Đóng mà không lưu?";
+"Close the window without saving?" = "Đóng cửa sổ mà không lưu?";
+"Disconnect without saving?" = "Ngắt kết nối mà không lưu?";
+"Connect without saving?" = "Kết nối mà không lưu?";
+"Reconnect without saving?" = "Kết nối lại mà không lưu?";
+"Delete the connection “%@”?" = "Xóa kết nối “%@”?";
+"Its settings, saved passwords and saved queries go with it. The database itself is not changed." = "Cài đặt, mật khẩu đã lưu và truy vấn đã lưu của kết nối sẽ mất theo. Database không bị thay đổi.";
+"Quit BerryDB without saving?" = "Thoát BerryDB mà không lưu?";
+"Delete all local data and quit?" = "Xóa toàn bộ dữ liệu trên máy và thoát?";
+"Discard Changes" = "Bỏ thay đổi";
+"This would be lost:" = "Những phần sau sẽ mất:";
+"And %lld more" = "Và %lld mục khác";
+"Row changes in “%@”: %lld" = "Thay đổi dòng dữ liệu trong “%@”: %lld";
+"Text of “%@”" = "Nội dung của “%@”";
+"Edited structure of “%@”" = "Cấu trúc đang sửa của “%@”";
+"New table, not created yet" = "Bảng mới, chưa được tạo";
+"Edited document in “%@”" = "Tài liệu đang sửa trong “%@”";
+"Text being typed in a cell" = "Nội dung đang gõ trong một ô";
+"Open transaction, to be rolled back" = "Giao dịch đang mở, sẽ bị hoàn tác";
+"An earlier attempt has already saved this document, so nothing was inserted. Close this window and reload the collection to see it." = "Một lần lưu trước đã lưu tài liệu này, nên không chèn thêm gì. Đóng cửa sổ này và tải lại collection để xem.";
 "Type “%@” to confirm." = "Gõ “%@” để xác nhận.";
 "This drops a column or constraint and the data in it." = "Lệnh này xóa một cột hoặc ràng buộc cùng dữ liệu trong đó.";
 "This ends another database session." = "Lệnh này kết thúc một phiên database khác.";
@@ -1377,3 +1418,11 @@
 "Not formatted: a backslash outside quotes belongs to a psql command or to COPY data, where line breaks matter. Remove it first." = "Chưa định dạng: dấu gạch chéo ngược ngoài dấu nháy thuộc về lệnh psql hoặc dữ liệu COPY, nơi vị trí xuống dòng có ý nghĩa. Hãy xoá phần đó trước.";
 "Not formatted: the new layout could change what this text does, so it was left as it is." = "Chưa định dạng: bố cục mới có thể làm thay đổi kết quả khi chạy, nên văn bản được giữ nguyên.";
 "Not formatted: database engines read this text in different ways. Connect to a database first." = "Chưa định dạng: các hệ cơ sở dữ liệu đọc văn bản này theo cách khác nhau. Hãy kết nối tới cơ sở dữ liệu trước.";
+"“%@” already exists. Replace it?" = "“%@” đã tồn tại. Thay thế?";
+"The earlier backup stays until the new one is complete, and is then gone." = "Bản backup cũ được giữ cho đến khi bản mới hoàn tất, sau đó sẽ mất.";
+"Replace" = "Thay thế";
+"This backup was made from %@ and cannot be restored into %@." = "Bản backup này được tạo từ %@ nên không khôi phục được vào %@.";
+"A key named “%@” already exists. Choose another name." = "Đã có key tên “%@”. Hãy chọn tên khác.";
+"The list had changed, so nothing was removed. This is how it is now." = "Danh sách đã thay đổi nên chưa xóa gì. Đây là nội dung hiện tại.";
+"Another backup is being written under this name. Choose another name." = "Một bản backup khác đang được ghi với tên này. Hãy chọn tên khác.";
+"Another database was chosen meanwhile, so nothing was changed." = "Database khác vừa được chọn nên chưa thay đổi gì.";
