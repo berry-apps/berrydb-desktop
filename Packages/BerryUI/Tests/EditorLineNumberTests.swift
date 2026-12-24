@@ -234,14 +234,14 @@ struct EditorLineNumberTests {
         host.expectNumbersBesideTheirLines()
     }
 
-    @Test func numbersGrowWithTheFontOfTheText() {
+    @Test func numbersGrowWithTheFontOfTheText() throws {
         let host = EditorHost(script(30))
         let width = host.editor.gutter.frame.width
-        let height = host.editor.gutter.lines[0].height
+        let height = try #require(host.editor.gutter.lines.first).height
         host.textView.font = .monospacedSystemFont(ofSize: 26, weight: .regular)
         host.layOut()
         #expect(host.editor.gutter.frame.width > width)
-        #expect(host.editor.gutter.lines[0].height > 1.5 * height)
+        #expect(try #require(host.editor.gutter.lines.first).height > 1.5 * height)
         host.expectNumbersBesideTheirLines()
     }
 
@@ -429,10 +429,11 @@ struct EditorLineNumberTests {
         host.expectNumbersBesideTheirLines()
     }
 
-    @Test func aLineThatIsInViewDoesNotScroll() {
+    @Test func aLineThatIsInViewDoesNotScroll() throws {
         let host = EditorHost(script(500))
         host.scroll(to: 1_000)
         let place = host.textView.visibleRect
+        try #require(host.numbers.count > 3)
         host.editor.goToLine(host.numbers[3])
         host.layOut()
         #expect(host.textView.visibleRect == place)
@@ -551,7 +552,9 @@ struct EditorLineNumberTests {
         host.layOut()
         host.editor.goToLine(150)
         host.layOut()
-        try host.click(host.numbers[1])
+        // Without TextKit 2 there are no numbers to click.
+        try #require(host.fallbacks == 0)
+        try host.click(150)
         host.editor.showGoToLine()
         let picture = try #require(host.editor.bitmapImageRepForCachingDisplay(in: host.editor.bounds))
         host.editor.cacheDisplay(in: host.editor.bounds, to: picture)
