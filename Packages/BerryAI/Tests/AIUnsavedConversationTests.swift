@@ -1,3 +1,4 @@
+import BerryDriverTestKit
 import Foundation
 import Testing
 
@@ -117,9 +118,52 @@ struct AIUnsavedConversationTests {
         #expect(session.prepareEdit(messageID: question, newText: "edited") == nil)
         #expect(session.transcript.map(\.text) == ["first", "One.", "second", "Two."])
 
+        // The refused edit is what has them saved: nothing else is sent.
         try acceptRows(of: "ai_message", in: store)
-        await saves.save()
+        #expect(session.prepareEdit(messageID: question, newText: "edited") == nil)
+        try await until { await !saves.isBehind }
         #expect(session.prepareEdit(messageID: question, newText: "edited") != nil)
+    }
+
+    @Test func changingTheVersionSavesWhatWaitsFirst() async throws {
+        let store = try BerryStore(path: ":memory:")
+        let transport = OpenStreamTransport(["One.", "Two.", "Three."].map { [.delta($0), .complete(totalTokens: 1)] })
+        let saves = ConversationSaves(store: store)
+        let session = makeSession(transport, store: store, saves: saves)
+        await session.send("first")
+        let question = try #require(session.transcript.first?.messageID)
+        await session.run(try #require(session.prepareEdit(messageID: question, newText: "edited")))
+        try refuseRows(of: "ai_message", in: store)
+        await session.send("second")
+
+        await session.selectSibling(messageID: question)
+        #expect(session.transcript.map(\.text) == ["edited", "Two.", "second", "Three."])
+
+        try acceptRows(of: "ai_message", in: store)
+        await session.selectSibling(messageID: question)
+        #expect(session.transcript.map(\.text) == ["first", "One."])
+        #expect(!saves.isBehind)
+        let edited = try #require(session.siblings(of: question).last)
+        await session.selectSibling(messageID: edited)
+        #expect(session.transcript.map(\.text) == ["edited", "Two.", "second", "Three."])
+    }
+
+    /// The store has a message a moment before it stops counting as waiting.
+    @Test func aConversationOpenedDuringASaveShowsEachMessageOnce() async throws {
+        let store = try BerryStore(path: ":memory:")
+        let transport = OpenStreamTransport([[.delta("One."), .complete(totalTokens: 1)]])
+        let saves = ConversationSaves(store: store)
+        let session = makeSession(transport, store: store, saves: saves)
+        try refuseRows(of: "ai_message", in: store)
+        await session.send("first")
+        let thread = try threadID(of: session)
+        try acceptRows(of: "ai_message", in: store)
+        _ = try await store.appendAITurnAsync(
+            threadID: thread, messages: saves.waitingMessages(in: thread), titleIfUntitled: nil, updatedAt: Date()
+        )
+
+        await session.openThread(thread.uuidString)
+        #expect(session.transcript.map(\.text) == ["first", "One."])
     }
 
     @Test func anEditTheStoreRefusesLeavesTheConversationAsItIs() async throws {

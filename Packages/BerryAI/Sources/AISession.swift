@@ -935,14 +935,18 @@ public final class AISession {
     ///
     /// Nil also when the store does not take the new path, or still misses
     /// messages of the old one: the edited message would then be stored
-    /// behind the wrong one. The transcript is left as it is.
+    /// behind the wrong one. The transcript is left as it is, and what waits
+    /// is tried again, so that the edit can go through when sent once more.
     public func prepareEdit(messageID: UUID, newText: String) -> SendAdmission? {
         guard !isTurnInProgress, activeInteraction == nil, pendingReportDraft == nil else { return nil }
         guard let target = try? store.aiMessage(id: messageID), target.role == "user",
               target.toolCalls != "local:interaction",
-              let turnIndex = transcript.firstIndex(where: { $0.messageID == messageID }),
-              saves.waitingMessages(in: target.threadID).isEmpty
+              let turnIndex = transcript.firstIndex(where: { $0.messageID == messageID })
         else { return nil }
+        guard saves.waitingMessages(in: target.threadID).isEmpty else {
+            Task { await saves.save() }
+            return nil
+        }
         guard var thread = try? store.aiThread(id: target.threadID) else { return nil }
         // The stored rolling summary can describe content no longer on the
         // active path after this edit — no way to "un-fold" it, so reset
@@ -971,10 +975,11 @@ public final class AISession {
     /// own current tip (it may itself have been edited further since) and
     /// reloads the transcript for that path.
     public func selectSibling(messageID: UUID) async {
+        guard let id = threadID, let uuid = UUID(uuidString: id) else { return }
         await turnSaved()
-        guard !isStreaming, activeInteraction == nil, pendingReportDraft == nil,
-              let id = threadID, let uuid = UUID(uuidString: id)
-        else { return }
+        await saves.save()
+        // Another conversation can have been opened meanwhile.
+        guard canChangeThread, threadID == id else { return }
         // Saved later, they would be stored behind the other version.
         guard saves.waitingMessages(in: uuid).isEmpty else { return }
         guard let tip = try? store.resolveTip(threadID: uuid, from: messageID),
@@ -2865,7 +2870,7 @@ public final class AISession {
     }
 
     /// Callers check `canChangeThread` first: `loadThread` before it changes
-    /// `threadSwitchID`, `selectSibling` with the same conditions spelled out.
+    /// `threadSwitchID`, `selectSibling` once what waits is saved.
     private func replaceTranscript(id: String, turns: [AITurn]) {
         threadID = id
         transcript = turns
@@ -2937,7 +2942,9 @@ public final class AISession {
     /// `openThread` and `selectSibling` so both rebuild the transcript the
     /// same way.
     private func activeTurns(threadID uuid: UUID) throws -> [AITurn] {
-        let records = try store.activeAIMessages(threadID: uuid) + saves.waitingMessages(in: uuid)
+        let stored = try store.activeAIMessages(threadID: uuid)
+        // A save under way can have stored some that still count as waiting.
+        let records = stored + Self.missing(saves.waitingMessages(in: uuid), from: stored)
         return records.compactMap { record -> AITurn? in
             let text = record.content.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
@@ -3319,7 +3326,8 @@ public final class AISession {
         // edited-away version of the conversation.
         guard attach, let threadID, let id = UUID(uuidString: threadID),
               let all = try? store.activeAIMessages(threadID: id) else { return [] }
-        let reportable = all.filter { $0.toolCalls != "local:interaction" } + waitingContext(threadID: id)
+        let reportable = all.filter { $0.toolCalls != "local:interaction" }
+            + Self.missing(waitingContext(threadID: id), from: all)
         let cutoff = max(0, reportable.count - AIConversationPolicy.recentWindow)
         return Array(reportable[cutoff...].map {
             AIContextMessage(role: $0.role, content: $0.content)
