@@ -184,9 +184,15 @@ struct SQLEditorTextView: NSViewRepresentable {
             // With TextKit 2 a text view reports no undo and redo as a change.
             for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
                 NotificationCenter.default.addObserver(
-                    self, selector: #selector(textDidChange), name: name, object: undoManager
+                    self, selector: #selector(didUndoOrRedo), name: name, object: undoManager
                 )
             }
+        }
+
+        @objc private func didUndoOrRedo(_ notification: Notification) {
+            textDidChange(notification)
+            // Nobody typed, so Return must not accept a suggestion.
+            popup.hide()
         }
 
         func undoManager(for view: NSTextView) -> UndoManager? { undoManager }
@@ -453,6 +459,11 @@ final class RunnableTextView: NSTextView {
 
     override func resignFirstResponder() -> Bool {
         completionPopup?.hide()
+        if hasMarkedText() {
+            // Keeps what is being composed and reports it as typed.
+            unmarkText()
+            didChangeText()
+        }
         return super.resignFirstResponder()
     }
 

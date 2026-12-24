@@ -114,6 +114,29 @@ struct EditorTabSwitchTests {
         #expect(textView.string == document.text)
     }
 
+    /// Return would accept a suggestion that nobody typed for.
+    @Test func redoSuggestsNothing() async throws {
+        let host = try PaneHost(EditorDocument(title: "One", text: ""))
+        let textView = host.editor.textView
+        host.window.makeFirstResponder(textView)
+        textView.insertText("sel", replacementRange: NSRange(location: 0, length: 0))
+        #expect(textView.completionPopup?.isVisible == true)
+        textView.undoManager?.undo()
+        #expect(textView.completionPopup?.isVisible == false)
+        textView.undoManager?.redo()
+        #expect(textView.string == "sel")
+        #expect(textView.completionPopup?.isVisible == false)
+    }
+
+    @Test func theMenuOffersUndoAfterTyping() throws {
+        let host = try PaneHost(EditorDocument(title: "One", text: ""))
+        host.window.makeFirstResponder(host.editor.textView)
+        let item = NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        #expect(!host.window.validateMenuItem(item))
+        host.editor.textView.insertText("x", replacementRange: NSRange(location: 0, length: 0))
+        #expect(host.window.validateMenuItem(item))
+    }
+
     @Test func aTextSetFromOutsideCannotBeUndoneInto() async throws {
         let document = EditorDocument(title: "One", text: "select 1;")
         let host = try PaneHost(document)
@@ -149,5 +172,12 @@ struct EditorTabSwitchTests {
         document.goToLineRequestID += 1
         try await host.wait { host.editor.goToLineBox != nil }
         #expect(textView.string == "vieetselect 1;")
+        host.editor.goToLineBox?.field.currentEditor()?.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        // Another update, now that nothing is composed any more.
+        document.autoLimit = nil
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(!textView.hasMarkedText())
+        #expect(textView.string == "vieetselect 1;")
+        #expect(document.text == "vieetselect 1;")
     }
 }
