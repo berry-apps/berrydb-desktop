@@ -223,7 +223,8 @@ struct CSVImporterTests {
         let insert = #"INSERT INTO "people" ("id") VALUES ('9')"#
         func covers() -> Bool {
             authorization.covers(
-                insert, sessionID: session.id, policy: QueryService.policy(for: session), level: .confirm(.writeOnProduction)
+                insert, operations: DangerGuard.classify(insert, driver: session.config.driver), sessionID: session.id,
+                policy: QueryService.policy(for: session)
             )
         }
         #expect(covers())

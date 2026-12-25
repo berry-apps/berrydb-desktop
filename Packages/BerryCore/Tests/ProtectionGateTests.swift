@@ -41,8 +41,7 @@ struct ProtectionGateTests {
 
     private func covers(_ authorization: WriteAuthorization, _ sql: String, session: UUID? = nil) -> Bool {
         let operations = DangerGuard.classify(sql, driver: target.driver)
-        let level = ProtectionGate.level(for: [operations], policy: authorization.policy, target: target)
-        return authorization.covers(sql, sessionID: session ?? target.sessionID, policy: authorization.policy, level: level)
+        return authorization.covers(sql, operations: operations, sessionID: session ?? target.sessionID, policy: authorization.policy)
     }
 
     @Test func batchOnProductionAsksOnceWithDatabaseName() async {
