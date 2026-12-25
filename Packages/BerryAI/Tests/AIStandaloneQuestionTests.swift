@@ -58,6 +58,22 @@ struct AIStandaloneQuestionTests {
         #expect(later.tools.count == 1)
     }
 
+    /// A server that negotiates accepts the empty set of tools as such.
+    @Test func itsEmptySetOfToolsIsNegotiated() async throws {
+        let none = AICapabilityAcceptance(
+            protocolVersion: 1, registryVersion: "r1", schemaVersion: "s1", capabilitySetDigest: "digest", accepted: [], rejected: []
+        )
+        let transport = OpenStreamTransport([
+            [.capabilityMode(.negotiated), .capabilitiesAccepted(none), .delta("Because."), .complete(totalTokens: 1)],
+            [.capabilityMode(.negotiated), .delta("Because."), .complete(totalTokens: 1)],
+        ])
+        let session = makeSession(transport, store: try BerryStore(path: ":memory:"))
+        let accepted = try #require(session.admitAlone("why?", keptAs: "why?"))
+        #expect(await session.run(accepted)?.text == "Because.")
+        let unanswered = try #require(session.admitAlone("why?", keptAs: "why?"))
+        #expect(await session.run(unanswered) == nil)
+    }
+
     @Test func anAnswerThatIsNotWholeIsNone() async throws {
         let transport = OpenStreamTransport([[.delta("Use")], [.delta("Use")], [.delta("Use"), .error(code: "e", message: "no"), .complete(totalTokens: 1)]])
         let session = makeSession(transport, store: try BerryStore(path: ":memory:"))
