@@ -366,7 +366,7 @@ final class GridEditStaging {
     // MARK: - Review and save
 
     /// Reads the rows of the grid until the request is made.
-    typealias ReadAgain = @MainActor (StopRequest) -> AsyncThrowingStream<ResultEvent, Error>?
+    typealias ReadAgain = @MainActor (StatementRun) -> AsyncThrowingStream<ResultEvent, Error>?
 
     /// Opens the review of the staged edits, which runs nothing. The sheet
     /// and its Commit hold the same change set, so what was shown is what
@@ -484,8 +484,8 @@ final class GridEditStaging {
         let saved = SavedEdits(edits.changes.prefix(count), of: edits, in: buffer, driver: session.config.driver)
         // The rows cannot be found by a key the server made up, so all are
         // read again where that is safe.
-        let enough = StopRequest()
-        let everyRow = saved.hasRowWithUnknownKey ? readAgain(enough) : nil
+        let run = StatementRun()
+        let everyRow = saved.hasRowWithUnknownKey ? readAgain(run) : nil
         let read = everyRow == nil ? await saved.readBack(on: session) : .nothing
         let rows = saved.rows(with: read)
         buffer.merge(
@@ -497,7 +497,7 @@ final class GridEditStaging {
         )
         guard let everyRow else { return }
         let afterRefresh = StagedEdits.note(notRead: 0, notFound: 0, alreadyDeleted: alreadyDeleted)
-        buffer.refresh(everyRow, until: enough) { [weak self] in self?.savedRowsNote = afterRefresh }
+        buffer.refresh(everyRow, run: run) { [weak self] in self?.savedRowsNote = afterRefresh }
         await buffer.waitUntilFinished()
     }
 

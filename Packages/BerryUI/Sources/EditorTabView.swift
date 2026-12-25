@@ -140,7 +140,7 @@ struct EditorTabView: View {
                 onRun: { runSmart() },
                 onStop: {
                     beginning?.cancel()
-                    document.cancel()
+                    document.stop()
                 },
                 leading: {
                     if session?.capabilities.explain == true {
@@ -560,7 +560,7 @@ struct EditorTabView: View {
             PlanResultView(
                 plan: plan, buffer: result.buffer, failurePlace: document.failurePlace,
                 failureNotes: document.failureNotes(driver: session?.config.driver), showsOriginal: document.pane.showsPlanGrid,
-                onStop: { document.cancel() }
+                onStop: { document.stop() }
             )
         } else if document.pane.subTab == .info {
             resultInfoView(result)
@@ -731,7 +731,7 @@ struct EditorTabView: View {
 
     private func messageLine(_ result: EditorResult) -> String {
         switch result.buffer.state {
-        case .running: return L("Running…")
+        case .running: return result.buffer.isStopping ? stoppingText() : L("Running…")
         case .cancelled: return cancelledText(of: result.buffer)
         case .failed(let message): return result.failure.map { [$0.advice, $0.message].compactMap(\.self).joined(separator: " ") } ?? message
         case .complete:

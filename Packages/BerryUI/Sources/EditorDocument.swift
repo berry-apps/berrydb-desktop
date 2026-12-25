@@ -102,9 +102,6 @@ public final class EditorDocument: Identifiable {
             }
         }
     }
-    /// Whether what runs is a plan, which is usually made on another
-    /// connection than the session's own.
-    private(set) var isExplaining = false
     /// By result. Cancelled when the user stops the run or closes the tab: a
     /// large plan takes a while to read.
     @ObservationIgnored private var planReadings: [EditorResult.ID: Task<PlanResult.Reading, Never>] = [:]
@@ -122,9 +119,9 @@ public final class EditorDocument: Identifiable {
     /// The results whose Save for Replay has not ended. Kept here because
     /// the view's own state is lost when its tab is left and shown again.
     private(set) var savingForReplay: Set<EditorResult.ID> = []
-    /// How often `cancel` was called. A run compares it with the count at its
-    /// own start before each thing it sends: between two statements there is
-    /// no result left that `cancel` could end.
+    /// How often `stop` or `cancel` was called. A run compares it with the
+    /// count at its own start before each thing it sends: between two
+    /// statements there is no result left that they could end.
     @ObservationIgnored private var stops = 0
     /// UTF-16 cursor location, kept in sync by the editor view (⌘↩ target).
     public var cursorLocation: Int = 0
@@ -280,16 +277,12 @@ public final class EditorDocument: Identifiable {
         guard let atCaret = script.statements.first else { return }
         let statement = atCaret.sql
         startRun()
-        isExplaining = true
         let plan = planResult(of: statement, on: session)
 
         let stops = self.stops
         Task { [weak self] in
             guard let self else { return }
-            defer {
-                self.isRunning = false
-                self.isExplaining = false
-            }
+            defer { self.isRunning = false }
             let steps: PlanSteps
             do {
                 steps = try QueryService.planSteps(for: statement, detail: .structured, on: session)
@@ -517,11 +510,11 @@ public final class EditorDocument: Identifiable {
                     sessionID: session.id, rowLimit: limited.addedLimit
                 )
                 self.results.append(result)
-                let (enough, run) = (StopRequest(), StatementRun(statement, driver: session.config.driver))
+                let run = StatementRun()
                 buffer.consume(QueryService.execute(
                     statement, on: session, autoLimit: autoLimit,
-                    authorization: authorization, until: enough, run: run
-                ), rowLimit: limited.rowsToKeep, until: enough, run: run)
+                    authorization: authorization, run: run
+                ), rowLimit: limited.rowsToKeep, run: run)
                 await buffer.waitUntilFinished()
                 if result.failure != nil {
                     self.findPlace(of: source, sent: limited.sql, in: script, on: session)
@@ -541,12 +534,16 @@ public final class EditorDocument: Identifiable {
         }
     }
 
-    public func cancel() {
+    /// Stops the run for the user, who then sees how its statement ended.
+    /// Called again, it leaves without waiting for that.
+    public func stop() { end { $0.stop() } }
+
+    /// Stops the run for a tab that closes, and leaves at once.
+    public func cancel() { end { $0.cancel() } }
+
+    private func end(_ stop: (ResultBuffer) -> Void) {
         stops += 1
-        // Not `cancelCurrentQuery()`, which ends what runs on the connection:
-        // that can be another tab's statement, for which this one waits. The
-        // driver stops the statement whose reader leaves.
-        for result in results { result.buffer.cancel() }
+        for result in results { stop(result.buffer) }
         for reading in planReadings.values { reading.cancel() }
     }
 

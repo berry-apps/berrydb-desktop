@@ -1,0 +1,178 @@
+import BerryDriverKit
+import BerryDriverMySQL
+import BerryDriverPostgres
+import BerryDriverSQLite
+import BerryDriverSQLServer
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryCore
+
+/// What a stop does to a statement and says of it, on one session of each
+/// engine that can end a statement on the server.
+struct StopTarget: Sendable, CustomStringConvertible {
+    let driver: DriverID
+    var server: TestServer?
+    /// Runs for two seconds or so.
+    let slowRead: String
+    /// A value that takes forever to compute.
+    let endless: String
+
+    var description: String { server?.label ?? driver.rawValue }
+
+    static let sqlite = StopTarget(
+        driver: .sqlite,
+        slowRead: "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000000) SELECT count(*) FROM c",
+        endless: "(WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c)"
+    )
+    static let servers = TestServer.postgresFamily.map {
+        StopTarget(driver: .postgres, server: $0, slowRead: "SELECT pg_sleep(2)", endless: "(SELECT length(pg_sleep(100000)::text))")
+    } + TestServer.mysqlFamily.map {
+        StopTarget(driver: .mysql, server: $0, slowRead: "SELECT SLEEP(2)", endless: "SLEEP(100000)")
+    } + TestServer.sqlServerFamily.map {
+        StopTarget(driver: .sqlserver, server: $0, slowRead: "WAITFOR DELAY '00:00:02'", endless: """
+            (SELECT COUNT_BIG(*) FROM sys.all_columns a CROSS JOIN sys.all_columns b CROSS JOIN sys.all_columns c)
+            """)
+    }
+
+    /// Runs `body` on a session with a table of one row, whose `v` is 0.
+    @MainActor
+    func withTable(_ body: @MainActor (Session, _ table: String) async throws -> Void) async throws {
+        for driver in [SQLiteDriver.self, PostgresDriver.self, MySQLDriver.self, SQLServerDriver.self] as [any DatabaseDriver.Type] {
+            DriverRegistry.register(driver)
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("berry-stop-\(UUID().uuidString).db")
+        defer { try? FileManager.default.removeItem(at: file) }
+        // The driver opens only a file that exists.
+        FileManager.default.createFile(atPath: file.path, contents: nil)
+        let config = if let server {
+            ConnectionConfig(
+                driver: driver, name: "stop", host: server.host, port: server.port,
+                username: server.username, password: server.password, database: server.database
+            )
+        } else {
+            ConnectionConfig(driver: driver, name: "stop", filePath: file.path)
+        }
+        let manager = ConnectionManager()
+        let session = try await manager.open(config)
+        let table = "berry_stop_\(UUID().uuidString.prefix(8).lowercased())"
+        var failure: (any Error)?
+        do {
+            try await rows("CREATE TABLE \(table) (v BIGINT NOT NULL)", on: session.connection)
+            try await rows("INSERT INTO \(table) VALUES (0)", on: session.connection)
+            try await body(session, table)
+        } catch {
+            failure = error
+        }
+        try? await within { try await rows("DROP TABLE \(table)", on: session.connection) }
+        await manager.close(session.id)
+        SessionStateTracker.shared.forget(sessionID: session.id)
+        if let failure { throw failure }
+    }
+
+    /// Runs `sql` as a tab does, and returns once the driver has sent it if
+    /// `isSent`.
+    @MainActor
+    private func start(_ sql: String, on session: Session, isSent: Bool = true) async throws -> ResultBuffer {
+        let (buffer, run) = (ResultBuffer(), StatementRun())
+        buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false, run: run), run: run)
+        if isSent { try await until { run.wasSent } }
+        return buffer
+    }
+
+    private func values(of table: String, on session: Session) async throws -> [[BerryValue]] {
+        try await within { try await rows("SELECT v FROM \(table)", on: session.connection) }
+    }
+
+    // MARK: What holds on every engine
+
+    /// Two tabs of one session: the statement that is stopped waits for the
+    /// other one.
+    @MainActor
+    func checkAStopWhileItWaitsLeavesTheOtherStatement(staysToHear: Bool) async throws {
+        try await withTable { session, table in
+            let ahead = try await start(slowRead, on: session)
+            let waiting = try await start("UPDATE \(table) SET v = 1", on: session, isSent: false)
+            if staysToHear { waiting.stop(within: hangLimit) } else { waiting.cancel() }
+            try await within { await waiting.waitUntilFinished() }
+            #expect(waiting.state == .cancelled)
+            try await within { await ahead.waitUntilFinished() }
+            #expect(ahead.state == .complete)
+            // Unless the machine took longer to get here than the first
+            // statement takes.
+            if waiting.cancellation == .notCarriedOut {
+                #expect(try await values(of: table, on: session) == [[.int(0)]])
+            }
+        }
+    }
+
+    /// The statement behind the stopped one runs.
+    @MainActor
+    func checkAStopEndsTheRunningStatementAndSaysSo() async throws {
+        try await withTable { session, table in
+            let stopped = try await start("UPDATE \(table) SET v = 1 + \(endless)", on: session)
+            let behind = try await start("SELECT v FROM \(table)", on: session, isSent: false)
+            stopped.stop(within: hangLimit)
+            try await within { await stopped.waitUntilFinished() }
+            #expect(stopped.state == .cancelled)
+            // A table of MySQL can be one without transactions.
+            #expect(stopped.cancellation == (driver == .mysql ? .unconfirmed : .notCarriedOut))
+            try await within { await behind.waitUntilFinished() }
+            #expect(behind.state == .complete)
+            #expect(behind.rows == [[.int(0)]])
+        }
+    }
+}
+
+@Suite("Stopped statements on SQLite")
+struct StoppedStatementSQLiteTests {
+    @Test(arguments: [true, false])
+    func aStopWhileItWaitsLeavesTheOtherStatement(staysToHear: Bool) async throws {
+        try await StopTarget.sqlite.checkAStopWhileItWaitsLeavesTheOtherStatement(staysToHear: staysToHear)
+    }
+
+    @Test func aStopEndsTheRunningStatementAndSaysSo() async throws {
+        try await StopTarget.sqlite.checkAStopEndsTheRunningStatementAndSaysSo()
+    }
+
+    /// SQLite steps two statements of one connection by turns, and an
+    /// interrupt would end both.
+    @MainActor
+    @Test func aStopLeavesAStatementWhoseRowsAreHalfRead() async throws {
+        try await StopTarget.sqlite.withTable { session, table in
+            let read = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 20000) SELECT x FROM c"
+            var iterator = session.connection.execute(read).makeAsyncIterator()
+            let run = StatementRun()
+            let update = "UPDATE \(table) SET v = 1 + \(StopTarget.sqlite.endless)"
+            let stopped = ResultBuffer()
+            stopped.consume(
+                QueryService.execute(update, on: session, autoLimit: nil, recordHistory: false, run: run), run: run
+            )
+            try await until { run.wasSent }
+            stopped.stop(within: hangLimit)
+            try await within { await stopped.waitUntilFinished() }
+            #expect(stopped.cancellation == .notCarriedOut)
+            var count = 0
+            while let event = try await iterator.next() {
+                if case .rows(let batch) = event { count += batch.count }
+            }
+            #expect(count == 20_000)
+        }
+    }
+}
+
+/// `.serialized`: FreeTDS DB-Library's error and message handlers are
+/// process-global C function pointers.
+@Suite("Stopped statements on servers", .serialized, .enabled(if: !StopTarget.servers.isEmpty))
+struct StoppedStatementServerTests {
+    @Test(arguments: StopTarget.servers, [true, false])
+    func aStopWhileItWaitsLeavesTheOtherStatement(target: StopTarget, staysToHear: Bool) async throws {
+        try await target.checkAStopWhileItWaitsLeavesTheOtherStatement(staysToHear: staysToHear)
+    }
+
+    @Test(arguments: StopTarget.servers)
+    func aStopEndsTheRunningStatementAndSaysSo(target: StopTarget) async throws {
+        try await target.checkAStopEndsTheRunningStatementAndSaysSo()
+    }
+}

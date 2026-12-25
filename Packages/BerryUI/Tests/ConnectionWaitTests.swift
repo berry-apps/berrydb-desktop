@@ -133,7 +133,7 @@ struct ConnectionWaitTests {
         try await withImport { fixture in
             let edits = try await fixture.apply()
 
-            fixture.workspace.cancelCurrentQuery()
+            fixture.session.gate.stopWaiting()
 
             await #expect(throws: DriverError.self) { try await within { try await edits.value } }
             #expect(fixture.connection.cancelRequests == 0)
@@ -141,13 +141,6 @@ struct ConnectionWaitTests {
             try await fixture.running.value
             #expect(fixture.connection.statements.last == "COMMIT")
             #expect(!fixture.connection.statements.contains("INSERT edit"))
-        }
-    }
-
-    @Test func cancelStopsTheImportWhenNothingWaits() async throws {
-        try await withImport { fixture in
-            fixture.workspace.cancelCurrentQuery()
-            #expect(fixture.connection.cancelRequests == 1)
         }
     }
 
@@ -166,7 +159,7 @@ struct ConnectionWaitTests {
             document.explain(on: plans.session, through: plans.router, presenter: nil)
             try await until { side.statements == ["EXPLAIN (VERBOSE, FORMAT JSON) SELECT 1"] }
 
-            fixture.workspace.cancelCurrentQuery()
+            document.stop()
 
             try await until { await !document.isRunning }
             #expect(fixture.connection.cancelRequests == 0)
@@ -185,10 +178,10 @@ struct ConnectionWaitTests {
             let gate = fixture.session.gate
             try await until { gate.queuedCount == 1 }
 
-            document.cancel()
+            document.stop()
 
             try await until { gate.queuedCount == 0 }
-            #expect(document.results.map(\.buffer.cancellation) == [.notSent])
+            #expect(document.results.map(\.buffer.cancellation) == [.notCarriedOut])
             #expect(fixture.connection.cancelRequests == 0)
             fixture.held.release()
             try await fixture.running.value
@@ -207,10 +200,10 @@ struct ConnectionWaitTests {
         running.run(.all, on: session, presenter: nil)
         try await until { connection.statements.contains { $0.contains("SELECT 7") } }
 
-        EditorDocument(title: "Idle", text: "SELECT 8").cancel()
+        EditorDocument(title: "Idle", text: "SELECT 8").stop()
         #expect(running.isRunning)
 
-        running.cancel()
+        running.stop()
         try await until { session.gate.isFree }
         #expect(running.results.map(\.buffer.cancellation) == [.cancelled])
     }
@@ -227,10 +220,10 @@ struct ConnectionWaitTests {
         for document in [other, stopped] { document.run(.all, on: session, presenter: nil) }
         try await until { connection.statements.count == 2 }
 
-        stopped.cancel()
+        stopped.stop()
 
         try await until { await !stopped.isRunning }
-        #expect(stopped.results.map(\.buffer.cancellation) == [.unconfirmed])
+        #expect(stopped.results.map(\.buffer.cancellation) == [.notCarriedOut])
         #expect(connection.cancelRequests == 0)
         held.release()
         try await until { await !other.isRunning }
@@ -245,7 +238,7 @@ struct ConnectionWaitTests {
         let (english, vietnamese) = (try bundle("en"), try bundle("vi"))
         #expect(stopNote(.cancelled) == nil)
         #expect(stopNote(.unconfirmed, bundle: english)?.contains("may have been carried out") == true)
-        for status in [ExecutedStatement.Status.notSent, .unconfirmed] {
+        for status in [ExecutedStatement.Status.notCarriedOut, .unconfirmed] {
             #expect(stopNote(status, bundle: english) != stopNote(status, bundle: vietnamese))
         }
     }

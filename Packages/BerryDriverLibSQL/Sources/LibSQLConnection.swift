@@ -86,16 +86,7 @@ public actor LibSQLConnection: TransactionStateReporting {
     // MARK: - DriverConnection
 
     public nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                await self.run(sql: sql, continuation: continuation)
-            }
-            continuation.onTermination = { termination in
-                if case .cancelled = termination {
-                    task.cancel()
-                }
-            }
-        }
+        StatementTurn.stream { await self.run(sql: sql, statement: $0, continuation: $1) }
     }
 
     public nonisolated func cancelCurrentQuery() {
@@ -196,11 +187,13 @@ public actor LibSQLConnection: TransactionStateReporting {
 
     // MARK: - Execution
 
-    private func run(sql: String, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation) async {
+    private func run(
+        sql: String, statement: StatementTurn, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+    ) async {
         await turn.take()
         defer { turn.give() }
 
-        if Task.isCancelled {
+        guard statement.begin() else {
             continuation.finish(throwing: DriverError.cancelled)
             return
         }

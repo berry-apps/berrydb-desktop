@@ -44,7 +44,10 @@
 "%lld rows" = "%lld dòng";
 "Cancelled — kept %lld received rows" = "Đã hủy — giữ %lld dòng đã nhận";
 "Cancelled. The statement was not carried out." = "Đã hủy. Câu lệnh chưa được thực hiện.";
-"The statement may have been carried out. Check the data before running it again." = "Câu lệnh có thể đã được thực hiện. Hãy kiểm tra dữ liệu trước khi chạy lại.";
+"Stopped. Check the data before running it again: the statement may have been carried out." = "Đã dừng. Hãy kiểm tra dữ liệu trước khi chạy lại: câu lệnh có thể đã được thực hiện.";
+"Kept %lld received rows." = "Đã giữ %lld dòng nhận được.";
+"The statement was carried out before it could be stopped." = "Câu lệnh đã được thực hiện xong trước khi kịp dừng.";
+"Stopping… Press Stop again to leave without waiting for the server." = "Đang dừng… Bấm Dừng lần nữa để thôi chờ máy chủ.";
 "Load %lld more" = "Tải thêm %lld";
 "The read stopped before the end. Continue from there." = "Lần đọc dừng trước khi hết dữ liệu. Đọc tiếp từ vị trí đó.";
 "Apply or discard the pending changes first" = "Áp dụng hoặc bỏ các thay đổi đang chờ trước";

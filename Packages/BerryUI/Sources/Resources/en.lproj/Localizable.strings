@@ -44,7 +44,10 @@
 "%lld rows" = "%lld rows";
 "Cancelled — kept %lld received rows" = "Cancelled — kept %lld received rows";
 "Cancelled. The statement was not carried out." = "Cancelled. The statement was not carried out.";
-"The statement may have been carried out. Check the data before running it again." = "The statement may have been carried out. Check the data before running it again.";
+"Stopped. Check the data before running it again: the statement may have been carried out." = "Stopped. Check the data before running it again: the statement may have been carried out.";
+"Kept %lld received rows." = "Kept %lld received rows.";
+"The statement was carried out before it could be stopped." = "The statement was carried out before it could be stopped.";
+"Stopping… Press Stop again to leave without waiting for the server." = "Stopping… Press Stop again to leave without waiting for the server.";
 "Load %lld more" = "Load %lld more";
 "The read stopped before the end. Continue from there." = "The read stopped before the end. Continue from there.";
 "Apply or discard the pending changes first" = "Apply or discard the pending changes first";
