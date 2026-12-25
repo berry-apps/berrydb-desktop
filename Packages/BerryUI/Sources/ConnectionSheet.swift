@@ -42,6 +42,7 @@ public struct ConnectionSheet: View {
     @State private var name: String
     @State private var groupName: String
     @State private var environment: EnvironmentDraft
+    @State private var confirmation: WriteConfirmation?
     @State private var question: ProtectionQuestion?
     /// The last test was the one the Production label offers.
     @State private var testedCertificate = false
@@ -123,6 +124,7 @@ public struct ConnectionSheet: View {
         _driverID = State(initialValue: profile?.driver ?? sorted.first ?? .mysql)
         _name = State(initialValue: profile?.name ?? "")
         _groupName = State(initialValue: profile?.groupName ?? "")
+        _confirmation = State(initialValue: profile?.protection.chosenConfirmation)
         _environment = State(initialValue: EnvironmentDraft(profile?.environment))
         _historyEnabled = State(initialValue: profile?.historyEnabled ?? true)
         _filePath = State(initialValue: profile?.filePath ?? "")
@@ -508,7 +510,7 @@ public struct ConnectionSheet: View {
                     .formStyle(.grouped)
                 case .advanced:
                     Form {
-                        ConnectionProtectionSection(environment: $environment) { certificateCheck }
+                        ConnectionProtectionSection(environment: $environment, confirmation: $confirmation) { certificateCheck }
                         Section(L("Behavior")) {
                             Toggle(L("Log queries to history"), isOn: $historyEnabled)
                         }
@@ -951,6 +953,7 @@ public struct ConnectionSheet: View {
         profile.groupName = groupName.trimmingCharacters(in: .whitespaces).isEmpty
             ? nil : groupName.trimmingCharacters(in: .whitespaces)
         profile.environment = environment.label
+        profile.writeConfirmation = confirmation?.rawValue
         profile.historyEnabled = historyEnabled
         profile.filePath = isFileBased ? filePath : nil
         // A combined "host:port" pasted into Host (e.g. copied from a

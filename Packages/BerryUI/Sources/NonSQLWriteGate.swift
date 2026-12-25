@@ -67,8 +67,8 @@ enum DataSourceWriteGate {
 
     /// What one request for `changes` asks for, for a surface that shows
     /// the request before the gate is asked, such as the assistant's
-    /// approval card. The soft deletion switch is not applied, so the card
-    /// still names the risk.
+    /// approval card. Neither the soft deletion switch nor a connection that
+    /// never asks is applied, so the card still names the risk.
     static func level(for changes: [DataSourceChangeSet], on session: DataSourceSession) -> DangerLevel {
         level(for: changes.flatMap { operations(for: $0, kind: session.kind) }, on: session)
     }
@@ -78,7 +78,7 @@ enum DataSourceWriteGate {
     static func level(for operations: [ClassifiedOperation], on session: DataSourceSession) -> DangerLevel {
         ProtectionGate.level(
             for: operations.map { [$0] },
-            policy: ProtectionPolicy(session.protection, softDeletionConfirms: true),
+            policy: .namingRisks(of: session.protection),
             target: target(for: session)
         )
     }

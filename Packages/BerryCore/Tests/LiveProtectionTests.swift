@@ -46,7 +46,8 @@ struct LiveProtectionTests {
         let labels: [EnvironmentLabel?] = [nil, .development, .staging, .custom(name: "production", color: .pink)]
         for label in labels {
             let policy = ProtectionPolicy(ConnectionProtection(label: label), softDeletionConfirms: true)
-            #expect(policy.writeGate == ProtectionPolicy(isProduction: false, softDeletionConfirms: true).writeGate)
+            #expect(policy.environment == .unlabelled)
+            #expect(policy.protection.confirmation == .destructive)
         }
         let production = ProtectionPolicy(ConnectionProtection(label: .production), softDeletionConfirms: true)
         #expect(production.isProduction)

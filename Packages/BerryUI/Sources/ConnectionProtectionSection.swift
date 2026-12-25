@@ -63,9 +63,15 @@ enum ProtectionQuestion: Equatable {
 
     static func losses(from saved: ConnectionProtection, to changed: ConnectionProtection) -> [String] {
         guard saved.isProduction, !changed.isProduction else { return [] }
-        return [
+        let writes: [String] = switch changed.confirmation {
+        case .never: [L("Writes run without a question, also those that delete or drop something.")]
+        case .destructive: [
             L("Writes run without a question. Only statements that delete or drop something still ask."),
             L("DROP and TRUNCATE ask for a click, no longer for the name."),
+        ]
+        case .everyWrite: [L("DROP and TRUNCATE ask for a click, no longer for the name.")]
+        }
+        return writes + [
             L("The assistant may run statements that only read without asking, if that is turned on for it."),
             L("The schema and query plans may be read in the background."),
             L("Coding agents with live reads get more rows and more time for each read."),
@@ -94,6 +100,7 @@ enum ProtectionQuestion: Equatable {
 /// the connection.
 struct ConnectionProtectionSection<CertificateCheck: View>: View {
     @Binding var environment: EnvironmentDraft
+    @Binding var confirmation: WriteConfirmation?
     /// Offers to have the server prove who it is, and shows what came of it.
     /// Empty where there is nothing to offer.
     @ViewBuilder var certificateCheck: () -> CertificateCheck
@@ -118,6 +125,33 @@ struct ConnectionProtectionSection<CertificateCheck: View>: View {
                     .foregroundStyle(.secondary)
                 certificateCheck()
             }
+        }
+        Section(L("Confirmation")) {
+            // Production has one answer, shown and not offered. A level chosen
+            // before stays stored for when the label is taken away.
+            Picker(L("Ask before writing"), selection: isProduction ? .constant(.everyWrite) : $confirmation) {
+                if !isProduction { Text(L("Default")).tag(WriteConfirmation?.none) }
+                Text(L("Never")).tag(WriteConfirmation?.some(.never))
+                Text(L("Before destructive statements")).tag(WriteConfirmation?.some(.destructive))
+                Text(L("Before every write")).tag(WriteConfirmation?.some(.everyWrite))
+            }
+            .disabled(isProduction)
+            Text(explanation)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var isProduction: Bool { environment.kind == .production }
+
+    private var explanation: String {
+        if isProduction { return L("A production connection always asks before every write.") }
+        return switch confirmation {
+        case nil: L("Asks before statements that delete or drop something, unless that warning is turned off for the whole app.")
+        case .never: L("Statements you run start at once. Ending a session and dropping an account still ask, and the assistant still waits for your approval.")
+        case .destructive: L("Asks before statements that delete or drop something, and once before each script, whatever is set for the whole app.")
+        case .everyWrite: L("Asks before every statement that is not known to only read. A run of several asks once.")
         }
     }
 

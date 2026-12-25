@@ -25,4 +25,21 @@ struct ConnectionProtectionTests {
         #expect(staging.tightened(by: ConnectionProtection(label: .development)).label == .development)
         #expect(staging.tightened(by: ConnectionProtection()).label == nil)
     }
+
+    /// Nil is the default level.
+    @Test(arguments: [
+        (.never, nil, nil), (nil, .never, nil), (nil, .destructive, .destructive), (.destructive, nil, .destructive),
+        (.never, .everyWrite, .everyWrite), (.everyWrite, .never, .everyWrite), (.everyWrite, nil, .everyWrite),
+        (.never, .never, .never), (nil, nil, nil),
+    ] as [(WriteConfirmation?, WriteConfirmation?, WriteConfirmation?)])
+    func theStricterLevelStays(open: WriteConfirmation?, saved: WriteConfirmation?, kept: WriteConfirmation?) {
+        let tightened = ConnectionProtection(confirmation: open).tightened(by: ConnectionProtection(confirmation: saved))
+        #expect(tightened.chosenConfirmation == kept)
+    }
+
+    @Test func productionIsNeverBelowEveryWrite() {
+        #expect(ConnectionProtection(label: .production, confirmation: .never).confirmation == .everyWrite)
+        #expect(ConnectionProtection(confirmation: .never).confirmation == .never)
+        #expect(ConnectionProtection().confirmation == .destructive)
+    }
 }

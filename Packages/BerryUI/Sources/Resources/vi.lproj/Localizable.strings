@@ -2232,6 +2232,32 @@
 "Its group is called Production. With the label, every write asks first and names what it changes." = "Nhóm của kết nối tên là Production. Khi có nhãn, mọi lệnh ghi đều hỏi trước và nêu rõ thay đổi.";
 "Label as Production" = "Gắn nhãn Production";
 "Save Without Label" = "Lưu không gắn nhãn";
+/* When a connection asks before writing */
+"Confirmation" = "Xác nhận";
+"Ask before writing" = "Hỏi trước khi ghi";
+"Never" = "Không bao giờ";
+"Before destructive statements" = "Trước lệnh xoá dữ liệu hoặc đối tượng";
+"Before every write" = "Trước mọi lệnh ghi";
+"A production connection always asks before every write." = "Kết nối production luôn hỏi trước mọi lệnh ghi.";
+"Asks before statements that delete or drop something, unless that warning is turned off for the whole app." = "Hỏi trước lệnh xoá dữ liệu hoặc đối tượng, trừ khi cảnh báo đó đã tắt cho toàn ứng dụng.";
+"Statements you run start at once. Ending a session and dropping an account still ask, and the assistant still waits for your approval." = "Câu lệnh chạy ngay. Kết thúc phiên và xoá tài khoản vẫn hỏi, trợ lý vẫn chờ duyệt.";
+"Asks before statements that delete or drop something, and once before each script, whatever is set for the whole app." = "Hỏi trước lệnh xoá dữ liệu hoặc đối tượng, và một lần trước mỗi script, bất kể thiết lập của toàn ứng dụng.";
+"Asks before every statement that is not known to only read. A run of several asks once." = "Hỏi trước mọi câu lệnh không chắc là chỉ đọc. Một lượt nhiều câu lệnh chỉ hỏi một lần.";
+"Writes run without a question, also those that delete or drop something." = "Lệnh ghi chạy mà không hỏi, kể cả lệnh xoá dữ liệu hoặc đối tượng.";
+"Connection Settings…" = "Thiết lập kết nối…";
+"Runs nothing and opens the settings of this connection." = "Không chạy gì và mở thiết lập của kết nối này.";
+"A production connection asks before every write." = "Kết nối production hỏi trước mọi lệnh ghi.";
+"This connection asks before every write." = "Kết nối này hỏi trước mọi lệnh ghi.";
+"This connection asks before statements that delete or drop something." = "Kết nối này hỏi trước lệnh xoá dữ liệu hoặc đối tượng.";
+"This connection asks only before a session is ended or an account is dropped." = "Kết nối này chỉ hỏi trước khi kết thúc phiên hoặc xoá tài khoản.";
+"This statement writes." = "Câu lệnh này ghi dữ liệu.";
+"This statement is not recognized as a read." = "Không nhận ra câu lệnh này là lệnh đọc.";
+"Run %lld statements that write?" = "Chạy %lld câu lệnh ghi?";
+"Run the script “%@”?" = "Chạy script “%@”?";
+"Import rows into “%@”?" = "Nhập các dòng vào “%@”?";
+"Run %@?" = "Chạy %@?";
+"Run %@? It drops or deletes existing data." = "Chạy %@? Lệnh này xoá dữ liệu hoặc đối tượng đang có.";
+
 
 "Expected %@ rows in each run, got %@ on average." = "Dự kiến %1$@ dòng mỗi lần chạy, thực tế trung bình %2$@.";
 "Expected %@ rows, got %@." = "Dự kiến %1$@ dòng, thực tế %2$@.";

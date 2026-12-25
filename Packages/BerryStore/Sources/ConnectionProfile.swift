@@ -15,6 +15,8 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     /// before the other labels existed.
     public var envColor: String?
     public var environmentName: String?
+    /// A `WriteConfirmation`, or nil while none was chosen.
+    public var writeConfirmation: String?
     public var sortOrder: Int
 
     // SQLite
@@ -170,7 +172,12 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
         }
     }
 
-    public var protection: ConnectionProtection { ConnectionProtection(label: environment) }
+    /// A stored level this build does not know counts as the strictest one.
+    public var protection: ConnectionProtection {
+        ConnectionProtection(
+            label: environment, confirmation: writeConfirmation.map { WriteConfirmation(rawValue: $0) ?? .everyWrite }
+        )
+    }
 
     public var isProduction: Bool { protection.isProduction }
 

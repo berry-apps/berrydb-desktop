@@ -73,6 +73,19 @@ struct ReviewChangesSheet: View {
                 Label(question, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(model.session.isProduction ? .red : .orange)
                     .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 4) {
+                    Text(AlertWritePrompter.levelText(of: model.session.protection)).foregroundStyle(.secondary)
+                    if let openSettings = WorkspaceViewModel.protectionEditor(ofSession: model.session.id) {
+                        Button(L("Connection Settings…")) {
+                            dismiss()
+                            openSettings()
+                        }
+                        .buttonStyle(.link)
+                        .disabled(model.isCommitting)
+                        .help(L("Runs nothing and opens the settings of this connection."))
+                    }
+                }
+                .font(.caption)
             }
             if let name = model.expectedName {
                 HStack {

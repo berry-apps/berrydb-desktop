@@ -40,12 +40,14 @@ public struct AlertWritePrompter: WritePrompter {
             lines.append(size.map { "\(name) (\($0))" } ?? name)
         }
         lines += WriteEstimateText.lines(for: prompt)
+        lines.append(levelText(of: prompt.protection))
         guard let typed = ask(
             message: message,
             details: lines.joined(separator: "\n"),
             statements: prompt.operations.map(\.display), label: prompt.protection.label,
             typedName: prompt.expectedTypedName, action: prompt.sessionAction,
-            critical: prompt.expectedTypedName != nil || prompt.isProduction
+            critical: prompt.expectedTypedName != nil || prompt.isProduction,
+            openSettings: WorkspaceViewModel.protectionEditor(ofSession: prompt.target.sessionID)
         ) else { return .declined }
         return .approved(typed: typed)
     }
@@ -55,7 +57,8 @@ public struct AlertWritePrompter: WritePrompter {
     /// a typo does not throw away the whole run.
     @MainActor
     private static func ask(
-        message: String, details: String, statements: [String], label: EnvironmentLabel?, typedName: String?, action: SessionAction?, critical: Bool
+        message: String, details: String, statements: [String], label: EnvironmentLabel?, typedName: String?, action: SessionAction?, critical: Bool,
+        openSettings: (@MainActor () -> Void)?
     ) -> String?? {
         let alert = NSAlert()
         alert.alertStyle = critical ? .critical : .warning
@@ -93,11 +96,16 @@ public struct AlertWritePrompter: WritePrompter {
         // "Cancel" beside "Cancel Statement" would read as the same thing.
         let decline = alert.addButton(withTitle: action == .cancelStatement ? L("Keep Running") : L("Cancel"))
         decline.keyEquivalent = "\u{1b}"
+        if openSettings != nil {
+            alert.addButton(withTitle: L("Connection Settings…")).toolTip = L("Runs nothing and opens the settings of this connection.")
+        }
         if typedName != nil { alert.window.initialFirstResponder = field }
 
         return withExtendedLifetime(expander) {
             while true {
-                guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+                let answer = alert.runModal()
+                if answer == .alertThirdButtonReturn { openSettings?() }
+                guard answer == .alertFirstButtonReturn else { return nil }
                 guard let typedName else { return .some(nil) }
                 if field.stringValue == typedName { return .some(field.stringValue) }
                 field.stringValue = ""
@@ -156,6 +164,17 @@ public struct AlertWritePrompter: WritePrompter {
             return String(localized: "Connection “\(connection)”, database “\(database)”", bundle: berryModuleBundle)
         }
         return String(localized: "Connection “\(connection)”", bundle: berryModuleBundle)
+    }
+
+    /// When the connection asks, so that a question too many or too few can be
+    /// traced to its setting.
+    static func levelText(of protection: ConnectionProtection) -> String {
+        switch protection.confirmation {
+        case .everyWrite where protection.isProduction: L("A production connection asks before every write.")
+        case .everyWrite: L("This connection asks before every write.")
+        case .destructive: L("This connection asks before statements that delete or drop something.")
+        case .never: L("This connection asks only before a session is ended or an account is dropped.")
+        }
     }
 
     /// "3 deletes, 1 drop" for the operations that change something. Nil
@@ -222,6 +241,20 @@ public struct AlertWritePrompter: WritePrompter {
             String(localized: "This drops a database account.", bundle: berryModuleBundle)
         case .unrecognizedOnProduction:
             String(localized: "Statement not recognized as a read on a PRODUCTION connection.", bundle: berryModuleBundle)
+        case .write:
+            String(localized: "This statement writes.", bundle: berryModuleBundle)
+        case .unrecognized:
+            String(localized: "This statement is not recognized as a read.", bundle: berryModuleBundle)
+        case .batch(let count):
+            String(localized: "Run \(count) statements that write?", bundle: berryModuleBundle)
+        case .script(let name):
+            String(localized: "Run the script “\(name)”?", bundle: berryModuleBundle)
+        case .importRows(let table):
+            String(localized: "Import rows into “\(table)”?", bundle: berryModuleBundle)
+        case .externalTool(let tool, destructive: false):
+            String(localized: "Run \(tool)?", bundle: berryModuleBundle)
+        case .externalTool(let tool, destructive: true):
+            String(localized: "Run \(tool)? It drops or deletes existing data.", bundle: berryModuleBundle)
         case .externalToolOnProduction(let tool, destructive: false):
             String(localized: "Run \(tool) on a PRODUCTION connection?", bundle: berryModuleBundle)
         case .externalToolOnProduction(let tool, destructive: true):

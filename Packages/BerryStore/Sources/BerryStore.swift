@@ -1182,6 +1182,13 @@ public final class BerryStore: Sendable {
                 t.add(column: "environmentName", .text)
             }
         }
+        migrator.registerMigration("v44-write-confirmation") { db in
+            // Nil is the default of the label, so no connection asks more or
+            // less than before.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "writeConfirmation", .text)
+            }
+        }
         migrator.registerMigration("v47-saved-diagrams") { db in
             try db.create(table: "saved_diagram") { t in
                 t.primaryKey("id", .blob)

@@ -28,14 +28,41 @@ public enum EnvironmentLabel: Hashable, Sendable {
     }
 }
 
+/// Which writes ask before they run, from the least to the most.
+public enum WriteConfirmation: String, CaseIterable, Comparable, Sendable {
+    /// Only what reaches beyond the user's own data: ending another session
+    /// and dropping an account.
+    case never
+    /// What deletes or drops something as well.
+    case destructive
+    /// Every statement not proven to be a read.
+    case everyWrite
+
+    private var strictness: Int {
+        switch self {
+        case .never: 0
+        case .destructive: 1
+        case .everyWrite: 2
+        }
+    }
+
+    public static func < (left: WriteConfirmation, right: WriteConfirmation) -> Bool {
+        left.strictness < right.strictness
+    }
+}
+
 /// What a saved connection says about how careful the app has to be with it.
 /// Every session carries one, and `ProtectionPolicy` is made from it, so a
 /// setting added here reaches each path that writes.
 public struct ConnectionProtection: Hashable, Sendable {
     public var label: EnvironmentLabel?
+    /// The level chosen for this connection. Nil follows the label and, off
+    /// production, the app-wide switch for the warning before deletions.
+    public var chosenConfirmation: WriteConfirmation?
 
-    public init(label: EnvironmentLabel? = nil) {
+    public init(label: EnvironmentLabel? = nil, confirmation: WriteConfirmation? = nil) {
         self.label = label
+        chosenConfirmation = confirmation
     }
 
     public init(isProduction: Bool) {
@@ -44,11 +71,24 @@ public struct ConnectionProtection: Hashable, Sendable {
 
     public var isProduction: Bool { label == .production }
 
+    /// The level that counts. Production is never below the strictest one.
+    public var confirmation: WriteConfirmation { isProduction ? .everyWrite : chosenConfirmation ?? .destructive }
+
     /// This protection after the saved connection changed to `saved` while it
     /// is open. What is stricter counts at once. What is looser waits for the
     /// next connect, so that no setting changed elsewhere takes a question
     /// away from a window in the middle of its work.
     public func tightened(by saved: ConnectionProtection) -> ConnectionProtection {
-        ConnectionProtection(label: isProduction ? label : saved.label)
+        ConnectionProtection(
+            label: isProduction ? label : saved.label,
+            confirmation: Self.stricter(chosenConfirmation, saved.chosenConfirmation)
+        )
+    }
+
+    /// The default asks for as much as `destructive`, or for less where the
+    /// app-wide switch is off, so a chosen `destructive` is the stricter one.
+    private static func stricter(_ one: WriteConfirmation?, _ other: WriteConfirmation?) -> WriteConfirmation? {
+        guard let one, let other else { return (one ?? other).flatMap { $0 == .never ? nil : $0 } }
+        return max(one, other)
     }
 }
