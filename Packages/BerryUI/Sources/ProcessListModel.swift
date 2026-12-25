@@ -30,12 +30,44 @@ final class ProcessListModel {
         case failed(String)
     }
 
-    typealias Load = @MainActor () async throws -> ServerActivityListing
+    /// Reads the list. A refresh hands over the one it follows, see
+    /// `ServerActivityMonitor.listing(for:following:)`.
+    typealias Load = @MainActor (_ earlier: ServerActivityListing?) async throws -> ServerActivityListing
     typealias Send = @MainActor (SessionAction, SessionSnapshot, ServerActivityListing) async throws -> SessionActionOutcome
     typealias Pause = @Sendable (Duration) async throws -> Void
 
+    /// A list with what is made of it, away from the main thread.
+    struct Reading: Sendable {
+        let listing: ServerActivityListing
+        let entries: [SessionEntry]
+        let entriesByID: [ServerSessionID: SessionEntry]
+        let blocking: BlockingTree
+
+        /// Taking the passwords out of thousands of statements takes longer
+        /// than a frame.
+        init(_ listing: ServerActivityListing) {
+            self.listing = listing
+            entries = listing.sessions.map { SessionEntry($0, access: listing.access) }
+            entriesByID = Dictionary(entries.map { ($0.session.id, $0) }) { first, _ in first }
+            blocking = listing.lockWaits.map {
+                BlockingTree(sessions: listing.sessions, waits: $0, access: listing.access)
+            } ?? BlockingTree()
+        }
+    }
+
+    /// An earlier moment on show in place of the present.
+    struct Past {
+        let moment: SessionHistory.Moment
+        /// Nil when only the counts of that moment are left.
+        let reading: Reading?
+    }
+
     private(set) var state: State = .loading
-    private(set) var listing: ServerActivityListing?
+    /// What was read last.
+    private var now: Reading?
+    private(set) var past: Past?
+    /// The list on show.
+    var listing: ServerActivityListing? { past == nil ? now?.listing : past?.reading?.listing }
     /// Why the last action sent nothing or failed.
     private(set) var actionError: String?
     private(set) var progress: [ServerSessionKey: SessionActionProgress] = [:]
@@ -52,15 +84,37 @@ final class ProcessListModel {
         }
     }
     private(set) var arrangement = SessionArrangement()
-    private(set) var blocking = BlockingTree()
+    var blocking: BlockingTree { shown?.blocking ?? BlockingTree() }
     /// When the list was read that first showed nobody blocked any more.
     private(set) var clearedAt: Date?
-    private(set) var entriesByID: [ServerSessionID: SessionEntry] = [:]
+    var entriesByID: [ServerSessionID: SessionEntry] { shown?.entriesByID ?? [:] }
     /// The selected session, as it was last listed, when the server lists it
     /// no more.
     private(set) var ended: SessionEntry?
 
-    @ObservationIgnored private var entries: [SessionEntry] = []
+    private(set) var history = SessionHistory()
+    private(set) var interval: RefreshInterval
+    private(set) var isPaused = false
+    /// The reads that failed one after the other.
+    private(set) var failures = 0
+    static let failureLimit = 3
+    /// Nobody can see the window: nothing is read then.
+    var isAway = false {
+        didSet {
+            guard isAway != oldValue else { return }
+            if isAway { stopReading() } else if views > 0 { goOnReading() }
+        }
+    }
+
+    @ObservationIgnored private var refresher: Task<Void, Never>?
+    @ObservationIgnored private var pastTask: Task<Void, Never>?
+    /// When the last read began, and when the next one may at the earliest.
+    @ObservationIgnored private var nextRefresh: ContinuousClock.Instant?
+    /// Something kept the list from being read since the last time.
+    @ObservationIgnored private var isInterrupted = false
+    @ObservationIgnored private let clock: () -> ContinuousClock.Instant
+    @ObservationIgnored private let onIntervalChange: (RefreshInterval) -> Void
+
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     /// The actions whose result the list has yet to show, and the looks
     /// at the list that run for them.
@@ -76,25 +130,33 @@ final class ProcessListModel {
     @ObservationIgnored let activity: ActivitySQL?
 
     init(
-        activity: ActivitySQL?, load: @escaping Load, send: @escaping Send,
-        pause: @escaping Pause = { try await Task.sleep(for: $0) }
+        activity: ActivitySQL?, interval: RefreshInterval = .off, load: @escaping Load, send: @escaping Send,
+        pause: @escaping Pause = { try await Task.sleep(for: $0) },
+        clock: @escaping () -> ContinuousClock.Instant = { .now }, onIntervalChange: @escaping (RefreshInterval) -> Void = { _ in }
     ) {
         self.activity = activity
+        let floor = activity?.refreshFloor ?? .zero
+        self.interval = interval == .off || interval.duration >= floor
+            ? interval : RefreshInterval.allCases.first { $0 != .off && $0.duration >= floor } ?? .thirtySeconds
+        self.clock = clock
+        self.onIntervalChange = onIntervalChange
         self.load = load
         self.send = send
         self.pause = pause
     }
 
+    private var shown: Reading? { past == nil ? now : past?.reading }
+
     var sessions: [SessionSnapshot] { listing?.sessions ?? [] }
 
     var selected: SessionEntry? {
         guard let selection else { return nil }
-        return ended ?? entries.first { $0.session.key == selection }
+        return ended ?? shown?.entries.first { $0.session.key == selection }
     }
 
     /// True when the list on show could not be read again.
     var isStale: Bool {
-        if case .failed = state { return listing != nil }
+        if case .failed = state { return past == nil && now != nil }
         return false
     }
 
@@ -106,8 +168,10 @@ final class ProcessListModel {
         options = all
     }
 
-    private func arrange() {
-        arrangement = SessionArrangement(entries, keeping: selection, ended: ended, options: options)
+    private func arrange(after earlier: SessionArrangement? = nil) {
+        arrangement = SessionArrangement(
+            shown?.entries ?? [], keeping: selection, ended: ended, options: options, after: earlier
+        )
     }
 
     /// Reads the sessions again. A read that is still running is left to
@@ -121,45 +185,162 @@ final class ProcessListModel {
         reload(quietly: false)
     }
 
-    /// A quiet read leaves a list that is on show in use while it runs: the
-    /// looks that follow an action come every few seconds, and the list and
-    /// its buttons would go grey and back with each.
-    private func reload(quietly: Bool) {
+    /// A quiet read leaves what is on show in use while it runs: the reads
+    /// of a refresh and the looks that follow an action come every few
+    /// seconds, and the list and its buttons would go grey and back with
+    /// each. The selected session keeps its place then.
+    private func reload(quietly: Bool, following earlier: ServerActivityListing? = nil) {
         guard loadTask == nil else { return }
-        if !quietly || state != .loaded { state = .loading }
+        if !quietly || now == nil { state = .loading }
+        refresher?.cancel()
+        refresher = nil
+        let began = clock()
         loadTask = Task {
             do {
-                let listing = try await load()
-                let (listed, tree) = await Self.entries(of: listing)
+                let listing = try await load(earlier)
+                setNextRefresh(after: began)
+                let (reading, history) = await Self.digest(listing, adding: history, followsGap: endsGap(at: listing.readAt))
                 // Read here and not before the waits, during which another
                 // session can be selected.
                 let before = selected
-                let hadBlocked = blocking.blockedCount > 0
-                entries = listed
-                blocking = tree
-                entriesByID = Dictionary(listed.map { ($0.session.id, $0) }) { first, _ in first }
-                if tree.blockedCount > 0 { clearedAt = nil } else if hadBlocked { clearedAt = listing.readAt }
-                self.listing = listing
-                let isListed = entries.contains { $0.session.key == selection }
-                ended = isListed ? nil : ended ?? before
-                arrange()
+                let hadBlocked = (now?.blocking.blockedCount ?? 0) > 0
+                now = reading
+                self.history = history
+                isInterrupted = false
+                if reading.blocking.blockedCount > 0 { clearedAt = nil } else if hadBlocked { clearedAt = listing.readAt }
+                if past == nil {
+                    let isListed = reading.entries.contains { $0.session.key == selection }
+                    ended = isListed ? nil : ended ?? before
+                    arrange(after: quietly ? arrangement : nil)
+                }
+                failures = 0
                 state = .loaded
             } catch {
+                setNextRefresh(after: began)
+                failures += 1
+                isInterrupted = true
                 state = .failed(error.localizedDescription)
             }
             loadTask = nil
+            scheduleRefresh()
         }
     }
 
-    /// Away from the main thread: taking the passwords out of thousands of
-    /// statements takes longer than a frame.
-    private nonisolated static func entries(of listing: ServerActivityListing) async -> ([SessionEntry], BlockingTree) {
+    private nonisolated static func digest(
+        _ listing: ServerActivityListing, adding history: SessionHistory, followsGap: Bool
+    ) async -> (Reading, SessionHistory) {
         await Task.detached {
-            (
-                listing.sessions.map { SessionEntry($0, access: listing.access) },
-                listing.lockWaits.map { BlockingTree(sessions: listing.sessions, waits: $0, access: listing.access) } ?? BlockingTree()
-            )
+            var history = history
+            history.add(listing, followsGap: followsGap)
+            return (Reading(listing), history)
         }.value
+    }
+
+    // MARK: Refreshing
+
+    /// The intervals to choose from. An engine whose list costs more has a
+    /// longer shortest one.
+    var intervals: [RefreshInterval] {
+        let floor = activity?.refreshFloor ?? .zero
+        return RefreshInterval.allCases.filter { $0 == .off || $0.duration >= floor }
+    }
+
+    /// True once refreshing gave up after reads that failed one after the
+    /// other.
+    var hasStopped: Bool { interval != .off && failures >= Self.failureLimit }
+
+    func refresh(every interval: RefreshInterval) {
+        self.interval = interval
+        onIntervalChange(interval)
+        isInterrupted = true
+        nextRefresh = nil
+        scheduleRefresh()
+    }
+
+    func pauseRefreshing(_ isPaused: Bool) {
+        self.isPaused = isPaused
+        isInterrupted = true
+        scheduleRefresh()
+    }
+
+    /// Nothing refreshes a list nobody sees, nor one the person reads while
+    /// a question about it is open. After an action the looks at the list
+    /// that follow it are what refreshes it, see `pauses`.
+    private var refreshes: Bool {
+        guard interval != .off, !isPaused, !hasStopped else { return false }
+        return views > 0 && !isAway && !isAsking && followed.isEmpty
+    }
+
+    /// From the click on an action until its confirmation is answered and
+    /// the server took the request.
+    private var isAsking: Bool { progress.values.contains(.sending) }
+
+    /// The next read begins one interval after this one did. A server that
+    /// took long gets nine times as long without a read, so that watching it
+    /// keeps it busy for a tenth of the time at the most.
+    private func setNextRefresh(after began: ContinuousClock.Instant) {
+        let ended = clock()
+        nextRefresh = max(began + interval.duration, ended + (ended - began) * 9)
+    }
+
+    /// Waits for the next read. There is one wait at a time and none while a
+    /// read runs, whose end starts it: reads never pile up.
+    private func scheduleRefresh() {
+        refresher?.cancel()
+        refresher = nil
+        guard refreshes, loadTask == nil else { return }
+        let wait = nextRefresh.map { max($0 - clock(), .zero) } ?? .zero
+        refresher = Task { [weak self, pause] in
+            do { try await pause(wait) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.refresher = nil
+            guard self.refreshes else { return }
+            self.reload(quietly: true, following: self.now?.listing)
+        }
+    }
+
+    /// Whether the list is going to be read again by itself.
+    var isRefreshWaiting: Bool { refresher != nil }
+
+    /// Whether nothing was read for longer than a refresh takes to come
+    /// round. A short pause leaves no gap.
+    private func endsGap(at time: Date) -> Bool {
+        guard isInterrupted || interval == .off || isPaused, let last = history.moments.last else { return false }
+        return time.timeIntervalSince(last.readAt) > Double(max(interval.rawValue, 5) * 2)
+    }
+
+    // MARK: The past
+
+    /// Shows the list of an earlier moment. The present goes on being read.
+    func show(_ moment: SessionHistory.Moment) {
+        pastTask?.cancel()
+        pastTask = Task {
+            let history = history
+            let reading = await Task.detached { history.listing(of: moment).map(Reading.init) }.value
+            guard !Task.isCancelled else { return }
+            past = Past(moment: moment, reading: reading)
+            ended = nil
+            arrange()
+        }
+    }
+
+    func showNow() {
+        pastTask?.cancel()
+        guard past != nil else { return }
+        let last = selected
+        past = nil
+        let isListed = now?.entries.contains { $0.session.key == selection } ?? false
+        if !isListed {
+            ended = last
+            if last == nil { selection = nil }
+        }
+        arrange()
+    }
+
+    /// Waits until the moment asked for last is on show, for a caller that
+    /// needs it.
+    func waitForPast() async {
+        await pastTask?.value
     }
 
     /// Reload and Try Again. The outcome of an earlier action describes the
@@ -168,6 +349,7 @@ final class ProcessListModel {
     /// why the list was read again.
     func reloadOnRequest() {
         actionError = nil
+        failures = 0
         progress = progress.filter { followed[$0.key] != nil }
         reload()
     }
@@ -184,9 +366,16 @@ final class ProcessListModel {
         if views == 0 { close() }
     }
 
-    /// Stops the looks at the list, for a tab that is hidden or closed.
+    /// Stops the reads, for a tab that is hidden or closed.
     func close() {
         views = 0
+        stopReading()
+    }
+
+    private func stopReading() {
+        isInterrupted = true
+        refresher?.cancel()
+        refresher = nil
         for looks in followers.values { looks.cancel() }
         followers = [:]
     }
@@ -194,7 +383,13 @@ final class ProcessListModel {
     /// In front, the list is read again and the looks go on.
     func appear() {
         views += 1
-        reload()
+        if !isAway { goOnReading() }
+    }
+
+    /// A list that was paused, or whose reads failed too often, stays as it
+    /// was left.
+    private func goOnReading() {
+        if now == nil || !isPaused && !hasStopped { reload() }
         for key in followed.keys where followers[key] == nil {
             followers[key] = Task { await self.look(at: key) }
         }
@@ -206,9 +401,14 @@ final class ProcessListModel {
         for looks in Array(followers.values) { await looks.value }
     }
 
-    /// What Escape and a click on Close do. Escape empties a search first,
-    /// as it does in a search field, and the tab stays then.
+    /// What Escape and a click on Close do. Escape leaves the past first,
+    /// then empties a search, as it does in a search field, and the tab stays
+    /// then.
     func closes(onEscape: Bool) -> Bool {
+        if onEscape, past != nil {
+            showNow()
+            return false
+        }
         guard onEscape, options.scope != .blocking, !options.search.isEmpty else { return true }
         options.search = ""
         return false
@@ -217,9 +417,10 @@ final class ProcessListModel {
     // MARK: Actions
 
     /// The same request is never sent to a session twice, however long the
-    /// first one takes, and none to a session the server lists no more.
+    /// first one takes, and none to a session the server lists no more or
+    /// to one of an earlier moment.
     func canSend(_ action: SessionAction, to session: SessionSnapshot) -> Bool {
-        guard state == .loaded, !progress.values.contains(.sending), ProcessListText.canAct(on: session),
+        guard past == nil, state == .loaded, !progress.values.contains(.sending), ProcessListText.canAct(on: session),
               session.missingPrivilege == nil, ended?.session.key != session.key else { return false }
         if action == .cancelStatement, activity?.cancel == nil || !session.runsStatement { return false }
         return switch progress[session.key] {
@@ -239,9 +440,17 @@ final class ProcessListModel {
     /// Asks the server once and then follows the session in the list until
     /// it shows the result.
     func send(_ action: SessionAction, to session: SessionSnapshot) async {
-        guard canSend(action, to: session), let listing else { return }
+        guard canSend(action, to: session), let listing = now?.listing else { return }
+        // The list can have been read again between the look and the click.
+        guard let listed = listing.sessions.first(where: { $0.key == session.key }), session.describesSameActivity(as: listed) else {
+            actionError = Self.message(for: .sessionChanged)
+            return
+        }
         let earlier = progress[session.key]
         progress[session.key] = .sending
+        // Ends the wait for the next read.
+        scheduleRefresh()
+        isInterrupted = true
         actionError = nil
         do {
             if try await send(action, session, listing) == .sent {
@@ -259,6 +468,7 @@ final class ProcessListModel {
             progress[session.key] = earlier
             actionError = error.localizedDescription
         }
+        scheduleRefresh()
     }
 
     /// The waits between two looks at the list: a few seconds closely, then
@@ -300,6 +510,8 @@ final class ProcessListModel {
             let wait = Self.pauses[following.looks]
             do { try await pause(wait) } catch { return }
             if Task.isCancelled { return }
+            // A question about another session is open.
+            if isAsking { continue }
             let waited = following.waited + wait
             followed[key]?.looks += 1
             followed[key]?.waited = waited
@@ -311,13 +523,14 @@ final class ProcessListModel {
                 break
             }
             progress[key] = Self.progress(
-                of: following.action, on: following.session, now: sessions.first { $0.key == key },
+                of: following.action, on: following.session, now: now?.listing.sessions.first { $0.key == key },
                 isLate: waited > Self.shortWait
             )
             if progress[key]?.isFinal == true { break }
         }
         followed[key] = nil
         followers[key] = nil
+        scheduleRefresh()
     }
 
     /// Only the server's list says that a session ended or stopped its

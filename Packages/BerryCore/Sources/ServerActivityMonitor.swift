@@ -8,6 +8,9 @@ public struct ServerActivityListing: Sendable, Equatable {
     public let access: ActivityAccess
     /// Who waits for whom. Nil when no listed session waits for a lock.
     public let lockWaits: LockWaits?
+    /// When the server was asked who waits for whom: before `readAt` when
+    /// the answer was taken over from an earlier list.
+    let waitsReadAt: Date
     /// When it was read, by this machine's clock.
     public let readAt: Date
     /// A session is ended only through the connection that listed it. A
@@ -18,13 +21,26 @@ public struct ServerActivityListing: Sendable, Equatable {
 
     init(
         sessions: [SessionSnapshot], access: ActivityAccess = ActivityAccess(), lockWaits: LockWaits? = nil, readAt: Date = Date(),
-        connectionID: UUID
+        waitsReadAt: Date? = nil, connectionID: UUID
     ) {
+        self.waitsReadAt = waitsReadAt ?? readAt
         self.sessions = sessions
         self.access = access
         self.lockWaits = lockWaits
         self.readAt = readAt
         self.connectionID = connectionID
+    }
+}
+
+extension ServerActivityListing {
+    /// Who waits for whom, when `sessions`, read at `time`, has the same
+    /// ones waiting and the answer is recent enough.
+    fileprivate func waits(stillOf sessions: [SessionSnapshot], at time: Date) -> LockWaits? {
+        let age = time.timeIntervalSince(waitsReadAt)
+        guard let lockWaits, lockWaits.isRead, age >= 0, age < ServerActivityMonitor.lockWaitLife else { return nil }
+        func waiting(_ sessions: [SessionSnapshot]) -> Set<ServerSessionKey> { Set(sessions.filter(\.waitsForLock).map(\.key)) }
+        guard waiting(sessions) == waiting(self.sessions) else { return nil }
+        return lockWaits.aged(by: .seconds(time.timeIntervalSince(readAt)))
     }
 }
 
@@ -67,28 +83,47 @@ public struct ServerActivityMonitor: Sendable {
     /// shown without it after that.
     var lockWaitBound: Duration = .seconds(5)
 
-    public func listing(for session: Session) async throws -> ServerActivityListing {
-        try await listing(for: session, withLockWaits: true)
+    /// How long an answer about who waits for whom is good for, while the
+    /// same sessions wait. The servers gather it from their lock tables,
+    /// which is the costly part of a list that is read every few seconds.
+    static let lockWaitLife: TimeInterval = 10
+
+    /// Reads the sessions. `earlier` is the list a refresh follows: what it
+    /// found out about the login is not asked for again, nor who waits for
+    /// whom within `lockWaitLife`.
+    public func listing(for session: Session, following earlier: ServerActivityListing? = nil) async throws -> ServerActivityListing {
+        try await listing(for: session, following: earlier, withLockWaits: true)
     }
 
-    private func listing(for session: Session, withLockWaits: Bool) async throws -> ServerActivityListing {
+    private func listing(
+        for session: Session, following earlier: ServerActivityListing? = nil, withLockWaits: Bool
+    ) async throws -> ServerActivityListing {
         let connection = try await connections.connection(for: session)
+        let earlier = earlier?.connectionID == connection.id ? earlier : nil
         do {
             let querying = MonitorQuerying(session: session, connection: connection)
             let context = ActivityContext(
                 querying: querying,
                 ownSessions: await ownSessions.roles(sessionID: session.id, profileID: session.profileID),
-                ownApplications: OwnServerSessions.helperApplications
+                ownApplications: OwnServerSessions.helperApplications, knownAccess: earlier?.access
             )
             let provider = DialectActivityProvider(dialect: session.dialect)
             let snapshot = try await provider.snapshot(context)
+            let readAt = Date()
             var lockWaits: LockWaits?
+            var waitsReadAt = readAt
             if withLockWaits, snapshot.sessions.contains(where: \.waitsForLock) {
-                lockWaits = await boundedAnswer(within: lockWaitBound) { await provider.lockWaits(querying) }
-                    ?? LockWaits(isRead: false)
+                if let earlier, let known = earlier.waits(stillOf: snapshot.sessions, at: readAt) {
+                    lockWaits = known
+                    waitsReadAt = earlier.waitsReadAt
+                } else {
+                    lockWaits = await boundedAnswer(within: lockWaitBound) { await provider.lockWaits(querying) }
+                        ?? LockWaits(isRead: false)
+                }
             }
             return ServerActivityListing(
-                sessions: snapshot.sessions, access: snapshot.access, lockWaits: lockWaits, connectionID: connection.id
+                sessions: snapshot.sessions, access: snapshot.access, lockWaits: lockWaits, readAt: readAt,
+                waitsReadAt: waitsReadAt, connectionID: connection.id
             )
         } catch {
             // A connection the server dropped would fail every later read;

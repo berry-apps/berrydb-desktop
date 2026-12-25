@@ -3214,15 +3214,16 @@ public final class WorkspaceViewModel {
 
     private func makeProcessList() -> ProcessListModel {
         ProcessListModel(
-            activity: session?.dialect.activity,
-            load: { [weak self] in
+            activity: session?.dialect.activity, interval: .saved,
+            load: { [weak self] earlier in
                 guard let self else { throw DriverError.notConnected }
-                return try await self.serverActivity()
+                return try await self.serverActivity(following: earlier)
             },
             send: { [weak self] action, target, listing in
                 guard let self else { throw DriverError.notConnected }
                 return try await self.send(action, to: target, listedIn: listing)
-            }
+            },
+            onIntervalChange: { RefreshInterval.saved = $0 }
         )
     }
 
@@ -3239,9 +3240,9 @@ public final class WorkspaceViewModel {
     }
 
     /// The server's sessions, read on the session's monitor connection.
-    func serverActivity() async throws -> ServerActivityListing {
+    func serverActivity(following earlier: ServerActivityListing? = nil) async throws -> ServerActivityListing {
         guard let session else { throw DriverError.notConnected }
-        return try await ServerActivityMonitor(connections: monitorConnections).listing(for: session)
+        return try await ServerActivityMonitor(connections: monitorConnections).listing(for: session, following: earlier)
     }
 
     /// Cancels or ends `target`, which `listing` showed, after the

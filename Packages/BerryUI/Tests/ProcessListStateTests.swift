@@ -39,6 +39,7 @@ private final class Server {
     var outcome: Result<SessionActionOutcome, any Error> = .success(.sent)
     var access = ActivityAccess(login: "alice")
     var waits: LockWaits?
+    var readAt: Date?
     var pauses = 0
     /// How long the model waited before each of its reads after the first.
     var waitsBeforeReads: [Int: Duration] = [:]
@@ -54,13 +55,15 @@ private final class Server {
         if Task.isCancelled { cancelledLoads += 1 }
         if let loadFailure { throw loadFailure }
         if !next.isEmpty { sessions = next.removeFirst() }
-        return ServerActivityListing(sessions: sessions, access: access, lockWaits: waits, connectionID: UUID())
+        return ServerActivityListing(
+            sessions: sessions, access: access, lockWaits: waits, readAt: readAt ?? Date(), connectionID: UUID()
+        )
     }
 
-    func model() -> ProcessListModel {
+    func model(interval: RefreshInterval = .off) -> ProcessListModel {
         ProcessListModel(
-            activity: activity,
-            load: { try await self.load() },
+            activity: activity, interval: interval,
+            load: { _ in try await self.load() },
             send: { action, _, _ in
                 self.sent.append(action)
                 return try self.outcome.get()
@@ -704,6 +707,23 @@ struct ProcessListStateTests {
             "No session runs a statement, waits for a lock or sits idle in an open transaction.",
             "Show All",
             "Read at %@",
+            "Refresh",
+            "Off",
+            "Every %lld seconds",
+            "%lld s",
+            "Refresh: off",
+            "How often the list is read again. A server that takes long to answer is asked less often.",
+            "Pause Refreshing",
+            "Go On Refreshing",
+            "Sessions over the last minutes",
+            "Click a moment to see its list.",
+            "%@: %lld running, %lld waiting, %lld idle in transaction",
+            "This is the list of %@. Nothing can be done with it.",
+            "Back to Now",
+            "Refreshing stopped after %lld failed reads. This list is from %@, so nothing can be done with it: %@",
+            "Resume",
+            "Only the numbers of this moment are left",
+            "The oldest lists are let go when they take too much memory.",
             "Show",
             "Copy",
             "Blocking",
@@ -963,6 +983,53 @@ struct ProcessListPictures {
         await model.waitForLoad()
         server.loadFailure = DriverError.connectionLost("reset by peer")
         try await write("lost", model, height: 640)
+    }
+
+    /// Ten minutes of a server on which a jam grew and cleared, with a gap
+    /// while nobody looked, and one moment of it.
+    @Test func overTime() async throws {
+        let server = Server()
+        let model = server.model()
+        let start = Date(timeIntervalSince1970: 1_766_400_000)
+        for step in 0..<120 where !(70..<86).contains(step) {
+            let waiting = max(0, 12 - abs(step - 45) / 2)
+            let running = 6 + (step * 7) % 5
+            let open = step > 30 && step < 60 ? 3 : 1
+            server.sessions = (0..<running).map { Self.session(Int64(100 + $0), .active, running: 2) }
+                + (0..<waiting).map { Self.session(Int64(200 + $0), .waiting, running: 9, wait: "Lock: tuple", waits: true) }
+                + (0..<open).map { Self.session(Int64(300 + $0), .idleInTransaction, open: 80) }
+            server.readAt = start.addingTimeInterval(Double(step) * 5)
+            if step == 86 { model.close() }
+            model.reload()
+            await model.waitForLoad()
+        }
+        model.refresh(every: .fiveSeconds)
+        model.pauseRefreshing(true)
+        try await write("live", model)
+        for width in [320, 480] as [CGFloat] {
+            try await ViewSnapshot.write(
+                "processes-live-\(Int(width))", size: CGSize(width: width, height: 560), settle: .milliseconds(400),
+                ProcessListView(model: model, onClose: {})
+            )
+        }
+        try await write("live-low", model, height: 400)
+        model.show(model.history.moments[45])
+        await model.waitForPast()
+        model.selection = model.sessions.last?.key
+        try await write("past", model, height: 640)
+        model.show(SessionHistory.Moment(id: -1, readAt: start, counts: .init(), followsGap: false))
+        await model.waitForPast()
+        try await write("past-numbers", model)
+
+        let failing = Server()
+        failing.sessions = Self.mixed
+        let stopped = failing.model(interval: .fiveSeconds)
+        stopped.appear()
+        await stopped.waitForLoad()
+        failing.loadFailure = DriverError.connectionLost("reset by peer")
+        for _ in 0..<20_000 where !stopped.hasStopped { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(stopped.hasStopped)
+        try await write("stopped", stopped)
     }
 
     @Test func manySessions() async throws {
