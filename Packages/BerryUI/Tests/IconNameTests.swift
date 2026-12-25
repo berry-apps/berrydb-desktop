@@ -91,6 +91,14 @@ struct IconNameTests {
         #expect(shown == [Element(name: "Delete"), Element(name: "Delete saved query Monthly sales"), Element(name: "History", isSelected: true)])
     }
 
+    /// The part of an approval card that takes Return shows nothing itself.
+    @Test func whatTakesReturnInACardSaysWhichCardItIs() async throws {
+        let card = Text(verbatim: "DELETE FROM orders").modifier(ReturnInCard(title: "Run this?", action: {}))
+        let shown = try await elements(in: card) { $0.count > 1 }
+        #expect(shown.contains { $0.name == "Run this?" })
+        #expect(shown.allSatisfy { ($0.name ?? $0.value)?.isEmpty == false }, "\(shown)")
+    }
+
     /// Without a choice each place looks as it always did, and a choice holds
     /// for all of them.
     @Test(arguments: [nil, true, false] as [Bool?]) func theChoiceOfButtonLabelsHoldsEverywhere(choice: Bool?) async throws {
