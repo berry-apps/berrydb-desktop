@@ -1,0 +1,172 @@
+import AppKit
+import BerryCore
+import BerryCredentials
+import BerryDriverKit
+import BerryDriverSQLite
+import BerryStore
+import SwiftUI
+import Testing
+
+@testable import BerryUI
+
+@MainActor
+@Suite("Connection environment")
+struct ConnectionEnvironmentTests {
+    nonisolated static let customer = EnvironmentLabel.custom(name: "Customer Test", color: .purple)
+    nonisolated static let labels: [EnvironmentLabel] =
+        [.development, .staging, .production] + EnvironmentLabel.Color.allCases.map { .custom(name: "Customer Test", color: $0) }
+
+    private func profile(_ label: EnvironmentLabel?, group: String? = nil) -> ConnectionProfile {
+        var profile = ConnectionProfile(driverID: "postgres", name: "Shop", groupName: group)
+        profile.environment = label
+        return profile
+    }
+
+    @Test(arguments: labels)
+    func theNameIsReadableOnItsColour(label: EnvironmentLabel) {
+        func linear(_ value: Double) -> Double { value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4) }
+        let red = 0.2126 * linear(label.fill.red), green = 0.7152 * linear(label.fill.green), blue = 0.0722 * linear(label.fill.blue)
+        #expect(1.05 / (red + green + blue + 0.05) >= 4.5)
+    }
+
+    @Test func aLongNameIsCutOnTheBadgeOnly() {
+        let label = EnvironmentLabel.custom(name: "Customer acceptance test", color: .teal)
+        #expect(label.shortTitle == "Customer acce…")
+        #expect(label.title == "Customer acceptance test")
+        #expect(Self.customer.shortTitle == "Customer Test")
+    }
+
+    // MARK: Editor
+
+    @Test(arguments: [nil] + labels.map(Optional.some))
+    func theEditorKeepsALabel(label: EnvironmentLabel?) {
+        #expect(EnvironmentDraft(label).label == label)
+        #expect(EnvironmentDraft(label).isComplete)
+    }
+
+    @Test func aCustomLabelNeedsANameOfLimitedLength() {
+        var draft = EnvironmentDraft(nil)
+        draft.kind = .custom
+        #expect(!draft.isComplete)
+        draft.customName = String(repeating: "a", count: 60)
+        #expect(draft.isComplete)
+        #expect(draft.customName.count == EnvironmentLabel.longestCustomName)
+    }
+
+    @Test(arguments: [nil, .staging, customer] as [EnvironmentLabel?])
+    func takingProductionAwaySaysWhatBecomesLessStrict(label: EnvironmentLabel?) throws {
+        let question = try #require(ProtectionQuestion(saved: profile(.production, group: "Production"), changed: profile(label, group: "Production")))
+        guard case .loosens(let losses) = question else {
+            Issue.record("\(question)")
+            return
+        }
+        #expect(losses.count == 5)
+        #expect(losses.allSatisfy(question.message.contains))
+    }
+
+    @Test func otherChangesOfTheLabelAskNothing() {
+        #expect(ProtectionQuestion(saved: profile(.staging), changed: profile(nil)) == nil)
+        #expect(ProtectionQuestion(saved: profile(nil), changed: profile(.production, group: "Production")) == nil)
+        #expect(ProtectionQuestion(saved: profile(.production), changed: profile(.production)) == nil)
+    }
+
+    @Test func theLabelIsOfferedOnceForAGroupOfThatName() {
+        #expect(ProtectionQuestion(saved: nil, changed: profile(nil, group: "production")) == .offersProduction)
+        #expect(ProtectionQuestion(saved: profile(nil), changed: profile(nil, group: "Production")) == .offersProduction)
+        #expect(ProtectionQuestion(saved: profile(nil, group: "Production"), changed: profile(nil, group: "Production")) == nil)
+        #expect(ProtectionQuestion(saved: nil, changed: profile(.staging, group: "Production")) == nil)
+        #expect(ProtectionQuestion(saved: nil, changed: profile(nil, group: "Products")) == nil)
+    }
+
+    // MARK: Open connections
+
+    @Test func aCopyOfAConnectionHasItsLabel() throws {
+        let file = TemporaryStoreFile()
+        defer { file.remove() }
+        let workspace = try WorkspaceViewModel(storePath: file.path)
+        workspace.save(profile: profile(Self.customer), secrets: ConnectionSecrets())
+        workspace.duplicate(profile: try #require(workspace.profiles.first))
+        #expect(workspace.profiles.map(\.environment) == [Self.customer, Self.customer])
+    }
+
+    @Test func aStricterLabelCountsAtOnceInEveryWindowAndALooserOneDoesNot() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let file = TemporaryStoreFile(), database = TemporaryStoreFile()
+        defer { file.remove(); database.remove() }
+        FileManager.default.createFile(atPath: database.path, contents: nil)
+        let editing = try WorkspaceViewModel(storePath: file.path)
+        var saved = ConnectionProfile(driverID: "sqlite", name: "Shop", filePath: database.path)
+        saved.environment = .staging
+        editing.save(profile: saved, secrets: ConnectionSecrets())
+        let connected = try WorkspaceViewModel(storePath: file.path)
+        await connected.connect(profile: saved)
+        let session = try #require(connected.session)
+        #expect(connected.openProtection?.label == .staging)
+
+        saved.environment = .production
+        editing.save(profile: saved, secrets: ConnectionSecrets())
+        #expect(session.isProduction)
+        #expect(connected.isProductionSession)
+
+        saved.environment = nil
+        editing.save(profile: saved, secrets: ConnectionSecrets())
+        #expect(session.isProduction)
+        #expect(connected.openProtection?.label == .production)
+        await connected.connect(profile: saved)
+        #expect(connected.openProtection == ConnectionProtection())
+        connected.disconnect()
+        #expect(connected.openProtection == nil)
+    }
+
+    // MARK: Texts
+
+    @Test func bothLanguagesHaveTheSameTexts() throws {
+        func keys(_ language: String) throws -> Set<String> {
+            let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Sources/Resources/\(language).lproj/Localizable.strings")
+            return Set(try #require(NSDictionary(contentsOf: file) as? [String: String]).keys)
+        }
+        let english = try keys("en"), vietnamese = try keys("vi")
+        #expect(english.symmetricDifference(vietnamese).isEmpty)
+        let losses = ProtectionQuestion.losses(from: ConnectionProtection(isProduction: true), to: ConnectionProtection())
+        for key in losses + ["Development", "Staging", "Production", "Custom…", "Shown as"] { #expect(english.contains(key), "\(key)") }
+    }
+}
+
+/// For a person to look at.
+@MainActor
+@Suite("Connection environment pictures", .enabled(if: ViewSnapshot.folder != nil), .serialized)
+struct ConnectionEnvironmentPictures {
+    private func sheet(_ label: EnvironmentLabel?) -> some View {
+        var profile = ConnectionProfile(driverID: "postgres", name: "Shop", host: "db.example")
+        profile.environment = label
+        return ConnectionSheet(
+            profile: profile, availableDrivers: [.postgres], onTest: { _ in ConnectionTestReport(steps: [], errorMessage: nil) },
+            onSave: { _, _ in }, tab: .advanced
+        )
+    }
+
+    @Test func theEditor() async throws {
+        let size = CGSize(width: 540, height: 660)
+        try await ViewSnapshot.write("editor-none", size: size, sheet(nil))
+        try await ViewSnapshot.write("editor-production", size: size, sheet(.production))
+        try await ViewSnapshot.write("editor-custom", size: size, sheet(.custom(name: "Customer acceptance test", color: .teal)))
+    }
+
+    @Test func theBadges() async throws {
+        let labels = ConnectionEnvironmentTests.labels
+        try await ViewSnapshot.write("badges", size: CGSize(width: 220, height: 260), VStack(alignment: .leading) {
+            ForEach(labels, id: \.self) { label in
+                HStack {
+                    Text(verbatim: "orders-replica-eu-west-1").lineLimit(1)
+                    Spacer(minLength: 4)
+                    EnvironmentBadge(label: label)
+                }
+            }
+        }.padding(8))
+        for label in [EnvironmentLabel.staging, .production] {
+            try await ViewSnapshot.write("strip-\(label.title)", size: CGSize(width: 360, height: 40), ConnectionStrip(name: "Shop · orders")
+                .environment(\.connectionEnvironment, label))
+        }
+    }
+}

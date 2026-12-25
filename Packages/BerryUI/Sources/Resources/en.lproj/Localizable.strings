@@ -62,7 +62,6 @@
 "Group (optional)" = "Group (optional)";
 "e.g. Production, Staging" = "e.g. Production, Staging";
 "New connection" = "New connection";
-"Production environment (warn on writes)" = "Production environment (warn on writes)";
 "Log queries to history" = "Log queries to history";
 "File" = "File";
 "File path" = "File path";
@@ -2190,3 +2189,36 @@
 "The server did not answer the full list, so open transactions and waits for a row are not known: %@" = "The server did not answer the full list, so open transactions and waits for a row are not known: %@";
 "The last ones were free again when the list was read at %@." = "The last ones were free again when the list was read at %@.";
 "Sessions that wait for a lock appear here, below the one they wait for." = "Sessions that wait for a lock appear here, below the one they wait for.";
+
+/* Environment of a connection */
+"Environment" = "Environment";
+"Label" = "Label";
+"Development" = "Development";
+"Staging" = "Staging";
+"Production" = "Production";
+"Custom…" = "Custom…";
+"Color" = "Color";
+"Shown as" = "Shown as";
+"e.g. Customer Test" = "e.g. Customer Test";
+"Blue" = "Blue";
+"Teal" = "Teal";
+"Purple" = "Purple";
+"Pink" = "Pink";
+"Brown" = "Brown";
+"Gray" = "Gray";
+"Every write asks first, and nothing is read in the background." = "Every write asks first, and nothing is read in the background.";
+"The server's certificate is not checked." = "The server's certificate is not checked.";
+"Verify Certificate and Test" = "Verify Certificate and Test";
+"The TLS setting was not changed. With a private certificate authority, choose its file in the TLS tab." = "The TLS setting was not changed. With a private certificate authority, choose its file in the TLS tab.";
+"Make this connection less strict?" = "Make this connection less strict?";
+"Make Less Strict" = "Make Less Strict";
+"In a window that is connected, this counts from the next connect." = "In a window that is connected, this counts from the next connect.";
+"Writes run without a question. Only statements that delete or drop something still ask." = "Writes run without a question. Only statements that delete or drop something still ask.";
+"DROP and TRUNCATE ask for a click, no longer for the name." = "DROP and TRUNCATE ask for a click, no longer for the name.";
+"The assistant may run statements that only read without asking, if that is turned on for it." = "The assistant may run statements that only read without asking, if that is turned on for it.";
+"The schema and query plans may be read in the background." = "The schema and query plans may be read in the background.";
+"Coding agents with live reads get more rows and more time for each read." = "Coding agents with live reads get more rows and more time for each read.";
+"Label this connection Production?" = "Label this connection Production?";
+"Its group is called Production. With the label, every write asks first and names what it changes." = "Its group is called Production. With the label, every write asks first and names what it changes.";
+"Label as Production" = "Label as Production";
+"Save Without Label" = "Save Without Label";

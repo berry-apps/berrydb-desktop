@@ -81,15 +81,21 @@ public enum DangerGuard {
     public static func classify(
         _ sql: String, isProduction: Bool, driver: DriverID?, target: WriteTarget
     ) -> DangerLevel {
+        classify(sql, protection: ConnectionProtection(isProduction: isProduction), driver: driver, target: target)
+    }
+
+    private static func classify(
+        _ sql: String, protection: ConnectionProtection, driver: DriverID?, target: WriteTarget
+    ) -> DangerLevel {
         ProtectionGate.level(
             for: [classify(sql, driver: driver)],
-            policy: ProtectionPolicy(isProduction: isProduction, softDeletionConfirms: true),
+            policy: ProtectionPolicy(protection, softDeletionConfirms: true),
             target: target
         )
     }
 
     public static func classify(_ sql: String, on session: Session) -> DangerLevel {
-        classify(sql, isProduction: session.isProduction, driver: session.config.driver, target: WriteTarget(session: session))
+        classify(sql, protection: session.protection, driver: session.config.driver, target: WriteTarget(session: session))
     }
 
     /// Scalars the lexer read plus tokens the classifier visited. Tests

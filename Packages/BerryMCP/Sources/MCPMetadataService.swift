@@ -309,7 +309,7 @@ public struct MCPMetadataService: Sendable {
                 id: profile.id,
                 name: profile.name,
                 driver: profile.driverID,
-                environment: profile.envColor == "production" || project.productionSealedProfileIDs.contains(profile.id)
+                environment: profile.isProduction || project.productionSealedProfileIDs.contains(profile.id)
                     ? "production" : "unlabeled",
                 capabilities: ["schema", "graph"] + (live.contains(profile.id) ? ["execute_read_query"] : [])
                     + (partition.contains(profile.id) ? ["dynamodb_query"] : []),

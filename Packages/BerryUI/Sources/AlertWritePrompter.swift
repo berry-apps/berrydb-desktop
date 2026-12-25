@@ -1,6 +1,7 @@
 import AppKit
 import BerryCore
 import BerryDriverKit
+import SwiftUI
 
 /// The app's one confirmation dialog for writes, SQL and NoSQL alike.
 /// `ProtectionGate` decides whether to ask and what a typed confirmation
@@ -42,7 +43,7 @@ public struct AlertWritePrompter: WritePrompter {
         guard let typed = ask(
             message: message,
             details: lines.joined(separator: "\n"),
-            statements: prompt.operations.map(\.display),
+            statements: prompt.operations.map(\.display), label: prompt.protection.label,
             typedName: prompt.expectedTypedName, action: prompt.sessionAction,
             critical: prompt.expectedTypedName != nil || prompt.isProduction
         ) else { return .declined }
@@ -54,7 +55,7 @@ public struct AlertWritePrompter: WritePrompter {
     /// a typo does not throw away the whole run.
     @MainActor
     private static func ask(
-        message: String, details: String, statements: [String], typedName: String?, action: SessionAction?, critical: Bool
+        message: String, details: String, statements: [String], label: EnvironmentLabel?, typedName: String?, action: SessionAction?, critical: Bool
     ) -> String?? {
         let alert = NSAlert()
         alert.alertStyle = critical ? .critical : .warning
@@ -71,6 +72,7 @@ public struct AlertWritePrompter: WritePrompter {
         stack.spacing = 8
         // The "Show All" button's target; NSButton holds its target weakly.
         var expander: ShowAllStatements?
+        if let label { stack.addArrangedSubview(NSHostingView(rootView: EnvironmentBadge(label: label))) }
         if !statements.isEmpty {
             let list = statementList(statements)
             stack.addArrangedSubview(list.view)
@@ -144,7 +146,8 @@ public struct AlertWritePrompter: WritePrompter {
 
     private static func location(of prompt: WritePrompt) -> String {
         let place = location(of: prompt.target)
-        return prompt.isProduction ? place + " — " + String(localized: "PRODUCTION", bundle: berryModuleBundle) : place
+        guard let label = prompt.protection.label else { return place }
+        return place + " — " + (label == .production ? String(localized: "PRODUCTION", bundle: berryModuleBundle) : label.title)
     }
 
     static func location(of target: WriteTarget) -> String {

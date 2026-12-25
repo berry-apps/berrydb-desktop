@@ -688,6 +688,7 @@ struct AIPanelView: View {
 
     private func approvalCard(_ approval: AIPanelController.PendingApproval) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            WindowEnvironmentBadge()
             Label(approval.title(), systemImage: approval.planOnly ? "text.magnifyingglass" : "play.rectangle")
                 .font(.subheadline.weight(.semibold))
             if let note = dangerNote(approval.warnedLevel) {

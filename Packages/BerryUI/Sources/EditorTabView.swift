@@ -9,7 +9,6 @@ import SwiftUI
 struct EditorTabView: View {
     @Bindable var document: EditorDocument
     let session: Session?
-    let isProduction: Bool
     var objects: [SchemaObject] = []
     var catalog: SchemaCatalog?
  /// Manual transaction control — shared across the session's tabs.
@@ -139,7 +138,6 @@ struct EditorTabView: View {
             QueryTabToolbar(
                 canRun: session != nil && !document.isRunning && !isBeginningTransaction,
                 isRunning: document.isRunning || isBeginningTransaction,
-                isProduction: isProduction,
                 onRun: { runSmart() },
                 onStop: {
                     beginning?.cancel()
@@ -612,7 +610,6 @@ struct EditorTabView: View {
                 }
                 BufferStatusBar(
                     buffer: result.buffer,
-                    showsProductionBadge: isProduction,
                     pendingCount: result.editing.pendingCount,
                     isApplying: result.editing.isApplying,
                     applyError: result.editing.editError ?? result.editing.applyError,

@@ -163,7 +163,7 @@ public struct MCPProjectResolver: Sendable {
                     elasticsearchAPIKey: secrets.elasticsearchAPIKey,
                     jumpHostSecrets: SSHJumpHostSecret.decode(secrets.sshJumpHosts)
                 ),
-                isProduction: profile.envColor == "production"
+                isProduction: profile.isProduction
             )
         }
     }

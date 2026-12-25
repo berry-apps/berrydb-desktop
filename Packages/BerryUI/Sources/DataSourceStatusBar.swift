@@ -7,7 +7,6 @@ import SwiftUI
 /// read identically instead of duplicating the logic.
 struct DataSourceStatusBar: View {
     let buffer: DataSourceResultBuffer
-    var showsProductionBadge = false
     var writeError: String? = nil
     /// The tab shows a collection and has no field for a query.
     var isBrowsing = false
@@ -26,7 +25,7 @@ struct DataSourceStatusBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            if showsProductionBadge { ProductionBadge() }
+            WindowEnvironmentBadge()
             switch buffer.state {
             case .running:
                 ProgressView().controlSize(.small)

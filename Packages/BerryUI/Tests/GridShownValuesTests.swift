@@ -156,7 +156,7 @@ struct GridShownValuesTests {
             document.run(.all, on: fixture.session)
             while document.isRunning, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
             let host = NSHostingView(rootView: EditorTabView(
-                document: document, session: fixture.session, isProduction: false,
+                document: document, session: fixture.session,
                 objects: [SchemaObject(kind: .table, name: "t")], catalog: SchemaCatalog(session: fixture.session),
                 confirmReread: { $0() }
             ))

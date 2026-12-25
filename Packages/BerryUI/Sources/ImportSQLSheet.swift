@@ -72,6 +72,7 @@ public struct ImportSQLSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Label(L("Import SQL File"), systemImage: "arrow.down.doc").font(.headline)
+                if let label = session.protection.label { EnvironmentBadge(label: label) }
                 Spacer()
             }
             .padding(12)

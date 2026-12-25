@@ -129,7 +129,7 @@ struct ShellRunsOnlyOnRunTests {
         }
         state.text = script
         let tab = MongoShellTabView(
-            state: state, session: vm.dataSourceSession, isProduction: false, collections: [],
+            state: state, session: vm.dataSourceSession, collections: [],
             onApplyWrites: { await vm.applyDataSourceWrites($0) }
         )
         try await showTwice(tab)
@@ -150,7 +150,7 @@ struct ShellRunsOnlyOnRunTests {
             return
         }
         try await showTwice(CollectionTabView(
-            state: state, session: vm.dataSourceSession, isProduction: false,
+            state: state, session: vm.dataSourceSession,
             onWrite: { await vm.applyDataSourceWrites($0) }
         ))
         #expect(state.buffer.itemCount == 1)
@@ -162,12 +162,12 @@ struct ShellRunsOnlyOnRunTests {
         let qdrant = QdrantQueryTabState(title: "Q", rawJSON: #"{ "op": "delete", "collection": "docs", "ids": [1] }"#)
         qdrant.mode = .json
         try await showTwice(QdrantQueryTabView(
-            state: qdrant, session: vm.dataSourceSession, isProduction: false, collections: [],
+            state: qdrant, session: vm.dataSourceSession, collections: [],
             onApplyWrites: { await vm.applyDataSourceWrites($0) }
         ))
         try await showTwice(ElasticsearchQueryTabView(
             state: ElasticsearchQueryTabState(title: "E", rawJSON: #"{ "op": "delete", "index": "logs", "id": "abc" }"#),
-            session: vm.dataSourceSession, isProduction: false, collections: [],
+            session: vm.dataSourceSession, collections: [],
             onApplyWrites: { await vm.applyDataSourceWrites($0) }
         ))
         #expect(await connection.writes == 0)
@@ -181,7 +181,7 @@ struct ShellRunsOnlyOnRunTests {
         )
         let document = EditorDocument(title: "SQL", text: "INSERT INTO t VALUES (1)")
         try await showTwice(EditorTabView(
-            document: document, session: session, isProduction: false, confirmReread: { $0() }
+            document: document, session: session, confirmReread: { $0() }
         ))
         #expect(!sql.statements.contains { $0.contains("INSERT") })
         #expect(document.results.isEmpty)

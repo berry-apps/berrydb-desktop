@@ -7,7 +7,6 @@ import SwiftUI
 struct MongoShellTabView: View {
     @Bindable var state: MongoShellTabState
     let session: DataSourceSession?
-    let isProduction: Bool
     let collections: [String]
     let onApplyWrites: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     var onRefreshSchema: (() -> Void)? = nil
@@ -42,7 +41,6 @@ struct MongoShellTabView: View {
         QueryTabToolbar(
             canRun: session != nil && !state.isRunning,
             isRunning: state.isRunning,
-            isProduction: isProduction,
             onRun: run,
             onStop: { state.cancel() }
         )
@@ -98,7 +96,7 @@ struct MongoShellTabView: View {
                 VStack(spacing: 0) {
                     DocumentGridView(buffer: result.buffer)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    DataSourceStatusBar(buffer: result.buffer, showsProductionBadge: isProduction)
+                    DataSourceStatusBar(buffer: result.buffer)
                 }
             }
         }

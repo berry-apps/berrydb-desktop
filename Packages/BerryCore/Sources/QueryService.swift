@@ -92,7 +92,7 @@ public enum QueryService {
 
     /// The policy the session's statements are confirmed under.
     public static func policy(for session: Session) -> ProtectionPolicy {
-        ProtectionPolicy(isProduction: session.isProduction, softDeletionConfirms: confirmsDataDeletion)
+        ProtectionPolicy(session.protection, softDeletionConfirms: confirmsDataDeletion)
     }
 
     /// What `authorize` asks for these statements, so that a screen showing
@@ -493,7 +493,7 @@ public enum QueryService {
         }
         let prompt = WritePrompt(
             level: level, operations: operations, scriptName: nil, byteCount: nil,
-            target: target, isProduction: policy.isProduction
+            target: target, protection: policy.protection
         )
         return await ProtectionGate.approves(prompt, policy: policy, presenter: writePrompter)
     }
