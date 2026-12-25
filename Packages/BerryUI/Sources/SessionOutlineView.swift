@@ -37,11 +37,10 @@ enum SessionColumn: String, CaseIterable, Sendable {
 
     var width: CGFloat {
         switch self {
-        case .state: 150
-        case .behind: 130
+        case .state: 175
         case .session: 62
         case .user, .database: 90
-        case .application, .wait: 120
+        case .application, .wait, .behind: 120
         case .running, .transaction: 78
         case .statement: 240
         }
@@ -139,6 +138,19 @@ struct SessionOutlineView: NSViewRepresentable {
         var columns: [SessionColumn] {
             if case .list = self { SessionColumn.ofList } else { SessionColumn.ofBlocking }
         }
+
+        /// The tree indents its first column and says in two others what
+        /// the list has no words for: "38 sessions, up to 12m 40s" and
+        /// "the table public.orders, 3m 20s".
+        func width(of column: SessionColumn) -> CGFloat {
+            guard case .blocking = self else { return column.width }
+            return switch column {
+            case .state: 190
+            case .behind: 165
+            case .wait: 195
+            default: column.width
+            }
+        }
     }
 
     let content: Content
@@ -166,7 +178,7 @@ struct SessionOutlineView: NSViewRepresentable {
             let tableColumn = NSTableColumn(identifier: column.identifier)
             tableColumn.title = column.title
             tableColumn.headerToolTip = column.help
-            tableColumn.width = column.width
+            tableColumn.width = content.width(of: column)
             tableColumn.minWidth = 44
             if case .list = content {
                 tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: column.rawValue, ascending: !column.isNumber || column == .session)
