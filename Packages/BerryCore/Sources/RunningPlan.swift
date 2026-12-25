@@ -121,8 +121,8 @@ extension ServerActivityMonitor {
             return plan
         } catch let error where !error.isCancellation && error as? RunningPlanError != .finished {
             // The servers say only that there is no plan for the session.
-            let isStillRunning = try? await isStillRunning(target, after: listing, on: session)
-            throw isStillRunning == false ? RunningPlanError.finished : error
+            let goesOn = try? await isStillRunning(target, after: listing, on: session)
+            throw goesOn == false ? RunningPlanError.finished : error
         }
     }
 

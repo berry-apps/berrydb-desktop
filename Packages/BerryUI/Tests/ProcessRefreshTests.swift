@@ -47,7 +47,7 @@ private final class Watched {
 
     /// A model whose view is on screen and that has read its first list.
     func watchedModel(interval: RefreshInterval = .fiveSeconds) async -> ProcessListModel {
-        let model = model(interval: interval)
+        let model = self.model(interval: interval)
         model.appear()
         await model.waitForLoad()
         return model

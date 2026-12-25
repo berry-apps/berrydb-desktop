@@ -325,7 +325,7 @@ struct SessionOutlineView: NSViewRepresentable {
                 // From the last row up, since closing one takes away those
                 // below it.
                 for row in (0..<view.numberOfRows).reversed() {
-                    if let item = item(atRow: row), closed.contains(item.id) { view.collapseItem(item) }
+                    if let item = self.item(atRow: row), closed.contains(item.id) { view.collapseItem(item) }
                 }
             }
             let row = selected.flatMap { selected in (0..<view.numberOfRows).first { item(atRow: $0)?.id == selected } }
