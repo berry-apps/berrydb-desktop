@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDriverKit
+import BerryDriverPostgres
 import BerryDriverTestKit
 import Foundation
 import Testing
@@ -28,7 +29,11 @@ struct ImportCSVPictures {
         let tables = [SchemaObject(kind: .table, name: "customers", database: "public")]
         try await ViewSnapshot.write(
             name, size: size,
-            ImportCSVSheet(model: model, tables: tables, loadTarget: { _ in ImportTarget() }, onImport: {}, onClose: {})
+            ImportCSVSheet(
+                model: model, tables: tables, loadTarget: { _ in ImportTarget() }, schemas: ["audit", "public"],
+                creation: { (try? $0.statements(driver: .postgres, dialect: PostgresDialect()).joined(separator: "\n")) ?? "" },
+                onImport: {}, onClose: {}
+            )
         )
     }
 
@@ -58,6 +63,30 @@ struct ImportCSVPictures {
             try await write(model, "csv-replace")
             await choose([], in: model)
             try await write(model, "csv-no-key")
+        }
+    }
+
+    @Test func aNewTable() async throws {
+        let file = "ID,Full name,Order,Zip,Price,Active,Since\n1,An,A-1,00123,12.50,true,2026-01-31\n2,,A-2,70000,3,false,2025-12-01\n"
+        try await open(file) { model in
+            model.chooseNewTable(schemas: ["audit", "public"])
+            let table = try #require(model.newTable)
+            await table.profiling?.value
+            table.columns[0].isKey = true
+            try await write(model, "csv-new-table")
+            try await write(model, "csv-new-table-narrow", size: Self.narrow)
+            table.columns[1].isNullable = false
+            table.columns[4].chosenKind = .wholeNumber
+            table.columns[2].isIncluded = false
+            try await write(model, "csv-new-table-problems")
+        }
+        try await open(file) { model in
+            model.chooseNewTable(schemas: [])
+            await model.newTable?.profiling?.value
+            let left = SchemaObject(kind: .table, name: "customers")
+            model.run { _ in ImportOutcome(text: "Import failed at line 3: refused", kind: .failed, leftTable: left) }
+            try await until { await model.outcome != nil }
+            try await write(model, "csv-new-table-left")
         }
     }
 }

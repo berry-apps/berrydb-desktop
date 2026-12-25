@@ -27,13 +27,18 @@ public enum CSVImporter {
         /// reads a field; with nil every field is sent as text.
         public let catalogType: String?
         public let emptyFields: EmptyFieldValue
+        /// The column holds true or false, and the file has the words. Not
+        /// every server reads those.
+        public let isTruthValue: Bool
         public init(
-            csvIndex: Int, tableColumn: String, catalogType: String? = nil, emptyFields: EmptyFieldValue = .null
+            csvIndex: Int, tableColumn: String, catalogType: String? = nil, emptyFields: EmptyFieldValue = .null,
+            isTruthValue: Bool = false
         ) {
             self.csvIndex = csvIndex
             self.tableColumn = tableColumn
             self.catalogType = catalogType
             self.emptyFields = emptyFields
+            self.isTruthValue = isTruthValue
         }
 
         /// The text of the field that goes into the column, nil for NULL. A
@@ -157,6 +162,8 @@ public enum CSVImporter {
         public var mayOutliveRollback = false
         /// Nil when the rows were only added.
         public var changes: Changes?
+        /// The import failed, and the table that it made is still there.
+        public var leavesTable = false
     }
 
     /// The bytes of text one `INSERT` takes from the file, the bound of a SQL
@@ -225,6 +232,7 @@ public enum CSVImporter {
         let tuples = batch.map { record in
             let values = mapping.indices.map { index in
                 guard let value = mapping[index].text(in: record, nullMarker: nullMarker) else { return literals[index](.null) }
+                if mapping[index].isTruthValue, let truth = CSVValueKind.truth(of: value) { return dialect.boolLiteral(truth) }
                 // `import` refused the file if this is nil for any field.
                 return literals[index](types[index].imported(value) ?? .text(value))
             }
@@ -298,7 +306,7 @@ public enum CSVImporter {
         _ records: some CSVRowSource,
         into table: TableRef,
         mapping: [ColumnMapping],
-        mode: Mode = .add,
+        mode requested: Mode = .add,
         nullMarker: String? = nil,
         batchSize: Int,
         batchByteLimit: Int = CSVImporter.batchByteLimit,
@@ -308,7 +316,17 @@ public enum CSVImporter {
     ) async throws -> Result {
         defer { authorization.finish() }
         let session = session.requiring(database: table.catalog)
-        let staging = CSVImportStaging(table: table, mapping: mapping, mode: mode, session: session)
+        let staging = CSVImportStaging(table: table, mapping: mapping, mode: requested, session: session)
+        var mode = requested
+        if case .create(let design) = mode, session.dialect.transactions.ddl == .implicitCommit {
+            // No transaction can hold the table and its rows here.
+            _ = try await TransactionScope.run(
+                design.statements(driver: session.config.driver, dialect: session.dialect), on: session,
+                changesSchema: true, authorization: authorization
+            )
+            mode = .add
+        }
+        let isTableSaved = mode != requested
         let result: Swift.Result<Result, any Error>
         do {
             result = .success(try await load(
@@ -320,7 +338,14 @@ public enum CSVImporter {
             result = .failure(error)
         }
         if let staging, staging.outlivesRollback { await staging.remove(on: session, authorization: authorization) }
-        return try result.get()
+        guard isTableSaved else { return try result.get() }
+        do {
+            var loaded = try result.get()
+            loaded.leavesTable = loaded.failure != nil
+            return loaded
+        } catch {
+            throw CreatedTableStays(cause: error)
+        }
     }
 
     private static func load(
@@ -338,8 +363,12 @@ public enum CSVImporter {
     ) async throws -> Result {
         // What runs before the rows, also when a batch is replayed. A TRUNCATE
         // would commit on MySQL, and fail on a table that a key refers to.
+        var creation: [String] = []
+        if case .create(let design) = mode {
+            creation = try design.statements(driver: session.config.driver, dialect: session.dialect)
+        }
         let emptying = mode == .replace ? "DELETE FROM \(session.dialect.qualifiedName(of: table))" : nil
-        let preparation = staging?.preparation ?? emptying.map { [$0] } ?? []
+        let preparation = staging?.preparation ?? emptying.map { [$0] } ?? creation
 
         @Sendable func insertSQL(_ batch: [CSVParser.Record]) -> String {
             Self.insertSQL(

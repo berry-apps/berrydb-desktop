@@ -280,7 +280,7 @@ struct WriteFailureMessageTests {
         #expect(try text(.init(line: 7, message: "refused")).hasSuffix("before are unchanged."))
         #expect(try text(.init(line: nil, message: "closed", cause: .unanswered)) == """
             Import failed: closed
-            No answer came while the import was being saved, so the table holds either all of its changes or none. Check before you import the file again.
+            No answer came while the import was being saved, so either all of it was saved or nothing. Check before you import the file again.
             """)
         let vietnamese = try vietnamese()
         for error: any Error in [

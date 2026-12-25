@@ -14,12 +14,14 @@ extension CSVImporter {
         case skip(key: [String])
         /// Deletes every row and adds those of the file.
         case replace
+        /// Makes the table first.
+        case create(TableDesign)
 
         /// The columns whose values tell which rows belong together.
         public var key: [String]? {
             switch self {
             case .update(let key), .skip(let key): key
-            case .add, .replace: nil
+            case .add, .replace, .create: nil
             }
         }
     }
@@ -47,6 +49,14 @@ extension CSVImporter {
         public let column: String
 
         public var errorDescription: String? { "Line \(line): the key column \"\(column)\" has no value." }
+    }
+
+    /// The import ended early after the server had saved the new table, which
+    /// is still there.
+    public struct CreatedTableStays: LocalizedError {
+        public let cause: any Error
+
+        public var errorDescription: String? { cause.localizedDescription }
     }
 
     /// The table or the engine keeps rows that a rollback should take out, or

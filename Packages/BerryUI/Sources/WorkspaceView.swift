@@ -846,7 +846,7 @@ public struct WorkspaceView: View {
             // SQL, Mongo, AND Qdrant sessions alike.
             hasAnySession: viewModel.session != nil || viewModel.dataSourceSession != nil,
             hasIntelligence: license.hasFeature(LicenseFeature.intelligence),
-            canImport: !viewModel.importableTables().isEmpty,
+            canImport: viewModel.canImportCSV,
             processListSupported: viewModel.processListSupported,
             userManagementSupported: viewModel.userManagementSupported,
             focusedTabIsEditor: viewModel.focusedTabIsEditor,
@@ -2302,7 +2302,7 @@ public struct WorkspaceView: View {
             headerButton(L("New Collection…"), "folder.badge.plus",
                          enabled: viewModel.dataSourceSession != nil) { showNewCollectionSheet = true }
             headerButton(L("Import CSV…"), "square.and.arrow.down",
-                         enabled: !viewModel.importableTables().isEmpty,
+                         enabled: viewModel.canImportCSV,
                          isActive: isToolActive(.importCSV)) { viewModel.openTool(.importCSV) }
  // Backup manager (feature/04) opens as a tab: a list of
             // this connection's backups with New Backup / Restore. SQL → .sql dump;
@@ -2766,7 +2766,10 @@ public struct WorkspaceView: View {
                     model: model,
                     tables: viewModel.importableTables(),
                     loadTarget: { await viewModel.importTarget(of: $0) },
+                    schemas: viewModel.availableSchemas,
+                    creation: viewModel.canCreateTables ? { viewModel.creationText(of: $0) } : nil,
                     onImport: { viewModel.startCSVImport() },
+                    onRemove: { viewModel.dropObjects([$0]) },
                     onClose: close
                 )
                 .openTransactionBanner(viewModel.transaction, session: viewModel.session)

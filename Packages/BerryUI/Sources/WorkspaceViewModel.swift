@@ -2962,6 +2962,16 @@ public final class WorkspaceViewModel {
         objects.filter { $0.kind == .table }
     }
 
+    var canCreateTables: Bool { session?.config.driver.schemaChangeEmitter != nil }
+    var canImportCSV: Bool { canCreateTables || !importableTables().isEmpty }
+
+    /// The statements that make a table, as they will run.
+    func creationText(of design: TableDesign) -> String {
+        guard let session, design.isValid else { return "" }
+        let statements = try? design.statements(driver: session.config.driver, dialect: session.dialect)
+        return (statements ?? []).joined(separator: ";\n")
+    }
+
     public func columns(of object: SchemaObject) async -> [String] {
         await columnDetails(of: object).map(\.name)
     }
@@ -3038,8 +3048,15 @@ public final class WorkspaceViewModel {
 
     /// Runs the import of the Import CSV tab as it is set up.
     func startCSVImport(presenter: (any WritePrompter)? = QueryService.writePrompter) {
-        guard let model = csvImport, let rows = model.rows, let url = model.url, let table = model.table else { return }
-        let mapping = model.mapping, mode = model.mode, nullMarker = model.nullMarker, batchSize = model.batchSize
+        guard let model = csvImport, let rows = model.rows, let url = model.url else { return }
+        var chosen = (mode: model.mode, table: model.table)
+        if case .create(var design) = chosen.mode {
+            design.catalog = listedDatabase
+            chosen.mode = .create(design)
+            chosen.table = SchemaObject(kind: .table, name: design.name, database: design.database, catalog: design.catalog)
+        }
+        guard let table = chosen.table else { return }
+        let mapping = model.mapping, mode = chosen.mode, nullMarker = model.nullMarker, batchSize = model.batchSize
         model.run { [self] onProgress in
             await runImport(
                 records: rows, from: CSVImporter.SourceFile(url: url), into: table, mapping: mapping, mode: mode,
@@ -3097,23 +3114,62 @@ public final class WorkspaceViewModel {
                case .table(let state)? = tabs.first(where: { $0.id == WorkspaceTab.tableID(of: object) }) {
                 state.readOnceNothingIsStaged(session: session)
             }
+            var leftTable: SchemaObject?
+            if case .create = mode {
+                let made = await showNewTable(table, opens: result.failure == nil)
+                if result.leavesTable { leftTable = made ?? object }
+            }
             let kind: ImportOutcome.Kind = switch result.failure?.cause {
             case nil: .done
             case .stopped: .cancelled
             case .failed, .failedPartway, .unanswered: .failed
             }
-            return ImportOutcome(text: Self.importMessage(for: result, mode: mode), kind: kind)
+            return ImportOutcome(text: Self.importMessage(for: result, mode: mode), kind: kind, leftTable: leftTable)
         } catch {
             log(.failure(error))
-            // A connection that is lost may have saved the import before.
-            let isUnchanged = mode != .add && !error.isLostConnection
-            let addition = isUnchanged ? "\n" + L("The rows that were in the table before are unchanged.") : ""
+            var error = error, leftTable: SchemaObject?, addition = ""
+            if let stays = error as? CSVImporter.CreatedTableStays {
+                error = stays.cause
+                leftTable = await showNewTable(table, opens: false) ?? object
+                addition = "\n" + Self.createdTableStays(berryModuleBundle)
+            } else if !error.isLostConnection, let unchanged = Self.whatIsUnchanged(by: mode, berryModuleBundle) {
+                // A connection that is lost may have saved the import before.
+                addition = "\n" + unchanged
+            }
             return switch error {
             case DriverError.cancelled, is CancellationError:
-                ImportOutcome(text: L("Import cancelled. Nothing was imported.") + addition, kind: .cancelled)
+                ImportOutcome(text: L("Import cancelled. Nothing was imported.") + addition, kind: .cancelled, leftTable: leftTable)
             default:
-                ImportOutcome(text: writeFailureMessage(error) + addition, kind: .failed)
+                ImportOutcome(text: writeFailureMessage(error) + addition, kind: .failed, leftTable: leftTable)
             }
+        }
+    }
+
+    /// Reads the objects again after an import made `table`, and shows its
+    /// rows if it `opens`. Nil when it is not among them.
+    private func showNewTable(_ table: TableRef, opens: Bool) async -> SchemaObject? {
+        try? await refreshObjects(harvestReason: .ownDDL)
+        let object = objects.first { object in
+            object.kind == .table && object.name.caseInsensitiveCompare(table.name) == .orderedSame
+                && (table.database == nil || object.database == table.database)
+        }
+        if opens, let object { selectObject(id: object.id) }
+        return object
+    }
+
+    private nonisolated static func createdTableStays(_ bundle: Bundle) -> String {
+        String(
+            localized: "The new table was created and is still there, since this server saves a CREATE TABLE at once. Remove it before you import the file again.",
+            bundle: bundle
+        )
+    }
+
+    /// Nil for an import that only adds rows, which says so itself.
+    private nonisolated static func whatIsUnchanged(by mode: CSVImporter.Mode, _ bundle: Bundle) -> String? {
+        switch mode {
+        case .add: nil
+        case .create: String(localized: "The table was not created.", bundle: bundle)
+        case .update, .skip, .replace: String(localized: "The rows that were in the table before are unchanged.", bundle: bundle)
         }
     }
 
@@ -3156,6 +3212,8 @@ public final class WorkspaceViewModel {
             } else {
                 result = "rows imported: \(insertedRows)"
             }
+        case .failure(is CSVImporter.CreatedTableStays):
+            result = "ended early, rows imported: 0, the table stays"
         case .failure(DriverError.cancelled), .failure(is CancellationError):
             result = "cancelled, rows imported: 0"
         case .failure(DriverError.connectionLost), .failure(DriverError.connectionFailed), .failure(DriverError.notConnected):
@@ -3172,6 +3230,7 @@ public final class WorkspaceViewModel {
         case .update(let key): ", updating by \(key.joined(separator: ", "))"
         case .skip(let key): ", skipping by \(key.joined(separator: ", "))"
         case .replace: ", replacing its rows"
+        case .create: ", creating it"
         }
         return "CSV import of \(rowCount) rows from \"\(file.name)\" into \"\(name)\"\(way): \(result)"
             + (isUncommitted && hasChanges ? " (not committed yet)" : "")
@@ -3212,12 +3271,10 @@ public final class WorkspaceViewModel {
         switch (failure.cause, failure.line, failure.lastLine) {
         case (.failed, _, _), (.stopped, nil, _):
             if result.insertedRows == 0 { lines.append(String(localized: "Nothing was imported.", bundle: bundle)) }
-            if mode != .add {
-                lines.append(String(localized: "The rows that were in the table before are unchanged.", bundle: bundle))
-            }
-        case _ where mode != .add:
+            if !result.leavesTable, let unchanged = whatIsUnchanged(by: mode, bundle) { lines.append(unchanged) }
+        case _ where mode != .add && !result.leavesTable:
             lines.append(String(
-                localized: "No answer came while the import was being saved, so the table holds either all of its changes or none. Check before you import the file again.",
+                localized: "No answer came while the import was being saved, so either all of it was saved or nothing. Check before you import the file again.",
                 bundle: bundle
             ))
         case (.failedPartway(let maximum), let first?, let last?):
@@ -3236,6 +3293,7 @@ public final class WorkspaceViewModel {
                 bundle: bundle
             ))
         }
+        if result.leavesTable { lines.append(createdTableStays(bundle)) }
         if failure.kind == .endedOpenTransaction {
             lines.append(String(
                 localized: "The transaction that was open has ended, so its changes in tables that support transactions were undone.",
@@ -3602,7 +3660,7 @@ public final class WorkspaceViewModel {
         if !tabs.contains(where: { $0.id == tabID }) {
             if kind == .timeline { timelineObject = nil }
             if kind == .newTable { newTableDraft = TableDesignDraft(startOfNewTable, createsTable: true) }
-            if kind == .importCSV { csvImport = ImportCSVModel(driver: session?.config.driver) }
+            if kind == .importCSV { csvImport = ImportCSVModel(driver: session?.config.driver, objects: { [weak self] in self?.objects ?? [] }) }
             if kind == .processes { processes = makeProcessList() }
             tabs.append(.tool(kind))
         }

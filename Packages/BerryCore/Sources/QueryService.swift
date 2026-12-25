@@ -196,6 +196,9 @@ public enum QueryService {
         of mode: CSVImporter.Mode, rowCount: Int, _ table: TableRef, named name: String, on session: Session,
         policy: ProtectionPolicy
     ) async throws -> RowImportEstimate {
+        if case .create = mode {
+            return RowImportEstimate(table: name, rowCount: rowCount, tableContents: .empty, mode: mode)
+        }
         guard mode == .replace else {
             let contents = policy.isProduction ? try await contents(of: table, on: session) : .unknown
             return RowImportEstimate(table: name, rowCount: rowCount, tableContents: contents, mode: mode)

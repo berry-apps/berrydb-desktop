@@ -33,6 +33,7 @@ enum WriteEstimateText {
         case .rowImport(let rows)?:
             lines.append(String(localized: "\(rows.rowCount) row(s) into table “\(rows.table)”", bundle: bundle))
             if let mode = text(of: rows.mode, bundle: bundle) { lines.append(mode) }
+            if case .create = rows.mode { break }
             if let removal = rows.removal, rows.tableContents != .empty {
                 lines += text(of: removal, bundle: bundle)
             } else {
@@ -60,6 +61,11 @@ enum WriteEstimateText {
         case .skip(let key):
             String(
                 localized: "Skip by key (\(key.joined(separator: ", "))): rows whose key is in the table are left out, the others are added.",
+                bundle: bundle
+            )
+        case .create(let design):
+            String(
+                localized: "The table does not exist yet. It is created with \(design.columns.count) column(s), then the rows are added.",
                 bundle: bundle
             )
         case .replace:

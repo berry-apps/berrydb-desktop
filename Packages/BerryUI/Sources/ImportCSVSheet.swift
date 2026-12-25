@@ -10,7 +10,13 @@ struct ImportCSVSheet: View {
     @Bindable var model: ImportCSVModel
     let tables: [SchemaObject]
     let loadTarget: (SchemaObject) async -> ImportTarget
+    /// The schemas that a new table can go into.
+    var schemas: [String] = []
+    /// The statement of a new table, nil on an engine where none can be made.
+    var creation: ((TableDesign) -> String)?
     let onImport: () -> Void
+    /// Removes a table that a failed import left behind.
+    var onRemove: (SchemaObject) -> Void = { _ in }
     /// Close this tool tab.
     let onClose: () -> Void
 
@@ -40,6 +46,10 @@ struct ImportCSVSheet: View {
             footer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task {
+            // There is nothing else to choose.
+            if tables.isEmpty, creation != nil, model.newTable == nil { model.chooseNewTable(schemas: schemas) }
+        }
         // What the file sets there must not stay hidden.
         .onChange(of: model.nullMarker.isEmpty, initial: true) { if !model.nullMarker.isEmpty { showsMoreOptions = true } }
     }
@@ -88,15 +98,23 @@ struct ImportCSVSheet: View {
             }
 
             Picker(L("Target table"), selection: Binding(
-                get: { model.table?.id },
-                set: { id in Task { await model.choose(tables.first { $0.id == id }, target: loadTarget) } }
+                get: { model.newTable == nil ? model.table?.id : Self.newTable },
+                set: { id in
+                    if id == Self.newTable { return model.chooseNewTable(schemas: schemas) }
+                    Task { await model.choose(tables.first { $0.id == id }, target: loadTarget) }
+                }
             )) {
                 Text(L("Select…")).tag(String?.none)
+                if creation != nil {
+                    Text(L("New table")).tag(Optional(Self.newTable))
+                    Divider()
+                }
                 ForEach(tables) { table in
                     Text(table.name).tag(Optional(table.id))
                 }
             }
 
+            if let table = model.newTable { newTableOptions(table) }
             if !model.ways.isEmpty { wayPicker }
 
             DisclosureGroup(L("More options"), isExpanded: $showsMoreOptions) {
@@ -124,6 +142,30 @@ struct ImportCSVSheet: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// No object has an empty identifier.
+    private static let newTable = ""
+
+    @ViewBuilder
+    private func newTableOptions(_ table: ImportCSVNewTable) -> some View {
+        @Bindable var table = table
+        TextField(L("Table name"), text: $table.name)
+        if schemas.count > 1 {
+            Picker(L("Schema"), selection: $table.schema) {
+                ForEach(schemas, id: \.self) { Text($0).tag(Optional($0)) }
+            }
+        }
+        if model.file != nil, table.failure == nil {
+            if table.profiles.isEmpty {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(L("Reading every row to find the types…")).font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                caption(L("The types fit every value: all \(model.rows?.count ?? 0) rows were read. Numbers that start with 0 stay text."))
+            }
+        }
     }
 
     @ViewBuilder
@@ -190,10 +232,14 @@ struct ImportCSVSheet: View {
     private var mappingColumn: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(L("Column mapping")).font(.subheadline).fontWeight(.semibold)
-            if model.table == nil || model.file == nil {
+            if (model.table == nil && model.newTable == nil) || model.file == nil {
                 Text(L("Choose a file and a target table to map their columns")).font(.caption).foregroundStyle(.secondary)
             } else if model.isLoadingColumns {
                 ProgressView().controlSize(.small)
+            } else if let table = model.newTable {
+                ScrollView([.horizontal, .vertical]) { ImportCSVNewTableColumns(model: model, table: table) }
+                    .frame(maxHeight: 260)
+                if let creation { ImportCSVNewTableStatement(sql: creation(table.design)) }
             } else if model.tableColumns.isEmpty {
                 Text(L("The columns of the table could not be read. Choose the table again.")).font(.caption)
             } else {
@@ -210,8 +256,7 @@ struct ImportCSVSheet: View {
                         ForEach(model.targets.indices, id: \.self) { index in
                             ColumnRow(
                                 model: model, index: index, name: names[index], tableColumns: tableColumns,
-                                target: model.targets[index], emptyFields: model.emptyFieldValue(for: index),
-                                emptyFieldChoices: model.emptyFieldChoices(for: index)
+                                target: model.targets[index]
                             )
                         }
                     }
@@ -299,6 +344,7 @@ struct ImportCSVSheet: View {
                     }
                 }
                 .font(.callout)
+                if let table = result.leftTable { Button(L("Remove Table…")) { onRemove(table) } }
             }
             Spacer()
             if model.isRunning {
@@ -336,8 +382,6 @@ private struct ColumnRow: View {
     let name: String
     let tableColumns: [String]
     let target: String?
-    let emptyFields: CSVImporter.EmptyFieldValue
-    let emptyFieldChoices: [CSVImporter.EmptyFieldValue]
 
     var body: some View {
         GridRow {
@@ -350,11 +394,26 @@ private struct ColumnRow: View {
                 ForEach(tableColumns, id: \.self) { Text($0).tag(Optional($0)) }
             }
             .frame(width: 170, alignment: .leading)
+            ImportCSVEmptyFields(model: model, index: index)
+        }
+        .labelsHidden()
+    }
+}
+
+/// What the empty fields of a column are stored as, nothing for one without.
+struct ImportCSVEmptyFields: View {
+    let model: ImportCSVModel
+    let index: Int
+
+    var body: some View {
+        // A menu can ask once more after a file with fewer columns was read.
+        let emptyFieldChoices = model.targets.indices.contains(index) ? model.emptyFieldChoices(for: index) : []
+        Group {
             if emptyFieldChoices == [.null] {
                 Text(Self.label(of: .null)).foregroundStyle(.secondary)
             } else if !emptyFieldChoices.isEmpty {
                 Picker(L("Empty fields"), selection: Binding(
-                    get: { emptyFields }, set: { model.choose(emptyFields: $0, for: index) }
+                    get: { model.emptyFieldValue(for: index) }, set: { model.choose(emptyFields: $0, for: index) }
                 )) {
                     ForEach(emptyFieldChoices, id: \.self) { Text(Self.label(of: $0)).tag($0) }
                 }
