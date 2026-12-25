@@ -312,6 +312,43 @@ private struct ActivityScene {
 
     // MARK: Blocking
 
+    /// A session of the limited login itself waits for one it may not see.
+    /// `hold` runs on the administrator's session and `wait` on the login's.
+    func aBlockerTheLoginMayNotSeeIsHidden(
+        of login: String, allow: [String], hold: [String], wait: String, release: String
+    ) async throws {
+        let waiter = try await Self.connect(config.withLogin(login, password: Self.password))
+        var failure: (any Error)?
+        do {
+            try await withClients(1) { clients in
+                for statement in allow { try await Self.execute(statement, on: clients[0]) }
+                for statement in hold { try await Self.execute(statement, on: clients[0]) }
+                let (holder, waiting) = (try id(of: clients[0]), try id(of: waiter))
+                let blocked = Task { try await Self.execute(wait, on: waiter) }
+                let (shown, _) = try await listing(waiting) { $0.waitsForLock }
+                #expect(shown.access.missingViewPrivilege != nil)
+                let waits = try #require(shown.lockWaits).of([waiting])
+                let own = shown.sessions.filter { [holder, waiting].contains($0.id) }
+                let tree = BlockingTree(sessions: own, waits: waits, access: shown.access)
+                #expect(tree.blockedCount == 1)
+                let top = try #require(tree.rows.first)
+                if waits.omitsTableLocks {
+                    #expect(top.subject == .hidden)
+                } else if shown.access.leavesOutSessions {
+                    #expect(top.subject == .concealed(holder))
+                } else {
+                    #expect(top.subject == .session(holder))
+                    let listed = own.first { $0.id == holder }
+                    #expect(listed?.state == .unknown && listed?.rawState == "")
+                }
+                try await Self.execute(release, on: clients[0])
+                try await blocked.value
+            }
+        } catch { failure = error }
+        await waiter.close()
+        if let failure { throw failure }
+    }
+
     /// The tree of these sessions and what they wait for.
     func blocking(in listing: ServerActivityListing, among ids: [ServerSessionID]) throws -> (tree: BlockingTree, waits: LockWaits) {
         let own = Set(ids)
@@ -458,6 +495,18 @@ struct ActivityPostgresTests {
     }
 
     @Test(arguments: TestServer.postgresFamily)
+    func aBlockerTheLoginMayNotSeeIsHidden(server: TestServer) async throws {
+        let login = "berry_low_\(UUID().uuidString.prefix(8).lowercased())"
+        try await ActivityScene.run(server, .postgres, as: login) { scene in
+            try await scene.aBlockerTheLoginMayNotSeeIsHidden(
+                of: login, allow: ["GRANT USAGE ON SCHEMA \(scene.name) TO \(login)", "GRANT SELECT, UPDATE ON \(scene.table) TO \(login)"],
+                hold: ["BEGIN", "UPDATE \(scene.table) SET v = 1 WHERE id = 1"],
+                wait: "UPDATE \(scene.table) SET v = 2 WHERE id = 1", release: "ROLLBACK"
+            )
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
     func aChainOfWaitersIsReadAsATree(server: TestServer) async throws {
         try await ActivityScene.run(server, .postgres) { try await $0.chainIsReadAsATree() }
     }
@@ -522,6 +571,18 @@ struct ActivityMySQLTests {
                 update: "UPDATE big SET v = v + 1, p = REPEAT('y', 300)"
             )
             #expect(states.contains { $0.state == .undoing }, "\(states.map(\.rawState))")
+        }
+    }
+
+    /// A wait for a table shows in the login's own session. One for a row
+    /// does not without PROCESS: the session reads as running.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aBlockerTheLoginMayNotSeeIsHidden(server: TestServer) async throws {
+        let login = "berry_low_\(UUID().uuidString.prefix(8).lowercased())"
+        try await ActivityScene.run(server, .mysql, as: login) { scene in
+            try await scene.aBlockerTheLoginMayNotSeeIsHidden(
+                of: login, allow: [], hold: ["LOCK TABLES t WRITE"], wait: "SELECT * FROM t", release: "UNLOCK TABLES"
+            )
         }
     }
 

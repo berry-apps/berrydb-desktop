@@ -2197,7 +2197,9 @@
 "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause." = "Server này không cho biết phiên nào giữ bảng mà phiên khác đang chờ thay đổi hoặc đọc, nên các lượt chờ đó hiện không kèm nguyên nhân.";
 "No session is blocked" = "Không phiên nào bị chặn";
 "No other session is listed" = "Không có phiên nào khác trong danh sách";
-"None of the listed sessions is blocked" = "Không phiên nào trong danh sách bị chặn";
+"Blocked sessions may be hidden" = "Có thể có phiên bị chặn mà không thấy được";
+"Without %@ the server hides sessions that wait for a lock, and who blocks them." = "Khi thiếu quyền %@, server ẩn các phiên đang chờ khóa và phiên chặn chúng.";
+"Your login may not see who this session belongs to or what it does." = "Tài khoản không có quyền xem phiên này của ai và đang làm gì.";
 "None of the listed sessions needs attention" = "Không phiên nào trong danh sách cần chú ý";
 "The server leaves out sessions or what they do, so this is not the whole picture." = "Server không cho thấy một số phiên hoặc việc các phiên đó làm, nên danh sách này chưa đầy đủ.";
 "The server named no blocker" = "Server không nêu phiên nào đang chặn";

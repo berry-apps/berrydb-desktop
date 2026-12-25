@@ -516,13 +516,18 @@ struct ProcessListStateTests {
 
         for access in [ActivityAccess(missingViewPrivilege: "PROCESS"), ActivityAccess(listFailure: "Unknown column")] {
             let blocked = ProcessListText.nobodyBlocked(access: access, waiting: 0, cleared: Date())
-            #expect(blocked.title == L("None of the listed sessions is blocked") && blocked.symbol == "eye.slash")
+            #expect(blocked.title == L("Blocked sessions may be hidden") && blocked.symbol == "eye.slash")
             let attention = ProcessListText.nothingNeedsAttention(access: access)
             #expect(attention.title == L("None of the listed sessions needs attention") && attention.symbol == "eye.slash")
-            #expect(blocked.description == attention.description && !blocked.description.isEmpty)
+            #expect(!attention.description.isEmpty)
+            if let privilege = access.missingViewPrivilege {
+                #expect(blocked.description == L("Without \(privilege) the server hides sessions that wait for a lock, and who blocks them."))
+            } else {
+                #expect(blocked.description == attention.description)
+            }
             // Nor that nobody else is connected.
             let alone = ProcessListText.noOtherSessions(access: access)
-            #expect(alone.title == L("No other session is listed") && alone.description == blocked.description)
+            #expect(alone.title == L("No other session is listed") && alone.description == attention.description)
         }
         #expect(ProcessListText.noOtherSessions(access: whole).title == L("No other sessions"))
 
@@ -731,7 +736,9 @@ struct ProcessListStateTests {
             "The server did not say who blocks whom. Reload to ask again.",
             "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause.",
             "No session is blocked",
-            "None of the listed sessions is blocked",
+            "Blocked sessions may be hidden",
+            "Without %@ the server hides sessions that wait for a lock, and who blocks them.",
+            "Your login may not see who this session belongs to or what it does.",
             "No other session is listed",
             "None of the listed sessions needs attention",
             "The server leaves out sessions or what they do, so this is not the whole picture.",
