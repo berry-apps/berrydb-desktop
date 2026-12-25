@@ -461,6 +461,7 @@ public enum CSVImporter {
             )
         }
         if let refusal = failed.error as? Refusal { return Result(insertedRows: 0, failure: refusal.failure) }
+        if failed.error is ModeNeedsTransactions { throw failed.error }
         if undoesRows == nil, firstLine != nil { return unconfirmed(failed.error) }
         let failure = Failure(failed, on: session, undoesRows: undoesRows != false)
         guard outcome.isAtomic, undoesRows != false else { return Result(insertedRows: inserted, failure: failure) }

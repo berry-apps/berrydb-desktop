@@ -157,11 +157,11 @@ private struct ImportModeCheck {
 
     /// The temporary table neither commits the user's transaction nor stays.
     func anOpenTransactionCanUndoTheImport() async throws {
-        try await GridFilterCheck.run(#require(session.dialect.transactions.begin), on: session)
-        #expect(SessionStateTracker.shared.state(for: session.id).hasOpenTransaction)
+        let transaction = await TransactionController(session: session)
+        #expect(await transaction.begin(session: session))
         expect(try await importing(["2 b new2", "3 c new3"], .update(key: ["id"])), added: 1, updated: 1)
         #expect(try await stored().count == 3)
-        try await GridFilterCheck.run("ROLLBACK", on: session)
+        #expect(await transaction.rollback(session: session))
         #expect(try await stored() == Self.before)
     }
 

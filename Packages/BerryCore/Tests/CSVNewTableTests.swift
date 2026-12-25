@@ -217,9 +217,14 @@ private enum NewTableCheck {
             #expect(stored.map { $0[2].flatMap(Double.init) } == [12.5, -3.125])
             #expect(stored.map { $0[3].flatMap(Double.init) } == [0.25, 1.5])
             #expect(stored.map { ["1", "true", "t"].contains($0[4]?.lowercased() ?? "") } == [true, false])
-            #expect(stored.map { $0[5]?.prefix(10) } == ["2026-01-31", "2024-02-29"])
-            #expect(stored.map { $0[6]?.contains(":05:00") } == [true, false])
-            #expect(stored.map { $0[7]?.contains("08:05:0") } == [true, true])
+            // As the server writes them: not every driver reads these types.
+            let moments = try await texts(
+                "SELECT CAST(day AS CHAR(40)), CAST(at AS CHAR(40)), CAST(moment AS CHAR(40)) FROM \(name) ORDER BY id", session
+            )
+            #expect(moments.map { $0[0]?.prefix(10) } == ["2026-01-31", "2024-02-29"])
+            #expect(moments.map { $0[1]?.prefix(8) } == ["08:05:00", "23:59:59"])
+            #expect(moments.map { $0[2]?.contains("08:05:00") } == [true, false])
+            #expect(moments.map { $0[2]?.contains("08:05:01") } == [false, true])
             #expect(stored.map { $0[8] } == ["Ấn, 👍", nil])
 
             // The table is there now, and it is not replaced.

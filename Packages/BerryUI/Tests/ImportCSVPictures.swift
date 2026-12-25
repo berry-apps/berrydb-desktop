@@ -81,7 +81,7 @@ struct ImportCSVPictures {
             try await write(model, "csv-new-table-problems")
         }
         try await open(file) { model in
-            model.chooseNewTable(schemas: [])
+            model.chooseNewTable(schemas: ["audit", "public"])
             await model.newTable?.profiling?.value
             let left = SchemaObject(kind: .table, name: "customers")
             model.run { _ in ImportOutcome(text: "Import failed at line 3: refused", kind: .failed, leftTable: left) }

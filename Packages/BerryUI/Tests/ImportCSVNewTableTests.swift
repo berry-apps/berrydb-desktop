@@ -79,7 +79,7 @@ struct ImportCSVNewTableTests {
 
     /// Each choice is checked against every value before anything is created.
     @Test func aChoiceThatLosesAValueNamesIt() async throws {
-        try await open("a,b\n1,x\n2,\nn/a,y\n") { model, table in
+        try await open("a,b\n1,5\n2,\nn/a,6\n") { model, table in
             table.columns[0].chosenKind = .wholeNumber
             #expect(blocking(model)
                 == ["Line 4: “n/a” in the column “a” does not fit the type bigint. Choose another type, such as text."])
@@ -87,8 +87,8 @@ struct ImportCSVNewTableTests {
             table.columns[0].chosenKind = nil
             table.columns[1].isKey = true
             #expect(blocking(model) == ["Line 3 has no value for the column “b”, which does not take NULL."])
-            // Stored as an empty text, it is a value.
-            model.choose(emptyFields: .text, for: 1)
+            // A text can be empty and still be a value.
+            table.columns[1].chosenKind = .text
             #expect(blocking(model).isEmpty)
         }
         try await open("a\n\(String(repeating: "x", count: 500))\n", on: .sqlserver) { model, table in
@@ -242,7 +242,7 @@ struct ImportCSVNewTableTests {
         for key in [
             "New table",
             "Reading every row to find the types…",
-            "The types fit every value: all %lld rows were read. Numbers that start with 0 stay text.",
+            "The suggested types fit every value: all %lld rows were read. Numbers that start with 0 stay text.",
             "The column takes NULL",
             "Whole number",
             "Decimal number",

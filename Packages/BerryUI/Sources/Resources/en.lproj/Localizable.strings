@@ -436,7 +436,7 @@
 "Import mode" = "Import mode";
 "New table" = "New table";
 "Reading every row to find the types…" = "Reading every row to find the types…";
-"The types fit every value: all %lld rows were read. Numbers that start with 0 stay text." = "The types fit every value: all %lld rows were read. Numbers that start with 0 stay text.";
+"The suggested types fit every value: all %lld rows were read. Numbers that start with 0 stay text." = "The suggested types fit every value: all %lld rows were read. Numbers that start with 0 stay text.";
 "The column takes NULL" = "The column takes NULL";
 "Whole number" = "Whole number";
 "Decimal number" = "Decimal number";

@@ -436,7 +436,7 @@
 "Import mode" = "Cách nhập";
 "New table" = "Bảng mới";
 "Reading every row to find the types…" = "Đang đọc mọi dòng để tìm kiểu…";
-"The types fit every value: all %lld rows were read. Numbers that start with 0 stay text." = "Kiểu của cột khớp với mọi giá trị: đã đọc hết %lld dòng. Số bắt đầu bằng 0 được giữ là chữ.";
+"The suggested types fit every value: all %lld rows were read. Numbers that start with 0 stay text." = "Kiểu được gợi ý khớp với mọi giá trị: đã đọc hết %lld dòng. Số bắt đầu bằng 0 được giữ là chữ.";
 "The column takes NULL" = "Cột nhận NULL";
 "Whole number" = "Số nguyên";
 "Decimal number" = "Số thập phân";

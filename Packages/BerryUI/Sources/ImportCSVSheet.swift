@@ -38,7 +38,7 @@ struct ImportCSVSheet: View {
                 Divider()
                 mappingColumn
             }
-            .scrollsSideways(under: 560)
+            .scrollsSideways(under: 680)
             // The result is about the file and the table it was started with.
             .disabled(model.isRunning)
             Divider()
@@ -163,7 +163,7 @@ struct ImportCSVSheet: View {
                     Text(L("Reading every row to find the types…")).font(.caption).foregroundStyle(.secondary)
                 }
             } else {
-                caption(L("The types fit every value: all \(model.rows?.count ?? 0) rows were read. Numbers that start with 0 stay text."))
+                caption(L("The suggested types fit every value: all \(model.rows?.count ?? 0) rows were read. Numbers that start with 0 stay text."))
             }
         }
     }
