@@ -36,6 +36,8 @@ final class FindBar: NSView, NSTextFieldDelegate {
 
     init() {
         super.init(frame: .zero)
+        // Without it the background is drawn over the text below the bar.
+        clipsToBounds = true
         disclosure.bezelStyle = .disclosure
         disclosure.setButtonType(.pushOnPushOff)
         for (field, name) in [(field as NSTextField, L("Find")), (replaceField, L("Replace with"))] {

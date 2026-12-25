@@ -247,12 +247,38 @@ struct EditorFindTests {
 
     /// Run sends a selection in place of the whole text, and the undo of a
     /// text view selects what it puts back: a statement without its WHERE.
+    @Test func theTextBelowTheBarIsStillDrawn() async throws {
+        let host = EditorHost("SELECT id FROM orders;\nSELECT id FROM items;")
+        let finder = try await finder(host, "items")
+        let editor = host.editor, bitmap = try #require(editor.bitmapImageRepForCachingDisplay(in: editor.bounds))
+        editor.cacheDisplay(in: editor.bounds, to: bitmap)
+        let scale = CGFloat(bitmap.pixelsHigh) / editor.bounds.height
+        // The first line, which has neither the caret nor a match.
+        let line = try #require(editor.visibleLines().first)
+        let top = finder.bar.frame.maxY + line.minY
+        var colors: Set<[Int]> = []
+        for y in Int(top * scale)..<Int((top + line.height) * scale) {
+            for x in 0..<bitmap.pixelsWide {
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                colors.insert([color.redComponent, color.greenComponent, color.blueComponent].map { Int($0 * 255) })
+            }
+        }
+        #expect(finder.bar.frame.height > 0 && colors.count > 1)
+    }
+
     @Test func runSendsTheWholeTextAfterReplacingAndItsUndo() async throws {
         let script = "DELETE FROM orders WHERE id = 7;\nDELETE FROM items WHERE order_id = 7;"
         let host = EditorHost(script)
         host.select(0, 18)
         #expect(try host.run() == NSRange(location: 0, length: 18))
         let finder = try await finder(host, "DELETE FROM")
+        // A match is shown with a caret before it, not selected.
+        #expect(try host.run() == nil)
+        for step in [EditorCommand.next, .previous] {
+            host.editor.perform(step)
+            #expect(try host.run() == nil)
+        }
+        #expect(host.textView.selectedRange().location == 0)
         try type("SELECT * FROM", into: finder.bar.replaceField)
         // One match first, then all that are left.
         for button in [finder.bar.replaceOne, finder.bar.replaceEvery] {

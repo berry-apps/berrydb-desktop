@@ -229,16 +229,18 @@ enum EditorColors {
         appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) ?? .aqua
     }
 
-    /// A color for text, from hexadecimal numbers. Increased contrast takes
-    /// it further from the background.
+    /// A color for text, from hexadecimal numbers.
     static func text(light: Int, dark: Int) -> NSColor {
-        NSColor(name: nil) { appearance in
-            switch look(appearance) {
-            case .darkAqua: NSColor(rgb: dark)
-            case .accessibilityHighContrastAqua: NSColor(rgb: light).blended(withFraction: 0.4, of: .black) ?? .labelColor
-            case .accessibilityHighContrastDarkAqua: NSColor(rgb: dark).blended(withFraction: 0.4, of: .white) ?? .labelColor
-            default: NSColor(rgb: light)
-            }
+        NSColor(name: nil) { text(light: light, dark: dark, in: look($0)) }
+    }
+
+    /// Increased contrast takes the color further from the background.
+    static func text(light: Int, dark: Int, in look: NSAppearance.Name) -> NSColor {
+        switch look {
+        case .darkAqua: NSColor(rgb: dark)
+        case .accessibilityHighContrastAqua: NSColor(rgb: light).blended(withFraction: 0.4, of: .black) ?? .labelColor
+        case .accessibilityHighContrastDarkAqua: NSColor(rgb: dark).blended(withFraction: 0.4, of: .white) ?? .labelColor
+        default: NSColor(rgb: light)
         }
     }
 

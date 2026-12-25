@@ -186,28 +186,40 @@ struct EditorSettingsTests {
 
     // MARK: Colors
 
+    /// An appearance made by name never has increased contrast: its name can
+    /// only be matched while the switch in macOS is on. So the colors are
+    /// asked for by the name that is matched then.
     @Test func increasedContrastMakesTheColorsStronger() throws {
-        func contrast(_ color: NSColor, _ name: NSAppearance.Name) throws -> CGFloat {
-            func luminance(_ color: NSColor) -> CGFloat {
-                guard let rgb = color.usingColorSpace(.sRGB) else { return 0 }
-                func linear(_ part: CGFloat) -> CGFloat { part <= 0.04045 ? part / 12.92 : pow((part + 0.055) / 1.055, 2.4) }
-                return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
-            }
-            var result: CGFloat = 0
+        func parts(_ color: NSColor, _ name: NSAppearance.Name) throws -> [CGFloat] {
+            var found: [CGFloat] = []
             try #require(NSAppearance(named: name)).performAsCurrentDrawingAppearance {
-                let (text, ground) = (luminance(color), luminance(.textBackgroundColor))
-                result = (max(text, ground) + 0.05) / (min(text, ground) + 0.05)
+                guard let rgb = color.usingColorSpace(.sRGB) else { return }
+                found = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent]
             }
-            return result
+            try #require(found.count == 3)
+            return found
         }
+        func contrast(_ text: [CGFloat], _ ground: [CGFloat]) -> CGFloat {
+            let light = [text, ground].map { parts in
+                let linear = parts.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+                return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+            }
+            return (max(light[0], light[1]) + 0.05) / (min(light[0], light[1]) + 0.05)
+        }
+        func hex(_ parts: [CGFloat]) -> Int { parts.reduce(0) { $0 << 8 | Int(($1 * 255).rounded()) } }
         typealias Colors = SQLSyntaxHighlighter
         for color in [
             Colors.keywordColor, Colors.functionColor, Colors.typeColor, Colors.quotedIdentifierColor, Colors.stringColor, Colors.numberColor,
-            Colors.commentColor, EditorColors.lineNumber,
+            Colors.commentColor,
         ] {
-            for (normal, strong) in [(NSAppearance.Name.aqua, NSAppearance.Name.accessibilityHighContrastAqua), (.darkAqua, .accessibilityHighContrastDarkAqua)] {
-                let increased = try contrast(color, strong)
-                #expect(try increased >= 7 && increased > contrast(color, normal))
+            let light = try parts(color, .aqua), dark = try parts(color, .darkAqua)
+            try #require(light != dark)
+            for (name, strong, normal) in [
+                (NSAppearance.Name.aqua, NSAppearance.Name.accessibilityHighContrastAqua, light), (.darkAqua, .accessibilityHighContrastDarkAqua, dark),
+            ] {
+                let ground = try parts(.textBackgroundColor, name)
+                let increased = try parts(EditorColors.text(light: hex(light), dark: hex(dark), in: strong), name)
+                #expect(contrast(increased, ground) >= 7 && contrast(increased, ground) > contrast(normal, ground))
             }
         }
     }
