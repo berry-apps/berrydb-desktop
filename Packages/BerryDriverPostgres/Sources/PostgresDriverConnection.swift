@@ -384,12 +384,12 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let started = clock.now
         do {
             try await inTurn {
-                try await recorded(sql, of: statement) {
-                    if TransactionDialect.postgres.mayRollBackInsteadOfCommitting(sql) {
-                        try await commit(sql)
-                    } else {
-                        try await streamRows(sql, into: continuation)
-                    }
+                if TransactionDialect.postgres.mayRollBackInsteadOfCommitting(sql) {
+                    try await recorded(sql, of: statement) { try await commit(sql) }
+                } else {
+                    let read = StatementRead(sql: sql, statement: statement, continuation: continuation)
+                    if let refusal = try await stream(read),
+                       let again = try await stream(read, askingFirst: true, after: refusal) { throw again }
                 }
             }
             // The row sequence `streamRows` reads does not hand on the
@@ -435,11 +435,95 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         return try result.mapError { Self.mapError($0, isOwnStop: isAsked || isPastLimit) }.get()
     }
 
+    /// A statement on its way to the reader of `continuation`.
+    private struct StatementRead {
+        let sql: String
+        var parameters: [SQLParameter] = []
+        let statement: StatementTurn
+        /// See `recorded`.
+        var limit: Duration?
+        let continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+    }
+
+    /// Streams the rows of `read`, with the columns cast that only have a text
+    /// form. Returns the server's refusal of such a column when no row was
+    /// handed on, so that the statement can be sent once more with
+    /// `askingFirst`; outside a transaction the server has undone whatever it
+    /// did.
+    ///
+    /// `refusal` is that of the first attempt. It is thrown when the columns
+    /// cannot be told, for example because the refusal ended the user's
+    /// transaction.
+    private func stream(
+        _ read: StatementRead, askingFirst: Bool = false, after refusal: DriverError? = nil
+    ) async throws -> DriverError? {
+        var cast: PostgresTextColumns?
+        if askingFirst || PostgresTextColumns.mayBeNeeded(by: read.sql) { cast = try await textColumns(of: read) }
+        if cast == nil, let refusal { throw refusal }
+        let sent = cast?.sql ?? read.sql
+        var hasHandedOnRows = false
+        do {
+            try await recorded(sent, of: read.statement, limit: read.limit) {
+                try await streamRows(
+                    sent, parameters: read.parameters, columns: cast?.columns, into: read.continuation,
+                    hasHandedOnRows: &hasHandedOnRows
+                )
+            }
+            return nil
+        } catch DriverError.queryFailed(let message, let code, var fields?) {
+            // A place in the text that was sent is none in the user's.
+            if cast != nil { fields.place = nil }
+            let error = DriverError.queryFailed(message: message, code: code, fields: fields)
+            guard fields.needsTextCast, cast == nil, !hasHandedOnRows else { throw error }
+            return error
+        }
+    }
+
+    /// `read` with its columns cast that have no binary form; nil when there
+    /// is none, or the statement is no query or fails, which it then says
+    /// itself. A savepoint keeps a failure here from ending an open
+    /// transaction.
+    private func textColumns(of read: StatementRead) async throws -> PostgresTextColumns? {
+        var isInTransaction = true
+        do {
+            try await command("SAVEPOINT berrydb_columns")
+        } catch {
+            guard Self.transactionState(savepointRefusedWith: (error as? PSQLError)?.serverInfo?[.sqlState]) == .none
+            else { return nil }
+            isInTransaction = false
+        }
+        do {
+            let question = PostgresTextColumns.question(about: read.sql)
+            let columns = try await recorded(question, of: read.statement, limit: read.limit) {
+                let rows = try await send(PostgresQuery(unsafeSQL: question, binds: Self.bindings(for: read.parameters)))
+                for try await _ in rows {}
+                return rows.columns.map { (name: $0.name, type: $0.dataType) }
+            }
+            var types: Set<UInt32> = []
+            if !columns.isEmpty {
+                let query = PostgresTextColumns.typesWithoutBinaryForm(among: Set(columns.map(\.type.rawValue)))
+                for try await type in try await send(PostgresQuery(unsafeSQL: query)).decode(Int64.self) {
+                    types.insert(UInt32(type))
+                }
+            }
+            if isInTransaction { try await command("RELEASE SAVEPOINT berrydb_columns") }
+            return types.isEmpty ? nil : PostgresTextColumns(of: read.sql, columns: columns, asText: types)
+        } catch {
+            if isInTransaction {
+                try? await command("ROLLBACK TO SAVEPOINT berrydb_columns")
+                try? await command("RELEASE SAVEPOINT berrydb_columns")
+            }
+            if case DriverError.cancelled = error { throw error }
+            return nil
+        }
+    }
+
     /// Streams the rows of `sql` into `continuation` in batches, leaving the
-    /// stream open for the caller to complete.
+    /// stream open for the caller to complete. `columns` are those to name
+    /// when they are not the ones of `sql`.
     private func streamRows(
-        _ sql: String, parameters: [SQLParameter] = [],
-        into continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+        _ sql: String, parameters: [SQLParameter], columns: [ColumnMeta]?,
+        into continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation, hasHandedOnRows: inout Bool
     ) async throws {
         let rows = try await send(PostgresQuery(unsafeSQL: sql, binds: Self.bindings(for: parameters)))
         var sentColumns = false
@@ -450,13 +534,14 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             let cells = Array(row)
             if !sentColumns {
                 sentColumns = true
-                continuation.yield(.columns(cells.map {
+                continuation.yield(.columns(columns ?? cells.map {
                     ColumnMeta(name: $0.columnName, declaredType: String(describing: $0.dataType))
                 }))
             }
             batch.append(cells.map(Self.berryValue(from:)))
             if batch.count >= Self.batchSize {
                 continuation.yield(.rows(batch))
+                hasHandedOnRows = true
                 batch.removeAll(keepingCapacity: true)
                 await Task.yield()
             }
@@ -748,17 +833,12 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
 
     /// The functions of the server that refuse a type without a binary form,
     /// such as `aclitem` in `pg_class.relacl`: the first for a column of the
-    /// type, the second for an array of it. The code alone is also that of a
-    /// function that does not exist, and the message can be translated.
-    /// Verified against PostgreSQL 16.16 and 19.0.
-    ///
-    /// PostgresNIO 1.33.0 asks for every column in binary form and has no way
-    /// to ask for text (`PostgresFrontendMessageEncoder.bind`,
-    /// https://github.com/vapor/postgres-nio/blob/1.33.0/Sources/PostgresNIO/New/PostgresFrontendMessageEncoder.swift).
-    /// Remove this with `ServerErrorFields.needsTextCast` once a release lets
-    /// the caller choose the form of each column and such types are read as
-    /// text.
-    private static let textOnlyRoutines: Set = ["getTypeBinaryOutputInfo", "array_send"]
+    /// type or one inside a row, the second for an array, the third for a range.
+    /// The code alone is also that of a function that does not exist, and the
+    /// message can be translated. Verified against PostgreSQL 16.16 and 19.0.
+    /// Only an error in the user's open transaction, which the refusal ended,
+    /// still comes through; see `PostgresTextColumns`.
+    private static let textOnlyRoutines: Set = ["getTypeBinaryOutputInfo", "array_send", "get_range_io_data"]
 
     /// A `PSQLError` without server information is PostgresNIO's own, and
     /// `String(reflecting:)` of it is its `debugDescription`, which carries
@@ -1161,9 +1241,7 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
         defer { statement.end() }
         defer { cancelBox.transactionPID = nil }
         do {
-            let preamble = Self.readOnlyPreamble(timeout: timeout)
-            try await command(preamble[0])
-            cancelBox.transactionPID = try await lastInt32(preamble[1])
+            try await beginReadOnly(timeout: timeout)
         } catch {
             await finishTransaction(commit: false)
             continuation.finish(throwing: DriverError.readOnlySetupFailure(Self.mapError(error)))
@@ -1180,8 +1258,14 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
             return
         }
         do {
-            try await recorded(sql, of: statement, limit: timeout) {
-                try await streamRows(sql, parameters: parameters, into: continuation)
+            let read = StatementRead(
+                sql: sql, parameters: parameters, statement: statement, limit: timeout, continuation: continuation
+            )
+            if let refusal = try await stream(read) {
+                // The refusal ended the transaction.
+                await finishTransaction(commit: false)
+                try await beginReadOnly(timeout: timeout)
+                if let again = try await stream(read, askingFirst: true, after: refusal) { throw again }
             }
             await finishTransaction(commit: true)
             continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: clock.now - started)))
@@ -1190,6 +1274,12 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
             await finishTransaction(commit: false)
             continuation.finish(throwing: Self.mapError(error))
         }
+    }
+
+    private func beginReadOnly(timeout: Duration) async throws {
+        let preamble = Self.readOnlyPreamble(timeout: timeout)
+        try await command(preamble[0])
+        cancelBox.transactionPID = try await lastInt32(preamble[1])
     }
 
     func holdAfterReadOnlyPreamble(_ hold: @escaping @Sendable () async -> Void) {
