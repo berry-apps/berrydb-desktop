@@ -2213,7 +2213,15 @@
 "The assistant is still answering." = "Trợ lý đang trả lời.";
 "Question" = "Câu hỏi";
 "Include the values for this question" = "Gửi kèm giá trị cho câu hỏi này";
-"Without them, every value is replaced by a word such as VALUE_1. Passwords are always left out." = "Nếu không gửi kèm, mỗi giá trị được thay bằng một từ như VALUE_1. Mật khẩu luôn được bỏ ra.";
+"Without them, every value is replaced by a word such as VALUE_1." = "Nếu không gửi kèm, mỗi giá trị được thay bằng một từ như VALUE_1.";
+"This is about a user, a password or a key, so its values are never sent." = "Lỗi này liên quan đến người dùng, mật khẩu hoặc khóa nên các giá trị không bao giờ được gửi.";
+"Explain this error" = "Giải thích lỗi này";
+"Suggest a fix for this error" = "Đề xuất cách sửa lỗi này";
+"It was sent with its values." = "Câu hỏi đã được gửi kèm giá trị.";
+"Text for the assistant" = "Nội dung gửi cho trợ lý";
+"Expanded" = "Đang mở";
+"Collapsed" = "Đang thu gọn";
+"A word such as VALUE_1 stands for a value that was not sent." = "Từ như VALUE_1 thay cho một giá trị không được gửi đi.";
 "Corrected statement" = "Câu lệnh đã sửa";
 "It has not been run." = "Câu lệnh này chưa được chạy.";
 "Use in Editor" = "Dùng trong trình soạn thảo";

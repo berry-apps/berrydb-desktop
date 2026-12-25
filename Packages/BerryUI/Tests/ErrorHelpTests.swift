@@ -13,6 +13,14 @@ import Testing
 @testable import BerryCore
 @testable import BerryUI
 
+private extension AIPanelController {
+    /// As after a click with nothing to wait for.
+    func ask(_ kind: ErrorQuestion.Kind, about query: FailedQuery, question: ErrorQuestion, includingValues: Bool) async {
+        guard let destination = destination() else { return }
+        await ask(kind, about: query, question: question, includingValues: includingValues, to: destination)
+    }
+}
+
 /// Explain Error and Suggest a Fix, from the failed statement to the text the
 /// assistant receives and back into the editor. The assistant is a server on
 /// this Mac.
@@ -144,21 +152,93 @@ struct ErrorHelpTests {
         await assistant.controller.send(try #require(assistant.controller.prepareSend()))
         #expect(assistant.server.bodies.count == 2)
         #expect(!String(decoding: assistant.server.bodies[1], as: UTF8.self).contains("example.com"))
+        #expect(assistant.controller.transcript[0].text.hasSuffix(ErrorQuestion.valuesNote))
+    }
+
+    /// Nothing tells which value of such a statement is the secret one, or
+    /// that the server's message does not repeat it.
+    @Test(arguments: [
+        ("CREATE USER ann IDENTIFIED BY 'hunter2'", ValueMask.Language.sql(.mysql), "near ''hunter2'' at line 1"),
+        ("UPDATE users SET name = 'hunter2' WHERE id = 5", .sql(.postgres), "password of \"hunter2\" is too short"),
+        ("db.changeUserPassword(\"ann\", \"hunter2\")", .script, "no user hunter2"),
+        ("{\"index\": \"users\", \"query\": {\"term\": {\"password\": \"$hunter2\"}}}", .script, "[term] hunter2"),
+        ("db.users.insertOne({ user: \"ann\", pwd: hunter2 })", .script, "hunter2"),
+    ])
+    func theValuesOfAnAccountAreNeverSent(statement: String, language: ValueMask.Language, message: String) {
+        let question = ErrorQuestion(statement: statement, language: language, engine: "", failure: QueryFailure(message: message))
+        #expect(question.isAboutSecrets)
+        for kind in ErrorQuestion.Kind.allCases {
+            let text = question.content(kind, includingValues: true).text
+            #expect(!text.contains("hunter2") && text == question.content(kind).text, "\(text)")
+        }
+    }
+
+    @Test func aBrokenQuoteIsExplained() {
+        let question = ErrorQuestion(
+            statement: "INSERT INTO people (name) VALUES ('O'Brien')", language: .sql(.postgres), engine: "PostgreSQL",
+            failure: QueryFailure(message: "syntax error at or near \"Brien\"")
+        )
+        let text = question.content(.explain).text
+        #expect(!text.contains("Brien") && text.contains("VALUES (VALUE_1") && text.contains("VALUE_1 stands for the rest"))
+    }
+
+    /// The tables are read after the click. The statement goes to nobody when
+    /// the panel then belongs to another connection or conversation.
+    @Test(arguments: ["connection", "conversation", "off", "none"])
+    func aQuestionStaysWithTheConnectionItWasAskedOn(change: String) async throws {
+        let assistant = try await Assistant(answer: "No.")
+        defer { assistant.server.stop() }
+        let controller = assistant.controller, (_, query) = try await failed(Self.insert)
+        let destination = try #require(assistant.workspace.openAssistant())
+        switch change {
+        case "connection":
+            controller.bind(session: Self.session(), catalog: nil, objects: [], profileID: nil)
+            controller.giveConsentAndEnable()
+        case "conversation": controller.aiSession?.startNewThread()
+        case "off": controller.enabledForConnection = false
+        default: break
+        }
+        await controller.ask(.fix, about: query, question: await query.question(), includingValues: false, to: destination)
+        #expect(assistant.server.bodies.count == (change == "none" ? 1 : 0))
+        #expect(controller.transcript.isEmpty == (change != "none"))
+    }
+
+    /// Its own words are for the assistant. The panel shows what was asked,
+    /// offers no edit, which would send it with tools, and names the
+    /// conversation after the statement.
+    @Test func theConversationShowsWhatWasAsked() async throws {
+        let assistant = try await Assistant(answer: "It is there already.")
+        defer { assistant.server.stop() }
+        let (_, query) = try await failed(Self.insert), question = await query.question()
+        for kind in ErrorQuestion.Kind.allCases {
+            for language in ["en", "vi"] {
+                var question = question
+                question.answersIn = language
+                #expect(ErrorQuestion.Kind(asking: question.content(kind).text) == kind)
+            }
+        }
+        #expect(ErrorQuestion.Kind(asking: "This statement failed.") == nil)
+        await assistant.controller.ask(.explain, about: query, question: question, includingValues: false)
+        let threads = await assistant.controller.aiSession?.availableThreads() ?? []
+        #expect(threads.map(\.title) == [String("Explain Error: INSERT INTO users (email, age) VALUES".prefix(48))])
     }
 
     /// The gate's own screen says what is missing.
-    @Test func nothingIsSentWithoutConsentOrWithTheAssistantOff() async throws {
-        let assistant = try await Assistant(answer: "No.", consent: false)
+    @Test(arguments: [AIPanelController.Availability.needsConsent, .disabledForConnection, .unlicensed])
+    func nothingIsSentWhileTheGateIsClosed(reason: AIPanelController.Availability) async throws {
+        let assistant = try await Assistant(answer: "No.", consent: reason != .needsConsent)
         defer { assistant.server.stop() }
+        if reason == .disabledForConnection { assistant.controller.enabledForConnection = false }
+        if reason == .unlicensed { assistant.controller.licenseStatus = { .none } }
         var isShown = false
         assistant.workspace.showAssistant = { isShown = true }
         let (_, query) = try await failed(Self.insert)
-        assistant.workspace.ask(.fix, about: query, question: await query.question())
+        #expect(assistant.workspace.openAssistant() == nil)
         #expect(isShown)
         await assistant.controller.ask(.fix, about: query, question: await query.question(), includingValues: false)
         #expect(assistant.server.bodies.isEmpty)
         #expect(assistant.controller.transcript.isEmpty)
-        #expect(assistant.controller.availability == .needsConsent)
+        #expect(assistant.controller.availability == reason)
     }
 
     @Test func theTablesOfTheStatementAreDescribed() async throws {
@@ -199,8 +279,8 @@ struct ErrorHelpTests {
 
     // MARK: The fix
 
-    private static let fixedAnswer = "The word is wrong.\n\n```sql\nSELECT * FROM users WHERE email = 'VALUE_1';\n```"
-    private static let wrong = "SELCT * FROM users WHERE email = 'ann@example.com'"
+    private static let fixedAnswer = "The word is wrong.\n\n```sql\nSELECT * FROM users WHERE users.email = 'VALUE_1';\n```"
+    private static let wrong = "SELCT * FROM users WHERE users.email = 'ann@example.com'"
 
     private func fix(_ statement: String, _ answer: String) -> String? {
         let question = ErrorQuestion(statement: statement, language: .sql(.postgres), engine: "PostgreSQL", failure: QueryFailure(message: "syntax error"))
@@ -208,10 +288,10 @@ struct ErrorHelpTests {
     }
 
     @Test func onlyAClearAnswerIsAFix() {
-        #expect(fix(Self.wrong, Self.fixedAnswer) == "SELECT * FROM users WHERE email = 'ann@example.com'")
+        #expect(fix(Self.wrong, Self.fixedAnswer) == "SELECT * FROM users WHERE users.email = 'ann@example.com'")
         for answer in [
             "The cause is not clear.", "```sql\nSELECT 1", "```\nSELECT 1\n```\nor\n```\nSELECT 2\n```", "```\n```",
-            "```\nSELECT 1; DROP TABLE users\n```", "```\nSELECT 'VALUE_7'\n```", "```\nSELCT * FROM users\nWHERE email = 'VALUE_1'\n```",
+            "```\nSELECT 1; DROP TABLE users\n```", "```\nSELECT 'VALUE_7'\n```", "```\nSELCT * FROM users\nWHERE users.email = 'VALUE_1'\n```",
         ] {
             #expect(fix(Self.wrong, answer) == nil, "\(answer)")
         }
@@ -226,7 +306,7 @@ struct ErrorHelpTests {
         await controller.ask(.explain, about: query, question: question, includingValues: false)
         #expect(controller.fix == nil)
         await controller.ask(.fix, about: query, question: question, includingValues: false)
-        #expect(controller.fix?.statement == "SELECT * FROM users WHERE email = 'ann@example.com'")
+        #expect(controller.fix?.statement == "SELECT * FROM users WHERE users.email = 'ann@example.com'")
         #expect(document.text == Self.wrong && document.pendingEdit == nil && !document.isRunning)
         controller.draft = "Thanks"
         await controller.send(try #require(controller.prepareSend()))
@@ -367,7 +447,7 @@ struct ErrorHelpTests {
     func aScriptIsExplainedAndReplacedLikeAStatement(kind: Shell) async throws {
         let (tab, query, tabView) = try await shell(kind, .queryFailed("no [email] for \"ann@example.com\" of 'bob@example.com'"))
         let text = await query.question().content(.fix).text
-        #expect(!text.contains("example.com") && text.contains("Collections: users"))
+        #expect(!text.contains("example.com") && text.contains("users"))
         // A name in the error is sent only when the statement has it too.
         #expect(text.contains("email") == (kind != .qdrant))
         #expect(!query.failure.isConnectionLost)
@@ -458,8 +538,10 @@ struct ErrorHelpTests {
         for key in [
             "Explain Error", "Suggest a Fix", "What Is Sent", "This statement is too long to send.", "The assistant is still answering.",
             "Question", "Include the values for this question", "Corrected statement", "It has not been run.", "Use in Editor",
-            "Without them, every value is replaced by a word such as VALUE_1. Passwords are always left out.", "Removed: %@", "Added: %@",
-            "Reconnect", "Copy", "Close",
+            "Without them, every value is replaced by a word such as VALUE_1.", "Removed: %@", "Added: %@",
+            "Reconnect", "Copy", "Close", "Explain this error", "Suggest a fix for this error", "It was sent with its values.",
+            "Text for the assistant", "Expanded", "Collapsed", "A word such as VALUE_1 stands for a value that was not sent.",
+            "This is about a user, a password or a key, so its values are never sent.",
         ] {
             #expect(strings[key] != nil, "\(key)")
         }
@@ -469,9 +551,9 @@ struct ErrorHelpTests {
 
     @Test(.enabled(if: ViewSnapshot.folder != nil))
     func pictures() async throws {
-        let assistant = try await Assistant(answer: "The first word is misspelled: `SELCT` is no command, so the server could not read the statement.\n\n```sql\nSELECT *\nFROM users\nWHERE email = 'VALUE_1'\nORDER BY age\n```")
+        let assistant = try await Assistant(answer: "The first word is misspelled: `SELCT` is no command, so the server could not read the statement.\n\n```sql\nSELECT *\nFROM users\nWHERE users.email = 'VALUE_1'\nORDER BY age\n```")
         defer { assistant.server.stop() }
-        let (_, query) = try await failed("SELCT *\nFROM users\nWHERE email = 'ann@example.com'\nORDER BY age"), workspace = assistant.workspace
+        let (_, query) = try await failed("SELCT *\nFROM users\nWHERE users.email = 'ann@example.com'\nORDER BY age"), workspace = assistant.workspace
         let (_, insert) = try await failed(Self.insert), question = await insert.question()
         let (_, lost) = try await failed(Self.insert, on: Self.session(failing: .connectionLost("server closed the connection")))
         for width in [320.0, 760] {
@@ -485,8 +567,16 @@ struct ErrorHelpTests {
             let preview = ErrorQuestionPreview(load: { question }, ask: { _, _ in }, question: question, kind: .fix, includesValues: values)
             try await ViewSnapshot.write("question-\(name)", size: CGSize(width: 440, height: 440), preview)
         }
+        let secret = ErrorQuestion(
+            statement: "CREATE USER ann IDENTIFIED BY 'x'", language: .sql(.mysql), engine: "MySQL", failure: QueryFailure(message: "denied")
+        )
+        let refusing = ErrorQuestionPreview(load: { secret }, ask: { _, _ in }, question: secret)
+        try await ViewSnapshot.write("question-secret", size: CGSize(width: 440, height: 440), refusing)
         await assistant.controller.ask(.fix, about: query, question: await query.question(), includingValues: false)
         #expect(assistant.controller.fix != nil)
+        let sent = try #require(assistant.controller.transcript.first?.text)
+        let message = ErrorQuestionMessage(kind: .fix, text: sent, onLayoutChange: {}, showsText: true).padding()
+        try await ViewSnapshot.write("message-open", size: CGSize(width: 280, height: 560), message)
         for width in [280.0, 420] {
             let panel = AIPanelView(controller: assistant.controller, onUpgrade: {}, onClose: {})
             try await ViewSnapshot.write("panel-\(Int(width))", size: CGSize(width: width, height: 760), settle: .milliseconds(600), panel)

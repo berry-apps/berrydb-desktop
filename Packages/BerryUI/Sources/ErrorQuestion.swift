@@ -18,6 +18,8 @@ protocol FailedQueryTab: AnyObject {
     func range(of query: FailedQuery) -> NSRange?
     /// The text the edit is made in.
     var editedText: String { get }
+    /// Shows that text, where a tab can hide it.
+    func showEditedText()
     func openInNewTab(_ statement: String, of workspace: WorkspaceViewModel)
 }
 
@@ -72,14 +74,29 @@ struct ErrorQuestion {
     /// The text and what puts the values back into the answer.
     struct Content {
         let text: String
+        /// The statement as it stands in `text`.
+        let statement: String
         fileprivate let mask: ValueMask
         fileprivate let original: String
         fileprivate let language: ValueMask.Language
     }
 
+    /// Behind the kept text of a question that was sent with the values,
+    /// which the conversation does not keep.
+    static let valuesNote = "The question was sent with the values."
+
+    /// Whether it is about an account, a password or a key. Its values are
+    /// never sent then: nothing tells for sure which of them is the secret.
+    var isAboutSecrets: Bool {
+        let fields = failure.fields
+        let texts = [statement, failure.message, fields?.detail, fields?.hint, fields?.context, fields?.internalQuery].compactMap(\.self)
+        return texts.contains(where: ValueMask.isAboutSecrets)
+    }
+
     private static let tableLimit = 8, columnLimit = 100, nameLimit = 100
 
     func content(_ kind: Kind, includingValues: Bool = false) -> Content {
+        let includingValues = includingValues && !isAboutSecrets
         let source: String
         if case .sql(let driver) = language { source = SQLSecretRedactor.redact(statement, driver: driver) } else { source = statement }
         let fields = failure.fields
@@ -97,13 +114,16 @@ struct ErrorQuestion {
         }
         sections.append("Engine: " + [engine, version].compactMap(\.self).joined(separator: " "))
         sections.append("Statement:\n```\n\(sent)\n```")
+        if let rest = mask.rest {
+            sections.append("\(rest) stands for the rest of the statement, from the first value in quotes on. A quote in it does not close where it should, as when a value holds a quote that is not escaped.")
+        }
         sections.append("Error:\n" + error(with: &mask))
         let described = structure()
         if !described.isEmpty { sections.append(described) }
-        return Content(text: sections.joined(separator: "\n\n"), mask: mask, original: statement, language: language)
+        return Content(text: sections.joined(separator: "\n\n"), statement: sent, mask: mask, original: statement, language: language)
     }
 
-    private static func request(_ kind: Kind, answersIn code: String?) -> String {
+    fileprivate static func request(_ kind: Kind, answersIn code: String?) -> String {
         let task = switch kind {
         case .explain:
             "This statement failed. Explain in a few short sentences what went wrong, where in the statement, and what usually causes it. If the cause cannot be told from what is here, say so."
@@ -136,10 +156,14 @@ struct ErrorQuestion {
         return lines.joined(separator: "\n")
     }
 
-    /// The tables of the statement, or the names there are when it has none
-    /// of them, as after a typing error in one.
+    nonisolated(unsafe) private static let missing =
+        /(?i)no such|does(?:n't| not) exist|invalid object name|not found|unknown (?:table|collection|index)/
+
+    /// The tables of the statement, or the names there are when the server
+    /// misses one.
     private func structure() -> String {
         guard !tables.isEmpty else {
+            guard failure.message.contains(Self.missing) else { return "" }
             let label = language == .script ? "Collections: " : "Tables: "
             let more = names.count > Self.nameLimit ? ", and \(names.count - Self.nameLimit) more" : ""
             return names.isEmpty ? "" : label + names.prefix(Self.nameLimit).joined(separator: ", ") + more
@@ -147,18 +171,29 @@ struct ErrorQuestion {
         return tables.prefix(Self.tableLimit).map { table in
             var lines = ["Table " + [table.ref.database, table.ref.name].compactMap(\.self).joined(separator: ".") + ":"]
             for column in table.columns.prefix(Self.columnLimit) {
-                var line = "- \(column.name) \(column.declaredType)"
+                // The labels of an ENUM are data.
+                let type = column.declaredType.prefix { $0 != "'" }
+                var line = "- \(column.name) \(type)"
                 if !column.isNullable { line += ", not null" }
                 if column.isPrimaryKey { line += ", primary key" }
                 lines.append(line)
             }
             if table.columns.count > Self.columnLimit { lines.append("- and \(table.columns.count - Self.columnLimit) more columns") }
-            for index in table.indexes where index.isUnique {
+            for index in table.indexes where index.isUnique && !index.columns.contains(where: { $0.contains("'") }) {
                 lines.append("- unique \(index.name) (\(index.columns.joined(separator: ", ")))")
             }
             for key in table.foreignKeys { lines.append("- foreign key \(key.column) to \(key.referencedTable).\(key.referencedColumn)") }
             return lines.joined(separator: "\n")
         }.joined(separator: "\n\n")
+    }
+}
+
+extension ErrorQuestion.Kind {
+    /// The kind of a question the conversation holds, nil for any other
+    /// message.
+    init?(asking text: String) {
+        guard let kind = Self.allCases.first(where: { text.hasPrefix(ErrorQuestion.request($0, answersIn: nil)) }) else { return nil }
+        self = kind
     }
 }
 
@@ -214,10 +249,13 @@ enum LineChange: Equatable {
 // MARK: - Tabs
 
 extension FailedQueryTab {
+    func showEditedText() {}
+
     /// Puts `new` in the place of the failed statement. False when that is
     /// gone. Nothing runs.
     func replaceStatement(of query: FailedQuery, with new: String) -> Bool {
         guard let range = self.range(of: query) else { return false }
+        showEditedText()
         pendingEdit = PendingEdit(range: range, old: (editedText as NSString).substring(with: range), new: new)
         return true
     }
@@ -294,7 +332,7 @@ extension EditorDocument: FailedQueryTab {
             let refs = CompletionProvider.referencedTableRefs(statement: statement, objects: objects)
             let reading = Task { @MainActor in
                 if let catalog { await self?.loadDetails(of: refs, objects: objects, catalog: catalog) }
-                if !Task.isCancelled { version = try? await BackupService.serverVersion(of: session) }
+                if !Task.isCancelled { version = try? await BackupService.serverVersion(of: session, isBackground: true) }
                 isDone = true
             }
             // The connection can be busy with another tab for minutes, and
@@ -331,11 +369,12 @@ extension QdrantQueryTabState: FailedQueryTab {
         return NSRange(location: 0, length: (query.statement as NSString).length)
     }
 
+    var editedText: String { rawJSON }
+
     /// Only the JSON editor can make the edit.
-    var editedText: String {
+    func showEditedText() {
         if mode == .form { syncFormToJSON() }
         mode = .json
-        return rawJSON
     }
 
     func openInNewTab(_ statement: String, of workspace: WorkspaceViewModel) {

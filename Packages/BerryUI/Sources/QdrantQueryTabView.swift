@@ -149,7 +149,7 @@ struct QdrantQueryTabView: View {
     private var resultsPane: some View {
         if let failure = state.failure {
             QueryErrorView(failure: failure, query: session?.failedQuery(
-                id: [state.ranText, failure.message], in: state, statement: state.ranText, failure: failure,
+                id: state.runID, in: state, statement: state.ranText, failure: failure,
                 collections: collections
             ))
         } else {

@@ -39,7 +39,7 @@ struct AIStandaloneQuestionTests {
         await session.send("how many tables?")
         #expect(transport.requests[0].tools.map(\.name) == ["propose_sql"])
 
-        let question = try #require(session.admitAlone("why? ann@example.com", keptAs: "why? VALUE_1"))
+        let question = try #require(session.admitAlone("why? ann@example.com", keptAs: "why? VALUE_1", title: "Explain: a"))
         #expect(session.isTurnInProgress)
         let answer = await session.run(question)
 
@@ -68,9 +68,9 @@ struct AIStandaloneQuestionTests {
             [.capabilityMode(.negotiated), .delta("Because."), .complete(totalTokens: 1)],
         ])
         let session = makeSession(transport, store: try BerryStore(path: ":memory:"))
-        let accepted = try #require(session.admitAlone("why?", keptAs: "why?"))
+        let accepted = try #require(session.admitAlone("why?", keptAs: "why?", title: "Explain: a"))
         #expect(await session.run(accepted)?.text == "Because.")
-        let unanswered = try #require(session.admitAlone("why?", keptAs: "why?"))
+        let unanswered = try #require(session.admitAlone("why?", keptAs: "why?", title: "Explain: a"))
         #expect(await session.run(unanswered) == nil)
     }
 
@@ -78,7 +78,7 @@ struct AIStandaloneQuestionTests {
         let transport = OpenStreamTransport([[.delta("Use")], [.delta("Use")], [.delta("Use"), .error(code: "e", message: "no"), .complete(totalTokens: 1)]])
         let session = makeSession(transport, store: try BerryStore(path: ":memory:"))
         func ask(_ end: @escaping @MainActor () -> Void) async throws -> AITurn? {
-            let question = try #require(session.admitAlone("why?", keptAs: "why?"))
+            let question = try #require(session.admitAlone("why?", keptAs: "why?", title: "Explain: a"))
             let count = transport.requests.count
             Task {
                 while transport.requests.count == count || session.transcript.last?.text != "Use" { try await Task.sleep(nanoseconds: 1_000_000) }
@@ -96,7 +96,7 @@ struct AIStandaloneQuestionTests {
     @Test func aLostNetworkDoesNotSendItAgain() async throws {
         let transport = OpenStreamTransport([[]])
         let session = makeSession(transport, store: try BerryStore(path: ":memory:"))
-        let question = try #require(session.admitAlone("why?", keptAs: "why?"))
+        let question = try #require(session.admitAlone("why?", keptAs: "why?", title: "Explain: a"))
         let run = Task { await session.run(question) }
         while transport.requests.isEmpty { try await Task.sleep(nanoseconds: 1_000_000) }
         transport.fail(URLError(.notConnectedToInternet))
@@ -112,7 +112,7 @@ struct AIStandaloneQuestionTests {
         let session = makeSession(transport, store: try BerryStore(path: ":memory:"))
         let send = Task { await session.send("go") }
         while session.transcript.last?.text != "Two" { try await Task.sleep(nanoseconds: 1_000_000) }
-        #expect(session.admitAlone("why?", keptAs: "why?") == nil)
+        #expect(session.admitAlone("why?", keptAs: "why?", title: "Explain: a") == nil)
         #expect(session.queuedMessages.isEmpty)
         session.stopTurn()
         await send.value
@@ -122,7 +122,7 @@ struct AIStandaloneQuestionTests {
         let transport = OpenStreamTransport([]), model = LocalModel()
         let session = makeSession(transport, store: try BerryStore(path: ":memory:"))
         await session.sendLocal("how many tables?", provider: model)
-        let question = try #require(session.admitAlone("why?", keptAs: "why?", provider: model))
+        let question = try #require(session.admitAlone("why?", keptAs: "why?", title: "Explain: a", provider: model))
         #expect(await session.run(question)?.text == "Because.")
         let prompt = try #require(model.prompts.last)
         #expect(prompt.contains("why?") && !prompt.contains("how many tables?") && !prompt.contains("propose_sql"))

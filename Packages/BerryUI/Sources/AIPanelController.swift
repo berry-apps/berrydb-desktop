@@ -1755,24 +1755,49 @@ public final class AIPanelController {
     /// Whether a question about an error can be asked now.
     var canAskAboutError: Bool { !isTurnInProgress && !isInteractionPending }
 
+    /// Where a question goes and with whose consent. Taken at the click: the
+    /// tables it names are read afterwards, and by then the panel can belong
+    /// to another connection.
+    struct Destination {
+        fileprivate let session: AISession
+        fileprivate let conversation: UUID
+        fileprivate let route: SendRoute
+    }
+
+    /// Nil while the gate is closed: the panel shows why.
+    func destination() -> Destination? {
+        let route = sendRoute
+        guard let aiSession, canAskAboutError else { return nil }
+        if case .closed = route { return nil }
+        return Destination(session: aiSession, conversation: aiSession.threadSwitchID, route: route)
+    }
+
     /// Asks as a message of its own and offers what comes back, if the whole
-    /// answer arrives. Sends nothing while the gate is closed: the panel
-    /// shows why.
-    func ask(_ kind: ErrorQuestion.Kind, about query: FailedQuery, question: ErrorQuestion, includingValues: Bool) async {
-        guard let aiSession, canAskAboutError else { return }
+    /// answer arrives. Sends nothing once `destination` is another one.
+    func ask(
+        _ kind: ErrorQuestion.Kind, about query: FailedQuery, question: ErrorQuestion, includingValues: Bool, to destination: Destination
+    ) async {
+        guard let now = self.destination(), now.session === destination.session, now.conversation == destination.conversation,
+              now.route == destination.route
+        else { return }
+        let aiSession = destination.session
         let content = question.content(kind, includingValues: includingValues)
         // The values are for this question: what the conversation keeps, and
         // sends along with the next message, has none.
-        let kept = includingValues ? question.content(kind).text : content.text
+        let masked = question.content(kind), isWhole = content.text == masked.text
+        let kept = isWhole ? masked.text : masked.text + "\n\n" + ErrorQuestion.valuesNote
+        let line = masked.statement.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         let provider: (any LocalCompletionProvider)?
-        switch sendRoute {
+        switch destination.route {
         case .closed: return
         case .noCloudAccess: return aiSession.admitBlocked(kept, reason: LicenseWording.noCloudAccessInPanel())
         case .onDevice: provider = makeOnDeviceProvider()
         case .backend: provider = nil
         }
         autoApproveSafeThisTurn = false
-        guard let admission = aiSession.admitAlone(content.text, keptAs: kept, provider: provider) else { return }
+        guard let admission = aiSession.admitAlone(
+            content.text, keptAs: kept, title: "\(kind.title): \(line)", provider: provider
+        ) else { return }
         offeredFix = nil
         func run() async {
             let answer = await aiSession.run(admission)
