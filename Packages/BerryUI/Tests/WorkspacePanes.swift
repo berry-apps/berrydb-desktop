@@ -22,7 +22,7 @@ enum WorkspacePanes {
 
     /// The caller takes the window off the screen and its content away.
     static func open(_ vm: WorkspaceViewModel) throws -> (workspace: WorkspaceView, window: NSWindow) {
-        let workspace = try workspace(vm)
+        let workspace = try makeWorkspace(vm)
         let window = FrontWindow(
             contentRect: CGRect(x: 0, y: 0, width: 1_200, height: 500), styleMask: [.titled], backing: .buffered, defer: false
         )
@@ -37,7 +37,7 @@ enum WorkspacePanes {
         _ vm: WorkspaceViewModel, sidebarTab: WorkspaceView.SidebarTab = .objects, showsAIPanel: Bool = false,
         columnVisibility: NavigationSplitViewVisibility = .all
     ) throws -> (workspace: WorkspaceView, window: NSWindow) {
-        let workspace = try workspace(vm, sidebarTab: sidebarTab, showsAIPanel: showsAIPanel, columnVisibility: columnVisibility)
+        let workspace = try makeWorkspace(vm, sidebarTab: sidebarTab, showsAIPanel: showsAIPanel, columnVisibility: columnVisibility)
         let least = WorkspaceView.minimumSize
         return (workspace, openWindow(workspace.frame(minWidth: least.width, minHeight: least.height), size: least))
     }
@@ -65,7 +65,7 @@ enum WorkspacePanes {
         window.setFrame(CGRect(origin: window.frame.origin, size: CGSize(width: size.width, height: size.height + bar)), display: true)
     }
 
-    private static func workspace(
+    private static func makeWorkspace(
         _ vm: WorkspaceViewModel, sidebarTab: WorkspaceView.SidebarTab = .connections, showsAIPanel: Bool = false,
         columnVisibility: NavigationSplitViewVisibility = .all
     ) throws -> WorkspaceView {

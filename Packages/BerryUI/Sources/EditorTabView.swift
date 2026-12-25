@@ -334,6 +334,7 @@ struct EditorTabView: View {
         QueryResultContainerView(
             isEmpty: document.results.isEmpty,
             isCollapsed: $document.pane.isCollapsed,
+            shownTab: document.shownTab,
             tabs: {
                 AnyView(
                     HStack(spacing: 2) {
@@ -408,6 +409,7 @@ struct EditorTabView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .id(key)
     }
 
     /// A Data / Info sub-tab chip — same look as the Result N tabs so the

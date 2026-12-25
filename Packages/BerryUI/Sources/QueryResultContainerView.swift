@@ -5,6 +5,8 @@ import SwiftUI
 struct QueryResultContainerView<HeaderActions: View, Content: View>: View {
     let isEmpty: Bool
     @Binding var isCollapsed: Bool
+    /// The `id` of the tab that is shown, which is scrolled into sight.
+    let shownTab: AnyHashable?
     @ViewBuilder let tabs: () -> AnyView
     @ViewBuilder let headerActions: () -> HeaderActions
     @ViewBuilder let content: () -> Content
@@ -12,12 +14,14 @@ struct QueryResultContainerView<HeaderActions: View, Content: View>: View {
     init(
         isEmpty: Bool,
         isCollapsed: Binding<Bool>,
+        shownTab: AnyHashable? = nil,
         @ViewBuilder tabs: @escaping () -> AnyView,
         @ViewBuilder headerActions: @escaping () -> HeaderActions = { EmptyView() },
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.isEmpty = isEmpty
         self._isCollapsed = isCollapsed
+        self.shownTab = shownTab
         self.tabs = tabs
         self.headerActions = headerActions
         self.content = content
@@ -47,9 +51,9 @@ struct QueryResultContainerView<HeaderActions: View, Content: View>: View {
     /// they would leave no room to choose a result.
     private var resultTabBar: some View {
         ViewThatFits(in: .horizontal) {
-            tabLine(showsActions: !isCollapsed)
+            tabLine(showsActions: !isCollapsed, isNarrow: false)
             VStack(alignment: .trailing, spacing: 0) {
-                tabLine(showsActions: false)
+                tabLine(showsActions: false, isNarrow: true)
                 if !isCollapsed {
                     HStack(spacing: 6) { headerActions() }.fixedSize(horizontal: false, vertical: true)
                 }
@@ -60,7 +64,7 @@ struct QueryResultContainerView<HeaderActions: View, Content: View>: View {
         .background(.bar)
     }
 
-    private func tabLine(showsActions: Bool) -> some View {
+    private func tabLine(showsActions: Bool, isNarrow: Bool) -> some View {
         HStack(spacing: 6) {
             HStack(spacing: 4) {
                 Image(systemName: "tablecells")
@@ -74,17 +78,23 @@ struct QueryResultContainerView<HeaderActions: View, Content: View>: View {
             }
             .padding(.trailing, 4)
             
-            ScrollView(.horizontal, showsIndicators: false) {
-                tabs()
+            ScrollViewReader { reader in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    tabs()
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in reader.scrollTo(shownTab) }
+                .onChange(of: shownTab) { reader.scrollTo(shownTab) }
             }
             .frame(minWidth: 0, idealWidth: 120, maxWidth: .infinity)
-            Spacer(minLength: 8)
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(.tertiary)
-                .frame(width: 20, height: 16)
-                .help(L("Drag to resize"))
-            Spacer(minLength: 8)
+            if !isNarrow {
+                Spacer(minLength: 8)
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 20, height: 16)
+                    .help(L("Drag to resize"))
+                Spacer(minLength: 8)
+            }
             if showsActions {
                 // Before the tabs, which scroll.
                 HStack(spacing: 6) { headerActions() }.layoutPriority(1)

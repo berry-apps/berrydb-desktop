@@ -176,6 +176,7 @@ public struct WorkspaceView: View {
                     HSplitView {
                         detail
  .background(BerryTheme.canvas) // main canvas
+                            .frame(minWidth: 320)
                             .fitsColumnHeight()
                         AIPanelView(
                             controller: aiController,

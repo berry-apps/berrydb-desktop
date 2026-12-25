@@ -148,8 +148,11 @@ extension View {
     /// taking it from the parts beside this one.
     func scrollsSideways(under width: CGFloat) -> some View {
         GeometryReader { room in
+            // A scroll bar that always shows takes its height from the content.
+            let isLegacy = NSScroller.preferredScrollerStyle == .legacy && room.size.width < width
+            let bar = isLegacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
             ScrollView(.horizontal) {
-                frame(width: max(width, room.size.width), height: room.size.height)
+                frame(width: max(width, room.size.width), height: max(0, room.size.height - bar))
             }
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         }

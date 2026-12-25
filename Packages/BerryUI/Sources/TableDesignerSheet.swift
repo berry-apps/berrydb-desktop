@@ -76,6 +76,11 @@ struct TableDesignerSheet: View {
         self.availableSchemas = availableSchemas
     }
 
+    /// What the form and the notices beside it need.
+    private static let fullWidth: CGFloat = 640
+    /// The notices are out of sight until the pane is scrolled.
+    @State private var isNarrow = false
+
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -87,7 +92,7 @@ struct TableDesignerSheet: View {
                     noticesPane(original: editingExisting)
                         .frame(minWidth: 240, idealWidth: 340)
                 }
-                .scrollsSideways(under: 640)
+                .scrollsSideways(under: Self.fullWidth)
             } else {
                 form.scrollsSideways(under: 380)
             }
@@ -95,6 +100,7 @@ struct TableDesignerSheet: View {
             footer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: Bool.self) { $0.size.width < Self.fullWidth } action: { isNarrow = $0 }
         .sheet(item: $reviewing) { ReviewChangesSheet(model: $0) }
         .onAppear { schedulePreviewRefresh() }
         .onChange(of: design) {
@@ -424,22 +430,9 @@ struct TableDesignerSheet: View {
                         blockedEditRow(edit, original: original)
                     }
                     ForEach(alteration.droppedColumns, id: \.self) { column in
-                        Toggle(isOn: Binding(
-                            get: { draft.acknowledgedDrops.contains(column) },
-                            set: { isOn in
-                                if isOn {
-                                    draft.acknowledgedDrops.insert(column)
-                                } else {
-                                    draft.acknowledgedDrops.remove(column)
-                                }
-                            }
-                        )) {
-                            Text(L("Delete column \"\(column)\" and its data")).foregroundStyle(.red)
-                        }
-                        .toggleStyle(.checkbox)
-                        .font(.caption)
-                        .padding(.horizontal, 10)
-                        .padding(.top, 6)
+                        dropToggle(column)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 6)
                     }
                     // AI Schema Review — findings this edit would introduce,
                     // compared against the currently harvested schema. Debounced via
@@ -479,23 +472,47 @@ struct TableDesignerSheet: View {
         .padding(.top, 6)
     }
 
-    private var footer: some View {
-        HStack(spacing: 10) {
-            if let first = design.validationErrors.first {
-                Label(designErrorMessage(first), systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            } else if editingExisting == nil, let edit = alteration.blocked.first {
-                // An existing table's are listed in the notices.
-                Label(blockedEditMessage(edit), systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            } else if let reviewError {
-                Label(reviewError, systemImage: "xmark.octagon.fill")
-                    .font(.caption)
-                    .foregroundStyle(.red)
+    private func dropToggle(_ column: String) -> some View {
+        Toggle(isOn: Binding(
+            get: { draft.acknowledgedDrops.contains(column) },
+            set: { isOn in
+                if isOn {
+                    draft.acknowledgedDrops.insert(column)
+                } else {
+                    draft.acknowledgedDrops.remove(column)
+                }
             }
-            Spacer()
+        )) {
+            Text(L("Delete column \"\(column)\" and its data")).foregroundStyle(.red)
+        }
+        .toggleStyle(.checkbox)
+        .font(.caption)
+    }
+
+    /// Why Review Changes is not to be had, or was refused.
+    @ViewBuilder
+    private var reason: some View {
+        if let first = design.validationErrors.first {
+            Label(designErrorMessage(first), systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        } else if editingExisting == nil || isNarrow, let edit = alteration.blocked.first {
+            // An existing table's are listed in the notices.
+            Label(blockedEditMessage(edit), systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        } else if isNarrow, let column = alteration.droppedColumns.first(where: { !draft.acknowledgedDrops.contains($0) }) {
+            dropToggle(column)
+        } else if let reviewError {
+            Label(reviewError, systemImage: "xmark.octagon.fill")
+                .font(.caption)
+                .foregroundStyle(.red)
+        }
+    }
+
+    private var footer: some View {
+        WrappingBar(spacing: 10) {
+            HStack(spacing: 0) { reason }
             Button(L("Cancel")) { onCancel() }
                 .keyboardShortcut(.cancelAction)
             Button(L("Review Changes…")) {

@@ -98,9 +98,10 @@ struct WrappingBar: Layout {
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let lines = lines(of: subviews, in: proposal.width ?? .infinity)
-        let height = lines.reduce(0) { $0 + $1.height } + spacing * CGFloat(lines.count - 1)
-        return CGSize(width: proposal.width ?? lines[0].width, height: height)
+        let wrapped = lines(of: subviews, in: proposal.width ?? .infinity)
+        let gaps = spacing * CGFloat(wrapped.count - 1)
+        let height: CGFloat = wrapped.reduce(gaps) { $0 + $1.height }
+        return CGSize(width: proposal.width ?? wrapped[0].width, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

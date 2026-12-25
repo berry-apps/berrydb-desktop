@@ -16,7 +16,7 @@ import Testing
 /// that needs more room than there is used to slide up under the toolbar and
 /// out at the bottom of the window, with its buttons.
 @MainActor
-@Suite("Content fits the window", .serialized)
+@Suite("Content fits the window", .serialized, .timeLimit(.minutes(10)))
 struct WindowFitTests {
     enum Layout: CaseIterable { case onePane, twoRows, twoColumns, withAssistant }
 
@@ -78,6 +78,7 @@ struct WindowFitTests {
             // The toolbar gets its height while the window is laid out.
             WorkspacePanes.resize(window, to: size)
         }
+        if still < 5 { Issue.record("the window never got still") }
     }
 
     private func expectFit(_ name: String, _ window: NSWindow) async throws {
@@ -146,7 +147,7 @@ struct WindowFitTests {
         await vm.openSampleDatabase(dataDirectory: folder)
         defer { vm.disconnect() }
         // The check of the schema would put its own note over that of a test.
-        while vm.schemaCheck == nil { try await Task.sleep(for: .milliseconds(5)) }
+        try await until { @MainActor in vm.schemaCheck != nil }
         try await body(vm, try #require(vm.session))
     }
 
@@ -198,7 +199,7 @@ struct WindowFitTests {
             vm.newEditorTab(text: "SELECT * FROM orders")
             guard case .editor(let document)? = vm.activeTab else { throw DriverError.notConnected }
             document.run(.all, on: session)
-            while document.isRunning { try await Task.sleep(for: .milliseconds(5)) }
+            try await until { @MainActor in !document.isRunning }
             vm.openAlterTable(manyColumns)
             vm.openTool(.importCSV)
             vm.schemaCheck = .unchanged(since: Self.day)
@@ -211,7 +212,7 @@ struct WindowFitTests {
             let columns = try #require(window.contentView.flatMap { splitView(in: $0) })
             let width = columns.arrangedSubviews[0].frame.width
             columns.setPosition(columns.bounds.width, ofDividerAt: 0)
-            #expect(columns.arrangedSubviews[0].frame.width >= width)
+            #expect(columns.arrangedSubviews[0].frame.width > width)
             for tab in vm.tabs {
                 vm.focusTab(tab.id, inGroup: try #require(vm.groups.first).id)
                 try await expectFit("widest-\(showsAssistant)-\(tab.systemImage)", window)
@@ -227,7 +228,7 @@ struct WindowFitTests {
                 vm.newEditorTab(text: text, title: name)
                 guard case .editor(let document)? = vm.activeTab else { throw DriverError.notConnected }
                 act(document)
-                while document.isRunning { try await Task.sleep(for: .milliseconds(5)) }
+                try await until { @MainActor in !document.isRunning }
                 names[WorkspaceTab.editor(document).id] = name
             }
             try await open("editor", "SELECT 1;")
@@ -239,11 +240,14 @@ struct WindowFitTests {
             let table = try #require(vm.objects.first { $0.name == "customers" })
             vm.select(table)
             guard case .table(let state)? = vm.activeTab else { throw DriverError.notConnected }
-            while !state.canEdit || state.buffer.rowCount == 0 { try await Task.sleep(for: .milliseconds(5)) }
+            try await until { @MainActor in state.canEdit && state.buffer.rowCount > 0 }
             state.stageEdit(row: 0, column: 1, text: "changed")
             #expect(state.pendingCount == 1)
             vm.openDiagram(of: table)
             vm.openAlterTable(manyColumns)
+            // Asks for a confirmation, which the footer shows in a narrow pane.
+            guard case .alterTable(let draft)? = vm.activeTab else { throw DriverError.notConnected }
+            draft.design.columns.removeLast()
             vm.openMermaidDiagram(source: "graph TD; A-->B")
             // SQLite has no sessions and no users.
             for kind in WorkspaceToolKind.allCases where kind != .processes && kind != .users { vm.openTool(kind) }
@@ -287,6 +291,8 @@ struct WindowFitTests {
             load: { ServerActivityListing(sessions: [listed], access: ActivityAccess(login: "alice"), lockWaits: nil, connectionID: UUID()) },
             send: { _, _, _ in .sent }, pause: { _ in try await Task.sleep(for: .seconds(3_600)) }
         )
+        // The widest title of that menu.
+        model.options.grouping = .application
         model.appear()
         await model.waitForLoad()
         model.selection = listed.key
@@ -341,7 +347,7 @@ struct WindowFitTests {
             vm.newQueryTab()
             state.text = "db.books.find({});\ndb.books.find({ a: 1 })"
             state.run(session: session, applyWrites: { await vm.applyDataSourceWrites($0) })
-            while state.isRunning { try await Task.sleep(for: .milliseconds(5)) }
+            try await until { @MainActor in !state.isRunning }
             #expect(state.results.count == 2)
         case .qdrantQuery(let state)?:
             state.mode = .form
@@ -378,7 +384,7 @@ struct WindowFitTests {
             vm.newEditorTab(text: "SELECT nmae FROM customers")
             guard case .editor(let document)? = vm.activeTab else { throw DriverError.notConnected }
             document.run(.all, on: session)
-            while document.isRunning { try await Task.sleep(for: .milliseconds(5)) }
+            try await until { @MainActor in !document.isRunning }
             vm.openAlterTable(manyColumns)
             vm.select(try #require(vm.objects.first { $0.name == "customers" }))
             #expect(await vm.transaction.begin(session: session))

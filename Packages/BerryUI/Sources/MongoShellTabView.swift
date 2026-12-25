@@ -58,6 +58,7 @@ struct MongoShellTabView: View {
         QueryResultContainerView(
             isEmpty: state.results.isEmpty,
             isCollapsed: $resultsCollapsed,
+            shownTab: effectiveResult?.id,
             tabs: {
                 AnyView(
                     HStack(spacing: 2) {
@@ -75,6 +76,7 @@ struct MongoShellTabView: View {
                                 in: RoundedRectangle(cornerRadius: 4)
                             )
                             .help(result.script)
+                            .id(result.id)
                         }
                     }
                 )

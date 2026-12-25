@@ -137,6 +137,7 @@ struct TimeMachineView: View {
                 Divider()
                 detail(marks)
             }
+            .scrollsSideways(under: 560)
         }
     }
 

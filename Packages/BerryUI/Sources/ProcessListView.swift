@@ -28,12 +28,12 @@ struct ProcessListView: View {
             header
             Divider()
             notices
-            content.frame(maxWidth: .infinity, minHeight: 60, maxHeight: .infinity)
+            content.frame(maxWidth: .infinity, minHeight: 28, maxHeight: .infinity)
             if let entry = model.selected {
                 Divider()
                 // A bar of progress takes a line off the statement below it.
                 SessionDetailView(model: model, entry: entry)
-                    .frame(minHeight: 0, maxHeight: entry.session.progress == nil || model.ended != nil ? 210 : 250)
+                    .frame(maxHeight: entry.session.progress == nil || model.ended != nil ? 210 : 250)
                     .layoutPriority(1)
             }
             Divider()
@@ -52,39 +52,45 @@ struct ProcessListView: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: BerryTheme.Space.xs))
             : AnyLayout(HStackLayout(spacing: BerryTheme.Space.sm))
         return lines {
-            ViewThatFits(in: .horizontal) {
-                scopes.pickerStyle(.segmented).fixedSize()
-                scopes.pickerStyle(.menu).fixedSize()
+            HStack(spacing: BerryTheme.Space.sm) {
+                ViewThatFits(in: .horizontal) {
+                    scopes.pickerStyle(.segmented).fixedSize()
+                    scopes.pickerStyle(.menu).fixedSize()
+                }
+                if isNarrow { actions }
             }
             .layoutPriority(1)
-            controls
+            HStack(spacing: BerryTheme.Space.sm) {
+                if model.options.scope != .blocking { filters }
+                if !isNarrow { actions }
+            }
         }
         .padding(10)
+        // The width of the pane, not that of what does not fit it.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: Bool.self) { $0.size.width < 480 } action: { isNarrow = $0 }
     }
 
-    private var controls: some View {
-        HStack(spacing: BerryTheme.Space.sm) {
-            if model.options.scope != .blocking { filters }
-            Spacer(minLength: 0)
-            if model.state == .loading { ProgressView().controlSize(.small) }
-            ReloadButton { model.reloadOnRequest() }
-                .fixedSize()
-                .disabled(model.state == .loading)
-            Button {
-                showsHelp = true
-            } label: {
-                Image(systemName: "questionmark.circle").accessibilityLabel(L("About this list"))
-            }
-            .buttonStyle(.borderless)
-            .help(L("About this list"))
-            .popover(isPresented: $showsHelp, arrowEdge: .bottom) {
-                Text(L("BerryDB's own sessions are marked and cannot be ended here. Behind a connection pooler in transaction mode a session's process ID can change between statements, so one of BerryDB's own sessions may appear unmarked. Ending any session asks for confirmation first."))
-                    .font(.callout)
-                    .frame(width: 320, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(12)
-            }
+    @ViewBuilder
+    private var actions: some View {
+        Spacer(minLength: 0)
+        if model.state == .loading { ProgressView().controlSize(.small) }
+        ReloadButton { model.reloadOnRequest() }
+            .fixedSize()
+            .disabled(model.state == .loading)
+        Button {
+            showsHelp = true
+        } label: {
+            Image(systemName: "questionmark.circle").accessibilityLabel(L("About this list"))
+        }
+        .buttonStyle(.borderless)
+        .help(L("About this list"))
+        .popover(isPresented: $showsHelp, arrowEdge: .bottom) {
+            Text(L("BerryDB's own sessions are marked and cannot be ended here. Behind a connection pooler in transaction mode a session's process ID can change between statements, so one of BerryDB's own sessions may appear unmarked. Ending any session asks for confirmation first."))
+                .font(.callout)
+                .frame(width: 320, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(12)
         }
     }
 
