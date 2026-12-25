@@ -283,7 +283,7 @@ struct SQLServerDumpBuilder {
         self.needsFirst = needsFirst
     }
 
-    mutating func build(of chosen: [SchemaObject], wholeDatabase: Bool) -> SchemaDump {
+    mutating func build(of chosen: [SchemaObject], wholeDatabase: Bool, forBackup: Bool = true) -> SchemaDump {
         dump = SchemaDump()
         let selected: Set<String>
         if wholeDatabase {
@@ -294,21 +294,30 @@ struct SQLServerDumpBuilder {
             selected = select(chosen)
         }
         dump.leftOut += catalog.missingParts.filter { selected.contains("o\($0.object)") }.map(\.leftOut)
-        dump.opening = [Self.opening]
+        if forBackup || needsSettings(selected) { dump.opening = [Self.opening] }
         writeSchemas(selected, wholeDatabase: wholeDatabase)
         writeObjects(selected, wholeDatabase: wholeDatabase)
         return dump
+    }
+
+    /// What `opening` is for, and a module, which keeps the settings it was
+    /// made under
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-quoted-identifier-transact-sql).
+    private func needsSettings(_ selected: Set<String>) -> Bool {
+        catalog.objects.contains { !$0.isTable && selected.contains("o\($0.id)") }
+            || catalog.columns.contains { $0.computed != nil && selected.contains("o\($0.object)") }
+            || catalog.indexes.contains { $0.filter != nil && selected.contains("o\($0.object)") }
     }
 
     /// The chosen objects and the types, sequences, synonyms and functions
     /// they need. A table, view or procedure they need and that was not
     /// chosen is named.
     private mutating func select(_ chosen: [SchemaObject]) -> Set<String> {
-        var ids: [TableRef: Int64] = [:]
-        for object in catalog.objects { ids[TableRef(database: object.schema, name: object.name)] = object.id }
+        var ids: [String: Int64] = [:]
+        for object in catalog.objects { ids[TableRef(database: object.schema, name: object.name).spelledOut] = object.id }
         var selected = Set<String>()
         for object in chosen {
-            if let id = ids[TableRef(database: object.database ?? "dbo", name: object.name)] {
+            if let id = ids[TableRef(database: object.database ?? "dbo", name: object.name).spelledOut] {
                 selected.insert("o\(id)")
             } else {
                 dump.leftOut.append(.init(kind: object.kind.rawValue, name: object.qualifiedName, reason: .notFound))
@@ -386,7 +395,13 @@ struct SQLServerDumpBuilder {
         let types = catalog.types.filter { selected.contains("t\($0.id)") }
         let sequences = catalog.sequences.filter { selected.contains("o\($0.id)") }
         let synonyms = catalog.synonyms.filter { selected.contains("o\($0.id)") }
-        let tables = catalog.objects.filter { $0.isTable && selected.contains("o\($0.id)") }
+        // A table comes after the ones its foreign keys name, for a person who
+        // reads the file, and for a file with rows only, whose tables have
+        // their keys.
+        let referenced = Dictionary(grouping: catalog.foreignKeys, by: \.object).mapValues { Set($0.map(\.referenced)) }
+        let tables = DependencyOrder.sorted(
+            catalog.objects.filter { $0.isTable && selected.contains("o\($0.id)") }, by: \.id, needs: referenced
+        )
         let modules = catalog.objects.filter { !$0.isTable && !$0.isTrigger && selected.contains("o\($0.id)") }
         let triggers = catalog.objects.filter { $0.isTrigger && selected.contains("o\($0.id)") }
 
@@ -462,14 +477,9 @@ struct SQLServerDumpBuilder {
         return .init(kind: kind.uppercased(), name: module.name, statements: statements)
     }
 
-    /// A table comes after the ones its foreign keys name, for a file with
-    /// rows only, whose tables have their keys.
     private mutating func writeRows(_ tables: [SQLServerCatalog.Object]) {
-        var needed: [Int64: Set<Int64>] = [:]
-        for key in catalog.foreignKeys { needed[key.object, default: []].insert(key.referenced) }
-        for id in DependencyOrder.sorted(tables.map(\.id), needs: needed) {
-            guard let table = objects[id] else { continue }
-            if let rows = SQLServerCatalog.rows(of: table, columns: columns[id] ?? []) { dump.rows.append(rows) }
+        for table in tables {
+            if let rows = SQLServerCatalog.rows(of: table, columns: columns[table.id] ?? []) { dump.rows.append(rows) }
         }
     }
 
@@ -493,11 +503,11 @@ extension SQLServerIntrospector: SchemaDumping {
         .init(saving: SQLServerDumpBuilder.opening, puttingBack: [SQLServerDumpBuilder.opening])
     }
 
-    public func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool) async throws -> SchemaDump {
+    public func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool, forBackup: Bool) async throws -> SchemaDump {
         let catalog = try await SQLServerCatalogReader(connection: connection, database: database)
             .everything(withOthers: wholeDatabase)
         var builder = SQLServerDumpBuilder(catalog)
-        return builder.build(of: objects, wholeDatabase: wholeDatabase)
+        return builder.build(of: objects, wholeDatabase: wholeDatabase, forBackup: forBackup)
     }
 
     public func insertRules(for table: TableRef) async throws -> TableInsertRules {

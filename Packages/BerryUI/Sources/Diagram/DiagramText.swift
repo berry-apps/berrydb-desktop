@@ -216,10 +216,50 @@ enum DiagramText {
             ? localized("Copied 1 table as \(format.rawValue).", bundle) : localized("Copied \(count) tables as \(format.rawValue).", bundle)
     }
 
+    static func all(tableCount count: Int, areGroups: Bool, bundle: Bundle = berryModuleBundle) -> String {
+        if areGroups { return localized("All \(count) groups", bundle) }
+        return count == 1 ? localized("1 table", bundle) : localized("All \(count) tables", bundle)
+    }
+
+    /// The tables that a selection leaves bright, by the name of the first.
+    static func selected(_ table: String, others count: Int, bundle: Bundle = berryModuleBundle) -> String {
+        switch count {
+        case 0: localized("\(table) alone", bundle)
+        case 1: localized("\(table) and 1 connected table", bundle)
+        default: localized("\(table) and \(count) connected tables", bundle)
+        }
+    }
+
+    static func pixels(_ size: CGSize, locale: Locale = .current, bundle: Bundle = berryModuleBundle) -> String {
+        let (width, height) = (Int(size.width).formatted(.number.locale(locale)), Int(size.height).formatted(.number.locale(locale)))
+        return localized("\(width) × \(height) pixels", bundle)
+    }
+
+    static func saved(_ file: String, bundle: Bundle = berryModuleBundle) -> String { localized("\(file) saved.", bundle) }
+
+    /// What the statements need to run. Nil when they make all of it.
+    static func incomplete(without tables: [TableRef], bundle: Bundle = berryModuleBundle) -> String? {
+        guard !tables.isEmpty else { return nil }
+        // Never "1 more", which takes as much room as the name.
+        let isLong = tables.count > 7
+        let names = tables.prefix(isLong ? 6 : 7).map(\.name).joined(separator: ", ")
+        return isLong
+            ? localized("Not complete: foreign keys lead to \(names) and \(tables.count - 6) more tables that this file does not make.", bundle)
+            : localized("Not complete: foreign keys lead to tables that this file does not make: \(names).", bundle)
+    }
+
     /// What is on the diagram and has no place in the format, counted by kind.
     /// Empty when the text has all of it.
-    static func notIncluded(_ losses: [TextLoss], bundle: Bundle = berryModuleBundle) -> [String] {
-        let missing = losses.compactMap { missingPart($0, bundle) }
+    /// - Parameter withColumns: also says what the cards leave out, as the
+    ///   text does.
+    static func notIncluded(_ losses: [TextLoss], withColumns: Bool = false, bundle: Bundle = berryModuleBundle) -> [String] {
+        let columns = withColumns ? losses.first { $0.kind == .columnsLeftOut }?.subjects.count ?? 0 : 0
+        let leftOut = switch columns {
+        case 0: [String]()
+        case 1: [localized("1 column in no primary or foreign key", bundle)]
+        default: [localized("\(columns) columns in no primary or foreign key", bundle)]
+        }
+        let missing = leftOut + losses.compactMap { missingPart($0, bundle) }
         var sentences: [String] = []
         if !missing.isEmpty { sentences.append(localized("Not included: \(missing.joined(separator: ", ")).", bundle)) }
         if losses.contains(where: { $0.kind == .tooLongToDraw }) {

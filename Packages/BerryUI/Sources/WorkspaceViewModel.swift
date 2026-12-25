@@ -3664,9 +3664,9 @@ public final class WorkspaceViewModel {
         }
     }
 
-    public func deleteBackup(_ file: BackupFile) {
-        try? FileManager.default.removeItem(at: file.url)
-        refreshBackups()
+    func deleteBackup(_ file: BackupFile, isConfirmed: Bool = false) throws -> BackupDeletion {
+        defer { refreshBackups() }
+        return try BackupsFolder.delete(file, isConfirmed: isConfirmed)
     }
 
     public func deleteSavedQuery(id: UUID) {

@@ -75,6 +75,19 @@ struct SQLServerTableDDLTests {
         ))
     }
 
+    /// A computed column and a filtered index need them, a plain table none.
+    @Test func statementsAloneSetOnlyWhatTheyNeed() {
+        for (table, opening) in [("a_orders", [SQLServerDumpBuilder.opening]), ("customers", [])] {
+            for forBackup in [true, false] {
+                var builder = SQLServerDumpBuilder(Self.orders())
+                let dump = builder.build(
+                    of: [SchemaObject(kind: .table, name: table, database: "dbo")], wholeDatabase: false, forBackup: forBackup
+                )
+                #expect(dump.opening == (forBackup ? [SQLServerDumpBuilder.opening] : opening))
+            }
+        }
+    }
+
     @Test(arguments: [
         ("varchar", 200, 0, 0, "varchar(200)"), ("nvarchar", 200, 0, 0, "nvarchar(100)"), ("nvarchar", -1, 0, 0, "nvarchar(max)"),
         ("decimal", 9, 12, 4, "decimal(12, 4)"), ("datetime2", 7, 23, 3, "datetime2(3)"), ("int", 4, 10, 0, "int"),

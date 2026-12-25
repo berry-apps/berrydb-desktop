@@ -61,6 +61,31 @@ public struct TableRef: Sendable, Hashable {
     }
 }
 
+package extension TableRef {
+    static let separator = "\u{1F}"
+
+    /// Without `catalog`.
+    var spelledOut: String { (database ?? "").spelledOut + Self.separator + name.spelledOut }
+}
+
+package extension String {
+    /// The name in ASCII, distinct for every distinct sequence of Unicode
+    /// scalars. `String` compares two normalization forms of a word as equal,
+    /// and PostgreSQL and SQLite keep them as two names. The backslash is
+    /// written as a code too, or the name `\u{e9}` would read as `é`.
+    var spelledOut: String {
+        var result = ""
+        for scalar in unicodeScalars {
+            if scalar.isASCII, scalar.value >= 0x20, scalar != "\\" {
+                result.unicodeScalars.append(scalar)
+            } else {
+                result += "\\u{" + String(scalar.value, radix: 16) + "}"
+            }
+        }
+        return result
+    }
+}
+
 public struct ColumnInfo: Sendable, Hashable {
     public let name: String
     public let declaredType: String

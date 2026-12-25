@@ -140,7 +140,7 @@ struct MermaidViewTests {
     @Test func tabShowsTheDrawingInAPDFViewFittedToThePane() async throws {
         let chain = (0..<14).map { "N\($0)[Table \($0)]" }.joined(separator: " --> ")
         let source = "flowchart LR\n  \(chain)\n  %% \(UUID().uuidString.prefix(8))"
-        let (window, hosting) = host(MermaidTabView(source: source), size: NSSize(width: 500, height: 300))
+        let (window, hosting) = host(MermaidTabView(source: source, title: "Diagram"), size: NSSize(width: 500, height: 300))
         _ = window
         let rendering = try await drawn(source)
         try await waitUntil { !views(PDFView.self, in: hosting).isEmpty }
@@ -156,7 +156,7 @@ struct MermaidViewTests {
     /// theme in dark mode too.
     @Test func tabDrawsTheLightThemeInDarkMode() async throws {
         let source = "flowchart LR\n  A --> B\n  %% \(UUID().uuidString.prefix(8))"
-        let hosting = NSHostingView(rootView: MermaidTabView(source: source).environment(\.colorScheme, .dark))
+        let hosting = NSHostingView(rootView: MermaidTabView(source: source, title: "Diagram").environment(\.colorScheme, .dark))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = hosting
         hosting.layoutSubtreeIfNeeded()
@@ -166,13 +166,72 @@ struct MermaidViewTests {
 
     @Test func tabKeepsASmallDiagramAtFullSize() async throws {
         let source = "flowchart LR\n  A --> B\n  %% \(UUID().uuidString.prefix(8))"
-        let (window, hosting) = host(MermaidTabView(source: source), size: NSSize(width: 500, height: 300))
+        let (window, hosting) = host(MermaidTabView(source: source, title: "Diagram"), size: NSSize(width: 500, height: 300))
         _ = window
         _ = try await drawn(source)
         try await waitUntil { !views(PDFView.self, in: hosting).isEmpty }
         let pdfView = try #require(views(PDFView.self, in: hosting).first)
         try await Task.sleep(nanoseconds: 300_000_000)
         #expect(pdfView.scaleFactor == 1)
+    }
+
+    /// The tab has no other place that says a file was saved.
+    @Test func theExportButtonConfirmsASave() async throws {
+        let source = "flowchart LR\n  A --> B\n  %% \(UUID().uuidString.prefix(8))"
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("Mermaid-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let suite = "Mermaid-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var answer: CheckedContinuation<URL?, Never>?
+        let exporter = DiagramExporter(defaults: defaults) { _, _ in await withCheckedContinuation { answer = $0 } }
+        // The checkmark stays until the test lets it go, so no slow machine
+        // can miss it.
+        let (released, release) = AsyncStream.makeStream(of: Void.self)
+        let said = Said()
+        let tab = MermaidTabView(
+            source: source, title: "Diagram", exporter: exporter, pause: { for await _ in released { break } }, announce: { said.texts.append($0) }
+        )
+        let (window, hosting) = host(tab, size: NSSize(width: 500, height: 300))
+        _ = window
+        _ = try await drawn(source)
+        func bar() -> Data? {
+            hosting.layoutSubtreeIfNeeded()
+            let area = NSRect(x: 0, y: hosting.isFlipped ? 0 : hosting.bounds.maxY - 30, width: hosting.bounds.width, height: 30)
+            guard let image = hosting.bitmapImageRepForCachingDisplay(in: area) else { return nil }
+            hosting.cacheDisplay(in: area, to: image)
+            return image.tiffRepresentation
+        }
+        func buttons() -> [DiagramDragView] { views(DiagramDragView.self, in: hosting) }
+        try await waitUntil { !buttons().isEmpty }
+        let before = try #require(bar())
+        buttons().first?.onClick()
+        // No second dialog, and nothing to drag, while the first is open.
+        try await waitUntil { answer != nil && buttons().isEmpty }
+        #expect(buttons().isEmpty)
+        answer?.resume(returning: file)
+        try await waitUntil { !buttons().isEmpty }
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        // `waitUntil` ends without a failure when its time is up, so what it
+        // saw is kept.
+        var (isConfirmed, isBack) = (false, false)
+        try await waitUntil {
+            isConfirmed = bar() != before
+            return isConfirmed
+        }
+        #expect(isConfirmed)
+        #expect(said.texts == [DiagramText.saved(file.lastPathComponent)])
+        release.yield()
+        try await waitUntil {
+            isBack = bar() == before
+            return isBack
+        }
+        #expect(isBack)
+    }
+
+    @MainActor
+    private final class Said {
+        var texts: [String] = []
     }
 
     /// A `click … href` or a label link becomes a link in the PDF; its URL
@@ -187,5 +246,33 @@ struct MermaidViewTests {
         let document = try #require(MermaidPDFView.document(rendering.pdf))
         let page = try #require(document.page(at: 0))
         #expect(page.annotations.allSatisfy { $0.type != "Link" })
+    }
+
+    /// The file has what the tab shows, and none of the links.
+    @Test func aDrawingIsSavedAndCopiedAsAPicture() async throws {
+        let source = """
+        flowchart LR
+          A[Kho hàng] --> B[订单 & more]
+          click A href "https://example.com/docs" _blank
+        """
+        let rendering = try await MermaidRenderer.shared.render(source: source, isDark: false)
+        let content = DiagramFileContent(picture: rendering.picture)
+        #expect(content.formats == [.png, .pdf])
+
+        let png = try #require(NSBitmapImageRep(data: content.data(as: .png, scale: 3)))
+        #expect(png.pixelsWide == Int((rendering.size.width * 3).rounded(.up)))
+        #expect(png.colorAt(x: 1, y: 1)?.brightnessComponent == 1)
+        let colors = Set((0..<png.pixelsWide).compactMap { png.colorAt(x: $0, y: png.pixelsHigh / 2)?.brightnessComponent })
+        #expect(colors.count > 3)
+
+        let document = try #require(PDFDocument(data: content.data(as: .pdf, scale: 1)))
+        let page = try #require(document.page(at: 0))
+        #expect(page.annotations.isEmpty)
+        for name in ["Kho hàng", "订单 & more"] { #expect(!document.findString(name, withOptions: []).isEmpty, "\(name)") }
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        DiagramExporter.put(rendering.picture.copy(), on: pasteboard)
+        #expect(pasteboard.types?.contains(.png) == true && pasteboard.types?.contains(.pdf) == true)
+        pasteboard.releaseGlobally()
     }
 }

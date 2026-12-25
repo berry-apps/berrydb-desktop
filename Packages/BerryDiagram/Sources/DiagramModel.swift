@@ -14,28 +14,10 @@ public struct DiagramNodeID: RawRepresentable, Hashable, Sendable, Codable {
     /// not by a dot, which would give the table `c` of the schema `a.b` and
     /// the table `b.c` of the schema `a` one id.
     public init(_ table: TableRef) {
-        rawValue = (table.database ?? "").spelledOut + Self.separator + table.name.spelledOut
+        rawValue = table.spelledOut
     }
 
-    static let separator = "\u{1F}"
-}
-
-extension String {
-    /// The name in ASCII, distinct for every distinct sequence of Unicode
-    /// scalars. `String` compares two normalization forms of a word as equal,
-    /// and PostgreSQL and SQLite keep them as two names. The backslash is
-    /// written as a code too, or the name `\u{e9}` would read as `é`.
-    var spelledOut: String {
-        var result = ""
-        for scalar in unicodeScalars {
-            if scalar.isASCII, scalar.value >= 0x20, scalar != "\\" {
-                result.unicodeScalars.append(scalar)
-            } else {
-                result += "\\u{" + String(scalar.value, radix: 16) + "}"
-            }
-        }
-        return result
-    }
+    static let separator = TableRef.separator
 }
 
 /// What a diagram shows, without any position.
