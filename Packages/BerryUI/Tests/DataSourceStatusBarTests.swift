@@ -51,11 +51,11 @@ struct DataSourceStatusBarTests {
         }
         #expect(showsProgress(DataSourceStatusBar(buffer: DataSourceResultBuffer())))
         #expect(!showsProgress(QdrantQueryTabView(
-            state: QdrantQueryTabState(title: "Query"), session: nil, isProduction: false, collections: [],
+            state: QdrantQueryTabState(title: "Query"), session: nil, collections: [],
             onApplyWrites: { _ in DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled) }
         )))
         #expect(!showsProgress(ElasticsearchQueryTabView(
-            state: ElasticsearchQueryTabState(title: "Query"), session: nil, isProduction: false, collections: [],
+            state: ElasticsearchQueryTabState(title: "Query"), session: nil, collections: [],
             onApplyWrites: { _ in DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled) }
         )))
     }
