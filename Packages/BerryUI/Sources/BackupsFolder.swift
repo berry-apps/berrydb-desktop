@@ -84,10 +84,9 @@ enum BackupsFolder {
     }
 
     /// A backup can be the only copy of its rows, so it is not removed at
-    /// once: the Trash keeps it until a person empties it. Where the Trash
-    /// does not take it, as on a volume that has none, it is removed only
-    /// when `isConfirmed`, which is the answer of a person to a question
-    /// that names the file.
+    /// once: the Trash keeps it until a person empties it. When the Trash
+    /// does not take it, it is removed only when `isConfirmed`, which is the
+    /// answer of a person to a question that names the file.
     static func delete(
         _ file: BackupFile, isConfirmed: Bool = false, toTrash: (URL) throws -> URL? = BackupsFolder.moveToTrash
     ) throws -> BackupDeletion {

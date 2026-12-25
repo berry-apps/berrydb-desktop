@@ -32,8 +32,8 @@ struct BackupManagerTests {
         #expect(place != nil && place != file.url)
     }
 
-    /// As on a volume without a Trash, or where the sandbox keeps the app out
-    /// of it: the file stays until a person says that it may go for good.
+    /// A Trash that refuses: the file stays until a person says that it may
+    /// go for good.
     @Test func aBackupThatCannotGoToTheTrashIsRemovedOnlyWhenAskedTo() throws {
         let file = try backup(in: folder)
         defer { try? FileManager.default.removeItem(at: folder) }
