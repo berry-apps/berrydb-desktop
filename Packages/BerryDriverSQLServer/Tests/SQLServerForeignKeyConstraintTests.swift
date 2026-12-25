@@ -178,4 +178,42 @@ struct SQLServerForeignKeyConstraintTests {
             #expect(try await connection.introspector.foreignKeyConstraints(.from([table("child")])).first?.isTargetKnown == true)
         }
     }
+
+    // MARK: - Views
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func everyTableAndViewAViewReadsIsListed(server: TestServer) async throws {
+        try await withSchema(server, [
+            "CREATE TABLE orders (id int PRIMARY KEY, total int)", "CREATE TABLE sales.orders (id int PRIMARY KEY)",
+            "CREATE TABLE gone (id int)",
+            "CREATE FUNCTION dbo.twice (@n int) RETURNS int AS BEGIN RETURN @n * 2 END",
+            "CREATE VIEW recent AS SELECT o.id, dbo.twice(o.total) AS t FROM orders o JOIN sales.orders s ON s.id = o.id",
+            "CREATE SYNONYM alias FOR sales.orders",
+            "CREATE VIEW sales.wide AS SELECT r.id FROM dbo.recent r JOIN dbo.alias a ON a.id = r.id",
+            "CREATE VIEW own AS SELECT id FROM \(Self.database).sales.wide",
+            "CREATE VIEW far AS SELECT database_id FROM msdb.dbo.suspect_pages",
+            "CREATE VIEW stale AS SELECT id FROM gone", "DROP TABLE gone",
+            "CREATE VIEW bound WITH SCHEMABINDING AS SELECT id, total FROM dbo.orders",
+            "CREATE VIEW nothing AS SELECT 1 AS one",
+            "CREATE USER child_reader WITHOUT LOGIN", "GRANT SELECT TO child_reader",
+        ]) { (connection) async throws -> Void in
+            let introspector = connection.introspector
+            let views = try await introspector.viewSources(scope: .allUserSchemas).map { ($0.view, Set($0.sources)) }
+            #expect(Dictionary(uniqueKeysWithValues: views) == [
+                table("recent"): [table("orders"), table("orders", in: "sales")],
+                table("wide", in: "sales"): [table("recent"), table("orders", in: "sales")],
+                table("own"): [table("wide", in: "sales")],
+                table("far"): [table("suspect_pages", in: "msdb.dbo")],
+                table("stale"): [table("gone")],
+                table("bound"): [table("orders")],
+                table("nothing"): [],
+            ])
+            // Without `VIEW DEFINITION` the names are missing, and a view
+            // must not read as one that uses no table.
+            for try await _ in connection.execute("EXECUTE AS USER = 'child_reader'") {}
+            let hidden = (try? await introspector.viewSources(scope: .allUserSchemas)) ?? []
+            for try await _ in connection.execute("REVERT") {}
+            #expect(hidden.isEmpty)
+        }
+    }
 }

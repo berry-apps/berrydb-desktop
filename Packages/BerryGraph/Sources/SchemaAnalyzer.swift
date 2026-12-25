@@ -54,9 +54,7 @@ public enum SchemaAnalyzer {
         // this was the one that bypassed them).
         var constrainedColumns: [String: Set<String>] = [:]
         for edge in graph.edges where edge.kind == .references {
-            if let column = edge.attrs["column"] {
-                constrainedColumns[edge.src, default: []].insert(column)
-            }
+            constrainedColumns[edge.src, default: []].formUnion(edge.pairs.map(\.column))
         }
         for table in tables(graph) {
             for column in columns(of: table, in: graph) where column.name.lowercased().hasSuffix("_id") {

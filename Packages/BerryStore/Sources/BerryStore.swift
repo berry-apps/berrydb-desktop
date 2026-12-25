@@ -1175,6 +1175,40 @@ public final class BerryStore: Sendable {
                 t.add(column: "planKind", .text)
             }
         }
+        migrator.registerMigration("v60-schema-keys-and-view-sources") { db in
+            // A relation row is one column pair. `keyID` tells which pairs
+            // form one foreign key and `position` their order in it. Rows
+            // written before are grouped by constraint name until the next
+            // pass reads their keys; see `SchemaRelationRecord.keyID`.
+            try db.alter(table: "schema_relation") { t in
+                t.add(column: "keyID", .text).notNull().defaults(to: "")
+                t.add(column: "position", .integer).notNull().defaults(to: 0)
+            }
+            try db.execute(sql: "UPDATE schema_relation SET keyID = 'name:' || constraintName WHERE constraintName IS NOT NULL")
+            // Two keys can share a pair, as `tenant_id` does in a schema
+            // where every key starts with it, so the key is part of what makes
+            // a current row unique. `position` is there only so that the graph
+            // of the tables is read from this index alone.
+            try db.execute(sql: "DROP INDEX schema_relation_current")
+            try db.execute(sql: """
+                CREATE UNIQUE INDEX schema_relation_current ON schema_relation
+                    (profileID, srcDatabase, srcName, srcColumn, dstDatabase, dstName, dstColumn, keyID, position)
+                    WHERE removedAt IS NULL
+                """)
+            // What each view reads, as the last pass found it. A view without
+            // a row is one whose sources are not known, which is not the same
+            // as a view that reads nothing.
+            try db.create(table: "schema_view_sources", options: .withoutRowID) { t in
+                t.column("profileID", .blob).notNull()
+                t.column("database", .text).notNull()
+                t.column("name", .text).notNull()
+                t.column("sources", .text).notNull()
+                t.primaryKey(["profileID", "database", "name"])
+            }
+            // An unchanged catalog would otherwise end the next pass at its
+            // version token, before it reads the keys and the sources.
+            try db.execute(sql: "UPDATE schema_graph_state SET versionToken = NULL")
+        }
         return migrator
     }
 

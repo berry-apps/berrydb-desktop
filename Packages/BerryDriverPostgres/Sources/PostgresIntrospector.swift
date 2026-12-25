@@ -403,6 +403,35 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
         }
     }
 
+    /// PostgreSQL records what the query of a view refers to as dependencies
+    /// of the view's `SELECT` rule, and shows them to every role
+    /// (https://www.postgresql.org/docs/16/catalog-pg-depend.html,
+    /// https://www.postgresql.org/docs/16/rules-views.html). Every view has that
+    /// rule, so a view a compatible server lists without one is left out
+    /// rather than reported as reading nothing.
+    public func viewSources(scope: SchemaScope) async throws -> [ViewSources] {
+        let rows = try await connection.queryAll(
+            """
+            SELECT DISTINCT n.nspname, c.relname, s.nspname, s.relname
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_rewrite r ON r.ev_class = c.oid AND r.ev_type = '1'
+            LEFT JOIN (
+                SELECT d.objid, sc.oid, sn.nspname, sc.relname
+                FROM pg_depend d
+                JOIN pg_class sc ON sc.oid = d.refobjid AND sc.relkind IN ('r', 'p', 'v', 'm', 'f')
+                JOIN pg_namespace sn ON sn.oid = sc.relnamespace
+                WHERE d.classid = 'pg_rewrite'::regclass AND d.refclassid = 'pg_class'::regclass
+            ) s ON s.objid = r.oid AND s.oid <> c.oid
+            WHERE c.relkind IN ('v', 'm') AND \(scopeFilter(scope))
+            """
+        )
+        return ViewSources.grouped(rows.compactMap { row in
+            guard let schema = row.text(0), let name = row.text(1) else { return nil }
+            return (TableRef(database: schema, name: name), row.text(3).map { TableRef(database: row.text(2), name: $0) })
+        })
+    }
+
     // MARK: - Whole keys
 
     /// `pg_catalog` hides nothing from a role: one without a privilege on

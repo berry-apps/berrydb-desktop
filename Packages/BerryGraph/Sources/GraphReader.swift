@@ -109,7 +109,7 @@ public struct GraphReader: Sendable {
     /// as text, not the compressed form the store keeps, its name and
     /// namespace, 160 bytes for its kind, its pending flag and the keys and
     /// punctuation around them, and for each foreign key its four
-    /// identifiers plus 90 bytes of keys and punctuation. The
+    /// identifiers plus 120 bytes of keys, numbers and punctuation. The
     /// definition's JSON holds every column and index field the listing
     /// serialises and the column defaults besides, so the estimate does not
     /// fall below the compact JSON the MCP layer writes, even for a pending
@@ -118,7 +118,7 @@ public struct GraphReader: Sendable {
         var keys = 0
         for key in foreignKeys {
             let target: Int = key.dstDatabase?.utf8.count ?? 0
-            keys += key.srcColumn.utf8.count + target + key.dstName.utf8.count + key.dstColumn.utf8.count + 90
+            keys += key.srcColumn.utf8.count + target + key.dstName.utf8.count + key.dstColumn.utf8.count + 120
         }
         let namespace: Int = row.database?.utf8.count ?? 0
         let definition: Int = row.definition?.utf8.count ?? 0
@@ -246,9 +246,10 @@ public struct GraphReader: Sendable {
         )
     }
 
-    /// Current tables and views joined by the foreign keys between them: the
-    /// graph that dependency queries traverse, without the column and index
-    /// nodes they never visit, built from names alone.
+    /// Current tables and views joined by the foreign keys between them and
+    /// by what each view reads: the graph that dependency queries traverse,
+    /// without the column and index nodes they never visit, built from names
+    /// alone.
     ///
     /// The nodes carry no statistics. A statistics refresh replaces the rows
     /// without changing the schema, so a graph kept between refreshes, as the
@@ -256,13 +257,15 @@ public struct GraphReader: Sendable {
     /// them from `stats(profileID:objects:)` instead.
     public func tableGraph(profileID: UUID) throws -> SchemaGraph {
         let objects = try store.currentSchemaObjectNames(profileID: profileID)
-        let relations = try store.currentSchemaRelationEnds(profileID: profileID)
+        let relations = try store.currentSchemaKeyPairs(profileID: profileID)
+        let views = try store.schemaViewSources(profileID: profileID)
         var builder = GraphAssembly()
-        builder.graph.reserveCapacity(nodes: objects.count, edges: relations.count)
+        builder.graph.reserveCapacity(nodes: objects.count, edges: relations.count + views.count)
         for object in objects {
             builder.addObject(database: object.database, name: object.name, kind: object.kind)
         }
-        for relation in relations { builder.addRelation(relation) }
+        builder.addKeys(relations)
+        builder.addViewSources(views)
         return builder.graph
     }
 
@@ -270,7 +273,8 @@ public struct GraphReader: Sendable {
     /// were at `asOf`, or now when it is nil: the shape `SchemaGraphBuilder`
     /// produces from a live catalog, so the analyzers read either alike.
     /// The store keeps only the latest statistics, so a graph of the past
-    /// carries today's counters.
+    /// carries today's counters. What a view read is kept only for the
+    /// present, so in a graph of the past it is not known.
     public func fullGraph(profileID: UUID, asOf: Date?) throws -> SchemaGraph {
         let objects: [SchemaObjectRecord]
         let relations: [SchemaRelationRecord]
@@ -286,7 +290,8 @@ public struct GraphReader: Sendable {
             builder.addObject(database: object.database, name: object.name, kind: object.kind)
             if let definition = Self.definition(of: object) { builder.addDefinition(definition, of: object) }
         }
-        for relation in relations { builder.addRelation(relation.ends) }
+        builder.addKeys(relations.map(\.keyPair))
+        builder.addViewSources(asOf == nil ? try store.schemaViewSources(profileID: profileID) : [])
         builder.addStatistics(try store.schemaStats(profileID: profileID))
         return builder.graph
     }

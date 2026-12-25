@@ -211,8 +211,14 @@ public protocol Introspector: Sendable {
     /// Every table and view in `scope` with its fingerprint, in one or two
     /// queries, so a caller can tell which objects to fetch in full.
     func objectSummaries(scope: SchemaScope) async throws -> [SchemaObjectSummary]
-    /// Every foreign key in `scope`, one element per column pair.
+    /// Every foreign key in `scope`, one element per column pair. The pairs
+    /// of one key follow each other in key order, with the constraint's name
+    /// or, where a key has none, with their `position`.
     func foreignKeys(scope: SchemaScope) async throws -> [ForeignKeyRelation]
+    /// What each view in `scope` reads. A view whose sources cannot be read
+    /// is left out: a caller must take it as not known, not as a view that
+    /// reads nothing.
+    func viewSources(scope: SchemaScope) async throws -> [ViewSources]
     /// Whole foreign keys, each with its columns in order and its actions.
     /// A driver without them throws `DriverError.unsupported`: an empty list
     /// means that there are none.
@@ -253,6 +259,8 @@ extension Introspector {
             }
         }
     }
+
+    public func viewSources(scope: SchemaScope) async throws -> [ViewSources] { [] }
 
     public func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
         throw DriverError.unsupported("This connection does not list whole foreign keys")

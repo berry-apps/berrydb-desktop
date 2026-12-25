@@ -632,7 +632,13 @@
 "Depended on by" = "Depended on by";
 "Blast radius" = "Blast radius";
 "References no other tables." = "References no other tables.";
-"No table references this one." = "No table references this one.";
+"No table or view refers to this one." = "No table or view refers to this one.";
+"Reads no table." = "Reads no table.";
+"Dependencies not known" = "Dependencies not known";
+"It could not be read which tables this view uses." = "It could not be read which tables this view uses.";
+"It could not be read which tables 1 view uses. It may be missing here." = "It could not be read which tables 1 view uses. It may be missing here.";
+"It could not be read which tables %lld views use. Some may be missing here." = "It could not be read which tables %lld views use. Some may be missing here.";
+"View %@" = "View %@";
 "Changing it affects nothing downstream." = "Changing it affects nothing downstream.";
 "Quantified impact (recent workload)" = "Quantified impact (recent workload)";
 "affected queries" = "affected queries";

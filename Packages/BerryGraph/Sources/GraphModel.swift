@@ -46,6 +46,17 @@ public struct GraphNode: Sendable, Hashable, Identifiable, Codable {
     }
 }
 
+/// One column of a foreign key and the column it refers to.
+public struct ColumnPair: Sendable, Hashable, Codable {
+    public let column: String
+    public let referencedColumn: String
+
+    public init(column: String, referencedColumn: String) {
+        self.column = column
+        self.referencedColumn = referencedColumn
+    }
+}
+
 /// A directed DSG edge from `src` to `dst`.
 public struct GraphEdge: Sendable, Hashable, Codable {
     public let src: String
@@ -54,13 +65,18 @@ public struct GraphEdge: Sendable, Hashable, Codable {
     /// Multiplicity / confidence (e.g. JOIN frequency). 1 for structural edges.
     public var weight: Double
     public var attrs: [String: String]
+    /// The columns of a foreign key, in key order; empty for another kind.
+    public let pairs: [ColumnPair]
 
-    public init(src: String, dst: String, kind: EdgeKind, weight: Double = 1, attrs: [String: String] = [:]) {
+    public init(
+        src: String, dst: String, kind: EdgeKind, weight: Double = 1, attrs: [String: String] = [:], pairs: [ColumnPair] = []
+    ) {
         self.src = src
         self.dst = dst
         self.kind = kind
         self.weight = weight
         self.attrs = attrs
+        self.pairs = pairs
     }
 }
 

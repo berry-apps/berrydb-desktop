@@ -1404,8 +1404,12 @@ struct MCPToolCatalogTests {
         #expect(Set(listingValue.objectValue?.keys.map { $0 } ?? []) == [
             "objects", "omitted_count", "harvested_at", "total", "next_offset", "checked_at", "stale",
         ])
-        let neighbors = BerryGraphQueryService.Neighbors(node: "n", dependsOn: [], dependedOnBy: [])
-        #expect(Set(try #require(MCPStructuredEncoding.value(neighbors).objectValue).keys) == ["node", "depends_on", "depended_on_by"])
+        var graph = SchemaGraph()
+        graph.addNode(GraphNode(id: "table:.n", kind: .table, name: "n"))
+        let neighbors = try BerryGraphQueryService(loadGraph: { [graph] _ in graph }).neighbors(profileID: UUID(), node: "n")
+        #expect(Set(try #require(MCPStructuredEncoding.value(neighbors).objectValue).keys) == [
+            "node", "depends_on", "depended_on_by", "depends_on_objects", "depended_on_by_objects", "depends_on_known", "views_not_known",
+        ])
     }
 
     // MARK: Resources

@@ -350,6 +350,51 @@ public struct SQLServerIntrospector: Introspector {
         }
     }
 
+    /// SQL Server records the names a view uses. Only an account with
+    /// `VIEW DEFINITION` on the database sees them all, so any other gets no
+    /// view at all
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-sql-expression-dependencies-transact-sql).
+    /// A synonym stands for the object it names. An object of another
+    /// database has no id here, and its schema is given as
+    /// `database.schema`, which no schema of this database is called.
+    /// Functions are left out.
+    public func viewSources(scope: SchemaScope) async throws -> [ViewSources] {
+        let rows = try await queryAll(
+            """
+            SELECT DISTINCT vs.name, v.name, s.source_schema, s.source_name
+            FROM sys.views v
+            JOIN sys.schemas vs ON vs.schema_id = v.schema_id
+            LEFT JOIN (
+                SELECT d.referencing_id,
+                       CASE WHEN o.object_id IS NOT NULL THEN SCHEMA_NAME(o.schema_id)
+                            ELSE ISNULL(n.database_name + '.', '') + ISNULL(n.schema_name, 'dbo') END AS source_schema,
+                       ISNULL(o.name, n.entity_name) AS source_name, o.type
+                FROM sys.sql_expression_dependencies d
+                LEFT JOIN sys.synonyms y ON y.object_id = d.referenced_id
+                CROSS APPLY (
+                    SELECT NULLIF(CASE WHEN y.object_id IS NULL THEN d.referenced_database_name
+                                       ELSE PARSENAME(y.base_object_name, 3) END, DB_NAME()) AS database_name,
+                           CASE WHEN y.object_id IS NULL THEN d.referenced_schema_name
+                                ELSE PARSENAME(y.base_object_name, 2) END AS schema_name,
+                           CASE WHEN y.object_id IS NULL THEN d.referenced_entity_name
+                                ELSE PARSENAME(y.base_object_name, 1) END AS entity_name
+                ) n
+                LEFT JOIN sys.objects o ON n.database_name IS NULL AND o.object_id = ISNULL(
+                    CASE WHEN y.object_id IS NULL THEN d.referenced_id END,
+                    OBJECT_ID(ISNULL(QUOTENAME(n.schema_name) + '.', '') + QUOTENAME(n.entity_name))
+                )
+                WHERE d.referencing_class = 1 AND d.referenced_class = 1
+            ) s ON s.referencing_id = v.object_id AND (s.type IS NULL OR s.type IN ('U', 'V'))
+            WHERE HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') = 1
+                AND \(Self.scopeFilter(scope, schemaColumn: "vs.name"))
+            """
+        )
+        return ViewSources.grouped(rows.compactMap { row in
+            guard let schema = row.text(0), let name = row.text(1) else { return nil }
+            return (TableRef(database: schema, name: name), row.text(3).map { TableRef(database: row.text(2), name: $0) })
+        })
+    }
+
     /// The keys that a table has and those that point at it are looked up one
     /// after the other, and the rest is joined to them. Written as an OR of
     /// the two sides, or as `object_id IN (...)`, SQL Server 2025 read every

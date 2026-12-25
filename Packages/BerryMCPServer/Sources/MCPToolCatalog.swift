@@ -76,7 +76,7 @@ public enum MCPToolCatalog {
             input = object([:])
             output = object(["connections": array(of: connectionItem)], required: ["connections"])
         case .getSchema:
-            description = "Lists tables and views of one connection from its last harvested schema, one page per call: at most 200, and fewer at full detail once a page reaches about 512 KB. Overview returns names; full adds columns, indexes and foreign keys. Pass next_offset as offset for the next page; detail_pending marks an object whose columns were not read yet."
+            description = "Lists tables and views of one connection from its last harvested schema, one page per call: at most 200, and fewer at full detail once a page reaches about 512 KB. Overview returns names; full adds columns, indexes and foreign keys, one entry per column; entries with the same key number form one foreign key. Pass next_offset as offset for the next page; detail_pending marks an object whose columns were not read yet."
             input = object(
                 [
                     "connection_id": connectionID,
@@ -102,7 +102,7 @@ public enum MCPToolCatalog {
                 required: ["matches", "checked_at", "stale"]
             )
         case .graphQuery:
-            description = "Runs a dependency-graph query on one connection: neighbors, path, blast_radius, circular_dependencies or top_centrality. neighbors and blast_radius need node; path needs from and to."
+            description = "Runs a dependency-graph query on one connection: neighbors, path, blast_radius, circular_dependencies or top_centrality. neighbors and blast_radius need node; path needs from and to. A foreign key counts once, whatever number of columns it has, and views count with the tables they read; views_not_known counts views whose sources could not be read, so a list may lack them."
             input = object(
                 [
                     "connection_id": connectionID,
@@ -327,8 +327,11 @@ public enum MCPToolCatalog {
             required: ["name", "columns", "unique"]
         )
         let foreignKey = object(
-            ["column": text, "referenced_database": text, "referenced_table": text, "referenced_column": text],
-            required: ["column", "referenced_table", "referenced_column"]
+            [
+                "column": text, "referenced_database": text, "referenced_table": text, "referenced_column": text,
+                "key": integer, "position": integer,
+            ],
+            required: ["column", "referenced_table", "referenced_column", "key", "position"]
         )
         let item = object(
             [

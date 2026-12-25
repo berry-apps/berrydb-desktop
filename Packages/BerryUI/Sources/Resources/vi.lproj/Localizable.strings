@@ -632,7 +632,13 @@
 "Depended on by" = "Được phụ thuộc bởi";
 "Blast radius" = "Phạm vi ảnh hưởng";
 "References no other tables." = "Không tham chiếu bảng nào khác.";
-"No table references this one." = "Không bảng nào tham chiếu bảng này.";
+"No table or view refers to this one." = "Không bảng hay view nào dùng đến mục này.";
+"Reads no table." = "Không đọc bảng nào.";
+"Dependencies not known" = "Chưa biết quan hệ phụ thuộc";
+"It could not be read which tables this view uses." = "Không đọc được view này dùng những bảng nào.";
+"It could not be read which tables 1 view uses. It may be missing here." = "Không đọc được 1 view dùng những bảng nào. View đó có thể còn thiếu ở đây.";
+"It could not be read which tables %lld views use. Some may be missing here." = "Không đọc được %lld view dùng những bảng nào. Một số có thể còn thiếu ở đây.";
+"View %@" = "View %@";
 "Changing it affects nothing downstream." = "Thay đổi không ảnh hưởng bảng nào phía sau.";
 "Quantified impact (recent workload)" = "Tác động định lượng (workload gần đây)";
 "affected queries" = "query bị ảnh hưởng";

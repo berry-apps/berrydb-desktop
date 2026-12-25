@@ -20,8 +20,8 @@ public enum ImpactSimulator {
     }
 
     public struct Report: Sendable, Equatable {
-        /// Tables that would be affected — the node itself (or its owning
-        /// table, for an index) plus everything reachable via blast radius.
+        /// Tables and views that would be affected — the node itself (or its
+        /// owning table, for an index) plus everything reachable via blast radius.
         public let affectedTables: [String]
         /// Distinct recent queries touching an affected table, most-called first.
         public let affectedQueries: [AffectedQuery]
@@ -68,7 +68,7 @@ public enum ImpactSimulator {
         }
         var ids = graph.blastRadius(of: anchor)
         ids.insert(anchor)
-        return Set(ids.compactMap { graph.nodes[$0] }.filter { $0.kind == .table }.map(\.name))
+        return Set(ids.compactMap { graph.nodes[$0] }.filter { $0.kind == .table || $0.kind == .view }.map(\.name))
     }
 
     /// Whole-word, case-insensitive match — enough to tell "touches this

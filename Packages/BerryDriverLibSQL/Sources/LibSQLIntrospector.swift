@@ -177,7 +177,7 @@ struct LibSQLIntrospector: Introspector {
                 column: pair.from,
                 target: TableRef(database: nil, name: targetName),
                 referencedColumn: referenced,
-                constraintName: nil
+                position: Int(pair.seq)
             ))
         }
         return relations

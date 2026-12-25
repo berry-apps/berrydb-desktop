@@ -452,20 +452,12 @@ public struct MCPMetadataService: Sendable {
             switch operation {
             case let .neighbors(node):
                 let found = try graph.neighbors(profileID: connectionID, node: node, resolution: .strict)
-                return .neighbors(.init(
-                    node: found.node,
-                    dependsOn: Array(found.dependsOn.prefix(Self.maximumGraphNames)),
-                    dependedOnBy: Array(found.dependedOnBy.prefix(Self.maximumGraphNames))
-                ))
+                return .neighbors(found.capped(at: Self.maximumGraphNames))
             case let .path(from, to):
                 return .path(try graph.path(profileID: connectionID, from: from, to: to, resolution: .strict))
             case let .blastRadius(node):
                 let found = try graph.blastRadius(profileID: connectionID, node: node, resolution: .strict)
-                return .blastRadius(.init(
-                    node: found.node,
-                    impacted: Array(found.impacted.prefix(Self.maximumGraphNames)),
-                    count: found.count
-                ))
+                return .blastRadius(found.capped(at: Self.maximumGraphNames))
             case .circularDependencies:
                 let found = try graph.circularDependencies(profileID: connectionID)
                 return .circularDependencies(.init(components: Self.capped(found.components)))

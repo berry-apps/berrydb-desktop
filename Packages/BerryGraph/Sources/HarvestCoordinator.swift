@@ -435,7 +435,7 @@ private struct StoreFailure: Error {
 /// One pass over one profile's catalog: the version token, then the listing
 /// with fingerprints, then the definitions of the objects whose fingerprint
 /// moved, one chunk per store transaction.
-private struct HarvestPass: Sendable {
+struct HarvestPass: Sendable {
     let store: BerryStore
     let introspector: HarvestCoordinator.IntrospectorProvider
     let chunkSize: Int
@@ -451,7 +451,7 @@ private struct HarvestPass: Sendable {
     static let historyRetention: TimeInterval = 90 * 86_400
     static let historyCap = 50_000
 
-    func run() async -> PassResult {
+    fileprivate func run() async -> PassResult {
         var progress = PassProgress()
         let state: SchemaGraphStateRecord?
         do {
@@ -527,13 +527,7 @@ private struct HarvestPass: Sendable {
         // from those reads instead, and the listing leaves relations alone.
         var relations: [SchemaListedRelation]?
         if bulk {
-            relations = try await introspector.foreignKeys(scope: scope).map {
-                SchemaListedRelation(
-                    srcDatabase: $0.source.database, srcName: $0.source.name, srcColumn: $0.column,
-                    dstDatabase: $0.target.database, dstName: $0.target.name, dstColumn: $0.referencedColumn,
-                    constraintName: $0.constraintName
-                )
-            }
+            relations = Self.listedRelations(try await introspector.foreignKeys(scope: scope))
             try Task.checkCancellation()
         }
         // The listing is complete here, so removals are recorded now; a pass
@@ -588,10 +582,32 @@ private struct HarvestPass: Sendable {
             progress.relationsRemoved = outcome.removed
         }
 
+        // The last read of the catalog, because PostgreSQL refuses every
+        // statement after a failed one in the same transaction. An account
+        // that may not read the sources, or a slow server, leaves them
+        // unknown; it does not cost the pass what was read before.
+        let views: [ViewSources]
+        do {
+            views = try await introspector.viewSources(scope: scope)
+        } catch {
+            views = []
+        }
+        try Task.checkCancellation()
+        let viewsChanged = try stored {
+            try store.applySchemaViewSources(
+                profileID: profileID,
+                views: views.map { view in
+                    SchemaViewSources(view: .init(view.view), sources: view.sources.map(SchemaViewSources.Name.init))
+                },
+                scope: passScope
+            )
+        }
+
         try stored { try finishChange(progress) }
         // Every addition, removal and new version is stamped with a change
-        // row; a first definition is written in place without one.
-        let changedAnything = progress.changeID != nil || progress.completed > 0
+        // row; a first definition is written in place without one, and so
+        // are the keys and view sources a reader of the graph sees.
+        let changedAnything = progress.changeID != nil || progress.completed > 0 || listing.keysRecorded || viewsChanged
         try stored {
             try store.updateSchemaGraphState(profileID: profileID, scope: passScope) { state in
                 Self.markChecked(&state, at: checkedAt)
@@ -624,6 +640,38 @@ private struct HarvestPass: Sendable {
                 definitionHash: ContentHash.fnv1a64(json), definition: json,
                 columnText: definition.columnText, indexText: definition.indexText
             )
+        }
+    }
+
+    /// Puts the column pairs of `pairs`, which a driver lists key by key,
+    /// together as keys and gives each key its id: a hash of what it points
+    /// at and its pairs in order. A second key with the same pairs, which
+    /// every engine accepts, is told apart by its place among them.
+    static func listedRelations(_ pairs: [ForeignKeyRelation]) -> [SchemaListedRelation] {
+        var keys: [[ForeignKeyRelation]] = []
+        for pair in pairs {
+            if let last = keys.last?.last, last.isFollowed(by: pair) {
+                keys[keys.count - 1].append(pair)
+            } else {
+                keys.append([pair])
+            }
+        }
+        var seen: [String: Int] = [:]
+        return keys.flatMap { key -> [SchemaListedRelation] in
+            let first = key[0]
+            var parts = [first.target.database ?? "", first.target.name]
+            for pair in key { parts += [pair.column, pair.referencedColumn] }
+            let hash = ContentHash.fnv1a64(parts.joined(separator: "\u{1F}"))
+            let place = [first.source.database ?? "", first.source.name, hash].joined(separator: "\u{1F}")
+            let count = seen[place, default: 0] + 1
+            seen[place] = count
+            return key.enumerated().map { position, pair in
+                SchemaListedRelation(
+                    srcDatabase: pair.source.database, srcName: pair.source.name, srcColumn: pair.column,
+                    dstDatabase: pair.target.database, dstName: pair.target.name, dstColumn: pair.referencedColumn,
+                    constraintName: pair.constraintName, keyID: count == 1 ? hash : "\(hash)#\(count)", position: position
+                )
+            }
         }
     }
 
@@ -775,5 +823,21 @@ private struct HarvestPass: Sendable {
         default:
             return .introspectionFailed
         }
+    }
+}
+
+extension SchemaViewSources.Name {
+    fileprivate init(_ ref: TableRef) {
+        self.init(database: ref.database, name: ref.name)
+    }
+}
+
+extension ForeignKeyRelation {
+    /// Whether `next`, listed right after this pair, is a further column of
+    /// the same key.
+    fileprivate func isFollowed(by next: ForeignKeyRelation) -> Bool {
+        guard source == next.source, target == next.target, constraintName == next.constraintName else { return false }
+        guard let position, let following = next.position else { return constraintName != nil }
+        return following > position
     }
 }

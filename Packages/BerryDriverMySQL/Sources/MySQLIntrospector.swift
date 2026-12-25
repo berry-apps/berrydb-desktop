@@ -310,6 +310,23 @@ public struct MySQLIntrospector: Introspector {
         }
     }
 
+    /// Read from the text of each view, which both servers have. It is empty
+    /// for an account without the `SHOW VIEW` privilege on the view, whose
+    /// sources are then not known.
+    public func viewSources(scope: SchemaScope) async throws -> [ViewSources] {
+        let rows = try await connection.queryAll(
+            """
+            SELECT TABLE_SCHEMA, TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS
+            WHERE \(try await scopeFilter(scope, schemaColumn: "TABLE_SCHEMA"))
+            """
+        )
+        return rows.compactMap { row in
+            guard case .text(let schema) = row[0], case .text(let name) = row[1], case .text(let text) = row[2],
+                  let sources = MySQLViewText.sources(of: text) else { return nil }
+            return ViewSources(view: TableRef(database: schema, name: name), sources: sources)
+        }
+    }
+
     // MARK: - Whole keys
 
     /// Two statements, one for the columns of the keys and one for their

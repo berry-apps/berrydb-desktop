@@ -205,17 +205,6 @@ public struct EditorLayoutRow: Identifiable, Sendable {
     public var groupIDs: [String]
 }
 
-/// Dependency overview for one table over the DSG (Graph Explorer).
-public struct TableGraphOverview: Sendable, Equatable {
-    public let table: String
-    /// Tables this one references (FK/derive out).
-    public let dependsOn: [String]
-    /// Tables that directly reference this one.
-    public let dependents: [String]
-    /// Everything that would be affected if this table changed (transitive).
-    public let blastRadius: [String]
-}
-
 /// The Insight Panel's findings, and why the recent workload was not planned
 /// when it was not, so the panel can say its list is incomplete.
 public struct InsightsReport: Sendable {
@@ -497,11 +486,11 @@ public final class WorkspaceViewModel {
         public let changeID: Int64
         let serial: Int
     }
-    @ObservationIgnored private var graphLoad: GraphLoad?
-    /// Open views that show the full graph. The graph is cached only while
+    @ObservationIgnored private var loadedGraphs: [GraphDepth: GraphLoad] = [:]
+    /// Open views that show the graph. The graph is cached only while
     /// one is open, so a large schema's graph is not held for the session.
     @ObservationIgnored private var graphViewers = 0
-    /// Full-graph loads started, so a test can tell a cached graph from a
+    /// Graph loads started, so a test can tell a cached graph from a
     /// reloaded one.
     @ObservationIgnored private(set) var graphLoads = 0
     @ObservationIgnored private(set) var statisticsRefresh: Task<Void, Never>?
@@ -522,6 +511,15 @@ public final class WorkspaceViewModel {
     /// Runs in `closeWorkspace()`'s teardown before the catalog connections
     /// close, so a test can hold the teardown open.
     @ObservationIgnored var beforeClosingConnections: (@Sendable () async -> Void)?
+
+    /// What a reader of the graph needs from it.
+    private enum GraphDepth {
+        /// Names and what joins them. Read from indexes alone, so a list of
+        /// thousands of tables does not wait for their definitions.
+        case tables
+        /// The columns, indexes and statistics too.
+        case full
+    }
 
     private struct GraphLoad {
         let profileID: UUID
@@ -588,7 +586,7 @@ public final class WorkspaceViewModel {
         guard let store else { return }
         // The pressure source calls back on a utility queue.
         storeMemory = StoreMemoryManager(store: store, onPressure: { [weak self] in
-            Task { @MainActor in self?.graphLoad = nil }
+            Task { @MainActor in self?.loadedGraphs = [:] }
         })
         let connections = metadataConnections
         let introspector: HarvestCoordinator.IntrospectorProvider = { [weak self] profileID in
@@ -657,7 +655,7 @@ public final class WorkspaceViewModel {
         graphSession = nil
         statisticsRefresh?.cancel()
         statisticsRefresh = nil
-        graphLoad = nil
+        loadedGraphs = [:]
         graphViewers = 0
         embeddingDrains.cancelAll(ownedBy: workspaceID)
         storeMemory?.stop()
@@ -2280,7 +2278,7 @@ public final class WorkspaceViewModel {
     private func publishGraphChange(profileID: UUID) async {
         let state = await storedGraphState(profileID: profileID)
         guard activeProfileID == profileID else { return }
-        graphLoad = nil
+        loadedGraphs = [:]
         graphChangedAt = state?.changedAt
         if let state { noteSchemaScopeHint(state, profileID: profileID) }
     }
@@ -2349,7 +2347,7 @@ public final class WorkspaceViewModel {
             self?.statisticsRefresh = nil
             // The full graph carries the statistics, so one cached before new
             // numbers were written is stale.
-            if replaced { self?.graphLoad = nil }
+            if replaced { self?.loadedGraphs = [:] }
         }
     }
 
@@ -2413,7 +2411,7 @@ public final class WorkspaceViewModel {
         if let profileID { leftGraphProfiles.insert(profileID) }
         statisticsRefresh?.cancel()
         statisticsRefresh = nil
-        graphLoad = nil
+        loadedGraphs = [:]
         graphChangedAt = nil
         schemaCheck = nil
         schemaBaseline = nil
@@ -2581,38 +2579,27 @@ public final class WorkspaceViewModel {
         select(object)
     }
 
-    /// Harvested table names for the active profile, for the Graph Explorer
-    /// picker, collected off the main actor.
-    public func harvestedTableNames() async -> [String] {
-        guard let graph = await latestGraph() else { return [] }
-        return await Task.detached(priority: .userInitiated) {
-            graph.nodes.values.filter { $0.kind == .table }.map(\.name).sorted()
-        }.value
+    /// Reveals the one table or view Graph Explorer shows, not another of
+    /// the same name.
+    func revealObject(_ object: GraphObject) {
+        let key = SchemaObjectKey(database: object.database, name: object.name, kind: object.isView ? "view" : "table")
+        guard let listed = listedObject(key) else { return }
+        select(listed)
     }
 
- /// Dependency overview for one table over the DSG
- /// what it depends on (FK/derive out), what depends on it
-    /// directly, and its full blast radius (transitive reverse reachability).
-    /// Names, not node ids. Empty when nothing is harvested / table unknown.
-    /// Computed off the main actor.
-    public func graphOverview(_ table: String) async -> TableGraphOverview {
-        let empty = TableGraphOverview(table: table, dependsOn: [], dependents: [], blastRadius: [])
-        guard let graph = await latestGraph() else { return empty }
-        return await Task.detached(priority: .userInitiated) {
-            Self.overview(of: table, in: graph) ?? empty
-        }.value
+    /// The tables and views of the active profile's stored schema, for the
+    /// Graph Explorer picker, collected off the main actor.
+    public func graphObjects() async -> [GraphObject] {
+        guard let graph = await latestGraph(.tables) else { return [] }
+        return await Task.detached(priority: .userInitiated) { GraphObject.all(in: graph) }.value
     }
 
-    nonisolated private static func overview(of table: String, in graph: SchemaGraph) -> TableGraphOverview? {
-        guard let node = graph.nodes.values.first(where: { $0.kind == .table && $0.name == table }) else { return nil }
-        let kinds: Set<EdgeKind> = [.references, .derivesFrom]
-        func names(_ ids: [String]) -> [String] { ids.compactMap { graph.nodes[$0]?.name }.sorted() }
-        return TableGraphOverview(
-            table: table,
-            dependsOn: names(graph.neighbors(of: node.id, direction: .outgoing, kinds: kinds)),
-            dependents: names(graph.neighbors(of: node.id, direction: .incoming, kinds: kinds)),
-            blastRadius: names(Array(graph.blastRadius(of: node.id)))
-        )
+    /// What one table or view depends on, what depends on it directly, and
+    /// its full blast radius (transitive reverse reachability). Nil when the
+    /// stored schema no longer has it. Computed off the main actor.
+    public func graphOverview(of id: String) async -> TableGraphOverview? {
+        guard let graph = await latestGraph(.tables) else { return nil }
+        return await Task.detached(priority: .userInitiated) { TableGraphOverview(of: id, in: graph) }.value
     }
 
  /// Quantified impact of a hypothetical change to `table`
@@ -2625,14 +2612,24 @@ public final class WorkspaceViewModel {
     /// (`ImpactSimulator.simulate`'s own fallback). Without the Intelligence
     /// entitlement it is nil. The simulation runs off the main actor.
     public func simulateImpact(_ table: String) async -> ImpactSimulator.Report? {
+        await simulateImpact { graph in
+            graph.nodes.values.first { $0.kind == .table && $0.name == table }?.id ?? ""
+        }
+    }
+
+    /// As `simulateImpact(_:)` for the table or view with one node id.
+    func simulateImpact(ofNode id: String) async -> ImpactSimulator.Report? { await simulateImpact { _ in id } }
+
+    private func simulateImpact(
+        of nodeID: @escaping @Sendable (SchemaGraph) -> String
+    ) async -> ImpactSimulator.Report? {
         // Read before the graph loads: the workspace can disconnect or change
         // its connection meanwhile.
-        guard intelligenceEntitled, let profileID = activeProfileID, let graph = await latestGraph() else { return nil }
+        guard intelligenceEntitled, let profileID = activeProfileID, let graph = await latestGraph(.tables) else { return nil }
         let workload = (try? store?.history(for: .profile(profileID)))?
             .filter { $0.status == "success" }.map(\.sql) ?? []
         return await Task.detached(priority: .userInitiated) {
-            let nodeID = graph.nodes.values.first { $0.kind == .table && $0.name == table }?.id ?? ""
-            return ImpactSimulator.simulate(changing: nodeID, in: graph, workload: workload)
+            ImpactSimulator.simulate(changing: nodeID(graph), in: graph, workload: workload)
         }.value
     }
 
@@ -2705,38 +2702,42 @@ public final class WorkspaceViewModel {
     /// committed write to the stored schema, including one from a pass that
     /// failed afterwards or from another window, which leave the change time
     /// as it was. A load already running at the same revision is joined.
-    private func latestGraph() async -> SchemaGraph? {
+    private func latestGraph(_ depth: GraphDepth = .full) async -> SchemaGraph? {
         guard let profileID = activeProfileID, let store else { return nil }
         let revision = await storedGraphState(profileID: profileID)?.revision ?? 0
         guard activeProfileID == profileID else { return nil }
         let load: Task<SchemaGraph?, Never>
-        if let graphLoad, graphLoad.profileID == profileID, graphLoad.revision == revision {
-            load = graphLoad.task
+        if let kept = loadedGraphs[depth], kept.profileID == profileID, kept.revision == revision {
+            load = kept.task
         } else {
             graphLoads += 1
             load = Task.detached(priority: .userInitiated) {
-                try? GraphReader(store: store).fullGraph(profileID: profileID, asOf: nil)
+                let reader = GraphReader(store: store)
+                return switch depth {
+                case .tables: try? reader.tableGraph(profileID: profileID)
+                case .full: try? reader.fullGraph(profileID: profileID, asOf: nil)
+                }
             }
-            if graphViewers > 0 { graphLoad = GraphLoad(profileID: profileID, revision: revision, task: load) }
+            if graphViewers > 0 { loadedGraphs[depth] = GraphLoad(profileID: profileID, revision: revision, task: load) }
         }
         guard let graph = await load.value else {
             // A failed read is not kept, so the next call tries again.
-            if graphLoad?.task == load { graphLoad = nil }
+            if loadedGraphs[depth]?.task == load { loadedGraphs[depth] = nil }
             return nil
         }
         return graph.nodeCount > 0 ? graph : nil
     }
 
-    /// Called by a view that shows the full graph when it appears.
+    /// Called by a view that shows the graph when it appears.
     public func openGraphView() {
         graphViewers += 1
     }
 
-    /// Called by a view that shows the full graph when it disappears; the
+    /// Called by a view that shows the graph when it disappears; the
     /// cached graph is dropped once no such view is open.
     public func closeGraphView() {
         graphViewers = max(0, graphViewers - 1)
-        if graphViewers == 0 { graphLoad = nil }
+        if graphViewers == 0 { loadedGraphs = [:] }
     }
 
     /// How many earlier graphs the convention-consistency check ("Database

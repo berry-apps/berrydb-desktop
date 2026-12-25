@@ -2822,10 +2822,10 @@ public struct WorkspaceView: View {
         case .graphExplorer:
             GraphExplorerView(
                 graphChangedAt: viewModel.graphChangedAt,
-                tables: { await viewModel.harvestedTableNames() },
-                overview: { await viewModel.graphOverview($0) },
-                simulateImpact: { await viewModel.simulateImpact($0) },
-                onReveal: { viewModel.revealObject(named: $0) },
+                objects: { await viewModel.graphObjects() },
+                overview: { await viewModel.graphOverview(of: $0) },
+                simulateImpact: { await viewModel.simulateImpact(ofNode: $0) },
+                onReveal: { viewModel.revealObject($0) },
                 onClose: close
             )
             .onAppear { viewModel.openGraphView() }

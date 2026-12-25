@@ -94,7 +94,7 @@ extension BerryStore {
                 try Self.deleteEmbeddings(of: removedNames.subtracting(objects.map(\.name)), profileID: profileID, db)
             }
 
-            var relationDiff = (added: 0, removed: 0)
+            var relationDiff = RelationDiff()
             if let relations {
                 relationDiff = try Self.applyRelationSet(relations, profileID: profileID, now: now, change: &change, db)
             }
@@ -103,7 +103,7 @@ extension BerryStore {
             // kind without a definition, and removals are exactly the keys
             // that were not listed.
             let detailed = currentObjects.filter { listedKeys.contains($0.key) && !$0.value.pending }.count
-            let changedGraph = added + removed + relationDiff.added + relationDiff.removed > 0
+            let changedGraph = added + removed > 0 || relationDiff.changedGraph
             try Self.upsertState(db, profileID: profileID) {
                 $0.objectCount = listedKeys.count
                 $0.detailedCount = detailed
@@ -112,7 +112,7 @@ extension BerryStore {
             return SchemaListingOutcome(
                 added: added, removed: removed,
                 relationsAdded: relationDiff.added, relationsRemoved: relationDiff.removed,
-                changeID: change.id, detailNeeded: detailNeeded
+                keysRecorded: relationDiff.keysRecorded, changeID: change.id, detailNeeded: detailNeeded
             )
         }
     }
@@ -238,10 +238,69 @@ extension BerryStore {
             try Self.requireScope(scope, profileID: profileID, db)
             var change = SchemaChangeStamp(profileID: profileID, now: now, id: changeID)
             let diff = try Self.applyRelationSet(relations, profileID: profileID, now: now, change: &change, db)
-            if diff.added + diff.removed > 0 {
+            if diff.changedGraph {
                 try Self.upsertState(db, profileID: profileID) { $0.revision += 1 }
             }
             return SchemaRelationOutcome(added: diff.added, removed: diff.removed, changeID: change.id)
+        }
+    }
+
+    /// Replaces what is known about the sources of the profile's views with
+    /// `views`, the complete result of one pass. A view it leaves out is one
+    /// whose sources could not be read. Returns whether anything changed.
+    ///
+    /// With `scope`, the write is refused with `ScopeChanged`, writing nothing,
+    /// once the stored scope is not the one the pass started with.
+    public func applySchemaViewSources(
+        profileID: UUID, views: [SchemaViewSources], scope: PassScope? = nil
+    ) throws -> Bool {
+        let encoder = JSONEncoder()
+        var known: [SchemaViewSources.Name: String] = [:]
+        for view in views {
+            let names = Set(view.sources).map { [SchemaNamespace.stored($0.database), $0.name] }
+                .sorted { $0.lexicographicallyPrecedes($1) }
+            known[view.view] = String(decoding: try encoder.encode(names), as: UTF8.self)
+        }
+        return try write { db in
+            try Self.requireScope(scope, profileID: profileID, db)
+            var stored: [SchemaViewSources.Name: String] = [:]
+            let rows = try Row.fetchCursor(
+                db, sql: "SELECT database, name, sources FROM schema_view_sources WHERE profileID = ?", arguments: [profileID]
+            )
+            while let row = try rows.next() {
+                stored[SchemaViewSources.Name(database: SchemaNamespace.read(row[0]), name: row[1])] = row[2]
+            }
+            guard stored != known else { return false }
+            let delete = try db.cachedStatement(
+                sql: "DELETE FROM schema_view_sources WHERE profileID = ? AND database = ? AND name = ?"
+            )
+            for view in stored.keys where known[view] == nil {
+                try delete.execute(arguments: [profileID, SchemaNamespace.stored(view.database), view.name])
+            }
+            let save = try db.cachedStatement(sql: """
+                INSERT OR REPLACE INTO schema_view_sources (profileID, database, name, sources) VALUES (?, ?, ?, ?)
+                """)
+            for (view, sources) in known where stored[view] != sources {
+                try save.execute(arguments: [profileID, SchemaNamespace.stored(view.database), view.name, sources])
+            }
+            try Self.upsertState(db, profileID: profileID) { $0.revision += 1 }
+            return true
+        }
+    }
+
+    /// The sources of every view for which they are known.
+    public func schemaViewSources(profileID: UUID) throws -> [SchemaViewSources] {
+        let decoder = JSONDecoder()
+        return try read { db in
+            try Row.fetchAll(
+                db, sql: "SELECT database, name, sources FROM schema_view_sources WHERE profileID = ?", arguments: [profileID]
+            ).compactMap { row in
+                guard let names = try? decoder.decode([[String]].self, from: Data((row[2] as String).utf8)) else { return nil }
+                return SchemaViewSources(
+                    view: .init(database: SchemaNamespace.read(row[0]), name: row[1]),
+                    sources: names.filter { $0.count == 2 }.map { .init(database: SchemaNamespace.read($0[0]), name: $0[1]) }
+                )
+            }
         }
     }
 
@@ -345,6 +404,9 @@ extension BerryStore {
                 .filter(Column("profileID") == profileID)
                 .filter(!keep.contains(Column("srcDatabase")))
                 .deleteAll(db)
+            try db.execute(
+                literal: "DELETE FROM schema_view_sources WHERE profileID = \(profileID) AND database NOT IN \(keep)"
+            )
             _ = try SchemaStatsRecord
                 .filter(Column("profileID") == profileID)
                 .filter(!keep.contains(Column("database")))
@@ -683,27 +745,30 @@ extension BerryStore {
             """
     }
 
-    /// The ends of every current relation, ordered by source and target, read
+    /// The column pairs of every current relation, ordered by source and target, read
     /// as plain values from the current-relation index, which holds every
     /// column the statement names. Decoding the whole records instead put
     /// each date through Codable: for 20,000 relations that took 77 to 112 ms
-    /// in a release build, against 6 to 16 ms for the ends alone.
-    public func currentSchemaRelationEnds(profileID: UUID) throws -> [SchemaRelationEnds] {
+    /// in a release build, against 6 to 16 ms for the plain values.
+    public func currentSchemaKeyPairs(profileID: UUID) throws -> [SchemaKeyPair] {
         try read { db in
-            var ends: [SchemaRelationEnds] = []
-            let rows = try Row.fetchCursor(db.cachedStatement(sql: Self.currentRelationEndsSQL), arguments: [profileID])
+            var pairs: [SchemaKeyPair] = []
+            let rows = try Row.fetchCursor(db.cachedStatement(sql: Self.currentKeyPairsSQL), arguments: [profileID])
             while let row = try rows.next() {
-                ends.append(SchemaRelationEnds(
-                    srcDatabase: SchemaNamespace.read(row[0]), srcName: row[1], srcColumn: row[2],
-                    dstDatabase: SchemaNamespace.read(row[3]), dstName: row[4], dstColumn: row[5]
+                pairs.append(SchemaKeyPair(
+                    ends: SchemaRelationEnds(
+                        srcDatabase: SchemaNamespace.read(row[0]), srcName: row[1], srcColumn: row[2],
+                        dstDatabase: SchemaNamespace.read(row[3]), dstName: row[4], dstColumn: row[5]
+                    ),
+                    keyID: row[6], position: row[7]
                 ))
             }
-            return ends
+            return pairs
         }
     }
 
-    static let currentRelationEndsSQL = """
-        SELECT srcDatabase, srcName, srcColumn, dstDatabase, dstName, dstColumn
+    static let currentKeyPairsSQL = """
+        SELECT srcDatabase, srcName, srcColumn, dstDatabase, dstName, dstColumn, keyID, position
         FROM schema_relation INDEXED BY schema_relation_current
         WHERE profileID = ? AND removedAt IS NULL
         ORDER BY srcDatabase, srcName, srcColumn, dstDatabase, dstName, dstColumn
@@ -1152,7 +1217,9 @@ extension BerryStore {
     /// relations, statistics, change rows, harvest state and name embeddings.
     /// `deleteProfile` runs it in the same transaction as the profile row.
     static func deleteSchemaGraphRows(_ db: Database, profileID: UUID) throws {
-        for table in ["schema_object", "schema_relation", "schema_stats", "schema_change", "schema_graph_state"] {
+        for table in [
+            "schema_object", "schema_relation", "schema_view_sources", "schema_stats", "schema_change", "schema_graph_state",
+        ] {
             try db.execute(sql: "DELETE FROM \(table) WHERE profileID = ?", arguments: [profileID])
         }
         try db.execute(sql: "DELETE FROM schema_object_embedding WHERE profileID = ?", arguments: [profileID.uuidString])
@@ -1200,6 +1267,15 @@ private struct SchemaChangeStamp {
     }
 }
 
+/// What one write did to the stored relations.
+private struct RelationDiff {
+    var added = 0
+    var removed = 0
+    var keysRecorded = false
+
+    var changedGraph: Bool { added + removed > 0 || keysRecorded }
+}
+
 /// The fields of a current object row a listing compares against.
 private struct CurrentObject {
     let id: Int64
@@ -1217,45 +1293,72 @@ extension BerryStore {
 
     /// Inserts the relations of `relations` that are not current and closes the
     /// current ones it leaves out. A relation is identified by its two column
-    /// ends; the constraint name is not part of the key.
+    /// ends and its key; the constraint name is not part of it.
+    ///
+    /// A row of an earlier version does not know its key yet
+    /// (`SchemaRelationRecord.keyID`). The first key listed with its ends
+    /// takes the row over, without a change entry, since the relation was
+    /// there before. Such a row stood for every key with those ends, so a
+    /// further one is stored as seen as long as the row, also without an
+    /// entry: whether it is newer was never recorded.
     private static func applyRelationSet(
         _ relations: [SchemaListedRelation], profileID: UUID, now: Date, change: inout SchemaChangeStamp, _ db: Database
-    ) throws -> (added: Int, removed: Int) {
+    ) throws -> RelationDiff {
+        var diff = RelationDiff()
         var current: [String: Int64] = [:]
+        var withoutKey: [String: Int64] = [:]
         let rows = try Row.fetchCursor(db, sql: """
-            SELECT id, srcDatabase, srcName, srcColumn, dstDatabase, dstName, dstColumn
+            SELECT id, srcDatabase, srcName, srcColumn, dstDatabase, dstName, dstColumn, keyID
             FROM schema_relation WHERE profileID = ? AND removedAt IS NULL
             """, arguments: [profileID])
         while let row = try rows.next() {
-            current[relationKey(row)] = row["id"]
+            let ends = schemaKey(
+                row["srcDatabase"], row["srcName"], row["srcColumn"], row["dstDatabase"], row["dstName"], row["dstColumn"]
+            )
+            let keyID: String = row["keyID"]
+            current[schemaKey(ends, keyID)] = row["id"]
+            if keyID.isEmpty || keyID.hasPrefix("name:") { withoutKey[ends] = row["id"] }
         }
         var listedKeys = Set<String>()
-        var added = 0
+        var takenOver = Set<Int64>()
         for relation in relations {
-            let key = schemaKey(
+            let ends = schemaKey(
                 SchemaNamespace.stored(relation.srcDatabase), relation.srcName, relation.srcColumn,
                 SchemaNamespace.stored(relation.dstDatabase), relation.dstName, relation.dstColumn
             )
+            let key = schemaKey(ends, relation.keyID)
             guard listedKeys.insert(key).inserted, current[key] == nil else { continue }
+            var firstSeen = now
+            var changeID: Int64?
+            if !relation.keyID.isEmpty, let earlier = withoutKey[ends] {
+                diff.keysRecorded = true
+                if takenOver.insert(earlier).inserted {
+                    try db.cachedStatement(
+                        sql: "UPDATE schema_relation SET keyID = ?, position = ?, constraintName = ? WHERE id = ?"
+                    ).execute(arguments: [relation.keyID, relation.position, relation.constraintName, earlier])
+                    continue
+                }
+                firstSeen = try Date.fetchOne(
+                    db, sql: "SELECT firstSeen FROM schema_relation WHERE id = ?", arguments: [earlier]
+                ) ?? now
+            } else {
+                changeID = try change.resolve(db)
+                diff.added += 1
+            }
             var record = SchemaRelationRecord(
                 profileID: profileID,
                 srcDatabase: relation.srcDatabase, srcName: relation.srcName, srcColumn: relation.srcColumn,
                 dstDatabase: relation.dstDatabase, dstName: relation.dstName, dstColumn: relation.dstColumn,
-                constraintName: relation.constraintName, firstSeen: now, changeID: try change.resolve(db)
+                constraintName: relation.constraintName, keyID: relation.keyID, position: relation.position,
+                firstSeen: firstSeen, changeID: changeID
             )
             try record.insert(db)
-            added += 1
         }
-        var removed = 0
-        for (key, id) in current where !listedKeys.contains(key) {
+        for (key, id) in current where !listedKeys.contains(key) && !takenOver.contains(id) {
             try closeRelation(id: id, now: now, changeID: try change.resolve(db), db)
-            removed += 1
+            diff.removed += 1
         }
-        return (added, removed)
-    }
-
-    private static func relationKey(_ row: Row) -> String {
-        schemaKey(row["srcDatabase"], row["srcName"], row["srcColumn"], row["dstDatabase"], row["dstName"], row["dstColumn"])
+        return diff
     }
 
     /// Clears the embedding flag and its attempts along with the close, so a
