@@ -100,6 +100,15 @@ extension DiagramTabState {
         )
     }
 
+    /// What was chosen on a kept diagram that has not been read yet. Nothing
+    /// can be chosen before that.
+    var choiceLeft: DiagramChoice? {
+        guard let written, !isComplete else { return nil }
+        var choice = DiagramChoice()
+        choice.likely = DiagramLikelyChoice(isShown: written.showsLikely, hidden: written.hiddenLikely)
+        return choice
+    }
+
     // MARK: Writing
 
     /// Soon, and not with every step of a scroll.

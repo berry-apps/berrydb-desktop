@@ -13,6 +13,12 @@ import Testing
 struct DiagramLikelyTests {
     private typealias Server = DiagramServer
 
+    /// What the save panel would answer.
+    @MainActor private final class Choice {
+        var includesLikely = true
+        var format = DiagramFileFormat.mermaid
+    }
+
     private static let schema = DiagramSubject.schema("public", name: "public", catalog: nil)
     private static func side(_ table: String, _ column: String) -> DiagramJoin.Side {
         .init(table: TableRef(database: "public", name: table), column: column)
@@ -115,10 +121,10 @@ struct DiagramLikelyTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let defaults = try #require(UserDefaults(suiteName: folder.lastPathComponent))
         defer { defaults.removePersistentDomain(forName: folder.lastPathComponent) }
-        var includesLikely = true, format = DiagramFileFormat.mermaid
+        let choice = Choice()
         let exporter = DiagramExporter(defaults: defaults) { options, name in
-            (options.includesLikely, options.format) = (includesLikely, format)
-            return folder.appendingPathComponent("\(name).\(format.fileExtension)")
+            (options.includesLikely, options.format) = (choice.includesLikely, choice.format)
+            return folder.appendingPathComponent("\(name).\(choice.format.fileExtension)")
         }
         let state = try await open(exporter: exporter)
         try await switchLikely(state)
@@ -126,17 +132,34 @@ struct DiagramLikelyTests {
             state.export()
             try await Server.wait { state.canExport }
             #expect(state.exporter.notice == nil)
-            return try String(contentsOf: folder.appendingPathComponent("public.\(format.fileExtension)"), encoding: .utf8)
+            return try String(contentsOf: folder.appendingPathComponent("public.\(choice.format.fileExtension)"), encoding: .utf8)
         }
         #expect(try await file().contains("(likely, no foreign key)"))
-        format = .svg
+        choice.format = .svg
         let caption = "Dashed lines: likely relationships that no foreign key declares"
         #expect(try await file().contains(caption))
-        includesLikely = false
+        choice.includesLikely = false
         #expect(try await !file().contains(caption))
-        format = .mermaid
+        choice.format = .mermaid
         let plain = try await file()
         #expect(!plain.contains("likely") && !plain.contains(".."))
+    }
+
+    /// The copied, printed and dragged picture is one, and the texts say it
+    /// in their own way.
+    @Test func whatIsCopiedAndPrintedMarksThem() async throws {
+        let state = try await open()
+        try await switchLikely(state)
+        let svg = try #require(state.drawing?.picture.svg())
+        #expect(svg.contains("Dashed lines: likely relationships that no foreign key declares"))
+        for (format, mark) in [(DiagramCopyFormat.mermaid, "(likely, no foreign key)"), (.dbml, "// Likely, and not declared as a foreign key")] {
+            state.pasteboard.clearContents()
+            state.copy(as: format)
+            try await Server.wait { state.pasteboard.string(forType: .string) != nil }
+            let text = try #require(state.pasteboard.string(forType: .string))
+            #expect(text.components(separatedBy: mark).count == 6)
+            #expect(!text.contains("Ref") && !text.contains(" FK"))
+        }
     }
 
     @Test func aStatementCountsOnceHoweverOftenItRan() {

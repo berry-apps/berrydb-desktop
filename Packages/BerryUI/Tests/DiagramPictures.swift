@@ -128,7 +128,11 @@ struct DiagramPictures {
         try await write(state, "likely-narrow", size: CGSize(width: 480, height: 420))
         let guess = try #require(state.reading?.model.guesses.first)
         try await write(state, "likely-selected") { view in
-            func find(_ view: NSView) -> DiagramCanvasView? { (view as? DiagramCanvasView) ?? view.subviews.lazy.compactMap(find).first }
+            @MainActor func find(_ view: NSView) -> DiagramCanvasView? {
+                if let canvas = view as? DiagramCanvasView { return canvas }
+                for inner in view.subviews { if let canvas = find(inner) { return canvas } }
+                return nil
+            }
             find(view)?.go(to: .keys([guess.id]))
         }
         state.viewport = DiagramViewport(zoom: 0.25, center: CGPoint(x: 300, y: 150))
