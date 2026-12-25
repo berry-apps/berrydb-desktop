@@ -21,7 +21,7 @@ struct NoteText: Sendable, Equatable {
     private(set) var size = CGSize.zero
 
     init(_ markdown: String, measuring: some DiagramTextMeasuring) {
-        var (x, line, width) = (CGFloat.zero, 0, CGFloat.zero)
+        var (x, line, width) = (CGFloat.zero, 0, CGFloat.zero), isCut = false
         func middle(_ line: Int) -> CGFloat { Self.padding + Self.lineHeight * (CGFloat(line) + 0.5) }
         /// Adds to the piece before where nothing changes between them, so
         /// that a line is drawn and exported as one text.
@@ -43,7 +43,7 @@ struct NoteText: Sendable, Equatable {
             // A word longer than a line is cut, like a long name on a card.
             let shown = min(room, Self.widest)
             // No line starts with the space between two words.
-            guard line < Self.lineLimit, x > 0 || word != " " else { return }
+            guard line < Self.lineLimit, x > 0 || word != " " else { return isCut = isCut || word != " " }
             pieces.append(Piece(text: .init(string: word, role: role, x: Self.padding + x, width: shown, middle: middle(line)), link: link))
             x += shown
             width = max(width, x)
@@ -68,7 +68,7 @@ struct NoteText: Sendable, Equatable {
                 add(word, run.role, run.link)
             }
         }
-        if line >= Self.lineLimit, let last = pieces.popLast() {
+        if isCut, let last = pieces.popLast() {
             let cut = last.text.string + "…"
             pieces.append(Piece(
                 text: .init(string: cut, role: last.text.role, x: last.text.x, width: measuring.width(of: cut, as: last.text.role), middle: last.text.middle),

@@ -125,6 +125,20 @@ struct DiagramBoardTests {
         #expect(open.board.places == board.places)
     }
 
+    /// Each finds a place of its own, in the order they had.
+    @Test(arguments: [2, 3]) func theTablesBelowACardThatIsOpenedCoverNoneOfEachOther(count: Int) throws {
+        let columns = ["id*"] + (1...40).map { "field_\($0)" }, below = ["b", "c", "d"].prefix(count)
+        let model = DiagramSample("open", (["a"] + below).map { SampleTable($0, $0 == "a" ? columns : ["id*"]) }).model
+        var board = DiagramBoard()
+        board.places[Self.id("a")] = .zero
+        for (index, name) in below.enumerated() { board.places[Self.id(name)] = CGPoint(x: 0, y: 100 * (index + 1)) }
+        let open = try placed(board, model, CardContent(expanded: [Self.id("a")]))
+        #expect(try frame("a", open).height > 400)
+        #expect(overlaps(open) == 0)
+        let heights = try below.map { try frame($0, open).minY }
+        #expect(heights == heights.sorted())
+    }
+
     // MARK: Arranging
 
     @Test func someTablesAreArrangedAndTheRestStays() throws {
@@ -202,6 +216,9 @@ struct DiagramBoardTests {
         let text = NoteText(String(repeating: "word\n", count: 1000), measuring: FixedWidthText())
         #expect(text.pieces.count <= NoteText.lineLimit && text.pieces.last?.text.string == "word…")
         #expect(text.size.height <= NoteText.lineHeight * CGFloat(NoteText.lineLimit) + 2 * NoteText.padding)
+        // Nothing is left out after the last line that fits.
+        let whole = NoteText(String(repeating: "word\n", count: NoteText.lineLimit), measuring: FixedWidthText())
+        #expect(whole.pieces.last?.text.string == "word")
     }
 
     @Test func aBoardIsTheSameAfterItWasWritten() throws {
