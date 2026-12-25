@@ -38,7 +38,7 @@ struct ImportCSVSheet: View {
                 Divider()
                 mappingColumn
             }
-            .scrollsSideways(under: 680)
+            .scrollsSideways(under: 700)
             // The result is about the file and the table it was started with.
             .disabled(model.isRunning)
             Divider()
@@ -414,7 +414,7 @@ struct ImportCSVEmptyFields: View {
             if choices == [.null] {
                 Text(Self.label(of: .null)).foregroundStyle(.secondary)
             } else if !choices.isEmpty {
-                Picker(L("Empty fields"), selection: Binding(get: { value }, set: onChoose)) {
+                Picker(L("Empty fields"), selection: Binding(get: { value }, set: { onChoose($0) })) {
                     ForEach(choices, id: \.self) { Text(Self.label(of: $0)).tag($0) }
                 }
                 .fixedSize()
