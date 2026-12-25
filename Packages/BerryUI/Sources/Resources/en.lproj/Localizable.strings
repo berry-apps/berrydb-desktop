@@ -481,7 +481,6 @@
 "No saved queries yet" = "No saved queries yet";
 "Save" = "Save";
 "Open in Editor" = "Open in Editor";
-"Delete" = "Delete";
 
 /* FK jump */
 "Jump to %@" = "Jump to %@";
@@ -716,7 +715,6 @@
 
 /* AI assistant */
 "AI Assistant" = "AI Assistant";
-"No connection" = "No connection";
 "Connect to a database to use the AI assistant." = "Connect to a database to use the AI assistant.";
 "AI needs a trial or license" = "AI needs a trial or license";
 "BerryDB itself is free — start a free trial to use the AI assistant, billed as pay-as-you-go credit." = "BerryDB itself is free — start a free trial to use the AI assistant, billed as pay-as-you-go credit.";
@@ -737,7 +735,6 @@
 "The assistant wants the query plan of this SQL" = "The assistant wants the query plan of this SQL";
 "Only gets the plan. The statement is not run." = "Only gets the plan. The statement is not run.";
 "Deny" = "Deny";
-"Run" = "Run";
 "Run anyway" = "Run anyway";
 "Run All Safe" = "Run All Safe";
 "Run this and every other read-only statement in this turn without asking again. Other statements still need your approval." = "Run this and every other read-only statement in this turn without asking again. Other statements still need your approval.";
@@ -843,7 +840,6 @@
 "Graph Explorer" = "Graph Explorer";
 "No graph yet" = "No graph yet";
 "Connect and refresh the schema to build the dependency graph." = "Connect and refresh the schema to build the dependency graph.";
-"Select a table" = "Select a table";
 "Pick a table to see its dependencies." = "Pick a table to see its dependencies.";
 "Depends on" = "Depends on";
 "Depended on by" = "Depended on by";

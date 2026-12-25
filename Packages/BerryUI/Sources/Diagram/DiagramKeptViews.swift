@@ -102,7 +102,7 @@ private struct DiagramAreaColors: View {
     private func swatch(_ color: DiagramColor, isSelected: Bool) -> some View {
         let mark: Color = colorScheme == .dark ? .black : .white
         return Circle().fill(Color(nsColor: color.nsColor)).frame(width: 20, height: 20)
-            .overlay { if isSelected { Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(mark) } }
+            .overlay { if isSelected { Image(systemName: "checkmark").accessibilityHidden(true).font(.caption.bold()).foregroundStyle(mark) } }
     }
 }
 
@@ -117,7 +117,7 @@ struct SavedDiagramRows: View {
         ForEach(viewModel.savedDiagrams) { diagram in
             Button { viewModel.openSavedDiagram(diagram.id) } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: DiagramText.systemImage)
+                    Image(systemName: DiagramText.systemImage).accessibilityHidden(true)
                         .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary).frame(width: 18)
                     Text(verbatim: diagram.name).font(BerryTheme.Typeface.sidebarRow).lineLimit(1).layoutPriority(1)
                     Spacer(minLength: 4)

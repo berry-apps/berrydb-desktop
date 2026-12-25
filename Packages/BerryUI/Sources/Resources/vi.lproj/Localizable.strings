@@ -36,7 +36,7 @@
 "Connection Error" = "Lỗi kết nối";
 "Select a table" = "Chọn một bảng";
 "Data will appear here" = "Dữ liệu sẽ hiển thị tại đây";
-"No connection" = "Chưa có kết nối";
+"No connection" = "Chưa kết nối";
 "Create a connection (⇧⌘N) or open a SQLite file (⌘O)" = "Tạo kết nối mới (⇧⌘N) hoặc mở file SQLite (⌘O)";
 "Connecting…" = "Đang kết nối…";
 "Unlocking the SSH key…" = "Đang mở khóa SSH…";
@@ -481,7 +481,6 @@
 "No saved queries yet" = "Chưa có truy vấn nào được lưu";
 "Save" = "Lưu";
 "Open in Editor" = "Mở trong trình soạn thảo";
-"Delete" = "Xóa";
 
 /* FK jump */
 "Jump to %@" = "Nhảy tới %@";
@@ -716,7 +715,6 @@
 
 /* AI assistant */
 "AI Assistant" = "Trợ lý AI";
-"No connection" = "Chưa kết nối";
 "Connect to a database to use the AI assistant." = "Kết nối tới một cơ sở dữ liệu để dùng trợ lý AI.";
 "AI needs a trial or license" = "AI cần dùng thử hoặc license";
 "BerryDB itself is free — start a free trial to use the AI assistant, billed as pay-as-you-go credit." = "Bản thân BerryDB miễn phí — hãy bắt đầu dùng thử để dùng trợ lý AI, tính phí theo dạng nạp tiền trả trước.";
@@ -737,7 +735,6 @@
 "The assistant wants the query plan of this SQL" = "Trợ lý muốn lấy kế hoạch truy vấn của câu SQL này";
 "Only gets the plan. The statement is not run." = "Chỉ lấy kế hoạch, không chạy câu lệnh.";
 "Deny" = "Từ chối";
-"Run" = "Chạy";
 "Run anyway" = "Vẫn chạy";
 "Run All Safe" = "Chạy tất cả (an toàn)";
 "Run this and every other read-only statement in this turn without asking again. Other statements still need your approval." = "Chạy câu này và mọi câu chỉ đọc khác trong lượt này mà không hỏi lại. Các câu khác vẫn cần bạn phê duyệt.";
@@ -843,7 +840,6 @@
 "Graph Explorer" = "Bản đồ quan hệ";
 "No graph yet" = "Chưa có đồ thị";
 "Connect and refresh the schema to build the dependency graph." = "Kết nối và làm mới schema để dựng đồ thị phụ thuộc.";
-"Select a table" = "Chọn một bảng";
 "Pick a table to see its dependencies." = "Chọn một bảng để xem quan hệ phụ thuộc.";
 "Depends on" = "Phụ thuộc vào";
 "Depended on by" = "Được phụ thuộc bởi";
