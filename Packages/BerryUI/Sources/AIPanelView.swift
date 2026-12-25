@@ -730,14 +730,15 @@ struct AIPanelView: View {
         // not carry over to the next.
         .onAppear { approvalTypedName = "" }
         .bentoCard()
-        .modifier(ReturnInCard(isEnabled: isApprovable, action: approve))
+        .modifier(ReturnInCard(title: approval.title(), isEnabled: isApprovable, action: approve))
         .padding(.horizontal, BerryTheme.Space.md)
         .padding(.bottom, BerryTheme.Space.sm)
     }
 
     private func mcpApprovalCard(_ approval: AIPanelController.PendingMCPApproval) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(L("An MCP server wants to run a tool"), systemImage: "shippingbox")
+        let title = L("An MCP server wants to run a tool")
+        return VStack(alignment: .leading, spacing: 8) {
+            Label(title, systemImage: "shippingbox")
                 .font(.subheadline.weight(.semibold))
             Text("\(approval.serverID) · \(approval.toolName)")
                 .font(.caption).foregroundStyle(.secondary)
@@ -759,7 +760,7 @@ struct AIPanelView: View {
             }
         }
         .bentoCard()
-        .modifier(ReturnInCard { controller.resolveMCPApproval(true) })
+        .modifier(ReturnInCard(title: title) { controller.resolveMCPApproval(true) })
         .padding(.horizontal, BerryTheme.Space.md)
         .padding(.bottom, BerryTheme.Space.sm)
     }
@@ -2746,7 +2747,9 @@ struct ScrollViewTracker: NSViewRepresentable {
 /// Lets Return approve what a card asks for, only while the card itself has
 /// the keyboard. A default button would take the key from the whole window,
 /// so that Return on Deny could approve a write.
-private struct ReturnInCard: ViewModifier {
+struct ReturnInCard: ViewModifier {
+    /// What VoiceOver says when the card gets the keyboard.
+    let title: String
     var isEnabled = true
     let action: () -> Void
     @FocusState private var isFocused: Bool
@@ -2772,6 +2775,8 @@ private struct ReturnInCard: ViewModifier {
                         action()
                         return .handled
                     }
+                    .accessibilityElement()
+                    .accessibilityLabel(title)
             }
     }
 }
