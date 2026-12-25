@@ -114,6 +114,9 @@ public struct DataGridView: NSViewRepresentable {
 
     public func makeNSView(context: Context) -> NSScrollView {
         let tableView = GridTableView()
+        tableView.target = context.coordinator
+        tableView.doubleAction = #selector(Coordinator.openClickedCell)
+        tableView.onOpenCell = { [weak coordinator = context.coordinator] in coordinator?.openCell(row: $0, column: $1) }
         tableView.style = .plain
         tableView.usesAlternatingRowBackgroundColors = true
         tableView.allowsColumnReordering = false
@@ -169,10 +172,15 @@ public struct DataGridView: NSViewRepresentable {
         private var isReloading = false
         private var pendingSync: (buffer: ResultBuffer, columns: [ColumnMeta], rowCount: Int)?
 
+        /// How each column is entered, in the order of the columns.
+        fileprivate var inputs: [ColumnInput?] = []
+
         func sync(buffer: ResultBuffer, columns: [ColumnMeta], rowCount: Int) {
             self.buffer = buffer
             guard let tableView else { return }
-            (tableView as? GridTableView)?.staging = parent?.isEditable == true ? parent?.staging : nil
+            let staging = parent?.isEditable == true ? parent?.staging : nil
+            (tableView as? GridTableView)?.staging = staging
+            inputs = columns.map { staging?.input(of: $0) }
             if isReloading {
                 let shouldSchedule = pendingSync == nil
                 pendingSync = (buffer, columns, rowCount)
@@ -267,6 +275,76 @@ public struct DataGridView: NSViewRepresentable {
             }
         }
 
+        // MARK: Inputs
+
+        /// Whether a cell has an input of its own. A value that is only named,
+        /// since no driver reads its type, is replaced as text.
+        private func hasInput(row: Int, column: Int) -> Bool {
+            guard inputs.indices.contains(column), let input = inputs[column]?.input, let buffer else { return false }
+            switch input {
+            case .text, .number: return false
+            default: break
+            }
+            guard row < buffer.rowCount, case .unknown = buffer.rows[row][column] else { return true }
+            return parent?.overlay?(row, column) != nil
+        }
+
+        @objc func openClickedCell() {
+            guard let tableView, tableView.clickedColumn >= 0 else { return }
+            if hasInput(row: tableView.clickedRow, column: tableView.clickedColumn) {
+                openCell(row: tableView.clickedRow, column: tableView.clickedColumn)
+            }
+        }
+
+        /// Opens the input of a cell, or its text for editing.
+        func openCell(row: Int, column: Int) {
+            guard let tableView, let parent, parent.isEditable, parent.staging?.takesEdits(row: row) == true,
+                  (0..<tableView.numberOfRows).contains(row), (0..<tableView.numberOfColumns).contains(column)
+            else { return }
+            tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            tableView.scrollRowToVisible(row)
+            tableView.scrollColumnToVisible(column)
+            if hasInput(row: row, column: column) {
+                openInput(row: row, column: column)
+            } else {
+                tableView.editColumn(column, row: row, with: nil, select: true)
+            }
+        }
+
+        private func openInput(row: Int, column: Int, typed: String? = nil, problem: String? = nil) {
+            guard let tableView, let parent, let buffer, let staging = parent.staging, tableView.window != nil,
+                  let input = inputs[column] else { return }
+            let isAppended = row >= buffer.rowCount
+            let value = parent.overlay?(row, column) ?? (isAppended ? .null : buffer.rows[row][column])
+            let stamp = staging.stamp(ofRow: row)
+            let model = CellInputModel(
+                column: buffer.columns[column].name, input: input.input, opened: value.displayString,
+                isUnset: isAppended && parent.unsetText?(row, column) != nil, takesNull: input.isNullable,
+                defaultName: isAppended ? parent.useDefault?.title : nil, typed: typed, problem: problem
+            ) { answer in
+                staging.editError = nil
+                guard staging.isStill(stamp, row: row) else { return staging.editError }
+                switch answer {
+                case .text(let text): parent.onEdit?(row, column, text)
+                case .null: parent.onSetNull?(row, column)
+                case .useDefault: parent.useDefault?.action(row, column)
+                }
+                return staging.editError
+            }
+            let popover = CellInputPopover(model) { [weak self, weak tableView] end in
+                guard let self, let tableView else { return }
+                reloadCell(row: row, column: column)
+                tableView.window?.makeFirstResponder(tableView)
+                goOn(from: row, column, end)
+            }
+            popover.show(at: tableView.frameOfCell(atColumn: column, row: row), of: tableView)
+        }
+
+        private func goOn(from row: Int, _ column: Int, _ end: CellInputPopover.End) {
+            guard end == .next || end == .previous else { return }
+            DispatchQueue.main.async { [weak self] in self?.openCell(row: row, column: end == .next ? column + 1 : column - 1) }
+        }
+
         // MARK: Context menu (Set NULL / Delete Row)
 
         func installMenu(on tableView: NSTableView) {
@@ -317,7 +395,10 @@ public struct DataGridView: NSViewRepresentable {
             let staged = parent.overlay?(row, columnIndex)
             let value = staged ?? (isAppended ? .null : buffer.rows[row][columnIndex])
             let deleted = parent.isRowDeleted?(row) ?? false
-            cell.isEditable = parent.isEditable && parent.staging?.takesEdits(row: row) ?? !deleted
+            let takesEdits = parent.isEditable && parent.staging?.takesEdits(row: row) ?? !deleted
+            let hasInput = takesEdits && hasInput(row: row, column: columnIndex)
+            cell.isEditable = takesEdits && !hasInput
+            if hasInput != cell.hasInput { cell.hasInput = hasInput }
             let original = staged == nil ? nil : parent.staging?.originalValue(row: row, column: columnIndex)
             cell.toolTip = original.map { L("Original value: \(RowValuePreview($0, limit: 500).shown)") }
 
@@ -358,16 +439,30 @@ public struct DataGridView: NSViewRepresentable {
             let isChanged = val != field.shownText
             // AppKit leaves the text selected and in editing after Return, where
             // Undo would go on being about the text.
-            let isReturn = notification.userInfo?["NSTextMovement"] as? Int == NSTextMovement.return.rawValue
-            guard isChanged || isReturn else { return }
+            let movement = notification.userInfo?["NSTextMovement"] as? Int
+            let isReturn = movement == NSTextMovement.return.rawValue
+            let isTab = movement == NSTextMovement.tab.rawValue, isBacktab = movement == NSTextMovement.backtab.rawValue
+            guard isChanged || isReturn || isTab || isBacktab else { return }
+            let isLeaving = GridEditStaging.isEndingCellEditing
             DispatchQueue.main.async { [weak self] in
                 if isReturn, field.currentEditor() != nil {
                     field.abortEditing()
                     field.window?.makeFirstResponder(self?.tableView)
                 }
-                guard isChanged else { return }
-                if parent.staging?.isStill(stamp, row: row) != false { parent.onEdit?(row, col, val) }
+                let end: CellInputPopover.End = isTab ? .next : isBacktab ? .previous : .accepted
+                guard isChanged else {
+                    self?.goOn(from: row, col, end)
+                    return
+                }
+                let isStill = parent.staging?.isStill(stamp, row: row) != false
+                if isStill { parent.onEdit?(row, col, val) }
                 self?.reloadCell(row: row, column: col)
+                // What a number column refuses stays there to be corrected.
+                if isStill, !isLeaving, let problem = parent.staging?.editError, case .number? = self?.inputs[col]?.input {
+                    self?.openInput(row: row, column: col, typed: val, problem: problem)
+                } else {
+                    self?.goOn(from: row, col, end)
+                }
             }
         }
 
@@ -440,7 +535,8 @@ extension DataGridView.Coordinator: NSMenuDelegate {
             menu.addItem(.separator())
         }
 
-        if parent.isRowDeleted?(tableView.clickedRow) != true {
+        let input = inputs.indices.contains(tableView.clickedColumn) ? inputs[tableView.clickedColumn] : nil
+        if parent.isRowDeleted?(tableView.clickedRow) != true, input?.isNullable != false {
             let setNull = NSMenuItem(
                 title: String(localized: "Set NULL", bundle: berryModuleBundle),
                 action: #selector(setNullAction), keyEquivalent: ""

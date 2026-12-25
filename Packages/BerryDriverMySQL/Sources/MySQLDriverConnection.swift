@@ -891,7 +891,10 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                let value = buffer.readString(length: buffer.readableBytes) {
                 return .decimal(value)
             }
+        case .time:
+            if let text = timeText(from: data) { return .text(text) }
         case .date:
+            if let text = plainText(from: data) { return .text(text) }
             if let time = data.time {
                 var components = DateComponents()
                 components.year = time.year.map(Int.init)
@@ -900,6 +903,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                 return .date(components)
             }
         case .datetime, .timestamp, .timestamp2, .datetime2:
+            if let text = textWithZeroDate(from: data) { return .text(text) }
             if let date = data.date {
                 return .timestamp(date, hasTimezone: data.type == .timestamp || data.type == .timestamp2)
             }
@@ -930,6 +934,44 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             return .unknown(raw: Data(bytes), typeName: String(describing: data.type))
         }
         return .null
+    }
+
+    /// The text of a value that came in the text protocol.
+    private static func plainText(from data: MySQLData) -> String? {
+        guard data.format == .text, let buffer = data.buffer else { return nil }
+        return buffer.getString(at: buffer.readerIndex, length: buffer.readableBytes)
+    }
+
+    /// A `TIME` runs from -838:59:59 to 838:59:59 and is no time of day
+    /// (https://dev.mysql.com/doc/refman/8.4/en/time.html). The binary protocol
+    /// sends the sign, the days, the hours, minutes and seconds, and the
+    /// microseconds when there are any
+    /// (https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_binary_resultset.html).
+    private static func timeText(from data: MySQLData) -> String? {
+        if let text = plainText(from: data) { return text }
+        guard var bytes = data.buffer else { return nil }
+        if bytes.readableBytes == 0 { return "00:00:00" }
+        guard let sign = bytes.readInteger(as: UInt8.self), let days = bytes.readInteger(endianness: .little, as: UInt32.self),
+              let hours = bytes.readInteger(as: UInt8.self), let minutes = bytes.readInteger(as: UInt8.self),
+              let seconds = bytes.readInteger(as: UInt8.self)
+        else { return nil }
+        let text = String(format: "%@%02d:%02d:%02d", sign == 1 ? "-" : "", Int(days) * 24 + Int(hours), Int(minutes), Int(seconds))
+        guard let fraction = bytes.readInteger(endianness: .little, as: UInt32.self), fraction > 0 else { return text }
+        return text + (fraction % 1000 == 0 ? String(format: ".%03d", fraction / 1000) : String(format: ".%06d", fraction))
+    }
+
+    /// The text of a `DATETIME` or `TIMESTAMP` whose year, month or day is 0,
+    /// which is no day of a calendar. A `Date` made of it would be another day.
+    private static func textWithZeroDate(from data: MySQLData) -> String? {
+        if let text = plainText(from: data) {
+            return text.hasPrefix("0000") || text.contains("-00") ? text : nil
+        }
+        guard let time = data.time else { return nil }
+        let (year, month, day) = (time.year ?? 0, time.month ?? 0, time.day ?? 0)
+        guard year == 0 || month == 0 || day == 0 else { return nil }
+        let clock = String(format: "%02d:%02d:%02d", time.hour ?? 0, time.minute ?? 0, time.second ?? 0)
+        let fraction = time.microsecond.map { $0 > 0 ? String(format: ".%06d", $0) : "" } ?? ""
+        return String(format: "%04d-%02d-%02d ", year, month, day) + clock + fraction
     }
 
     /// Server errors that end a statement because it was stopped: 1317 ER_QUERY_INTERRUPTED, raised by KILL QUERY on

@@ -24,6 +24,24 @@ final class GridTableView: NSTableView, NSMenuItemValidation {
         return super.responds(to: selector)
     }
 
+    /// Opens a cell for editing.
+    var onOpenCell: ((_ row: Int, _ column: Int) -> Void)?
+    /// The column Return opens: the one clicked last.
+    private var lastColumn = 0
+
+    override func mouseDown(with event: NSEvent) {
+        let clicked = column(at: convert(event.locationInWindow, from: nil))
+        if clicked >= 0 { lastColumn = clicked }
+        super.mouseDown(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let isReturn = event.keyCode == 36 || event.keyCode == 76
+        let isPlain = event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift])
+        guard isReturn, isPlain, staging != nil, selectedRow >= 0, let onOpenCell else { return super.keyDown(with: event) }
+        onOpenCell(selectedRow, lastColumn < numberOfColumns ? lastColumn : 0)
+    }
+
     @objc func undo(_ sender: Any?) { staging?.undo() }
     @objc func redo(_ sender: Any?) { staging?.redo() }
 
