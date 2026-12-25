@@ -27,12 +27,17 @@ final class SQLiteHandle: @unchecked Sendable {
         }
     }
 
+    /// The close itself runs after the lock is given back: the last close
+    /// of a database in WAL mode writes its checkpoint
+    /// (https://www.sqlite.org/wal.html#ckpt), and a cancel from the main
+    /// actor would wait for that. An interrupt that found the flag unset
+    /// held the lock while it ran, so it has returned by then.
     func close() {
-        closed.withLock { isClosed in
-            guard !isClosed else { return }
-            isClosed = true
-            sqlite3_close_v2(db)
+        let isFirst = closed.withLock { isClosed in
+            defer { isClosed = true }
+            return !isClosed
         }
+        if isFirst { sqlite3_close_v2(db) }
     }
 
     /// Lets a cancel of `statement` end it until `release()`. False when it
@@ -210,6 +215,17 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
                     // would end that one too.
                     handle.release()
                     if !statement.isCancelled { await Task.yield() }
+                    // A close that slipped in leaves the connection to
+                    // SQLite until this statement is finalized
+                    // (https://www.sqlite.org/c3ref/close.html). The read
+                    // ends here: no interrupt is sent to a closed handle,
+                    // SQLite 3.54.0 ignores a progress handler set on one,
+                    // and the next statement of the text would be prepared
+                    // on a connection that the finalize has freed.
+                    guard !isClosed else {
+                        continuation.finish(throwing: DriverError.notConnected)
+                        return false
+                    }
                     _ = handle.hold(statement, stepping: stmt)
                 }
             case SQLITE_DONE:
