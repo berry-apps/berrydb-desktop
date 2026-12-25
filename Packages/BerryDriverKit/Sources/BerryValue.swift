@@ -114,6 +114,23 @@ extension BerryValue {
 
     private static let wholeSecondFormat = Date.ISO8601FormatStyle()
 
+    /// The days from 1 January 1970 to a day of the Gregorian calendar,
+    /// counted without a time zone, or nil when the calendar has no such
+    /// day. The arithmetic is the one of
+    /// https://howardhinnant.github.io/date_algorithms.html#days_from_civil.
+    public static func daysSince1970(year: Int, month: Int, day: Int) -> Int? {
+        guard (1 ... 12).contains(month), day >= 1 else { return nil }
+        let isLeap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        let lengths = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        guard day <= lengths[month - 1] else { return nil }
+        let shifted = month <= 2 ? year - 1 : year
+        let era = (shifted >= 0 ? shifted : shifted - 399) / 400
+        let yearOfEra = shifted - era * 400
+        let dayOfYear = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1
+        let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+        return era * 146_097 + dayOfEra - 719_468
+    }
+
     /// Numeric value for charting (Visualize Result), or nil for anything
     /// that isn't actually a number. Never coerces text/dates/etc. (no lossy
     /// guessing), and DECIMAL parses best-effort since it's stored verbatim

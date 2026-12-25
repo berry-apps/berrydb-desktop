@@ -278,6 +278,43 @@ struct TableExportTests {
         #expect(!fixture.fileExists)
     }
 
+    // MARK: Workbook
+
+    @Test func aWorkbookNamesTheColumnsWrittenAsText() async throws {
+        let fixture = RowExportFixture(replies: [.rows(
+            "FROM \"people\"", columns: ["id", "name"], rows: [[.int(1_234_567_890_123_456), .text("An")]]
+        )])
+        defer { fixture.removeFile() }
+        let state = tab()
+        state.reload(session: fixture.session)
+        await state.buffer.waitUntilFinished()
+        let run = ExportRun()
+
+        for rows in [state.exportSource(session: fixture.session).rows(everyRow: false), .every(ExportQuery(sql: "SELECT * FROM \"people\"", session: fixture.session))] {
+            run.start(rows, to: ExportDestination(url: fixture.file, format: .xlsx(sheetName: "orders")))
+            await run.waitUntilFinished()
+
+            #expect(run.state == .finished(rowCount: 1))
+            #expect(run.columnsWrittenAsText == ["id"])
+            #expect(try Data(contentsOf: fixture.file).prefix(4) == Data([0x50, 0x4B, 0x03, 0x04]))
+        }
+    }
+
+    @Test func aWorkbookThatCannotHoldACellSaysWhichAndKeepsNoFile() async throws {
+        let fixture = RowExportFixture(replies: [.rows(
+            "FROM \"people\"", columns: ["id", "bio"], rows: [[.int(1), .text("short")], [.int(2), .text(String(repeating: "x", count: 40_000))]]
+        )])
+        defer { fixture.removeFile() }
+        let state = tab()
+        state.reload(session: fixture.session)
+        await state.buffer.waitUntilFinished()
+
+        let outcome = await fixture.export(state.exportSource(session: fixture.session), format: .xlsx(sheetName: "orders"))
+
+        #expect(outcome == .failed(WorkbookExportError.cellTooLong(column: "bio", row: 2, length: 40_000).message))
+        #expect(!fixture.fileExists)
+    }
+
     // MARK: Billed reads
 
     @Test func dynamoDBProductionExportAsksBeforeReadingTheTable() async throws {
