@@ -133,7 +133,7 @@ final class DiagramDragView: NSView, NSDraggingSource {
         // A click can slip a little.
         guard hypot(event.locationInWindow.x - start.locationInWindow.x, event.locationInWindow.y - start.locationInWindow.y) >= 4 else { return }
         pressed = nil
-        guard let promise = promise() else { return }
+        guard let promise = self.promise() else { return }
         let item = NSDraggingItem(pasteboardWriter: promise)
         let image = promise.preview(longestSide: Self.previewSide)
         let place = convert(start.locationInWindow, from: nil)

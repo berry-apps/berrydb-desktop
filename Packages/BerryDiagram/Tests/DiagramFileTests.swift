@@ -32,8 +32,8 @@ struct DiagramFileTests {
 
     @Test(arguments: [1, 2, 3] as [CGFloat])
     func aPNGHasTheSizeThatWasAskedFor(scale: CGFloat) throws {
-        let picture = try picture(.chain)
-        let image = try image(#require(picture.png(scale: scale)))
+        let picture = try self.picture(.chain)
+        let image = try self.image(#require(picture.png(scale: scale)))
         #expect(CGSize(width: image.width, height: image.height) == picture.pixels(scale: scale))
         #expect(picture.pixels(scale: scale) == CGSize(width: picture.size.width * scale, height: picture.size.height * scale))
     }
@@ -50,7 +50,7 @@ struct DiagramFileTests {
 
     /// Acrobat opens no page that is longer than 14,400 points.
     @Test func aPageIsNeverLongerThanAReaderTakes() throws {
-        let picture = try picture(.ring(400))
+        let picture = try self.picture(.ring(400))
         #expect(picture.size.height > 14_400 || picture.size.width > 14_400)
         let page = try #require(picture.pdf().flatMap(PDFDocument.init(data:))?.page(at: 0))
         let size = page.bounds(for: .mediaBox).size
@@ -142,7 +142,7 @@ struct DiagramFileTests {
     /// Texts are left out: the reader sets them in another font.
     @Test func anSVGLooksAsThePNGDoes() throws {
         for sample in [DiagramSample.sampleDatabase, .selfReference, .compositeKey, .keyStates, .severalSchemas] {
-            let picture = try picture(sample)
+            let picture = try self.picture(sample)
             let png = try image(#require(picture.png(scale: 1)))
             let svg = try #require(picture.svg())
             let drawn = try #require(NSImage(data: Data(svg.utf8)))

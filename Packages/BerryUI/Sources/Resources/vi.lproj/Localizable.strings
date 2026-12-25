@@ -1933,3 +1933,4 @@
 "“%@” is saved, but it is not complete." = "Đã lưu “%@”, nhưng tệp chưa đầy đủ.";
 "The file names all %lld." = "Tệp ghi tên đủ %lld mục.";
 "Saving %@…" = "Đang lưu %@…";
+"%@ are too many for one picture. Choose PDF, which is sharp at any size, or only the selected tables." = "%@ là quá lớn cho một ảnh. Hãy chọn PDF để hình nét ở mọi cỡ, hoặc chỉ lưu các bảng đang chọn.";

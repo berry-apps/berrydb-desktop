@@ -44,7 +44,7 @@ public struct DiagramPicture: Sendable {
 
     /// Whether a PNG of this scale can be made.
     public func fits(scale: CGFloat) -> Bool {
-        let pixels = pixels(scale: scale)
+        let pixels = self.pixels(scale: scale)
         return pixels.width * pixels.height <= Self.pixelLimit
     }
 
@@ -58,7 +58,7 @@ public struct DiagramPicture: Sendable {
 
     /// Nil when it does not fit.
     public func image(scale: CGFloat) -> CGImage? {
-        let pixels = pixels(scale: scale)
+        let pixels = self.pixels(scale: scale)
         guard fits(scale: scale), let context = CGContext(
             data: nil, width: Int(pixels.width), height: Int(pixels.height), bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
@@ -71,7 +71,7 @@ public struct DiagramPicture: Sendable {
     /// Nil when it does not fit.
     public func png(scale: CGFloat) -> Data? {
         let data = NSMutableData()
-        guard let image = image(scale: scale),
+        guard let image = self.image(scale: scale),
               let file = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else { return nil }
         // The size in points, or a document shows the picture larger.
         let density = 72 * scale

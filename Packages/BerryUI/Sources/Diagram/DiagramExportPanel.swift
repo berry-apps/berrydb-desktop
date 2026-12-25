@@ -74,16 +74,20 @@ struct DiagramExportChoices: View {
     }
 
     private var note: some View {
-        Group {
-            if let problem = options.problem {
-                Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.primary, .orange)
-            } else if let note = options.note {
-                Label(note, systemImage: "info.circle").foregroundStyle(.secondary)
+        // The panel keeps its size, so a long list of what is left out scrolls.
+        ScrollView {
+            Group {
+                if let problem = options.problem {
+                    Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.primary, .orange)
+                } else if let note = options.note {
+                    Label(note, systemImage: "info.circle").foregroundStyle(.secondary)
+                }
             }
+            .font(.callout)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .font(.callout)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, minHeight: 64, maxHeight: 64, alignment: .topLeading)
+        .frame(height: 64)
         .padding(.horizontal, 20)
         .padding(.bottom, 6)
     }

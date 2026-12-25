@@ -1933,3 +1933,4 @@
 "“%@” is saved, but it is not complete." = "“%@” is saved, but it is not complete.";
 "The file names all %lld." = "The file names all %lld.";
 "Saving %@…" = "Saving %@…";
+"%@ are too many for one picture. Choose PDF, which is sharp at any size, or only the selected tables." = "%@ are too many for one picture. Choose PDF, which is sharp at any size, or only the selected tables.";

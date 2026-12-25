@@ -120,7 +120,7 @@ extension DiagramScene {
     /// All that changes its look with the target.
     public func area(of target: DiagramTarget) -> CGRect {
         let lit = keys(of: target).compactMap { links[$0] }
-        let tables = tables(of: target)
+        let tables = self.tables(of: target)
         let frames = cards.filter { tables.contains($0.id) }.map(\.frame)
         return (frames + lit.compactMap(\.line?.bounds)).reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -12, dy: -12)
     }

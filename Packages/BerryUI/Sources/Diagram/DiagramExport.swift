@@ -34,8 +34,14 @@ struct DiagramFileContent: Sendable {
     var statements: (@Sendable () async throws -> BackupService.Structure)?
 
     var formats: [DiagramFileFormat] {
-        [.png, .pdf] + (picture.hasSVG ? [.svg] : []) + DiagramFileFormat.allCases.filter { texts[$0] != nil }
-            + (statements == nil ? [] : [.sql])
+        DiagramFileFormat.allCases.filter { format in
+            switch format {
+            case .png, .pdf: true
+            case .svg: picture.hasSVG
+            case .mermaid, .dbml: texts[format] != nil
+            case .sql: statements != nil
+            }
+        }
     }
 
     func data(as format: DiagramFileFormat, scale: Int) throws -> Data {
@@ -106,6 +112,9 @@ final class DiagramExportOptions {
         let size = DiagramText.pixels(content.picture.pixels(scale: CGFloat(scale)))
         if content.picture.fits(scale: 1) {
             return L("\(size) are too many for one picture. Choose a smaller size, or PDF, which is sharp at any size.")
+        }
+        if contents.count > 1, part == 0 {
+            return L("\(size) are too many for one picture. Choose PDF, which is sharp at any size, or only the selected tables.")
         }
         return contents.count == 1 && !content.texts.isEmpty
             ? L("\(size) are too many for one picture. Choose PDF, which is sharp at any size, or select a table first to save only the tables around it.")

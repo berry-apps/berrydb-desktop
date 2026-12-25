@@ -63,7 +63,7 @@ struct DiagramExportTests {
     @Test func everyFormatHasEveryTable() async throws {
         for format in DiagramFileFormat.allCases where format != .sql {
             let place = try Place()
-            let state = try await state(in: place) { $0.format = format }
+            let state = try await self.state(in: place) { $0.format = format }
             try await save(state)
 
             let name = "orders.\(format.fileExtension)"
@@ -91,7 +91,7 @@ struct DiagramExportTests {
     @Test func theTablesOfASelectionCanBeSavedAlone() async throws {
         let place = try Place()
         var titles: [String] = []
-        let state = try await state(in: place) { options in
+        let state = try await self.state(in: place) { options in
             titles = options.contents.map(\.title)
             options.format = .mermaid
             options.part = 1
@@ -109,7 +109,7 @@ struct DiagramExportTests {
     @Test func aSelectionIsLaidOutAgain() async throws {
         let place = try Place()
         var sizes: [CGSize] = []
-        let state = try await state(Server.hub(children: 30), of: "hub", in: place) { sizes = $0.contents.map(\.picture.size) }
+        let state = try await self.state(Server.hub(children: 30), of: "hub", in: place) { sizes = $0.contents.map(\.picture.size) }
         let child = try #require(state.reading?.model.relationships.first)
         state.selection = .keys([child.id])
         try await save(state)
@@ -126,7 +126,7 @@ struct DiagramExportTests {
 
     @Test func aPictureThatIsTooLargeIsRefusedWithItsSize() async throws {
         let place = try Place()
-        let options = options(CGSize(width: 6000, height: 5000), in: place)
+        let options = self.options(CGSize(width: 6000, height: 5000), in: place)
         // The digits are grouped as the region of this Mac does.
         let size = DiagramText.pixels(CGSize(width: 12_000, height: 10_000))
         #expect(options.problem == "\(size) are too many for one picture. Choose a smaller size, or PDF, which is sharp at any size.")
@@ -135,6 +135,11 @@ struct DiagramExportTests {
 
         let endless = self.options(CGSize(width: 60_000, height: 5000), in: place)
         #expect(endless.problem?.hasSuffix("Choose PDF, which is sharp at any size, or select a table first to save only the tables around it.") == true)
+        let withSelection = DiagramExportOptions([endless.content, options.content], defaults: place.defaults)
+        #expect(withSelection.problem?.hasSuffix("Choose PDF, which is sharp at any size, or only the selected tables.") == true)
+        withSelection.part = 1
+        withSelection.scale = 1
+        #expect(withSelection.problem == nil)
         endless.format = .pdf
         #expect(endless.problem == nil)
 
@@ -150,7 +155,7 @@ struct DiagramExportTests {
         let place = try Place()
         try Data("before".utf8).write(to: place.folder.appendingPathComponent("orders.png"))
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: place.folder.path)
-        let state = try await state(in: place)
+        let state = try await self.state(in: place)
         try await save(state)
         let failure = try #require(state.exporter.notice)
         #expect(failure.title == "“orders.png” was not saved.")
@@ -218,7 +223,7 @@ struct DiagramExportTests {
     @Test func theDialogSaysWhatIsLeftOut() async throws {
         let place = try Place()
         var notes: [DiagramFileFormat: String] = [:]
-        let state = try await state(in: place) { options in
+        let state = try await self.state(in: place) { options in
             for format in options.formats {
                 options.format = format
                 notes[format] = options.note
@@ -233,9 +238,44 @@ struct DiagramExportTests {
 
     // MARK: Dragging
 
+    /// A click slips a little; from four points on it is a drag.
+    @Test func aClickOpensTheDialogAndADragTakesThePicture() throws {
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 100, height: 40), styleMask: [.titled], backing: .buffered, defer: false)
+        let view = DiagramDragView(frame: CGRect(x: 0, y: 0, width: 100, height: 40))
+        window.contentView = view
+        var (clicks, drags) = (0, 0)
+        view.onClick = { clicks += 1 }
+        view.promise = {
+            drags += 1
+            return nil
+        }
+        func send(_ type: NSEvent.EventType, x: CGFloat) throws {
+            let event = try #require(NSEvent.mouseEvent(
+                with: type, location: CGPoint(x: x, y: 20), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+            switch type {
+            case .leftMouseDown: view.mouseDown(with: event)
+            case .leftMouseDragged: view.mouseDragged(with: event)
+            default: view.mouseUp(with: event)
+            }
+        }
+        for (end, expected) in [(CGFloat(23), (1, 0)), (60, (1, 1))] {
+            try send(.leftMouseDown, x: 20)
+            try send(.leftMouseDragged, x: end)
+            try send(.leftMouseDragged, x: end)
+            try send(.leftMouseUp, x: end)
+            #expect(clicks == expected.0 && drags == expected.1)
+        }
+        // Let go beside the button.
+        try send(.leftMouseDown, x: 99)
+        try send(.leftMouseUp, x: 101)
+        #expect(clicks == 1)
+    }
+
     @Test func aDraggedPictureIsAFileAndAPicture() async throws {
         let place = try Place()
-        let state = try await state(in: place)
+        let state = try await self.state(in: place)
         let promise = try #require(state.promise())
         #expect(promise.fileName == "orders.png" && promise.fileType == "public.png")
         let types = promise.writableTypes(for: .withUniqueName())
@@ -254,7 +294,7 @@ struct DiagramExportTests {
 
     @Test func aDragThatCannotBeWrittenSaysWhy() async throws {
         let place = try Place()
-        let state = try await state(in: place)
+        let state = try await self.state(in: place)
         let promise = try #require(state.promise())
         let url = place.folder.appendingPathComponent("gone/orders.png")
         let hasFailed: Bool = await withCheckedContinuation { done in
