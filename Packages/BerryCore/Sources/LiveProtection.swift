@@ -18,3 +18,16 @@ public final class LiveProtection: Sendable {
         state.withLock { $0 = $0.tightened(by: saved) }
     }
 }
+
+/// An open connection of any family of drivers.
+package protocol ProtectedSession {
+    var liveProtection: LiveProtection { get }
+}
+
+extension ProtectedSession {
+    package var protection: ConnectionProtection { liveProtection.current }
+    package var isProduction: Bool { protection.isProduction }
+
+    /// Takes over what became stricter in the saved connection.
+    package func tightenProtection(by saved: ConnectionProtection) { liveProtection.tighten(by: saved) }
+}

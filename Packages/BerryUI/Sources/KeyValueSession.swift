@@ -9,11 +9,11 @@ import Foundation
 /// both: connecting to one tears down the others.
 /// No `kind` field like `DataSourceSession` — Redis has no document/vector
 /// split, just one shape.
-public struct KeyValueSession: Sendable, Identifiable {
+public struct KeyValueSession: ProtectedSession, Sendable, Identifiable {
     public let id: UUID
     /// Saved profile this session was opened from — mirrors `Session.profileID`.
     public let profileID: UUID?
-    private let liveProtection: LiveProtection
+    package let liveProtection: LiveProtection
     public let connection: any KeyValueConnection
     public let capabilities: KeyValueCapabilities
     public let driverDisplayName: String
@@ -49,10 +49,4 @@ public struct KeyValueSession: Sendable, Identifiable {
         self.database = database
         self.tunnel = tunnel
     }
-
-    public var protection: ConnectionProtection { liveProtection.current }
-    public var isProduction: Bool { protection.isProduction }
-
-    /// Takes over what became stricter in the saved connection.
-    public func tightenProtection(by saved: ConnectionProtection) { liveProtection.tighten(by: saved) }
 }
