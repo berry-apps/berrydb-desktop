@@ -321,19 +321,23 @@ public struct DataGridView: NSViewRepresentable {
             let original = staged == nil ? nil : parent.staging?.originalValue(row: row, column: columnIndex)
             cell.toolTip = original.map { L("Original value: \(RowValuePreview($0, limit: 500).shown)") }
 
-            if isAppended, let text = parent.unsetText?(row, columnIndex) {
-                cell.stringValue = text
-                cell.textColor = .tertiaryLabelColor
-            } else if let text = value.displayString {
-                cell.stringValue = text
-                cell.textColor = staged != nil ? .systemOrange : .labelColor
+            var marks = GridCellMarks()
+            if deleted {
+                marks.isDeleted = true
+            } else if isAppended {
+                marks.isInNewRow = true
+                marks.startsNewRow = columnIndex == 0
             } else {
- // NULL is clearly distinguished from an empty string.
-                cell.stringValue = "NULL"
-                cell.textColor = staged != nil ? .systemOrange : .tertiaryLabelColor
+                marks.isChanged = staged != nil
             }
-            cell.shownText = cell.stringValue
-            cell.alphaValue = deleted ? 0.35 : 1.0
+            if isAppended, let text = parent.unsetText?(row, columnIndex) {
+                cell.show(text, isPlaceholder: true, marks: marks)
+            } else if let text = value.displayString {
+                cell.show(text, isPlaceholder: false, marks: marks)
+            } else {
+                // NULL is clearly distinguished from an empty string.
+                cell.show("NULL", isPlaceholder: true, marks: marks)
+            }
             return cell
         }
 
@@ -382,15 +386,6 @@ public struct DataGridView: NSViewRepresentable {
             )
         }
     }
-}
-
-/// Cell field that remembers its grid position for edit callbacks.
-final class EditableCellField: NSTextField {
-    var row = 0
-    var columnIndex = 0
-    var stamp: GridEditStaging.RowStamp?
-    /// The text the grid last drew here; nil before it drew any.
-    var shownText: String?
 }
 
 extension DataGridView.Coordinator: NSMenuDelegate {

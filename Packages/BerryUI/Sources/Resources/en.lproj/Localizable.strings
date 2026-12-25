@@ -2247,3 +2247,9 @@
 "a closing ] is missing" = "a closing ] is missing";
 "a closing } is missing" = "a closing } is missing";
 "the document has ended before this" = "the document has ended before this";
+
+/* States */
+"Outcome unknown" = "Outcome unknown";
+"New row" = "New row";
+"Marked for deletion" = "Marked for deletion";
+"Changed" = "Changed";

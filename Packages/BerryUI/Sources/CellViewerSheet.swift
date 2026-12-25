@@ -134,7 +134,7 @@ struct CellViewerSheet: View {
             if json.text.isEmpty {
                 Text(L("Type a JSON document to set a value")).foregroundStyle(.secondary)
             } else if let problem = json.problem {
-                Image(systemName: "xmark.octagon.fill").foregroundStyle(.red).accessibilityHidden(true)
+                StatusSymbol(mark: .failed)
                 Text(verbatim: problem.message)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)

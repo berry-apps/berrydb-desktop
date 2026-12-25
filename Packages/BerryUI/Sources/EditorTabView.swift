@@ -349,7 +349,7 @@ struct EditorTabView: View {
                         if let failed = document.failedResult {
                             resultTab(
                                 .error(failed.id), shown: shown, label: failed.failure?.name ?? L("Error"),
-                                icon: "xmark.octagon.fill", tint: .red
+                                icon: StatusMark.failed.symbolName, tint: StatusMark.failed.color
                             )
                         }
                         ForEach(document.resultSets, id: \.result.id) { entry in
@@ -394,7 +394,7 @@ struct EditorTabView: View {
         } label: {
             HStack(spacing: 4) {
                 if let buffer {
-                    statusDot(buffer)
+                    StatusSymbol(mark: StatusMark(buffer))
                 } else if let icon {
                     Image(systemName: icon).font(.caption2).foregroundStyle(tint)
                 }
@@ -646,7 +646,7 @@ struct EditorTabView: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(document.results.enumerated()), id: \.element.id) { index, result in
                     HStack(alignment: .top, spacing: 8) {
-                        statusDot(result.buffer)
+                        StatusSymbol(mark: StatusMark(result.buffer))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: "[\(index + 1)] \(result.label(driver: session?.config.driver))")
                                 .font(.system(.caption, design: .monospaced))
@@ -656,7 +656,7 @@ struct EditorTabView: View {
                             Text(Self.messageLine(result))
                                 .font(.caption)
                                 .textSelection(.enabled)
-                                .foregroundStyle(isFailure ? .red : .primary)
+                                .foregroundStyle(isFailure ? StatusMark.failed.color : .primary)
                                 .lineLimit(isFailure ? 3 : nil)
                             if isFailure {
                                 Button(L("Show the error")) { document.pane.selected = .error(result.id) }
@@ -766,16 +766,6 @@ struct EditorTabView: View {
                   .lowercased().hasPrefix("explain")
         else { return nil }
         return ExplainTreeParser.parse(columns: result.buffer.columns, rows: result.buffer.rows)
-    }
-
-    private func statusDot(_ buffer: ResultBuffer) -> some View {
-        let color: Color = switch buffer.state {
-        case .running: .blue
-        case .complete: .green
-        case .cancelled: .orange
-        case .failed: .red
-        }
-        return Circle().fill(color).frame(width: 6, height: 6)
     }
 
     /// Query execution rule: a non-empty selection runs only the

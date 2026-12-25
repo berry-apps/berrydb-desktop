@@ -49,7 +49,7 @@ struct BufferStatusBar: View {
                     Text(L("\(buffer.rowCount) rows"))
                     if buffer.isCutShort {
                         Label(L("More rows left out"), systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(StatusMark.uncertain.color)
                             .help(L("The statement was sent without the automatic row limit, or the values of these rows already fill the memory set aside for one result. The rows after them are not shown. Filter the rows, set a limit in the statement, leave out large columns, or export every row to a file."))
                     }
                     if let stats = buffer.stats {
@@ -70,7 +70,7 @@ struct BufferStatusBar: View {
                     Text(stopText(of: buffer) ?? "").lineLimit(1).help(stopText(of: buffer) ?? "")
                 case .failed(let message):
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(StatusMark.failed.color)
                     Text(message)
                         .lineLimit(1)
                         .textSelection(.enabled)
@@ -105,7 +105,7 @@ struct BufferStatusBar: View {
                         .textSelection(.enabled)
                         .help(error)
                 }
-                .foregroundStyle(.red)
+                .foregroundStyle(StatusMark.failed.color)
             }
 
             if let savedRowsNote {
@@ -198,7 +198,7 @@ struct BufferStatusBar: View {
         }
         if let error = buffer.appendError {
             Label(error, systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
+                .foregroundStyle(StatusMark.failed.color)
                 .lineLimit(1)
                 .textSelection(.enabled)
                 .help(error)
