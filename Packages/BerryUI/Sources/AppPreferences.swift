@@ -6,6 +6,8 @@ import SwiftUI
 /// views read them from the user defaults, so that a change in one place
 /// shows in all of them at once.
 enum AppPreference {
+    /// Nothing is stored until somebody chooses, and each view then has the
+    /// default that suits it: names in table and diagram tabs, else icons.
     static let showsButtonLabels = "berry.showButtonLabels"
     static let warnsBeforeDeletingData = "berry.warnDataDeletion"
     static let rowLimit = "berry.query.rowLimit"
@@ -36,6 +38,20 @@ struct PreferenceEffects: ViewModifier {
         content
             .onChange(of: warnsBeforeDeletingData, initial: true) { confirmDataDeletion(warnsBeforeDeletingData) }
             .onChange(of: usesOnDeviceModel) { onDeviceModelChanged() }
+    }
+}
+
+/// Whether buttons show their names beside their icons, in every tab and in
+/// the toolbar.
+struct ButtonLabelsPicker: View {
+    @AppStorage(AppPreference.showsButtonLabels) private var showsButtonLabels: Bool?
+
+    var body: some View {
+        Picker(L("Button Labels"), selection: $showsButtonLabels) {
+            Text(L("Automatic")).tag(Bool?.none)
+            Text(L("Show")).tag(Bool?.some(true))
+            Text(L("Hide")).tag(Bool?.some(false))
+        }
     }
 }
 

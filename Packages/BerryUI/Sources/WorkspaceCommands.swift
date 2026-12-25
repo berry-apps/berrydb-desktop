@@ -225,7 +225,6 @@ public struct WorkspaceCommands: Commands {
     @AppStorage("berry.shortcutsRev") private var shortcutsRev = 0
     // Not from `actions`, which there are none of while Settings is in front.
     @AppStorage(AppPreference.warnsBeforeDeletingData) private var warnsBeforeDeletingData = true
-    @AppStorage(AppPreference.showsButtonLabels) private var showsButtonLabels = false
     /// `nil` in the App Store build, which has no in-app updater.
     private let checkForUpdates: (() -> Void)?
 
@@ -383,7 +382,7 @@ public struct WorkspaceCommands: Commands {
 
         // AI panel + label mode + tab bar toggle live under the standard View menu.
         CommandGroup(after: .sidebar) {
-            Toggle(L("Show Button Labels"), isOn: $showsButtonLabels)
+            ButtonLabelsPicker()
             editorCommands([.larger, .smaller, .actualSize])
             Divider()
             Button(L("Command Palette")) { actions?.commandPalette() }

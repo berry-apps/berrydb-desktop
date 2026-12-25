@@ -1,4 +1,5 @@
 import AppKit
+import BerryDriverKit
 import SwiftUI
 import Testing
 
@@ -14,6 +15,13 @@ struct IconNameTests {
         let name: String?
         let isEnabled: Bool
         let isSelected: Bool
+        /// A text and the choice of a picker are values, not names.
+        private(set) var value: String?
+        private(set) var width: CGFloat = 0
+
+        static func == (one: Element, other: Element) -> Bool {
+            one.name == other.name && one.isEnabled == other.isEnabled && one.isSelected == other.isSelected
+        }
 
         init(name: String?, isEnabled: Bool = true, isSelected: Bool = false) {
             self.name = name
@@ -27,6 +35,8 @@ struct IconNameTests {
             name = element.value(forKey: "accessibilityLabel") as? String
             isEnabled = element.value(forKey: "accessibilityEnabled") as? Bool ?? false
             isSelected = element.value(forKey: "accessibilitySelected") as? Bool ?? false
+            value = element.value(forKey: "accessibilityValue") as? String
+            width = (element.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue.width ?? 0
         }
     }
 
@@ -79,6 +89,42 @@ struct IconNameTests {
             button.iconName("History").accessibilityAddTraits(.isSelected)
         })
         #expect(shown == [Element(name: "Delete"), Element(name: "Delete saved query Monthly sales"), Element(name: "History", isSelected: true)])
+    }
+
+    /// Without a choice each place looks as it always did, and a choice holds
+    /// for all of them.
+    @Test(arguments: [nil, true, false] as [Bool?]) func theChoiceOfButtonLabelsHoldsEverywhere(choice: Bool?) async throws {
+        let domain = "IconNameTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        if let choice { defaults.set(choice, forKey: AppPreference.showsButtonLabels) }
+
+        let table = TableTabState(object: SchemaObject(kind: .table, name: "t"))
+        let loader = DiagramLoader(
+            .table(DiagramServer.object("hub")), session: DiagramServer.hub(children: 1).session(),
+            reader: DiagramReader(connections: DiagramServer.connections())
+        )
+        let diagram = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName())
+        let places: [(String, AnyView, automatic: Bool)] = [
+            (L("Run"), AnyView(QueryTabToolbar(canRun: true, isRunning: false, isProduction: false, onRun: {}, onStop: {})), false),
+            (L("Export…"), AnyView(TableTabView(state: table, session: nil, isProduction: false, confirmReread: { $0() })), true),
+            (L("Print…"), AnyView(DiagramTabView(state: diagram, isProduction: false, isConnectionLost: false, onTable: { _, _ in })), true),
+        ]
+        for (name, view, automatic) in places {
+            let shown = try await elements(in: view.defaultAppStorage(defaults), size: CGSize(width: 900, height: 400)) {
+                $0.contains { $0.name == name && $0.width > 0 }
+            }
+            let button = try #require(shown.first { $0.name == name })
+            #expect((button.width > 30) == (choice ?? automatic), "\(name): \(button.width)")
+        }
+
+        let chosen = choice.map { $0 ? L("Show") : L("Hide") } ?? L("Automatic")
+        let pane = GeneralSettingsView(
+            language: LanguagePreference(defaults: defaults, domain: domain), storeURL: { throw CancellationError() }
+        )
+        let size = CGSize(width: SettingsPaneLayout.width, height: SettingsPaneLayout.height)
+        _ = try await elements(in: pane.defaultAppStorage(defaults), size: size) { $0.contains { $0.value == chosen } }
+        #expect(defaults.object(forKey: AppPreference.showsButtonLabels) as? Bool == choice)
     }
 
     /// The row that asks for a restart follows the choice, and looking at the

@@ -54,7 +54,6 @@ struct GeneralSettingsView: View {
     @Bindable var language = LanguagePreference()
     /// The store that the reset deletes.
     var storeURL: () throws -> URL = { try BerryStore.defaultStoreURL() }
-    @AppStorage(AppPreference.showsButtonLabels) private var showsButtonLabels = false
 
     var body: some View {
         SettingsForm(title: L("General")) {
@@ -75,8 +74,8 @@ struct GeneralSettingsView: View {
                 }
             }
             Section {
-                Toggle(L("Show Button Labels"), isOn: $showsButtonLabels)
-                SettingsNote(L("Shows the name of a button beside its icon, in the toolbar, in query tabs and in collections. Table and diagram tabs show the names wherever there is room."))
+                ButtonLabelsPicker()
+                SettingsNote(L("The names of the buttons beside their icons, in the toolbar and in every tab. Automatic shows them in table and diagram tabs only."))
             }
             LocalDataSection(storeURL: storeURL)
         }
