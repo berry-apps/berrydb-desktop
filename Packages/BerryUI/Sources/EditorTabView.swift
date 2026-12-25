@@ -34,7 +34,7 @@ struct EditorTabView: View {
     var onSaveQueryReplay: EditorDocument.ReplaySave?
 
  /// Label mode for the exec cluster — shared app-wide setting.
-    @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = false
 
     @State private var warmTask: Task<Void, Never>?
     @State private var persistTask: Task<Void, Never>?
@@ -77,6 +77,7 @@ struct EditorTabView: View {
             warmReferencedColumns()
             schedulePersist()
         }
+        .onChange(of: document.autoLimit) { schedulePersist() }
         .onChange(of: session?.config.driver) { document.formatRefusal = nil }
         .onDisappear {
             warmTask?.cancel()
@@ -251,7 +252,7 @@ struct EditorTabView: View {
         Menu {
             Button(L("No limit")) { document.autoLimit = nil }
             Divider()
-            ForEach([100, 500, 1000, 5000], id: \.self) { n in
+            ForEach(DefaultRowLimit.choices, id: \.self) { n in
                 Button { document.autoLimit = n } label: { Text(verbatim: "\(n)") }
             }
         } label: {

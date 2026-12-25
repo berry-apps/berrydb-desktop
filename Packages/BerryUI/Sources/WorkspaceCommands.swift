@@ -78,12 +78,6 @@ public struct WorkspaceMenuActions {
     /// Carries out `saveCommand`.
     public var save: () -> Void
     public var splitEditor: () -> Void
- /// Soft data-deletion warnings switch — production rules stay on.
-    public var warnsOnDataDeletion: Bool
-    public var toggleDeleteWarnings: () -> Void
- /// Label mode for icon action buttons.
-    public var showsButtonLabels: Bool
-    public var toggleButtonLabels: () -> Void
     public var showHistory: () -> Void
     public var showSavedQueries: () -> Void
     public var showInsights: () -> Void
@@ -142,10 +136,6 @@ public struct WorkspaceMenuActions {
         goToLine: @escaping () -> Void = {},
         save: @escaping () -> Void,
         splitEditor: @escaping () -> Void,
-        warnsOnDataDeletion: Bool,
-        toggleDeleteWarnings: @escaping () -> Void,
-        showsButtonLabels: Bool,
-        toggleButtonLabels: @escaping () -> Void,
         showHistory: @escaping () -> Void,
         showSavedQueries: @escaping () -> Void,
         showInsights: @escaping () -> Void,
@@ -190,10 +180,6 @@ public struct WorkspaceMenuActions {
         self.goToLine = goToLine
         self.save = save
         self.splitEditor = splitEditor
-        self.warnsOnDataDeletion = warnsOnDataDeletion
-        self.toggleDeleteWarnings = toggleDeleteWarnings
-        self.showsButtonLabels = showsButtonLabels
-        self.toggleButtonLabels = toggleButtonLabels
         self.showHistory = showHistory
         self.showSavedQueries = showSavedQueries
         self.showInsights = showInsights
@@ -237,6 +223,9 @@ public struct WorkspaceCommands: Commands {
     /// Bumped by ShortcutStore on every remap so the menu rebuilds with the
  /// user's combos (shortcut editor).
     @AppStorage("berry.shortcutsRev") private var shortcutsRev = 0
+    // Not from `actions`, which there are none of while Settings is in front.
+    @AppStorage(AppPreference.warnsBeforeDeletingData) private var warnsBeforeDeletingData = true
+    @AppStorage(AppPreference.showsButtonLabels) private var showsButtonLabels = false
     /// `nil` in the App Store build, which has no in-app updater.
     private let checkForUpdates: (() -> Void)?
 
@@ -332,10 +321,7 @@ public struct WorkspaceCommands: Commands {
                 .keyboardShortcut(combo(.saveSQL))
                 .disabled(actions?.saveCommand.isEnabled != true)
             Divider()
-            Toggle(L("Warn Before Deleting Data"), isOn: Binding(
-                get: { actions?.warnsOnDataDeletion ?? true },
-                set: { _ in actions?.toggleDeleteWarnings() }
-            ))
+            Toggle(L("Warn Before Deleting Data"), isOn: $warnsBeforeDeletingData)
             Divider()
             Button(L("Split Editor")) { actions?.splitEditor() }
                 .keyboardShortcut(combo(.splitEditor))
@@ -397,10 +383,7 @@ public struct WorkspaceCommands: Commands {
 
         // AI panel + label mode + tab bar toggle live under the standard View menu.
         CommandGroup(after: .sidebar) {
-            Toggle(L("Show Button Labels"), isOn: Binding(
-                get: { actions?.showsButtonLabels ?? false },
-                set: { _ in actions?.toggleButtonLabels() }
-            ))
+            Toggle(L("Show Button Labels"), isOn: $showsButtonLabels)
             editorCommands([.larger, .smaller, .actualSize])
             Divider()
             Button(L("Command Palette")) { actions?.commandPalette() }

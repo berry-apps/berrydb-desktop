@@ -864,11 +864,28 @@
 "Reset All" = "Đặt lại tất cả";
 "Editor keys (⌘↩ run, ⌃Space completion) are fixed." = "Phím trong editor (⌘↩ chạy, ⌃Space gợi ý) là cố định.";
 "Local Data" = "Dữ liệu cục bộ";
-"Deletes all saved queries, connection profiles, and AI chat history stored on this Mac. BerryDB will quit — reopen it to start fresh." = "Xóa toàn bộ query đã lưu, kết nối, và lịch sử chat AI trên máy này. BerryDB sẽ thoát — mở lại để bắt đầu sạch.";
+"General" = "Chung";
+"Queries" = "Truy vấn";
+"Assistant" = "Trợ lý";
+"Language" = "Ngôn ngữ";
+"Same as system" = "Giống hệ thống";
+"BerryDB shows the new language after a restart." = "BerryDB hiện ngôn ngữ mới sau khi khởi động lại.";
+"Restart BerryDB" = "Khởi động lại BerryDB";
+"Shows the name of a button beside its icon, in the toolbar and in every tab." = "Hiện tên nút bên cạnh biểu tượng, trên thanh công cụ và trong mọi tab.";
+"Row limit of new SQL tabs" = "Giới hạn dòng của tab SQL mới";
+"Without a limit, a query on a large table returns all of its rows. This takes longer and loads the server and the network." = "Khi không giới hạn, truy vấn trên bảng lớn trả về mọi dòng. Việc này mất nhiều thời gian hơn và làm nặng server lẫn mạng.";
+"An open tab keeps its own limit, which is in the bar above its text." = "Tab đang mở giữ giới hạn riêng, nằm ở thanh phía trên phần soạn thảo.";
+"On a production connection BerryDB asks before it changes or deletes data, also when this is off." = "Trên kết nối production, BerryDB vẫn hỏi trước khi thay đổi hoặc xóa dữ liệu, kể cả khi tắt mục này.";
+"a data analyst" = "người phân tích dữ liệu";
+"Answers then come from this Mac, and questions are not sent to BerryDB’s AI service." = "Khi đó câu trả lời được tạo ngay trên máy Mac này và câu hỏi không được gửi tới dịch vụ AI của BerryDB.";
+"For Each Connection" = "Riêng từng kết nối";
+"Open Assistant" = "Mở trợ lý";
+"Whether the assistant is on, what it may send and what it may run without asking is chosen in its panel." = "Việc bật trợ lý, dữ liệu được phép gửi và câu lệnh được chạy không cần hỏi được chọn trong khung trợ lý.";
+"Deletes what BerryDB saved on this Mac, such as connections, saved queries and history. BerryDB then quits." = "Xóa những gì BerryDB đã lưu trên máy Mac này, như kết nối, truy vấn đã lưu và lịch sử. Sau đó BerryDB thoát.";
 "Reset Local Data…" = "Xóa dữ liệu cục bộ…";
 "Reset local data?" = "Xóa dữ liệu cục bộ?";
 "Reset & Quit" = "Xóa & Thoát";
-"This permanently deletes all saved queries, the text of query tabs, connection profiles, and AI chat history on this Mac. This cannot be undone." = "Thao tác này xóa vĩnh viễn toàn bộ query đã lưu, nội dung các tab query, kết nối, và lịch sử chat AI trên máy này. Không thể hoàn tác.";
+"This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history and the projects of AI agents. This cannot be undone. Backups, the license, settings and passwords in the keychain stay." = "Thao tác này xóa kết nối, truy vấn đã lưu, lịch sử truy vấn, nội dung các tab truy vấn, hội thoại với trợ lý, artifact, lịch sử schema và dự án của AI agent. Không thể hoàn tác. Bản sao lưu, giấy phép, cài đặt và mật khẩu trong Keychain được giữ lại.";
 
 /* Result tabs */
 "Message" = "Thông báo";

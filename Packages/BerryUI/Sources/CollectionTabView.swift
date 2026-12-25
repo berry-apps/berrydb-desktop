@@ -18,7 +18,7 @@ struct CollectionTabView: View {
 
  /// Label mode for the exec cluster — shared app-wide setting,
     /// matches `EditorTabView`/`MongoShellTabView`'s toolbar.
-    @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = false
 
     var body: some View {
         VStack(spacing: 0) {

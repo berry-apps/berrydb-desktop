@@ -16,7 +16,7 @@ struct ElasticsearchQueryTabView: View {
     var onRefreshSchema: (() -> Void)? = nil
     var onSave: (() -> Void)? = nil
 
-    @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = false
 
     var body: some View {
         VStack(spacing: 0) {

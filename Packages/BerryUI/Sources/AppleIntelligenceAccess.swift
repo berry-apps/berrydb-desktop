@@ -23,7 +23,7 @@ enum AppleIntelligenceAccess {
         UserDefaults.standard.set(email, forKey: emailKey)
         // The only thing this access grants is on-device — default the
         // toggle on so it isn't immediately inert.
-        UserDefaults.standard.set(true, forKey: "berry.ai.onDevice")
+        UserDefaults.standard.set(true, forKey: AppPreference.usesOnDeviceModel)
     }
 
     static func revoke() {

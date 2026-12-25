@@ -1175,6 +1175,13 @@ public final class BerryStore: Sendable {
                 t.add(column: "planKind", .text)
             }
         }
+        migrator.registerMigration("v70-editor-session-row-limit") { db in
+            // A restored tab keeps the row limit it had. Without it, a tab
+            // with a limit of its own would take the default of new tabs.
+            try db.alter(table: "editor_session") { t in
+                t.add(column: "rowLimit", .integer)
+            }
+        }
         return migrator
     }
 

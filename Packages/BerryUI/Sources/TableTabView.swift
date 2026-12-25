@@ -20,7 +20,7 @@ struct TableTabView: View {
     /// the pending-changes bar has it.
     var reviewsWithShortcut = false
 
-    @AppStorage("ui.showButtonLabels") private var showButtonLabels = true
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = false
     @State private var showSQLExport = false
     @State private var showFilterBuilder = false
     @State private var showExport = false
