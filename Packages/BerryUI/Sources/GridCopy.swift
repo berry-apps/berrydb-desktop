@@ -30,10 +30,11 @@ enum GridCopy {
         buffer: ResultBuffer,
         rowIndexes: [Int],
         tableRef: TableRef?,
-        dialect: (any SQLDialect)?
+        dialect: (any SQLDialect)?,
+        in staging: GridEditStaging? = nil
     ) {
         guard let text = text(
-            format: format, buffer: buffer, rowIndexes: rowIndexes, tableRef: tableRef, dialect: dialect
+            format: format, buffer: buffer, rowIndexes: rowIndexes, tableRef: tableRef, dialect: dialect, in: staging
         ) else { return }
         write(text, formulaProtected: format == .csv)
     }
@@ -61,16 +62,24 @@ enum GridCopy {
 
     /// The clipboard payload for the picked rows, or nil when there is
     /// nothing to copy. CSV is protected against spreadsheet formulas
-    /// (`ClipboardFormatter.csv`).
+    /// (`ClipboardFormatter.csv`). A number of a `Float` column is written
+    /// with the digits that tell it from its neighbours, 1.23 and not
+    /// 1.2300000190734863.
     static func text(
         format: GridCopyFormat,
         buffer: ResultBuffer,
         rowIndexes: [Int],
         tableRef: TableRef?,
-        dialect: (any SQLDialect)?
+        dialect: (any SQLDialect)?,
+        in staging: GridEditStaging? = nil
     ) -> String? {
-        let rows = rowIndexes.compactMap { index in
+        var rows = rowIndexes.compactMap { index in
             index < buffer.rowCount ? buffer.rows[index] : nil
+        }
+        for (column, meta) in buffer.columns.enumerated() where staging?.input(of: meta)?.input.isKeptAsFloat == true {
+            for row in rows.indices where column < rows[row].count {
+                if case .double(let number) = rows[row][column], let short = Double(Float(number).description) { rows[row][column] = .double(short) }
+            }
         }
         guard !rows.isEmpty else { return nil }
 

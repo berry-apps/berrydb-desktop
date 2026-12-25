@@ -123,6 +123,7 @@ final class GridEditStaging {
     /// Set when typed text does not fit the cell's type and was not staged;
     /// cleared by the next accepted edit or by a discard.
     var editError: String?
+    static let unreadTypes = L("The types of the columns could not be read in full. Until the table is opened again, a value with more digits than its column keeps is rounded by the server.")
     /// Says which rows show the values that were sent rather than those the
     /// server holds; nil when none do.
     private(set) var savedRowsNote: String?
@@ -264,9 +265,11 @@ final class GridEditStaging {
     /// `removingFormulaProtection` is true when this app wrote the text with
     /// `CSVFormulaProtection` (`GridCopy.pasteText`): each field loses the
     /// apostrophe the protection added, so a copied value pastes as stored.
-    /// When such a text starts with the names of the columns it is a copy of
-    /// these rows: the names are left out, and its times are read as the grid
-    /// shows them (`CellInput.edited`).
+    /// Such a text always starts with the names of its columns, which are left
+    /// out, and its times are read as the grid shows them (`CellInput.edited`).
+    /// Its empty fields are NULL and its `""` empty texts, where any other
+    /// text leaves both to the default, and so does NULL in a column that
+    /// takes none.
     ///
     /// A field for a binary column is read as its bytes. One that holds only
     /// part of them refuses the whole paste: its characters would be saved in
@@ -277,22 +280,23 @@ final class GridEditStaging {
     /// the paste as well.
     func pasteRows(_ text: String, removingFormulaProtection: Bool = false) {
         guard !isApplying, let buffer, !buffer.columns.isEmpty, !buffer.isAppending else { return }
-        // A copy has no tab in its first line, though its values can.
-        let delimiter: Character = text.prefix { !$0.isNewline }.contains("\t") ? "\t" : ","
         let types = buffer.columns.map { (text: ColumnText(catalogType: typeName(of: $0)), input: input(of: $0)) }
         var records: [CSVParser.Record] = []
-        if let line = CSVParser.parse(text, delimiter: delimiter, { records.append($0) }) {
+        if let line = CSVParser.parse(text, delimiter: CSVParser.clipboardDelimiter(of: text), { records.append($0) }) {
             editError = L("Nothing was pasted: a quote opens on line \(line) of the text and is never closed.")
             return
         }
-        if removingFormulaProtection { records = records.map { $0.removingFormulaProtection() } }
-        let isCopy = removingFormulaProtection && records.first?.fields == buffer.columns.map(\.name)
-        if isCopy { records.removeFirst() }
+        let isCopy = removingFormulaProtection
+        if isCopy { records = records.dropFirst().map { $0.removingFormulaProtection() } }
         var rows: [[NewCell]] = []
         for record in records {
             var row = Array(repeating: NewCell.unset, count: types.count)
-            for (column, field) in record.fields.prefix(types.count).enumerated() where !field.isEmpty {
+            for (column, field) in record.fields.prefix(types.count).enumerated() {
                 let type = types[column]
+                if field.isEmpty, !isCopy || !record.isQuotedEmpty(column) {
+                    if isCopy, type.input?.isNullable != false { row[column] = .explicitNull }
+                    continue
+                }
                 var sent: String? = field
                 if let input = type.input {
                     do {

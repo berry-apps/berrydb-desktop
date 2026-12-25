@@ -294,6 +294,10 @@ struct CellInputModelTests {
         }
     }
 
+    @Test func aRefusalNamesWhatIsKeptBeforeThePoint() {
+        #expect(CellInput.Refusal.tooPrecise(-2).message(for: "1250").contains("100."))
+    }
+
     /// A word that is no literal, over a value that is one.
     @Test func infinityTakesThePlaceOfANumber() async throws {
         let buffer = ResultBuffer()

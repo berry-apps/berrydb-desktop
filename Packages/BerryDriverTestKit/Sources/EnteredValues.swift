@@ -76,7 +76,7 @@ public struct EnteredValues: Sendable, CustomStringConvertible {
         .init(.postgres, "money(2)", ["1234.5": "1234.5", "-0.010": "-0.010"], refused: ["1,234.50", "$5", "1.239"]),
         .init(.postgres, "numeric", ["1e-9": "1e-9"], refused: ["x", "1,5"]),
         .init(.postgres, "numeric(5,2)", ["999.99": "999.99", "1e2": "1e2", "1.500": "1.500", "nan": "nan"], refused: [
-            "1000", "1.239", "999.994", "1e-3", "1--",
+            "1000", "1.239", "999.994", "1e-3", "1--", "1e-9223372036854775808", "1e-99999999999999999999999",
         ]),
         .init(.postgres, "numeric(5,2)", isAlias: true, ["-1.25": "-1.25"], refused: ["1.239", "1000"]),
         .init(.postgres, "numeric(3,0)", ["999.0": "999.0"], refused: ["999.4"]),
@@ -103,8 +103,10 @@ public struct EnteredValues: Sendable, CustomStringConvertible {
         .init(.mysql, "time(1)", ["100:00:00.50": "100:00:00.5"], refused: ["838:59:59.5"]),
         .init(.mysql, "year", ["2024": "2024"], refused: ["24", "0"]),
         .init(.mysql, "decimal(5,2)", ["-1.25": "-1.25", "999.990": "999.990"], refused: ["1.239", "1000", "1,5"]),
-        .init(.mysql, "decimal(65,30)", ["1.5": "1.5"], refused: ["1.1234567890123456789012345678901"]),
-        .init(.mysql, "float(5,2)", ["1.25": "1.25"], refused: ["1.239", "1000"]),
+        .init(.mysql, "decimal(65,30)", ["1.5": "1.5"], refused: [
+            "1.1234567890123456789012345678901", "1" + String(repeating: "0", count: 35),
+        ]),
+        .init(.mysql, "float(5,2)", ["1.25": "1.25", "1.23": "1.23"], refused: ["1.239", "1000"], stored: ["1.23": "1.2300000190734863"]),
         .init(.mysql, "int unsigned", ["7": "7"], refused: ["-1", "7.5"]),
         // MySQL would take the second label.
         .init(.mysql, "enum('b','a','1')", ["a": "a", "1": "1"], refused: ["2", "c"]),

@@ -32,13 +32,15 @@ public enum CellInput: Equatable, Sendable {
     }
 
     public var isNumber: Bool { if case .number = self { true } else { false } }
+    /// Whether the column keeps a number in the 4 bytes of a `Float`.
+    public var isKeptAsFloat: Bool { if case .number(let limit) = self { limit.isKeptAsFloat } else { false } }
 
     /// Those whose columns hold only values of their type.
     fileprivate static let checkedDrivers: Set<DriverID> = [.postgres, .mysql, .sqlserver]
 
     /// Why a column cannot take a text.
     public enum Refusal: Error, Equatable {
-        case noNumber, notWhole, tooLarge, negative
+        case noNumber, notWhole, tooLarge, tooSmall, negative
         case outOfRange(String, String)
         case notBoolean, notListed
         case notTemporal(example: String)
@@ -151,6 +153,8 @@ public enum CellInput: Equatable, Sendable {
         let old = text.prefix { $0.isASCII && ($0.isNumber || "-/".contains($0)) }
         let rest = text[old.endIndex...]
         if Self.day(in: text) != nil { return new + rest }
+        // An hour that is being typed.
+        if rest.first == "T" || rest.first == " ", (2...3).contains(rest.count), rest.dropFirst().allSatisfy(\.isNumber) { return new + rest }
         guard text.contains(":") else { return new }
         // The calendar has no years before the first one.
         let time = rest.hasSuffix(" BC") ? rest.dropLast(3) : rest
@@ -164,19 +168,28 @@ public enum CellInput: Equatable, Sendable {
 public struct NumberLimit: Equatable, Sendable {
     private enum Kind: Equatable {
         case whole
-        /// Digits after this many places would be rounded.
-        case decimal(scale: Int)
-        /// A `numeric` without a precision, which has no practical limit.
-        case open
+        /// `whole` digits before the point, any number of them when nil. The
+        /// digits after `scale` places would be rounded.
+        case decimal(whole: Int?, scale: Int)
         case double, single
     }
 
     private let kind: Kind
     private let isUnsigned: Bool
     /// The smallest and the largest value, where they are written as numbers.
-    private let range: ClosedRange<Decimal>?
+    private var range: ClosedRange<Decimal>?
+    /// The largest value of a `decimal`, where it is short enough to read.
+    private var largest: String?
+    /// Whether a number is kept in the 4 bytes of a `Float`. The driver reads
+    /// 1.23 of such a column as 1.2300000190734863.
+    fileprivate var isKeptAsFloat: Bool { kind == .single || isCutToFloat }
+    private var isCutToFloat = false
     /// PostgreSQL's `NaN` and infinities.
     private let hasWords: Bool
+
+    /// A `numeric` without a precision
+    /// (https://www.postgresql.org/docs/current/datatype-numeric.html).
+    private static let open = Kind.decimal(whole: 131_072, scale: 16_383)
 
     init?(catalogType: String, driver: DriverID) {
         guard !catalogType.hasSuffix("[]") else { return nil }
@@ -195,39 +208,34 @@ public struct NumberLimit: Equatable, Sendable {
         }
         let numbers = ReadValueExactness.typeNumbers(catalogType)
         hasWords = driver == .postgres && name != "money"
+        // MySQL's `float(7,2)` cuts a number like a `decimal(7,2)`.
+        let isCut = driver == .mysql && numbers.count == 2 && ["float", "double"].contains(name)
         switch name {
         // As a number, since PostgreSQL reads a text by `lc_monetary`, where
         // the point can stand between thousands, and SQL Server reads `1,5`
         // as 15.
-        case "money" where driver == .postgres:
-            if let scale = numbers.first { kind = .decimal(scale: scale) } else { kind = .open }
-            range = nil
+        case "money" where driver == .postgres: kind = numbers.first.map { .decimal(whole: nil, scale: $0) } ?? Self.open
         case "money" where driver == .sqlserver, "smallmoney" where driver == .sqlserver:
             let largest = Decimal(name == "money" ? Int64.max : Int64(Int32.max)) / 10_000
-            kind = .decimal(scale: 4)
+            kind = .decimal(whole: nil, scale: 4)
             range = (-largest - Decimal(sign: .plus, exponent: -4, significand: 1))...largest
         // Four digits, as fewer are taken for a year of this century or the
         // last one. The year 0 is left out with them.
         case "year" where driver == .mysql: (kind, range) = (.whole, 1901...2155)
-        // MySQL's `float(7,2)` cuts a number like a `decimal(7,2)`.
-        case "numeric", "decimal", "float" where driver == .mysql && numbers.count == 2, "double" where driver == .mysql && numbers.count == 2:
-            // `numeric(5,2)` has three digits before the point.
+        case "numeric", "decimal",
+             _ where isCut:
             guard let precision = numbers.first else {
-                (kind, range) = (.open, nil)
+                kind = Self.open
                 return
             }
             let scale = numbers.dropFirst().first ?? 0
-            kind = .decimal(scale: scale)
-            // `Decimal` has no more digits than these.
-            guard precision <= 38, abs(scale) <= 38 else {
-                range = nil
-                return
-            }
-            let last = Decimal(sign: .plus, exponent: -scale, significand: 1)
-            let largest = Decimal(sign: .plus, exponent: precision - scale, significand: 1) - last
-            range = (isUnsigned ? 0 : -largest)...largest
-        case "real" where driver != .mysql, "float" where driver == .mysql: (kind, range) = (.single, nil)
-        case "real", "float", "double": (kind, range) = (.double, nil)
+            // `numeric(5,2)` has three digits before the point.
+            kind = .decimal(whole: precision - scale, scale: scale)
+            largest = precision <= 38 && abs(scale) <= 38 ? Self.nines(precision, scale: scale) : nil
+            isCutToFloat = name == "float"
+        case "real" where driver != .mysql: kind = .single
+        case "float" where driver == .mysql: kind = .single
+        case "real", "float", "double": kind = .double
         default: return nil
         }
     }
@@ -236,36 +244,75 @@ public struct NumberLimit: Equatable, Sendable {
     func refusal(of text: String) -> CellInput.Refusal? {
         if hasWords, kind != .whole, ["nan", "infinity", "-infinity", "inf", "-inf"].contains(text.lowercased()) { return nil }
         guard SQLNumericLiteral.isValid(text) else { return .noNumber }
+        if kind == .whole, text.contains(where: { !$0.isNumber && $0 != "-" && $0 != "+" }) { return .notWhole }
+        let places: (first: Int, last: Int)?
+        switch Self.places(of: text) {
+        case .success(let found): places = found
+        case .failure(.tooPrecise):
+            if case .decimal(_, let scale) = kind { return .tooPrecise(scale) }
+            return .tooSmall
+        case .failure(let refusal): return refusal
+        }
+        // A 0, however it is written.
+        guard let places else { return range?.contains(0) == false ? outside : nil }
+        let isNegative = text.hasPrefix("-")
         switch kind {
-        case .open, .double, .single:
-            if isUnsigned, text.hasPrefix("-"), Double(text) != 0 { return .negative }
-            if kind == .double, Double(text)?.isFinite == false { return .tooLarge }
-            if kind == .single, Float(text)?.isFinite == false { return .tooLarge }
-            return nil
-        case .whole where text.contains(where: { !$0.isNumber && $0 != "-" && $0 != "+" }): return .notWhole
-        case .decimal(let scale):
-            if let place = Self.lastPlace(of: text), place > scale { return .tooPrecise(scale) }
+        case .double, .single:
+            if isUnsigned, isNegative { return .negative }
+            let stored = kind == .double ? Double(text) : Float(text).map(Double.init)
+            guard let stored, stored.isFinite else { return .tooLarge }
+            return stored == 0 ? .tooSmall : nil
+        case .decimal(let whole, let scale):
+            if places.last > scale, !isFloat(text, of: scale) { return .tooPrecise(scale) }
+            if let whole, places.first > whole || (isUnsigned && isNegative) { return outside }
         case .whole: break
         }
         guard let range else { return nil }
-        guard let number = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")), !number.isNaN else {
-            // `Decimal` has no number this close to 0 or this far from it.
-            return abs(Double(text) ?? 1) < 1 ? nil : .tooLarge
-        }
-        return range.contains(number) ? nil : .outOfRange(range.lowerBound.description, range.upperBound.description)
+        guard let number = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")), !number.isNaN else { return .tooLarge }
+        return range.contains(number) ? nil : outside
     }
 
-    /// How many places after the decimal point the last digit of a number
-    /// stands that is not 0: 2 for `1.250`, -2 for `1200`. Nil for 0.
-    private static func lastPlace(of number: String) -> Int? {
+    private var outside: CellInput.Refusal {
+        if let range { return .outOfRange(range.lowerBound.description, range.upperBound.description) }
+        guard let largest else { return .tooLarge }
+        return .outOfRange(isUnsigned ? "0" : "-" + largest, largest)
+    }
+
+    /// Whether `text` is how a `Float` of `scale` places is read.
+    private func isFloat(_ text: String, of scale: Int) -> Bool {
+        guard isCutToFloat, let number = Double(text), let float = Float(text) else { return false }
+        return Float(String(format: "%.\(scale)f", number)) == float
+    }
+
+    /// Where the first and the last digit of a number stand that are not 0,
+    /// counted from the point: 3 and 2 for `120.250`, 4 and -2 for `1200`, -1
+    /// and 2 for `0.05`. Nil for 0. An exponent that no column has room for is
+    /// refused before anything is calculated with it.
+    private static func places(of number: String) -> Result<(first: Int, last: Int)?, CellInput.Refusal> {
         let parts = number.lowercased().split(separator: "e")
-        let halves = (parts.first ?? "").split(separator: ".", omittingEmptySubsequences: false)
-        let fraction = halves.count > 1 ? String(halves[1]) : ""
-        let digits = String(halves.first ?? "") + fraction
-        guard let last = digits.lastIndex(where: { ("1"..."9").contains($0) }) else { return nil }
-        let zeros = digits.distance(from: last, to: digits.endIndex) - 1
-        let exponent = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
-        return fraction.count - zeros - exponent
+        let halves = (parts.first ?? "").drop { $0 == "-" || $0 == "+" }.split(separator: ".", omittingEmptySubsequences: false)
+        let whole = halves.first ?? "", fraction = halves.count > 1 ? halves[1] : ""
+        var exponent = 0
+        if parts.count > 1 {
+            guard let written = Int(parts[1]), (-200_000...200_000).contains(written) else {
+                return .failure(parts[1].hasPrefix("-") ? .tooPrecise(0) : .tooLarge)
+            }
+            exponent = written
+        }
+        let digits = whole + fraction
+        guard let first = digits.firstIndex(where: { $0 != "0" }), let last = digits.lastIndex(where: { $0 != "0" }) else {
+            return .success(nil)
+        }
+        let before = digits.distance(from: digits.startIndex, to: first), after = digits.distance(from: last, to: digits.endIndex) - 1
+        return .success((whole.count - before + exponent, fraction.count - after - exponent))
+    }
+
+    /// The largest number of `precision` digits.
+    private static func nines(_ precision: Int, scale: Int) -> String {
+        let nines = String(repeating: "9", count: precision)
+        if scale <= 0 { return nines + String(repeating: "0", count: -scale) }
+        if scale >= precision { return "0." + String(repeating: "0", count: scale - precision) + nines }
+        return "\(nines.dropLast(scale)).\(nines.suffix(scale))"
     }
 }
 

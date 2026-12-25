@@ -597,7 +597,7 @@ struct EditorTabView: View {
                     onCopy: { rows, format in
                         GridCopy.copy(
                             format: format, buffer: result.buffer,
-                            rowIndexes: rows, tableRef: nil, dialect: nil
+                            rowIndexes: rows, tableRef: nil, dialect: nil, in: result.editing.staging
                         )
                     },
                     appendedRowCount: result.editing.staging.newRows.count,

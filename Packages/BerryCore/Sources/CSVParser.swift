@@ -65,6 +65,28 @@ public enum CSVParser {
         return records
     }
 
+    /// The delimiter of a text from the clipboard: a tab when the first
+    /// record has one outside of quotes, as a spreadsheet copies its cells,
+    /// and otherwise a comma.
+    public static func clipboardDelimiter(of text: String) -> Character {
+        var isQuoted = false, startsField = true, isBlank = true
+        for byte in text.utf8 {
+            switch byte {
+            // A quote written twice closes the field and opens it again.
+            case quote where isQuoted || startsField: isQuoted.toggle()
+            case _ where isQuoted: continue
+            case UInt8(ascii: "\t"): return "\t"
+            case lineFeed, carriageReturn:
+                if !isBlank { return "," }
+                continue
+            default: break
+            }
+            startsField = byte == UInt8(ascii: ",") || (byte == quote && !isQuoted)
+            isBlank = false
+        }
+        return ","
+    }
+
     static func byte(_ delimiter: Character) -> UInt8 {
         guard let byte = delimiter.asciiValue else { preconditionFailure("a CSV delimiter is an ASCII character") }
         return byte
