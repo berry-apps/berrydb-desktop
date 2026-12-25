@@ -218,6 +218,22 @@ struct ProcessRefreshTests {
         #expect(server.reads == 4)
     }
 
+    /// The first looks after an action come soon, since the person waits for
+    /// them. A session that takes long to end is not watched more often than
+    /// the list is.
+    @Test func aSlowServerIsLookedAtLessOftenAfterAnAction() async throws {
+        let server = Watched()
+        server.readTime = .seconds(4)
+        let model = await server.watchedModel()
+        let sending = Task { await model.send(.cancelStatement, to: ProcessListStateTests.session(1)) }
+        for _ in 0..<5 { await server.refresh(model) }
+        let looks: [Duration] = [.milliseconds(500), .seconds(1), .seconds(1), .seconds(2), .seconds(36)]
+        #expect(Array(server.waits.dropFirst().prefix(5)) == looks)
+        #expect(server.sent == 1 && server.reads == 6)
+        model.close()
+        await sending.value
+    }
+
     /// A list that is not refreshed has no timer that runs, whatever stopped
     /// it, and time that passes brings no read.
     @Test(arguments: Stop.allCases)
