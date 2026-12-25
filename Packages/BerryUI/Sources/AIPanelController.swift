@@ -1280,6 +1280,7 @@ public final class AIPanelController {
             return
         }
         let collectionNames = collections.map(\.name)
+        let schemaNames = isNoSQL ? collectionNames : objects.flatMap { [$0.name, $0.database, $0.catalog].compactMap(\.self) }
 
         let skillExecutor = SkillToolExecutor(directory: Self.skillsDirectory)
         let uiGraphExecutor = UIGraphToolExecutor(
@@ -1309,11 +1310,29 @@ public final class AIPanelController {
                 options: .init(allowSampleRows: allowSampleRows, autoApproveSelects: autoApproveSelects),
                 onPropose: { [weak self] sql, title in self?.onPropose?(sql, title) },
                 readActiveTab: { [weak self] in
-                    guard let closure = self?.readActiveTab else { return nil }
-                    return closure()
+                    guard let self, let tab = readActiveTab?() else { return nil }
+                    guard holdsErrorQuestion else { return tab }
+                    // The places are those of the text in the editor.
+                    return ActiveTabSnapshot(
+                        tabID: tab.tabID, tabTitle: tab.tabTitle, text: masked(tab.text, schemaNames), cursorLocation: 0,
+                        selectedRange: NSRange(), pane: tab.pane
+                    )
                 },
-                readOpenTabs: { [weak self] in self?.readOpenTabs?() },
-                activeTabStatements: { [weak self] which in try self?.activeTabStatements?(which) ?? [] },
+                readOpenTabs: { [weak self] in
+                    guard let self, let tabs = readOpenTabs?() else { return nil }
+                    guard holdsErrorQuestion else { return tabs }
+                    return OpenTabsSnapshot(panes: tabs.panes.map { pane in
+                        OpenTabsSnapshot.Pane(
+                            id: pane.id, number: pane.number, focused: pane.focused, kind: pane.kind, title: pane.title,
+                            sql: pane.sql.map { self.masked($0, schemaNames) }
+                        )
+                    })
+                },
+                activeTabStatements: { [weak self] which in
+                    guard let self else { return [] }
+                    if holdsErrorQuestion { throw TabIsNotRead() }
+                    return try activeTabStatements?(which) ?? []
+                },
                 createDebugTab: { [weak self] sql, title in self?.createDebugTab?(sql, title) },
                 openMermaidTab: { [weak self] diagram, title in self?.openMermaidTab?(diagram, title) },
                 executeStatement: { [weak self] sql, lease, autoRun, card in
@@ -1747,6 +1766,25 @@ public final class AIPanelController {
         fileprivate let answerID: UUID
     }
 
+    /// The conversation got a failed statement without its values, which the
+    /// tools that read a tab would give it at the next message.
+    private var holdsErrorQuestion: Bool { transcript.contains { $0.role == .user && ErrorQuestion.Kind(asking: $0.text) != nil } }
+    /// The columns of the last question, which `bind` is not told.
+    @ObservationIgnored private var askedNames: [String] = []
+
+    private struct TabIsNotRead: LocalizedError {
+        let errorDescription: String? = "The statements of a tab are not read in a conversation about an error. The user can run them."
+    }
+
+    private func masked(_ text: String, _ names: [String]) -> String {
+        let language: ValueMask.Language = dataSourceSession == nil ? .sql(session?.config.driver) : .script
+        var mask = ValueMask(names: names + askedNames, language: language)
+        guard text.utf8.count <= FailedQuery.statementLimit, !ValueMask.isAboutSecrets(text), let masked = mask.mask(statement: text) else {
+            return "The text is not given in a conversation about an error."
+        }
+        return "Values and unknown words are left out here too. The numbers of VALUE_1 and NAME_1 are for this text alone.\n\n" + masked
+    }
+
     private var offeredFix: Fix?
     var fix: Fix? { offeredFix.flatMap { $0.answerID == transcript.last?.id ? $0 : nil } }
     /// Puts a fix into its tab. It never runs one.
@@ -1782,15 +1820,15 @@ public final class AIPanelController {
     func ask(
         _ kind: ErrorQuestion.Kind, about query: FailedQuery, question: ErrorQuestion, includingValues: Bool, to destination: Destination
     ) async {
-        guard let now = self.destination(), now.session === destination.session, now.conversation == destination.conversation,
+        // The values are for this question: what the conversation keeps, and
+        // sends along with the next message, has none.
+        guard let masked = await question.content(kind),
+              let content = includingValues ? await question.content(kind, includingValues: true) : masked,
+              let now = self.destination(), now.session === destination.session, now.conversation == destination.conversation,
               now.route == destination.route
         else { return }
         let aiSession = destination.session
-        let content = question.content(kind, includingValues: includingValues)
-        // The values are for this question: what the conversation keeps, and
-        // sends along with the next message, has none.
-        let masked = question.content(kind), isWhole = content.text == masked.text
-        let kept = isWhole ? masked.text : masked.text + "\n\n" + ErrorQuestion.valuesNote
+        let kept = includingValues ? masked.text + "\n\n" + ErrorQuestion.valuesNote : masked.text
         let line = masked.statement.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         let provider: (any LocalCompletionProvider)?
         switch destination.route {
@@ -1801,9 +1839,10 @@ public final class AIPanelController {
         }
         autoApproveSafeThisTurn = false
         guard let admission = aiSession.admitAlone(
-            content.text, keptAs: kept, title: "\(kind.title): \(line)", provider: provider
+            content.text, keptAs: kept, title: line.isEmpty ? kind.title : "\(kind.title): \(line)", provider: provider
         ) else { return }
         offeredFix = nil
+        askedNames = question.knownNames
         func run() async {
             let answer = await aiSession.run(admission)
             guard kind == .fix, let answer, let statement = content.correction(in: answer.text) else { return }

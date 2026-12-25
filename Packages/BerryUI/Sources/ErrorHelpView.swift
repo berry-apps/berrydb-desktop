@@ -37,6 +37,8 @@ struct ErrorActionsBar: View {
     @State private var question: Task<ErrorQuestion, Never>?
     @State private var isAsking = false
     @State private var showsQuestion = false
+    /// Nil until it was read.
+    @State private var isAboutSecrets: Bool?
 
     var body: some View {
         if let workspace {
@@ -46,6 +48,7 @@ struct ErrorActionsBar: View {
                 }
             } else if let assistant = workspace.assistant, !workspace.isClosed {
                 bar { actions(workspace, isReady: assistant.canAskAboutError && !isAsking) }
+                    .task { isAboutSecrets = await ErrorQuestion.isAboutSecrets(query.statement, query.failure) }
             }
         }
     }
@@ -53,30 +56,40 @@ struct ErrorActionsBar: View {
     private func bar(@ViewBuilder _ content: () -> some View) -> some View {
         VStack(spacing: 0) {
             Divider()
-            HStack(spacing: BerryTheme.Space.sm, content: content)
-                .controlSize(.small)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, BerryTheme.Space.md)
-                .padding(.vertical, BerryTheme.Space.xs)
+            VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
+                HStack(spacing: BerryTheme.Space.sm, content: content)
+                    .controlSize(.small)
+                    .lineLimit(1)
+                if isAboutSecrets == true {
+                    Text(L("Errors about accounts, passwords, keys, tokens or attached files are never sent to the assistant."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, BerryTheme.Space.md)
+            .padding(.vertical, BerryTheme.Space.xs)
         }
     }
 
     @ViewBuilder
     private func actions(_ workspace: WorkspaceViewModel, isReady: Bool) -> some View {
-        let isDisabled = !isReady || query.isTooLong
+        let isDisabled = !isReady || query.isTooLong || isAboutSecrets != false
         Group {
             ForEach(ErrorQuestion.Kind.allCases, id: \.self) { kind in
                 Button(kind.title) { ask(kind, workspace) }
             }
-            Button(L("What Is Sent")) { showsQuestion = true }
-                .buttonStyle(.link)
-                .popover(isPresented: $showsQuestion, arrowEdge: .top) {
-                    ErrorQuestionPreview(load: { await readQuestion().value }) { kind, includingValues in
-                        showsQuestion = false
-                        ask(kind, workspace, includingValues: includingValues)
+            if isAboutSecrets != true {
+                Button(L("What Is Sent")) { showsQuestion = true }
+                    .buttonStyle(.link)
+                    .popover(isPresented: $showsQuestion, arrowEdge: .top) {
+                        ErrorQuestionPreview(load: { await readQuestion().value }) { kind, includingValues in
+                            showsQuestion = false
+                            ask(kind, workspace, includingValues: includingValues)
+                        }
                     }
-                }
+            }
         }
         .disabled(isDisabled)
         .help(query.isTooLong ? L("This statement is too long to send.") : isReady ? "" : L("The assistant is still answering."))
@@ -148,11 +161,8 @@ struct ErrorQuestionPreview: View {
             }
             .frame(height: 260)
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
-            let isAboutSecrets = question?.isAboutSecrets ?? false
-            Toggle(L("Include the values for this question"), isOn: $includesValues).disabled(question == nil || isAboutSecrets)
-            Text(isAboutSecrets
-                ? L("This is about a user, a password or a key, so its values are never sent.")
-                : L("Without them, every value is replaced by a word such as VALUE_1."))
+            Toggle(L("Include the values for this question"), isOn: $includesValues).disabled(question == nil)
+            Text(L("Without them, values and unknown words are replaced by words such as VALUE_1 and NAME_1, and comments are left out."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -166,8 +176,9 @@ struct ErrorQuestionPreview: View {
         .padding(BerryTheme.Space.md)
         .frame(width: 440)
         .task { if question == nil { question = await load() } }
-        .onChange(of: [kind == .fix, includesValues, question == nil], initial: true) {
-            text = question?.content(kind, includingValues: includesValues).text ?? ""
+        .task(id: [kind == .fix, includesValues, question == nil]) {
+            let content = await question?.content(kind, includingValues: includesValues)
+            if !Task.isCancelled { text = content?.text ?? "" }
         }
     }
 }

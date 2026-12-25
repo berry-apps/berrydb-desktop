@@ -1,108 +1,109 @@
 import BerryDriverKit
 
-/// The words `ValueMask` leaves in a text wherever they stand. A word that is
-/// missing here is taken for a value: the reader then gets `VALUE_1` for it,
-/// which costs some meaning and gives nothing away.
+/// The words `ValueMask` knows beside the names of the schema. A word that is
+/// missing here is left out: the reader then gets `NAME_1` for it, which
+/// costs some meaning and gives nothing away.
 enum ValueMaskWords {
     private static func set(_ words: String) -> Set<String> { Set(words.split(whereSeparator: \.isWhitespace).map(String.init)) }
 
-    /// Kept also where a value belongs, as after `=`: nobody means a value by
-    /// them.
-    static let reserved = set("""
-        all and any array as asc between by case cast current_date current_time current_timestamp current_user default delete desc
-        distinct else end escape except exists false fetch for from full group having in inner insert intersect interval into is
-        join left like limit not null offset on or order outer over partition returning right row select set some then to true union
-        unknown update using values when where with
+    /// Keywords, operators and types of SQL.
+    private static let sql = set("""
+        abort action add after all alter always analyze and any apply array as asc asof attach auto_increment autoincrement
+        backup base before begin between bigint bigserial binary bit blob bool boolean both buffers by bytea cache call
+        cascade case cast change char character charset check cidr clob clustered collate column columns comment commit
+        concurrently conflict constraint constraints copy costs create cross csv cube current current_date current_time
+        current_timestamp current_user cursor cycle data database databases date datetime datetime2 datetimeoffset dec decimal
+        declare default deferrable deferred delayed delete delimiter desc describe detach deterministic disable distinct
+        distribute do double drop duplicate each else enable enclosed end engine enum escape escaped except exclude exec
+        execute exists explain extension extract false fetch fields filter first float float4 float8 following for force
+        foreign format from full function generated geography geometry glob global go grant group grouping having header
+        high_priority hstore identified identity if ignore ilike image immediate in include increment index indexes inet
+        infile information_schema initially inner inout insert instead int int2 int4 int8 integer intersect interval into
+        invoker is isnull join json jsonb key keys keyword kill language last lateral leading left level like limit lines
+        listen load local lock locked logged login long longblob longtext low_priority match matched materialized maxvalue
+        mediumblob mediumint mediumtext merge minus minvalue modify money natural nchar next no nocheck nolock nonclustered
+        not nothing notify notnull nowait ntext null nulls numeric nvarchar object of offset on only open option options or
+        order ordinality out outer output over overlaps overwrite owner partition password percent pivot plpgsql pragma
+        preceding precision prepare primary privileges procedure qualify range read real record recursive references refresh
+        regexp reindex release rename repeatable replace replica reset restore restrict return returning returns revoke right
+        rlike role rollback rollup row rowid rows rowversion sample savepoint schema schemas select separator sequence serial
+        serializable session set share show similar skip smalldatetime smallint smallmoney smallserial some start statement
+        stdin stdout stored straight_join strict string table tables tablesample temp temporary terminated text then ties time
+        timestamp timestamptz timetz tinyblob tinyint tinytext to top trailing transaction trigger true truncate try_cast
+        tsquery tsvector type types unbounded uncommitted union unique uniqueidentifier unknown unlogged unpivot unsigned
+        update use user using uuid vacuum validate value values varbinary varchar variadic varying vector verbose view virtual
+        volatile when where window with within without work write xml xor year zone
         """)
-    /// What else a statement is made of. Not kept as an operand, where
-    /// `Grant` can be a name of somebody.
-    private static let others = set("""
-        abort action add after alter always analyze apply asof auto_increment autoincrement base before begin both buffers cache
-        call cascade change character charset check clustered collate column columns comment commit concurrently conflict constraint
-        constraints costs create cross cube current cursor cycle data database databases declare deferrable deferred delayed
-        describe deterministic disable distribute do drop duplicate each enable engine exclude exec execute explain extension
-        extract filter first following force foreign format function generated glob global go grant grouping high_priority identified
-        identity if ignore ilike immediate include increment index indexes initially inout instead invoker isnull key keys language last
-        lateral leading level listen local lock locked logged login low_priority match matched materialized maxvalue merge minus
-        minvalue modify natural next no nocheck nolock nonclustered nothing notify notnull nowait nulls of only open option options
-        ordinality out output overlaps overwrite owner password percent pivot plpgsql pragma preceding prepare primary privileges
-        procedure qualify range read recursive references refresh regexp reindex release rename repeatable replace replica reset
-        restrict return returns revoke rlike role rollback rollup rowid rows sample savepoint schema schemas separator sequence
-        serializable session share show similar skip start statement stored straight_join strict table tables tablesample temp
-        temporary ties top trailing transaction trigger truncate try_cast unbounded uncommitted unique unlogged unpivot use user
-        vacuum validate variadic verbose view virtual volatile window within without work write xor zone
-        """)
-    /// Names of types. With a number in brackets behind them that is a length.
-    static let types = set("""
-        bigint bigserial binary bit blob bool boolean bytea char character cidr clob date datetime datetime2 datetimeoffset dec
-        decimal double enum float float4 float8 geography geometry hstore image inet int int2 int4 int8 integer json jsonb keyword
-        long longblob longtext mediumblob mediumint mediumtext money nchar ntext numeric nvarchar object precision real record
-        rowversion serial smalldatetime smallint smallmoney smallserial string text time timestamp timestamptz timetz tinyblob
-        tinyint tinytext tsquery tsvector uniqueidentifier unsigned uuid varbinary varchar varying vector xml year
-        """)
-    /// Kept with a bracket behind them, beside `SQLBuiltins`.
+    /// Beside `SQLBuiltins`.
     private static let functions = set("""
-        avg bit_and bit_or bool_and bool_or ceil ceiling char_length charindex choose convert count count_big cume_dist datalength
-        dateadd datediff datename datepart day dayofweek eomonth every exp floor getdate getutcdate hour iif index isjson isnull
-        json_agg json_array_elements json_table json_value len ln localtime localtimestamp log max min minute mod month newid now
-        nth_value ntile object_id octet_length openjson patindex percent_rank percentile_cont percentile_disc power quotename
-        regexp_like regexp_split_to_table replicate reverse second sign sqrt stddev string_split stuff substring sum sysdate
-        sysdatetime to_json to_jsonb translate trunc try_convert variance week year
+        avg bit_and bit_or bool_and bool_or ceil ceiling char_length charindex choose convert count count_big cume_dist
+        datalength dateadd datediff datename datepart day dayofweek eomonth every exp floor getdate getutcdate hour iif
+        isjson json_agg json_array_elements json_table json_value len ln localtime localtimestamp log max min minute mod
+        month newid now nth_value ntile object_id octet_length openjson patindex percent_rank percentile_cont percentile_disc
+        power quotename regexp_like regexp_split_to_table replicate reverse second sign sqrt stddev string_split stuff
+        substring sum sysdate sysdatetime to_json to_jsonb translate trunc try_convert variance week
+        """)
+    /// The shell of MongoDB beside `MongoShellBuiltins`, and what queries of
+    /// Elasticsearch and Qdrant are made of.
+    private static let script = set("""
+        add addfields aggs all analyzer any asc avg bindata bool boost boosting bucket bucketauto cardinality collection
+        collections comment concat cond count createindex date date_histogram dayofmonth db delete delete_by_query deletemany
+        deleteone desc divide doc document dropindex elemmatch eq except exists expr facet false fields filter find findone
+        first from function_score fuzzy geo_bounding_box geo_distance geo_radius geowithin getcollection gt gte has_id
+        highlight hint histogram hits id ids ifnull in inc index insertmany insertone intervals is_empty is_null isodate
+        jsonschema key knn last limit literal lookup lt lte match match_all match_phrase match_phrase_prefix max maxkey merge
+        min min_should_match minimum_should_match minkey missing mod month multi_match multiply must must_not natural ne near
+        nested nested_path new nin null num_candidates numberdecimal numberint numberlong objectid offset op operator options
+        order order_by out path payload point points prefix pretty project pull push query query_string query_vector range
+        regex regexp replaceone replaceroot runcommand sample score_threshold script_score scroll search search_after set
+        should show similarity simple_query_string size skip slice sort sortbycount source subtract sum switch term terms
+        terms_set text timestamp todate toint tolist top top_hits topk tostring track_total_hits true type undefined unset
+        unwind update updatemany updateone upsert use uuid value values values_count vector vectors where wildcard
+        with_payload with_vector with_vectors year
         """)
 
-    static let keywords = reserved.union(others).union(types)
-
-    /// What can stand between a word that announces a name and the name.
-    static let beforeNames = set("""
-        check column concurrently constraint foreign if index key lateral only primary recursive table top unique
-        """)
-
-    static func functions(for driver: DriverID?) -> Set<String> {
-        functions.union((driver.map(SQLBuiltins.functions) ?? []).map { $0.lowercased() })
+    /// What the language itself has.
+    static func words(of language: ValueMask.Language) -> Set<String> {
+        switch language {
+        case .sql(let driver):
+            sql.union(functions).union((driver.map(SQLBuiltins.functions) ?? []).map { $0.lowercased() })
+        case .script:
+            script.union((MongoShellBuiltins.methods.map(\.name) + MongoShellBuiltins.allOperators).map { $0.lowercased() })
+        }
     }
-
-    /// The shell of MongoDB, with the constructors of its values.
-    static let script = set("""
-        bindata date db false isodate maxkey minkey new null numberdecimal numberint numberlong objectid regexp timestamp true
-        undefined uuid
-        """)
 
     /// What servers and drivers write around names and values. Not in here:
     /// words that are also names of people, such as "will" and "mark".
     static let messages = set("""
-        a aborted access aggregate aggregates aggregation ago alias aliases allowed already ambiguous an another api are argument
-        arguments array assign assigned associated at attempt attempted attribute authorized available b be because been belongs
-        binding body bound but bytes call called can cannot cant changed characters child class clause clustered code collation
-        collection collections comma command compatible composite conflicting conflicts connection contain contained contains
-        context conversion convert converted converting copy correct corresponds could count create created currently cursor cyclic
-        data deadlock deadlocked defined definition delete denied depends detail did different dimension dimensions directly disk
-        divide division document documents does doesn dup duplicate duplicated e11000 either element elements empty encoding
-        encountered enough entry equal err error errors evaluating exact exceeded exceeds exception exist existing exists expect
-        expected expecting expects explicit expression expressions fail failed failing fails failure field fields file filter find
-        finished follow format found function functions given got grouped has have hint http id identifier illegal immediately
-        implicit implicitly import incompatible incorrect index index_not_found_exception input inside instead insufficient
-        integrity interrupted invalid it items its json_parse_exception kind large latin1 length less like limit line list location
-        lock longer lossy malformed manual many map mapper_parsing_exception mapping mariadb match matches matching maximum maybe
-        meant method mismatch mismatched missing more most multiple must mysql name named names near needs neither nested no
-        nonexistent nor not null nullable number numbers numeric object occurred of old once one only operand operands operation
-        operator operators or other out outside overflow own packet parameter parameters parent parse parser parsing
-        parsing_exception part path pattern perform perhaps permission permitted plan please point position possible postgresql
-        prevented preview previous privilege problem procedure process properties property provided pushed query
-        query_shard_exception reached read reason received reference referenced references referencing regular related relation
-        request requested require required requires reserved resolved resource result results return returned returning returns
-        right root row rows rule running s same scalar schema search see server set shape should side single size some something
-        specified specify sql sqlite sqlstate stage start state statement still string strings subquery such supplied support
-        supported syntax system t table tables target terminated than that the there these they this timeout times to token too
-        transaction transition trigger truncated try type types unable unclosed undeclared undefined unexpected unique unknown
-        unrecognized unsupported unterminated update updated updating upstream use used using utf8 utf8mb4 utf8mb4_0900_ai_ci valid
-        value values variable variables vector version view violated violates violation was were which while with within would write
+        a aborted access add after aggregate aggregates aggregation ago alias aliases allowed already ambiguous an another api
+        appear are argument arguments array as assign assigned associated at attempt attempted attribute authorized available
+        b be because been begins belongs binding body bound built but by bytes call called can cannot cant casts changed
+        characters child class clause clauses clustered code collation collection collections comma command compatible compile
+        compiled composite conflicting conflicts connection consider contain contained contains context conversion convert
+        converted converting copy correct corresponds could count create created currently cursor cyclic data deadlock
+        deadlocked defined definition delete denied dependent depends detail did different dimension dimensions directly
+        directory disk divide division document documents does doesn dup duplicate duplicated e11000 either element elements
+        empty encoding encountered enough entry equal err error errors evaluating exact exceeded exceeds exception exist
+        existing exists expect expected expecting expects explicit expression expressions fail failed failing fails failure
+        field fields file filter find finished follow for format found function functionally functions given got grouped has
+        have hint http id identifier if illegal immediately implicit implicitly import in incompatible incorrect index
+        index_not_found_exception input inside instead insufficient integrity interrupted invalid is it items its
+        json_parse_exception kind large latin1 length less like limit line list location lock longer lossy malformed manual
+        many map mapper_parsing_exception mapping mariadb match matches matching maximum maybe mean meant method might
+        mismatch mismatched missing more most multiple must mysql name named names near needs neither nested no nonaggregated
+        nonexistent nor not null nullable number numbers numeric object occurred of old on once one only operand operands
+        operation operator operators or other out outside overflow own packet parameter parameters parent parse parser parsing
+        parsing_exception part path pattern perform perhaps permission permitted plan please point position possible
+        postgresql prevented preview previous privilege problem procedure process properties property provided pushed query
+        query_shard_exception quoted reached read reading reason received recognized reference referenced references
+        referencing regular related relation request requested require required requires reserved resolved resource result
+        results return returned returning returns right root row rows rule running s same scalar schema search see separate
+        server set shape should side single size some something specified specify sql sqlite sqlstate stage start starts state
+        statement still string strings subquery such supplied support supported symbol syntax system t table tables target
+        terminated than that the there these they this timeout times to token too transaction transition trigger truncated try
+        type types unable unclosed undeclared undefined unexpected unique unit unknown unquoted unrecognized unresolved
+        unsupported unterminated update updated updating upstream use used using utf8 utf8mb4 utf8mb4_0900_ai_ci valid value
+        values variable variables vector version view violated violates violation was were which while with within would write
         wrong x_content_parse_exception you your zero
-        """)
-    /// Names of queries and stages, which an error lists as what was meant.
-    static let queries = set("""
-        addfields aggs bool boosting bucket deletemany deleteone exists filter find findone fuzzy geo_distance hits ids insertmany
-        insertone intervals knn lookup match match_all match_phrase match_phrase_prefix multi_match must must_not nested points
-        prefix project query_string replaceone scroll should simple_query_string sort term terms terms_set unwind updatemany
-        updateone upsert wildcard
         """)
 }

@@ -1828,8 +1828,8 @@ struct TurnView: View {
                             .padding(.horizontal, 4)
                             .padding(.vertical, 4)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        if !isStreaming, turn.text.contains(/VALUE_[0-9]/) {
-                            Text(L("A word such as VALUE_1 stands for a value that was not sent."))
+                        if !isStreaming, turn.text.contains(/(VALUE|NAME)_[0-9]/) {
+                            Text(L("Words such as VALUE_1 and NAME_1 stand for what was not sent."))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 4)
