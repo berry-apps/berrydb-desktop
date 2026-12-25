@@ -77,7 +77,7 @@ struct TableDesignerSheet: View {
     }
 
     /// What the form and the notices beside it need.
-    private static let fullWidth: CGFloat = 640
+    private nonisolated static let fullWidth: CGFloat = 640
     /// The notices are out of sight until the pane is scrolled.
     @State private var isNarrow = false
 
