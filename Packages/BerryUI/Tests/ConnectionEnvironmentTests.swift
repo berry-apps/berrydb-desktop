@@ -1,13 +1,31 @@
 import AppKit
 import BerryCore
 import BerryCredentials
+import BerryDataSourceKit
 import BerryDriverKit
 import BerryDriverSQLite
+import BerryKeyValueKit
 import BerryStore
 import SwiftUI
 import Testing
 
 @testable import BerryUI
+
+/// Registered under an id that no driver of its family has.
+private struct LabelTestStore: DataSourceDriver {
+    static let id = DriverID.libsql
+    static let displayName = "Store"
+    static let kind = DataSourceKind.document
+    static let capabilities = DataSourceCapabilities()
+    func connect(_ config: ConnectionConfig) async throws -> any DataSourceConnection { GateTestDataSourceConnection() }
+}
+
+private struct LabelTestCache: KeyValueDriver {
+    static let id = DriverID.libsql
+    static let displayName = "Cache"
+    static let capabilities = KeyValueCapabilities()
+    func connect(_ config: ConnectionConfig) async throws -> any KeyValueConnection { GateTestKeyValueConnection() }
+}
 
 @MainActor
 @Suite("Connection environment")
@@ -31,6 +49,8 @@ struct ConnectionEnvironmentTests {
 
     @Test func aLongNameIsCutOnTheBadgeOnly() {
         let label = EnvironmentLabel.custom(name: "Customer acceptance test", color: .teal)
+        #expect(EnvironmentBadge(label: label).text == "Customer acce…")
+        #expect(EnvironmentBadge(label: label, isWhole: true).text == "Customer acceptance test")
         #expect(label.shortTitle == "Customer acce…")
         #expect(label.title == "Customer acceptance test")
         #expect(Self.customer.shortTitle == "Customer Test")
@@ -116,6 +136,44 @@ struct ConnectionEnvironmentTests {
         #expect(connected.openProtection == ConnectionProtection())
         connected.disconnect()
         #expect(connected.openProtection == nil)
+    }
+
+    /// Another window saves the connection as Production while this one still
+    /// waits for the Keychain.
+    @Test(arguments: ["sql", "documents", "keys"])
+    func aStricterLabelSavedWhileAWindowConnectsCounts(family: String) async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        DataSourceRegistry.register(LabelTestStore.self)
+        KeyValueRegistry.register(LabelTestCache.self)
+        let file = TemporaryStoreFile(), database = TemporaryStoreFile()
+        defer { file.remove(); database.remove() }
+        FileManager.default.createFile(atPath: database.path, contents: nil)
+        let editing = try WorkspaceViewModel(storePath: file.path)
+        var saved = ConnectionProfile(driverID: family == "sql" ? "sqlite" : "libsql", name: "Shop", filePath: database.path)
+        editing.save(profile: saved, secrets: ConnectionSecrets())
+        let connecting = try WorkspaceViewModel(storePath: file.path)
+        let opened = saved
+        saved.environment = .production
+        let stricter = saved
+        connecting.secretReader = { _, _ in
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated { editing.save(profile: stricter, secrets: ConnectionSecrets()) }
+            }
+            return nil
+        }
+        switch family {
+        case "documents": await connecting.connectDataSource(profile: opened)
+        case "keys": await connecting.connectKeyValue(profile: opened)
+        default: await connecting.connect(profile: opened)
+        }
+        let protections = [
+            connecting.session?.protection, connecting.dataSourceSession?.protection, connecting.keyValueSession?.protection,
+        ].compactMap { $0 }
+        #expect(protections.map(\.label) == [.production])
+        // Connecting also stores the bookmark of the file.
+        #expect(try BerryStore(path: file.path).allProfiles().map(\.environment) == [.production])
+        #expect(connecting.profiles.allSatisfy { $0.fileBookmark != nil })
+        connecting.disconnect()
     }
 
     // MARK: Texts

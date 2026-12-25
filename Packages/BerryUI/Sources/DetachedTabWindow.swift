@@ -28,6 +28,7 @@ public struct DetachedTabWindow: View {
            let tab = viewModel.tab(for: tabID) {
             content(tab, viewModel: viewModel)
                 .connectionWaitBanner(viewModel.session)
+                .safeAreaInset(edge: .top, spacing: 0) { ReadOnlyReconnectNotice(viewModel: viewModel) }
                 .safeAreaInset(edge: .top, spacing: 0) { ConnectionStrip(name: viewModel.connectionTitle) }
                 .environment(\.connectionEnvironment, viewModel.openProtection?.label)
                 .environment(\.isReadOnlyConnection, viewModel.isReadOnlySession)
