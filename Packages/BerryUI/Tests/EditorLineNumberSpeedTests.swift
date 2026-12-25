@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Testing
 
+@testable import BerryCore
 @testable import BerryUI
 
 /// What typing and scrolling cost is measured by `make bench`: beside the other
@@ -92,6 +93,60 @@ struct EditorLineNumberSpeedTests {
         let before = summary(without), after = summary(with)
         print("BENCH typing, \(name), median and p95 in ms: without numbers \(before), with numbers \(after)")
         #expect(after.p95 - before.p95 < 6)
+    }
+
+    /// All of the text is marked for the views, which draw what is on screen,
+    /// and one statement far from the caret for the document, which compares
+    /// the text on every key.
+    @Test(.enabled(if: benchEnabled)) func aMarkedStatementInFiftyThousandLines() throws {
+        let length = Self.script.utf16.count
+        let whole = try #require(ErrorMark(
+            .init(sql: Self.script, range: NSRange(location: 0, length: length)), place: NSRange(location: 0, length: length), among: [], in: Self.script,
+            driver: .sqlite
+        ))
+        let plain = EditorHost(Self.script, width: 900, height: 700), marked = EditorHost(Self.script, width: 900, height: 700)
+        marked.editor.errorMark = whole
+        marked.layOut()
+        #expect(marked.textView.errorUnderlines.count > 20)
+        var scrolled: [[Double]] = [[], []], typed: [[Double]] = [[], []]
+        for step in 0..<200 {
+            for (index, host) in [plain, marked].enumerated() {
+                let y = host.textView.bounds.height * CGFloat(step * 37 % 100) / 100
+                scrolled[index].append(milliseconds {
+                    host.textView.scroll(NSPoint(x: 0, y: y))
+                    host.window.layoutIfNeeded()
+                })
+            }
+        }
+        for host in [plain, marked] {
+            host.select(length / 2)
+            host.textView.scrollRangeToVisible(host.textView.selectedRange())
+            host.layOut()
+        }
+        for _ in 0..<200 {
+            for (index, host) in [plain, marked].enumerated() {
+                typed[index].append(milliseconds {
+                    host.textView.insertText("x", replacementRange: host.textView.selectedRange())
+                    host.window.layoutIfNeeded()
+                })
+            }
+        }
+        let all = try StatementSplitter.split(Self.script, driver: .sqlite), last = try #require(all.last)
+        var mark = try #require(ErrorMark(last, place: nil, among: all, in: Self.script, driver: .sqlite)), text = plain.textView.string
+        let keys = (0..<100).map { _ in
+            plain.textView.insertText("x", replacementRange: plain.textView.selectedRange())
+            let next = plain.textView.string
+            let time = milliseconds { mark = mark.moved(from: text, to: next) ?? mark }
+            text = next
+            return time
+        }
+        #expect(mark.statement.location == last.range.location + 100)
+        let found = milliseconds { _ = ErrorMark(last, place: nil, among: all, in: Self.script, driver: .sqlite) }
+        print("BENCH marked statement, median and p95 in ms: scrolling \(summary(scrolled[0])), marked \(summary(scrolled[1]))")
+        print("BENCH marked statement, median and p95 in ms: typing \(summary(typed[0])), marked \(summary(typed[1])), following a key \(summary(keys)), finding it once \(found)")
+        #expect(summary(typed[1]).p95 - summary(typed[0]).p95 < 6)
+        #expect(summary(scrolled[1]).p95 - summary(scrolled[0]).p95 < 6)
+        #expect(summary(keys).p95 < 6)
     }
 
     @Test(.enabled(if: benchEnabled)) func scrollingThroughFiftyThousandLines() {

@@ -10,6 +10,9 @@ struct ErrorExcerpt: Equatable {
     /// In characters as the user counts them, from 1. Nil when the server
     /// names no more than the line.
     let column: Int?
+    /// The word in UTF-16 units of the text, or the part of the statement on
+    /// the line. Neither goes on to the next line.
+    let range: NSRange
     let before: String
     let marked: String
     let after: String
@@ -40,8 +43,11 @@ struct ErrorExcerpt: Equatable {
         let isShown = !SQLSecretRedactor.showsPassword(in: content, of: text, driver: driver)
         let length = place.isLine ? 0 : min(place.range.length, rest.length)
         column = place.isLine ? nil : before.count + 1
-        let end = before.count > Self.reach ? "…" + before.suffix(Self.reach) : String(before.drop(while: \.isWhitespace))
-        self.before = isShown ? Self.shown(end) : ""
+        let onLine = NSIntersectionRange(statement.range, NSRange(location: start, length: rest.length))
+        let end = whole.rangeOfCharacter(from: .whitespacesAndNewlines.inverted, options: .backwards, range: onLine).upperBound
+        range = NSRange(location: start, length: place.isLine ? end - start : length)
+        let head = before.count > Self.reach ? "…" + before.suffix(Self.reach) : String(before.drop(while: \.isWhitespace))
+        self.before = isShown ? Self.shown(head) : ""
         marked = isShown ? Self.start(of: rest.substring(to: length)) : ""
         after = isShown ? Self.start(of: rest.substring(from: length)) : ""
         addition = place.addition
@@ -73,15 +79,25 @@ struct ErrorExcerpt: Equatable {
 
 struct ErrorExcerptView: View {
     let excerpt: ErrorExcerpt
+    /// Moves the caret there. Nil when the place is no longer in the text.
+    var goToPlace: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
             // First, since the smallest pane has room for little more.
             if excerpt.hasLine { Text(line).font(.system(.body, design: .monospaced)) }
-            Text(verbatim: excerpt.place)
-                .foregroundStyle(.secondary)
+            place
                 .accessibilityLabel(Text(verbatim: [excerpt.place, excerpt.marked.isEmpty ? excerpt.after : excerpt.marked].filter { !$0.isEmpty }.joined(separator: ": ")))
             if let note = excerpt.note { Text(verbatim: note).font(.callout).foregroundStyle(.secondary) }
+        }
+    }
+
+    @ViewBuilder
+    private var place: some View {
+        if let goToPlace {
+            Button(excerpt.place, action: goToPlace).buttonStyle(.link).help(L("Move the cursor there"))
+        } else {
+            Text(verbatim: excerpt.place).foregroundStyle(.secondary)
         }
     }
 

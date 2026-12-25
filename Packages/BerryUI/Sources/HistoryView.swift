@@ -118,7 +118,7 @@ struct HistoryView: View {
     private func statusDot(_ status: String) -> some View {
         let color: Color = switch ExecutedStatement.Status(rawValue: status) {
         case .success: .green
-        case .cancelled, .notSent, .unconfirmed: .orange
+        case .cancelled, .notCarriedOut, .unconfirmed: .orange
         case .failed, nil: .red
         }
         return Circle().fill(color).frame(width: 7, height: 7)

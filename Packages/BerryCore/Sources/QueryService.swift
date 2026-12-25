@@ -1,5 +1,6 @@
 import BerryDriverKit
 import Foundation
+import Synchronization
 
 /// The app's single SQL execution path — grid, editor,
 /// designer, import, and the future AI agent all go through here, so
@@ -60,12 +61,10 @@ public enum QueryService {
     /// connection that does not report it by itself. Not a runner: the write
     /// runs on the session's own connection and is tracked there.
     ///
-    /// `enough` tells that the caller keeps no more rows. A connection that
-    /// can (`EarlyEnding`) then ends the statement on the server, if it is a
-    /// single query; any other one is read to its end.
-    ///
     /// `run` is what the caller stops the statement by, and says afterwards
-    /// what became of it.
+    /// what became of it. It also takes that the caller keeps no more rows. A
+    /// connection that can then ends the statement on the server, if it is a
+    /// single query; any other one is read to its end.
     public static func execute(
         _ sql: String,
         on session: Session,
@@ -74,7 +73,6 @@ public enum QueryService {
         authorization: WriteAuthorization? = nil,
         isBackground: Bool = false,
         countingRows: Bool = false,
-        until enough: StopRequest? = nil,
         run: StatementRun? = nil,
         via runner: StatementRunner? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
@@ -88,7 +86,7 @@ public enum QueryService {
             if countingRows, let counting = session.connection as? any AffectedRowCounting {
                 return counting.executeCountingRows(effectiveSQL, in: session.requiredDatabase)
             }
-            return runner?(effectiveSQL) ?? boundedRead(effectiveSQL, on: session, limit: autoLimit, until: enough)
+            return runner?(effectiveSQL) ?? boundedRead(effectiveSQL, on: session, limit: autoLimit)
         }
     }
 
@@ -222,7 +220,7 @@ public enum QueryService {
     /// through `execute` or `SchemaCatalog` would wait for the turn this read
     /// has. Such a read is one the user did not ask for, so it waits quietly.
     ///
-    /// `enough` is as for `execute`.
+    /// `run` is as for `execute`.
     public static func selectAll(
         table: TableRef,
         on session: Session,
@@ -230,7 +228,7 @@ public enum QueryService {
         orderBy: (column: String, ascending: Bool)? = nil,
         limit: Int = defaultAutoLimit,
         recordHistory: Bool = true,
-        until enough: StopRequest? = nil,
+        run: StatementRun? = nil,
         check: (@Sendable () async throws -> Void)? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let session = session.requiring(database: table.catalog)
@@ -239,9 +237,9 @@ public enum QueryService {
         )
         return instrumented(
             sql: sql, approvalSQL: sql, session: session, recordHistory: recordHistory, isBackground: check != nil,
-            check: check
+            run: run, check: check
         ) {
-            boundedRead(sql, on: session, limit: limit, until: enough)
+            boundedRead(sql, on: session, limit: limit)
         }
     }
 
@@ -250,12 +248,8 @@ public enum QueryService {
     /// stop reading instead; left to `execute`, a SELECT would read, and
     /// bill, the whole table.
     private static func boundedRead(
-        _ sql: String, on session: Session, limit: Int?, until enough: StopRequest?
+        _ sql: String, on session: Session, limit: Int?
     ) -> AsyncThrowingStream<ResultEvent, Error> {
-        if let enough, let ending = session.connection as? any EarlyEnding,
-           SingleQuery(sql, driver: session.config.driver)?.mayLeadOn == false {
-            return ending.execute(sql, in: session.requiredDatabase, until: enough)
-        }
         if let database = session.requiredDatabase, let switching = session.connection as? any DatabaseSwitching {
             return switching.execute(sql, in: database)
         }
@@ -305,7 +299,7 @@ public enum QueryService {
         let profileID = session.profileID
         let sessionID = session.id
         let driver = session.config.driver
-        let run = run ?? StatementRun(sql, driver: driver)
+        let run = run ?? StatementRun()
  // also honor the connection's history switch, not just the
         // per-call opt-out used by background harvesters.
         let shouldRecord = recordHistory && session.recordHistory
@@ -347,6 +341,7 @@ public enum QueryService {
                 func recordServerTransactionState(afterFailure: Bool) async {
                     guard tracksSessionState else { return }
                     let tracker = SessionStateTracker.shared
+                    let undone = tracker.undoneCount(for: sessionID)
                     var serverState = ServerTransactionState.unknown
                     // In a task of its own, since a stopped statement's is
                     // cancelled.
@@ -356,6 +351,12 @@ public enum QueryService {
                         serverState = await session.probedTransactionState()
                     }
                     tracker.recordServerTransactionState(serverState, sessionID: sessionID, afterFailure: afterFailure)
+                    // Not of a text that can end a transaction itself: MySQL
+                    // commits the open one before DDL
+                    // (https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html),
+                    // and a COMMIT can be stopped after it went through.
+                    let isOne = SingleQuery(sql, driver: driver, leads: ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"])?.mayLeadOn == false
+                    run.hasUndoneTransaction.store(isOne && tracker.undoneCount(for: sessionID) != undone, ordering: .relaxed)
                 }
 
                 // A statement copied from history holds the mask instead of
@@ -368,7 +369,7 @@ public enum QueryService {
                 // The run can be stopped before this task starts, or while
                 // the question is open.
                 guard await isApproved(approvalSQL, on: session, authorization: authorization), !Task.isCancelled else {
-                    report(run.stop())
+                    report(run.cancellation())
                     continuation.finish(throwing: DriverError.cancelled)
                     return
                 }
@@ -379,7 +380,7 @@ public enum QueryService {
                         ? try await session.enter(.statement, alone: check != nil, quietly: isBackground) : nil
                 } catch {
                     if error.isCancellation {
-                        report(run.stop())
+                        report(run.cancellation())
                     } else {
                         report(.failed, error: error.localizedDescription)
                     }
@@ -402,8 +403,8 @@ public enum QueryService {
                     finish(throwing: error)
                     return
                 }
-                guard run.begin() else {
-                    report(run.stop())
+                guard run.begin(sql, driver: driver) else {
+                    report(run.cancellation())
                     finish(throwing: DriverError.cancelled)
                     return
                 }
@@ -413,7 +414,7 @@ public enum QueryService {
 
                 do {
                     var hasEnded = false
-                    for try await event in makeInner() {
+                    for try await event in run.handOver(makeInner) {
                         switch event {
                         case .columns: break
                         case .rows(let batch):
@@ -429,7 +430,7 @@ public enum QueryService {
                     // The stream of a cancelled task ends without an error, as
                     // a finished one does.
                     if !hasEnded, Task.isCancelled { throw DriverError.cancelled }
-                    report(.success)
+                    report(run.succeed())
                     if tracksSessionState {
                         let tracker = SessionStateTracker.shared
                         switch tracker.recordSucceeded(sql, sessionID: sessionID, driver: driver) {
@@ -448,7 +449,7 @@ public enum QueryService {
                     finish()
                 } catch let error as DriverError {
                     if case .cancelled = error {
-                        report(run.stop())
+                        report(run.cancellation())
                     } else {
                         report(.failed, error: error.localizedDescription)
                     }
@@ -472,7 +473,7 @@ public enum QueryService {
             }
             continuation.onTermination { termination in
                 if case .cancelled = termination {
-                    _ = run.stop()
+                    run.leave()
                     task.cancel()
                 }
             }
@@ -546,7 +547,7 @@ public enum QueryService {
 
 /// SQL text that is one query and nothing else, as far as its words tell.
 /// `SELECT INTO` is one as well: it returns no rows to limit or to stop at.
-private struct SingleQuery {
+struct SingleQuery {
     /// Without the whitespace around it.
     let text: String
     /// Where the query ends in `text`, before a `;` that closes it.
@@ -555,8 +556,9 @@ private struct SingleQuery {
     let lastWordEnd: String.Index
     let words: [String]
 
-    /// Nil for anything else.
-    init?(_ sql: String, driver: DriverID?) {
+    /// Nil for anything else, or for what does not start as one of `leads`,
+    /// for another kind of statement.
+    init?(_ sql: String, driver: DriverID?, leads: Set<String> = ["SELECT"]) {
         text = sql.trimmingCharacters(in: .whitespacesAndNewlines)
         let lexed = SQLLexer.lex(text, driver: driver)
         // Without a `;`, a second statement can follow on SQL Server only.
@@ -575,8 +577,9 @@ private struct SingleQuery {
         words = Self.keywords(of: tokens, in: text)
         // A WITH can open a change, and MySQL would take the limit there and
         // leave the other rows unchanged.
-        guard let last = tokens.last, words.first == "SELECT" || words.first == "WITH",
-              words.first(where: ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"].contains) == "SELECT"
+        guard let last = tokens.last, let first = words.first, first == "WITH" || leads.contains(first),
+              let lead = words.first(where: ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"].contains),
+              leads.contains(lead)
         else { return nil }
         lastWordEnd = last.range.upperBound
     }

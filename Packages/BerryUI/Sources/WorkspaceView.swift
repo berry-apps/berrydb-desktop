@@ -2668,7 +2668,7 @@ public struct WorkspaceView: View {
         case .diagram(let state):
             WorkspaceDiagramTab(viewModel: viewModel, state: state)
         case .mermaidDiagram(let state):
-            MermaidTabView(source: state.source)
+            MermaidTabView(source: state.source, title: state.title)
         case nil:
             EmptyView()
         }

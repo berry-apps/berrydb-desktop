@@ -584,16 +584,19 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
 
     private nonisolated func stream(_ sql: String, in database: String?) -> AsyncThrowingStream<ResultEvent, Error> {
         PacedStream.make(reading: Self.event(from:)) { writer in
-            let statementTurn = StatementTurn()
-            let task = Task {
-                await self.run(sql: sql, in: database, statementTurn: statementTurn, writer: writer)
-            }
-            writer.onTermination { termination in
-                guard case .cancelled = termination else { return }
-                task.cancel()
-                if statementTurn.cancel() { self.cancelStatement(of: statementTurn) }
-            }
+            self.start(writer) { await self.run(sql: sql, in: database, statementTurn: $0, writer: writer) }
         }
+    }
+
+    /// `StatementTurn.stream` for a stream that waits for its reader.
+    private nonisolated func start(
+        _ writer: PacedWriter<Written>, _ body: @escaping @Sendable (StatementTurn) async -> Void
+    ) {
+        let turn = StatementTurn.next()
+        let leave = turn.start(
+            refuse: { writer.finish(throwing: DriverError.cancelled) }, stop: { self.cancelStatement(of: turn) }
+        ) { await body(turn) }
+        writer.onTermination { if case .cancelled = $0 { leave() } }
     }
 
     /// What a statement writes into its stream. Its rows are as MySQLNIO
@@ -712,7 +715,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     }
 
     private func isCancelled(_ owner: StatementTurn) -> Bool {
-        Task.isCancelled || cancelBox.isCancelAsked(of: owner)
+        owner.isCancelled || cancelBox.isCancelAsked(of: owner)
     }
 
     /// Streams the rows of `sql` into `writer` and returns the statement's
@@ -1593,16 +1596,8 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
         _ sql: String, parameters: [SQLParameter], timeout: Duration
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         PacedStream.make(reading: Self.event(from:)) { writer in
-            let statementTurn = StatementTurn()
-            let task = Task {
-                await self.runReadOnly(
-                    sql, parameters: parameters, timeout: timeout, statementTurn: statementTurn, writer: writer
-                )
-            }
-            writer.onTermination { termination in
-                guard case .cancelled = termination else { return }
-                task.cancel()
-                if statementTurn.cancel() { self.cancelStatement(of: statementTurn) }
+            self.start(writer) {
+                await self.runReadOnly(sql, parameters: parameters, timeout: timeout, statementTurn: $0, writer: writer)
             }
         }
     }

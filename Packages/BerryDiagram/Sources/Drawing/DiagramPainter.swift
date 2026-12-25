@@ -31,6 +31,17 @@ public struct DiagramPainter: Sendable {
             aids: aids, highlight: Highlight(aids, in: scene)
         ).draw()
     }
+
+    /// The scene as an SVG with `margin` around it.
+    func svg(of scene: DiagramScene, palette: DiagramPalette, margin: CGFloat) -> String {
+        let surface = SVGSurface()
+        let area = CGRect(origin: .zero, size: scene.size).insetBy(dx: -margin, dy: -margin)
+        Drawing(
+            scene: scene, context: surface, palette: palette, zoom: 1, texts: texts, grid: PixelGrid(nil, isOn: false), clip: area,
+            isPage: true, aids: nil, highlight: Highlight(nil, in: scene)
+        ).draw()
+        return surface.document(of: area)
+    }
 }
 
 /// What the aids mean for the parts of a scene.
@@ -46,19 +57,15 @@ private struct Highlight {
         let links = Set(selected + (aids?.pointed.map(scene.keys) ?? [])).compactMap { scene.links[$0] }
         lines = links.compactMap(\.line)
         for link in links { rows.merge(link.rows) { $0.union($1) } }
-        var cards: Set<DiagramNodeID> = []
-        if case .table(let id)? = aids?.selected { cards = [id] }
-        selectedCard = cards.first
-        chosen = aids?.selected.map { _ in
-            selected.compactMap { scene.links[$0] }.reduce(into: cards) { $0.formUnion($1.ends) }
-        }
+        selectedCard = if case .table(let id)? = aids?.selected { id } else { nil }
+        chosen = aids?.selected.map(scene.tables)
     }
 }
 
 /// One pass over a scene.
-private struct Drawing {
+private struct Drawing<Surface: DrawingSurface> {
     let scene: DiagramScene
-    let context: CGContext
+    let context: Surface
     var palette: DiagramPalette
     let zoom: CGFloat
     let texts: ShapedTexts
@@ -67,12 +74,13 @@ private struct Drawing {
     let isPage: Bool
     let aids: DiagramAids?
     let highlight: Highlight
+    private let outlines = PageOutlines()
 
     private var closeness: DiagramCloseness { DiagramCloseness(zoom: zoom) }
 
     func draw() {
         context.setFillColor(palette.canvas.cgColor)
-        context.fill(clip)
+        context.fill([clip])
         // Of all cards and not of those in the clip, or the choice would
         // change with what is scrolled into view.
         let names = closeness == .names ? NameLabel.labels(of: scene, zoom: zoom, texts: texts) : []
@@ -144,7 +152,8 @@ private struct Drawing {
             guard showsMarks else { continue }
             for junction in trunk.junctions where isNearClip(junction) {
                 let (middle, radius) = (grid.middle(junction, width: width), DiagramMetrics.junctionRadius)
-                context.fillEllipse(in: CGRect(x: middle.x - radius, y: middle.y - radius, width: 2 * radius, height: 2 * radius))
+                context.addEllipse(in: CGRect(x: middle.x - radius, y: middle.y - radius, width: 2 * radius, height: 2 * radius))
+                context.fillPath()
             }
         }
         fill(lines.straight)
@@ -456,8 +465,14 @@ private struct Drawing {
 
     private func write(_ text: DiagramScene.Text, _ color: DiagramColor, scale: CGFloat = 1, _ ink: inout Ink) {
         let baseline = text.middle + texts.capHeight(of: text.role) * scale / 2
-        if isPage, text.string.contains("_") {
-            drawOutlines(of: text, color, baseline: baseline, scale: scale)
+        guard let glyphs = context.glyphs else {
+            return context.write(.init(
+                shown: texts.shown(text), whole: text.string, role: text.role, fontSize: texts.fontSize(of: text.role) * scale,
+                color: color, origin: CGPoint(x: text.x, y: baseline), width: texts[text].width * scale
+            ))
+        }
+        if isPage, text.string.contains("_") || texts[text].runs.count > 1 {
+            drawOutlines(of: text, color, baseline: baseline, scale: scale, in: glyphs)
         } else {
             ink.add(texts[text], color, x: text.x, baseline: baseline, scale: scale)
         }
@@ -467,20 +482,27 @@ private struct Drawing {
     /// for a line of its own and reads `order_items` as three words, so that a
     /// search does not find it. Helvetica does not have this problem. The name
     /// is therefore drawn as shapes, under the same text in Helvetica that is
-    /// not visible, as scanned pages have it. Seen with macOS 27.
-    private func drawOutlines(of text: DiagramScene.Text, _ color: DiagramColor, baseline: CGFloat, scale: CGFloat) {
+    /// not visible, as scanned pages have it. The same helps a name in more
+    /// than one font, such as `注文1`, which is read as two words. Seen with
+    /// macOS 27.
+    private func drawOutlines(of text: DiagramScene.Text, _ color: DiagramColor, baseline: CGFloat, scale: CGFloat, in context: CGContext) {
         let shaped = texts[text]
         for run in shaped.runs {
+            // An emoji is a picture and has no outline.
+            if CTFontGetSymbolicTraits(run.font).contains(.traitColorGlyphs) {
+                context.textMatrix = CGAffineTransform(scaleX: scale, y: -scale)
+                context.textPosition = .zero
+                let places = run.positions.map { CGPoint(x: text.x / scale + $0.x, y: $0.y - baseline / scale) }
+                CTFontDrawGlyphs(run.font, run.glyphs, places, places.count, context)
+                continue
+            }
             for (glyph, position) in zip(run.glyphs, run.positions) {
-                var place = CGAffineTransform(
+                let place = CGAffineTransform(
                     a: scale, b: 0, c: 0, d: -scale, tx: text.x + position.x * scale, ty: baseline - position.y * scale
                 )
-                // Nil for a space.
-                if let shape = CTFontCreatePathForGlyph(run.font, glyph, &place) { context.addPath(shape) }
+                outlines.draw(glyph, of: run.font, color, at: place, in: context)
             }
         }
-        context.setFillColor(color.cgColor)
-        context.fillPath()
 
         let font = CTFontCreateWithName("Helvetica" as CFString, texts.fontSize(of: text.role), nil)
         let attributes = [kCTFontAttributeName: font] as CFDictionary
@@ -518,6 +540,41 @@ private struct Drawing {
         for line in label.lines {
             ink.add(line.text, color, x: line.x + offset.dx, baseline: line.baseline + offset.dy, scale: label.scale)
         }
+    }
+}
+
+/// The outlines on one page. The file has each of them once, however often it
+/// is drawn, or a diagram of 200 tables would be too large for an email.
+private final class PageOutlines {
+    private struct Key: Hashable {
+        let font: CTFont
+        let glyph: CGGlyph
+        let color: DiagramColor
+    }
+
+    /// Nil for a space.
+    private var made: [Key: (shape: CGLayer, origin: CGPoint)?] = [:]
+
+    func draw(_ glyph: CGGlyph, of font: CTFont, _ color: DiagramColor, at place: CGAffineTransform, in context: CGContext) {
+        let key = Key(font: font, glyph: glyph, color: color)
+        let known: (shape: CGLayer, origin: CGPoint)? = made[key] ?? Self.outline(key, for: context)
+        made[key] = .some(known)
+        guard let (shape, origin) = known else { return }
+        context.saveGState()
+        context.concatenate(place)
+        context.draw(shape, at: origin)
+        context.restoreGState()
+    }
+
+    private static func outline(_ key: Key, for context: CGContext) -> (shape: CGLayer, origin: CGPoint)? {
+        guard let path = CTFontCreatePathForGlyph(key.font, key.glyph, nil), !path.isEmpty else { return nil }
+        let area = path.boundingBoxOfPath
+        guard let layer = CGLayer(context, size: area.size, auxiliaryInfo: nil), let inner = layer.context else { return nil }
+        inner.translateBy(x: -area.minX, y: -area.minY)
+        inner.addPath(path)
+        inner.setFillColor(key.color.cgColor)
+        inner.fillPath()
+        return (layer, area.origin)
     }
 }
 
@@ -599,7 +656,8 @@ private struct Ink {
         }
     }
 
-    func draw(in context: CGContext, _ grid: PixelGrid) {
+    func draw(in surface: some DrawingSurface, _ grid: PixelGrid) {
+        guard let context = surface.glyphs else { return }
         context.setTextDrawingMode(.fill)
         for batch in batches {
             context.setFillColor(batch.color.cgColor)

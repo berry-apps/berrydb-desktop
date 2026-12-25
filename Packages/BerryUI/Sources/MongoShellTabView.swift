@@ -36,11 +36,6 @@ struct MongoShellTabView: View {
                     .frame(minHeight: resultsCollapsed ? 28 : 100, maxHeight: resultsCollapsed ? 28 : .infinity)
             }
         }
-        .onAppear {
-            if state.results.isEmpty, let session {
-                state.run(session: session, applyWrites: onApplyWrites, onComplete: onRefreshSchema)
-            }
-        }
     }
 
     private var toolbar: some View {

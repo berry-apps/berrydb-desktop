@@ -108,11 +108,19 @@ extension DiagramScene {
         )
     }
 
+    /// The tables that belong to the target, which stay as bright as they are
+    /// while it is selected: a table with those that a key connects it to,
+    /// or both ends of a key. Also those that are not on the diagram.
+    public func tables(of target: DiagramTarget) -> Set<DiagramNodeID> {
+        var tables: Set<DiagramNodeID> = []
+        if case .table(let id) = target { tables = [id] }
+        return keys(of: target).compactMap { links[$0] }.reduce(into: tables) { $0.formUnion($1.ends) }
+    }
+
     /// All that changes its look with the target.
     public func area(of target: DiagramTarget) -> CGRect {
         let lit = keys(of: target).compactMap { links[$0] }
-        var tables = lit.reduce(into: Set<DiagramNodeID>()) { $0.formUnion($1.ends) }
-        if case .table(let id) = target { tables.insert(id) }
+        let tables = self.tables(of: target)
         let frames = cards.filter { tables.contains($0.id) }.map(\.frame)
         return (frames + lit.compactMap(\.line?.bounds)).reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -12, dy: -12)
     }

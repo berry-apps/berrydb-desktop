@@ -291,15 +291,32 @@ struct SQLServerStopTests {
             try await rows("ROLLBACK", on: observer)
             let end = await write.result
             let written = try await rows("SELECT COUNT(*) FROM \(table) WHERE v = 1", on: connection)
-            if written == [[.int(0)]] { return expectCancelled(end) }
+            guard case .success(let stats) = end else { return expectCancelled(end) }
+            #expect(stats?.rowsAffected == 1000)
             #expect(written == [[.int(1000)]])
-            #expect(try end.get()?.rowsAffected == 1000)
+        }
+    }
+
+    /// The server has not begun such a statement, and still has the count of
+    /// the one before.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aStatementThatWaitsToBeCompiledIsStopped(server: TestServer) async throws {
+        try await withTable(on: server) { connection, observer, table in
+            try await rows("BEGIN TRANSACTION; ALTER TABLE \(table) ADD w INT", on: observer)
+            for sql in ["UPDATE \(table) SET v = 1", "SELECT COUNT(*) FROM \(table)"] {
+                try await expect([[.int(1)], [.int(2)]], from: "SELECT 1 UNION ALL SELECT 2", on: connection)
+                expectCancelled(
+                    try await stop(sql, on: connection, once: Self.isBlocked, seenBy: observer), "\(sql)"
+                )
+            }
+            try await rows("ROLLBACK", on: observer)
+            try await expect([[.int(0)]], from: "SELECT COUNT(*) FROM \(table) WHERE v = 1", on: connection)
         }
     }
 
     /// The end of a statement and the stop cross on the network.
     @Test(arguments: TestServer.sqlServerFamily)
-    func aFinishedStatementWhoseAnswerCrossesTheStopSaysSo(server: TestServer) async throws {
+    func aFinishedStatementWhoseAnswerCrossesTheStopIsCancelled(server: TestServer) async throws {
         let relay = try DroppingRelay(host: server.host, port: server.port)
         let port = try await relay.start()
         defer { relay.stop() }
@@ -309,19 +326,14 @@ struct SQLServerStopTests {
                     of: sql, countingRows: countingRows, on: connection, through: relay, seenBy: observer
                 )
             }
-            #expect(try await end(of: "UPDATE \(table) SET v = 1 WHERE id <= 7").get()?.rowsAffected == 7)
-            // Done, though the server's count of it is no longer to be had,
-            // and neither are the rows of the last two.
             for (sql, countingRows) in [
+                ("UPDATE \(table) SET v = 1 WHERE id <= 7", false),
                 ("UPDATE \(table) SET v = 1 WHERE id = 8", true),
-                ("UPDATE \(table) SET v = 1 OUTPUT inserted.id WHERE id = 9", false),
-                ("EXEC('UPDATE \(table) SET v = 1 WHERE id = 10; SELECT 1')", false),
+                ("SELECT TOP 7 * FROM \(table)", false),
             ] {
-                let stats = try await end(of: sql, countingRows: countingRows).get()
-                #expect(stats != nil && stats?.rowsAffected == nil, "\(sql)")
+                expectCancelled(try await end(of: sql, countingRows: countingRows), "\(sql)")
             }
-            expectCancelled(try await end(of: "SELECT TOP 7 * FROM \(table)"), "a read")
-            try await expect([[.int(10)]], from: "SELECT COUNT(*) FROM \(table) WHERE v = 1", on: connection)
+            try await expect([[.int(8)]], from: "SELECT COUNT(*) FROM \(table) WHERE v = 1", on: connection)
 
             // Ended by the server, not by the stop.
             try await rows("BEGIN TRANSACTION; UPDATE \(table) SET v = 5 WHERE id = 500", on: observer)

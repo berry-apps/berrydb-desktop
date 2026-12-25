@@ -51,6 +51,9 @@ struct EditorTabView: View {
     /// displayed result.
     @State private var showVisualize = false
     @State private var showExport = false
+    /// Not on the document, or every pane that shows it would take the
+    /// keyboard.
+    @State private var goToErrorRequestID = 0
     /// Set synchronously in `run(_:)`'s manual-transaction branch, before its
     /// `Task` — `document.isRunning` (which normally gives instant Run
     /// feedback) doesn't flip until `transaction.beginIfNeeded` resolves in
@@ -140,7 +143,7 @@ struct EditorTabView: View {
                 onRun: { runSmart() },
                 onStop: {
                     beginning?.cancel()
-                    document.cancel()
+                    document.stop()
                 },
                 leading: {
                     if session?.capabilities.explain == true {
@@ -210,6 +213,8 @@ struct EditorTabView: View {
                 onFormat: { refusal in DispatchQueue.main.async { document.formatRefusal = refusal } },
                 commentToggleRequestID: document.commentToggleRequestID,
                 goToLineRequestID: document.goToLineRequestID,
+                errorMark: document.errorMark,
+                goToErrorRequestID: goToErrorRequestID,
                 completionItems: { script, cursor in
                     let dialect = session?.dialect
                     let builtins = session.map { SQLBuiltins.functions(for: $0.config.driver) } ?? []
@@ -520,6 +525,10 @@ struct EditorTabView: View {
         replayAttempt?.resultID == result.id ? replayAttempt?.feedback : nil
     }
 
+    private var goToError: (() -> Void)? {
+        document.errorMark == nil ? nil : { goToErrorRequestID += 1 }
+    }
+
     @ViewBuilder
     private var resultContent: some View {
         switch document.shownTab {
@@ -536,7 +545,7 @@ struct EditorTabView: View {
                         resultBody(failed)
                     } else {
                         QueryErrorView(
-                            failure: failure, place: document.failurePlace,
+                            failure: failure, place: document.failurePlace, goToPlace: goToError,
                             notes: document.failureNotes(driver: session?.config.driver),
                             statement: (failed.sql, session?.config.driver, session?.driverDisplayName)
                         )
@@ -558,9 +567,9 @@ struct EditorTabView: View {
     private func resultBody(_ result: EditorResult) -> some View {
         if let plan = result.plan {
             PlanResultView(
-                plan: plan, buffer: result.buffer, failurePlace: document.failurePlace,
+                plan: plan, buffer: result.buffer, failurePlace: document.failurePlace, goToFailure: goToError,
                 failureNotes: document.failureNotes(driver: session?.config.driver), showsOriginal: document.pane.showsPlanGrid,
-                onStop: { document.cancel() }
+                onStop: { document.stop() }
             )
         } else if document.pane.subTab == .info {
             resultInfoView(result)
@@ -646,7 +655,7 @@ struct EditorTabView: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                             let isFailure = result.failure != nil
-                            Text(messageLine(result))
+                            Text(Self.messageLine(result))
                                 .font(.caption)
                                 .textSelection(.enabled)
                                 .foregroundStyle(isFailure ? .red : .primary)
@@ -729,17 +738,20 @@ struct EditorTabView: View {
         .font(.callout)
     }
 
-    private func messageLine(_ result: EditorResult) -> String {
+    static func messageLine(_ result: EditorResult) -> String {
+        let note = stopText(of: result.buffer)
         switch result.buffer.state {
-        case .running: return L("Running…")
-        case .cancelled: return cancelledText(of: result.buffer)
+        case .running: return note ?? L("Running…")
+        case .cancelled: return note ?? ""
         case .failed(let message): return result.failure.map { [$0.advice, $0.message].compactMap(\.self).joined(separator: " ") } ?? message
         case .complete:
             let time = result.buffer.stats.map { " · " + BufferStatusBar.format($0.duration) } ?? ""
-            if let affected = result.buffer.stats?.rowsAffected {
-                return L("\(Int(affected)) row(s) affected") + time
-            }
-            return L("\(result.buffer.rowCount) row(s) returned") + time
+            let affected = result.buffer.stats?.rowsAffected.map { L("\(Int($0)) row(s) affected") }
+            // No rows returned says nothing of what a statement without
+            // columns changed.
+            if let note, affected == nil, result.buffer.columns.isEmpty { return note }
+            let rows = affected ?? L("\(result.buffer.rowCount) row(s) returned")
+            return [note, rows + time].compactMap(\.self).joined(separator: " ")
         }
     }
 

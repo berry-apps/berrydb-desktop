@@ -27,6 +27,10 @@ struct SQLEditorTextView: NSViewRepresentable {
     var commentToggleRequestID: Int = 0
     /// Opens the Go to Line box when this value changes.
     var goToLineRequestID: Int = 0
+    /// The failed statement of the document.
+    var errorMark: ErrorMark?
+    /// Moves the caret to the place of `errorMark` when this value changes.
+    var goToErrorRequestID: Int = 0
  /// Completion source: (script, utf16Cursor) → popup rows, already
     /// ranked and dialect-quoted by the caller.
     var completionItems: ((String, Int) -> [CompletionItem])?
@@ -73,6 +77,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         let isAnotherDocument = coordinator.documentID != documentID
         let isCommand = coordinator.lastFormatID != formatRequestID
             || coordinator.lastCommentToggleID != commentToggleRequestID
+            || coordinator.lastGoToErrorID != goToErrorRequestID
         let text = text
         if textView.hasMarkedText(), isAnotherDocument || isCommand || textView.string != text {
             // Reaches the document that is still the coordinator's. Text set
@@ -103,6 +108,7 @@ struct SQLEditorTextView: NSViewRepresentable {
             coordinator.takeOver(self)
             editor.startOver()
         }
+        editor.errorMark = errorMark
         if coordinator.lastFormatID != formatRequestID {
             coordinator.lastFormatID = formatRequestID
             coordinator.performFormat()
@@ -116,6 +122,10 @@ struct SQLEditorTextView: NSViewRepresentable {
             // Moves the keyboard focus, which SwiftUI must not see change
             // while it updates its views.
             DispatchQueue.main.async { [weak editor] in editor?.showGoToLine() }
+        }
+        if coordinator.lastGoToErrorID != goToErrorRequestID {
+            coordinator.lastGoToErrorID = goToErrorRequestID
+            DispatchQueue.main.async { [weak editor] in editor?.goToError() }
         }
         grabFocusIfNeeded(textView)
     }
@@ -167,6 +177,8 @@ struct SQLEditorTextView: NSViewRepresentable {
         var lastCommentToggleID = 0
         /// Last-seen value of the Go to Line trigger.
         var lastGoToLineID = 0
+        /// Last-seen value of the trigger that moves the caret to the error.
+        var lastGoToErrorID = 0
         /// Previous document length, to tell insertion from deletion for
  /// auto-completion.
         var lastTextLength = 0
@@ -200,6 +212,7 @@ struct SQLEditorTextView: NSViewRepresentable {
             lastFormatID = view.formatRequestID
             lastCommentToggleID = view.commentToggleRequestID
             lastGoToLineID = view.goToLineRequestID
+            lastGoToErrorID = view.goToErrorRequestID
             undoManager.removeAllActions()
             popup.hide()
             reportSelection()
@@ -436,6 +449,17 @@ final class RunnableTextView: NSTextView {
             for band in [oldValue, currentLineBand].compactMap({ $0 }) { setNeedsDisplay(band) }
         }
     }
+    /// The lines drawn under the place of an error, one for each row. Drawn
+    /// like the band: an attribute of the text would be colored again with
+    /// it and could be undone.
+    var errorUnderlines: [NSRect] = [] {
+        didSet {
+            guard errorUnderlines != oldValue else { return }
+            for line in oldValue + errorUnderlines { setNeedsDisplay(line) }
+        }
+    }
+    /// What VoiceOver reads at the place of an error.
+    var errorNote: (range: NSRange, text: String)?
 
     /// What every query editor needs, whatever its language.
     func setUpForCode() {
@@ -467,9 +491,24 @@ final class RunnableTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        guard let currentLineBand, currentLineBand.intersects(rect) else { return }
-        EditorColors.currentLine.setFill()
-        currentLineBand.intersection(rect).fill(using: .sourceOver)
+        if let currentLineBand, currentLineBand.intersects(rect) {
+            EditorColors.currentLine.setFill()
+            currentLineBand.intersection(rect).fill(using: .sourceOver)
+        }
+        NSColor.systemRed.setFill()
+        for line in errorUnderlines where line.intersects(rect) { line.fill() }
+    }
+
+    override func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
+        let text = super.accessibilityAttributedString(for: range)
+        guard let errorNote, let text, case let place = NSIntersectionRange(errorNote.range, range), place.length > 0,
+              place.upperBound - range.location <= text.length else { return text }
+        let marked = NSMutableAttributedString(attributedString: text)
+        marked.addAttribute(
+            .accessibilityAnnotationTextAttribute, value: [[NSAccessibility.AnnotationAttributeKey.label: errorNote.text]],
+            range: NSRange(location: place.location - range.location, length: place.length)
+        )
+        return marked
     }
 
     override func resignFirstResponder() -> Bool {

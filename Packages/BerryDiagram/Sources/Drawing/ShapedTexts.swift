@@ -77,6 +77,22 @@ final class ShapedTexts: @unchecked Sendable {
         return shaped
     }
 
+    /// The text as it is drawn: cut where it is too long for its room.
+    func shown(_ text: DiagramScene.Text) -> String {
+        func fits(_ string: String) -> Bool { fonts.width(of: string, as: text.role) <= text.width + 0.01 }
+        guard !fits(text.string) else { return text.string }
+        func cut(to count: Int) -> String {
+            guard text.role == .columnType else { return text.string.prefix(count) + "…" }
+            return text.string.prefix(count - count / 2) + "…" + text.string.suffix(count / 2)
+        }
+        var (least, most) = (0, text.string.count)
+        while least < most {
+            let middle = (least + most + 1) / 2
+            if fits(cut(to: middle)) { least = middle } else { most = middle - 1 }
+        }
+        return cut(to: least)
+    }
+
     func fontSize(of role: DiagramTextRole) -> CGFloat { CTFontGetSize(fonts.font(role)) }
 
     func capHeight(of role: DiagramTextRole) -> CGFloat { capHeights[role] ?? 0 }

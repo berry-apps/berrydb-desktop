@@ -6,11 +6,14 @@ public struct ExecutedStatement: Sendable {
     public enum Status: String, Sendable {
         case success
         case failed
-        /// Stopped, and it only read.
+        /// Stopped, and it only read, as far as its text shows. A function
+        /// it calls can write all the same; the server then said that it
+        /// ended the statement.
         case cancelled
-        /// Stopped or refused before it was sent.
-        case notSent = "not_sent"
-        /// Stopped after it was sent. It can have changed something.
+        /// Stopped or refused before it was sent, or undone by the server.
+        case notCarriedOut = "not_sent"
+        /// Stopped after it was sent, and nothing says how it ended. It can
+        /// have changed something.
         case unconfirmed
     }
 

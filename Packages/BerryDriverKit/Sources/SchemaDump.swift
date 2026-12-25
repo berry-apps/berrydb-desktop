@@ -104,6 +104,8 @@ public struct SchemaDump: Sendable {
         public enum Reason: Sendable, Hashable {
             /// This app cannot write the object.
             case notSupported
+            /// The file is for one database, and the object is in another.
+            case otherDatabase
             /// The definition can hold a password or a key.
             case mayHoldSecret
             /// The object is gone, or this user may not read it.
@@ -165,8 +167,11 @@ public struct SchemaDump: Sendable {
 public protocol SchemaDumping: Introspector {
     /// `objects` and what they need, or, with `wholeDatabase`, everything
     /// this app can write, whether it is among `objects` or not. An object
-    /// that is not written is in `leftOut`.
-    func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool) async throws -> SchemaDump
+    /// that is not written is in `leftOut`. Without `forBackup` the dump is
+    /// for statements alone, which a person may run in a session of their
+    /// own: it then changes only the settings those need, and has no trace
+    /// of the rows.
+    func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool, forBackup: Bool) async throws -> SchemaDump
 
     /// The statements that set the counters behind `dump`'s tables to where
     /// they are now. Asked after the rows were read, so that a counter is
@@ -210,6 +215,13 @@ public enum DependencyOrder {
             }
         }
         return result
+    }
+
+    /// The same for things that `id` names. Those with one id stay together,
+    /// so that none is lost.
+    public static func sorted<Item, ID: Hashable>(_ items: [Item], by id: (Item) -> ID, needs: [ID: Set<ID>]) -> [Item] {
+        let named = Dictionary(grouping: items, by: id)
+        return sorted(items.map(id), needs: needs).flatMap { named[$0] ?? [] }
     }
 
     /// `items` and everything they need, directly or not.

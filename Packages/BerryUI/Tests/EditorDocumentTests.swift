@@ -240,11 +240,9 @@ struct EditorDocumentSidePlanTests {
         document.text = "SELECT stuck"
         document.explain(on: plans.session, through: plans.router, presenter: nil)
         try await until { side.statements.contains("EXPLAIN (VERBOSE, FORMAT JSON) SELECT stuck") }
-        #expect(document.isExplaining)
-        document.cancel()
+        document.stop()
         try await until { await !document.isRunning }
 
-        #expect(!document.isExplaining)
         #expect(document.results.first?.buffer.state == .cancelled)
         #expect(main.cancelRequests == 0)
         #expect(main.statements == sent)

@@ -190,6 +190,8 @@ struct RunningWorkTests {
             try await until { await connection.attempts == 2 }
             let item = UnsavedWork.Item.runningRestore(of: "shop", isUndone: false)
             #expect(question(workspace)?.items == [item])
+            // The backup is not to be moved away meanwhile.
+            #expect(workspace.runningWork.isRestoring("shop"))
             #expect(workspace.unsavedWork(before: .closingWindow).items == [item])
             #expect(workspace.unsavedWork(before: .disconnecting).items == [item])
             // Such a server has no call that stops a write.

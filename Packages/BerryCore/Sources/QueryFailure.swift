@@ -11,6 +11,21 @@ public struct QueryFailure: Sendable, Equatable {
     /// message.
     public private(set) var fields: ServerErrorFields?
     public private(set) var isConnectionLost = false
+    /// Whether the server found the statement itself wrong. It did not when
+    /// it stopped it or other work was in the way, and only its own errors
+    /// have fields: a lost connection and what the app or a library refuses
+    /// have none.
+    public var isAboutStatement: Bool {
+        guard let fields, !fields.isStop else { return false }
+        return ![code, fields.sqlState].compactMap(\.self).contains { code in
+            Self.conflicts.contains(code) || code.hasPrefix("SQLITE_BUSY") || code.hasPrefix("SQLITE_LOCKED")
+        }
+    }
+    /// PostgreSQL's transaction that an earlier error ended and its deadlock,
+    /// a serialization conflict, which is also the SQLSTATE of a deadlock on
+    /// MySQL, and the deadlock of SQL Server. On MySQL 1205 is a lock wait
+    /// that ran out; no other engine has a code 1205.
+    private static let conflicts: Set = ["25P02", "40P01", "40001", "1205"]
 
     public init(message: String) { self.message = message }
 

@@ -309,18 +309,17 @@ struct ResultBufferTests {
     }
 
     /// So that the server need not send the others.
-    @Test func aFullResultSaysThatItHasEnough() async {
+    @Test func aFullResultSaysSo() async {
         let buffer = ResultBuffer(byteLimit: Self.threeRows)
         for (count, isFull) in [(3, false), (4, true)] {
             let rows = Array(Self.tenByteRows.prefix(count))
-            let whole = StopRequest()
-            buffer.consume(stream(rows: rows), until: whole)
+            let (whole, refreshed) = (StatementRun(), StatementRun())
+            for run in [whole, refreshed] { #expect(run.begin("SELECT 1", driver: .sqlserver)) }
+            buffer.consume(stream(rows: rows), run: whole)
             await buffer.waitUntilFinished()
-            #expect(whole.isMade == isFull)
-            let refreshed = StopRequest()
-            buffer.refresh(stream(rows: rows), until: refreshed) {}
+            buffer.refresh(stream(rows: rows), run: refreshed) {}
             await buffer.waitUntilFinished()
-            #expect(refreshed.isMade == isFull)
+            #expect([whole, refreshed].map { $0.handOver { StatementTurn.next().isFull } } == [isFull, isFull])
         }
     }
 

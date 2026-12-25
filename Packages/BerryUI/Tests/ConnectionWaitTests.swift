@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverMySQL
 import BerryDriverPostgres
 import BerryDriverTestKit
 import BerryStore
@@ -32,12 +33,13 @@ struct ConnectionWaitTests {
         }
     }
 
-    private func session(on connection: RecordedConnection) -> Session {
+    private func session(on connection: RecordedConnection, driver: DriverID = .postgres) -> Session {
         Session(
             id: UUID(), profileID: nil, isProduction: false,
-            config: ConnectionConfig(driver: .postgres, name: "Shop", database: "shop"),
+            config: ConnectionConfig(driver: driver, name: "Shop", database: "shop"),
             connection: connection, capabilities: Capabilities(transactions: true, explain: true),
-            dialect: PostgresDialect(), driverDisplayName: "PostgreSQL", tunnel: nil, recordHistory: false
+            dialect: driver == .mysql ? MySQLDialect() : PostgresDialect(), driverDisplayName: "PostgreSQL",
+            tunnel: nil, recordHistory: false
         )
     }
 
@@ -133,7 +135,7 @@ struct ConnectionWaitTests {
         try await withImport { fixture in
             let edits = try await fixture.apply()
 
-            fixture.workspace.cancelCurrentQuery()
+            fixture.session.gate.stopWaiting()
 
             await #expect(throws: DriverError.self) { try await within { try await edits.value } }
             #expect(fixture.connection.cancelRequests == 0)
@@ -141,13 +143,6 @@ struct ConnectionWaitTests {
             try await fixture.running.value
             #expect(fixture.connection.statements.last == "COMMIT")
             #expect(!fixture.connection.statements.contains("INSERT edit"))
-        }
-    }
-
-    @Test func cancelStopsTheImportWhenNothingWaits() async throws {
-        try await withImport { fixture in
-            fixture.workspace.cancelCurrentQuery()
-            #expect(fixture.connection.cancelRequests == 1)
         }
     }
 
@@ -166,7 +161,7 @@ struct ConnectionWaitTests {
             document.explain(on: plans.session, through: plans.router, presenter: nil)
             try await until { side.statements == ["EXPLAIN (VERBOSE, FORMAT JSON) SELECT 1"] }
 
-            fixture.workspace.cancelCurrentQuery()
+            document.stop()
 
             try await until { await !document.isRunning }
             #expect(fixture.connection.cancelRequests == 0)
@@ -185,10 +180,10 @@ struct ConnectionWaitTests {
             let gate = fixture.session.gate
             try await until { gate.queuedCount == 1 }
 
-            document.cancel()
+            document.stop()
 
             try await until { gate.queuedCount == 0 }
-            #expect(document.results.map(\.buffer.cancellation) == [.notSent])
+            #expect(document.results.map(\.buffer.cancellation) == [.notCarriedOut])
             #expect(fixture.connection.cancelRequests == 0)
             fixture.held.release()
             try await fixture.running.value
@@ -207,10 +202,10 @@ struct ConnectionWaitTests {
         running.run(.all, on: session, presenter: nil)
         try await until { connection.statements.contains { $0.contains("SELECT 7") } }
 
-        EditorDocument(title: "Idle", text: "SELECT 8").cancel()
+        EditorDocument(title: "Idle", text: "SELECT 8").stop()
         #expect(running.isRunning)
 
-        running.cancel()
+        running.stop()
         try await until { session.gate.isFree }
         #expect(running.results.map(\.buffer.cancellation) == [.cancelled])
     }
@@ -227,14 +222,75 @@ struct ConnectionWaitTests {
         for document in [other, stopped] { document.run(.all, on: session, presenter: nil) }
         try await until { connection.statements.count == 2 }
 
-        stopped.cancel()
+        stopped.stop()
 
         try await until { await !stopped.isRunning }
-        #expect(stopped.results.map(\.buffer.cancellation) == [.unconfirmed])
+        #expect(stopped.results.map(\.buffer.cancellation) == [.notCarriedOut])
         #expect(connection.cancelRequests == 0)
         held.release()
         try await until { await !other.isRunning }
         #expect(other.results.map(\.buffer.state) == [.complete])
+    }
+
+    /// Such a statement has no columns, so the tab shows its messages. Where
+    /// the server gives no count, as PostgreSQL does for some statements,
+    /// "0 rows returned" would say nothing of what it changed.
+    @Test(arguments: [3, nil] as [Int64?])
+    func theMessagesSayThatAWriteWasCarriedOutBeforeTheStop(affected: Int64?) async throws {
+        let (buffer, run) = (ResultBuffer(), StatementRun())
+        #expect(run.begin("DELETE FROM t", driver: .postgres))
+        let (stream, sender) = AsyncThrowingStream.makeStream(of: ResultEvent.self, throwing: (any Error).self)
+        buffer.consume(stream, run: run)
+        #expect(run.succeed() == .success)
+        buffer.stop(within: hangLimit)
+        sender.yield(.complete(QueryStats(rowsAffected: affected, duration: .zero)))
+        sender.finish()
+        try await within { await buffer.waitUntilFinished() }
+        let line = EditorTabView.messageLine(EditorResult(
+            sql: "DELETE FROM t", buffer: buffer, origin: .run, sessionID: nil, rowLimit: nil
+        ))
+        let note = L("The statement was carried out before it could be stopped.")
+        #expect(affected == nil ? line == note : line.hasPrefix(note + " " + L("\(3) row(s) affected")))
+    }
+
+    /// Rows a write returned do not count once it is undone.
+    @Test(arguments: [(DriverID.postgres, false), (.mysql, true)])
+    func theRowsKeptAreNamedUnlessTheWriteIsUndone(driver: DriverID, areNamed: Bool) async throws {
+        let (buffer, run) = (ResultBuffer(), StatementRun())
+        #expect(run.begin("DELETE FROM t RETURNING a", driver: driver))
+        let (stream, sender) = AsyncThrowingStream.makeStream(of: ResultEvent.self, throwing: (any Error).self)
+        buffer.consume(stream, run: run)
+        sender.yield(.columns([ColumnMeta(name: "a", declaredType: "")]))
+        sender.yield(.rows([[.int(1)], [.int(2)]]))
+        sender.finish(throwing: DriverError.cancelled)
+        try await within { await buffer.waitUntilFinished() }
+        let line = EditorTabView.messageLine(EditorResult(
+            sql: "DELETE FROM t RETURNING a", buffer: buffer, origin: .run, sessionID: nil, rowLimit: nil
+        ))
+        #expect(line.contains(L("Kept \(2) received rows.")) == areNamed)
+    }
+
+    /// Not of a statement that can end a transaction itself: MySQL commits
+    /// the open one before DDL (https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html).
+    @Test(arguments: [
+        ("BEGIN; DELETE FROM t", DriverID.postgres, true), ("START TRANSACTION; ALTER TABLE t ADD c INT", .mysql, false),
+    ])
+    func theMessagesSayThatTheTransactionIsUndone(text: String, driver: DriverID, isSaid: Bool) async throws {
+        let held = HeldStatement("DELETE", "ALTER")
+        let connection = RecordedConnection(matching: .contains, hold: held.hold)
+        let session = session(on: connection, driver: driver)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let document = EditorDocument(title: "Stopped", text: text)
+        document.run(.all, on: session, presenter: GateTestPrompter(.approve))
+        try await until { connection.statements.contains { $0.contains("DELETE") || $0.contains("ALTER") } }
+        await connection.reportServerTransactionState(.none)
+
+        document.stop()
+
+        try await until { await !document.isRunning }
+        let line = EditorTabView.messageLine(try #require(document.results.last))
+        #expect(line.hasPrefix(L("Stopped.")))
+        #expect(line.hasSuffix(L("The transaction that was open has ended, so its changes in tables that support transactions were undone.")) == isSaid)
     }
 
     @Test func aStoppedStatementIsExplainedInBothLanguages() throws {
@@ -245,7 +301,7 @@ struct ConnectionWaitTests {
         let (english, vietnamese) = (try bundle("en"), try bundle("vi"))
         #expect(stopNote(.cancelled) == nil)
         #expect(stopNote(.unconfirmed, bundle: english)?.contains("may have been carried out") == true)
-        for status in [ExecutedStatement.Status.notSent, .unconfirmed] {
+        for status in [ExecutedStatement.Status.notCarriedOut, .unconfirmed] {
             #expect(stopNote(status, bundle: english) != stopNote(status, bundle: vietnamese))
         }
     }

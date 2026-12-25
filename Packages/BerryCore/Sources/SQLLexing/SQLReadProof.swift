@@ -368,6 +368,27 @@ package enum SQLReadProof {
         return true
     }
 
+    /// Whether `sql` calls a function that acts outside the statement, or is
+    /// text of which that is not certain.
+    static func mayActOutside(_ sql: String) -> Bool {
+        guard let tokens = sqlTokens(sql) else { return true }
+        return tokens.indices.contains { index in
+            if case .word(let word) = tokens[index], sequenceAdvanceFunctions.contains(word) { return true }
+            return tokens[index] == .punctuation("(") && !listsColumns(tokens, open: index)
+                && callsSideEffectFunction(tokens, open: index)
+        }
+    }
+
+    /// The `(` at `open` follows the table that INTO names, as in
+    /// `INTO "app"."orders" (`, and lists its columns. Only SQL Server takes
+    /// a function there (https://learn.microsoft.com/en-us/sql/t-sql/statements/insert-transact-sql),
+    /// and nothing is claimed of a write it was made to end.
+    private static func listsColumns(_ tokens: [ProofToken], open: Int) -> Bool {
+        var name = open - 1
+        while name >= 2, tokens[name].isName, tokens[name - 1] == .punctuation(".") { name -= 2 }
+        return name >= 1 && tokens[name].isName && tokens[name - 1] == .word("INTO")
+    }
+
     /// Scalar reads made while proving `sql`. Classification runs on the
     /// main actor before any query timeout applies, so tests hold this
     /// linear in the length of the text.
@@ -380,6 +401,8 @@ package enum SQLReadProof {
         case punctuation(Unicode.Scalar)
         case quoted
         case number
+
+        var isName: Bool { if case .word = self { true } else { self == .quoted } }
     }
 
     /// Tokens outside literals and comments, or nil when the text uses a

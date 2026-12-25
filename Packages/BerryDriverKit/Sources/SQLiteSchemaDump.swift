@@ -15,16 +15,16 @@ package struct SQLiteSchemaDump: Sendable {
         self.query = query
     }
 
-    /// The objects in the order they were made in, which is one their
-    /// statements can run in: indexes and triggers after the rows, views
-    /// after the tables.
+    /// The objects in the order they were made in, except that a table comes
+    /// after the ones it references: indexes and triggers after the rows,
+    /// views after the tables.
     package func dump(of objects: [SchemaObject]) async throws -> SchemaDump {
         // An index of a constraint has no statement; its table makes it.
         let rows = try await query(
             "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY rowid"
         )
-        let tables = Set(objects.filter { $0.kind == .table }.map(\.name))
-        let others = Set(objects.filter { $0.kind != .table }.map(\.name))
+        let tables = Set(objects.filter { $0.kind == .table }.map(\.name.spelledOut))
+        let others = Set(objects.filter { $0.kind != .table }.map(\.name.spelledOut))
         var dump = SchemaDump()
         var found = Set<String>()
         var last: [SchemaDump.Entry] = []
@@ -32,21 +32,30 @@ package struct SQLiteSchemaDump: Sendable {
             guard let type = row.text(0), let name = row.text(1), let table = row.text(2), let sql = row.text(3) else { continue }
             let entry = SchemaDump.Entry(kind: type.uppercased(), name: name, statements: [sql])
             switch type {
-            case "table" where tables.contains(name):
+            case "table" where tables.contains(name.spelledOut):
                 dump.beforeRows.append(entry)
                 if let rows = try await self.rows(of: name) { dump.rows.append(rows) }
             // An index of a chosen table is part of it, though it is not in
             // the list of objects.
-            case "index" where tables.contains(table) || others.contains(name): dump.afterRows.append(entry)
-            case "view" where others.contains(name): last.append(entry)
-            case "trigger" where others.contains(name): last.append(entry)
+            case "index" where tables.contains(table.spelledOut) || others.contains(name.spelledOut): dump.afterRows.append(entry)
+            case "view" where others.contains(name.spelledOut): last.append(entry)
+            case "trigger" where others.contains(name.spelledOut): last.append(entry)
             default: continue
             }
-            found.insert("\(type).\(name)")
+            found.insert("\(type).\(name.spelledOut)")
         }
         dump.afterRows += last.filter { $0.kind == "VIEW" } + last.filter { $0.kind == "TRIGGER" }
-        dump.leftOut = objects.filter { !found.contains("\($0.kind.rawValue).\($0.name)") }.map {
+        dump.leftOut = objects.filter { !found.contains("\($0.kind.rawValue).\($0.name.spelledOut)") }.map {
             .init(kind: $0.kind.rawValue, name: $0.name, reason: .notFound)
+        }
+
+        let keys = try await SQLiteKeys(dialect: dialect, query: query).foreignKeys(.from(dump.beforeRows.map { TableRef(name: $0.name) }))
+        let needs = Dictionary(grouping: keys, by: \.source.name.spelledOut).mapValues { Set($0.map(\.target.name.spelledOut)) }
+        dump.beforeRows = DependencyOrder.sorted(dump.beforeRows, by: \.name.spelledOut, needs: needs)
+        dump.rows = DependencyOrder.sorted(dump.rows, by: \.name.spelledOut, needs: needs)
+        let missing = Set(rows.filter { $0.text(0) == "table" }.compactMap { $0.text(1)?.spelledOut }).subtracting(tables)
+        dump.leftOut += keys.filter { missing.contains($0.target.name.spelledOut) }.map {
+            .init(kind: "table", name: $0.target.name, reason: .needs($0.source.name))
         }
         return dump
     }
@@ -77,11 +86,11 @@ package struct SQLiteSchemaDump: Sendable {
         guard try await !query("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_sequence'").isEmpty else { return [] }
         let highest = Dictionary(
             try await query("SELECT name, seq FROM sqlite_sequence").compactMap { row in
-                row.text(0).flatMap { name in row.integer(1).map { (name, $0) } }
+                row.text(0).flatMap { name in row.integer(1).map { (name.spelledOut, $0) } }
             }, uniquingKeysWith: { first, _ in first }
         )
         return dump.rows.compactMap { rows in
-            guard let value = highest[rows.name] else { return nil }
+            guard let value = highest[rows.name.spelledOut] else { return nil }
             let name = dialect.stringLiteral(rows.name)
             return .init(kind: "SEQUENCE POSITION", name: rows.name, statements: [
                 "DELETE FROM sqlite_sequence WHERE name = \(name)", "INSERT INTO sqlite_sequence (name, seq) VALUES (\(name), \(value))",

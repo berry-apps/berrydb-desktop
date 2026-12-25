@@ -76,7 +76,9 @@ public struct EditorResult: Identifiable {
 public final class EditorDocument: Identifiable {
     public let id: UUID
     public var title: String
-    public var text: String = ""
+    public var text: String = "" {
+        didSet { if let mark { self.mark = mark.moved(from: oldValue, to: text) } }
+    }
     public private(set) var results: [EditorResult] = []
     public private(set) var isRunning = false
     /// How many statements the last run left out, after a failure or a stop.
@@ -85,6 +87,14 @@ public final class EditorDocument: Identifiable {
     private(set) var failurePlace: ErrorExcerpt?
     /// The text it was found in.
     @ObservationIgnored private(set) var failedText: String?
+    /// Where the failed statement stands in `text`, until it is edited.
+    private var mark: ErrorMark?
+    /// What the editor marks.
+    var errorMark: ErrorMark? {
+        guard var mark, let failure = failedResult?.failure else { return nil }
+        mark.message = String(failure.message.prefix(1_000))
+        return mark
+    }
     /// What is open in the results pane.
     var pane = ResultPaneState()
     /// The statements of the run in progress, plans apart.
@@ -102,9 +112,6 @@ public final class EditorDocument: Identifiable {
             }
         }
     }
-    /// Whether what runs is a plan, which is usually made on another
-    /// connection than the session's own.
-    private(set) var isExplaining = false
     /// By result. Cancelled when the user stops the run or closes the tab: a
     /// large plan takes a while to read.
     @ObservationIgnored private var planReadings: [EditorResult.ID: Task<PlanResult.Reading, Never>] = [:]
@@ -122,9 +129,9 @@ public final class EditorDocument: Identifiable {
     /// The results whose Save for Replay has not ended. Kept here because
     /// the view's own state is lost when its tab is left and shown again.
     private(set) var savingForReplay: Set<EditorResult.ID> = []
-    /// How often `cancel` was called. A run compares it with the count at its
-    /// own start before each thing it sends: between two statements there is
-    /// no result left that `cancel` could end.
+    /// How often `stop` or `cancel` was called. A run compares it with the
+    /// count at its own start before each thing it sends: between two
+    /// statements there is no result left that they could end.
     @ObservationIgnored private var stops = 0
     /// UTF-16 cursor location, kept in sync by the editor view (⌘↩ target).
     public var cursorLocation: Int = 0
@@ -280,16 +287,12 @@ public final class EditorDocument: Identifiable {
         guard let atCaret = script.statements.first else { return }
         let statement = atCaret.sql
         startRun()
-        isExplaining = true
         let plan = planResult(of: statement, on: session)
 
         let stops = self.stops
         Task { [weak self] in
             guard let self else { return }
-            defer {
-                self.isRunning = false
-                self.isExplaining = false
-            }
+            defer { self.isRunning = false }
             let steps: PlanSteps
             do {
                 steps = try QueryService.planSteps(for: statement, detail: .structured, on: session)
@@ -465,15 +468,22 @@ public final class EditorDocument: Identifiable {
         notRunCount = 0
         failurePlace = nil
         failedText = nil
+        mark = nil
     }
 
-    /// Finds the line of the failure, if `statement` failed. Once, since it
-    /// reads the whole text.
+    /// Finds and marks the place of the failure, if `statement` failed. Once,
+    /// since it reads the whole text.
     private func findPlace(of statement: StatementSplitter.Statement, sent: String, in script: Script, on session: Session) {
         failurePlace = failedResult?.failure.flatMap {
             ErrorExcerpt($0, of: statement, sent: sent, in: script.text, driver: session.config.driver)
         }
         failedText = failurePlace.map { _ in script.text }
+        guard failedResult?.failure?.isAboutStatement == true else { return }
+        // The text can have been edited while the statement ran.
+        mark = ErrorMark(
+            statement, place: failurePlace?.range, among: script.surroundings(session.config.driver), in: script.text,
+            driver: session.config.driver
+        )?.moved(from: script.text, to: text)
     }
 
     private func runStatements(
@@ -517,11 +527,11 @@ public final class EditorDocument: Identifiable {
                     sessionID: session.id, rowLimit: limited.addedLimit
                 )
                 self.results.append(result)
-                let (enough, run) = (StopRequest(), StatementRun(statement, driver: session.config.driver))
+                let run = StatementRun()
                 buffer.consume(QueryService.execute(
                     statement, on: session, autoLimit: autoLimit,
-                    authorization: authorization, until: enough, run: run
-                ), rowLimit: limited.rowsToKeep, until: enough, run: run)
+                    authorization: authorization, run: run
+                ), rowLimit: limited.rowsToKeep, run: run)
                 await buffer.waitUntilFinished()
                 if result.failure != nil {
                     self.findPlace(of: source, sent: limited.sql, in: script, on: session)
@@ -541,12 +551,16 @@ public final class EditorDocument: Identifiable {
         }
     }
 
-    public func cancel() {
+    /// Stops the run for the user, who then sees how its statement ended.
+    /// Called again, it leaves without waiting for that.
+    public func stop() { end { $0.stop() } }
+
+    /// Stops the run for a tab that closes, and leaves at once.
+    public func cancel() { end { $0.cancel() } }
+
+    private func end(_ stop: (ResultBuffer) -> Void) {
         stops += 1
-        // Not `cancelCurrentQuery()`, which ends what runs on the connection:
-        // that can be another tab's statement, for which this one waits. The
-        // driver stops the statement whose reader leaves.
-        for result in results { result.buffer.cancel() }
+        for result in results { stop(result.buffer) }
         for reading in planReadings.values { reading.cancel() }
     }
 
@@ -587,7 +601,15 @@ public final class EditorDocument: Identifiable {
     private struct Script {
         let text: String
         let statements: [StatementSplitter.Statement]
+        /// Whether `statements` are all there are in `text`.
+        let isWhole: Bool
         var sql: [String] { statements.map(\.sql) }
+
+        /// All statements of `text`, also those that were not to run. None
+        /// when it cannot be cut.
+        func surroundings(_ driver: DriverID?) -> [StatementSplitter.Statement] {
+            isWhole ? statements : (try? StatementSplitter.split(text, driver: driver)) ?? []
+        }
     }
 
     private func script(for mode: RunMode, driver: DriverID?) throws -> Script {
@@ -600,7 +622,8 @@ public final class EditorDocument: Identifiable {
             case .all:
                 try StatementSplitter.split(text, driver: driver)
             }
-            return Script(text: text, statements: statements)
+            let isWhole = if case .all = mode { true } else { false }
+            return Script(text: text, statements: statements, isWhole: isWhole)
         } catch let reason as SQLStreamError {
             throw ScriptRefusal(reason: reason, driver: driver)
         }
