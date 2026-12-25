@@ -174,6 +174,13 @@ extension ServerActivityMonitor {
     /// (https://www.postgresql.org/docs/current/errcodes-appendix.html).
     private static let unknownNames: Set = ["42P01", "42883"]
 
+    /// The server's words when it did not find a table or function.
+    static func unknownName(in error: any Error) -> String? {
+        guard case DriverError.queryFailed(let message, _, let fields?) = error, let code = fields.code,
+              unknownNames.contains(code) else { return nil }
+        return message
+    }
+
     private func estimate(
         for target: SessionSnapshot, check: (String) -> String?, searchPath: String, on session: Session, through router: PlanRouter
     ) async throws -> RunningPlan {
@@ -185,17 +192,16 @@ extension ServerActivityMonitor {
         guard !lacksValues || answer.number("plans_placeholders") == 1 else { throw RunningPlanError.lacksValues }
         guard !target.database.isEmpty else { throw RunningPlanError.otherDatabase(target.database) }
         let steps = try QueryService.planSteps(for: target.query, detail: .structured, lacksValues: lacksValues, on: session)
-        func path() async -> String? {
+        func lookedUpIn() async -> String? {
             await router.text(from: searchPath, inDatabase: target.database, on: session).flatMap { $0.isEmpty ? nil : $0 }
         }
         do {
             let raw = try await router.capture(steps, inDatabase: target.database, on: session)
-            return RunningPlan(raw: raw, kind: .estimate(withoutValues: lacksValues), searchPath: await path())
+            return RunningPlan(raw: raw, kind: .estimate(withoutValues: lacksValues), searchPath: await lookedUpIn())
         } catch SidePlanRefused.noConnection {
             throw RunningPlanError.otherDatabase(target.database)
-        } catch DriverError.queryFailed(let message, let code, let fields)
-            where Self.unknownNames.contains(fields?.code ?? "") {
-            guard let path = await path() else { throw DriverError.queryFailed(message: message, code: code, fields: fields) }
+        } catch {
+            guard let message = Self.unknownName(in: error), let path = await lookedUpIn() else { throw error }
             throw RunningPlanError.unknownName(message, searchPath: path)
         }
     }
