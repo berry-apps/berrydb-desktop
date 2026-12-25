@@ -21,8 +21,18 @@ struct PlanResult {
     let isExplain: Bool
     /// Whether the statement begins like one that has a plan.
     let canHavePlan: Bool
+    /// What is being waited for.
+    var work = Work.planning
     /// Nil until the plan has arrived and was read.
     var reading: Reading?
+
+    enum Work {
+        case planning
+        /// The statement itself runs.
+        case measuring
+        /// It was told to end.
+        case undoing
+    }
 
     /// A plan that was read, with everything a view needs of it, so that
     /// drawing does not work anything out again.
@@ -32,6 +42,8 @@ struct PlanResult {
         case unreadable(isTooLarge: Bool)
         /// The user stopped it or closed the tab.
         case stopped
+        /// The statement was to be measured, and there is no plan.
+        case notMeasured(MeasurementNotice)
     }
 
     init(statement: String, session: Session, missingRowLimit: Int? = nil, requestedAt: Date = Date()) {

@@ -200,16 +200,15 @@ public enum PlanReader {
         case .postgresJSON:
             guard columns.map(\.name) == ["QUERY PLAN"], case .json? = rows.first?.first else { return false }
         case .mysqlJSON:
-            // A measured plan has times, which are not read, and says nothing
-            // about them otherwise.
             guard columns.map(\.name) == ["EXPLAIN"], rows.first?.first?.displayString?.first == "{",
-                  !MySQLPlanReader.holdsNoPlan(RawPlan(format: .mysqlJSON, columns: columns, rows: rows)),
-                  !PlanRouter.mayRunStatement(statement, driver: driver) else { return false }
+                  !MySQLPlanReader.holdsNoPlan(RawPlan(format: .mysqlJSON, columns: columns, rows: rows))
+            else { return false }
         case .sqlServerShowplanXML:
             // Any statement is answered so after `SET SHOWPLAN_XML ON`. The
-            // column tells it from a plan that a statement reads from a table,
-            // and the measured plan has numbers that are not read.
-            guard columns.map(\.name) == ["Microsoft SQL Server 2005 XML Showplan"], rows.count == 1,
+            // column tells it from a plan that a statement reads from a table.
+            // A measured one comes behind the rows of the statement and is
+            // left as it came.
+            guard isShowplan(columns), rows.count == 1,
                   let document = rows[0].first?.displayString else { return false }
             return document.hasPrefix("<ShowPlanXML") && document.range(of: "<RunTimeInformation>", options: .literal) == nil
         default: return false
@@ -220,6 +219,11 @@ public enum PlanReader {
     public static func isExplain(_ statement: String, driver: DriverID) -> Bool {
         guard let first = SQLLexer.lex(statement, driver: driver).statements.first?.tokens.first else { return false }
         return first.text(in: statement).uppercased() == "EXPLAIN"
+    }
+
+    /// The one column in which SQL Server sends a plan, whatever its version.
+    static func isShowplan(_ columns: [ColumnMeta]) -> Bool {
+        columns.map(\.name) == ["Microsoft SQL Server 2005 XML Showplan"]
     }
 
     /// The first `$1` or the like in a statement for PostgreSQL. A statement

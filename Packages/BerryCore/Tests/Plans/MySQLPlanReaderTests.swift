@@ -400,8 +400,7 @@ struct MySQLPlanReaderTests {
         #expect(isPlan(#"{"query_block": {}}"#, "EXPLAIN FORMAT=JSON SELECT 1", columns))
         #expect(!isPlan("-> Table scan on t", "EXPLAIN FORMAT=TREE SELECT * FROM t", columns))
         #expect(!isPlan("1", "EXPLAIN SELECT 1", [ColumnMeta(name: "id", declaredType: "")]))
-        // It ran, and the reader says that nothing did.
-        #expect(!isPlan(#"{"query_plan": {}}"#, "EXPLAIN ANALYZE FORMAT=JSON SELECT 1", columns))
+        #expect(isPlan(#"{"query_plan": {}}"#, "EXPLAIN ANALYZE FORMAT=JSON SELECT 1", columns))
         #expect(!isPlan(#"{"query_block": {}}"#, "SELECT x AS `EXPLAIN` FROM t", columns))
     }
 }

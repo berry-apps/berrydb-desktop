@@ -13,6 +13,10 @@ import Foundation
 ///   calls its form not defined and free to grow, so a name that is not known
 ///   is passed through to the tables inside it.
 ///
+/// Both also as a statement that ran is answered: MySQL's
+/// `EXPLAIN ANALYZE FORMAT=JSON` with the access paths, and MariaDB's
+/// `ANALYZE FORMAT=JSON` (https://mariadb.com/kb/en/analyze-format-json/).
+///
 /// Compared with MySQL 8.4.13, 9.7.4 and 26.10.0 and MariaDB 11.8.10 and
 /// 13.1.2. No share of the cost is worked out: a step that groups through a
 /// temporary table has no cost, sorting is often left out of it, and MariaDB
@@ -41,9 +45,14 @@ enum MySQLPlanReader {
         }
         if tree.steps.isEmpty { return .noSteps }
         tree.markWholeReads(of: statement, tables: schema.tables, driver: driver)
-        let graph = PlanGraph(kind: .estimated, steps: tree.steps)
+        let graph = tree.graph()
         let conditions = PlainSelect.conditionsForAnIndex(of: statement, driver: driver)
-        return .plan(graph, .make(of: graph, names: names, tables: schema.tables, candidates: conditions))
+        var summary = PlanSummary.make(of: graph, names: names, tables: schema.tables, candidates: conditions)
+        if graph.kind == .actual {
+            summary.finding = .standsOut(PlanStandout.make(of: graph))
+            summary.advice = nil
+        }
+        return .plan(graph, summary)
     }
 }
 
@@ -58,12 +67,18 @@ private struct MySQLPlanTree {
         /// What the server told about the parts around the step that are no
         /// steps themselves.
         var attributes: [PlanAttribute] = []
+        /// Whether its time is not part of the one of `parent`.
+        var isApart = false
 
         /// For what is built once and then read.
         var forBuilding: Double? { runs == 1 ? 1 : nil }
     }
 
     private(set) var steps: [PlanStep] = []
+    /// The subqueries whose time is not part of the step they stand below.
+    private var apart: Set<Int> = []
+    private var executionTime: Double?
+    private var planningTime: Double?
     /// Whether the rows of a subquery can come from an earlier run of it.
     private var remembersSubqueries = false
     /// Whether a read that leaves out partitions says so. 26.10.0 names them
@@ -101,9 +116,29 @@ private struct MySQLPlanTree {
         }
     }
 
+    /// The steps with what was measured of the statement as a whole.
+    ///
+    /// MySQL gives each step the time of the steps below it as well, except
+    /// for a subquery in the list of columns (observed on 8.4.13, 9.7.4 and
+    /// 26.10.0). MariaDB gives the time of its tables alone, in which sorting
+    /// and grouping are counted a second time or not at all, so nothing is
+    /// shared out.
+    func graph() -> PlanGraph {
+        // MariaDB measures an INSERT of values as a whole.
+        let ran = executionTime != nil || planningTime != nil || steps.contains { $0.measured != nil }
+        guard ran else { return PlanGraph(kind: .estimated, steps: steps) }
+        var graph = PlanGraph(kind: .actual, steps: steps, executionTime: executionTime)
+        graph.planningTime = planningTime
+        if executionTime == nil {
+            graph.weights = PlanGraph.weigh(timesOf: steps, apart: apart)
+            graph.executionTime = graph.weights.weights?.total
+        }
+        return graph
+    }
+
     private mutating func add(
         _ operation: PlanOperation, _ native: String, at place: Place, object: PlanObject? = nil,
-        estimate: PlanEstimate? = nil, attributes: [PlanAttribute]
+        estimate: PlanEstimate? = nil, measured: PlanMeasurement? = nil, attributes: [PlanAttribute]
     ) throws(PlanReadFailure) {
         guard steps.count < PlanReader.stepLimit else { throw .tooLarge }
         steps.append(PlanStep(
@@ -111,7 +146,7 @@ private struct MySQLPlanTree {
             operation: operation, nativeName: native, object: object,
             // Nothing in a plan tells that a read goes to the end, and only
             // the access paths show a LIMIT.
-            mayStopEarly: true, role: place.role, estimate: estimate, attributes: attributes
+            mayStopEarly: true, role: place.role, estimate: estimate, measured: measured, attributes: attributes
         ))
     }
 
@@ -121,10 +156,11 @@ private struct MySQLPlanTree {
         var waiting = [(part: root, place: Place())]
         while let (part, place) = waiting.popLast() {
             try PlanReadFailure.checkCancellation()
-            var attributes: [PlanAttribute] = [], below: [Int] = []
+            var attributes: [PlanAttribute] = [], below: [Int] = [], besides: [Int] = []
             for member in json.children(of: part) {
                 switch json.parts[member].name {
-                case "inputs", "inputs_from_select_list": below += json.children(of: member)
+                case "inputs": below += json.children(of: member)
+                case "inputs_from_select_list": besides += json.children(of: member)
                 // The whole statement, which stands beside the plan as well.
                 case "query": break
                 default: attributes.append(json.attribute(member))
@@ -145,12 +181,13 @@ private struct MySQLPlanTree {
             }
             try add(
                 operation, native, at: place, object: object(ofPath: values, operation), estimate: estimate,
-                attributes: attributes
+                measured: Self.measurement(ofPath: values), attributes: attributes
             )
             let id = steps.count - 1
-            for (index, input) in below.enumerated().reversed() {
+            if place.isApart { apart.insert(id) }
+            for (index, input) in (below + besides).enumerated().reversed() {
                 let isBuilt = values["access_type"] == "materialize"
-                var next = Place(parent: id, runs: isBuilt ? place.forBuilding : place.runs)
+                var next = Place(parent: id, runs: isBuilt ? place.forBuilding : place.runs, isApart: index >= below.count)
                 // The first one gives the rows to start with, the others run
                 // until no new rows come.
                 if index > 0, values["recursive"] == "true" { next.runs = nil }
@@ -170,6 +207,15 @@ private struct MySQLPlanTree {
         // Counted apart from the walk, so that a step in a place this reader
         // does not look at is noticed instead of missing without a word.
         guard json.parts.count(where: { $0.name == "operation" }) == steps.count else { throw .stepsLost }
+    }
+
+    /// The server gives averages of one run. A step that never ran has none.
+    private static func measurement(ofPath values: PlanStepValues) -> PlanMeasurement? {
+        guard let runs = values.number("actual_loops") else { return nil }
+        return PlanMeasurement(
+            rows: (values.number("actual_rows") ?? 0) * runs, runs: runs,
+            time: runs > 0 ? values.number("actual_last_row_ms").map { $0 * runs } : 0
+        )
     }
 
     private func operation(ofPath values: PlanStepValues, _ native: String) -> PlanOperation {
@@ -224,6 +270,13 @@ private struct MySQLPlanTree {
     // MARK: Query blocks
 
     private mutating func readQueryBlocks(of json: OrderedJSON) throws(PlanReadFailure) {
+        if let block = json.member("query_block", of: 0) {
+            func time(in part: Int?) -> Double? {
+                part.flatMap { json.member("r_total_time_ms", of: $0) }.flatMap { Double(json.text(of: $0)) }
+            }
+            executionTime = time(in: block)
+            planningTime = time(in: json.member("query_optimization", of: 0))
+        }
         // Everything that holds no table is told about the part around it.
         let holdsSteps = Self.partsWithSteps(of: json)
         var waiting: [(part: Int, name: String, place: Place)] = [(0, "", Place())]
@@ -345,8 +398,25 @@ private struct MySQLPlanTree {
         case "materialized_from_subquery", "materialized", "materialization": operation = .subquery
         default: return false
         }
-        try add(operation, name, at: place, attributes: attributes)
+        try add(operation, name, at: place, measured: Self.measurement(ofSort: values, name), attributes: attributes)
         return true
+    }
+
+    /// The rows that MariaDB sorted. Its time overlaps with the one of the
+    /// table that is read for it.
+    private static func measurement(ofSort values: PlanStepValues, _ name: String) -> PlanMeasurement? {
+        guard name == "filesort", values.number("r_loops") == 1, let rows = values.number("r_output_rows") else { return nil }
+        return PlanMeasurement(rows: rows, runs: 1)
+    }
+
+    /// The rows are those of one run before the condition, as `rows` is, and
+    /// the times those of all runs. A table that the server read while it
+    /// planned has none.
+    private static func measurement(ofTable values: PlanStepValues) -> PlanMeasurement? {
+        guard let runs = values.number("r_loops") ?? values.number("r_rows").map({ _ in 1 }) else { return nil }
+        guard let rows = values.number("r_rows") else { return nil }
+        let time = values.number("r_table_time_ms").map { $0 + (values.number("r_other_time_ms") ?? 0) }
+        return PlanMeasurement(rows: rows * runs, runs: runs, time: time)
     }
 
     /// A table of a query block, or a row of the table form, which gives some
@@ -398,7 +468,10 @@ private struct MySQLPlanTree {
                 startupCost: 0, runs: runs
             )
         }
-        try add(operation, access, at: place, object: object, estimate: estimate, attributes: attributes)
+        try add(
+            operation, access, at: place, object: object, estimate: estimate, measured: Self.measurement(ofTable: values),
+            attributes: attributes
+        )
         return true
     }
 

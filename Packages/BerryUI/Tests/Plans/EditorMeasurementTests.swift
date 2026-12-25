@@ -1,0 +1,199 @@
+import BerryDriverKit
+import BerryDriverTestKit
+import Foundation
+import SwiftUI
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// Run and Measure in an editor tab: what is said before, and what the tab
+/// shows afterwards.
+@MainActor
+@Suite("Measuring in an editor tab", .serialized)
+struct EditorMeasurementTests {
+    private struct Answers: WritePrompter {
+        let isApproved: Bool
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+            isApproved ? .approved(typed: prompt.expectedTypedName) : .declined
+        }
+    }
+
+    private static let write = "DELETE FROM orders WHERE id = 1"
+    private static let document = """
+        [{"Plan": {"Node Type": "Seq Scan", "Relation Name": "orders", "Alias": "orders", "Startup Cost": 0, "Total Cost": 1,
+        "Plan Rows": 1, "Plan Width": 4, "Actual Startup Time": 0.1, "Actual Total Time": 20, "Actual Rows": 1, "Actual Loops": 1},
+        "Planning Time": 0.1, "Triggers": [], "Execution Time": 21}]
+        """
+    private static let plan = RecordedConnection.Reply.rows("EXPLAIN", columns: ["QUERY PLAN"], rows: [[.json(document)]])
+
+    private func document(_ text: String) -> EditorDocument {
+        let document = EditorDocument(title: "Measure", text: text)
+        document.measurementDriver = SplitPlans.driverType
+        return document
+    }
+
+    private func finish(_ document: EditorDocument) async throws -> EditorResult {
+        try await until { await !document.isRunning }
+        try await until { await document.results.last?.plan?.reading != nil }
+        return try #require(document.results.last)
+    }
+
+    private func notice(_ result: EditorResult) -> MeasurementNotice? {
+        if case .notMeasured(let notice) = result.plan?.reading { notice } else { nil }
+    }
+
+    @Test func aReadIsMeasuredAtOnce() async throws {
+        let main = RecordedConnection(matching: .contains), side = RecordedConnection(matching: .contains, replies: [Self.plan])
+        let plans = SplitPlans(main: main, side: side), document = document("SELECT * FROM orders")
+        document.measure(on: plans.session)
+        guard case .plan(_, let outline) = try await finish(document).plan?.reading else {
+            Issue.record("not read")
+            return
+        }
+        #expect(document.measurementToReview == nil)
+        #expect(outline.isMeasured && outline.basis == .time)
+        #expect(main.statements.isEmpty && side.statements.last == "ROLLBACK")
+    }
+
+    @Test func aWriteIsShownBeforeItRuns() async throws {
+        let side = RecordedConnection(matching: .contains, replies: [Self.plan])
+        let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: side), document = document(Self.write)
+        document.measure(on: plans.session)
+        try await until { await document.measurementToReview != nil }
+        let review = try #require(document.measurementToReview)
+        #expect(review.measurement.statement == Self.write && side.statements.isEmpty && !document.isRunning)
+
+        document.measure(review, within: .seconds(60), on: plans.session, presenter: Answers(isApproved: false))
+        try await until { await !document.isRunning }
+        #expect(side.statements.isEmpty && document.results.isEmpty)
+
+        document.measure(review, within: .seconds(60), on: plans.session, presenter: Answers(isApproved: true))
+        guard case .plan = try await finish(document).plan?.reading else {
+            Issue.record("not read")
+            return
+        }
+        #expect(side.statements.last == "ROLLBACK")
+    }
+
+    /// The tab waits until it knows that the change was rolled back.
+    @Test func stopSaysThatTheChangeWasRolledBack() async throws {
+        let held = HeldStatement("EXPLAIN")
+        let side = RecordedConnection(matching: .contains, replies: [Self.plan], hold: held.hold)
+        let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: side), document = document(Self.write)
+        document.measure(on: plans.session)
+        try await until { await document.measurementToReview != nil }
+        document.measure(
+            try #require(document.measurementToReview), within: .seconds(3_600), on: plans.session,
+            presenter: Answers(isApproved: true)
+        )
+        try await until { side.statements.contains { $0.contains("EXPLAIN") } }
+        #expect(document.results.last?.plan?.work == .measuring)
+        document.stop()
+        #expect(document.results.last?.plan?.work == .undoing && document.isRunning)
+        let notice = try #require(try await notice(finish(document)))
+        #expect(notice.title == "Stopped. The changes were rolled back." && !notice.isWarning)
+        #expect(side.statements.last == "ROLLBACK")
+    }
+
+    @Test func theLimitCanBeChangedAfterwards() async throws {
+        let held = HeldStatement("EXPLAIN")
+        let side = RecordedConnection(matching: .contains, replies: [Self.plan], hold: held.hold)
+        let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: side), document = document(Self.write)
+        document.measure(on: plans.session)
+        try await until { await document.measurementToReview != nil }
+        let review = try #require(document.measurementToReview)
+        document.measurementToReview = nil
+        document.measure(review, within: .milliseconds(1), on: plans.session, presenter: Answers(isApproved: true))
+        let notice = try #require(try await notice(finish(document)))
+        #expect(notice.isAtLimit && notice.detail == "The changes were rolled back.")
+        document.reviewMeasurementAgain()
+        #expect(document.measurementToReview?.id == review.id)
+    }
+
+    @Test func theReasonIsShownWhenAStatementCannotBeMeasured() async throws {
+        let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: RecordedConnection(matching: .contains))
+        let document = document("CREATE TABLE t (id int)")
+        document.measure(on: plans.session)
+        let notice = try #require(try await notice(finish(document)))
+        #expect(notice.title == "This statement cannot be measured.")
+        #expect(notice.detail == "Only SELECT, INSERT, UPDATE, DELETE and MERGE can be measured.")
+        #expect(document.failedResult == nil)
+    }
+
+    // MARK: Words
+
+    private func measurement(isWrite: Bool, unseen: StatementMeasurement.Unseen = []) -> StatementMeasurement {
+        StatementMeasurement(
+            statement: Self.write, isWrite: isWrite, unseen: unseen, text: Self.write, format: .postgresJSON, setup: []
+        )
+    }
+
+    /// Every sentence in both languages, with nothing left in English.
+    @Test func theSentencesInBothLanguages() throws {
+        let errors: [any Error] = [
+            MeasurementRefused.onlyEstimates, MeasurementRefused.notOneStatement, MeasurementRefused.otherStatement,
+            MeasurementRefused.asksForPlan, MeasurementRefused.actsOutside, MeasurementRefused.insertOnMySQL,
+            MeasurementRefused.oneTableOnMySQL, MeasurementRefused.needsNewerServer(version: "8.0.40"),
+            MeasurementRefused.tableWithoutTransactions("t"), MeasurementRefused.view("v"), MeasurementEnded.stopped,
+            MeasurementEnded.timeLimit(.seconds(90)), MeasurementEnded.noConnection, MeasurementEnded.lost,
+            MeasurementEnded.notRolledBack(""),
+        ]
+        let english = try PlanPicture.bundle("en"), vietnamese = try PlanPicture.bundle("vi")
+        for error in errors {
+            for isWrite in [true, false] {
+                let measurement = measurement(isWrite: isWrite)
+                let first = try #require(MeasurementNotice(error, of: measurement, engine: "SQLite", bundle: english))
+                let second = try #require(MeasurementNotice(error, of: measurement, engine: "SQLite", bundle: vietnamese))
+                #expect(first.title != second.title, "\(error)")
+                #expect(first.detail == nil || first.detail != second.detail, "\(error)")
+            }
+        }
+        #expect(MeasurementNotice(DriverError.cancelled, of: nil, engine: "SQLite") == nil)
+
+        let write = measurement(isWrite: true, unseen: [.openTransaction, .sessionState])
+        let notes = MeasurementSheet.notes(on: write, bundle: english)
+        #expect(notes.count == 5)
+        #expect(notes[1].contains("sequence") && notes[1].contains("trigger") && notes[1].contains("without transactions"))
+        #expect(notes[2].contains("locked"))
+        #expect(zip(notes, MeasurementSheet.notes(on: write, bundle: vietnamese)).allSatisfy { $0 != $1 })
+        #expect(MeasurementSheet.notes(on: measurement(isWrite: false)).count == 1)
+    }
+
+    // MARK: Pictures
+
+    @Test(.enabled(if: ViewSnapshot.folder != nil))
+    func pictures() async throws {
+        let plans = SplitPlans(
+            main: RecordedConnection(matching: .contains), side: RecordedConnection(matching: .contains), isProduction: true
+        )
+        let write = measurement(isWrite: true, unseen: [.openTransaction, .sessionState])
+        try await ViewSnapshot.write(
+            "measure-sheet", size: NSSize(width: 560, height: 460), MeasurementSheet(measurement: write, session: plans.session) { _ in }
+        )
+        try await ViewSnapshot.write(
+            "measure-sheet-read", size: NSSize(width: 560, height: 320),
+            MeasurementSheet(measurement: measurement(isWrite: false, unseen: .openTransaction), session: plans.session) { _ in }
+        )
+        for (name, error) in [
+            ("refused", MeasurementRefused.oneTableOnMySQL as any Error), ("limit", MeasurementEnded.timeLimit(.seconds(60))),
+            ("lost", MeasurementEnded.lost),
+        ] {
+            let notice = try #require(MeasurementNotice(error, of: write, engine: "MySQL"))
+            try await ViewSnapshot.write(
+                "measure-\(name)", size: NSSize(width: 560, height: 260), MeasurementNoticeView(notice: notice) {}
+            )
+        }
+        for (name, server, engine) in [
+            ("join-lookups", "mysql84", "MySQL"), ("sort", "mariadb118", "MariaDB"), ("sort-spill", "mssql2022", "SQL Server"),
+            ("parallel", "mssql2022", "SQL Server"),
+        ] {
+            let driver: DriverID = engine == "SQL Server" ? .sqlserver : .mysql
+            let document = try PlanPicture.document(name + ":", in: "measured/" + server)
+            try await PlanPicture.write(
+                "measured-\(server)-\(name)", document, of: "SELECT 1", format: try #require(PlanReader.format(of: driver)),
+                driver: driver, engine: engine
+            )
+        }
+    }
+}

@@ -118,6 +118,22 @@ public final class EditorDocument: Identifiable {
     /// large plan takes a while to read.
     @ObservationIgnored private var planReadings: [EditorResult.ID: Task<PlanResult.Reading, Never>] = [:]
 
+    /// A statement to measure that the user is told about before it runs.
+    var measurementToReview: MeasurementReview?
+    /// The statement that was measured last.
+    @ObservationIgnored private var measured: MeasurementReview?
+    /// A test gives it a scripted driver.
+    @ObservationIgnored var measurementDriver: @Sendable (DriverID) -> (any DatabaseDriver.Type)? = { DriverRegistry.driverType(for: $0) }
+    /// Ends the measurement in progress, which is then rolled back.
+    @ObservationIgnored private var measuring: MeasurementStop?
+
+    struct MeasurementReview: Identifiable {
+        let id = UUID()
+        let measurement: StatementMeasurement
+        fileprivate let source: StatementSplitter.Statement
+        fileprivate let script: Script
+    }
+
     /// Whether a statement is running that was sent without the row limit
     /// that is set.
     var isSentWithoutLimit: Bool {
@@ -280,15 +296,7 @@ public final class EditorDocument: Identifiable {
         on session: Session, through router: PlanRouter? = nil, objects: [SchemaObject] = [],
         presenter: (any WritePrompter)? = QueryService.writePrompter
     ) {
-        guard !isRunning, session.capabilities.explain else { return }
-        let script: Script
-        do {
-            script = try self.script(for: .current(selection: nil), driver: session.config.driver)
-        } catch {
-            show(error, on: session, origin: .plan)
-            return
-        }
-        guard let atCaret = script.statements.first else { return }
+        guard !isRunning, session.capabilities.explain, let (script, atCaret) = statementToPlan(on: session) else { return }
         let statement = atCaret.sql
         startRun()
         let plan = planResult(of: statement, on: session)
@@ -301,10 +309,7 @@ public final class EditorDocument: Identifiable {
             do {
                 steps = try QueryService.planSteps(for: statement, detail: .structured, on: session)
             } catch {
-                await self.showPlan(
-                    plan, of: statement, on: session, objects: objects,
-                    from: AsyncThrowingStream { $0.finish(throwing: error) }
-                )
+                await self.showPlan(plan, of: statement, on: session, objects: objects, from: Task { throw error })
                 return
             }
             var authorization: WriteAuthorization?
@@ -318,10 +323,98 @@ public final class EditorDocument: Identifiable {
             }
             await self.showPlan(
                 plan, of: steps.plan, on: session, objects: objects,
-                from: Self.events(of: steps, on: session, through: router, authorization: authorization)
+                from: Self.capture(steps, on: session, through: router, authorization: authorization)
             )
             self.findPlace(of: atCaret, sent: steps.plan, in: script, on: session)
         }
+    }
+
+    /// The statement at the cursor. Shows the reason when the text cannot be
+    /// cut into statements.
+    private func statementToPlan(on session: Session) -> (Script, StatementSplitter.Statement)? {
+        do {
+            let script = try script(for: .current(selection: nil), driver: session.config.driver)
+            return script.statements.first.map { (script, $0) }
+        } catch {
+            show(error, on: session, origin: .plan)
+            return nil
+        }
+    }
+
+    /// Runs the statement at the cursor to measure its steps, and rolls it
+    /// back. A write, and a statement that will not see everything the session
+    /// has, is shown to the user first (`measurementToReview`).
+    func measure(
+        on session: Session, objects: [SchemaObject] = [], presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) {
+        guard !isRunning, let (script, atCaret) = statementToPlan(on: session) else { return }
+        // The results stay until there is something to replace them.
+        isRunning = true
+        let stops = self.stops
+        Task { [weak self] in
+            let prepared = Task { try await StatementMeasurement.prepare(atCaret.sql, on: session) }
+            let outcome = await prepared.result
+            guard let self else { return }
+            self.isRunning = false
+            guard stops == self.stops else { return }
+            switch outcome {
+            case .success(let measurement):
+                let review = MeasurementReview(measurement: measurement, source: atCaret, script: script)
+                if measurement.isWrite || !measurement.unseen.isEmpty {
+                    self.measurementToReview = review
+                } else {
+                    self.measure(review, within: StatementMeasurement.defaultLimit, on: session, objects: objects, presenter: presenter)
+                }
+            case .failure(let error):
+                self.startRun()
+                let plan = self.planResult(of: atCaret.sql, on: session)
+                await self.showPlan(plan, of: atCaret.sql, on: session, objects: objects, from: Task { throw error })
+                self.isRunning = false
+            }
+        }
+    }
+
+    /// Runs what the user was told about, for at most `limit`.
+    func measure(
+        _ review: MeasurementReview, within limit: Duration, on session: Session, objects: [SchemaObject] = [],
+        presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) {
+        guard !isRunning else { return }
+        isRunning = true
+        measured = review
+        let measurement = review.measurement, stops = self.stops
+        Task { [weak self] in
+            let approved = await measurement.authorize(on: session, presenter: presenter)
+            guard let self else {
+                approved?.finish()
+                return
+            }
+            defer { self.isRunning = false }
+            guard let authorization = approved else { return }
+            guard stops == self.stops else { return authorization.finish() }
+            self.startRun()
+            var plan = self.planResult(of: measurement.statement, on: session)
+            plan?.work = .measuring
+            let stop = MeasurementStop()
+            self.measuring = stop
+            defer { self.measuring = nil }
+            await self.showPlan(
+                plan, of: measurement.statement, on: session, objects: objects,
+                from: Task { [measurementDriver] in
+                    try await measurement.run(
+                        on: session, limit: limit, authorization: authorization, stop: stop, driverType: measurementDriver
+                    )
+                },
+                measurement: measurement
+            )
+            self.findPlace(of: review.source, sent: measurement.statement, in: review.script, on: session)
+        }
+    }
+
+    /// Asks once more about the statement that was measured last.
+    func reviewMeasurementAgain() {
+        guard !isRunning else { return }
+        measurementToReview = measured
     }
 
     /// Stores a run for replay, given its statement, the time it took in
@@ -344,7 +437,7 @@ public final class EditorDocument: Identifiable {
 
     private func showPlan(
         _ plan: PlanResult?, of sql: String, on session: Session, objects: [SchemaObject],
-        from events: AsyncThrowingStream<ResultEvent, Error>
+        from capture: Task<RawPlan, any Error>, measurement: StatementMeasurement? = nil
     ) async {
         let buffer = ResultBuffer()
         let result = EditorResult(
@@ -356,8 +449,17 @@ public final class EditorDocument: Identifiable {
             pane.open(nil)
             pane.showsPlanGrid = false
         }
-        buffer.consume(events)
+        // A measurement is not cancelled but told to stop, and then says how
+        // it ended.
+        buffer.consume(Self.events(of: capture, cancels: measurement == nil))
         await buffer.waitUntilFinished()
+        if buffer.state == .complete, case .failure(let error) = await capture.result,
+           let notice = MeasurementNotice(error, of: measurement, engine: session.driverDisplayName),
+           let index = results.firstIndex(where: { $0.id == result.id }) {
+            results[index].plan?.reading = .notMeasured(notice)
+            NSAccessibility.announce("\(title): \(notice.title)")
+            return
+        }
         openFailure(of: result, on: session)
         await readPlan(of: result.id, on: session, objects: objects)
     }
@@ -439,29 +541,38 @@ public final class EditorDocument: Identifiable {
     /// A plan as the events of a result, so that a tab shows it running and
     /// can cancel it. Cancelled, the tab is free at once; the connection is
     /// when the server has answered.
-    private static func events(
-        of steps: PlanSteps, on session: Session, through router: PlanRouter?, authorization: WriteAuthorization?
-    ) -> AsyncThrowingStream<ResultEvent, Error> {
+    private static func events(of capture: Task<RawPlan, any Error>, cancels: Bool) -> AsyncThrowingStream<ResultEvent, Error> {
         AsyncThrowingStream { continuation in
-            let capture = Task {
-                defer { authorization?.finish() }
+            Task {
                 do {
-                    let plan = if let router {
-                        try await router.capture(steps, on: session, authorization: authorization)
-                    } else {
-                        try await QueryService.capturePlan(steps, on: session, authorization: authorization)
-                    }
+                    let plan = try await capture.value
                     continuation.yield(.columns(plan.columns))
                     continuation.yield(.rows(plan.rows))
                     continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: plan.duration)))
+                    continuation.finish()
+                } catch where error is MeasurementEnded || error is MeasurementRefused {
+                    // The reason takes the place of the plan.
+                    continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
                 }
             }
             continuation.onTermination = { termination in
-                if case .cancelled = termination { capture.cancel() }
+                if cancels, case .cancelled = termination { capture.cancel() }
             }
+        }
+    }
+
+    private static func capture(
+        _ steps: PlanSteps, on session: Session, through router: PlanRouter?, authorization: WriteAuthorization?
+    ) -> Task<RawPlan, any Error> {
+        Task {
+            defer { authorization?.finish() }
+            guard let router else {
+                return try await QueryService.capturePlan(steps, on: session, authorization: authorization)
+            }
+            return try await router.capture(steps, on: session, authorization: authorization)
         }
     }
 
@@ -558,10 +669,18 @@ public final class EditorDocument: Identifiable {
 
     /// Stops the run for the user, who then sees how its statement ended.
     /// Called again, it leaves without waiting for that.
-    public func stop() { end { $0.stop() } }
+    public func stop() {
+        guard let measuring else { return end { $0.stop() } }
+        stops += 1
+        measuring.stop()
+        if let last = results.indices.last { results[last].plan?.work = .undoing }
+    }
 
     /// Stops the run for a tab that closes, and leaves at once.
-    public func cancel() { end { $0.cancel() } }
+    public func cancel() {
+        measuring?.stop()
+        end { $0.cancel() }
+    }
 
     private func end(_ stop: (ResultBuffer) -> Void) {
         stops += 1
@@ -603,7 +722,7 @@ public final class EditorDocument: Identifiable {
 
     /// Statements with the text they were cut from, which can change while
     /// they run.
-    private struct Script {
+    fileprivate struct Script {
         let text: String
         let statements: [StatementSplitter.Statement]
         /// Whether `statements` are all there are in `text`.

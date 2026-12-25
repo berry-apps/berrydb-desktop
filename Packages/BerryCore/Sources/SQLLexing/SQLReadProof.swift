@@ -369,11 +369,14 @@ package enum SQLReadProof {
     }
 
     /// Whether `sql` calls a function that acts outside the statement, or is
-    /// text of which that is not certain.
-    static func mayActOutside(_ sql: String) -> Bool {
+    /// text of which that is not certain. `besidesNextValue` leaves out taking
+    /// the next value of a sequence, which only skips a number.
+    static func mayActOutside(_ sql: String, besidesNextValue: Bool = false) -> Bool {
         guard let tokens = sqlTokens(sql) else { return true }
         return tokens.indices.contains { index in
-            if case .word(let word) = tokens[index], sequenceAdvanceFunctions.contains(word) { return true }
+            if case .word(let word) = tokens[index], sequenceAdvanceFunctions.contains(word) {
+                return !(besidesNextValue && word == "NEXTVAL")
+            }
             return tokens[index] == .punctuation("(") && !listsColumns(tokens, open: index)
                 && callsSideEffectFunction(tokens, open: index)
         }

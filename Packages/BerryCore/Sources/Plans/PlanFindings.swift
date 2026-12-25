@@ -75,7 +75,9 @@ public struct PlanFindings: Sendable, Equatable {
     /// Fewer rows cost nothing worth planning for.
     private static let rowsThatMatter = 1_000.0
     private static let largeTable = 10_000.0
-    private static let smallPart = 0.1
+    /// A tenth, which is also what MySQL expects of a condition it knows
+    /// nothing about, give or take the last digits.
+    private static let smallPart = 0.1001
     /// Below it a step contributes little.
     private static let shareThatMatters = 0.1
 
@@ -119,15 +121,20 @@ public struct PlanFindings: Sendable, Equatable {
 
     /// False for a statement that takes next to nothing as a whole.
     private static func isWorthChecking(_ graph: PlanGraph) -> Bool {
-        guard let weights = graph.weights.weights else { return graph.weights == .noNumbers }
+        guard let weights = graph.weights.weights else {
+            if graph.kind == .actual { return (graph.executionTime ?? 0) >= PlanStandout.smallTime }
+            return graph.weights == .noNumbers
+        }
         guard weights.basis == .time else { return weights.total >= graph.smallCost }
         let total = max(weights.total, graph.executionTime ?? 0)
         return total >= PlanStandout.smallTime || (graph.planningTime ?? 0) >= PlanStandout.smallTime
     }
 
-    /// By its own share. A plan without shares leaves only the rows to go by.
+    /// By its own share. A plan without shares leaves only the rows to go by,
+    /// and so does a step without a time, as a sort of MariaDB is.
     private static func matters(_ id: Int, in graph: PlanGraph) -> Bool {
-        graph.weights.weights.map { $0.shares[id] >= shareThatMatters } ?? true
+        if graph.weights.weights == nil, let measured = graph.steps[id].measured, measured.time == nil { return true }
+        return graph.shares.map { $0[id] >= shareThatMatters } ?? true
     }
 
     // MARK: Rows that were not expected
@@ -135,14 +142,14 @@ public struct PlanFindings: Sendable, Equatable {
     /// One for each place where the count goes wrong first: the steps above
     /// have the error from there.
     private static func misestimates(in graph: PlanGraph) -> [PlanFinding] {
-        guard let weights = graph.weights.weights else { return [] }
+        guard let shares = graph.shares else { return [] }
         let errors = graph.steps.map { error(of: $0, in: graph) }
         // Shares with everything that ran because of the wrong count.
         var affected = Array(repeating: 0.0, count: graph.steps.count)
         var isOrigin = errors.map { $0 != nil }
-        let below = graph.sharesWithStepsBelow(weights)
+        let below = graph.sharesWithStepsBelow(shares)
         for step in graph.steps.reversed() where errors[step.id] != nil {
-            affected[step.id] += weights.shares[step.id]
+            affected[step.id] += shares[step.id]
             guard let parent = step.parent else { continue }
             if graph.steps[parent].operation == .nestedLoop, step.role == .outer {
                 affected[step.id] += graph.steps.filter { $0.parent == parent && $0.role == .inner }.reduce(0) { $0 + below[$1.id] }
@@ -166,9 +173,9 @@ public struct PlanFindings: Sendable, Equatable {
         }
     }
 
-    private enum Direction { case more, fewer }
+    fileprivate enum Direction { case more, fewer }
 
-    private static func error(of step: PlanStep, in graph: PlanGraph) -> Direction? {
+    fileprivate static func error(of step: PlanStep, in graph: PlanGraph) -> Direction? {
         guard let measured = step.measured, measured.runs > 0, let estimate = step.estimate else { return nil }
         // Rows that are noted in a bitmap are not counted, and a step that
         // writes gives none.
@@ -194,8 +201,11 @@ public struct PlanFindings: Sendable, Equatable {
     private static func rowsKept(by step: PlanStep, in graph: PlanGraph) -> Double? {
         let values = PlanStepValues(step.attributes)
         if let measured = step.measured {
-            guard values["Filter"] != nil || values["Predicate"] != nil else { return filterAbove(step, in: graph)?.rowsPerRun }
-            return measured.runs > 0 ? measured.rows / measured.runs : nil
+            guard measured.runs > 0 else { return nil }
+            let rows = measured.rows / measured.runs
+            // MariaDB counts the rows before the condition.
+            if let part = values.number("r_filtered") { return values["attached_condition"] == nil ? nil : rows * part / 100 }
+            return values["Filter"] != nil || values["Predicate"] != nil ? rows : filterAbove(step, in: graph)?.rowsPerRun
         }
         guard let rows = step.estimate?.rows else { return nil }
         if values["Filter"] != nil || values["Predicate"] != nil { return rows }
@@ -231,7 +241,7 @@ public struct PlanFindings: Sendable, Equatable {
                 }.map(\.name)
             }
             return PlanFinding(
-                observation: .fullRead(found), step: step.id, weight: graph.weights.weights?.shares[step.id] ?? 1
+                observation: .fullRead(found), step: step.id, weight: graph.shares?[step.id] ?? 1
             )
         }
     }
@@ -242,8 +252,11 @@ public struct PlanFindings: Sendable, Equatable {
         let values = PlanStepValues(step.attributes)
         if let measured = step.measured {
             guard measured.runs > 0 else { return nil }
-            guard let removed = values.number("Rows Removed by Filter") else { return nil }
-            return measured.rows / measured.runs + removed
+            let rows = measured.rows / measured.runs
+            if let removed = values.number("Rows Removed by Filter") { return rows + removed }
+            if values["Predicate"] != nil { return values.number("ActualRowsRead").map { $0 / measured.runs } }
+            // MySQL and MariaDB count the rows before the condition.
+            return values["Filter"] == nil ? rows : nil
         }
         if let read = values.number("EstimatedRowsRead") { return read }
         // The rows that MySQL and MariaDB expect are those before the
@@ -274,7 +287,7 @@ public struct PlanFindings: Sendable, Equatable {
     private static func spills(in graph: PlanGraph) -> [PlanFinding] {
         graph.steps.compactMap { step in
             guard matters(step.id, in: graph) || isBuiltFor(step, in: graph), let spill = spill(of: step) else { return nil }
-            return PlanFinding(observation: .spill(spill), step: step.id, weight: graph.weights.weights?.shares[step.id] ?? 1)
+            return PlanFinding(observation: .spill(spill), step: step.id, weight: graph.shares?[step.id] ?? 1)
         }
     }
 
@@ -288,7 +301,17 @@ public struct PlanFindings: Sendable, Equatable {
     private static func spill(of step: PlanStep) -> PlanFinding.Spill? {
         guard step.measured != nil else { return nil }
         let values = PlanStepValues(step.attributes)
+        if let written = writtenToDisk(by: step) {
+            switch step.operation {
+            case .sort: return .sort(kilobytes: written)
+            case .hashJoin: return .hash(parts: nil)
+            case .aggregate: return .grouping(kilobytes: written)
+            default: return nil
+            }
+        }
         switch step.operation {
+        // Each pass merges parts that were written to a file.
+        case .sort where (values.number("r_sort_passes") ?? 0) > 0: return .sort(kilobytes: nil)
         case .sort where values["Sort Space Type"] == "Disk": return .sort(kilobytes: values.number("Sort Space Used"))
         case .hash:
             guard let parts = values.number("Hash Batches"), parts > 1 else { return nil }
@@ -298,6 +321,16 @@ public struct PlanFindings: Sendable, Equatable {
             return .grouping(kilobytes: used)
         default: return nil
         }
+    }
+
+    /// The kilobytes that SQL Server warns of, which it counts in pages of 8
+    /// kB. It gives the same warning with nothing written.
+    private static func writtenToDisk(by step: PlanStep) -> Double? {
+        let warnings = step.attributes.first { $0.name == "Warnings" }?.values ?? []
+        let details = warnings.first { $0.hasPrefix("SortSpillDetails") || $0.hasPrefix("HashSpillDetails") }
+        let word = details?.components(separatedBy: ", ").first { $0.hasPrefix("WritesToTempDb ") }
+        let pages = word.flatMap { Double($0.dropFirst("WritesToTempDb ".count)) } ?? 0
+        return pages > 0 ? pages * 8 : nil
     }
 
     // MARK: Parts that run again and again
@@ -351,6 +384,12 @@ extension PlanStep {
 }
 
 extension PlanGraph {
+    /// The steps that gave at least ten times as many rows as expected, or as
+    /// few, where the rows are enough to matter.
+    public var stepsFarFromExpected: Set<Int> {
+        Set(steps.lazy.filter { PlanFindings.error(of: $0, in: self) != nil }.map(\.id))
+    }
+
     fileprivate func isStep(_ id: Int, within ancestor: Int) -> Bool {
         var step: Int? = id
         while let current = step {
@@ -360,8 +399,18 @@ extension PlanGraph {
         return false
     }
 
-    fileprivate func sharesWithStepsBelow(_ weights: PlanWeights) -> [Double] {
-        var shares = weights.shares
+    /// By step, 0...1. Where the server does not say how the time is divided,
+    /// what each step took beyond the steps right below it.
+    fileprivate var shares: [Double]? {
+        if let weights = weights.weights { return weights.shares }
+        guard kind == .actual, let total = executionTime, total > 0 else { return nil }
+        var own = steps.map { $0.measured?.time ?? 0 }
+        for step in steps { if let parent = step.parent { own[parent] -= step.measured?.time ?? 0 } }
+        return own.map { min(1, max(0, $0 / total)) }
+    }
+
+    fileprivate func sharesWithStepsBelow(_ own: [Double]) -> [Double] {
+        var shares = own
         for step in steps.reversed() {
             if let parent = step.parent { shares[parent] += shares[step.id] }
         }

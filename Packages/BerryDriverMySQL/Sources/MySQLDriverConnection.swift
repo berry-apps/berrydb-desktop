@@ -734,6 +734,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             var stats = try await stream(
                 bounded(statement), owner: statementTurn, clock: clock, started: started, into: writer
             )
+            if lead == "EXPLAIN", statement.uppercased().contains("ANALYZE") { try await requireWholeRun(of: statementTurn) }
             await cancelBox.ended(by: statementTurn)
             let database = Self.reads.contains(lead) || lead == "USE" ? await databaseOfLastStatement() : nil
             if lead != "USE" { stats.database = database }
@@ -752,6 +753,24 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// cancel during the read-only preamble).
     private func requireNotCancelled(_ owner: StatementTurn) throws {
         if isCancelled(owner) { throw DriverError.cancelled }
+    }
+
+    /// MySQL ends an EXPLAIN ANALYZE that is stopped, or that runs into
+    /// `max_execution_time`, with the plan of what ran until then and nothing
+    /// but a warning (verified against 8.4, 9.7 and 26.10), and the plan
+    /// reads as if the statement had ended. Asked in the text protocol, since
+    /// a prepared `SHOW WARNINGS` lists none.
+    private func requireWholeRun(of owner: StatementTurn) async throws {
+        try requireNotCancelled(owner)
+        let interrupted = Int(MySQLProtocol.ErrorCode.QUERY_INTERRUPTED.rawValue)
+        let warnings = try await connection.simpleQuery("SHOW WARNINGS").get()
+        guard let warning = warnings.first(where: { $0.column("Code")?.int == interrupted }) else { return }
+        try requireNotCancelled(owner)
+        var fields = ServerErrorFields()
+        fields.isStop = true
+        throw DriverError.queryFailed(
+            message: warning.column("Message")?.string ?? "Query execution was interrupted", code: Int32(interrupted), fields: fields
+        )
     }
 
     private func isCancelled(_ owner: StatementTurn) -> Bool {

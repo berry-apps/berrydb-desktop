@@ -22,6 +22,12 @@ final class PlanOutline: Sendable {
             self.children = children
         }
 
+        /// What was expected of a step that gave far more rows, or fewer.
+        var farOff: String? {
+            guard numbers?.isFarOff == true, let expected = step.estimate?.rows else { return nil }
+            return L("Expected \(PlanNumberText.count(expected)) rows in each run.")
+        }
+
         /// The row as one sentence for VoiceOver.
         func spokenText(basis: PlanWeights.Basis) -> String {
             var parts = [text.action, text.target, text.native]
@@ -30,6 +36,7 @@ final class PlanOutline: Sendable {
                 parts.append(basis == .time ? L("\(amount) of the time") : L("\(amount) of the estimated cost"))
                 if numbers.isHeaviest { parts.append(L("the heaviest step")) }
             }
+            if let farOff { parts.append(farOff) }
             return parts.filter { !$0.isEmpty }.joined(separator: ", ")
         }
 
@@ -85,12 +92,14 @@ final class PlanOutline: Sendable {
     init(_ graph: PlanGraph, marksHeaviest: Bool = false, findings: PlanFindings = PlanFindings()) {
         self.findings = findings
         let weights = graph.weights.weights
-        basis = weights?.basis ?? (graph.steps.contains { $0.estimate != nil } ? .cost : nil)
+        // MariaDB has times that cannot be shared out.
+        let hasTimes = graph.steps.contains { $0.measured?.time != nil }, hasEstimates = graph.steps.contains { $0.estimate != nil }
+        basis = weights?.basis ?? (hasTimes ? .time : hasEstimates ? .cost : nil)
         hasShares = weights != nil && graph.steps.count > 1
         isMeasured = graph.kind == .actual
         totalCost = weights.flatMap { $0.basis == .cost ? $0.total : nil }
         attributes = graph.attributes
-        let steps = graph.steps, repeats = graph.repeats
+        let steps = graph.steps, repeats = graph.repeats, farOff = graph.stepsFarFromExpected
         var names: [String: Set<String>] = [:]
         for object in steps.compactMap(\.object) where object.kind == .table {
             names[object.name.lowercased(), default: []].insert(object.planName.lowercased())
@@ -104,6 +113,7 @@ final class PlanOutline: Sendable {
             let isReadTwice = step.object.map { (names[$0.name.lowercased()]?.count ?? 0) > 1 } ?? false
             let below: [Item] = children[step.id].reversed()
             var numbers = basis.map { PlanStepNumbers(step, basis: $0) }
+            numbers?.isFarOff = farOff.contains(step.id)
             if hasShares, let weights {
                 numbers?.share = weights.shares[step.id]
                 numbers?.isApproximate = weights.isApproximate[step.id]

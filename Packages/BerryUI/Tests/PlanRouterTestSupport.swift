@@ -8,6 +8,8 @@ import Foundation
 /// A PostgreSQL session on `main` whose plans are made on `side`, without a
 /// driver in the process-wide registry.
 struct SplitPlans {
+    static let driverType: @Sendable (DriverID) -> (any DatabaseDriver.Type)? = { _ in SidePlanDriver.self }
+
     let session: Session
     let router: PlanRouter
 

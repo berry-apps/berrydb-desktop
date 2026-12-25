@@ -1,0 +1,380 @@
+# MariaDB 11.8.10
+== scan-filter: SELECT * FROM orders WHERE product_id = 7
+{
+  "query_optimization": {
+    "r_total_time_ms": 0.069914864
+  },
+  "query_block": {
+    "select_id": 1,
+    "cost": 16.7666772,
+    "r_loops": 1,
+    "r_total_time_ms": 14.05648594,
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "orders",
+          "access_type": "ALL",
+          "loops": 1,
+          "r_loops": 1,
+          "rows": 99608,
+          "r_rows": 100000,
+          "cost": 16.7666772,
+          "r_table_time_ms": 12.31823757,
+          "r_other_time_ms": 1.731930512,
+          "r_engine_stats": {
+            "pages_accessed": 608
+          },
+          "filtered": 100,
+          "r_total_filtered": 0.2,
+          "attached_condition": "orders.product_id = 7",
+          "r_filtered": 0.2
+        }
+      }
+    ]
+  }
+}
+== join-lookups: SELECT c.name, o.total FROM customers c JOIN orders o ON o.customer_id = c.id
+{
+  "query_optimization": {
+    "r_total_time_ms": 0.063680684
+  },
+  "query_block": {
+    "select_id": 1,
+    "cost": 101.8998276,
+    "r_loops": 1,
+    "r_total_time_ms": 46.8118299,
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "c",
+          "access_type": "ALL",
+          "possible_keys": ["PRIMARY"],
+          "loops": 1,
+          "r_loops": 1,
+          "rows": 2000,
+          "r_rows": 2000,
+          "cost": 0.3436932,
+          "r_table_time_ms": 0.193050379,
+          "r_other_time_ms": 0.128909453,
+          "r_engine_stats": {
+            "pages_accessed": 9
+          },
+          "filtered": 100,
+          "r_total_filtered": 100,
+          "r_filtered": 100
+        }
+      },
+      {
+        "table": {
+          "table_name": "o",
+          "access_type": "ref",
+          "possible_keys": ["orders_customer_id"],
+          "key": "orders_customer_id",
+          "key_length": "5",
+          "used_key_parts": ["customer_id"],
+          "ref": ["berry_plans.c.id"],
+          "loops": 2000,
+          "r_loops": 2000,
+          "rows": 50,
+          "r_rows": 50,
+          "cost": 101.5561344,
+          "r_table_time_ms": 44.07669849,
+          "r_other_time_ms": 2.40827628,
+          "r_engine_stats": {
+            "pages_accessed": 204134
+          },
+          "filtered": 100,
+          "r_total_filtered": 100,
+          "r_filtered": 100
+        }
+      }
+    ]
+  }
+}
+== sort: SELECT * FROM orders ORDER BY note
+{
+  "query_optimization": {
+    "r_total_time_ms": 0.039162366
+  },
+  "query_block": {
+    "select_id": 1,
+    "cost": 83.74201538,
+    "r_loops": 1,
+    "r_total_time_ms": 84.97990648,
+    "nested_loop": [
+      {
+        "read_sorted_file": {
+          "r_rows": 100000,
+          "filesort": {
+            "sort_key": "orders.note",
+            "r_loops": 1,
+            "r_total_time_ms": 34.65538813,
+            "r_used_priority_queue": false,
+            "r_output_rows": 100000,
+            "r_sort_passes": 1,
+            "r_buffer_size": "2047KiB",
+            "r_sort_mode": "packed_sort_key,rowid",
+            "table": {
+              "table_name": "orders",
+              "access_type": "ALL",
+              "loops": 1,
+              "r_loops": 1,
+              "rows": 99608,
+              "r_rows": 100000,
+              "cost": 16.7666772,
+              "r_table_time_ms": 47.76892296,
+              "r_other_time_ms": 37.14864172,
+              "r_engine_stats": {
+                "pages_accessed": 201820
+              },
+              "filtered": 100,
+              "r_total_filtered": 100,
+              "r_filtered": 100
+            }
+          }
+        }
+      }
+    ]
+  }
+}
+== index-only: SELECT customer_id FROM orders
+{
+  "query_optimization": {
+    "r_total_time_ms": 0.041128852
+  },
+  "query_block": {
+    "select_id": 1,
+    "cost": 14.679191,
+    "r_loops": 1,
+    "r_total_time_ms": 7.58682968,
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "orders",
+          "access_type": "index",
+          "key": "orders_customer_id",
+          "key_length": "5",
+          "used_key_parts": ["customer_id"],
+          "loops": 1,
+          "r_loops": 1,
+          "rows": 99608,
+          "r_rows": 100000,
+          "cost": 14.679191,
+          "r_table_time_ms": 5.516035922,
+          "r_other_time_ms": 2.066065823,
+          "r_engine_stats": {
+            "pages_accessed": 118
+          },
+          "filtered": 100,
+          "r_total_filtered": 100,
+          "r_filtered": 100,
+          "using_index": true
+        }
+      }
+    ]
+  }
+}
+== sort-limit: SELECT * FROM orders ORDER BY note LIMIT 10
+{
+  "query_optimization": {
+    "r_total_time_ms": 0.058701708
+  },
+  "query_block": {
+    "select_id": 1,
+    "cost": 16.7666772,
+    "r_loops": 1,
+    "r_total_time_ms": 52.29861956,
+    "nested_loop": [
+      {
+        "read_sorted_file": {
+          "r_rows": 10,
+          "filesort": {
+            "sort_key": "orders.note",
+            "r_loops": 1,
+            "r_total_time_ms": 52.25983376,
+            "r_limit": 10,
+            "r_used_priority_queue": true,
+            "r_output_rows": 11,
+            "r_sort_mode": "sort_key,rowid",
+            "table": {
+              "table_name": "orders",
+              "access_type": "ALL",
+              "loops": 1,
+              "r_loops": 1,
+              "rows": 99608,
+              "r_rows": 100000,
+              "cost": 16.7666772,
+              "r_table_time_ms": 9.140312019,
+              "r_other_time_ms": 43.13818244,
+              "r_engine_stats": {
+                "pages_accessed": 628
+              },
+              "filtered": 100,
+              "r_total_filtered": 100,
+              "r_filtered": 100
+            }
+          }
+        }
+      }
+    ]
+  }
+}
+== update: UPDATE orders SET status = 'done' WHERE product_id = 7
+{
+  "query_optimization": {
+    "r_total_time_ms": 0.03736324
+  },
+  "query_block": {
+    "select_id": 1,
+    "r_total_time_ms": 18.22673395,
+    "table": {
+      "update": 1,
+      "table_name": "orders",
+      "access_type": "index",
+      "key": "PRIMARY",
+      "key_length": "",
+      "used_key_parts": ["id"],
+      "rows": 99608,
+      "r_rows": 100000,
+      "r_total_filtered": 0.2,
+      "r_table_time_ms": 16.67630594,
+      "r_other_time_ms": 1.545700075,
+      "r_engine_stats": {
+        "pages_accessed": 608
+      },
+      "attached_condition": "orders.product_id = 7",
+      "r_filtered": 0.2
+    }
+  }
+}
+== delete: DELETE FROM orders WHERE product_id = 7
+{
+  "query_optimization": {
+    "r_total_time_ms": 0.033137386
+  },
+  "query_block": {
+    "select_id": 1,
+    "r_total_time_ms": 16.67890002,
+    "table": {
+      "delete": 1,
+      "table_name": "orders",
+      "access_type": "ALL",
+      "rows": 99608,
+      "r_rows": 100000,
+      "r_total_filtered": 0.2,
+      "r_table_time_ms": 15.04939416,
+      "r_other_time_ms": 1.623606405,
+      "r_engine_stats": {
+        "pages_accessed": 1610,
+        "pages_updated": 603
+      },
+      "attached_condition": "orders.product_id = 7",
+      "r_filtered": 0.2
+    }
+  }
+}
+== insert: INSERT INTO small_table VALUES (41, 'x')
+{
+  "query_optimization": {
+    "r_total_time_ms": 0.035815155
+  },
+  "query_block": {
+    "select_id": 1,
+    "table": {
+      "table_name": "small_table"
+    }
+  }
+}
+== key-lookup: SELECT * FROM orders WHERE id = 7
+{
+  "query_optimization": {
+    "r_total_time_ms": 0.067781017
+  },
+  "query_block": {
+    "select_id": 1,
+    "r_loops": 1,
+    "r_total_time_ms": 0.00297065,
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "orders",
+          "access_type": "const",
+          "possible_keys": ["PRIMARY"],
+          "key": "PRIMARY",
+          "key_length": "4",
+          "used_key_parts": ["id"],
+          "ref": ["const"],
+          "r_loops": 0,
+          "rows": 1,
+          "r_rows": null,
+          "r_engine_stats": {
+            "pages_accessed": 2
+          },
+          "filtered": 100,
+          "r_total_filtered": null,
+          "r_filtered": null
+        }
+      }
+    ]
+  }
+}
+== skew: SELECT c.name,o.total FROM customers c JOIN orders o ON o.customer_id=c.id WHERE c.city='Oakmont' AND c.name LIKE 'customer 1%' AND o.status='late'
+{
+  "query_optimization": {
+    "r_total_time_ms": 0.09970504
+  },
+  "query_block": {
+    "select_id": 1,
+    "cost": 101.8998276,
+    "r_loops": 1,
+    "r_total_time_ms": 8.426435651,
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "c",
+          "access_type": "ALL",
+          "possible_keys": ["PRIMARY"],
+          "loops": 1,
+          "r_loops": 1,
+          "rows": 2000,
+          "r_rows": 2000,
+          "cost": 0.3436932,
+          "r_table_time_ms": 0.192422777,
+          "r_other_time_ms": 0.454132816,
+          "r_engine_stats": {
+            "pages_accessed": 9
+          },
+          "filtered": 100,
+          "r_total_filtered": 13.85,
+          "attached_condition": "c.city = 'Oakmont' and c.`name` like 'customer 1%'",
+          "r_filtered": 13.85
+        }
+      },
+      {
+        "table": {
+          "table_name": "o",
+          "access_type": "ref",
+          "possible_keys": ["orders_customer_id"],
+          "key": "orders_customer_id",
+          "key_length": "5",
+          "used_key_parts": ["customer_id"],
+          "ref": ["berry_plans.c.id"],
+          "loops": 2000,
+          "r_loops": 277,
+          "rows": 50,
+          "r_rows": 50,
+          "cost": 101.5561344,
+          "r_table_time_ms": 7.455116938,
+          "r_other_time_ms": 0.318738142,
+          "r_engine_stats": {
+            "pages_accessed": 28267
+          },
+          "filtered": 100,
+          "r_total_filtered": 0,
+          "attached_condition": "o.`status` = 'late'",
+          "r_filtered": 0
+        }
+      }
+    ]
+  }
+}

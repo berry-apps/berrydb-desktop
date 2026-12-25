@@ -14,6 +14,9 @@ struct PlanResultView: View {
     /// Shows the rows as the server sent them instead of the steps.
     let showsOriginal: Bool
     let onStop: () -> Void
+    /// Asks for the time limit and measures again; nil where there is nothing
+    /// to measure again.
+    let onChangeLimit: (() -> Void)?
     /// What the user chose; nil leaves it to the width.
     @State private var showsDetails: Bool?
     @State private var selected: PlanOutline.Item?
@@ -21,7 +24,8 @@ struct PlanResultView: View {
 
     init(
         plan: PlanResult, buffer: ResultBuffer, failurePlace: ErrorExcerpt? = nil, goToFailure: (() -> Void)? = nil,
-        failureNotes: [String] = [], failedQuery: FailedQuery? = nil, showsOriginal: Bool, showsDetails: Bool? = nil, onStop: @escaping () -> Void = {}
+        failureNotes: [String] = [], failedQuery: FailedQuery? = nil, showsOriginal: Bool, showsDetails: Bool? = nil,
+        onStop: @escaping () -> Void = {}, onChangeLimit: (() -> Void)? = nil
     ) {
         self.plan = plan
         self.buffer = buffer
@@ -31,12 +35,13 @@ struct PlanResultView: View {
         self.failedQuery = failedQuery
         self.showsOriginal = showsOriginal
         self.onStop = onStop
+        self.onChangeLimit = onChangeLimit
         _showsDetails = State(initialValue: showsDetails)
     }
 
     var body: some View {
         switch buffer.state {
-        case .running: PlanWaitingView(since: plan.requestedAt, onStop: onStop)
+        case .running: PlanWaitingView(since: plan.requestedAt, work: plan.work, onStop: onStop)
         case .cancelled: stopped
         case .failed(let message):
             QueryErrorView(
@@ -45,7 +50,8 @@ struct PlanResultView: View {
             )
         case .complete:
             switch plan.reading {
-            case nil: PlanWaitingView(since: plan.requestedAt, onStop: onStop)
+            case nil: PlanWaitingView(since: plan.requestedAt, work: plan.work, onStop: onStop)
+            case .notMeasured(let notice): MeasurementNoticeView(notice: notice, onChangeLimit: onChangeLimit)
             case .plan(let summary, let outline):
                 GeometryReader { geometry in
                     // The table comes first; with less room its words are cut.
@@ -218,6 +224,7 @@ private struct PlanHeaderPadding: ViewModifier {
 /// flash a message first.
 private struct PlanWaitingView: View {
     let since: Date
+    let work: PlanResult.Work
     let onStop: () -> Void
 
     var body: some View {
@@ -226,15 +233,23 @@ private struct PlanWaitingView: View {
             if seconds >= 1 {
                 VStack(spacing: BerryTheme.Space.md) {
                     ProgressView().controlSize(.small)
-                    Text(L("Waiting for the plan… \(Self.text(seconds))"))
+                    Text(verbatim: text(Self.text(seconds)))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
-                    Button(L("Stop"), action: onStop)
+                    Button(L("Stop"), action: onStop).disabled(work == .undoing)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func text(_ time: String) -> String {
+        switch work {
+        case .planning: L("Waiting for the plan… \(time)")
+        case .measuring: L("Running and measuring… \(time)")
+        case .undoing: L("Stopping and rolling back… \(time)")
+        }
     }
 
     private static func text(_ seconds: Int) -> String {
@@ -256,6 +271,7 @@ extension PlanResult {
 /// A document of the server as it came, to read, search and copy.
 struct PlanDocumentView: NSViewRepresentable {
     let text: String
+    var label = L("Original")
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSTextView.scrollableTextView()
@@ -266,7 +282,7 @@ struct PlanDocumentView: NSViewRepresentable {
         view.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         view.textContainerInset = NSSize(width: 8, height: 8)
         view.layoutManager?.allowsNonContiguousLayout = true
-        view.setAccessibilityLabel(L("Original"))
+        view.setAccessibilityLabel(label)
         return scrollView
     }
 
