@@ -93,6 +93,10 @@ struct DiagramPictures {
             )
             try await write("too-large", [large]) { $0.scale = 3 }
 
+            let losses = TextLoss.Kind.allCases.map { TextLoss(kind: $0, subjects: ["orders", "customers"]) }
+            let lossy = DiagramFileContent(picture: contents[0].picture, texts: [.mermaid: WrittenDiagram(text: "", losses: losses)])
+            try await write("every-loss", [lossy]) { $0.format = .mermaid }
+
             // The files, to be looked at beside the tab.
             guard let folder = ViewSnapshot.folder else { return }
             for format in contents[0].formats where format != .sql {
