@@ -2191,7 +2191,7 @@
 "The last ones were free again when the list was read at %@." = "Khi danh sách được đọc lúc %@, các phiên bị chặn gần nhất đã hết bị chặn.";
 "Sessions that wait for a lock appear here, below the one they wait for." = "Phiên đang chờ khóa hiện ở đây, bên dưới phiên mà phiên đó chờ.";
 "Explain Error" = "Giải thích lỗi";
-"Suggest a Fix" = "Đề xuất cách sửa";
+"Suggest a Fix" = "Đề xuất sửa";
 "What Is Sent" = "Nội dung được gửi";
 "This statement is too long to send." = "Câu lệnh này quá dài để gửi.";
 "The assistant is still answering." = "Trợ lý đang trả lời.";
