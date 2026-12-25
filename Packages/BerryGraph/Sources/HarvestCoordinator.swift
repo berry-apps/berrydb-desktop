@@ -538,7 +538,6 @@ struct HarvestPass: Sendable {
         var isChanged = false
         do {
             let onlyMissing = result.isSameVersion && reason < .userAction
-            let history = result.checkedAt.map { BerryStore.RulesHistory(now: $0, isChange: Self.isChange) }
             let scope = PassScope(selectedSchemas: try store.schemaGraphState(profileID: profileID)?.selectedSchemas)
             let objects = try store.schemaObjectsByRules(profileID: profileID)
                 .filter { !(onlyMissing && $0.hasRules) }.map(\.object)
@@ -547,8 +546,10 @@ struct HarvestPass: Sendable {
                 let chunk = objects[start..<min(start + chunkSize, objects.count)]
                 let rules = try await rules(of: chunk, from: reader)
                 try Task.checkCancellation()
+                let history = result.checkedAt.map { BerryStore.RulesHistory(now: $0, readAt: now(), isChange: Self.isChange) }
                 if try store.applySchemaRules(profileID: profileID, rules: rules, scope: scope, history: history) { isChanged = true }
             }
+            try store.updateSchemaGraphState(profileID: profileID) { $0.rulesCheckedAt = result.checkedAt }
         } catch {}
         store.checkpoint()
         return isChanged
@@ -844,7 +845,7 @@ struct HarvestPass: Sendable {
         try store.finishSchemaChange(
             id: changeID, added: listing.added, changed: progress.changed, removed: listing.removed,
             relationsAdded: listing.relationsAdded + progress.relationsAdded,
-            relationsRemoved: listing.relationsRemoved + progress.relationsRemoved
+            relationsRemoved: listing.relationsRemoved + progress.relationsRemoved, finishedAt: now()
         )
     }
 

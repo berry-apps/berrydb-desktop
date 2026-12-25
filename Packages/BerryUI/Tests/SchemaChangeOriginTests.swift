@@ -1,0 +1,469 @@
+import BerryDriverKit
+import BerryDriverSQLite
+import BerryDriverTestKit
+import BerryGraph
+import Foundation
+import GRDB
+import SwiftUI
+import Testing
+
+@testable import BerryCore
+@testable import BerryStore
+@testable import BerryUI
+
+@Suite("Origin of a schema change")
+struct SchemaChangeOriginTests {
+    private static let start = Date(timeIntervalSince1970: 1_797_000_000)
+
+    private func history(
+        _ driver: DriverID, database: String? = "shop", complete: Bool = true, names: [String: Int]? = ["orders": 1],
+        _ statements: [(sql: String, database: String?, state: QueryHistoryEntry.TransactionState?)]
+    ) -> SchemaChangeOrigins {
+        SchemaChangeOrigins(
+            after: Self.start, until: Self.start.addingTimeInterval(600), isComplete: complete,
+            statements: statements.enumerated().map { index, statement in
+                SchemaChangeOrigins.Statement(QueryHistoryEntry(
+                    profileID: nil, sql: statement.sql, startedAt: Self.start.addingTimeInterval(Double(index + 1)), durationMS: 1,
+                    status: "success", databaseName: statement.database, transactionState: statement.state
+                ), driver: driver)
+            },
+            place: .init(driver: driver, database: driver == .mysql ? nil : database, namesakes: names)
+        )
+    }
+
+    /// The origin of one row of `public.orders`, in short.
+    private func origin(
+        _ row: SchemaChangeRow, schema: String? = "public", in origins: SchemaChangeOrigins
+    ) -> String {
+        let group = SchemaChangeGroup(id: SchemaObjectKey(database: schema, name: "orders", kind: "table"), change: .changed, rows: [row])
+        return text(origins.parts(of: group).first?.origin)
+    }
+
+    private func text(_ origin: SchemaChangeOrigin?) -> String {
+        switch origin {
+        case .made(let statement): "made \(Int(statement.at.timeIntervalSince(Self.start)))"
+        case .possibly(let statements): "possibly " + statements.map { "\(Int($0.at.timeIntervalSince(Self.start)))" }.joined(separator: ",")
+        case .notFound(let isUnsettled): isUnsettled ? "not found, unsettled" : "not found"
+        case .unknown: "unknown"
+        case nil: "none"
+        }
+    }
+
+    private let noteAdded = SchemaChangeRow(kind: .added, subject: .column("note"))
+
+    @Test func theStatementThatNamesTheTableAndTheColumnMadeIt() {
+        let add = "ALTER TABLE public.orders ADD COLUMN note text"
+        #expect(origin(noteAdded, in: history(.postgres, [("SELECT 1", "shop", .saved), (add, "shop", .saved)])) == "made 2")
+        // Written without the schema, the one table of the name is meant.
+        let short = "ALTER TABLE orders ADD note text"
+        #expect(origin(noteAdded, in: history(.postgres, [(short, "shop", .saved)])) == "made 1")
+        #expect(origin(noteAdded, in: history(.postgres, names: ["orders": 2], [(short, "shop", .saved)])) == "possibly 1")
+        #expect(origin(noteAdded, in: history(.postgres, names: nil, [(short, "shop", .saved)])) == "possibly 1")
+    }
+
+    /// Nothing is linked by its time alone, or by the name of the table alone.
+    @Test func anUnrelatedStatementIsNotNamed() {
+        let others = [
+            "ALTER TABLE public.orders ADD COLUMN other text", "CREATE INDEX i ON public.orders (id)", "ALTER TABLE public.orders DROP COLUMN note",
+            "ALTER TABLE archive.orders ADD COLUMN note text", "ALTER TABLE public.bills ADD COLUMN note text",
+            "INSERT INTO public.orders VALUES (1)", "CREATE OR REPLACE VIEW public.v AS SELECT note FROM public.orders",
+        ]
+        #expect(origin(noteAdded, in: history(.postgres, others.map { ($0, "shop", .saved) })) == "not found")
+        let elsewhere = "ALTER TABLE public.orders ADD COLUMN note text"
+        #expect(origin(noteAdded, in: history(.postgres, [(elsewhere, "shop_test", .saved)])) == "not found")
+    }
+
+    @Test func whatIsNotCertainIsOnlyPossible() {
+        let add = "ALTER TABLE public.orders ADD COLUMN note text"
+        #expect(origin(noteAdded, in: history(.postgres, [(add, nil, .saved)])) == "possibly 1")
+        #expect(origin(noteAdded, in: history(.postgres, [(add, "shop", .saved), (add, "shop", .saved)])) == "possibly 1,2")
+        let maybe = "ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS note text"
+        #expect(origin(noteAdded, in: history(.postgres, [(maybe, "shop", .saved)])) == "possibly 1")
+        // It was added here and dropped here, so it is there by another hand.
+        let drop = "ALTER TABLE public.orders DROP COLUMN note"
+        #expect(origin(noteAdded, in: history(.postgres, [(add, "shop", .saved), (drop, "shop", .saved)])) == "possibly 1")
+    }
+
+    @Test func aStatementThatWasNotSavedIsNeverNamed() {
+        let add = "ALTER TABLE public.orders ADD COLUMN note text"
+        for state in [QueryHistoryEntry.TransactionState.open, nil] {
+            #expect(origin(noteAdded, in: history(.postgres, [(add, "shop", state)])) == "not found, unsettled")
+        }
+        #expect(origin(noteAdded, in: history(.postgres, complete: false, [])) == "unknown")
+        #expect(origin(noteAdded, in: history(.postgres, complete: false, [(add, "shop", .saved)])) == "made 1")
+    }
+
+    @Test func namesAreComparedAsTheEngineDoes() {
+        func added(_ driver: DriverID, _ sql: String, ranIn database: String?, schema: String?) -> String {
+            origin(noteAdded, schema: schema, in: history(driver, [(sql, database, .saved)]))
+        }
+        // The database is part of the name on MySQL.
+        #expect(added(.mysql, "ALTER TABLE orders ADD note text", ranIn: "shop", schema: "shop") == "made 1")
+        #expect(added(.mysql, "ALTER TABLE orders ADD note text", ranIn: "other", schema: "shop") == "not found")
+        #expect(added(.mysql, "ALTER TABLE shop.orders ADD note text", ranIn: "other", schema: "shop") == "made 1")
+        #expect(added(.mysql, "ALTER TABLE Orders ADD NOTE text", ranIn: "shop", schema: "shop") == "possibly 1")
+        #expect(added(.sqlserver, "ALTER TABLE dbo.orders ADD note text", ranIn: "shop", schema: "dbo") == "made 1")
+        #expect(added(.sqlserver, "ALTER TABLE other.dbo.orders ADD note text", ranIn: "shop", schema: "dbo") == "not found")
+        #expect(added(.sqlserver, "ALTER TABLE shop.dbo.orders ADD note text", ranIn: "other", schema: "dbo") == "made 1")
+        #expect(added(.sqlite, "ALTER TABLE ORDERS ADD Note text", ranIn: nil, schema: nil) == "made 1")
+        #expect(added(.sqlite, "ALTER TABLE attached.orders ADD note text", ranIn: nil, schema: nil) == "not found")
+        #expect(added(.postgres, "ALTER TABLE \"Orders\" ADD note text", ranIn: "shop", schema: "public") == "not found")
+    }
+
+    @Test func anAlteredColumnIsLinkedByWhatItSets() {
+        func changed(_ names: [SchemaChangeRow.Attribute.Name]) -> SchemaChangeRow {
+            SchemaChangeRow(
+                kind: .changed, subject: .column("note"),
+                attributes: names.map { .init(name: $0, before: .none, after: .none) }
+            )
+        }
+        let sql = "ALTER TABLE public.orders ALTER note TYPE varchar"
+        #expect(origin(changed([.type]), in: history(.postgres, [(sql, "shop", .saved)])) == "made 1")
+        #expect(origin(changed([.nullable]), in: history(.postgres, [(sql, "shop", .saved)])) == "not found")
+        #expect(origin(changed([.type, .nullable]), in: history(.postgres, [(sql, "shop", .saved)])) == "possibly 1")
+    }
+
+    @Test func changedRulesAreLinkedByTheirNameOrTheirColumns() {
+        func row(_ kind: SchemaChangeKind, _ subject: SchemaChangeRow.Subject, _ attributes: [String] = []) -> SchemaChangeRow {
+            SchemaChangeRow(
+                kind: kind, subject: subject, attributes: attributes.map { .init(name: .rule($0), before: .none, after: .none) }
+            )
+        }
+        func found(_ row: SchemaChangeRow, _ sql: String) -> String { origin(row, in: history(.postgres, [(sql, "shop", .saved)])) }
+        let check = "ALTER TABLE public.orders ADD CONSTRAINT positive CHECK (total > 0)"
+        #expect(found(row(.added, .constraint(.check, "positive")), check) == "made 1")
+        #expect(found(row(.changed, .constraint(.check, "positive"), ["definition"]), check) == "made 1")
+        #expect(found(row(.added, .constraint(.check, "other")), check) == "not found")
+        #expect(found(row(.added, .constraint(.check, "positive")), "ALTER TABLE public.orders ADD CHECK (total > 0)") == "possibly 1")
+        #expect(found(row(.removed, .constraint(.check, "positive")), "ALTER TABLE public.orders DROP CONSTRAINT positive") == "made 1")
+        #expect(found(row(.changed, .constraint(.check, "positive"), ["validated"]), "ALTER TABLE public.orders VALIDATE CONSTRAINT positive") == "made 1")
+        #expect(found(row(.changed, .constraint(.check, "positive"), ["definition"]), "ALTER TABLE public.orders VALIDATE CONSTRAINT positive") == "not found")
+
+        let key = SchemaChangeRow.Subject.foreignKey("(shop_id, buyer_id) → public.buyers (shop_id, id)")
+        let again = "ALTER TABLE public.orders DROP CONSTRAINT k, ADD CONSTRAINT k FOREIGN KEY (shop_id, buyer_id) REFERENCES public.buyers ON DELETE CASCADE"
+        #expect(found(row(.changed, key, ["on_delete"]), again) == "made 1")
+        #expect(found(row(.added, key), "ALTER TABLE public.orders ADD FOREIGN KEY (buyer_id) REFERENCES public.people") == "not found")
+
+        let collation = SchemaChangeRow(
+            kind: .changed, subject: .column("note"), attributes: [.init(name: .rule("collation"), before: .none, after: .text("C"))]
+        )
+        #expect(origin(collation, in: history(.postgres, [("ALTER TABLE public.orders ALTER note TYPE text COLLATE \"C\"", "shop", .saved)])) == "possibly 1")
+        #expect(origin(collation, in: history(.postgres, [("ALTER TABLE public.orders ALTER note SET NOT NULL", "shop", .saved)])) == "not found")
+        #expect(found(row(.changed, .viewQuery), "CREATE OR REPLACE VIEW public.orders AS SELECT 1") == "made 1")
+    }
+
+    @Test func oneStatementIsLinkedFromEachObject() {
+        let origins = history(.mysql, [("RENAME TABLE a TO b, orders TO bills", "shop", .saved), ("DROP TABLE x, y", "shop", .saved)])
+        func whole(_ name: String, _ change: SchemaChangeKind) -> [String] {
+            origins.parts(of: SchemaChangeGroup(id: SchemaObjectKey(database: "shop", name: name, kind: "table"), change: change))
+                .map { text($0.origin) }
+        }
+        #expect(whole("a", .removed) == ["made 1"] && whole("b", .added) == ["made 1"] && whole("bills", .added) == ["made 1"])
+        #expect(whole("x", .removed) == ["made 2"] && whole("y", .removed) == ["made 2"])
+        #expect(whole("x", .added) == ["not found"])
+    }
+
+    /// Rows of one table with different origins are told apart.
+    @Test func partsOfATableCanHaveDifferentOrigins() {
+        let origins = history(.postgres, [("ALTER TABLE public.orders ADD note text, DROP COLUMN old", "shop", .saved)])
+        let rows = [
+            noteAdded, SchemaChangeRow(kind: .removed, subject: .column("old")), SchemaChangeRow(kind: .added, subject: .index("i")),
+        ]
+        let key = SchemaObjectKey(database: "public", name: "orders", kind: "table")
+        let parts = origins.parts(of: SchemaChangeGroup(id: key, change: .changed, rows: rows))
+        #expect(parts.map { text($0.origin) } == ["made 1", "not found"])
+        #expect(parts.map { $0.rows?.count } == [2, 1])
+    }
+}
+
+@MainActor
+@Suite("Schema changes and the query history", .serialized)
+struct SchemaChangeHistoryTests {
+    private func run(_ sql: String, on session: Session, _ store: BerryStore) async throws {
+        // Every view model a suite creates replaces the sink.
+        QueryService.historySink = StoreHistorySink(store: store)
+        for try await _ in QueryService.execute(sql, on: session, autoLimit: nil) {}
+    }
+
+    /// The origin of each part of all recorded changes, by its name.
+    private func origins(in vm: WorkspaceViewModel) async throws -> [String: SchemaChangeOrigin] {
+        let marks = try await vm.timelineSnapshots()
+        var found: [String: SchemaChangeOrigin] = [:]
+        for (place, mark) in marks.enumerated() where mark.id != SchemaHistoryModel.firstRecord(in: marks) {
+            guard let id = mark.id,
+                  case let .known(origins)? = await vm.schemaChangeOrigins(of: mark, after: marks.dropFirst(place + 1).first) else { continue }
+            var groups = SchemaChangeGroups()
+            groups.append(try await vm.timelineEntries(of: id, from: nil).entries)
+            for group in groups.groups {
+                for part in origins.parts(of: group) {
+                    for row in part.rows ?? group.rows {
+                        if let name = SchemaChangeText.name(of: row) { found["\(group.id.name).\(name)"] = part.origin }
+                    }
+                    if group.rows.isEmpty { found[group.id.name] = part.origin }
+                }
+            }
+        }
+        return found
+    }
+
+    /// Nil when another suite took the sink meanwhile, so that a statement
+    /// is missing from the store.
+    private func workspaceWithChanges() async throws -> (vm: WorkspaceViewModel, session: Session, store: BerryStore)? {
+        DriverRegistry.register(SQLiteDriver.self)
+        let folder = FileManager.default.temporaryDirectory
+        let path = folder.appendingPathComponent("berry-origins-\(UUID().uuidString).sqlite").path
+        FileManager.default.createFile(atPath: path, contents: nil)
+        let vm = try WorkspaceViewModel(storePath: folder.appendingPathComponent("berry-origins-store-\(UUID().uuidString).sqlite").path)
+        let profile = ConnectionProfile(driverID: "sqlite", name: "origins", filePath: path)
+        await vm.connect(profile: profile)
+        let session = try #require(vm.session, "connect failed: \(vm.errorMessage ?? "no error message")")
+        let store = try #require(vm.store)
+        for sql in ["CREATE TABLE first (id INTEGER PRIMARY KEY)", "CREATE TABLE second (id INTEGER PRIMARY KEY)"] {
+            try await run(sql, on: session, store)
+        }
+        await vm.harvestGraphNow()
+
+        try await run("ALTER TABLE first ADD COLUMN typed TEXT", on: session, store)
+        let design = TableDesign(detail: try await session.introspector.tableDetail(TableRef(database: nil, name: "second")))
+        var edited = design
+        edited.columns.append(ColumnDesign(name: "designed", type: "TEXT"))
+        QueryService.historySink = StoreHistorySink(store: store)
+        try await TableAlteration(original: design, edited: edited, driver: .sqlite).apply(on: session)
+        try await run("BEGIN", on: session, store)
+        try await run("ALTER TABLE first ADD COLUMN undone TEXT", on: session, store)
+        try await run("ROLLBACK", on: session, store)
+        await #expect(throws: (any Error).self) {
+            try await run("ALTER TABLE first ADD COLUMN elsewhere TEXT PRIMARY KEY", on: session, store)
+        }
+        // By another client, as far as the history knows.
+        for sql in ["ALTER TABLE first ADD COLUMN elsewhere TEXT", "ALTER TABLE first ADD COLUMN undone TEXT"] {
+            for try await _ in session.connection.execute(sql) {}
+        }
+        await vm.harvestGraphNow()
+
+        let entries = try store.history(for: .profile(profile.id))
+        let states = entries.filter { $0.sql.contains("ADD COLUMN") && $0.status == "success" }.map(\.transactionState)
+        guard states == [.undone, .saved, .saved] else {
+            vm.disconnect()
+            return nil
+        }
+        return (vm, session, store)
+    }
+
+    @Test func aChangeIsLinkedToTheStatementOfTheEditorAndOfTheDesigner() async throws {
+        for _ in 0..<10 {
+            guard let (vm, _, store) = try await workspaceWithChanges() else { continue }
+            defer { vm.disconnect() }
+            let found = try await origins(in: vm)
+            guard case .made(let typed)? = found["first.typed"], case .made(let designed)? = found["second.designed"] else {
+                Issue.record("\(found)")
+                return
+            }
+            #expect(typed.sql == "ALTER TABLE first ADD COLUMN typed TEXT")
+            #expect(designed.sql.contains("designed"))
+            #expect(found["first.elsewhere"] == .notFound(isUnsettled: false))
+            #expect(found["first.undone"] == .notFound(isUnsettled: false))
+
+            // And back from the statement.
+            let entries = try store.history(for: .profile(try #require(vm.activeProfileID)))
+            let entry = try #require(entries.first { $0.id == typed.id })
+            #expect(await vm.openSchemaChange(madeBy: entry))
+            #expect(vm.timelineStart != nil)
+            let undone = try #require(entries.first { $0.transactionState == .undone && $0.sql.contains("undone") })
+            #expect(await vm.openSchemaChange(madeBy: undone) == false)
+            vm.openHistory(at: typed.id)
+            #expect(vm.historyFocus == typed.id && vm.historyEntries.contains { $0.id == typed.id })
+
+            // Cleared, the changes stay and nothing of a statement does.
+            let changes = try await vm.timelineSnapshots().count
+            vm.clearHistory()
+            #expect(try await vm.timelineSnapshots().count == changes)
+            #expect(Set(try await origins(in: vm).values.map { $0 == .unknown }) == [true])
+            return
+        }
+        Issue.record("the history sink kept being replaced")
+    }
+
+    @Test func aConnectionThatLogsNothingSaysSo() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let folder = FileManager.default.temporaryDirectory
+        let path = folder.appendingPathComponent("berry-origins-\(UUID().uuidString).sqlite").path
+        FileManager.default.createFile(atPath: path, contents: nil)
+        let vm = try WorkspaceViewModel(storePath: folder.appendingPathComponent("berry-origins-store-\(UUID().uuidString).sqlite").path)
+        var profile = ConnectionProfile(driverID: "sqlite", name: "silent", filePath: path)
+        profile.historyEnabled = false
+        await vm.connect(profile: profile)
+        let session = try #require(vm.session)
+        for try await _ in session.connection.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)") {}
+        await vm.harvestGraphNow()
+        let mark = try #require(try await vm.timelineSnapshots().first)
+        #expect(await vm.schemaChangeOrigins(of: mark, after: nil) == .notLogged)
+        #expect(!vm.linksSchemaChanges)
+        #expect(session.recordHistory == false)
+        // What was read meanwhile is not taken for a change nobody made here
+        // once logging is on.
+        let state = try #require(vm.store).schemaGraphState(profileID: profile.id)
+        #expect(state?.historyFrom != nil)
+        vm.disconnect()
+    }
+}
+
+@Suite("Store of statement origins")
+struct StatementOriginStoreTests {
+    private let store: BerryStore
+    private let profileID = UUID()
+    private let start = Date(timeIntervalSince1970: 1_797_000_000)
+
+    init() throws { store = try BerryStore(path: ":memory:") }
+
+    private func record(
+        _ sql: String, at offset: TimeInterval, ms: Int = 1, status: String = "success",
+        session: UUID? = nil, _ state: QueryHistoryEntry.TransactionState? = .saved
+    ) throws {
+        try store.record(QueryHistoryEntry(
+            profileID: profileID, sql: sql, startedAt: start.addingTimeInterval(offset), durationMS: ms, status: status,
+            sessionID: session, transactionState: state
+        ))
+    }
+
+    @Test func onlyStatementsOfThePeriodThatWereNotUndoneAreGiven() throws {
+        try record("early", at: -10)
+        try record("long", at: -10, ms: 20_000)
+        try record("inside", at: 5)
+        try record("failed", at: 6, status: "failed")
+        try record("undone", at: 7, .undone)
+        try record("late", at: 100)
+        let found = try store.statements(profileID: profileID, from: start, through: start.addingTimeInterval(50))
+        #expect(found.entries.map(\.sql) == ["long", "inside"])
+        #expect(found.isComplete)
+        #expect(try !store.statements(profileID: profileID, from: nil, through: start).isComplete)
+    }
+
+    /// The reading of rules can have failed while the rest was read, so a
+    /// change of them can be older than the last check.
+    @Test func aChangeOfRulesReachesBackToTheLastReadingOfRules() throws {
+        let day = { (offset: Double) in start.addingTimeInterval(offset) }
+        let object = SchemaListedObject(database: "shop", name: "orders", kind: "table", fingerprint: "f")
+        _ = try store.applySchemaListing(profileID: profileID, objects: [object], relations: [], now: start)
+        func read(_ rules: String, at now: Date) throws {
+            _ = try store.applySchemaRules(
+                profileID: profileID, rules: [SchemaRulesRecord(database: "shop", name: "orders", kind: "table", rules: rules)], scope: nil,
+                history: .init(now: now, readAt: now.addingTimeInterval(5)) { $0 != $1 }
+            )
+        }
+        try read("a", at: start)
+        try store.updateSchemaGraphState(profileID: profileID) { ($0.lastCheckedAt, $0.rulesCheckedAt) = (day(100), day(50)) }
+        try store.updateSchemaGraphState(profileID: profileID) { $0.lastCheckedAt = day(200) }
+        try read("b", at: day(200))
+        let mark = try #require(try store.schemaChangeMarks(profileID: profileID).first)
+        #expect(mark.previousCheckAt == day(50) && mark.finishedAt == day(205) && mark.rulesChanged == 1)
+    }
+
+    @Test func theEndOfATransactionReachesItsStatementsOnly() throws {
+        let (one, other) = (UUID(), UUID())
+        try record("a", at: 1, session: one, .open)
+        try record("b", at: 2, session: other, .open)
+        try record("c", at: 3, session: one, .saved)
+        try store.endTransaction(sessionID: one, isSaved: false)
+        let entries = try store.history(for: .profile(profileID)).reversed()
+        #expect(entries.map(\.transactionState) == [.undone, .open, .saved])
+        try store.endTransaction(sessionID: other, isSaved: true)
+        #expect(try store.history(for: .profile(profileID)).reversed().map(\.transactionState) == [.undone, .saved, .saved])
+    }
+
+    @Test func clearingTheHistoryLeavesAGap() throws {
+        try store.updateSchemaGraphState(profileID: profileID) { $0.lastCheckedAt = Date() }
+        #expect(try store.schemaGraphState(profileID: profileID)?.historyFrom == nil)
+        try store.clearHistory()
+        #expect(try !store.statements(profileID: profileID, from: start, through: Date()).isComplete)
+        #expect(try store.statements(profileID: profileID, from: Date().addingTimeInterval(1), through: Date()).isComplete)
+    }
+
+    @Test func aPageCanBeReadAroundAnEntry() throws {
+        for index in 0..<40 { try record("s\(index)", at: Double(index)) }
+        let entry = try #require(try store.history(for: .profile(profileID)).first { $0.sql == "s20" })
+        let page = try #require(try store.history(around: entry.id, newer: 3, limit: 6))
+        #expect(page.map(\.sql) == ["s23", "s22", "s21", "s20", "s19", "s18"])
+        #expect(try store.history(around: UUID()) == nil)
+    }
+
+    /// An entry of release 1.2.2 says neither where it ran nor whether it was
+    /// saved, so no change before the update is called not found.
+    @Test func changesOfAnEarlierVersionHaveNoKnownOrigin() throws {
+        var configuration = Configuration()
+        configuration.prepareDatabase { db in try SQLiteVecExtension.install(into: db) }
+        let queue = try DatabaseQueue(configuration: configuration)
+        try BerryStore.migrator.migrate(queue, upTo: "v38-file-bookmarks")
+        try queue.write { db in
+            try db.execute(sql: "INSERT INTO schema_graph_state (profileID, objectCount, detailedCount, revision) VALUES (?, 1, 1, 1)", arguments: [profileID])
+            try db.execute(sql: """
+                INSERT INTO schema_change (profileID, at, added, changed, removed, relationsAdded, relationsRemoved) VALUES (?, ?, 1, 0, 0, 0, 0)
+                """, arguments: [profileID, start])
+        }
+        try BerryStore.migrator.migrate(queue)
+        let (state, change) = try queue.read { db in
+            (try SchemaGraphStateRecord.fetchOne(db), try SchemaChangeRecord.fetchOne(db))
+        }
+        #expect(state?.historyFrom.map { $0 > start } == true)
+        #expect(change?.at == start && change?.previousCheckAt == nil && change?.finishedAt == nil)
+    }
+}
+
+@MainActor
+@Suite("Schema change origin pictures", .enabled(if: ViewSnapshot.folder != nil), .serialized)
+struct SchemaChangeOriginPictures {
+    @Test func everyOrigin() async throws {
+        let start = Date(timeIntervalSince1970: 1_797_000_000)
+        func entry(_ sql: String, _ offset: Double) -> QueryHistoryEntry {
+            QueryHistoryEntry(
+                profileID: nil, sql: sql, startedAt: start.addingTimeInterval(offset), durationMS: 4, status: "success",
+                databaseName: "shop", transactionState: .saved
+            )
+        }
+        let entries = [
+            entry("ALTER TABLE public.orders ADD COLUMN note text, DROP COLUMN old_total", 60),
+            entry("ALTER TABLE public.customers ADD COLUMN IF NOT EXISTS vat_id text", 90),
+            entry("ALTER TABLE public.customers ADD COLUMN IF NOT EXISTS vat_id varchar(20) DEFAULT 'unknown'", 120),
+        ]
+        func reading(isComplete: Bool) -> SchemaChangeOrigins.Reading {
+            .known(SchemaChangeOrigins(
+                after: start, until: start.addingTimeInterval(600), isComplete: isComplete,
+                statements: entries.map { .init($0, driver: .postgres) }, place: .init(driver: .postgres, database: "shop", namesakes: nil)
+            ))
+        }
+        func column(_ name: String) -> SchemaDefinition.Column {
+            SchemaDefinition.Column(name: name, type: "text", nullable: true, defaultValue: nil, primaryKey: false)
+        }
+        func changed(_ table: String, from old: [String], to new: [String]) -> GraphReader.ChangeEntry {
+            GraphReader.ChangeEntry(
+                at: start, kind: .changed, database: "public", name: table, objectKind: "table",
+                diff: SchemaDefinition.diff(
+                    from: SchemaDefinition(columns: old.map(column), indexes: []), to: SchemaDefinition(columns: new.map(column), indexes: [])
+                ), relation: nil
+            )
+        }
+        let changes = [
+            changed("orders", from: ["id", "old_total"], to: ["id", "note", "discount"]), changed("customers", from: ["id"], to: ["id", "vat_id"]),
+        ]
+        let marks = [
+            SchemaChangeRecord(id: 2, profileID: UUID(), at: start.addingTimeInterval(600), added: 0, changed: 2, removed: 0, relationsAdded: 0, relationsRemoved: 0),
+            SchemaChangeRecord(id: 1, profileID: UUID(), at: start, added: 9, changed: 0, removed: 0, relationsAdded: 0, relationsRemoved: 0),
+        ]
+        let states: [(String, SchemaChangeOrigins.Reading, CGFloat)] = [
+            ("origins", reading(isComplete: true), 900), ("origins-narrow", reading(isComplete: true), 560),
+            ("origins-unknown", reading(isComplete: false), 900), ("origins-not-logged", .notLogged, 900),
+        ]
+        for (name, reading, width) in states {
+            try await ViewSnapshot.write(name, size: CGSize(width: width, height: 820), settle: .milliseconds(400), TimeMachineView(
+                schema: .checked, marks: { _ in marks }, entries: { _, _, _ in (changes, nil) }, reveal: { _ in {} },
+                origins: { _, _ in reading }, onClose: {}
+            ))
+        }
+        for (name, width) in [("history-at-entry", 800.0), ("history-at-entry-narrow", 460.0)] {
+            try await ViewSnapshot.write(name, size: CGSize(width: width, height: 360), HistoryView(
+                entries: entries.reversed(), hasMore: false, onSearch: { _ in }, onLoadMore: {}, onInsert: { _ in }, onClear: {},
+                focus: entries[1].id, onShowChange: { _ in true }, onClose: {}
+            ))
+        }
+    }
+}

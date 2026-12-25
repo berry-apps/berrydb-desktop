@@ -17,6 +17,17 @@ public struct QueryHistoryEntry: Identifiable, Codable, Sendable {
     /// The database the statement ran in. Nil when it was not known, on an
     /// engine without databases, and in an entry of an earlier version.
     public var databaseName: String?
+    /// The session it ran in.
+    public var sessionID: UUID?
+    /// Whether what the statement did was saved. Nil when that was not
+    /// recorded, as in an entry of an earlier version.
+    public var transactionState: TransactionState?
+
+    public enum TransactionState: String, Codable, Sendable {
+        case saved, undone
+        /// Its transaction had not ended when it was last heard of.
+        case open
+    }
 
     public init(
         id: UUID = UUID(),
@@ -27,7 +38,9 @@ public struct QueryHistoryEntry: Identifiable, Codable, Sendable {
         status: String,
         rowCount: Int? = nil,
         errorMessage: String? = nil,
-        databaseName: String? = nil
+        databaseName: String? = nil,
+        sessionID: UUID? = nil,
+        transactionState: TransactionState? = nil
     ) {
         self.id = id
         self.profileID = profileID
@@ -38,6 +51,8 @@ public struct QueryHistoryEntry: Identifiable, Codable, Sendable {
         self.rowCount = rowCount
         self.errorMessage = errorMessage
         self.databaseName = databaseName
+        self.sessionID = sessionID
+        self.transactionState = transactionState
     }
 }
 

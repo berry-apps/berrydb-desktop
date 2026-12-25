@@ -27,7 +27,7 @@ struct SchemaRulesHistoryTests {
         try store.applySchemaRules(
             profileID: profile, rules: rules.sorted { $0.key < $1.key }.map {
                 SchemaRulesRecord(database: "shop", name: $0.key, kind: "table", rules: $0.value)
-            }, scope: nil, history: .init(now: now) { $0.lowercased() != $1.lowercased() }
+            }, scope: nil, history: .init(now: now, readAt: now) { $0.lowercased() != $1.lowercased() }
         )
     }
 

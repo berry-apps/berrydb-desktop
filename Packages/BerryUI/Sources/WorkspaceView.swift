@@ -2718,6 +2718,9 @@ public struct WorkspaceView: View {
                 onLoadMore: { viewModel.loadMoreHistory() },
                 onInsert: { sql in viewModel.openQueryFromHistory(sql) },
                 onClear: { viewModel.clearHistory() },
+                focus: viewModel.historyFocus,
+                onShowNewest: { viewModel.showNewestHistory() },
+                onShowChange: viewModel.linksSchemaChanges ? { await viewModel.openSchemaChange(madeBy: $0) } : nil,
                 onClose: close
             )
         case .savedQueries:
@@ -2843,6 +2846,9 @@ public struct WorkspaceView: View {
                 entries: { try await viewModel.timelineEntries(of: $0, only: $1, from: $2) },
                 reveal: { changed in viewModel.listedObject(changed).map { object in { viewModel.select(object) } } },
                 recorded: { try await viewModel.recordedObjects() },
+                origins: { await viewModel.schemaChangeOrigins(of: $0, after: $1) },
+                historyClears: viewModel.historyClears,
+                showStatement: { viewModel.openHistory(at: $0) },
                 onClose: close
             )
             .task { await viewModel.reloadSchemaStatus() }

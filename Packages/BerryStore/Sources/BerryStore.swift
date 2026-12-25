@@ -1229,6 +1229,27 @@ public final class BerryStore: Sendable {
                 t.add(column: "isDatabaseKnown", .boolean)
             }
         }
+        migrator.registerMigration("v63-schema-change-origins") { db in
+            try db.alter(table: "query_history") { t in
+                t.add(column: "sessionID", .blob)
+                t.add(column: "transactionState", .text)
+            }
+            // Holds only the statements of transactions that have not ended.
+            try db.execute(sql: """
+                CREATE INDEX query_history_open ON query_history (sessionID) WHERE transactionState = 'open'
+                """)
+            try db.alter(table: "schema_change") { t in
+                t.add(column: "previousCheckAt", .datetime)
+                t.add(column: "finishedAt", .datetime)
+            }
+            try db.alter(table: "schema_graph_state") { t in
+                t.add(column: "historyFrom", .datetime)
+                t.add(column: "rulesCheckedAt", .datetime)
+            }
+            // An entry of an earlier version does not say whether it was
+            // saved, or where it ran.
+            try db.execute(sql: "UPDATE schema_graph_state SET historyFrom = ?", arguments: [Date()])
+        }
         migrator.registerMigration("v62-schema-rules-history") { db in
             // The rules of one object before and after a change, whole and
             // compressed. An object whose rules were read for the first time
@@ -2056,8 +2077,73 @@ public final class BerryStore: Sendable {
     }
 
     public func clearHistory() throws {
-        _ = try write { db in
+        try write { db in
             try QueryHistoryEntry.deleteAll(db)
+            try db.execute(sql: "UPDATE schema_graph_state SET historyFrom = ?", arguments: [Date()])
+        }
+    }
+
+    /// Records that statements of the profile ran up to now that are not in
+    /// its history.
+    public func noteHistoryGap(profileID: UUID) throws {
+        try write { db in
+            try db.execute(
+                sql: "UPDATE schema_graph_state SET historyFrom = ? WHERE profileID = ?", arguments: [Date(), profileID]
+            )
+        }
+    }
+
+    /// Records how the open transaction of a session ended for the
+    /// statements that ran in it.
+    public func endTransaction(sessionID: UUID, isSaved: Bool) throws {
+        try write { db in
+            try db.execute(sql: """
+                UPDATE query_history INDEXED BY query_history_open SET transactionState = ?
+                WHERE sessionID = ? AND transactionState = 'open'
+                """, arguments: [isSaved ? "saved" : "undone", sessionID])
+        }
+    }
+
+    /// The statements that succeeded and had not ended before `start` nor
+    /// began after `end`, oldest first, without those that were undone.
+    /// `isComplete` says whether the history holds all that was logged since
+    /// `start`: it is cleared by the user, and it keeps a limited number.
+    public func statements(
+        profileID: UUID, from start: Date?, through end: Date
+    ) throws -> (entries: [QueryHistoryEntry], isComplete: Bool) {
+        try read { db in
+            let entries = try QueryHistoryEntry.fetchAll(db, sql: """
+                SELECT * FROM query_history
+                WHERE profileID = ? AND startedAt <= ? AND status = 'success' AND transactionState IS NOT 'undone'
+                ORDER BY startedAt, id
+                """, arguments: [profileID, end])
+            let kept = try Row.fetchOne(
+                db, sql: "SELECT COUNT(*) AS count, MIN(startedAt) AS oldest FROM query_history WHERE profileID = ?",
+                arguments: [profileID]
+            )
+            let isFull = (kept?["count"] ?? 0) >= Self.historyCapPerProfile
+            let from = try Date.fetchOne(
+                db, sql: "SELECT historyFrom FROM schema_graph_state WHERE profileID = ?", arguments: [profileID]
+            )
+            guard let start else { return (entries, false) }
+            let limits = [from, isFull ? kept?["oldest"] : nil].compactMap { $0 }
+            return (
+                entries.filter { $0.startedAt.addingTimeInterval(Double($0.durationMS) / 1000) >= start },
+                limits.allSatisfy { $0 <= start }
+            )
+        }
+    }
+
+    /// A page of the history, newest first, that holds the entry `id` with
+    /// up to `newer` entries after it. Nil once the entry is gone.
+    public func history(around id: UUID, newer: Int = 10, limit: Int = 200) throws -> [QueryHistoryEntry]? {
+        try read { db in
+            guard let entry = try QueryHistoryEntry.fetchOne(db, key: id) else { return nil }
+            let ofProfile = QueryHistoryEntry.filter(Column("profileID") == entry.profileID)
+            let last = try ofProfile.filter(Column("startedAt") > entry.startedAt)
+                .order(Column("startedAt")).limit(newer).fetchAll(db).last ?? entry
+            return try ofProfile.filter(Column("startedAt") <= last.startedAt)
+                .order(Column("startedAt").desc, Column("id").desc).limit(limit).fetchAll(db)
         }
     }
 

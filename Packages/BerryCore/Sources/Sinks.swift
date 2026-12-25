@@ -17,7 +17,16 @@ public struct ExecutedStatement: Sendable {
         case unconfirmed
     }
 
+    /// What became of the transaction a statement ran in. A statement that
+    /// was no part of one is saved once it succeeds.
+    public enum Transaction: String, Sendable {
+        case saved, open, undone
+    }
+
     public let profileID: UUID?
+    /// The session it ran in, by which `QueryHistorySink.transactionEnded`
+    /// finds it again.
+    public let sessionID: UUID?
     public let sql: String
     /// Nil when it is not known or there is none.
     public let database: String?
@@ -26,10 +35,14 @@ public struct ExecutedStatement: Sendable {
     public let status: Status
     public let rowCount: Int?
     public let errorMessage: String?
+    /// As it was when the statement had ended. Nil for one that did not run
+    /// to its end on the session's own connection.
+    public let transaction: Transaction?
 
     public init(
         profileID: UUID?, sql: String, startedAt: Date, duration: Duration,
-        status: Status, rowCount: Int?, errorMessage: String?, database: String? = nil
+        status: Status, rowCount: Int?, errorMessage: String?, database: String? = nil,
+        sessionID: UUID? = nil, transaction: Transaction? = nil
     ) {
         self.profileID = profileID
         self.sql = sql
@@ -39,6 +52,8 @@ public struct ExecutedStatement: Sendable {
         self.status = status
         self.rowCount = rowCount
         self.errorMessage = errorMessage
+        self.sessionID = sessionID
+        self.transaction = transaction
     }
 }
 
@@ -47,6 +62,14 @@ public struct ExecutedStatement: Sendable {
 /// the adapter lives in the UI/wiring layer.
 public protocol QueryHistorySink: Sendable {
     func record(_ statement: ExecutedStatement)
+    /// The transaction left open by statements of the session was saved, or
+    /// something in it was undone. What a ROLLBACK TO undid is not told
+    /// apart, so all of it counts as undone then.
+    func transactionEnded(sessionID: UUID, isSaved: Bool)
+}
+
+extension QueryHistorySink {
+    public func transactionEnded(sessionID _: UUID, isSaved _: Bool) {}
 }
 
 /// Digital Twin seed: receives the object

@@ -2220,6 +2220,9 @@ public final class WorkspaceViewModel {
               let harvestCoordinator else { return }
         schemaReads[session.id, default: 0] += 1
         let outcome = await harvestCoordinator.request(reason, for: profileID)
+        // What this reading found can have been done by statements that were
+        // not logged.
+        if !session.recordHistory { try? store?.noteHistoryGap(profileID: profileID) }
         await reloadSchemaStatus()
         schemaReads[session.id] = schemaReads[session.id].flatMap { $0 > 1 ? $0 - 1 : nil }
         // The session or the window may have closed while the pass ran; its
@@ -2895,6 +2898,60 @@ public final class WorkspaceViewModel {
             )
             return (page.entries, page.nextSince)
         }.value
+    }
+
+    /// Whether statements of the open connection can be linked to changes of
+    /// its schema: both have to be recorded.
+    var linksSchemaChanges: Bool { intelligenceEntitled && session?.profileID != nil && session?.recordHistory == true }
+
+    /// The statements that can have made the change `mark`, of which
+    /// `earlier` is the one recorded before.
+    func schemaChangeOrigins(
+        of mark: SchemaChangeRecord, after earlier: SchemaChangeRecord?
+    ) async -> SchemaChangeOrigins.Reading? {
+        guard let session, let profileID = activeProfileID, let store else { return nil }
+        guard session.recordHistory else { return .notLogged }
+        let driver = session.config.driver
+        let database = [.postgres, .sqlserver].contains(driver) ? session.openedIn.name : nil
+        let after = mark.previousCheckAt ?? earlier?.at
+        return try? await Task.detached(priority: .userInitiated) { () -> SchemaChangeOrigins.Reading in
+            let found = try store.statements(profileID: profileID, from: after, through: mark.finishedAt ?? mark.at)
+            var namesakes: [String: Int]?
+            if try store.schemaGraphState(profileID: profileID)?.selectedSchemas == nil {
+                let names = try store.recordedSchemaObjects(profileID: profileID).map { $0.name.lowercased() }
+                namesakes = Dictionary(names.map { ($0, 1) }, uniquingKeysWith: +)
+            }
+            return .known(SchemaChangeOrigins(
+                after: after, until: mark.at, isComplete: found.isComplete,
+                statements: found.entries.map { SchemaChangeOrigins.Statement($0, driver: driver) }.filter { !$0.changes.isEmpty },
+                place: SchemaChangeOrigins.Place(driver: driver, database: database, namesakes: namesakes)
+            ))
+        }.value
+    }
+
+    /// Opens the schema history at the change that names `entry` as its
+    /// origin, or as a possible one. False when there is none.
+    func openSchemaChange(madeBy entry: QueryHistoryEntry) async -> Bool {
+        guard let marks = try? await timelineSnapshots() else { return false }
+        let end = entry.startedAt.addingTimeInterval(Double(entry.durationMS) / 1000)
+        for (place, mark) in marks.enumerated().reversed() where (mark.finishedAt ?? mark.at) >= entry.startedAt {
+            let earlier = marks.dropFirst(place + 1).first
+            if let after = mark.previousCheckAt ?? earlier?.at, after > end { continue }
+            guard let id = mark.id, id != SchemaHistoryModel.firstRecord(in: marks),
+                  case let .known(origins)? = await schemaChangeOrigins(of: mark, after: earlier) else { continue }
+            var groups = SchemaChangeGroups()
+            var cursor: String?
+            repeat {
+                guard let page = try? await timelineEntries(of: id, from: cursor) else { return false }
+                groups.append(page.entries)
+                cursor = page.next
+            } while cursor != nil
+            if groups.groups.contains(where: { origins.names(entry.id, in: $0) }) {
+                openSchemaHistory(at: id)
+                return true
+            }
+        }
+        return false
     }
 
     /// The object of the sidebar that a schema change is about, or nil when
@@ -4759,10 +4816,33 @@ public final class WorkspaceViewModel {
     public private(set) var isLoadingHistory = false
     public private(set) var historySearch = ""
     private let historyPageSize = 100
+    /// The entry the history was opened at.
+    private(set) var historyFocus: UUID?
+    /// How often the history was cleared, for what is worked out from it.
+    private(set) var historyClears = 0
+
+    /// Opens the history at one entry, with those that ran around it.
+    func openHistory(at id: UUID) {
+        historyFocus = id
+        refreshHistory(search: "")
+        openTool(.history)
+    }
+
+    func showNewestHistory() {
+        historyFocus = nil
+        refreshHistory(search: "")
+    }
 
     /// (Re)load the first page for the current/updated search term.
     public func refreshHistory(search: String) {
         historySearch = search
+        if let historyFocus, search.isEmpty,
+           let page = try? store?.history(around: historyFocus, limit: historyPageSize) {
+            historyEntries = page
+            hasMoreHistory = page.count >= historyPageSize
+            return
+        }
+        historyFocus = nil
         let page = fetchHistoryPage(before: nil)
         historyEntries = page
         hasMoreHistory = page.count >= historyPageSize
@@ -4792,6 +4872,8 @@ public final class WorkspaceViewModel {
         try? store?.clearHistory()
         historyEntries = []
         hasMoreHistory = false
+        historyFocus = nil
+        historyClears += 1
     }
 
     /// The slowest recent successful queries (`get_slow_queries` tool

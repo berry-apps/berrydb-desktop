@@ -532,10 +532,15 @@ public struct SchemaChangeRecord: Codable, FetchableRecord, MutablePersistableRe
     /// Tables and views whose rules changed, whether or not the definition of
     /// the object did.
     public var rulesChanged: Int
+    /// The start of the last whole reading before the one at `at`, and the
+    /// end of that one. Nil in a change that an earlier version recorded.
+    public var previousCheckAt: Date?
+    public var finishedAt: Date?
 
     public init(
         id: Int64? = nil, profileID: UUID, at: Date,
-        added: Int, changed: Int, removed: Int, relationsAdded: Int, relationsRemoved: Int, rulesChanged: Int = 0
+        added: Int, changed: Int, removed: Int, relationsAdded: Int, relationsRemoved: Int, rulesChanged: Int = 0,
+        previousCheckAt: Date? = nil, finishedAt: Date? = nil
     ) {
         self.id = id
         self.profileID = profileID
@@ -546,6 +551,8 @@ public struct SchemaChangeRecord: Codable, FetchableRecord, MutablePersistableRe
         self.relationsAdded = relationsAdded
         self.relationsRemoved = relationsRemoved
         self.rulesChanged = rulesChanged
+        self.previousCheckAt = previousCheckAt
+        self.finishedAt = finishedAt
     }
 
     public mutating func didInsert(_ inserted: InsertionSuccess) {
@@ -578,6 +585,11 @@ public struct SchemaGraphStateRecord: Codable, FetchableRecord, PersistableRecor
     /// When rules were read for the first time: no change of them before it
     /// is recorded.
     public var rulesFrom: Date?
+    /// The start of the last reading of rules that came to its end.
+    public var rulesCheckedAt: Date?
+    /// Since when the query history of the profile lacks nothing that was
+    /// logged; nil when nothing was ever missing.
+    public var historyFrom: Date?
 
     public init(profileID: UUID) {
         self.profileID = profileID

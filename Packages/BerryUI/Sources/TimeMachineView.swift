@@ -20,6 +20,9 @@ struct TimeMachineView: View {
     let reveal: (SchemaObjectKey) -> (() -> Void)?
     /// The tables and views to choose from.
     let recorded: SchemaHistoryModel.ReadRecorded
+    /// Moves when the query history is cleared.
+    let historyClears: Int
+    let showStatement: (UUID) -> Void
     let onClose: () -> Void
 
     @State private var model: SchemaHistoryModel
@@ -31,6 +34,8 @@ struct TimeMachineView: View {
         entries: @escaping SchemaHistoryModel.ReadEntries,
         reveal: @escaping (SchemaObjectKey) -> (() -> Void)?,
         recorded: @escaping SchemaHistoryModel.ReadRecorded = { [] },
+        origins: @escaping SchemaHistoryModel.ReadOrigins = { _, _ in nil }, historyClears: Int = 0,
+        showStatement: @escaping (UUID) -> Void = { _ in },
         onClose: @escaping () -> Void
     ) {
         self.schema = schema
@@ -38,9 +43,12 @@ struct TimeMachineView: View {
         _object = object
         self.reveal = reveal
         self.recorded = recorded
+        self.historyClears = historyClears
+        self.showStatement = showStatement
         self.onClose = onClose
         _model = State(initialValue: SchemaHistoryModel(
-            startID: start?.changeID, object: object.wrappedValue, marks: marks, entries: entries, recorded: recorded
+            startID: start?.changeID, object: object.wrappedValue, marks: marks, entries: entries, recorded: recorded,
+            origins: origins
         ))
     }
 
@@ -62,6 +70,7 @@ struct TimeMachineView: View {
         }
         .task(id: schema.status.revision) { await model.loadMarks() }
         .onChange(of: start) { _, start in model.open(at: start?.changeID) }
+        .onChange(of: historyClears) { Task { await model.loadOrigins() } }
         .onChange(of: object) { _, object in model.show(only: object) }
     }
 
@@ -208,8 +217,11 @@ struct TimeMachineView: View {
                         note(SchemaChangeText.summary(of: mark, isFirstRecord: true))
                         note(L("Nothing earlier to compare against."))
                     }
+                    if detail.origins == .notLogged {
+                        note(L("Query logging is off for this connection, so it cannot be said which statement made a change."))
+                    }
                     ForEach(detail.groups.groups) { group in
-                        changeGroup(group)
+                        changeGroup(group, origins: isSample(mark, among: marks) ? nil : detail.origins)
                     }
                     if detail.isLoading {
                         HStack(spacing: BerryTheme.Space.sm) {
@@ -256,7 +268,7 @@ struct TimeMachineView: View {
         }
     }
 
-    private func changeGroup(_ group: SchemaChangeGroup) -> some View {
+    private func changeGroup(_ group: SchemaChangeGroup, origins: SchemaChangeOrigins.Reading?) -> some View {
         let open = reveal(group.id)
         return VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
             HStack(alignment: .firstTextBaseline) {
@@ -288,6 +300,12 @@ struct TimeMachineView: View {
             }
             ForEach(group.rows) { row in
                 changeRow(row)
+            }
+            if case let .known(origins)? = origins {
+                ForEach(Array(origins.parts(of: group).enumerated()), id: \.offset) { _, part in
+                    Divider()
+                    SchemaChangeOriginView(part: part, after: origins.after, until: origins.until, show: showStatement)
+                }
             }
         }
         .bentoCard()

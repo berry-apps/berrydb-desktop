@@ -34,12 +34,14 @@ extension BerryStore {
     /// `now`, or under one of its own.
     public struct RulesHistory: Sendable {
         let now: Date
+        let readAt: Date
         let isChange: @Sendable (_ before: String, _ after: String) -> Bool
 
-        /// `isChange` tells which of two different texts are a change of the
+        /// `readAt` is when the rules had been read. `isChange` tells which of two different texts are a change of the
         /// schema, since the store does not know their shape.
-        public init(now: Date, isChange: @escaping @Sendable (_ before: String, _ after: String) -> Bool) {
+        public init(now: Date, readAt: Date, isChange: @escaping @Sendable (_ before: String, _ after: String) -> Bool) {
             self.now = now
+            self.readAt = readAt
             self.isChange = isChange
         }
     }
@@ -97,9 +99,14 @@ extension BerryStore {
                 )
             }
             if let history, let changeID {
-                try db.execute(
-                    sql: "UPDATE schema_change SET rulesChanged = rulesChanged + ? WHERE id = ?", arguments: [recorded, changeID]
-                )
+                // A reading of rules that failed leaves them older than the
+                // rest, so they can have changed before the last check.
+                try db.execute(sql: """
+                    UPDATE schema_change SET rulesChanged = rulesChanged + ?1, finishedAt = ?2,
+                        previousCheckAt = (SELECT MIN(COALESCE(rulesCheckedAt, rulesFrom), COALESCE(previousCheckAt, rulesCheckedAt, rulesFrom))
+                                           FROM schema_graph_state WHERE profileID = ?3)
+                    WHERE id = ?4
+                    """, arguments: [recorded, history.readAt, profileID, changeID])
                 // Without a recorded change the revision stays: the graphs
                 // kept by it hold no rules.
                 try Self.upsertState(db, profileID: profileID) {

@@ -314,14 +314,15 @@ extension BerryStore {
     /// them; the row is inserted with zero counts because a pass learns what
     /// changed only as it goes.
     public func finishSchemaChange(
-        id: Int64, added: Int, changed: Int, removed: Int, relationsAdded: Int, relationsRemoved: Int
+        id: Int64, added: Int, changed: Int, removed: Int, relationsAdded: Int, relationsRemoved: Int,
+        finishedAt: Date? = nil
     ) throws {
         try write { db in
             try db.execute(sql: """
                 UPDATE schema_change
-                SET added = ?, changed = ?, removed = ?, relationsAdded = ?, relationsRemoved = ?
+                SET added = ?, changed = ?, removed = ?, relationsAdded = ?, relationsRemoved = ?, finishedAt = ?
                 WHERE id = ?
-                """, arguments: [added, changed, removed, relationsAdded, relationsRemoved, id])
+                """, arguments: [added, changed, removed, relationsAdded, relationsRemoved, finishedAt, id])
         }
     }
 
@@ -885,7 +886,7 @@ extension BerryStore {
         let source = "AND srcDatabase = ?2 AND srcName = ?3 AND ?4 = 'table'"
         return """
             SELECT * FROM (
-                SELECT c.id, c.profileID, c.at,
+                SELECT c.id, c.profileID, c.at, c.previousCheckAt, c.finishedAt,
                     (SELECT COUNT(*) FROM \(introduced) AND previousID IS NULL) AS added,
                     (SELECT COUNT(*) FROM \(introduced) AND previousID IS NOT NULL) AS changed,
                     (SELECT COUNT(*) FROM schema_object INDEXED BY schema_object_dropped_change
@@ -1281,7 +1282,10 @@ struct SchemaChangeStamp {
     mutating func resolve(_ db: Database) throws -> Int64 {
         if let id { return id }
         var record = SchemaChangeRecord(
-            profileID: profileID, at: now, added: 0, changed: 0, removed: 0, relationsAdded: 0, relationsRemoved: 0
+            profileID: profileID, at: now, added: 0, changed: 0, removed: 0, relationsAdded: 0, relationsRemoved: 0,
+            previousCheckAt: try Date.fetchOne(
+                db, sql: "SELECT lastCheckedAt FROM schema_graph_state WHERE profileID = ?", arguments: [profileID]
+            )
         )
         try record.insert(db)
         let inserted = db.lastInsertedRowID
