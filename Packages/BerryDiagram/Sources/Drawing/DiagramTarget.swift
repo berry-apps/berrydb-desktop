@@ -32,8 +32,8 @@ extension DiagramScene {
     /// The card at a point, the keys whose mark is there, or the lines that
     /// are nearest to it and at most five points of the screen away.
     public func target(at point: CGPoint, zoom: CGFloat) -> DiagramTarget? {
-        if let note = note(at: point) { return .note(note) }
-        if let card = card(at: point) { return .table(card.id) }
+        if let note = self.note(at: point) { return .note(note) }
+        if let card = self.card(at: point) { return .table(card.id) }
         if let keys = openEnd(at: point, zoom: zoom) { return .keys(keys) }
         let reach = 5 / zoom
         var nearest = (distance: reach, keys: [String]())
@@ -48,7 +48,7 @@ extension DiagramScene {
     /// The same, but over a column that is in a key the keys and not the
     /// card, where the names of the columns are drawn.
     public func detailedTarget(at point: CGPoint, zoom: CGFloat) -> DiagramTarget? {
-        if DiagramCloseness(zoom: zoom) != .names, note(at: point) == nil, let card = card(at: point),
+        if DiagramCloseness(zoom: zoom) != .names, note(at: point) == nil, let card = self.card(at: point),
            let row = card.rows.firstIndex(where: { abs($0.name.middle - point.y) <= CGFloat(CardShape.rowHeight) / 2 }) {
             let keys = links.filter { $0.value.rows[card.id]?.contains(row) == true }.keys.sorted()
             if !keys.isEmpty { return .keys(keys) }
@@ -81,7 +81,7 @@ extension DiagramScene {
     /// The table whose line about its other columns is at the point and can
     /// be read.
     public func columnsToggle(at point: CGPoint, zoom: CGFloat) -> DiagramNodeID? {
-        guard DiagramCloseness(zoom: zoom) == .everything, let card = card(at: point), card.columnsToggle != nil,
+        guard DiagramCloseness(zoom: zoom) == .everything, let card = self.card(at: point), card.columnsToggle != nil,
               let footnote = card.footnote, point.y >= footnote.middle - CGFloat(CardShape.rowHeight) / 2 else { return nil }
         return card.id
     }

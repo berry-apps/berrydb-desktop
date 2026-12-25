@@ -21,7 +21,9 @@ extension WorkspaceViewModel {
         if let current = activeDatabase(of: kept) { kept.database = current }
         guard let id = add(kept, named: name) else { return }
         openSavedDiagram(id)
-        if tab(for: WorkspaceTab.diagramID(ofSaved: id)) != nil { closeTab(id: WorkspaceTab.diagram(state).id) }
+        // A window of its own would stay without its tab.
+        let earlier = WorkspaceTab.diagram(state).id
+        if tab(for: WorkspaceTab.diagramID(ofSaved: id)) != nil, !detachedTabIDs.contains(earlier) { closeTab(id: earlier) }
     }
 
     private func add(_ kept: KeptDiagram, named name: String) -> UUID? {
