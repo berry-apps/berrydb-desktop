@@ -803,6 +803,8 @@
 "%@, line %@" = "%@, line %@";
 "Procedure" = "Procedure";
 "Line %@" = "Line %@";
+"Go to Statement" = "Go to Statement";
+"Move the cursor there" = "Move the cursor there";
 "Copy Error and Statement" = "Copy Error and Statement";
 
 /* Working block action status + detail */

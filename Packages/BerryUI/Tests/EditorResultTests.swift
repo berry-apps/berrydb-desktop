@@ -69,7 +69,7 @@ struct EditorResultTests {
 @MainActor
 @Suite("Failed statement in an editor tab")
 struct FailedStatementTests {
-    private func session(on connection: any DriverConnection) -> Session {
+    func session(on connection: any DriverConnection) -> Session {
         Session(
             id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlite, name: "shop"),
             connection: connection, capabilities: Capabilities(transactions: true, explain: true), dialect: SQLiteDialect(),
@@ -77,9 +77,9 @@ struct FailedStatementTests {
         )
     }
 
-    private func sqlite() async throws -> Session { session(on: try await SQLiteDriver().connect(.sqlite(path: ":memory:"))) }
+    func sqlite() async throws -> Session { session(on: try await SQLiteDriver().connect(.sqlite(path: ":memory:"))) }
 
-    private func run(
+    func run(
         _ sql: String, in document: EditorDocument, on session: Session, at place: SourceLocation = #_sourceLocation
     ) async {
         document.text = sql
@@ -87,7 +87,7 @@ struct FailedStatementTests {
         await wait(at: place) { await !document.isRunning }
     }
 
-    private func wait(at place: SourceLocation = #_sourceLocation, until condition: @escaping @Sendable () async -> Bool) async {
+    func wait(at place: SourceLocation = #_sourceLocation, until condition: @escaping @Sendable () async -> Bool) async {
         do { try await until { await condition() } } catch { Issue.record(error, sourceLocation: place) }
     }
 
@@ -382,7 +382,7 @@ struct FailedStatementTests {
         return fields
     }
 
-    private func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+    func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
 
     /// It scrolls, can be selected, and leaves the buttons in the pane.
     @Test func aLongDetailStaysInThePane() async throws {
@@ -461,7 +461,7 @@ struct FailedStatementTests {
             "Connection lost", "Detail", "Hint",
             "Table", "Column", "Constraint", "Data Type", "Code", "More", "Context", "Internal Query", "Copy Error", "Copy Message",
             "Copy Error and Statement", "Copy options", "The connection to the server was lost. Connect again to go on.",
-            "Line %@, column %@", "Line %@", "Procedure", "%@, line %@", "Severity", "State", "The line is counted in the text as it was run.",
+            "Go to Statement", "Move the cursor there", "Line %@, column %@", "Line %@", "Procedure", "%@, line %@", "Severity", "State", "The line is counted in the text as it was run.",
             "The server stopped after this word, so something may be missing here. BerryDB added %@ at the end; choose No limit to send only what you wrote.",
         ] {
             #expect(strings[key] != nil, "\(key)")
@@ -514,6 +514,8 @@ struct FailedStatementTests {
         try await picture("script-message", document, on: session, looks: ViewSnapshot.Look.allCases)
         document.pane.selected = .summary
         try await picture("script-summary", document, on: session)
+        await run("SELECT 'Hà Nội 😀';\n\n-- the older ones\nUPDATE sqlite_master\n   SET \"nmae\" = '\(String(repeating: "Đặng, ", count: 30))'\n\n WHERE id = 1;\nSELECT 2", in: document, on: session)
+        try await picture("whole-statement", document, on: session, height: 560, looks: ViewSnapshot.Look.allCases)
 
         let stuck = HeldStatement()
         let held = self.session(on: RecordedConnection(matching: .contains, hold: stuck.hold))

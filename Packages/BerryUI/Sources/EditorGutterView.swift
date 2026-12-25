@@ -5,7 +5,7 @@ import AppKit
 @MainActor
 class EditorGutterView: NSView {
     /// Kept free in front of the numbers for a mark that belongs to a line.
-    private static let markWidth: CGFloat = 16
+    static let markWidth: CGFloat = 16
     private static let trailingSpace: CGFloat = 4
     /// Room for this many digits from the start, so the text of a short
     /// script keeps its place while the script grows.
@@ -30,6 +30,16 @@ class EditorGutterView: NSView {
     private(set) var current = 1...1
     /// Whether the band of the current line goes on behind its number.
     private var hasBand = false
+    /// The lines of the failed statement, and the one with the place or its
+    /// first.
+    struct ErrorSpan: Equatable {
+        let statement: ClosedRange<Int>
+        let place: Int
+    }
+    private(set) var error: ErrorSpan?
+    /// The sign the error has in the results pane.
+    private static let errorSign = NSImage(systemSymbolName: "xmark.octagon.fill", accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: 10, weight: .regular).applying(.init(paletteColors: [.white, .systemRed])))
 
     /// The width that fits every number.
     var width: CGFloat {
@@ -72,8 +82,9 @@ class EditorGutterView: NSView {
         return true
     }
 
-    func show(_ lines: [EditorLine], current: ClosedRange<Int>, band: Bool) {
-        guard lines != self.lines || current != self.current || band != hasBand else { return }
+    func show(_ lines: [EditorLine], current: ClosedRange<Int>, band: Bool, error: ErrorSpan?) {
+        guard lines != self.lines || current != self.current || band != hasBand || error != self.error else { return }
+        self.error = error
         self.lines = lines
         self.current = current
         hasBand = band
@@ -101,6 +112,9 @@ class EditorGutterView: NSView {
                 EditorColors.currentLine.setFill()
                 band.fill(using: .sourceOver)
             }
+            if let error, error.statement.contains(line.number) {
+                drawError(at: band, baseline: y + line.baseline - line.minY, isPlace: line.number == error.place)
+            }
             (isCurrent ? EditorColors.currentLineNumber : EditorColors.lineNumber).setFill()
             var x = bounds.width - Self.trailingSpace
             var rest = line.number
@@ -111,6 +125,15 @@ class EditorGutterView: NSView {
                 rest /= 10
             }
         }
+    }
+
+    /// A bar along the statement, and the sign beside the line of the place.
+    private func drawError(at line: NSRect, baseline: CGFloat, isPlace: Bool) {
+        NSColor.systemRed.setFill()
+        NSRect(x: Self.markWidth - 3, y: line.minY, width: 2, height: line.height).fill()
+        guard isPlace, let sign = Self.errorSign else { return }
+        let frame = NSRect(x: 1, y: baseline - sign.size.height + 2, width: sign.size.width, height: sign.size.height)
+        sign.draw(in: frame, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 
     // MARK: Selecting lines

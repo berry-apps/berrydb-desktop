@@ -8,6 +8,9 @@ struct QueryErrorView: View {
     let failure: QueryFailure
     /// The line it happened on.
     var place: ErrorExcerpt?
+    /// Moves the caret to the place, or to the statement when the server
+    /// named none. Nil when the editor marks neither.
+    var goToPlace: (() -> Void)?
     /// What the message means here, above it.
     var title: String?
     /// Where in the run it happened, below it, each on one line.
@@ -108,7 +111,10 @@ struct QueryErrorView: View {
             let shown = Self.shown(of: message)
             Text(verbatim: shown.text).foregroundStyle(failure.isConnectionLost ? .secondary : .primary)
             if let cut = shown.cut { Text(verbatim: cut).foregroundStyle(.secondary) }
-        case .place(let excerpt): ErrorExcerptView(excerpt: excerpt)
+            if place == nil, let goToPlace {
+                Button(L("Go to Statement"), action: goToPlace).buttonStyle(.link).help(L("Move the cursor there"))
+            }
+        case .place(let excerpt): ErrorExcerptView(excerpt: excerpt, goToPlace: goToPlace)
         case .parts(let parts): grid(of: parts)
         case .more(let parts):
             DisclosureGroup(L("More"), isExpanded: $showsMore) {

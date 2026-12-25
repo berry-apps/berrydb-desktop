@@ -16,6 +16,8 @@ private struct ErrorOnServer {
     /// The line and column, the word marked there and what the app added
     /// behind it.
     let place: [String]
+    /// The statement and the place in it that the editor marks.
+    let marks: [String]
 
     /// Runs `script`, or only `part` of it, on a connection of its own.
     init(_ driver: any DatabaseDriver.Type, _ server: TestServer, _ script: String, selecting part: String? = nil) async throws {
@@ -31,6 +33,7 @@ private struct ErrorOnServer {
         await manager.close(session.id)
         try #require(isDone)
         failure = try #require(document.failedResult?.failure)
+        marks = marked(in: document)
         var found: [String] = []
         if let place = document.failurePlace {
             found = [place.column.map { "\(place.line):\($0)" } ?? "\(place.line)", place.marked]
@@ -38,6 +41,49 @@ private struct ErrorOnServer {
         }
         place = found
     }
+}
+
+/// How a statement that waits on the server ends.
+private enum Ending: CaseIterable { case stop, lostConnection }
+
+/// What is marked after `wait` was ended. `id` reads the number of the
+/// connection, `running` has a row while the one with it waits, and `kill`
+/// ends that one.
+@MainActor
+private func expectNoMark(
+    _ driver: any DatabaseDriver.Type, _ server: TestServer, _ ending: Ending, id: String, wait: String,
+    running: @escaping @Sendable (String) -> String, kill: (String) -> String
+) async throws {
+    DriverRegistry.register(driver)
+    let manager = ConnectionManager()
+    func open() async throws -> Session {
+        try await manager.open(ConnectionConfig(
+            driver: driver.id, name: "end", host: server.host, port: server.port, username: server.username,
+            password: server.password, database: server.database
+        ))
+    }
+    let session = try await open(), other = try await open()
+    let document = EditorDocument(title: "End", text: "SELECT \(id);\n\(wait)")
+    document.run(.all, on: session)
+    try? await until { await document.results.count == 2 }
+    let number = document.results.first?.buffer.rows.first?.first?.displayString ?? "", observer = other.connection
+    let query = running(number)
+    try await until { (try? await rows(query, on: observer))?.isEmpty == false }
+    switch ending {
+    case .stop: document.cancel()
+    case .lostConnection:
+        let killer = EditorDocument(title: "Kill", text: kill(number))
+        killer.run(.all, on: other, presenter: GateTestPrompter(.approve))
+        try? await until { await !killer.isRunning }
+        #expect(killer.results.map(\.buffer.state) == [.complete], "\(kill(number)): \(String(describing: killer.failedResult?.failure))")
+    }
+    try? await until { await !document.isRunning }
+    for session in [session, other] { await manager.close(session.id) }
+    switch ending {
+    case .stop: #expect(document.results.last?.buffer.state == .cancelled)
+    case .lostConnection: #expect(document.failedResult?.failure?.isConnectionLost == true, "\(String(describing: document.failedResult?.failure))")
+    }
+    #expect(marked(in: document).isEmpty)
 }
 
 @MainActor
@@ -93,6 +139,30 @@ struct PostgresErrorPlaceServerTests {
             """)
         #expect(error.failure.fields?.internalQuery?.contains("nmae") == true)
         #expect(error.place.isEmpty)
+        #expect(error.marks == ["SELECT pg_temp.f()"])
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func theEditorMarksThePlace(server: TestServer) async throws {
+        let third = "SELECT 'Hà Nội 😀',\n  p.nmae\nFROM people p"
+        let script = Self.table + "SELECT 'é😀';\n\(third);\nSELECT 4;\nSELECT 5"
+        #expect(try await ErrorOnServer(PostgresDriver.self, server, script).marks == [third, "p.nmae"])
+        let part = try await ErrorOnServer(PostgresDriver.self, server, "SELECT 'é😀';\nSELECT 1; SELECT nmae, 2", selecting: "SELECT nmae")
+        #expect(part.marks == ["SELECT nmae", "nmae"])
+        let limited = try await ErrorOnServer(PostgresDriver.self, server, "SELECT 'é😀';\nSELECT * FROM pg_class WHERE")
+        #expect(limited.marks == ["SELECT * FROM pg_class WHERE", "WHERE"])
+        let divided = try await ErrorOnServer(PostgresDriver.self, server, "SELECT 1; SELECT 1 / 0")
+        #expect(divided.marks == ["SELECT 1 / 0"])
+        let late = try await ErrorOnServer(PostgresDriver.self, server, "SET statement_timeout = 50; SELECT pg_sleep(30)")
+        #expect(late.failure.code == "57014" && late.marks.isEmpty)
+    }
+
+    @Test(arguments: TestServer.postgresFamily, Ending.allCases)
+    fileprivate func aStoppedStatementAndALostConnectionAreNotMarked(server: TestServer, ending: Ending) async throws {
+        try await expectNoMark(
+            PostgresDriver.self, server, ending, id: "pg_backend_pid()", wait: "SELECT pg_sleep(30)",
+            running: { "SELECT pid FROM pg_stat_activity WHERE pid = \($0) AND state = 'active' AND query LIKE '%pg_sleep%'" }
+        ) { "SELECT pg_terminate_backend(\($0))" }
     }
 }
 
@@ -123,10 +193,35 @@ struct MySQLErrorPlaceServerTests {
             CALL \(made)();
             """)
         #expect(inside.place.isEmpty && inside.failure.code == "1064", "\(inside.place) \(inside.failure)")
+        #expect(inside.marks == ["CALL \(made)()"], "\(inside.marks)")
         _ = try? await error("DROP PROCEDURE \(made); SELECT * FROM custmers")
 
         let duplicate = try await error(table + "INSERT INTO people VALUES (1, 'a'), (1, 'b')")
         #expect(duplicate.place.isEmpty && duplicate.failure.code == "1062" && duplicate.failure.fields?.sqlState == "23000")
+        #expect(duplicate.marks == ["INSERT INTO people VALUES (1, 'a'), (1, 'b')"])
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func theEditorMarksThePlaceOrTheLine(server: TestServer) async throws {
+        let word = try await ErrorOnServer(MySQLDriver.self, server, "SELECT 'é😀'; SELECT 'Hà Nội 😀',\n  id FROM custmers; SELECT 3")
+        #expect(word.marks == ["SELECT 'Hà Nội 😀',\n  id FROM custmers", "custmers"], "\(word.marks)")
+        // The server quotes 80 characters, which stand here twice.
+        let same = "(1 1 + 2222222222 + 3333333333 + 4444444444 + 5555555555 + 6666666666 + 7777777777 + 8888888888)"
+        let line = try await ErrorOnServer(MySQLDriver.self, server, "SELECT 'é😀'; SELECT 0,\n  \(same), \(same),\n  3; SELECT 3")
+        #expect(line.place == ["2", ""], "\(line.place) \(line.failure.message)")
+        #expect(line.marks == ["SELECT 0,\n  \(same), \(same),\n  3", "\(same), \(same),"], "\(line.marks)")
+    }
+
+    /// Not a lost connection: when one ends during a prepared statement,
+    /// mysql-nio 1.10.0 stops a debug build ("Statement not closed",
+    /// `MySQLQueryCommand`). Add it once a release no longer asserts there.
+    /// `MySQLLostConnectionLiveTests` has the error it gives.
+    @Test(arguments: TestServer.mysqlFamily, [Ending.stop])
+    fileprivate func aStoppedStatementAndALostConnectionAreNotMarked(server: TestServer, ending: Ending) async throws {
+        try await expectNoMark(
+            MySQLDriver.self, server, ending, id: "CONNECTION_ID()", wait: "SELECT SLEEP(30)",
+            running: { "SELECT ID FROM information_schema.PROCESSLIST WHERE ID = \($0) AND INFO LIKE '%SLEEP%'" }
+        ) { "KILL \($0)" }
     }
 }
 
@@ -158,12 +253,27 @@ struct SQLServerErrorPlaceServerTests {
         }
         let divided = try await error("SELECT 1;\n\nSELECT 1 / 0")
         #expect(divided.place == ["3", ""] && divided.failure.code == "8134", "\(divided.place)")
+        let line = try await error("SELECT N'é😀'; SELECT 1,\n  1 / 0\nFROM sys.objects; SELECT 3")
+        #expect(line.marks.first == "SELECT 1,\n  1 / 0\nFROM sys.objects", "\(line.marks)")
+        // The server names the line the statement starts on or the one of
+        // the division.
+        #expect(line.marks.last == "SELECT 1," || line.marks.last == "1 / 0", "\(line.marks)")
+        #expect(column.marks == ["SELECT name,\n  nmae\nFROM sys.objects", "nmae"])
 
         // The line is one of the text that runs, and no procedure is named.
         for script in ["SELECT 1;\n\nEXEC (N'SELECT 1 / 0')", "EXEC sp_executesql N'\n\nSELECT nmae FROM sys.objects'"] {
             let inner = try await error(script)
             #expect(inner.place.isEmpty && inner.failure.fields?.procedure == nil, "\(inner.place) \(inner.failure)")
+            #expect(inner.marks.count == 1 && inner.marks.first?.hasPrefix("EXEC") == true, "\(inner.marks)")
         }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily, Ending.allCases)
+    fileprivate func aStoppedStatementAndALostConnectionAreNotMarked(server: TestServer, ending: Ending) async throws {
+        try await expectNoMark(
+            SQLServerDriver.self, server, ending, id: "@@SPID", wait: "WAITFOR DELAY '00:00:30'",
+            running: { "SELECT session_id FROM sys.dm_exec_requests WHERE session_id = \($0) AND wait_type = 'WAITFOR'" }
+        ) { "KILL \($0)" }
     }
 
     /// The reason comes before "See previous errors", and an error in a

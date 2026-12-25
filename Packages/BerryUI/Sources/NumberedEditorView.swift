@@ -29,6 +29,16 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     /// Between an edit and the layout that follows it, the text layout does
     /// not describe the text.
     private var isAwaitingLayout = false
+    /// The statement that failed, marked beside its numbers, and its place,
+    /// which is underlined when it is known.
+    var errorMark: ErrorMark? {
+        didSet {
+            guard errorMark != oldValue else { return }
+            textView.errorNote = errorMark.map { ($0.target, L("Error") + ": " + $0.message) }
+            updateLines()
+        }
+    }
+    private var errorTips: [(view: NSView, place: NSRect, tag: NSView.ToolTipTag)] = []
 
     init(textView: RunnableTextView, gutter: EditorGutterView = EditorGutterView()) {
         self.textView = textView
@@ -108,6 +118,9 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
 
     @objc private func textDidScroll() {
         gutter.needsDisplay = true
+        // Not here: until the layout that follows a jump, the lines are
+        // counted from where the text was, through all those in between.
+        if errorMark != nil { textView.needsLayout = true }
     }
 
     // MARK: Lines
@@ -152,7 +165,14 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
         let lines = visibleLines()
         let current = currentLines
         let hasCaret = textView.selectedRange().length == 0
-        gutter.show(lines, current: current, band: hasCaret)
+        let error = errorMark.map {
+            EditorGutterView.ErrorSpan(
+                statement: lineStarts.line(at: $0.statement.location)...lineStarts.line(at: $0.statement.upperBound - 1),
+                place: lineStarts.line(at: $0.target.location)
+            )
+        }
+        gutter.show(lines, current: current, band: hasCaret, error: error)
+        underlineError(beside: lines.filter { error?.statement.contains($0.number) == true })
         let caretLine = hasCaret ? lines.first { $0.number == current.lowerBound } : nil
         textView.currentLineBand = caretLine.map {
             NSRect(x: 0, y: $0.minY, width: textView.bounds.width, height: $0.height)
@@ -161,22 +181,16 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
 
     /// The lines at least partly on screen, from the layout that is there.
     func visibleLines() -> [EditorLine] {
-        guard let layout = textView.textLayoutManager, let content = layout.textContentManager else { return [] }
-        let visible = textView.visibleRect
-        let origin = textView.textContainerOrigin.y
         guard textView.textStorage?.length != 0 else {
+            let origin = textView.textContainerOrigin.y
             // No text has no layout fragment, but it has a first line.
             let font = textView.font ?? .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
             let height = (font.ascender - font.descender + font.leading).rounded(.up)
             return [EditorLine(number: 1, minY: origin, height: height, baseline: origin + font.ascender.rounded(.up))]
         }
-        guard let start = layout.textViewportLayoutController.viewportRange?.location else { return [] }
         var lines: [EditorLine] = []
-        layout.enumerateTextLayoutFragments(from: start, options: []) { fragment in
-            let frame = fragment.layoutFragmentFrame.offsetBy(dx: 0, dy: origin)
-            guard frame.minY < visible.maxY else { return false }
-            guard frame.maxY > visible.minY, let first = fragment.textLineFragments.first else { return true }
-            let location = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+        forEachVisibleFragment { fragment, frame, location in
+            guard let first = fragment.textLineFragments.first else { return }
             let number = lineStarts.line(at: location)
             // A text that ends with a line break has one more line. TextKit
             // puts it into the last fragment as an empty row, and does so
@@ -192,9 +206,72 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
             }
             lines.append(line(number, first, to: last.map { frame.minY + $0.typographicBounds.minY } ?? frame.maxY))
             if let last { lines.append(line(number + 1, last, to: frame.maxY)) }
-            return true
         }
         return lines
+    }
+
+    /// The paragraphs at least partly on screen, with their frame in the text
+    /// view and where they start in the text.
+    private func forEachVisibleFragment(_ body: (NSTextLayoutFragment, NSRect, Int) -> Void) {
+        guard let layout = textView.textLayoutManager, let content = layout.textContentManager,
+              let start = layout.textViewportLayoutController.viewportRange?.location else { return }
+        let visible = textView.visibleRect, origin = textView.textContainerOrigin
+        layout.enumerateTextLayoutFragments(from: start, options: []) { fragment in
+            let frame = fragment.layoutFragmentFrame.offsetBy(dx: origin.x, dy: origin.y)
+            guard frame.minY < visible.maxY else { return false }
+            if frame.maxY > visible.minY {
+                body(fragment, frame, content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location))
+            }
+            return true
+        }
+    }
+
+    // MARK: The place of an error
+
+    /// Underlines the place where it is on screen and gives the message to a
+    /// pointer over it and over the signs beside `marked`. Asking the layout
+    /// for the segments of the place would lay out all of a long line.
+    private func underlineError(beside marked: [EditorLine]) {
+        var rows: [NSRect] = []
+        if let place = errorMark?.place {
+            let visible = textView.visibleRect
+            forEachVisibleFragment { fragment, frame, location in
+                for row in fragment.textLineFragments {
+                    let bounds = row.typographicBounds.offsetBy(dx: frame.minX, dy: frame.minY)
+                    let inRow = NSRange(location: location + row.characterRange.location, length: row.characterRange.length)
+                    let part = NSIntersectionRange(inRow, place)
+                    guard part.length > 0, bounds.maxY > visible.minY, bounds.minY < visible.maxY else { continue }
+                    let left = row.locationForCharacter(at: part.location - location).x
+                    let right = part.upperBound == inRow.upperBound
+                        ? bounds.width : row.locationForCharacter(at: part.upperBound - location).x
+                    rows.append(NSRect(x: bounds.minX + min(left, right), y: bounds.minY, width: abs(right - left), height: bounds.height))
+                }
+            }
+        }
+        textView.errorUnderlines = rows.map { NSRect(x: $0.minX, y: $0.maxY - 2, width: $0.width, height: 2) }
+        let signs = marked.map {
+            let y = gutter.convert(NSPoint(x: 0, y: $0.minY), from: textView).y
+            return NSRect(x: 0, y: y, width: EditorGutterView.markWidth, height: $0.height)
+        }
+        guard rows + signs != errorTips.map(\.place) else { return }
+        for tip in errorTips { tip.view.removeToolTip(tip.tag) }
+        errorTips = [(textView as NSView, rows), (gutter, signs)].flatMap { view, places in
+            places.map { (view, $0, view.addToolTip($0, owner: self, userData: nil)) }
+        }
+    }
+
+    /// The method of `NSViewToolTipOwner`, which AppKit finds by its selector.
+    @objc(view:stringForToolTip:point:userData:)
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData: UnsafeMutableRawPointer?) -> String {
+        errorMark?.message ?? ""
+    }
+
+    /// Puts the caret in front of the place, or of the statement when the
+    /// server named none.
+    func goToError() {
+        guard let errorMark else { return }
+        window?.makeFirstResponder(textView)
+        putCaret(at: errorMark.target.location)
     }
 
     // MARK: Selecting by number
@@ -242,13 +319,16 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     }
 
     /// Puts the caret in front of the first character of `line`, or of the
-    /// last line when there are fewer. Selects nothing, because Run would
-    /// then send only the selection.
+    /// last line when there are fewer.
     func goToLine(_ line: Int) {
-        let target = min(max(line, 1), lineStarts.lineCount)
-        let place = NSRange(location: lineStarts.start(ofLine: target), length: 0)
+        putCaret(at: lineStarts.start(ofLine: min(max(line, 1), lineStarts.lineCount)))
+    }
+
+    /// Selects nothing, because Run would then send only the selection.
+    private func putCaret(at location: Int) {
+        let place = NSRange(location: location, length: 0)
         textView.setSelectedRange(place)
-        guard !isOnScreen(target) else { return }
+        guard !isOnScreen(lineStarts.line(at: location)) else { return }
         textView.scrollRangeToVisible(place)
         layoutSubtreeIfNeeded()
         textView.centerSelectionInVisibleArea(nil)
