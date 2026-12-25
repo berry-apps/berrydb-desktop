@@ -150,15 +150,22 @@ private struct ActivityScene {
     /// The states session `id` goes through until the server lists it no
     /// more, for up to a minute. Every look comes after a pause, as in the
     /// app: MySQL answers reads that follow each other closely with the
-    /// same list, see `MySQLDialect.processListSQL()`.
+    /// same list, see `MySQLDialect.processListSQL()`. Right after a KILL
+    /// it has the session in neither of its lists for a moment, so the
+    /// session is gone when it is missing for a second.
     func statesUntilGone(_ id: ServerSessionKey) async throws -> [SessionSnapshot] {
         var seen: [SessionSnapshot] = []
-        let deadline = ContinuousClock.now + .seconds(60)
+        var lastSeen = ContinuousClock.now
+        let deadline = lastSeen + .seconds(60)
         while ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(150))
             let listed = try await setup.monitor.listing(for: setup.session).sessions
-            guard let now = listed.first(where: { $0.key == id }) else { return seen }
-            seen.append(now)
+            if let now = listed.first(where: { $0.key == id }) {
+                seen.append(now)
+                lastSeen = .now
+            } else if ContinuousClock.now - lastSeen > .seconds(1) {
+                return seen
+            }
         }
         throw ConformanceFailure("session \(id) was still listed after a minute: \(String(describing: seen.last))")
     }

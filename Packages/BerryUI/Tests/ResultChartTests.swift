@@ -352,7 +352,10 @@ struct ResultChartTests {
 
         let summed = try chart(Request(kind: .bar, x: 2, y: 1, combine: .sum), rows)
         #expect(summed.points.count == 40)
-        #expect(summed.points.map(\.y).reduce(0, +) == rows.reduce(0) { $0 + ($1[1].numericValue ?? 0) })
+        // In steps: Swift 6.1 gives up on it as one expression.
+        let values: [Double] = rows.compactMap { $0[1].numericValue }
+        let total: Double = values.reduce(0, +)
+        #expect(summed.points.map(\.y).reduce(0, +) == total)
     }
 
     @Test func aCancelledTaskGetsNoChart() async {

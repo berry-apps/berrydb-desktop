@@ -491,16 +491,21 @@ struct EditorFindTests {
     @Test func aLongSearchSaysSoAndEndsWithItsEditor() async throws {
         let host = EditorHost(String(repeating: "a", count: 40) + "b")
         let finder = try open(host)
-        finder.limit = .seconds(2)
+        // Each search has a limit that a busy machine cannot turn into the
+        // other case: far away, or reached at once.
+        finder.limit = .seconds(600)
         finder.bar.expression.performClick(nil)
         try type("(a+)+$", into: finder.bar.field)
-        for _ in 0..<300 where finder.bar.status.stringValue.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
+        for _ in 0..<3000 where finder.bar.status.stringValue.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(finder.isSearching && finder.bar.status.stringValue == "Searching…")
-        for _ in 0..<500 where finder.isSearching { try await Task.sleep(nanoseconds: 10_000_000) }
+        finder.limit = .milliseconds(50)
+        try type("(a+)+c", into: finder.bar.field)
+        for _ in 0..<3000 where finder.isSearching { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(!finder.isSearching && finder.bar.status.stringValue == "Search took too long")
         #expect(finder.matches.isEmpty && !finder.bar.replaceEvery.isEnabled)
         // The tab or the window closes while the next search runs.
-        try type("(a+)+c", into: finder.bar.field)
+        finder.limit = .seconds(600)
+        try type("(a+)+$", into: finder.bar.field)
         #expect(finder.isSearching)
         SQLEditorTextView.dismantleNSView(host.editor, coordinator: host.coordinator)
         #expect(!finder.isSearching)

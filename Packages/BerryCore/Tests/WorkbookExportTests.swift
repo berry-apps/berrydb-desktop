@@ -109,8 +109,14 @@ struct WorkbookFile {
 }
 
 private extension Data {
-    func uint16(at offset: Int) -> UInt16 { UInt16(self[startIndex + offset]) | UInt16(self[startIndex + offset + 1]) << 8 }
-    func uint32(at offset: Int) -> UInt32 { UInt32(uint16(at: offset)) | UInt32(uint16(at: offset + 2)) << 16 }
+    func uint16(at offset: Int) -> UInt16 {
+        let low = UInt16(self[startIndex + offset]), high = UInt16(self[startIndex + offset + 1])
+        return high << 8 | low
+    }
+    func uint32(at offset: Int) -> UInt32 {
+        let low = UInt32(uint16(at: offset)), high = UInt32(uint16(at: offset + 2))
+        return high << 16 | low
+    }
 }
 
 @Suite("Export as an Excel workbook")
@@ -390,7 +396,10 @@ struct WorkbookExportTests {
             #expect(format["fontId"] == "1")
             #expect(format["fillId"] == "2")
             #expect(format["borderId"] == "1")
-            #expect(format["applyFont"] == "1" && format["applyFill"] == "1" && format["applyBorder"] == "1" && format["applyAlignment"] == "1")
+            #expect(format["applyFont"] == "1")
+            #expect(format["applyFill"] == "1")
+            #expect(format["applyBorder"] == "1")
+            #expect(format["applyAlignment"] == "1")
             #expect(attributes(formats[index].elements(forName: "alignment").first) == ["horizontal": side])
         }
         let font = try #require(styles.elements(forName: "fonts").first).elements(forName: "font")[1]
@@ -533,7 +542,9 @@ struct WorkbookExportTests {
             sizes.withLock { $0[call] = size }
             peak.withLock { $0 = max($0, WorkbookMemory.footprint()) }
             guard call <= 256 else { return nil }
-            return .rows(((call - 1) * batch + 1 ... call * batch).map { [.int(Int64($0)), .text("name \($0)"), .double(Double($0) / 4)] })
+            let first = (call - 1) * batch + 1
+            let rows: [[BerryValue]] = (first ..< first + batch).map { [.int(Int64($0)), .text("name \($0)"), .double(Double($0) / 4)] }
+            return .rows(rows)
         })
 
         await #expect(throws: WorkbookExportError.tooManyRows) {
