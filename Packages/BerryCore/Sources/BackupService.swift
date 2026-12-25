@@ -53,7 +53,7 @@ public enum BackupService {
             try write(handle, header.line + "-- Connection: \(commentText(session.displayName))\n")
 
             progress?(0, all.count, "")
-            guard let dump = try await catalog.schemaDump(of: all, wholeDatabase: objects == nil, in: database) else {
+            guard let dump = try await catalog.schemaDump(of: all, wholeDatabase: objects == nil, forBackup: true, in: database) else {
                 let leftOut = try await writeEach(
                     all, of: session, catalog: catalog, options: options, to: handle, progress: progress
                 )
@@ -75,15 +75,7 @@ public enum BackupService {
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil,
         positions: (_ emptyTables: Set<TableRef>) async throws -> [SchemaDump.Entry]
     ) async throws -> [SchemaDump.LeftOut] {
-        // A file with rows only leaves the structure out by choice.
-        var seen = Set<SchemaDump.LeftOut>()
-        var leftOut = dump.leftOut.filter {
-            let isPart = switch $0.reason {
-            case .hiddenRows, .unknownPosition: options.includeData
-            default: options.includeStructure
-            }
-            return isPart ? seen.insert($0).inserted : false
-        }
+        var leftOut = missing(from: dump, options: options)
         for item in leftOut { try write(handle, item) }
         let texts = BackupStatementText(driver: session.config.driver, opening: dump.opening)
         func add(_ entry: SchemaDump.Entry) throws {
@@ -117,6 +109,47 @@ public enum BackupService {
         try write(handle, "\n")
         try write(handle, texts.text(of: dump.closing))
         return leftOut
+    }
+
+    /// What a file with these options should hold and does not. A file with
+    /// rows only leaves the structure out by choice.
+    private static func missing(from dump: SchemaDump, options: SQLBackupOptions) -> [SchemaDump.LeftOut] {
+        var seen = Set<String>()
+        return dump.leftOut.filter {
+            let isPart = switch $0.reason {
+            case .hiddenRows, .unknownPosition: options.includeData
+            default: options.includeStructure
+            }
+            return isPart ? seen.insert(line("", $0).spelledOut).inserted : false
+        }
+    }
+
+    public struct Structure: Sendable {
+        public let sql: String
+        /// What the statements need and do not make. It is named in them, too.
+        public let leftOut: [SchemaDump.LeftOut]
+
+        public init(sql: String, leftOut: [SchemaDump.LeftOut]) {
+            self.sql = sql
+            self.leftOut = leftOut
+        }
+    }
+
+    /// The statements of a backup that make `tables` and what they need, for
+    /// an empty database: a table comes after the ones it references, except
+    /// where they reference each other.
+    public static func structure(of tables: [SchemaObject], in session: Session) async throws -> Structure {
+        let dump = try await SchemaCatalog(session: session)
+            .schemaDump(of: tables, wholeDatabase: false, forBackup: false, in: tables.first?.catalog)
+        guard let dump else { throw DriverError.unsupported("The tables of this server cannot be written as statements.") }
+        let texts = BackupStatementText(driver: session.config.driver, opening: dump.opening)
+        var leftOut = missing(from: dump, options: .init(includeData: false))
+        var statements = texts.text(of: dump.opening)
+        for entry in dump.beforeRows + dump.afterRows {
+            if let text = texts.text(of: entry) { statements += text } else { leftOut.append(notWritten(entry)) }
+        }
+        statements += "\n" + texts.text(of: dump.closing)
+        return Structure(sql: leftOut.map { line("Not in this file", $0) }.joined() + statements, leftOut: leftOut)
     }
 
     private static func writeEach(
@@ -190,7 +223,7 @@ public enum BackupService {
         _ handle: FileHandle, _ entry: SchemaDump.Entry, as texts: BackupStatementText
     ) throws -> SchemaDump.LeftOut? {
         guard let text = texts.text(of: entry) else {
-            let missing = SchemaDump.LeftOut(kind: entry.kind.lowercased(), name: entry.name, reason: .notSupported)
+            let missing = notWritten(entry)
             try write(handle, missing)
             return missing
         }
@@ -199,7 +232,15 @@ public enum BackupService {
     }
 
     private static func write(_ handle: FileHandle, _ item: SchemaDump.LeftOut) throws {
-        try write(handle, "-- Not in this backup: \(commentText(item.kind)) \(commentText(item.name)) (\(reason(item)))\n")
+        try write(handle, line("Not in this backup", item))
+    }
+
+    private static func line(_ heading: String, _ item: SchemaDump.LeftOut) -> String {
+        "-- \(heading): \(commentText(item.kind)) \(commentText(item.name)) (\(reason(item)))\n"
+    }
+
+    private static func notWritten(_ entry: SchemaDump.Entry) -> SchemaDump.LeftOut {
+        .init(kind: entry.kind.lowercased(), name: entry.name, reason: .notSupported)
     }
 
     /// A name on the line of a comment. A line break in it would end the
@@ -211,6 +252,7 @@ public enum BackupService {
     private static func reason(_ item: SchemaDump.LeftOut) -> String {
         switch item.reason {
         case .notSupported: "this app cannot write it"
+        case .otherDatabase: "it is in another database, and the file is for one"
         case .mayHoldSecret: "its definition can hold a password or a key"
         case .notFound: "it was not found, or its definition cannot be read"
         case .needs(let object): "\(commentText(object)) needs it"

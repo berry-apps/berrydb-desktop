@@ -82,6 +82,196 @@ struct BackupRoundTripServerTests {
         }
     }
 
+    /// The statements alone make the tables again, also those that reference
+    /// each other or themselves, and each comes after the ones it needs.
+    @Test(arguments: [
+        (DriverID.postgres, TestServer.postgresFamily, "public"), (.mysql, TestServer.mysqlFamily, nil),
+        (.sqlserver, TestServer.sqlServerFamily, "dbo"),
+    ].flatMap { driver, servers, schema in servers.map { StructureTarget(driver: driver, server: $0, schema: schema) } })
+    func structureOfTablesReferencedOnesFirst(_ target: StructureTarget) async throws {
+        try await BackupRoundTrip.run(
+            target.driver, target.server, setup: [
+                "CREATE TABLE a_items (id int NOT NULL PRIMARY KEY, order_id int NOT NULL)",
+                "CREATE TABLE b_orders (id int NOT NULL PRIMARY KEY, customer_id int NOT NULL)",
+                "CREATE TABLE c_customers (id int NOT NULL PRIMARY KEY, last_order int, friend int)",
+                "CREATE TABLE regions (id int NOT NULL PRIMARY KEY)",
+                "ALTER TABLE a_items ADD CONSTRAINT of_order FOREIGN KEY (order_id) REFERENCES b_orders (id)",
+                "ALTER TABLE b_orders ADD CONSTRAINT of_customer FOREIGN KEY (customer_id) REFERENCES c_customers (id)",
+                "ALTER TABLE c_customers ADD CONSTRAINT last_order FOREIGN KEY (last_order) REFERENCES b_orders (id)",
+                "ALTER TABLE c_customers ADD CONSTRAINT friend FOREIGN KEY (friend) REFERENCES c_customers (id)",
+                "ALTER TABLE a_items ADD region int", "ALTER TABLE a_items ADD CONSTRAINT of_region FOREIGN KEY (region) REFERENCES regions (id)",
+            ],
+            copy: { source, empty in
+                let schema = target.schema ?? source.config.database
+                func structure(_ names: String...) async throws -> BackupService.Structure {
+                    try await BackupService.structure(of: names.map { SchemaObject(kind: .table, name: $0, database: schema) }, in: source)
+                }
+                let part = try await structure("a_items", "b_orders", "c_customers")
+                #expect(part.leftOut.count == 1 && part.leftOut.first?.name.hasSuffix("regions") == true)
+                #expect(part.sql.hasPrefix("-- Not in this file: table "))
+
+                let all = try await structure("a_items", "b_orders", "c_customers", "regions")
+                #expect(all.leftOut.isEmpty)
+                for statement in try StatementSplitter.split(all.sql, driver: target.driver) {
+                    _ = try await BackupRoundTrip.rows(statement.sql, on: empty)
+                }
+                return all.sql
+            }
+        ) { trip in
+            let places = ["c_customers", "b_orders", "a_items"].map { trip.text.range(of: "-- TABLE: \($0)\n")?.lowerBound }
+            #expect(places.allSatisfy { $0 != nil } && places.compactMap { $0 } == places.compactMap { $0 }.sorted())
+            let region = try #require(trip.text.range(of: "-- TABLE: regions\n")?.lowerBound)
+            #expect(region < places[2] ?? region)
+            let keys = "SELECT constraint_name FROM information_schema.table_constraints WHERE constraint_type = 'FOREIGN KEY'"
+                + " AND table_name IN ('a_items', 'b_orders', 'c_customers') ORDER BY constraint_name"
+            let own = target.driver == .mysql ? keys.replacingOccurrences(of: " AND table_name", with: " AND table_schema = DATABASE() AND table_name") : keys
+            #expect(try await trip.target(own).count == 5)
+        }
+    }
+
+    /// The two forms of `café` are one word for Swift and two tables for the
+    /// server.
+    @Test(arguments: [(DriverID.postgres, TestServer.postgresFamily, "public"), (.mysql, TestServer.mysqlFamily, nil)].flatMap { driver, servers, schema in
+        servers.map { StructureTarget(driver: driver, server: $0, schema: schema) }
+    })
+    func tablesWhoseNamesOnlyLookTheSameBothComeBack(_ target: StructureTarget) async throws {
+        let (one, other) = target.driver == .mysql ? ("`caf\u{E9}`", "`cafe\u{301}`") : ("\"caf\u{E9}\"", "\"cafe\u{301}\"")
+        try await BackupRoundTrip.run(
+            target.driver, target.server, setup: [
+                "CREATE TABLE \(one) (id int NOT NULL PRIMARY KEY, a_first int)", "CREATE TABLE \(other) (id int NOT NULL PRIMARY KEY, a_second int)",
+                "INSERT INTO \(one) VALUES (1, 3)", "INSERT INTO \(other) VALUES (2, 8)",
+            ],
+            copy: { source, empty in
+                let tables = ["caf\u{E9}", "cafe\u{301}"].map { SchemaObject(kind: .table, name: $0, database: target.schema ?? source.config.database) }
+                let made = try await BackupService.structure(of: tables, in: source)
+                #expect(made.sql.contains("a_first") && made.sql.contains("a_second"))
+                return try await BackupRoundTrip.backUpAndRestore(tables, from: source, into: empty)
+            }
+        ) { trip in
+            let first = try await trip.target("SELECT id, a_first FROM \(one)")
+            let second = try await trip.target("SELECT id, a_second FROM \(other)")
+            #expect(first == [[.int(1), .int(3)]] && second == [[.int(2), .int(8)]])
+        }
+    }
+
+    /// A person runs the statements in a session of their own. A setting that
+    /// nothing needs would stay changed there when one of them fails.
+    @Test(arguments: [
+        (DriverID.postgres, TestServer.postgresFamily, "public"), (.mysql, TestServer.mysqlFamily, nil),
+        (.sqlserver, TestServer.sqlServerFamily, "dbo"),
+    ].flatMap { driver, servers, schema in servers.map { StructureTarget(driver: driver, server: $0, schema: schema) } })
+    func structureChangesNoSettingThatItDoesNotNeed(_ target: StructureTarget) async throws {
+        try await BackupRoundTrip.run(
+            target.driver, target.server, setup: [
+                "CREATE TABLE customers (id int NOT NULL PRIMARY KEY, name varchar(20) DEFAULT 'none')",
+                "CREATE TABLE a_orders (id int NOT NULL PRIMARY KEY, customer int, placed date, CONSTRAINT of_customer FOREIGN KEY (customer) REFERENCES customers (id))",
+            ],
+            copy: { source, empty in
+                let tables = ["a_orders", "customers"].map {
+                    SchemaObject(kind: .table, name: $0, database: target.schema ?? source.config.database)
+                }
+                let whole = try await BackupService.structure(of: tables, in: source)
+                for statement in try StatementSplitter.split(whole.sql, driver: target.driver) {
+                    _ = try await BackupRoundTrip.rows(statement.sql, on: empty)
+                }
+                // Only MySQL and MariaDB can make a table before the one it
+                // references.
+                let part = try await BackupService.structure(of: [tables[0]], in: source).sql
+                #expect(part.contains("SET SESSION foreign_key_checks = 0") == (target.driver == .mysql))
+                #expect(part.contains("SET SESSION foreign_key_checks = @") == (target.driver == .mysql))
+                #expect(!part.contains("sql_mode = '"))
+                return whole.sql
+            }
+        ) { trip in
+            #expect(!trip.text.contains("SET "))
+            // PostgreSQL always says where its unqualified names are looked up.
+            #expect(trip.text.contains("set_config('search_path'") == (target.driver == .postgres))
+            #expect(!trip.text.contains("check_function_bodies =") && !trip.text.contains("datestyle ="))
+            let orders = try await trip.target("SELECT * FROM a_orders")
+            #expect(orders == [])
+        }
+    }
+
+    /// The server prints a key as `REFERENCES customers (id)` and a default as
+    /// `nextval('customers_id_seq')`, without the schema. A session that looks
+    /// into a schema of its own first would attach both to a table of the
+    /// same name there, with no error.
+    @Test(arguments: TestServer.postgresFamily)
+    func postgresStructureFindsItsOwnTablesOnAnotherPath(server: TestServer) async throws {
+        try await BackupRoundTrip.run(
+            .postgres, server, setup: [
+                "CREATE TABLE customers (id serial PRIMARY KEY)",
+                "CREATE TABLE a_orders (id int PRIMARY KEY, customer int, CONSTRAINT of_customer FOREIGN KEY (customer) REFERENCES customers (id))",
+            ],
+            copy: { source, empty in
+                let tables = ["a_orders", "customers"].map { SchemaObject(kind: .table, name: $0, database: "public") }
+                let made = try await BackupService.structure(of: tables, in: source).sql
+                let other = [
+                    "CREATE SCHEMA tenant_a", "CREATE TABLE tenant_a.customers (id int PRIMARY KEY)",
+                    "CREATE SEQUENCE tenant_a.customers_id_seq", "SET search_path = tenant_a, public",
+                ]
+                for sql in other { _ = try await BackupRoundTrip.rows(sql, on: empty) }
+                for statement in try StatementSplitter.split(made, driver: .postgres) {
+                    _ = try await BackupRoundTrip.rows(statement.sql, on: empty)
+                }
+                return made
+            }
+        ) { trip in
+            // By the catalog, since a name is printed as the asking session sees it.
+            let parent = try await trip.target("""
+                SELECT n.nspname::text FROM pg_constraint c JOIN pg_class r ON r.oid = c.confrelid
+                JOIN pg_namespace n ON n.oid = r.relnamespace WHERE c.conname = 'of_customer'
+                """)
+            #expect(parent.map { $0.map(\.displayString) } == [["public"]])
+            let counter = try await trip.target("""
+                SELECT n.nspname::text FROM pg_depend d JOIN pg_attrdef a ON a.oid = d.objid
+                JOIN pg_class s ON s.oid = d.refobjid AND s.relkind = 'S' JOIN pg_namespace n ON n.oid = s.relnamespace
+                WHERE d.classid = 'pg_attrdef'::regclass AND a.adrelid = 'public.customers'::regclass
+                """)
+            #expect(counter.map { $0.map(\.displayString) } == [["public"]])
+            // The session has its own path again.
+            let path = try await trip.target("SHOW search_path")
+            #expect(path.map { $0.map(\.displayString) } == [["tenant_a, public"]])
+        }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func mysqlStructureHasNoTraceOfTheRows(server: TestServer) async throws {
+        try await BackupRoundTrip.run(
+            .mysql, server, setup: [
+                "SET SESSION sql_mode = ''",
+                "CREATE TABLE counted (id int NOT NULL AUTO_INCREMENT PRIMARY KEY, day date NOT NULL DEFAULT '0000-00-00') COMMENT ') ENGINE=InnoDB AUTO_INCREMENT=5'",
+                "INSERT INTO counted (day) VALUES ('2026-01-01'), ('2026-01-02')",
+            ],
+            copy: { source, empty in
+                let tables = [("counted", source.config.database), ("elsewhere", "another")].map {
+                    SchemaObject(kind: .table, name: $0, database: $1)
+                }
+                let made = try await BackupService.structure(of: tables, in: source).sql
+                #expect(made.hasPrefix("-- Not in this file: table another.elsewhere (it is in another database"))
+                #expect(!made.contains("AUTO_INCREMENT=3") && made.contains("COMMENT=') ENGINE=InnoDB AUTO_INCREMENT=5'"))
+                #expect(!made.contains("foreign_key_checks = 0"))
+                for statement in try StatementSplitter.split(made, driver: .mysql) {
+                    _ = try await BackupRoundTrip.rows(statement.sql, on: empty)
+                }
+                _ = try await BackupRoundTrip.rows("DROP TABLE counted", on: empty)
+                return try await BackupRoundTrip.backUpAndRestore([tables[0]], from: source, into: empty)
+            }
+        ) { trip in
+            #expect(trip.text.contains("AUTO_INCREMENT=3"))
+            let count = try await trip.target("SELECT count(*) FROM counted")
+            #expect(count == [[.int(2)]])
+        }
+    }
+
+    struct StructureTarget: Sendable, CustomTestStringConvertible {
+        let driver: DriverID
+        let server: TestServer
+        let schema: String?
+
+        var testDescription: String { server.label }
+    }
+
     /// A table brings the types, sequences, functions and extensions it
     /// needs, and nothing else.
     @Test(arguments: TestServer.postgresFamily)

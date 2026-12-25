@@ -556,19 +556,21 @@ struct DiagramCanvasTests {
             clickCount: 1, pressure: 1
         ))
         var menu = try #require(canvas.menu(for: click))
-        #expect(menu.items.map(\.title) == ["Copy as Picture", "Copy as Mermaid", "Copy as DBML", "", "Zoom to Fit", "Reload"])
+        #expect(menu.items.map(\.title) == ["Copy as Picture", "Copy as Mermaid", "Copy as DBML", "Export…", "", "Zoom to Fit", "Reload"])
         #expect(menu.items.allSatisfy { !$0.isEnabled || $0.isSeparatorItem })
         #expect(!canvas.validateUserInterfaceItem(keys))
 
         var copied: [DiagramCopyFormat] = []
         canvas.onCopy = { copied.append($0) }
+        var exports = 0
+        canvas.onExport = { exports += 1 }
         var reloads = 0
         canvas.onReload = { reloads += 1 }
         menu = try #require(canvas.menu(for: click))
         for index in menu.items.indices where menu.items[index].isEnabled && !menu.items[index].isSeparatorItem {
             menu.performActionForItem(at: index)
         }
-        #expect(reloads == 1)
+        #expect(reloads == 1 && exports == 1)
         #expect(canvas.validateUserInterfaceItem(keys))
         canvas.copy(nil)
         #expect(copied == [.picture, .mermaid, .dbml, .picture])

@@ -28,6 +28,11 @@ final class RunningWorkList {
     /// and still cleans up needs no question; a client runs on all the same.
     var items: [UnsavedWork.Item] { works.filter { !$0.isStopped || $0.item.outlivesApp }.map(\.item) }
 
+    /// Whether a restore reads the backup with this name now.
+    func isRestoring(_ name: String) -> Bool {
+        works.contains { if case .runningRestore(of: name, isUndone: _) = $0.item { true } else { false } }
+    }
+
     /// Runs `body` and lists it as `item` until it ends.
     @discardableResult
     func start(_ item: UnsavedWork.Item, _ body: @escaping @MainActor (Work) async -> Void) -> Work {

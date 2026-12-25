@@ -83,6 +83,32 @@ enum BackupsFolder {
         .sorted { $0.modified > $1.modified }
     }
 
+    /// A backup can be the only copy of its rows, so it is not removed at
+    /// once: the Trash keeps it until a person empties it. When the Trash
+    /// does not take it, it is removed only when `isConfirmed`, which is the
+    /// answer of a person to a question that names the file.
+    static func delete(
+        _ file: BackupFile, isConfirmed: Bool = false, toTrash: (URL) throws -> URL? = BackupsFolder.moveToTrash
+    ) throws -> BackupDeletion {
+        if isConfirmed {
+            try FileManager.default.removeItem(at: file.url)
+            return .removed
+        }
+        do {
+            _ = try toTrash(file.url)
+            return .inTrash
+        } catch {
+            return .refused(reason: error.localizedDescription)
+        }
+    }
+
+    /// - Returns: where the file is in the Trash.
+    static func moveToTrash(_ file: URL) throws -> URL? {
+        var place: NSURL?
+        try FileManager.default.trashItem(at: file, resultingItemURL: &place)
+        return place as URL?
+    }
+
     /// The key falls back to the connection's display name, which is free
     /// text. The allowlist keeps `.`, so "." or ".." alone would name the
     /// backups folder itself or the data folder; those map to "default" like
@@ -94,4 +120,12 @@ enum BackupsFolder {
         let string = String(cleaned)
         return ["", ".", ".."].contains(string) ? "default" : string
     }
+}
+
+/// What Delete did with a backup.
+enum BackupDeletion: Equatable {
+    case inTrash
+    case removed
+    /// The Trash did not take the file, for this reason. It is where it was.
+    case refused(reason: String)
 }

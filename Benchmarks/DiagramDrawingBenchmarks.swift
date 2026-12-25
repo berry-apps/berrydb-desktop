@@ -69,6 +69,15 @@ private func scene(tables count: Int) throws -> DiagramScene {
     return DiagramScene(layout, of: model, measuring: fonts)
 }
 
+/// The most memory this process has had.
+private func largestFootprint() -> UInt64 {
+    var info = rusage_info_v4()
+    let result = withUnsafeMutablePointer(to: &info) { pointer in
+        pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) }
+    }
+    return result == 0 ? info.ri_lifetime_max_phys_footprint : 0
+}
+
 @Suite("Diagram drawing benchmarks", .serialized, .enabled(if: benchEnabled))
 struct DiagramDrawingBenchmarks {
     /// With a table selected the cards that belong to it are drawn twice.
@@ -161,5 +170,22 @@ struct DiagramDrawingBenchmarks {
         let limit = budget.map { " (budget \($0))" } ?? ""
         print("BENCH diagram drawing \(what) \(buildMode): p50 \(milliseconds(times[50])) ms, p95 \(milliseconds(times[95])) ms\(limit)")
         if buildMode == "release", let budget { #expect(times[95] <= budget, "\(what)") }
+    }
+
+    /// The files of the whole diagram. A PNG of it is refused, so one is made
+    /// at the largest size that fits.
+    @Test(arguments: [200, 2_000]) func files(tables: Int) throws {
+        let picture = DiagramPicture(try scene(tables: tables), painter: DiagramPainter(fonts: fonts))
+        let largest = (DiagramPicture.pixelLimit / (picture.size.width * picture.size.height)).squareRoot() * 0.99
+        #expect(!picture.fits(scale: 1))
+        let files: [(name: String, make: () -> Data?)] = [
+            ("PNG", { picture.png(scale: largest) }), ("PDF", { picture.pdf() }), ("SVG", { picture.svg().map { Data($0.utf8) } }),
+        ]
+        for file in files {
+            var data: Data?
+            let time = ContinuousClock().measure { data = file.make() }
+            print("BENCH diagram file \(file.name) of \(tables) tables \(buildMode): \(Int(time / .milliseconds(1))) ms, \((data?.count ?? 0) / 1024) KB, most memory so far \(largestFootprint() / 1_048_576) MB")
+            #expect(data != nil)
+        }
     }
 }

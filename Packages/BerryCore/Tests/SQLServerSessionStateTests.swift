@@ -192,10 +192,10 @@ struct SQLServerSessionStateTests {
             for limit in [1000, nil] {
                 let buffer = await ResultBuffer(byteLimit: limit == nil ? 1_000_000 : ResultBuffer.defaultByteLimit)
                 let began = ContinuousClock.now
-                let enough = StopRequest()
+                let statement = StatementRun()
                 await buffer.consume(
-                    QueryService.execute(read + " UNION ALL SELECT 1, 'a'", on: session, autoLimit: limit, until: enough),
-                    rowLimit: limit, until: enough
+                    QueryService.execute(read + " UNION ALL SELECT 1, 'a'", on: session, autoLimit: limit, run: statement),
+                    rowLimit: limit, run: statement
                 )
                 try await within { await buffer.waitUntilFinished() }
                 try await within { try await run("SELECT 1", on: session) }
@@ -217,11 +217,10 @@ struct SQLServerSessionStateTests {
         try await withSession { session, table in
             try await run("BEGIN TRAN; INSERT INTO \(table) VALUES (1), (2), (3), (4), (5)", on: session)
             #expect(state(session) == State(hasOpenTransaction: true))
-            let enough = StopRequest()
-            enough.make()
+            let statement = StatementRun()
             let read = "SELECT CAST(CASE WHEN id < 4 THEN '1' ELSE 'x' END AS INT) FROM \(table) ORDER BY id"
             do {
-                for try await _ in QueryService.execute(read, on: session, autoLimit: nil, until: enough) {}
+                for try await _ in QueryService.execute(read, on: session, autoLimit: nil, run: statement) { statement.fill() }
                 Issue.record("no error")
             } catch DriverError.queryFailed(_, let code, _) {
                 #expect(code == 245)

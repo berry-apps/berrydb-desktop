@@ -387,38 +387,38 @@ public actor RecordedConnection: StatementBoundingConnection, ReadOnlyExecuting,
         _ sql: String, entryPoint: EntryPoint, timeout: Duration?, parameterCount: Int
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let bound = timeout ?? state.statementBound
-        return AsyncThrowingStream { continuation in
-            let work = Task {
-                self.log.append(Call(
-                    connection: self.id, entryPoint: entryPoint, sql: sql, timeout: bound,
-                    parameterCount: parameterCount, scope: CatalogReadScope.current
-                ))
-                if let hold = self.hold { await hold(sql) }
-                guard let reply = self.reply(to: sql) else {
-                    if self.matching == .exact {
-                        continuation.finish(throwing: Failure.unexpectedStatement(sql))
-                    } else {
-                        continuation.yield(.complete(QueryStats(
-                            rowsAffected: RowCountStub.rowsAffected(by: sql), duration: .zero
-                        )))
-                        continuation.finish()
-                    }
-                    return
-                }
-                switch reply.outcome {
-                case .failure(let error):
-                    continuation.finish(throwing: error)
-                case .rows(let columns, let rows):
-                    continuation.yield(.columns(columns.map { ColumnMeta(name: $0, declaredType: "") }))
-                    continuation.yield(.rows(rows))
-                    continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
-                    continuation.finish()
-                case .complete(let rowsAffected):
-                    continuation.yield(.complete(QueryStats(rowsAffected: rowsAffected, duration: .zero)))
+        return StatementTurn.stream { statement, continuation in
+            guard statement.begin() else { return }
+            defer { statement.end() }
+            self.log.append(Call(
+                connection: self.id, entryPoint: entryPoint, sql: sql, timeout: bound,
+                parameterCount: parameterCount, scope: CatalogReadScope.current
+            ))
+            if let hold = self.hold { await hold(sql) }
+            if Task.isCancelled { return continuation.finish(throwing: DriverError.cancelled) }
+            guard let reply = self.reply(to: sql) else {
+                if self.matching == .exact {
+                    continuation.finish(throwing: Failure.unexpectedStatement(sql))
+                } else {
+                    continuation.yield(.complete(QueryStats(
+                        rowsAffected: RowCountStub.rowsAffected(by: sql), duration: .zero
+                    )))
                     continuation.finish()
                 }
+                return
             }
-            continuation.onTermination = { _ in work.cancel() }
+            switch reply.outcome {
+            case .failure(let error):
+                continuation.finish(throwing: error)
+            case .rows(let columns, let rows):
+                continuation.yield(.columns(columns.map { ColumnMeta(name: $0, declaredType: "") }))
+                continuation.yield(.rows(rows))
+                continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: .zero)))
+                continuation.finish()
+            case .complete(let rowsAffected):
+                continuation.yield(.complete(QueryStats(rowsAffected: rowsAffected, duration: .zero)))
+                continuation.finish()
+            }
         }
     }
 

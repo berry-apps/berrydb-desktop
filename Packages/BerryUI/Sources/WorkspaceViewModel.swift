@@ -3664,9 +3664,9 @@ public final class WorkspaceViewModel {
         }
     }
 
-    public func deleteBackup(_ file: BackupFile) {
-        try? FileManager.default.removeItem(at: file.url)
-        refreshBackups()
+    func deleteBackup(_ file: BackupFile, isConfirmed: Bool = false) throws -> BackupDeletion {
+        defer { refreshBackups() }
+        return try BackupsFolder.delete(file, isConfirmed: isConfirmed)
     }
 
     public func deleteSavedQuery(id: UUID) {
@@ -4398,29 +4398,6 @@ public final class WorkspaceViewModel {
         )
     }
 
-    /// Gives up what waits for the connection, or else stops what runs on it:
-    /// that can be another tab's import, which a user looking at a grid that
-    /// waits for it does not mean.
-    public func cancelCurrentQuery() {
-        // A plan ends with its result, and what runs on the session's
-        // connection meanwhile is another tab's.
-        var isExplaining = false
-        if case .editor(let document) = activeTab { isExplaining = document.isExplaining }
-        if let session, !isExplaining {
-            if session.gate.waiting != nil {
-                session.gate.stopWaiting()
-            } else {
-                session.connection.cancelCurrentQuery()
-            }
-        }
-        if case .table(let state) = activeTab {
-            state.buffer.cancel()
-        }
-        if case .editor(let document) = activeTab {
-            document.cancel()
-        }
-    }
-
     // MARK: - NoSQL/vector: connect
 
     /// Connect to a Mongo/Qdrant profile — the `DataSourceDriver` sibling of
@@ -4670,30 +4647,8 @@ public final class WorkspaceViewModel {
         activeTabID = tabID
     }
 
-    /// Opens a Mongo shell tab pre-seeded with a starter query for `ref`
-    /// (Double-clicking a table opens `SELECT * FROM t LIMIT 1000` in a
-    /// SQL tab — this is the Mongo-shell equivalent).
-    /// Re-focuses the existing tab for the same collection instead of duplicating it.
-    private func openMongoShellTab(for ref: CollectionRef, session: DataSourceSession) {
-        let existing = tabs.compactMap { tab -> MongoShellTabState? in
-            guard case .mongoShell(let state) = tab, state.sourceCollectionName == ref.name else { return nil }
-            return state
-        }.first
-        if let existing {
-            activeTabID = "mongoShell:\(existing.id.uuidString)"
-            return
-        }
-        let state = MongoShellTabState(title: ref.name, text: "db.\(ref.name).find({}).limit(50);")
-        state.sourceCollectionName = ref.name
-        tabs.append(.mongoShell(state))
-        activeTabID = "mongoShell:\(state.id.uuidString)"
-        state.run(session: session, applyWrites: { [weak self] changes in
-            await self?.applyDataSourceWrites(changes) ?? DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled)
-        })
-    }
-
-    /// Blank Mongo shell tab ("New Query" for Mongo), mirroring
-    /// `newEditorTab()`. Doesn't auto-run — a blank tab has nothing to execute.
+    /// Opens a Mongo shell tab with `text`, which runs only when the user runs
+    /// it, mirroring `newEditorTab()`.
     public func newMongoShellTab(text: String = "", title: String? = nil) {
         let state = MongoShellTabState(title: title ?? L("Untitled"), text: text)
         state.pendingFocus = true

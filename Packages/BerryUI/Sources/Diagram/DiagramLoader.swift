@@ -43,6 +43,13 @@ struct DiagramReading: Sendable, Equatable {
 
     var omittedTableCount: Int { omittedTables.count }
 
+    /// These tables alone, as a diagram of their own.
+    func only(_ tables: Set<DiagramNodeID>) -> DiagramReading {
+        var part = model
+        for table in model.tables where !tables.contains(table.id) { part.remove(table.id) }
+        return DiagramReading(root: root.flatMap { tables.contains($0) ? $0 : nil }, model: part, readAt: readAt)
+    }
+
     /// Takes a table off the diagram, also for the next reading.
     mutating func remove(_ table: DiagramNodeID) {
         model.remove(table)
@@ -123,6 +130,13 @@ final class DiagramLoader {
     @ObservationIgnored private var work: Task<Void, Never>?
     /// What is known so far, for a reading that is stopped or fails.
     @ObservationIgnored private var latest: DiagramReading
+
+    /// Reads the statements that make `tables`, on the connection that also
+    /// shows their definitions.
+    func statements(making tables: [TableRef]) -> @Sendable () async throws -> BackupService.Structure {
+        let objects = tables.map { SchemaObject(kind: .table, name: $0.name, database: $0.database, catalog: subject.catalog) }
+        return { [session] in try await BackupService.structure(of: objects, in: session) }
+    }
 
     init(_ subject: DiagramSubject, session: Session, reader: DiagramReader, after release: Task<Void, Never>? = nil) {
         self.subject = subject

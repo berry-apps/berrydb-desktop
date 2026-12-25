@@ -1804,11 +1804,8 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// query. Every later `run_sql` queues behind the same stuck connection,
     /// so the model just keeps retrying and re-hanging. Same shape of bug as
     /// the embeddings HTTP client having no timeout, fixed here
-    /// via the driver's *existing* cancellation path: `execute(_:)`'s stream
-    /// already calls `cancelCurrentQuery()` on cancellation
-    /// (`PostgresDriverConnection.swift`), so cancelling the losing side of
-    /// this race tears the stuck query down properly instead of just
-    /// abandoning it.
+    /// by cancelling the losing side of this race: a stream whose reader has
+    /// gone ends its statement (`StatementTurn`).
     private let aiQueryTimeoutSeconds: TimeInterval
 
     /// Drains a statement through the single SQL path into a bounded result

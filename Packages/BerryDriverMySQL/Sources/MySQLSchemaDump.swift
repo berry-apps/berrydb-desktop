@@ -6,38 +6,69 @@ import Foundation
 /// written without the database: the file is restored into the current one,
 /// and a name with its database would change the original instead.
 extension MySQLIntrospector: SchemaDumping {
-    public func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool) async throws -> SchemaDump {
+    public func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool, forBackup: Bool) async throws -> SchemaDump {
         let schema = try await currentSchema(of: objects)
+        let elsewhere = objects.filter { ($0.database ?? schema) != schema }
+        let objects = objects.filter { ($0.database ?? schema) == schema }
         let kinds = try await connection.queryAll(
             "SELECT TABLE_NAME, TABLE_TYPE, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(MySQLStringLiteral.render(schema))"
         )
         // MariaDB lists a sequence among the tables.
-        let sequences = Set(kinds.filter { $0.text(1) == "SEQUENCE" }.compactMap { $0.text(0) })
-        let remote = Set(kinds.filter { Self.mayHoldPassword(engine: $0.text(2)) }.compactMap { $0.text(0) })
+        let sequences = Set(kinds.filter { $0.text(1) == "SEQUENCE" }.compactMap { $0.text(0)?.spelledOut })
+        let remote = Set(kinds.filter { Self.mayHoldPassword(engine: $0.text(2)) }.compactMap { $0.text(0)?.spelledOut })
+        let known = Set(kinds.compactMap { $0.text(0)?.spelledOut })
+        let writable = known.subtracting(sequences).subtracting(remote)
+        let tables = objects.filter { $0.kind == .table && writable.contains($0.name.spelledOut) }.map(\.name)
+        let chosen = Set(tables.map(\.spelledOut))
+        let parents = try await foreignKeyParents(of: chosen, in: schema)
+        let needs = Dictionary(grouping: parents.filter { $0.schema == schema }, by: \.table.spelledOut)
+            .mapValues { Set($0.map(\.parent.spelledOut)) }
         var dump = SchemaDump()
-        dump.opening = Self.opening(ansiQuotes: try await usesANSIQuotes())
-        dump.closing = Self.closing
 
         var views: [(name: String, sql: String)] = []
         for object in objects {
             switch object.kind {
-            case .table where sequences.contains(object.name):
+            case .table where sequences.contains(object.name.spelledOut):
                 dump.beforeRows.insert(
                     .init(kind: "SEQUENCE", name: object.name, statements: [try await sequenceDDL(object.name, in: schema)]), at: 0
                 )
                 dump.sequences.append(TableRef(database: schema, name: object.name))
-            case .table where remote.contains(object.name):
+            case .table where remote.contains(object.name.spelledOut):
                 dump.leftOut.append(.init(kind: "table", name: object.name, reason: .mayHoldSecret))
+            case .table where !known.contains(object.name.spelledOut):
+                dump.leftOut.append(.init(kind: "table", name: object.name, reason: .notFound))
             case .table:
-                dump.beforeRows.append(.init(kind: "TABLE", name: object.name, statements: [try await ddl(of: object)]))
+                let sql = try await ddl(of: object)
+                dump.beforeRows.append(.init(
+                    kind: "TABLE", name: object.name, statements: [forBackup ? sql : Self.withoutNextNumber(sql)]
+                ))
             case .view: views.append((object.name, try await ddl(of: object)))
             case .function, .procedure, .trigger: dump.afterRows.append(try await routine(object))
             case .index: dump.leftOut.append(.init(kind: "index", name: object.name, reason: .notFound))
             }
         }
-        let tables = objects.filter { $0.kind == .table }.map(\.name).filter { !sequences.contains($0) && !remote.contains($0) }
-        dump.rows = try await rows(of: tables, in: schema)
-        dump.leftOut += try await unchosenParents(of: Set(tables), in: schema)
+        // A sequence stays ahead of the table that takes its values from it.
+        dump.beforeRows = dump.beforeRows.filter { $0.kind == "SEQUENCE" }
+            + DependencyOrder.sorted(dump.beforeRows.filter { $0.kind == "TABLE" }, by: \.name.spelledOut, needs: needs)
+        dump.rows = try await rows(of: DependencyOrder.sorted(tables, by: \.spelledOut, needs: needs), in: schema)
+        let missing = parents.filter { $0.schema != schema || !chosen.contains($0.parent.spelledOut) }
+            .map { (name: $0.schema == schema ? $0.parent : "\($0.schema).\($0.parent)", table: $0.table) }
+        dump.leftOut += missing.map { .init(kind: "table", name: $0.name, reason: .needs($0.table)) }
+        dump.leftOut += elsewhere.map { (kind: $0.kind.rawValue, name: "\($0.database ?? "").\($0.name)") }
+            .filter { object in !missing.contains { $0.name == object.name } }
+            .map { .init(kind: $0.kind, name: $0.name, reason: .otherDatabase) }
+
+        let ansiQuotes = try await usesANSIQuotes()
+        var made = Set<String>()
+        let isEachParentThere = missing.isEmpty && dump.beforeRows.filter { $0.kind == "TABLE" }.allSatisfy {
+            made.insert($0.name.spelledOut)
+            return made.isSuperset(of: needs[$0.name.spelledOut] ?? [])
+        }
+        dump.opening = Self.opening(
+            ansiQuotes: ansiQuotes, skipsKeyChecks: forBackup || !isEachParentThere,
+            setsMode: forBackup || ansiQuotes || dump.beforeRows.contains { $0.statements.contains(where: Self.dependsOnMode) }
+        )
+        dump.closing = dump.opening.isEmpty ? [] : Self.closing
 
         // A view can call a function and read another view; a trigger comes
         // last, so that nothing the restore does fires it.
@@ -77,9 +108,28 @@ extension MySQLIntrospector: SchemaDumping {
     /// and not changed, and without the modes that refuse a date such as
     /// '0000-00-00', which the source may hold.
     /// SHOW CREATE quotes names the way of the reading session's mode.
-    static func opening(ansiQuotes: Bool) -> [String] {
+    static func opening(ansiQuotes: Bool, skipsKeyChecks: Bool = true, setsMode: Bool = true) -> [String] {
         let mode = "NO_AUTO_VALUE_ON_ZERO,STRICT_ALL_TABLES,ALLOW_INVALID_DATES" + (ansiQuotes ? ",ANSI_QUOTES" : "")
-        return [saving, "SET SESSION foreign_key_checks = 0", "SET SESSION sql_mode = '\(mode)'"]
+        var settings: [String] = []
+        if skipsKeyChecks { settings.append("SET SESSION foreign_key_checks = 0") }
+        if setsMode { settings.append("SET SESSION sql_mode = '\(mode)'") }
+        return settings.isEmpty ? [] : [saving] + settings
+    }
+
+    /// A mode decides whether a default such as '0000-00-00' or '2026-02-30'
+    /// is taken, and what a backslash in a text means
+    /// (https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html).
+    static func dependsOnMode(_ sql: String) -> Bool {
+        sql.contains("\\")
+            || sql.range(of: #"DEFAULT '(0000|\d{4}-00|\d{4}-\d\d-(00|29|30|31))"#, options: .regularExpression) != nil
+    }
+
+    /// The options of the table follow the last column on a line of their
+    /// own, the engine first. A line break in a comment is written as `\n`.
+    static func withoutNextNumber(_ sql: String) -> String {
+        sql.replacingOccurrences(
+            of: #"(?m)^(\) (?:/\*.*?\*/ )?ENGINE=\w+) AUTO_INCREMENT=\d+"#, with: "$1", options: .regularExpression
+        )
     }
 
     private static let saving =
@@ -144,12 +194,13 @@ extension MySQLIntrospector: SchemaDumping {
     /// view only adds an order nobody needs.
     static func inOrder(_ views: [(name: String, sql: String)]) -> [SchemaDump.Entry] {
         let dialect = MySQLDialect()
-        let sql = Dictionary(views.map { ($0.name, $0.sql) }, uniquingKeysWith: { first, _ in first })
-        let needs = sql.mapValues { text in
-            Set(sql.keys.filter { text.contains(dialect.quoteIdentifier($0)) || text.contains("\"\($0)\"") })
+        let needs = Dictionary(grouping: views, by: \.name.spelledOut).mapValues { named in
+            Set(views.map(\.name).filter { name in
+                named.contains { $0.sql.contains(dialect.quoteIdentifier(name)) || $0.sql.contains("\"\(name)\"") }
+            }.map(\.spelledOut))
         }
-        return DependencyOrder.sorted(views.map(\.name), needs: needs).map {
-            .init(kind: "VIEW", name: $0, statements: [sql[$0] ?? ""])
+        return DependencyOrder.sorted(views, by: \.name.spelledOut, needs: needs).map {
+            .init(kind: "VIEW", name: $0.name, statements: [$0.sql])
         }
     }
 
@@ -181,36 +232,35 @@ extension MySQLIntrospector: SchemaDumping {
         for row in columns {
             guard let table = row.text(0), let column = row.text(1) else { continue }
             if row.integer(2) == 1 {
-                generated[table, default: []].insert(column)
+                generated[table.spelledOut, default: []].insert(column)
             } else {
-                written[table, default: []].append(Self.selected(dialect.quoteIdentifier(column), type: row.text(3) ?? ""))
+                written[table.spelledOut, default: []].append(Self.selected(dialect.quoteIdentifier(column), type: row.text(3) ?? ""))
             }
         }
         return tables.compactMap { table in
-            guard let list = written[table]?.joined(separator: ", ") else { return nil }
+            guard let list = written[table.spelledOut]?.joined(separator: ", ") else { return nil }
             return SchemaDump.Rows(
                 name: table, table: TableRef(name: table),
                 query: "SELECT \(list) FROM \(dialect.qualifiedName(of: TableRef(database: schema, name: table)))",
-                rules: TableInsertRules(generatedColumns: generated[table] ?? [])
+                rules: TableInsertRules(generatedColumns: generated[table.spelledOut] ?? [])
             )
         }
     }
 
     // MARK: - What is left out
 
-    private func unchosenParents(of tables: Set<String>, in schema: String) async throws -> [SchemaDump.LeftOut] {
-        let keys = try await connection.queryAll(
+    private func foreignKeyParents(
+        of tables: Set<String>, in schema: String
+    ) async throws -> [(table: String, schema: String, parent: String)] {
+        try await connection.queryAll(
             """
             SELECT DISTINCT TABLE_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME FROM information_schema.KEY_COLUMN_USAGE
             WHERE TABLE_SCHEMA = \(MySQLStringLiteral.render(schema)) AND REFERENCED_TABLE_NAME IS NOT NULL
             ORDER BY TABLE_NAME, REFERENCED_TABLE_NAME
             """
-        )
-        return keys.compactMap { row in
-            guard let table = row.text(0), let other = row.text(1), let parent = row.text(2) else { return nil }
-            guard tables.contains(table) else { return nil }
-            guard other == schema else { return .init(kind: "table", name: "\(other).\(parent)", reason: .needs(table)) }
-            return tables.contains(parent) ? nil : .init(kind: "table", name: parent, reason: .needs(table))
+        ).compactMap { row in
+            guard let table = row.text(0), tables.contains(table.spelledOut), let other = row.text(1), let parent = row.text(2) else { return nil }
+            return (table, other, parent)
         }
     }
 

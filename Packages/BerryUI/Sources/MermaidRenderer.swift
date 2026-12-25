@@ -1,4 +1,5 @@
 import BerryCore
+import BerryDiagram
 import CryptoKit
 import Foundation
 import WebKit
@@ -11,6 +12,19 @@ struct MermaidRendering: Sendable, Equatable {
     let pdf: Data
     let size: CGSize
     let diagramType: String
+
+    /// For a file or another app: on white, since the lines and texts are
+    /// those of the light theme. Links are not taken over: Core Graphics
+    /// draws the page without its annotations.
+    var picture: DiagramPicture {
+        DiagramPicture(size: size) { [pdf, size] context, _ in
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.fill(CGRect(origin: .zero, size: size))
+            guard let data = CGDataProvider(data: pdf as CFData), let page = CGPDFDocument(data)?.page(at: 1) else { return }
+            context.concatenate(page.getDrawingTransform(.mediaBox, rect: CGRect(origin: .zero, size: size), rotate: 0, preserveAspectRatio: true))
+            context.drawPDFPage(page)
+        }
+    }
 }
 
 /// Why a diagram has no drawing. `message` is shown as plain text.
