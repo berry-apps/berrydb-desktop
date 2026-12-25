@@ -98,6 +98,9 @@ Elasticsearch driver conformance
 Elasticsearch family smoke
 Harvest on Postgres
 KnownHosts over a real SSH connection
+Row limit on MySQL
+Row limit on Postgres
+Row limit on SQL Server
 libSQL driver conformance
 MCP live reads on MySQL and MariaDB
 MCP live reads on PostgreSQL
