@@ -715,11 +715,11 @@ struct ProcessListPictures {
     }
 
     @Test func manySessions() async throws {
-        let many = (0..<5000).map { number in
-            Self.session(
-                Int64(number + 100), number.isMultiple(of: 9) ? .idleInTransaction : .active, running: Double(number % 700),
-                open: Double(number % 900)
-            )
+        let many = (0..<5000).map { number -> SessionSnapshot in
+            let state: SessionActivityState = number.isMultiple(of: 9) ? .idleInTransaction : .active
+            let running = Double(number % 700)
+            let open = Double(number % 900)
+            return Self.session(Int64(number + 100), state, running: running, open: open)
         }
         try await write("5000", many)
     }
