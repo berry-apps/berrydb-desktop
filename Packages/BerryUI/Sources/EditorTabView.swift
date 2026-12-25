@@ -582,6 +582,7 @@ struct EditorTabView: View {
                 DataGridView(
                     buffer: result.buffer,
                     isEditable: result.editing.canInsert,
+                    staging: result.editing.staging,
                     overlay: { row, column in result.editing.displayValue(row: row, column: column) },
                     isRowDeleted: { row in result.editing.isRowDeleted(row) },
                     onEdit: { row, column, text in
@@ -606,7 +607,7 @@ struct EditorTabView: View {
                             rowIndexes: rows, tableRef: nil, dialect: nil
                         )
                     },
-                    appendedRowCount: result.editing.insertedRows.count,
+                    appendedRowCount: result.editing.staging.newRows.count,
                     onViewCell: { viewerTarget = $0 }
                 )
                 .inspectingRows(isOpen: $isRowInspectorOpen)
@@ -625,7 +626,7 @@ struct EditorTabView: View {
                     applyError: result.editing.editError ?? result.editing.applyError,
                     readOnlyReason: result.editing.readOnlyReason,
                     canEdit: result.editing.canEdit,
-                    onDiscard: { result.editing.discard() },
+                    onDiscard: { GridEditStaging.endAnyCellEditing(in: NSApp.keyWindow) { result.editing.discard() } },
                     onReview: {
                         guard let session else { return }
                         result.editing.staging.endCellEditing(in: NSApp.keyWindow) {

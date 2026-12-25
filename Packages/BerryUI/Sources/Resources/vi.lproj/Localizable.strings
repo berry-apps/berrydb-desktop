@@ -2206,3 +2206,21 @@
 "The server did not answer the full list, so open transactions and waits for a row are not known: %@" = "Server không trả về danh sách đầy đủ, nên không biết transaction nào đang mở và phiên nào chờ khóa dòng: %@";
 "The last ones were free again when the list was read at %@." = "Khi danh sách được đọc lúc %@, các phiên bị chặn gần nhất đã hết bị chặn.";
 "Sessions that wait for a lock appear here, below the one they wait for." = "Phiên đang chờ khóa hiện ở đây, bên dưới phiên mà phiên đó chờ.";
+
+/* Undoing staged changes */
+"Undo" = "Hoàn tác";
+"Redo" = "Làm lại";
+"Undo %@" = "Hoàn tác: %@";
+"Redo %@" = "Làm lại: %@";
+"Edit Cell" = "Sửa ô";
+"Paste Row" = "Dán dòng";
+"Paste %lld Rows" = "Dán %lld dòng";
+"Delete Row" = "Xóa dòng";
+"Delete %lld Rows" = "Xóa %lld dòng";
+"Revert Cell" = "Trả lại giá trị cũ của ô";
+"Revert Row" = "Trả lại dòng như cũ";
+"Revert %lld Rows" = "Trả lại %lld dòng như cũ";
+"Original value: %@" = "Giá trị cũ: %@";
+
+/* Editing a cell */
+"The rows were read again while this value was edited. Nothing was changed." = "Các dòng đã được đọc lại trong lúc sửa giá trị này. Chưa có gì thay đổi.";

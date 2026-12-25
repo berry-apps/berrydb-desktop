@@ -106,7 +106,7 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
             // the table being empty, and the blank row would hold back
             // loading more.
             if self.canInsert, self.buffer.rowCount == 0, self.insertedRows.isEmpty, self.buffer.stats?.resume == nil {
-                self.addInsertRow()
+                self.staging.openWithBlankRow()
             }
         }
     }
@@ -124,7 +124,7 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
     /// allows it.
     private func readAgain(session: Session, check: (@Sendable () async throws -> Void)? = nil) {
         readOwedOn = nil
-        staging.discard()
+        staging.reset()
         let run = StatementRun()
         buffer.consume(QueryService.selectAll(
             table: object.ref,
@@ -173,18 +173,11 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
         }
     }
 
+    /// Reads nothing unless a read was waiting for it, so that the discarded
+    /// edits can be brought back.
     public func discard() {
         staging.discard()
         payOwedRead()
-    }
-
-    /// Reads the rows once: a read that is owed after a rollback does not
-    /// fail for a table or column that the rollback removed, while a reload
-    /// would, and on PostgreSQL that aborts the user's transaction.
-    func discardAndReload(session: Session) {
-        let isReadOwed = readOwedOn != nil
-        discard()
-        if !isReadOwed { reload(session: session) }
     }
 
     // MARK: - Review and save

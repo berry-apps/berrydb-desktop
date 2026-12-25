@@ -2206,3 +2206,21 @@
 "The server did not answer the full list, so open transactions and waits for a row are not known: %@" = "The server did not answer the full list, so open transactions and waits for a row are not known: %@";
 "The last ones were free again when the list was read at %@." = "The last ones were free again when the list was read at %@.";
 "Sessions that wait for a lock appear here, below the one they wait for." = "Sessions that wait for a lock appear here, below the one they wait for.";
+
+/* Undoing staged changes */
+"Undo" = "Undo";
+"Redo" = "Redo";
+"Undo %@" = "Undo %@";
+"Redo %@" = "Redo %@";
+"Edit Cell" = "Edit Cell";
+"Paste Row" = "Paste Row";
+"Paste %lld Rows" = "Paste %lld Rows";
+"Delete Row" = "Delete Row";
+"Delete %lld Rows" = "Delete %lld Rows";
+"Revert Cell" = "Revert Cell";
+"Revert Row" = "Revert Row";
+"Revert %lld Rows" = "Revert %lld Rows";
+"Original value: %@" = "Original value: %@";
+
+/* Editing a cell */
+"The rows were read again while this value was edited. Nothing was changed." = "The rows were read again while this value was edited. Nothing was changed.";

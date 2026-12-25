@@ -1,6 +1,13 @@
 import BerryDriverKit
 import Foundation
 
+/// A row that is not in the table yet. The number tells it apart from the
+/// others while rows come and go.
+struct NewRow: Equatable, Sendable {
+    let number: Int
+    var cells: [NewCell]
+}
+
 /// One cell of a row that is not in the table yet. "Leave it to the column's
 /// default" and "NULL" are different values to the server, so they are kept
 /// apart from the first keystroke to the INSERT.

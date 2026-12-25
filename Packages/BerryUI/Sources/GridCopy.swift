@@ -97,6 +97,7 @@ struct CellTarget: Identifiable {
     let column: Int
     let value: BerryValue
     let columnName: String
+    var stamp: GridEditStaging.RowStamp?
 
     /// Resolves the target from a buffer, honoring an optional overlay value.
     @MainActor
@@ -104,7 +105,8 @@ struct CellTarget: Identifiable {
         buffer: ResultBuffer,
         row: Int,
         column: Int,
-        overlayValue: BerryValue? = nil
+        overlayValue: BerryValue? = nil,
+        stamp: GridEditStaging.RowStamp? = nil
     ) -> CellTarget? {
         guard column < buffer.columns.count else { return nil }
         let value: BerryValue
@@ -117,7 +119,7 @@ struct CellTarget: Identifiable {
         }
         return CellTarget(
             row: row, column: column,
-            value: value, columnName: buffer.columns[column].name
+            value: value, columnName: buffer.columns[column].name, stamp: stamp
         )
     }
 }

@@ -39,9 +39,7 @@ struct TableTabView: View {
                 applyError: state.editError ?? state.applyError,
                 readOnlyReason: (state.detailLoaded && !state.canInsert) ? L("Read-only: table has no primary key") : nil,
                 canEdit: state.canEdit,
-                onDiscard: {
-                    if let session { state.discardAndReload(session: session) } else { state.discard() }
-                },
+                onDiscard: { GridEditStaging.endAnyCellEditing(in: NSApp.keyWindow) { state.discard() } },
                 onReview: {
                     guard let session else { return }
                     state.staging.endCellEditing(in: NSApp.keyWindow) { state.openReview(session: session) }
@@ -62,6 +60,7 @@ struct TableTabView: View {
                 columnName: target.columnName,
                 editable: state.canEdit,
                 onSave: { newText in
+                    guard state.staging.isStill(target.stamp, row: target.row) else { return }
                     state.stageEdit(row: target.row, column: target.column, text: newText)
                 }
             )
@@ -191,6 +190,7 @@ struct TableTabView: View {
         DataGridView(
             buffer: state.buffer,
             isEditable: state.canInsert,
+            staging: state.staging,
             overlay: { row, column in state.displayValue(row: row, column: column) },
             isRowDeleted: { row in state.isRowDeleted(row) },
             onEdit: { row, column, text in state.stageEdit(row: row, column: column, text: text) },
@@ -216,7 +216,7 @@ struct TableTabView: View {
                     dialect: session?.dialect
                 )
             },
-            appendedRowCount: state.insertedRows.count,
+            appendedRowCount: state.staging.newRows.count,
             sortedBy: state.loadedSort,
             onSort: { column, ascending in
                 guard let session else { return }

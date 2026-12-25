@@ -125,6 +125,11 @@ public struct ChangeSet: Sendable {
         changes.append(.delete(pk: pk))
     }
 
+    /// Takes back every change of the rows with these keys.
+    public mutating func unstage(_ keys: Set<RowKey>) {
+        changes.removeAll { $0.key.map(keys.contains) ?? false }
+    }
+
     public mutating func clear() {
         changes.removeAll()
     }
@@ -279,6 +284,14 @@ public struct ChangeSet: Sendable {
 }
 
 extension ChangeSet.Change {
+    /// The key of the stored row this changes; nil for a new row.
+    public var key: ChangeSet.RowKey? {
+        switch self {
+        case .update(let key, _), .delete(let key): key
+        case .insert: nil
+        }
+    }
+
     /// Whether this holds the edits of the row with the key `pk`.
     func updates(_ pk: ChangeSet.RowKey) -> Bool {
         if case .update(pk, _) = self { true } else { false }

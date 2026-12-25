@@ -13,19 +13,7 @@ struct ApplyProgress: Equatable, Sendable {
 /// what is said about both.
 enum StagedEdits {
     /// A new row that sends a statement. One with nothing set sends none.
-    static func isFilled(_ row: [NewCell]) -> Bool { row.contains { $0 != .unset } }
-
-    /// Removes the first `count` edits that were sent: the change set's, then
-    /// the new rows. A new row with nothing set was not sent and stays.
-    static func remove(applied count: Int, changeSet: inout ChangeSet, insertedRows: inout [[NewCell]]) {
-        var insertsLeft = max(0, count - changeSet.count)
-        changeSet.removeFirst(count)
-        insertedRows.removeAll { row in
-            guard insertsLeft > 0, isFilled(row) else { return false }
-            insertsLeft -= 1
-            return true
-        }
-    }
+    static func isFilled(_ row: NewRow) -> Bool { row.cells.contains { $0 != .unset } }
 
     /// Where `buffer` shows the key columns; empty when it lacks one of them.
     @MainActor

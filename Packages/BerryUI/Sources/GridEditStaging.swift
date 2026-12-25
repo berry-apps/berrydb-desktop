@@ -13,7 +13,7 @@ protocol EditableGrid: AnyObject {
 }
 
 extension EditableGrid {
-    var insertedRows: [[NewCell]] { staging.insertedRows }
+    var insertedRows: [[NewCell]] { staging.newRows.map(\.cells) }
     var pendingDisplay: [Int: [Int: BerryValue]] { staging.pendingDisplay }
     var deletedRowIndexes: Set<Int> { staging.deletedRowIndexes }
     var isApplying: Bool { staging.isApplying }
@@ -62,7 +62,7 @@ extension EditableGrid {
 
     /// New rows sit below the loaded ones and are addressed by row number, so
     /// rows arriving in between would shift them under an open edit.
-    var holdsBackLoadingMore: Bool { pendingCount > 0 || !insertedRows.isEmpty }
+    var holdsBackLoadingMore: Bool { pendingCount > 0 || !staging.newRows.isEmpty }
 }
 
 /// The edits staged on one grid until they are saved: changed cells, new
@@ -77,17 +77,27 @@ final class GridEditStaging {
     /// The rows the edits are staged on. An editor result owns its buffer
     /// beside its staging, so this holds it weakly.
     private(set) weak var buffer: ResultBuffer?
+    /// What is staged. What the grid marks in the rows it shows follows from
+    /// it (`showMarks`).
+    private var staged = Staged()
     /// Changed and deleted rows. Nil while the table is not known.
-    private(set) var changeSet: ChangeSet?
+    private(set) var changeSet: ChangeSet? {
+        get { staged.changeSet }
+        set { staged.changeSet = newValue }
+    }
+    /// New rows, shown below the rows of the buffer; cells are in the order
+    /// of its columns.
+    private(set) var newRows: [NewRow] {
+        get { staged.newRows }
+        set { staged.newRows = newValue }
+    }
+    @ObservationIgnored private var lastRowNumber = 0
     /// The key columns that tell rows of the grid apart; empty when the table
     /// has none or the grid does not show them.
     private(set) var pkColumns: [String] = []
     /// Display overlay for staged edits: row → column index → new value.
     private(set) var pendingDisplay: [Int: [Int: BerryValue]] = [:]
     private(set) var deletedRowIndexes: Set<Int> = []
-    /// New rows, shown below the rows of the buffer; cells are in the order
-    /// of its columns.
-    private(set) var insertedRows: [[NewCell]] = []
     private(set) var isApplying = false
     /// Counts the saved edits while they are applied without a transaction.
     private(set) var applyProgress: ApplyProgress?
@@ -103,13 +113,14 @@ final class GridEditStaging {
 
     /// Edits are now those of `changeSet`'s table on the rows of `buffer`.
     func open(_ changeSet: ChangeSet, pkColumns: [String], buffer: ResultBuffer) {
+        history = StagedHistory()
         self.changeSet = changeSet
         self.pkColumns = pkColumns
         self.buffer = buffer
     }
 
     var pendingCount: Int {
-        (changeSet?.count ?? 0) + insertedRows.filter(StagedEdits.isFilled).count
+        (changeSet?.count ?? 0) + newRows.count(where: StagedEdits.isFilled)
     }
 
     // MARK: - Rows
@@ -122,10 +133,10 @@ final class GridEditStaging {
     func displayValue(row: Int, column: Int) -> BerryValue? {
         if isInsertedRow(row) {
             let insertIndex = row - bufferRowCount
-            guard insertIndex < insertedRows.count, column < insertedRows[insertIndex].count else {
+            guard insertIndex < newRows.count, column < newRows[insertIndex].cells.count else {
                 return .null
             }
-            return insertedRows[insertIndex][column].sent ?? .null
+            return newRows[insertIndex].cells[column].sent ?? .null
         }
         return pendingDisplay[row]?[column]
     }
@@ -133,11 +144,30 @@ final class GridEditStaging {
     /// A cell of a new row that is left to the column's default.
     func isUnset(row: Int, column: Int) -> Bool {
         let insertIndex = row - bufferRowCount
-        guard insertedRows.indices.contains(insertIndex), column < insertedRows[insertIndex].count else { return false }
-        return insertedRows[insertIndex][column] == .unset
+        guard newRows.indices.contains(insertIndex), column < newRows[insertIndex].cells.count else { return false }
+        return newRows[insertIndex].cells[column] == .unset
     }
 
     func isRowDeleted(_ row: Int) -> Bool { deletedRowIndexes.contains(row) }
+
+    /// Tells a row from another one that has its position later.
+    struct RowStamp: Equatable {
+        fileprivate let arrangement: Int
+        fileprivate let newRow: Int?
+    }
+
+    func stamp(ofRow row: Int) -> RowStamp {
+        let index = row - bufferRowCount
+        return RowStamp(arrangement: buffer?.arrangement ?? 0, newRow: newRows.indices.contains(index) ? newRows[index].number : nil)
+    }
+
+    /// Whether `row` is the one an edit began on, for example when a rollback
+    /// had the rows read again meanwhile. Says so when it is not.
+    func isStill(_ stamp: RowStamp?, row: Int) -> Bool {
+        guard let stamp, stamp != self.stamp(ofRow: row) else { return true }
+        editError = L("The rows were read again while this value was edited. Nothing was changed.")
+        return false
+    }
 
     /// Primary-key values of a row, read from the ORIGINAL buffer content —
     /// never from the overlay, so a staged edit cannot corrupt its own WHERE.
@@ -169,7 +199,22 @@ final class GridEditStaging {
     /// loaded: they would land above it and shift it.
     func addInsertRow() {
         guard !isApplying, let buffer, !buffer.columns.isEmpty, !buffer.isAppending else { return }
-        insertedRows.append(Array(repeating: .unset, count: buffer.columns.count))
+        step(L("Add Row")) { append([Array(repeating: .unset, count: buffer.columns.count)]) }
+        reveal = Place(row: buffer.rowCount + newRows.count - 1, column: 0)
+    }
+
+    /// The blank row an empty table opens with. Nobody added it, so there is
+    /// no step to undo.
+    func openWithBlankRow() {
+        guard newRows.isEmpty, let buffer, !buffer.columns.isEmpty else { return }
+        append([Array(repeating: .unset, count: buffer.columns.count)])
+    }
+
+    private func append(_ rows: [[NewCell]]) {
+        for cells in rows {
+            lastRowNumber += 1
+            newRows.append(NewRow(number: lastRowNumber, cells: cells))
+        }
     }
 
     /// Paste-into-grid: parse clipboard text as TSV (Excel/Numbers/Sheets copy
@@ -216,7 +261,9 @@ final class GridEditStaging {
         editError = tooLong.map {
             L("Some pasted values were left out: line \($0.line) holds \($0.fields.count), the grid has \(types.count) columns. Discard the new rows if those values are needed.")
         }
-        insertedRows.append(contentsOf: rows)
+        guard !rows.isEmpty else { return }
+        step(rows.count == 1 ? L("Paste Row") : L("Paste \(rows.count) Rows")) { append(rows) }
+        reveal = Place(row: buffer.rowCount + newRows.count - rows.count, column: 0)
     }
 
     /// The type of a column as the catalog names it. DynamoDB declares only
@@ -244,7 +291,7 @@ final class GridEditStaging {
         let catalogType = typeName(of: buffer.columns[column])
         if isInsertedRow(row) {
             let insertIndex = row - buffer.rowCount
-            guard insertIndex < insertedRows.count else { return }
+            guard insertIndex < newRows.count else { return }
             // The other kinds of value a new row holds were typed or pasted
             // as text, and say nothing about the column.
             var like = BerryValue.null
@@ -254,12 +301,12 @@ final class GridEditStaging {
                 return
             }
             editError = nil
-            insertedRows[insertIndex][column] = .value(value)
+            step(L("Edit Cell")) { newRows[insertIndex].cells[column] = .value(value) }
             return
         }
-        guard let pk = pkValues(forRow: row), row < buffer.rowCount else { return }
+        guard !isRowDeleted(row), let pk = pkValues(forRow: row), row < buffer.rowCount else { return }
         let original = buffer.rows[row][column]
-        if text == original.displayString { return takeBack(row: row, column: column, pk: pk) }
+        if text == original.displayString { return takeBack(row: row, column: column, pk: pk, as: L("Edit Cell")) }
         // Bytes staged over NULL are shown shortened like stored ones.
         var like = original
         if let shown, case .bytes = shown { like = shown }
@@ -267,19 +314,51 @@ final class GridEditStaging {
             editError = Self.rejectedEditMessage(text, like: like, catalogType: catalogType)
             return
         }
-        guard newValue != original else { return takeBack(row: row, column: column, pk: pk) }
+        guard newValue != original else { return takeBack(row: row, column: column, pk: pk, as: L("Edit Cell")) }
         editError = nil
-        changeSet?.stageUpdate(pk: pk, column: buffer.columns[column].name, value: newValue, original: original)
-        pendingDisplay[row, default: [:]][column] = newValue
+        step(L("Edit Cell")) {
+            changeSet?.stageUpdate(pk: pk, column: buffer.columns[column].name, value: newValue, original: original)
+            pendingDisplay[row, default: [:]][column] = newValue
+        }
     }
 
     /// The cell of a stored row shows and keeps its stored value again.
-    private func takeBack(row: Int, column: Int, pk: ChangeSet.RowKey) {
+    private func takeBack(row: Int, column: Int, pk: ChangeSet.RowKey, as name: String) {
         guard let buffer else { return }
         editError = nil
-        changeSet?.unstageUpdate(pk: pk, column: buffer.columns[column].name)
-        pendingDisplay[row]?[column] = nil
-        if pendingDisplay[row]?.isEmpty == true { pendingDisplay[row] = nil }
+        step(name) {
+            changeSet?.unstageUpdate(pk: pk, column: buffer.columns[column].name)
+            pendingDisplay[row]?[column] = nil
+            if pendingDisplay[row]?.isEmpty == true { pendingDisplay[row] = nil }
+        }
+    }
+
+    /// What a changed cell of a stored row held when it was read; nil for any
+    /// other cell.
+    func originalValue(row: Int, column: Int) -> BerryValue? {
+        guard pendingDisplay[row]?[column] != nil, let buffer, row < buffer.rowCount else { return nil }
+        return buffer.rows[row][column]
+    }
+
+    func revertCell(row: Int, column: Int) {
+        guard !isApplying, originalValue(row: row, column: column) != nil, let pk = pkValues(forRow: row) else { return }
+        takeBack(row: row, column: column, pk: pk, as: L("Revert Cell"))
+    }
+
+    /// Those of `rows` whose stored values are changed or that are to be
+    /// deleted.
+    func revertible(_ rows: [Int]) -> [Int] { rows.filter { pendingDisplay[$0] != nil || deletedRowIndexes.contains($0) } }
+
+    /// The rows hold their stored values again, and none of them is deleted.
+    func revertRows(_ rows: [Int]) {
+        let rows = revertible(rows)
+        guard !isApplying, !rows.isEmpty else { return }
+        editError = nil
+        step(rows.count == 1 ? L("Revert Row") : L("Revert \(rows.count) Rows")) {
+            changeSet?.unstage(Set(rows.compactMap(pkValues(forRow:))))
+            for row in rows { pendingDisplay[row] = nil }
+            deletedRowIndexes.subtract(rows)
+        }
     }
 
     /// Explicit NULL — distinct from an empty string, and in a new row from a
@@ -289,54 +368,141 @@ final class GridEditStaging {
         editError = nil
         if isInsertedRow(row) {
             let insertIndex = row - buffer.rowCount
-            guard insertIndex < insertedRows.count else { return }
-            insertedRows[insertIndex][column] = .explicitNull
+            guard insertIndex < newRows.count else { return }
+            step(L("Set NULL")) { newRows[insertIndex].cells[column] = .explicitNull }
             return
         }
-        guard let pk = pkValues(forRow: row) else { return }
-        guard !buffer.rows[row][column].isNull else { return takeBack(row: row, column: column, pk: pk) }
-        changeSet?.stageUpdate(
-            pk: pk, column: buffer.columns[column].name, value: .null, original: buffer.rows[row][column]
-        )
-        pendingDisplay[row, default: [:]][column] = .null
+        guard !isRowDeleted(row), let pk = pkValues(forRow: row) else { return }
+        guard !buffer.rows[row][column].isNull else { return takeBack(row: row, column: column, pk: pk, as: L("Set NULL")) }
+        step(L("Set NULL")) {
+            changeSet?.stageUpdate(
+                pk: pk, column: buffer.columns[column].name, value: .null, original: buffer.rows[row][column]
+            )
+            pendingDisplay[row, default: [:]][column] = .null
+        }
     }
 
     /// Leaves a cell of a new row to the column's default again. A stored row
     /// has no such state: its cells hold values.
     func useDefault(row: Int, column: Int) {
         let insertIndex = row - bufferRowCount
-        guard !isApplying, insertedRows.indices.contains(insertIndex), column < insertedRows[insertIndex].count
+        guard !isApplying, newRows.indices.contains(insertIndex), column < newRows[insertIndex].cells.count
         else { return }
         editError = nil
-        insertedRows[insertIndex][column] = .unset
+        step(L("Use DEFAULT")) { newRows[insertIndex].cells[column] = .unset }
     }
 
     func stageDeleteRows(_ rows: [Int]) {
         guard !isApplying else { return }
-        // Inserted rows are removed locally (descending order keeps indexes
-        // stable); real rows stage a DELETE.
-        for row in rows.filter(isInsertedRow).sorted(by: >) {
-            let insertIndex = row - bufferRowCount
-            if insertIndex < insertedRows.count {
-                insertedRows.remove(at: insertIndex)
+        step(rows.count == 1 ? L("Delete Row") : L("Delete \(rows.count) Rows")) {
+            // Inserted rows are removed locally (descending order keeps indexes
+            // stable); real rows stage a DELETE.
+            for row in rows.filter(isInsertedRow).sorted(by: >) {
+                let insertIndex = row - bufferRowCount
+                if insertIndex < newRows.count {
+                    newRows.remove(at: insertIndex)
+                }
             }
-        }
-        for row in rows where !isInsertedRow(row) {
-            guard let pk = pkValues(forRow: row) else { continue }
-            changeSet?.stageDelete(pk: pk)
-            deletedRowIndexes.insert(row)
-            pendingDisplay[row] = nil
+            for row in rows where !isInsertedRow(row) {
+                guard let pk = pkValues(forRow: row) else { continue }
+                changeSet?.stageDelete(pk: pk)
+                deletedRowIndexes.insert(row)
+                pendingDisplay[row] = nil
+            }
         }
     }
 
+    /// Drops the staged edits, which can be undone until the rows are read
+    /// again.
     func discard() {
-        changeSet?.clear()
+        guard !isApplying else { return }
+        step(L("Discard Changes")) { clear() }
+    }
+
+    /// Drops the staged edits and every step, for rows that are read again.
+    func reset() {
+        clear()
+        history = StagedHistory()
+    }
+
+    private func clear() {
+        staged.changeSet?.clear()
+        newRows = []
         pendingDisplay = [:]
         deletedRowIndexes = []
-        insertedRows = []
         applyError = nil
         editError = nil
         savedRowsNote = nil
+    }
+
+    // MARK: - Undo
+
+    /// A cell of the grid, also below the rows of the buffer.
+    struct Place: Equatable {
+        let row: Int
+        let column: Int
+    }
+
+    @ObservationIgnored private var history = StagedHistory()
+    /// Where the grid scrolls to when it draws next.
+    @ObservationIgnored private var reveal: Place?
+
+    func takeReveal() -> Place? {
+        defer { reveal = nil }
+        return reveal
+    }
+
+    /// Makes a change that is undone as a whole. One that leaves everything
+    /// as it was is no step.
+    private func step(_ name: String, _ change: () -> Void) {
+        let before = staged
+        change()
+        history.add(name, from: before, to: staged)
+    }
+
+    /// Rows that arrive move the new ones, and an open review shows the
+    /// statements of what is staged.
+    private var takesSteps: Bool { !isApplying && review == nil && buffer?.isAppending == false }
+    /// The names of the steps that can be undone and redone now.
+    var undoName: String? { takesSteps ? history.undoName : nil }
+    var redoName: String? { takesSteps ? history.redoName : nil }
+
+    /// Sends nothing: a read that is owed to the rows stays owed.
+    func undo() { if undoName != nil { go { $0.undo(from: staged) } } }
+    func redo() { if redoName != nil { go { $0.redo(from: staged) } } }
+
+    private func go(_ move: (inout StagedHistory) -> Staged?) {
+        guard let next = move(&history) else { return }
+        let (rows, display, deleted) = (newRows, pendingDisplay, deletedRowIndexes)
+        staged = next
+        showMarks()
+        applyError = nil
+        editError = nil
+        reveal = change(from: rows, display, deleted)
+    }
+
+    /// The first place that is not as it was. For a new row that is gone, the
+    /// row that took its place or the last one.
+    private func change(from rows: [NewRow], _ display: [Int: [Int: BerryValue]], _ deleted: Set<Int>) -> Place? {
+        let changed = Set(display.keys).union(pendingDisplay.keys).filter { display[$0] != pendingDisplay[$0] }
+        if let row = changed.union(deleted.symmetricDifference(deletedRowIndexes)).min() {
+            let before = display[row] ?? [:], after = pendingDisplay[row] ?? [:]
+            let columns = Set(before.keys).union(after.keys).filter { before[$0] != after[$0] }
+            return Place(row: row, column: columns.min() ?? 0)
+        }
+        guard rows != newRows else { return nil }
+        let index = zip(rows, newRows).enumerated().first { $0.element.0 != $0.element.1 }?.offset ?? min(rows.count, newRows.count)
+        var column = 0
+        if rows.count == newRows.count {
+            column = zip(rows[index].cells, newRows[index].cells).enumerated().first { $0.element.0 != $0.element.1 }?.offset ?? 0
+        }
+        return Place(row: max(0, bufferRowCount + min(index, newRows.count - 1)), column: column)
+    }
+
+    /// Marks the rows of the buffer as `staged` has them.
+    private func showMarks() {
+        guard let buffer, let changeSet else { return }
+        (pendingDisplay, deletedRowIndexes) = StagedEdits.overlay(of: changeSet, in: buffer)
     }
 
     // MARK: - Statements
@@ -346,9 +512,9 @@ final class GridEditStaging {
     /// DEFAULTs take effect; a NULL the user chose is written.
     func combinedChangeSet() -> ChangeSet? {
         guard var combined = changeSet, let buffer else { return nil }
-        for rowValues in insertedRows {
+        for row in newRows {
             var values: ChangeSet.RowKey = [:]
-            for (index, cell) in rowValues.enumerated() {
+            for (index, cell) in row.cells.enumerated() {
                 guard let value = cell.sent, index < buffer.columns.count else { continue }
                 values[buffer.columns[index].name] = value
             }
@@ -464,7 +630,11 @@ final class GridEditStaging {
         )
         var uncompared: [String] = []
         if case .indistinguishable(let columns) = conflict.reason { uncompared = columns }
-        self.changeSet?.rebase(pk: key, on: current, uncompared: uncompared)
+        let rebase = { (staged: inout Staged) -> Void in
+            staged.changeSet?.rebase(pk: key, on: current, uncompared: uncompared)
+        }
+        rebase(&staged)
+        history.change(rebase, current: staged)
         return true
     }
 
@@ -491,7 +661,7 @@ final class GridEditStaging {
         buffer.merge(
             changed: rows.changed, removed: rows.removed, added: rows.added, keyedBy: StagedEdits.keyPositions(pkColumns, in: buffer)
         )
-        if count == edits.count { discard() } else { settle(savedFirst: count) }
+        if count == edits.count { reset() } else { settle(savedFirst: count, of: edits) }
         savedRowsNote = StagedEdits.note(
             notRead: rows.notRead, notFound: rows.notFound, alreadyDeleted: alreadyDeleted
         )
@@ -501,13 +671,20 @@ final class GridEditStaging {
         await buffer.waitUntilFinished()
     }
 
-    /// Drops the edits that were saved and puts the others where their rows
-    /// are now.
-    private func settle(savedFirst count: Int) {
-        guard var remaining = changeSet, let buffer else { return }
-        StagedEdits.remove(applied: count, changeSet: &remaining, insertedRows: &insertedRows)
-        changeSet = remaining
-        (pendingDisplay, deletedRowIndexes) = StagedEdits.overlay(of: remaining, in: buffer)
+    /// Drops the edits that were saved, here and in every step, and marks the
+    /// others where their rows are now. A new row with nothing set was not
+    /// sent and stays.
+    private func settle(savedFirst count: Int, of edits: ChangeSet) {
+        let saved = edits.changes.prefix(count)
+        let keys = Set(saved.compactMap(\.key))
+        let numbers = Set(newRows.filter(StagedEdits.isFilled).prefix(saved.count { $0.key == nil }).map(\.number))
+        let drop = { (staged: inout Staged) -> Void in
+            staged.changeSet?.unstage(keys)
+            staged.newRows.removeAll { numbers.contains($0.number) }
+        }
+        drop(&staged)
+        history.change(drop, current: staged)
+        showMarks()
     }
 
     // MARK: - Text → BerryValue
