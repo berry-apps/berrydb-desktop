@@ -4,12 +4,12 @@ import Foundation
 
 /// One logical connection — decoupled from the physical connection so it can
 /// later reconnect without losing tab state.
-public struct Session: Sendable, Identifiable {
+public struct Session: ProtectedSession, Sendable, Identifiable {
     public let id: UUID
     /// Saved profile this session was opened from (nil for quick-open) —
  /// used by history and snapshots.
     public let profileID: UUID?
-    let liveProtection: LiveProtection
+    package let liveProtection: LiveProtection
     public let config: ConnectionConfig
     public let connection: any DriverConnection
     public let capabilities: Capabilities
@@ -48,12 +48,6 @@ public struct Session: Sendable, Identifiable {
         self.tunnel = tunnel
         self.recordHistory = recordHistory
     }
-
-    public var protection: ConnectionProtection { liveProtection.current }
-    public var isProduction: Bool { protection.isProduction }
-
-    /// Takes over what became stricter in the saved connection.
-    public func tightenProtection(by saved: ConnectionProtection) { liveProtection.tighten(by: saved) }
 
     /// This session bound to `database`, or as it is when nil.
     public func requiring(database: String?) -> Session {

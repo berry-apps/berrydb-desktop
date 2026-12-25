@@ -8,11 +8,11 @@ import Foundation
 /// `DataSourceDriver` connection per workspace, mutually exclusive with the
 /// SQL `session` on `WorkspaceViewModel`:
 /// connecting to one tears down the other.
-public struct DataSourceSession: Sendable, Identifiable {
+public struct DataSourceSession: ProtectedSession, Sendable, Identifiable {
     public let id: UUID
     /// Saved profile this session was opened from — mirrors `Session.profileID`.
     public let profileID: UUID?
-    private let liveProtection: LiveProtection
+    package let liveProtection: LiveProtection
     public let connection: any DataSourceConnection
     public let kind: DataSourceKind
     public let capabilities: DataSourceCapabilities
@@ -47,10 +47,4 @@ public struct DataSourceSession: Sendable, Identifiable {
         self.displayName = displayName
         self.tunnel = tunnel
     }
-
-    public var protection: ConnectionProtection { liveProtection.current }
-    public var isProduction: Bool { protection.isProduction }
-
-    /// Takes over what became stricter in the saved connection.
-    public func tightenProtection(by saved: ConnectionProtection) { liveProtection.tighten(by: saved) }
 }
