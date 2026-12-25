@@ -509,7 +509,7 @@ private extension ConnectionConfig {
     }
 }
 
-@Suite("Activity on Postgres", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty))
+@Suite("Activity on Postgres", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty), .timeLimit(.minutes(5)))
 struct ActivityPostgresTests {
     @Test(arguments: TestServer.postgresFamily)
     func aChangedIdleSessionShowsItsTransaction(server: TestServer) async throws {
@@ -655,7 +655,7 @@ extension ActivityPostgresTests {
     }
 }
 
-@Suite("Activity on MySQL and MariaDB", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
+@Suite("Activity on MySQL and MariaDB", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty), .timeLimit(.minutes(5)))
 struct ActivityMySQLTests {
     @Test(arguments: TestServer.mysqlFamily)
     func aChangedIdleSessionShowsItsTransaction(server: TestServer) async throws {
@@ -774,7 +774,7 @@ struct ActivityMySQLTests {
 }
 
 /// `.serialized` for the reason `ProcessMonitorSQLServerTests` gives.
-@Suite("Activity on SQL Server", .serialized, .enabled(if: !TestServer.sqlServerFamily.isEmpty))
+@Suite("Activity on SQL Server", .serialized, .enabled(if: !TestServer.sqlServerFamily.isEmpty), .timeLimit(.minutes(5)))
 struct ActivitySQLServerTests {
     @Test(arguments: TestServer.sqlServerFamily)
     func aChangedIdleSessionShowsItsTransaction(server: TestServer) async throws {

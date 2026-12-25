@@ -51,13 +51,20 @@ struct ServerOperationMonitorTests {
     private actor Openings {
         var servers: [Server]
         var count = 0
+        /// While it is open the first connection does not come.
+        nonisolated let wait = AsyncStream<Void>.makeStream()
 
-        init(_ servers: [Server]) { self.servers = servers }
+        init(_ servers: [Server], firstWaits: Bool = false) {
+            self.servers = servers
+            if !firstWaits { wait.continuation.finish() }
+        }
 
-        func next() throws -> Server {
+        func next() async throws -> Server {
             count += 1
             guard !servers.isEmpty else { throw DriverError.notConnected }
-            return servers.removeFirst()
+            let server = servers.removeFirst()
+            if count == 1 { for await _ in wait.stream {} }
+            return server
         }
     }
 
@@ -85,8 +92,10 @@ struct ServerOperationMonitorTests {
         )
     }
 
-    private static func monitor(_ servers: [Server], listBound: Duration = .seconds(60)) -> (ServerOperationMonitor, Openings) {
-        let openings = Openings(servers)
+    private static func monitor(
+        _ servers: [Server], listBound: Duration = .seconds(60), firstWaits: Bool = false
+    ) -> (ServerOperationMonitor, Openings) {
+        let openings = Openings(servers, firstWaits: firstWaits)
         let monitor = ServerOperationMonitor(
             sessionID: UUID(), profileID: nil, ownSessions: OwnServerSessions(), listBound: listBound
         ) { try await openings.next() }
@@ -194,6 +203,28 @@ struct ServerOperationMonitorTests {
         // within that time.
         _ = try? await monitor.listing()
         #expect(await openings.count == 2)
+    }
+
+    /// A proxy can accept a connection and never answer on it.
+    @Test func aConnectionThatDoesNotOpenIsGivenUpAndClosedWhenItComes() async throws {
+        let late = Server([]), next = Server([Self.operation()])
+        let (monitor, openings) = Self.monitor([late, next], listBound: .milliseconds(50), firstWaits: true)
+        let error = await #expect(throws: DriverError.self) { try await monitor.listing() }
+        guard case .connectionLost? = error else {
+            Issue.record("\(String(describing: error))")
+            return
+        }
+        // On a busy machine the next one may not answer within that time.
+        _ = try? await monitor.listing()
+        #expect(await openings.count == 2)
+
+        openings.wait.continuation.finish()
+        for _ in 0..<1_000 {
+            if await late.isClosed { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await late.isClosed)
+        #expect(await late.reads == 0)
     }
 
     /// Only the server's refusal says that the request had no effect.

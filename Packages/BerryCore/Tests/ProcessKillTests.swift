@@ -11,7 +11,7 @@ import Testing
 /// the list answers from a queue, so a test can make the second read differ
 /// from the first, as a server does when a session ends or runs something
 /// else while the confirmation is open.
-@Suite("Process kill")
+@Suite("Process kill", .timeLimit(.minutes(2)))
 struct ProcessKillTests {
     private static let columns = [
         "pid", "user", "db", "state", "query", "seconds", "application", "client", "session_start",
@@ -591,6 +591,54 @@ struct ProcessKillTests {
         #expect(await fixture.pool.cachedSessionCount == 0)
     }
 
+    /// A proxy can accept a connection and never answer on it.
+    @Test func aConnectionThatDoesNotOpenIsGivenUpAndClosedWhenItComes() async throws {
+        let fixture = await Self.fixture(lists: [[Self.row()]])
+        defer { Task { await fixture.pool.closeAll() } }
+        let wait = AsyncStream<Void>.makeStream()
+        await fixture.script.holdConnects(until: wait.stream)
+        var monitor = fixture.monitor
+        monitor.listBound = .milliseconds(50)
+        let error = await #expect(throws: DriverError.self) { _ = try await monitor.listing(for: fixture.session) }
+        guard case .connectionLost? = error else {
+            Issue.record("\(String(describing: error))")
+            return
+        }
+        #expect(await fixture.pool.cachedSessionCount == 0)
+
+        wait.continuation.finish()
+        for _ in 0..<1_000 {
+            if await fixture.script.closes > 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await fixture.script.closes == 1)
+        #expect(try await fixture.monitor.listing(for: fixture.session).sessions.count == 1)
+        #expect(await fixture.script.configs.count == 2)
+    }
+
+    /// The old read still asks its connection whether it is alive when the
+    /// session has another one.
+    @Test func aReadGivenUpLeavesTheNextConnectionAlone() async throws {
+        let fixture = await Self.fixture(lists: [[Self.row()]])
+        defer { Task { await fixture.pool.closeAll() } }
+        let wait = AsyncStream<Void>.makeStream()
+        await fixture.script.failList(with: DriverError.connectionLost("gone"))
+        await fixture.script.holdPings(until: wait.stream)
+        let old = Task { try await fixture.monitor.listing(for: fixture.session) }
+        for _ in 0..<1_000 {
+            if await fixture.script.pings > 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await fixture.script.pings == 1)
+
+        await fixture.pool.abandon(sessionID: fixture.session.id)
+        let next = try await fixture.pool.connection(for: fixture.session)
+        wait.continuation.finish()
+        await #expect(throws: DriverError.self) { _ = try await old.value }
+        #expect(await fixture.pool.cachedSessionCount == 1)
+        #expect(try await fixture.pool.connection(for: fixture.session).id == next.id)
+    }
+
     // MARK: Plans
 
     private static func plan(_ fixture: Fixture, in monitor: ServerActivityMonitor? = nil) async throws -> RunningPlan {
@@ -777,6 +825,12 @@ private actor MonitorScript {
     private(set) var executed: [String] = []
     private(set) var bounds: [Duration] = []
     private(set) var configs: [ConnectionConfig] = []
+    private(set) var pings = 0
+    private(set) var closes = 0
+    /// No connection comes, and no ping is answered, before these end. The
+    /// answer to such a ping is that the connection is dead.
+    private var connectsWait: AsyncStream<Void>?
+    private var pingsWait: AsyncStream<Void>?
 
     init(
         listStatement: String, columns: [String], lists: [[[BerryValue]]], bounds: Bool, accessStatement: String? = nil,
@@ -806,7 +860,23 @@ private actor MonitorScript {
         answers[statement] = (["answer"], answer.map { [$0] })
     }
 
-    func connected(_ config: ConnectionConfig) { configs.append(config) }
+    func holdConnects(until end: AsyncStream<Void>) { connectsWait = end }
+
+    func holdPings(until end: AsyncStream<Void>) { pingsWait = end }
+
+    func connected(_ config: ConnectionConfig) async {
+        configs.append(config)
+        if let connectsWait { for await _ in connectsWait {} }
+    }
+
+    func ping() async -> Bool {
+        pings += 1
+        guard let pingsWait else { return true }
+        for await _ in pingsWait {}
+        return false
+    }
+
+    func closed() { closes += 1 }
 
     func bound(by timeout: Duration) -> Bool {
         bounds.append(timeout)
@@ -899,8 +969,8 @@ private actor MonitorScriptedConnection: StatementBoundingConnection, ServerSess
     nonisolated func cancelCurrentQuery() {}
     func setDatabase(_ name: String) async throws {}
     nonisolated var introspector: any Introspector { fatalError("the monitor never reads the catalog") }
-    func ping() async -> Bool { true }
-    func close() async {}
+    func ping() async -> Bool { await script.ping() }
+    func close() async { await script.closed() }
 
     func boundEachStatement(by timeout: Duration) async -> Bool {
         await script.bound(by: timeout)

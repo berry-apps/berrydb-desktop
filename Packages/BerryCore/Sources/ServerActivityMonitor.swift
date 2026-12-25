@@ -89,6 +89,7 @@ public struct ServerActivityMonitor: Sendable {
     /// How long the server may take for the list in all. A connection that
     /// broke without a word, as one does while the Mac sleeps, would keep a
     /// read waiting for good. Longer than any limit the server is given.
+    /// Opening the connection may take as long again.
     static let listBound: Duration = .seconds(30)
     var listBound = Self.listBound
 
@@ -114,11 +115,11 @@ public struct ServerActivityMonitor: Sendable {
     func listing(
         for session: Session, following earlier: ServerActivityListing? = nil, withLockWaits: Bool
     ) async throws -> ServerActivityListing {
-        let connection = try await connections.connection(for: session)
+        let connection = try await connections.connection(for: session, within: listBound)
         guard let listing = try await boundedResult(within: listBound, of: {
             try await read(on: connection, for: session, following: earlier, withLockWaits: withLockWaits)
         }) else {
-            await connections.abandon(sessionID: session.id)
+            await connections.abandon(connection, sessionID: session.id)
             throw Self.noAnswer(within: listBound)
         }
         return listing
@@ -156,7 +157,7 @@ public struct ServerActivityMonitor: Sendable {
         } catch {
             // A connection the server dropped would fail every later read;
             // the next one connects again.
-            if await !connection.ping() { await connections.discard(sessionID: session.id) }
+            if await !connection.ping() { await connections.discard(connection, sessionID: session.id) }
             throw error
         }
     }
@@ -179,12 +180,12 @@ public struct ServerActivityMonitor: Sendable {
         guard let authorization = try await Self.approval(
             for: action, on: target, by: sql, listedIn: listing, policy: QueryService.policy(for: session),
             at: WriteTarget(session: session), presenter: presenter,
-            connectionID: { try await connections.connection(for: session).id },
+            connectionID: { try await connections.connection(for: session, within: listBound).id },
             relist: { try await self.listing(for: session, withLockWaits: false) }
         ) else { return .declined }
         defer { authorization.finish() }
 
-        let connection = try await connections.connection(for: session)
+        let connection = try await connections.connection(for: session, within: listBound)
         guard connection.id == listing.connectionID else { throw SessionActionError.sessionChanged }
         var answer: BerryValue?
         do {
