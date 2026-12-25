@@ -72,14 +72,15 @@ enum MCPAccessIntegrity {
     /// override, the access key ID and the region); `tlsMode` and the three
     /// TLS certificate/key paths; `mongoAdditionalHosts` and
     /// `mongoReplicaSet`; `mongoAuthMechanism`, since a weaker mechanism
-    /// makes the password easier to attack, and `mongoAppName`, which is
-    /// sent to the server; `elasticsearchAPIKeyEnabled`, which picks the
+    /// makes the password easier to attack, `mongoAppName`, which is
+    /// sent to the server, and `mongoAuthDatabase`, which picks the account
+    /// signed in to; `elasticsearchAPIKeyEnabled`, which picks the
     /// secret sent; and `sshEnabled`, `sshHost`, `sshPort`, `sshUsername`
     /// and `sshKeyPath` (key versus password authentication); and each of
     /// `sshJumpHosts` but its bookmark, in order, since the tunnel signs in
     /// to every one of them. A profile without jump hosts leaves the field
     /// out, so its bytes are those of rows sealed before jump hosts existed.
-    /// The two MongoDB sign-in fields are left out while nil for the same
+    /// The three MongoDB sign-in fields are left out while nil for the same
     /// reason: `JSONEncoder` writes no key for a nil optional.
     ///
     /// A profile-access tag covers this fingerprint as it was when the app
@@ -108,6 +109,7 @@ enum MCPAccessIntegrity {
         let mongoReplicaSet: String?
         let mongoAuthMechanism: String?
         let mongoAppName: String?
+        let mongoAuthDatabase: String?
         let elasticsearchAPIKeyEnabled: Bool
         let sshEnabled: Bool
         let sshHost: String?
@@ -138,6 +140,7 @@ enum MCPAccessIntegrity {
             mongoReplicaSet = profile.mongoReplicaSet
             mongoAuthMechanism = profile.mongoAuthMechanism
             mongoAppName = profile.mongoAppName
+            mongoAuthDatabase = profile.mongoAuthDatabase
             elasticsearchAPIKeyEnabled = profile.elasticsearchAPIKeyEnabled
             sshEnabled = profile.sshEnabled
             sshHost = profile.sshHost

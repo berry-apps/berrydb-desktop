@@ -25,6 +25,7 @@ public actor MongoConnection: DataSourceConnection {
     /// different from `MongoWireClient.authDatabase`'s `"admin"` default —
     /// same distinction the mongo shell/drivers make).
     private nonisolated let database: String
+    public nonisolated let accountScope: DataSourceAccountScope?
     private var isClosed = false
 
     /// Documents per batch (results stream in batches of 500-1000) — used both
@@ -35,7 +36,11 @@ public actor MongoConnection: DataSourceConnection {
 
     init(config: ConnectionConfig, transport: MongoTransport? = nil) throws {
         self.client = try MongoWireClient(config: config, transport: transport)
-        self.database = (config.database?.isEmpty == false) ? config.database! : "test"
+        let database = (config.database?.isEmpty == false) ? config.database! : "test"
+        self.database = database
+        self.accountScope = config.mongoAuthDatabase.flatMap { accounts in
+            accounts.isEmpty || accounts == database ? nil : DataSourceAccountScope(accounts: accounts, roles: database)
+        }
     }
 
     /// Performs the TCP connect + handshake + SCRAM auth — the
@@ -256,17 +261,20 @@ public actor MongoConnection: DataSourceConnection {
 
     public func listUsers() async throws -> [DataSourceUserInfo] {
         guard !isClosed else { throw DataSourceError.notConnected }
-        return try await client.usersInfo(database: database)
+        return try await client.usersInfo(database: accountScope?.accounts ?? database, roleDatabase: accountScope?.roles)
     }
 
     public func createUser(username: String, password: String, roles: [String]) async throws {
         guard !isClosed else { throw DataSourceError.notConnected }
-        try await client.createUser(database: database, username: username, password: password, roles: roles)
+        try await client.createUser(
+            database: accountScope?.accounts ?? database, username: username, password: password, roles: roles,
+            roleDatabase: accountScope?.roles
+        )
     }
 
     public func dropUser(username: String) async throws {
         guard !isClosed else { throw DataSourceError.notConnected }
-        try await client.dropUser(database: database, username: username)
+        try await client.dropUser(database: accountScope?.accounts ?? database, username: username)
     }
 
     // MARK: - Control

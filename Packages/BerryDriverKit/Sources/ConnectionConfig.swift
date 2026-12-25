@@ -162,6 +162,12 @@ public struct ConnectionConfig: Sendable {
     /// DB asks for the value of its connection string unchanged
     /// (https://learn.microsoft.com/en-us/azure/cosmos-db/mongodb/connect-account#driver-requirements).
     public let mongoAppName: String?
+    /// The database that holds the account of a MongoDB connection
+    /// (`authSource`), `database` being the one it works in. Nil takes
+    /// `database`, else "admin", as a connection string without `authSource`
+    /// does
+    /// (https://www.mongodb.com/docs/manual/reference/connection-string-options/#mongodb-urioption-urioption.authSource).
+    public let mongoAuthDatabase: String?
 
     /// Elasticsearch only — a real auth-mode field, not another
  /// `password`-reuse hack like Qdrant's API key:
@@ -239,6 +245,7 @@ public struct ConnectionConfig: Sendable {
         mongoReplicaSet: String? = nil,
         mongoAuthMechanism: String? = nil,
         mongoAppName: String? = nil,
+        mongoAuthDatabase: String? = nil,
         elasticsearchAPIKey: String? = nil,
         applicationName: String? = nil,
         throughSSHTunnel: Bool = false,
@@ -271,6 +278,7 @@ public struct ConnectionConfig: Sendable {
         self.mongoReplicaSet = mongoReplicaSet
         self.mongoAuthMechanism = mongoAuthMechanism
         self.mongoAppName = mongoAppName
+        self.mongoAuthDatabase = mongoAuthDatabase
         self.elasticsearchAPIKey = elasticsearchAPIKey
         self.applicationName = applicationName
         self.throughSSHTunnel = throughSSHTunnel
@@ -344,6 +352,7 @@ public struct ConnectionConfig: Sendable {
             awsSessionToken: awsSessionToken, awsRegion: awsRegion,
             additionalHosts: additionalHosts, mongoReplicaSet: mongoReplicaSet,
             mongoAuthMechanism: mongoAuthMechanism, mongoAppName: mongoAppName,
+            mongoAuthDatabase: mongoAuthDatabase,
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: name,
             throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName,
             tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath, isReadOnly: isReadOnly
@@ -362,6 +371,7 @@ public struct ConnectionConfig: Sendable {
             awsSessionToken: awsSessionToken, awsRegion: awsRegion,
             additionalHosts: additionalHosts, mongoReplicaSet: mongoReplicaSet,
             mongoAuthMechanism: mongoAuthMechanism, mongoAppName: mongoAppName,
+            mongoAuthDatabase: mongoAuthDatabase,
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName,
             throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName,
             tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath, isReadOnly: isReadOnly
@@ -544,6 +554,7 @@ public struct ConnectionConfig: Sendable {
             awsAccessKeyID: awsAccessKeyID, awsSecretAccessKey: awsSecretAccessKey,
             awsSessionToken: awsSessionToken, awsRegion: awsRegion,
             mongoAuthMechanism: mongoAuthMechanism, mongoAppName: mongoAppName,
+            mongoAuthDatabase: mongoAuthDatabase,
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName,
             throughSSHTunnel: true,
             tlsServerName: tlsServerName ?? (self.host?.isEmpty == false ? self.host : nil),

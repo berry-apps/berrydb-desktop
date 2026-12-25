@@ -58,6 +58,9 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     /// The application name sent to MongoDB, `appName` in a connection
     /// string.
     public var mongoAppName: String?
+    /// The database that holds the MongoDB account, `authSource` in a
+    /// connection string. Nil takes `database`, else "admin".
+    public var mongoAuthDatabase: String?
 
  /// Elasticsearch auth mode: `true` = API key
     /// (Keychain `.elasticsearchAPIKey`), `false` = Basic (`username`/the
@@ -105,6 +108,7 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
         mongoReplicaSet: String? = nil,
         mongoAuthMechanism: String? = nil,
         mongoAppName: String? = nil,
+        mongoAuthDatabase: String? = nil,
         elasticsearchAPIKeyEnabled: Bool = false,
         sshEnabled: Bool = false,
         sshHost: String? = nil,
@@ -134,6 +138,7 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
         self.mongoReplicaSet = mongoReplicaSet
         self.mongoAuthMechanism = mongoAuthMechanism
         self.mongoAppName = mongoAppName
+        self.mongoAuthDatabase = mongoAuthDatabase
         self.elasticsearchAPIKeyEnabled = elasticsearchAPIKeyEnabled
         self.sshEnabled = sshEnabled
         self.sshHost = sshHost
@@ -246,6 +251,7 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
             mongoReplicaSet: driver == .mongodb ? mongoReplicaSet : nil,
             mongoAuthMechanism: driver == .mongodb ? mongoAuthMechanism : nil,
             mongoAppName: driver == .mongodb ? mongoAppName : nil,
+            mongoAuthDatabase: driver == .mongodb ? mongoAuthDatabase : nil,
             elasticsearchAPIKey: (driver == .elasticsearch && elasticsearchAPIKeyEnabled) ? elasticsearchAPIKey : nil,
             isReadOnly: isReadOnly
         )

@@ -84,6 +84,8 @@
 "Authentication mechanism" = "Authentication mechanism";
 "Automatic" = "Automatic";
 "Application name (optional)" = "Application name (optional)";
+"Authentication database (optional)" = "Authentication database (optional)";
+"The database that holds the user, often “admin”. Leave empty to use the database above." = "The database that holds the user, often “admin”. Leave empty to use the database above.";
 "The username and password must be percent-encoded: a character such as @, : or / has to be escaped." = "The username and password must be percent-encoded: a character such as @, : or / has to be escaped.";
 "Could not read the hosts in this URI. A port is a number from 1 to 65535, and the username and password must be percent-encoded." = "Could not read the hosts in this URI. A port is a number from 1 to 65535, and the username and password must be percent-encoded.";
 "The authentication mechanism %@ isn't supported. Use SCRAM-SHA-256 or SCRAM-SHA-1." = "The authentication mechanism %@ isn't supported. Use SCRAM-SHA-256 or SCRAM-SHA-1.";

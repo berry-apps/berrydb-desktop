@@ -1194,6 +1194,14 @@ public final class BerryStore: Sendable {
                 t.add(column: "isReadOnly", .boolean).notNull().defaults(to: false)
             }
         }
+        migrator.registerMigration("v46-mongo-auth-database") { db in
+            // NULL signs in as before, through the connection's database,
+            // else "admin". The seal of a profile leaves it out while it is
+            // NULL, so rows sealed before this migration still verify.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "mongoAuthDatabase", .text)
+            }
+        }
         return migrator
     }
 
