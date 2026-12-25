@@ -69,6 +69,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         let editor = NumberedEditorView(textView: textView, settings: settings)
         editor.gutter.isHidden = !showsLineNumbers
         coordinator.editor = editor
+        editor.show(tabID: documentID)
         coordinator.takeOver(self)
         coordinator.lastTextLength = (text as NSString).length
         coordinator.highlight(textView)
@@ -111,7 +112,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         }
         if isAnotherDocument {
             coordinator.takeOver(self)
-            editor.startOver()
+            editor.startOver(tabID: documentID)
         }
         editor.errorMark = errorMark
         if coordinator.lastFormatID != formatRequestID {

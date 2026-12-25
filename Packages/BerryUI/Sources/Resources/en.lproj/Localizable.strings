@@ -1948,7 +1948,7 @@
 "Tab Width" = "Tab Width";
 "%lld characters" = "%lld characters";
 "Wrap Long Lines" = "Wrap Long Lines";
-"Used by the query editors of all databases. ⌘+ and ⌘− change the size in one editor, and ⌘0 returns to this one." = "Used by the query editors of all databases. ⌘+ and ⌘− change the size in one editor, and ⌘0 returns to this one.";
+"Used by the query editors of all databases. ⌘+ and ⌘− change the size in one tab, and ⌘0 returns to this one." = "Used by the query editors of all databases. ⌘+ and ⌘− change the size in one tab, and ⌘0 returns to this one.";
 "Font Size" = "Font Size";
 "Larger Editor Text" = "Larger Editor Text";
 "Smaller Editor Text" = "Smaller Editor Text";

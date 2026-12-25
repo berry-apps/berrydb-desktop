@@ -369,7 +369,19 @@ struct EditorFindTests {
         host.window.makeFirstResponder(host.textView)
         host.textView.setMarkedText("vieet", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: 3, length: 0))
         try #require(host.textView.hasMarkedText())
+        // The input method is told to drop its word while the text is still
+        // the one it knows. Without that the text view alone ends the word,
+        // after the replacement and without a word to the input method.
+        let discard = try #require(class_getInstanceMethod(NSTextInputContext.self, #selector(NSTextInputContext.discardMarkedText)))
+        let textView = host.textView
+        var texts: [String] = []
+        let record: @convention(block) (NSTextInputContext) -> Void = { _ in
+            MainActor.assumeIsolated { texts.append(textView.string) }
+        }
+        let original = method_setImplementation(discard, imp_implementationWithBlock(record))
         finder.bar.replaceOne.performClick(nil)
+        method_setImplementation(discard, original)
+        #expect(texts.first == "a avieet")
         #expect(!host.textView.hasMarkedText())
         #expect(host.text == "b avieet" && host.textView.string == host.text)
     }

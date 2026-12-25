@@ -1948,7 +1948,7 @@
 "Tab Width" = "Độ rộng tab";
 "%lld characters" = "%lld ký tự";
 "Wrap Long Lines" = "Ngắt dòng dài";
-"Used by the query editors of all databases. ⌘+ and ⌘− change the size in one editor, and ⌘0 returns to this one." = "Dùng cho trình soạn truy vấn của mọi cơ sở dữ liệu. ⌘+ và ⌘− đổi cỡ chữ trong một trình soạn, ⌘0 trở về cỡ này.";
+"Used by the query editors of all databases. ⌘+ and ⌘− change the size in one tab, and ⌘0 returns to this one." = "Dùng cho trình soạn truy vấn của mọi cơ sở dữ liệu. ⌘+ và ⌘− đổi cỡ chữ trong một tab, ⌘0 trở về cỡ này.";
 "Font Size" = "Cỡ chữ";
 "Larger Editor Text" = "Chữ soạn thảo to hơn";
 "Smaller Editor Text" = "Chữ soạn thảo nhỏ hơn";
