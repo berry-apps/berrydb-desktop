@@ -183,7 +183,7 @@ final class FindBar: NSView, NSTextFieldDelegate {
             if control === replaceField {
                 finder?.replace()
             } else {
-                finder?.go(NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? .back : .forward)
+                finder?.go(NSApp?.currentEvent?.modifierFlags.contains(.shift) == true ? .back : .forward)
             }
         case #selector(cancelOperation(_:)): close()
         default: return false

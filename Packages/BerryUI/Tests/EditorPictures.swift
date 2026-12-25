@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Testing
 
+@testable import BerryCore
 @testable import BerryUI
 
 /// The states of the Find bar and of the editor settings, for a person to

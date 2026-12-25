@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Testing
 
+@testable import BerryCore
 @testable import BerryUI
 
 @MainActor
@@ -41,13 +42,13 @@ struct EditorSettingsTests {
         #expect(read.size == 72 && read.tabWidth == 1)
     }
 
-    @Test func aChangeReachesEveryOpenEditorAndNotTheText() throws {
+    @Test func aChangeReachesEveryOpenEditorAndNotTheText() async throws {
         let hosts = [EditorHost("SELECT 1;\nSELECT 2;", settings: settings), EditorHost("SELECT đơn", settings: settings)]
         for host in hosts {
             host.select(6)
             host.type(" id,")
             host.textView.breakUndoCoalescing()
-            while (host.textView.undoManager?.groupingLevel ?? 0) > 0 { host.textView.undoManager?.endUndoGrouping() }
+            try await host.endUndoStep()
         }
         let texts = hosts.map(\.text), heights = hosts.map { $0.editor.gutter.lines[0].height }, widths = hosts.map(\.editor.gutter.width)
         settings.style.size = 26

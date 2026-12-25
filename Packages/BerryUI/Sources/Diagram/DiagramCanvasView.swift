@@ -467,7 +467,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard window?.firstResponder === self, let scrollView, let command = ZoomCommand(event) else {
+        guard window?.firstResponder === self, let scrollView, let command = Self.zoomCommand(of: event) else {
             return super.performKeyEquivalent(with: event)
         }
         switch command {
@@ -477,6 +477,21 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         case .fit: scrollView.zoomToFit()
         }
         return true
+    }
+
+    enum ZoomCommand { case zoomIn, zoomOut, actualSize, fit }
+
+    static func zoomCommand(of event: NSEvent) -> ZoomCommand? {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard modifiers == .command || modifiers == [.command, .shift] else { return nil }
+        switch event.charactersIgnoringModifiers {
+        // The plus of many keyboards is the equals sign with Shift.
+        case "+", "=": return .zoomIn
+        case "-" where modifiers == .command: return .zoomOut
+        case "0" where modifiers == .command: return .actualSize
+        case "9" where modifiers == .command: return .fit
+        default: return nil
+        }
     }
 
     override func keyDown(with event: NSEvent) {

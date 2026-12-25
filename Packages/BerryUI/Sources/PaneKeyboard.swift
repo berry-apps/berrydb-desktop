@@ -14,9 +14,12 @@ struct PaneKeyboard: NSViewRepresentable {
     @Binding var focusedPane: String
 
     /// The query editor of the focused pane, or of a window without panes.
+    /// Not the sample in Settings, which is only looked at.
     static func editor(in window: NSWindow) -> NumberedEditorView? {
         let pane = window.contentView?.firstView { ($0 as? PaneView)?.isFocused == true } as? PaneView
-        return window.contentView?.firstView { $0 is NumberedEditorView && pane?.contains($0) != false } as? NumberedEditorView
+        return window.contentView?.firstView {
+            ($0 as? NumberedEditorView)?.textView.isEditable == true && pane?.contains($0) != false
+        } as? NumberedEditorView
     }
 
     func makeNSView(context: Context) -> PaneView { PaneView() }

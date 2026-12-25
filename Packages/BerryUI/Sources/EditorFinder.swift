@@ -25,7 +25,8 @@ final class EditorFinder {
     /// Whether what is shown is out of date.
     var isSearching: Bool { work != nil }
 
-    enum Step { case forward, back }
+    /// `here` is the first match at the caret or behind it.
+    enum Step { case here, forward, back }
 
     init(_ editor: NumberedEditorView) {
         self.editor = editor
@@ -43,9 +44,14 @@ final class EditorFinder {
         guard bar.query != query else { return }
         query = bar.query
         last.query = query
+        searchAnew()
+    }
+
+    /// For something else or somewhere else, and shows the first match.
+    private func searchAnew() {
         replaced = nil
         current = nil
-        next = query.text.isEmpty ? nil : .forward
+        next = query.text.isEmpty ? nil : .here
         search()
     }
 
@@ -129,11 +135,9 @@ final class EditorFinder {
 
     func searchSelection(_ isOn: Bool) {
         scope = isOn ? selection : nil
-        replaced = nil
         // From here on the scope is marked, not selected.
         if let scope { editor?.textView.setSelectedRange(NSRange(location: scope.location, length: 0)) }
-        current = nil
-        search()
+        searchAnew()
     }
 
     // MARK: Going from match to match
@@ -141,22 +145,23 @@ final class EditorFinder {
     /// The first match that starts at `location` or behind it.
     private func index(from location: Int) -> Int { matches.partitioningIndex { $0.location >= location } }
 
-    /// Goes to a match and around at the ends of the text.
+    /// Goes to a match and around at the ends of the text. A step forward
+    /// leaves a match that starts at the caret: that is where the caret was
+    /// put for the current match, also by a bar that has been closed since.
     func go(_ step: Step) {
         guard !isSearching else { return next = step }
         next = nil
         replaced = nil
         guard let editor, !matches.isEmpty else { return show(announcing: true) }
         editor.textView.endComposition()
-        let caret = editor.textView.selectedRange().location
-        // The caret stands in front of the current match until it is moved.
-        let isThere = current.map { matches[$0].location == caret } ?? false
-        let index = switch step {
-        case .forward: isThere ? current! + 1 : self.index(from: caret)
-        case .back: (isThere ? current! : self.index(from: caret)) - 1
+        let caret = editor.textView.selectedRange().location, here = index(from: caret)
+        let isThere = here < matches.count && matches[here].location == caret
+        let wanted = switch step {
+        case .here: here
+        case .forward: isThere ? here + 1 : here
+        case .back: here - 1
         }
-        let count = matches.count
-        current = (index + count) % count
+        current = (wanted + matches.count) % matches.count
         // Not selected: Run sends only the selection when there is one.
         editor.putCaret(at: matches[current!].location, showing: matches[current!].length)
         show(announcing: true)
@@ -168,10 +173,10 @@ final class EditorFinder {
 
     /// Replaces the current match and goes to the next one.
     func replace() {
-        guard let editor, let current else { return go(.forward) }
+        guard let editor, let current else { return go(.here) }
         let place = matches[current]
         guard let new = try? query.replacement(at: place, in: editor.textView.string, with: bar.replacement) else {
-            next = .forward
+            next = .here
             return search()
         }
         editor.textView.replace(place, with: new, caret: place.location + (new as NSString).length)
@@ -216,10 +221,7 @@ final class EditorFinder {
         let isNews = bar.show(status, isInvalid: isInvalid, canStep: !matches.isEmpty)
         editor?.updateLines()
         // The keyboard stays in the bar, so VoiceOver says nothing by itself.
-        guard announcing || isNews && matches.isEmpty, !status.isEmpty, let window = bar.window else { return }
-        NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
-            .announcement: status, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
-        ])
+        if announcing || isNews && matches.isEmpty, !status.isEmpty { NSAccessibility.announce(status) }
     }
 
     /// The matches that can be on screen are drawn between `first` and

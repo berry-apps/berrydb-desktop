@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Testing
 
+@testable import BerryCore
 @testable import BerryUI
 
 @Suite("Search in the text of an editor")
@@ -61,7 +62,7 @@ struct FindQueryTests {
         #expect(try replaced(FindQuery(text: "a"), "a😀a", "$1\\n") == "$1\\n😀$1\\n")
         let pair = FindQuery(text: "(\\w+)=(\\w+)", isExpression: true)
         #expect(try replaced(pair, "x=1, y=2", "$2=$1") == "1=x, 2=y")
-        #expect(try replaced(pair, "x=1", "$1\\n\\t\\$2\\\\n") == "x\n\t$2\\n")
+        #expect(try replaced(pair, "x=1", "$1\\$2\\\\") == "x$2\\")
         #expect(try replaced(pair, "x=1", "[$7]") == "[]")
         #expect(try replaced(FindQuery(text: "^", isExpression: true), "a\nb", "-- ") == "-- a\n-- b")
         #expect(try replaced(FindQuery(text: "a"), "a a a a", "b", scope: NSRange(location: 2, length: 3)) == "a b b a")
@@ -213,16 +214,12 @@ struct EditorFindTests {
 
     // MARK: Replacing
 
-    private func typeIntoText(_ host: EditorHost, _ text: String) {
-        host.type(text)
-        // Every key is an event of its own in the app.
-        while (host.textView.undoManager?.groupingLevel ?? 0) > 0 { host.textView.undoManager?.endUndoGrouping() }
-    }
 
     @Test func replaceAllIsOneStepOfUndo() async throws {
         let host = EditorHost(String(repeating: "SELECT id, order_id; -- đơn\n", count: 300))
         host.select(0)
-        typeIntoText(host, "id ")
+        host.type("id ")
+        try await host.endUndoStep()
         let before = host.text
         let finder = try await finder(host, "id")
         finder.bar.wholeWords.performClick(nil)
@@ -236,7 +233,7 @@ struct EditorFindTests {
         #expect(finder.bar.status.stringValue == "301 replaced")
         host.layOut()
         host.expectNumbersBesideTheirLines()
-        while (host.textView.undoManager?.groupingLevel ?? 0) > 0 { host.textView.undoManager?.endUndoGrouping() }
+        try await host.endUndoStep()
         host.textView.undoManager?.undo()
         #expect(host.text == before && host.textView.string == before)
         // Run would send only what is selected.
@@ -246,6 +243,37 @@ struct EditorFindTests {
         #expect(host.textView.selectedRange().length == 0)
         #expect(host.fallbacks == 0)
         #expect(!host.coordinator.popup.isVisible)
+    }
+
+    /// Run sends a selection in place of the whole text, and the undo of a
+    /// text view selects what it puts back: a statement without its WHERE.
+    @Test func runSendsTheWholeTextAfterReplacingAndItsUndo() async throws {
+        let script = "DELETE FROM orders WHERE id = 7;\nDELETE FROM items WHERE order_id = 7;"
+        let host = EditorHost(script)
+        host.select(0, 18)
+        #expect(try host.run() == NSRange(location: 0, length: 18))
+        let finder = try await finder(host, "DELETE FROM")
+        try type("SELECT * FROM", into: finder.bar.replaceField)
+        // One match first, then all that are left.
+        for button in [finder.bar.replaceOne, finder.bar.replaceEvery] {
+            button.performClick(nil)
+            try await finish(finder)
+            try await host.endUndoStep()
+            #expect(try host.run() == nil)
+        }
+        let replaced = script.replacingOccurrences(of: "DELETE FROM", with: "SELECT * FROM")
+        #expect(host.text == replaced && host.textView.string == replaced)
+        for text in [script.replacingOccurrences(of: "DELETE FROM orders", with: "SELECT * FROM orders"), script] {
+            host.textView.undoManager?.undo()
+            #expect(host.text == text && host.textView.string == text)
+            #expect(try host.run() == nil)
+        }
+        #expect(host.textView.undoManager?.canUndo == false)
+        for _ in 0..<2 {
+            host.textView.undoManager?.redo()
+            #expect(try host.run() == nil)
+        }
+        #expect(host.text == replaced && host.textView.undoManager?.canRedo == false)
     }
 
     @Test func replaceGoesFromMatchToMatch() async throws {
@@ -272,12 +300,13 @@ struct EditorFindTests {
         finder.bar.inSelection.performClick(nil)
         try await finish(finder)
         host.layOut()
-        #expect(finder.matches.map(\.location) == [4, 6])
+        #expect(finder.matches.map(\.location) == [4, 6] && finder.current == 0)
         #expect(frames(host, .scope).count == 1)
-        host.editor.perform(.next)
-        host.editor.perform(.next)
-        host.editor.perform(.next)
-        #expect(host.textView.selectedRange().location == 4)
+        // Around at the end of the selection, not of the text.
+        for location in [6, 4] {
+            host.editor.perform(.next)
+            #expect(host.textView.selectedRange().location == location)
+        }
         try type("bcd", into: finder.bar.replaceField)
         finder.replaceAll()
         try await finish(finder)
@@ -363,6 +392,10 @@ struct EditorFindTests {
         finder.replaceAll()
         try await host.wait { two.text == "b b b" }
         #expect(one.text == "a a")
+        // The menu and the toolbar run what the tab holds as selected.
+        host.editor.textView.undoManager?.undo()
+        try await host.wait { two.text == "a a a" }
+        #expect(two.selectedRange.length == 0)
     }
 
     // MARK: Which editor

@@ -85,7 +85,7 @@ final class EditorSettings {
         return shown
     }
 
-    func zoom(_ command: ZoomCommand, in id: UUID) {
+    func zoom(_ command: DiagramCanvasView.ZoomCommand, in id: UUID) {
         let steps = zooms[id] ?? 0
         let next = switch command {
         case .zoomIn: steps + 1

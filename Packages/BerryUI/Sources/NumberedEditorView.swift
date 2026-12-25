@@ -176,7 +176,7 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     /// Before the menu, whose key is only the plus sign and not the equals
     /// sign on the same key.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard (window?.firstResponder as? NSView)?.isDescendant(of: self) == true, let command = ZoomCommand(event), command != .fit,
+        guard (window?.firstResponder as? NSView)?.isDescendant(of: self) == true, let command = DiagramCanvasView.zoomCommand(of: event), command != .fit,
               !ShortcutStore.shared.isTaken(StoredShortcut(event)) else { return super.performKeyEquivalent(with: event) }
         settings.zoom(command, in: tabID)
         return true
@@ -325,14 +325,7 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
             forEachVisibleRow { row, frame in
                 for (place, kind) in finder.highlights(from: row.location, to: row.upperBound + 1) {
                     let part = NSIntersectionRange(row, place)
-                    if part.length > 0 {
-                        highlights.append(FindHighlight(frame: frame(part), kind: kind))
-                    } else if place.length == 0, row.location <= place.location, place.location <= row.upperBound {
-                        // An expression such as ^ matches between characters.
-                        var line = frame(NSRange(location: place.location, length: 0))
-                        line.size.width = 3
-                        highlights.append(FindHighlight(frame: line, kind: kind))
-                    }
+                    if part.length > 0 { highlights.append(FindHighlight(frame: frame(part), kind: kind)) }
                 }
             }
         }
@@ -403,7 +396,7 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
         case .actualSize: settings.zoom(.actualSize, in: tabID)
         case .next, .previous:
             // Without a bar, it opens with what was searched for last.
-            if finder == nil { showFind(takingKeyboard: false) }
+            if finder == nil { showFind(takingKeyboard: lastFind.query.text.isEmpty) }
             finder?.go(command == .next ? .forward : .back)
         case .useSelection:
             let selected = textView.selectedRange()

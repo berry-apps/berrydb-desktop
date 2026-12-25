@@ -232,16 +232,12 @@ enum EditorColors {
     /// A color for text, from hexadecimal numbers. Increased contrast takes
     /// it further from the background.
     static func text(light: Int, dark: Int) -> NSColor {
-        func color(_ hex: Int) -> NSColor {
-            let parts = [16, 8, 0].map { CGFloat(hex >> $0 & 0xFF) / 255 }
-            return NSColor(srgbRed: parts[0], green: parts[1], blue: parts[2], alpha: 1)
-        }
-        return NSColor(name: nil) { appearance in
+        NSColor(name: nil) { appearance in
             switch look(appearance) {
-            case .darkAqua: color(dark)
-            case .accessibilityHighContrastAqua: color(light).blended(withFraction: 0.4, of: .black) ?? .labelColor
-            case .accessibilityHighContrastDarkAqua: color(dark).blended(withFraction: 0.4, of: .white) ?? .labelColor
-            default: color(light)
+            case .darkAqua: NSColor(rgb: dark)
+            case .accessibilityHighContrastAqua: NSColor(rgb: light).blended(withFraction: 0.4, of: .black) ?? .labelColor
+            case .accessibilityHighContrastDarkAqua: NSColor(rgb: dark).blended(withFraction: 0.4, of: .white) ?? .labelColor
+            default: NSColor(rgb: light)
             }
         }
     }

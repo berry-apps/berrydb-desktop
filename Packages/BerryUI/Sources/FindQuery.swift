@@ -15,17 +15,6 @@ struct FindQuery: Equatable, Sendable {
     var wholeWords = false
     var isExpression = false
 
-    /// The matches of a text put together again with something else in their
-    /// place.
-    struct Replacement: Sendable {
-        /// From the start of the first match to the end of the last.
-        let range: NSRange
-        let text: String
-        let count: Int
-        /// Where the caret belongs so that it keeps its place in the text.
-        let caret: Int
-    }
-
     func compiled() throws -> NSRegularExpression {
         var pattern = text
         var options: NSRegularExpression.Options = matchesCase ? [] : .caseInsensitive
@@ -38,8 +27,10 @@ struct FindQuery: Equatable, Sendable {
             // A letter with marks, as in Vietnamese, is stored as one
             // character or as several. Both look the same, so both are
             // found, and a letter is not found without the marks on it.
-            let forms = [text.precomposedStringWithCanonicalMapping, text.decomposedStringWithCanonicalMapping]
-            pattern = "(?:" + forms.uniqued().map(NSRegularExpression.escapedPattern).joined(separator: "|") + ")(?!\\p{M})"
+            // `==` takes the two forms for the same text.
+            var forms = [text.precomposedStringWithCanonicalMapping, text.decomposedStringWithCanonicalMapping]
+            if forms[0].utf16.elementsEqual(forms[1].utf16) { forms.removeLast() }
+            pattern = "(?:" + forms.map(NSRegularExpression.escapedPattern).joined(separator: "|") + ")(?!\\p{M})"
         }
         if wholeWords { pattern = "(?<!\\w)(?:" + pattern + ")(?!\\w)" }
         return try NSRegularExpression(pattern: pattern, options: options)
@@ -75,16 +66,20 @@ struct FindQuery: Equatable, Sendable {
         let expression = try compiled()
         let match = expression.firstMatch(in: text, options: [.withTransparentBounds, .withoutAnchoringBounds, .anchored], range: range)
         guard let match, match.range == range else { return nil }
-        return self.text(for: match, of: expression, in: text, with: isExpression ? Self.template(replacement) : replacement)
+        return self.text(for: match, of: expression, in: text, with: replacement)
     }
 
-    /// Nil when nothing matches.
-    func replacingAll(in text: String, within scope: NSRange? = nil, with replacement: String, caret: Int = 0) throws -> Replacement? {
+    /// The matches put together again with `replacement` in their place:
+    /// the text from the start of the first match to the end of the last, and
+    /// where `caret` belongs so that it keeps its place. Nil when nothing
+    /// matches.
+    func replacingAll(
+        in text: String, within scope: NSRange? = nil, with replacement: String, caret: Int = 0
+    ) throws -> (range: NSRange, text: String, count: Int, caret: Int)? {
         let expression = try compiled(), whole = text as NSString, result = NSMutableString()
-        let template = isExpression ? Self.template(replacement) : replacement
         var start: Int?, end = 0, count = 0, newCaret = caret
         try forEachMatch(of: expression, in: text, within: scope) { match in
-            let new = self.text(for: match, of: expression, in: text, with: template)
+            let new = self.text(for: match, of: expression, in: text, with: replacement)
             if start == nil {
                 start = match.range.location
             } else {
@@ -99,29 +94,10 @@ struct FindQuery: Equatable, Sendable {
                 newCaret -= caret - match.range.location
             }
         }
-        return start.map {
-            Replacement(range: NSRange(location: $0, length: end - $0), text: result as String, count: count, caret: newCaret)
-        }
+        return start.map { (NSRange(location: $0, length: end - $0), result as String, count, newCaret) }
     }
 
     private func text(for match: NSTextCheckingResult, of expression: NSRegularExpression, in text: String, with template: String) -> String {
         isExpression ? expression.replacementString(for: match, in: text, offset: 0, template: template) : template
-    }
-
-    /// `NSRegularExpression` reads "\n" in a template as the letter n.
-    private static func template(_ written: String) -> String {
-        var result = "", rest = written[...]
-        while let character = rest.popFirst() {
-            guard character == "\\", let next = rest.popFirst() else {
-                result.append(character)
-                continue
-            }
-            switch next {
-            case "n": result.append("\n")
-            case "t": result.append("\t")
-            default: result.append("\\\(next)")
-            }
-        }
-        return result
     }
 }

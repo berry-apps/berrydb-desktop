@@ -594,10 +594,19 @@ final class RunnableTextView: NSTextView {
         super.keyDown(with: event)
     }
 
-    /// Replaces a part of the text the way typing does, as one step of undo.
+    /// Replaces a part of the text as one step of undo and leaves a caret,
+    /// also after undo and redo. The step is not the one `shouldChangeText`
+    /// records: its undo selects what it puts back, and Run sends a selection
+    /// in place of the whole text. After `DELETE FROM t` was replaced, that
+    /// would be the statement without the `WHERE` behind it.
     func replace(_ range: NSRange, with new: String, caret: Int) {
+        guard isEditable else { return }
         breakUndoCoalescing()
-        guard shouldChangeText(in: range, replacementString: new) else { return }
+        let old = (string as NSString).substring(with: range), before = selectedRange().location
+        let put = NSRange(location: range.location, length: (new as NSString).length)
+        undoManager?.registerUndo(withTarget: self) { view in
+            MainActor.assumeIsolated { view.replace(put, with: old, caret: before) }
+        }
         // Nobody typed, so no suggestions.
         didAcceptCompletion = true
         replaceCharacters(in: range, with: new)

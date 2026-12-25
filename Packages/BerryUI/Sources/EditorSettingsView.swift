@@ -16,7 +16,7 @@ public struct EditorSettingsView: View {
     FROM orders o
     \tJOIN customers c ON c.id = o.customer_id
     \tJOIN order_items i ON i.order_id = o.id
-    WHERE o.created_at >= '2026-01-01' AND c.city = 'Đà Nẵng'
+    WHERE o.created_at >= '2026-01-01' AND c.city = 'Hanoi'
     GROUP BY o.id, c.name;
     """
 
