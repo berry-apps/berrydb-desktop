@@ -194,7 +194,7 @@ extension ServerActivityMonitor {
         } catch SidePlanRefused.noConnection {
             throw RunningPlanError.otherDatabase(target.database)
         } catch DriverError.queryFailed(let message, let code, let fields)
-            where Self.unknownNames.contains(fields?.sqlState ?? "") {
+            where Self.unknownNames.contains(fields?.code ?? "") {
             guard let path = await path() else { throw DriverError.queryFailed(message: message, code: code, fields: fields) }
             throw RunningPlanError.unknownName(message, searchPath: path)
         }

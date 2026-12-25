@@ -623,8 +623,9 @@ extension ActivityPostgresTests {
                 let error = await #expect(throws: RunningPlanError.self) {
                     _ = try await scene.setup.monitor.plan(of: target, listedIn: shown, on: scene.setup.session, through: router)
                 }
-                guard case .unknownName(let message, "public")? = error else { throw ConformanceFailure("\(String(describing: error))") }
-                #expect(message.contains("only_there"))
+                if case .unknownName(let message, "public")? = error { #expect(message.contains("only_there")) } else {
+                    Issue.record("\(String(describing: error))")
+                }
                 await router.closeAll()
                 clients[0].cancelCurrentQuery()
                 _ = await running.result
@@ -683,7 +684,7 @@ struct ActivityMySQLTests {
     }
 
     /// Of a long statement the list has the beginning, which is enough to ask
-    /// for its plan.
+    /// for its plan and to cancel it.
     @Test(arguments: TestServer.mysqlFamily)
     func theBeginningOfALongStatementIsListed(server: TestServer) async throws {
         try await ActivityScene.run(server, .mysql) { scene in
@@ -693,10 +694,14 @@ struct ActivityMySQLTests {
                 let (shown, target) = try await scene.listing(scene.id(of: clients[0])) { $0.runsStatement && $0.query.contains("SLEEP(60)") }
                 #expect(target.query == statement.prefix(4_000) + "…")
                 let router = PlanRouter()
-                let plan = try await scene.setup.monitor.plan(of: target, listedIn: shown, on: scene.setup.session, through: router)
-                #expect(plan.kind == .inUse)
+                let plan = try? await scene.setup.monitor.plan(of: target, listedIn: shown, on: scene.setup.session, through: router)
+                #expect(plan?.kind == .inUse)
                 await router.closeAll()
-                clients[0].cancelCurrentQuery()
+                let outcome = try await scene.setup.monitor.send(
+                    .cancelStatement, to: target, listedIn: shown, on: scene.setup.session,
+                    presenter: RecordingPrompter(.typeExpectedName)
+                )
+                #expect(outcome == .sent)
                 _ = await running.result
             }
         }
