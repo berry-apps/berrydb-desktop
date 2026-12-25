@@ -82,7 +82,7 @@ struct SchemaHistoryPictures {
 
         try await write("history-changes", marks: marks) { _, _ in (all, nil) }
         try await write("history-changes-narrow", size: Self.narrow, marks: marks) { _, _ in (all, nil) }
-        try await write("history-sample", marks: marks, sampleBefore: Self.day.addingTimeInterval(86_400 * 8)) { _, _ in (all, nil) }
+        try await write("history-sample", marks: marks, sampleBefore: Self.day.addingTimeInterval(86_400 * 30)) { _, _ in (all, nil) }
         try await write("history-empty", marks: []) { _, _ in ([], nil) }
         try await write("history-change-loading", marks: marks) { _, _ in
             try await Task.sleep(for: .seconds(30))

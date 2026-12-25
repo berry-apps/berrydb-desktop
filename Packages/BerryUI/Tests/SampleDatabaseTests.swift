@@ -411,14 +411,17 @@ struct SampleDatabaseTests {
         viewModel.disconnect()
     }
 
-    /// Answers every question with Cancel and keeps what was asked.
+    /// Gives every question the same answer and keeps what was asked.
     @MainActor
     private final class Questions {
+        let answer: UnsavedWork.Answer
         var works: [UnsavedWork] = []
+
+        init(answer: UnsavedWork.Answer) { self.answer = answer }
 
         func ask(_ work: UnsavedWork, _ window: NSWindow?, _ reply: @escaping @MainActor (UnsavedWork.Answer) -> Void) {
             works.append(work)
-            reply(.cancel)
+            reply(answer)
         }
     }
 
@@ -584,10 +587,12 @@ struct SampleDatabaseTests {
         let viewModel = try WorkspaceViewModel(storePath: store.path)
         await viewModel.openSampleDatabase(dataDirectory: directory)
         let profile = try #require(viewModel.profiles.first)
-        let questions = Questions()
+        let questions = Questions(answer: .cancel)
         viewModel.askAboutUnsavedWork = questions.ask
+        let session = try #require(viewModel.session)
+        for try await _ in session.connection.execute("DELETE FROM reviews") {}
 
-        viewModel.confirmingSampleReset(of: profile, window: nil)
+        viewModel.confirmingSampleReset(of: profile, dataDirectory: directory, window: nil)
 
         let asked = questions.works
         try #require(asked.count == 1)
@@ -600,7 +605,49 @@ struct SampleDatabaseTests {
         #expect(alert.messageText == "Reset the sample “Sample Database”?")
         #expect(alert.informativeText.contains("No other connection or file is touched."))
         #expect(alert.buttons.map(\.title) == ["Reset Sample", "Cancel"])
-        #expect(viewModel.session != nil)
+        #expect(viewModel.session?.id == session.id)
+        #expect(try count("reviews", in: SampleDatabase.fileURL(in: directory)) == 0)
+        viewModel.disconnect()
+    }
+
+    /// A sample that is not the open connection is reset through the same
+    /// question, and the connection that is open stays as it is.
+    @Test func aConfirmedResetOfAClosedSampleKeepsTheOpenConnection() async throws {
+        defer { store.remove() }
+        DriverRegistry.register(SQLiteDriver.self)
+        let directory = try makeDataDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let viewModel = try WorkspaceViewModel(storePath: store.path)
+        await viewModel.openSampleDatabase(dataDirectory: directory)
+        let url = SampleDatabase.fileURL(in: directory)
+        let original = try dump(url)
+        let sample = try #require(viewModel.profiles.first)
+        let sampleSession = try #require(viewModel.session)
+        for try await _ in sampleSession.connection.execute("DELETE FROM reviews") {}
+        #expect(try count("reviews", in: url) == 0)
+
+        let other = directory.appendingPathComponent("mine.sqlite")
+        try SampleDatabase.ensureFile(at: other, script: "CREATE TABLE mine (id INTEGER PRIMARY KEY);")
+        let mine = ConnectionProfile(driverID: "sqlite", name: "Mine", filePath: other.path)
+        viewModel.save(profile: mine, secrets: .init())
+        await viewModel.connect(profile: mine)
+        let open = try #require(viewModel.session)
+        #expect(viewModel.activeProfileID == mine.id)
+        let questions = Questions(answer: .discard)
+        viewModel.askAboutUnsavedWork = questions.ask
+
+        viewModel.confirmingSampleReset(of: sample, dataDirectory: directory, window: nil)
+        for _ in 0..<250 where viewModel.isConnecting || (try? count("reviews", in: url)) != 36 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        #expect(questions.works.count == 1)
+        #expect(questions.works.first?.items.isEmpty == true)
+        #expect(viewModel.errorMessage == nil)
+        #expect(try dump(url) == original)
+        #expect(viewModel.session?.id == open.id)
+        #expect(viewModel.activeProfileID == mine.id)
+        #expect(viewModel.objects.map(\.name) == ["mine"])
         viewModel.disconnect()
     }
 }

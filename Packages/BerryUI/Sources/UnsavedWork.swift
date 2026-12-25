@@ -1,4 +1,5 @@
 import AppKit
+import BerryAppGroup
 import BerryCore
 import BerryStore
 
@@ -304,9 +305,14 @@ extension WorkspaceViewModel {
     /// always comes: the changes made in the sample cannot be brought back.
     /// Unsaved work is named only when the sample is the open connection,
     /// since no other connection is touched.
-    func confirmingSampleReset(of profile: ConnectionProfile, window: NSWindow? = NSApp?.keyWindow ?? NSApp?.mainWindow) {
+    func confirmingSampleReset(
+        of profile: ConnectionProfile, dataDirectory: URL = DataDirectory.current(),
+        window: NSWindow? = NSApp?.keyWindow ?? NSApp?.mainWindow
+    ) {
         let step = UnsavedWork.Step.resettingSample(profile.name)
-        let reset: @MainActor () -> Void = { [self] in Task { await resetSampleDatabase(profile) } }
+        let reset: @MainActor () -> Void = { [self] in
+            Task { await resetSampleDatabase(profile, dataDirectory: dataDirectory) }
+        }
         guard activeProfileID != profile.id else {
             return confirmingUnsavedWork(before: step, window: window, then: reset)
         }
