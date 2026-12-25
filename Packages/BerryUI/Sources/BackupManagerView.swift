@@ -17,6 +17,9 @@ struct BackupManagerView: View {
     @State private var confirmRestore = false
     @State private var isRestoring = false
     @State private var status: String?
+    /// The backup that the Trash did not take, with the reason. It is removed
+    /// for good only from the question that names it.
+    @State private var refused: (file: BackupFile, reason: String)?
     @State private var progress = BackupProgress()
 
     /// The restore sheet with the file it opens with; nil lets the user pick
@@ -74,6 +77,15 @@ struct BackupManagerView: View {
             Button(L("Restore"), role: .destructive) { if let file = selectedFile { restore(file, to: viewModel.dataSourceSession) } }
             Button(L("Cancel"), role: .cancel) {}
         }
+        .confirmationDialog(
+            L("“\(refused?.file.name ?? "")” cannot be moved to the Trash."),
+            isPresented: Binding(get: { refused != nil }, set: { if !$0 { refused = nil } }), titleVisibility: .visible, presenting: refused
+        ) { asked in
+            Button(L("Delete Permanently"), role: .destructive) { delete(asked.file, isConfirmed: true) }
+            Button(L("Cancel"), role: .cancel) {}
+        } message: { asked in
+            Text(verbatim: asked.reason + " " + L("Deleting it now cannot be undone."))
+        }
     }
 
     // MARK: Toolbar
@@ -94,12 +106,12 @@ struct BackupManagerView: View {
                 restoreRequest = RestoreRequest(file: nil)
             }
             // Not under a restore, which reads the file, and whose progress
-            // is where a failure of Delete would be shown.
-            toolButton(L("Delete"), "trash", enabled: selectedFile != nil && !isRestoring) {
-                do {
-                    if let file = selectedFile { try viewModel.deleteBackup(file) }
-                    (selection, status) = (nil, nil)
-                } catch { status = error.localizedDescription }
+            // is where a failure of Delete would be shown. The list of work
+            // is asked too: it still knows of the restore when this view was
+            // made anew.
+            let isRead = selectedFile.map { viewModel.runningWork.isRestoring($0.name) } ?? true
+            toolButton(L("Move to Trash"), "trash", enabled: !isRestoring && !isRead) {
+                if let file = selectedFile { delete(file, isConfirmed: false) }
             }
             toolButton(L("Show in Finder"), "folder", enabled: selectedFile != nil) {
                 if let file = selectedFile { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
@@ -182,6 +194,21 @@ struct BackupManagerView: View {
         } else {
             Text(L("No connection")).padding()
         }
+    }
+
+    // MARK: Delete
+
+    private func delete(_ file: BackupFile, isConfirmed: Bool) {
+        do {
+            switch try viewModel.deleteBackup(file, isConfirmed: isConfirmed) {
+            case .inTrash: (selection, status) = (nil, L("“\(file.name)” is in the Trash."))
+            case .removed: (selection, status) = (nil, L("“\(file.name)” was deleted."))
+            case .refused(let reason):
+                refused = (file, reason)
+                status = nil
+            }
+        } catch { status = error.localizedDescription }
+        if let status { NSAccessibility.announce(status) }
     }
 
     // MARK: Restore

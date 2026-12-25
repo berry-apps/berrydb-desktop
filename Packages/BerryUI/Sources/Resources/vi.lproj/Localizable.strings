@@ -1939,3 +1939,9 @@
 "%lld columns in no primary or foreign key" = "%lld cột không thuộc khóa chính hay khóa ngoại";
 "Not complete: foreign keys lead to tables that this file does not make: %@." = "Chưa đủ: có khóa ngoại trỏ tới bảng mà tệp này không tạo: %@.";
 "Not complete: foreign keys lead to %@ and %lld more tables that this file does not make." = "Chưa đủ: có khóa ngoại trỏ tới %@ và %lld bảng khác mà tệp này không tạo.";
+"Move to Trash" = "Chuyển vào Thùng rác";
+"“%@” is in the Trash." = "Đã chuyển “%@” vào Thùng rác.";
+"“%@” was deleted." = "Đã xóa “%@”.";
+"“%@” cannot be moved to the Trash." = "Không chuyển được “%@” vào Thùng rác.";
+"Delete Permanently" = "Xóa vĩnh viễn";
+"Deleting it now cannot be undone." = "Xóa ngay thì không thể hoàn tác.";

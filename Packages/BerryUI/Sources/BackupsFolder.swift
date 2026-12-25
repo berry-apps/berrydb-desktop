@@ -84,12 +84,29 @@ enum BackupsFolder {
     }
 
     /// A backup can be the only copy of its rows, so it is not removed at
-    /// once: the Trash keeps it until a person empties it.
+    /// once: the Trash keeps it until a person empties it. Where the Trash
+    /// does not take it, as on a volume that has none, it is removed only
+    /// when `isConfirmed`, which is the answer of a person to a question
+    /// that names the file.
+    static func delete(
+        _ file: BackupFile, isConfirmed: Bool = false, toTrash: (URL) throws -> URL? = BackupsFolder.moveToTrash
+    ) throws -> BackupDeletion {
+        if isConfirmed {
+            try FileManager.default.removeItem(at: file.url)
+            return .removed
+        }
+        do {
+            _ = try toTrash(file.url)
+            return .inTrash
+        } catch {
+            return .refused(reason: error.localizedDescription)
+        }
+    }
+
     /// - Returns: where the file is in the Trash.
-    @discardableResult
-    static func trash(_ file: BackupFile) throws -> URL? {
+    static func moveToTrash(_ file: URL) throws -> URL? {
         var place: NSURL?
-        try FileManager.default.trashItem(at: file.url, resultingItemURL: &place)
+        try FileManager.default.trashItem(at: file, resultingItemURL: &place)
         return place as URL?
     }
 
@@ -104,4 +121,12 @@ enum BackupsFolder {
         let string = String(cleaned)
         return ["", ".", ".."].contains(string) ? "default" : string
     }
+}
+
+/// What Delete did with a backup.
+enum BackupDeletion: Equatable {
+    case inTrash
+    case removed
+    /// The Trash did not take the file, for this reason. It is where it was.
+    case refused(reason: String)
 }
