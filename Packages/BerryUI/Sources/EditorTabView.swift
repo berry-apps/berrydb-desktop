@@ -455,21 +455,16 @@ struct EditorTabView: View {
                 .buttonStyle(.iconAction).help(L("Export…"))
                 .disabled(result.buffer.rowCount == 0)
                 .sheet(isPresented: $showExport) {
-                    ExportSheet(source: result.exportSource(session: session))
+                    ExportSheet(source: result.exportSource(session: session, sheetName: document.title))
                 }
- // Visualize Result — only a quick,
-                // first-row check for "has a numeric column" (not a full
-                // table scan every render; the sheet itself handles "no
-                // numeric values after all" gracefully).
                 Button { showVisualize = true } label: {
                     Image(systemName: "chart.bar")
                 }
                 .buttonStyle(.iconAction).help(L("Visualize Result"))
-                .disabled(result.buffer.columns.count < 2
-                    || !(result.buffer.rows.first?.contains { $0.numericValue != nil } ?? false))
+                .disabled(result.buffer.rowCount == 0)
                 .sheet(isPresented: $showVisualize) {
                     VisualizeResultView(
-                        columns: result.buffer.columns, rows: result.buffer.rows,
+                        columns: result.buffer.columns, rows: result.buffer.rows, isCutOff: result.mayHaveMoreRows,
                         onClose: { showVisualize = false }
                     )
                 }

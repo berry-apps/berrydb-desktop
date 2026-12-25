@@ -412,6 +412,31 @@ struct GraphReaderTests {
         #expect(last.nextSince == nil)
     }
 
+    /// The schema history shows one change at a time: its pages end with the
+    /// change, where the feed runs on into the next one.
+    @Test func thePagesOfOneChangeEndWithIt() throws {
+        let reader = GraphReader(store: try storeWithHistory())
+        let marks = try reader.changeMarks(profileID: profile)
+        try #require(marks.count == 3)
+        let first = try #require(marks[2].id)
+        let second = try #require(marks[1].id)
+
+        let page = try reader.changes(profileID: profile, of: first, from: nil, limit: 3)
+        #expect(page.entries.map(\.name) == ["customers", "orders", "recent_orders"])
+        let rest = try reader.changes(profileID: profile, of: first, from: page.nextSince, limit: 3)
+        #expect(rest.entries.map(\.kind) == [.relationAdded])
+        #expect(rest.nextSince == nil)
+
+        let changed = try reader.changes(profileID: profile, of: second, from: nil, limit: 50)
+        #expect(changed.entries.map(\.kind) == [.changed])
+        #expect(changed.entries.first?.diff?.columnsAdded == ["note"])
+        #expect(changed.nextSince == nil)
+        #expect(throws: GraphReader.InvalidChangeCursor.self) {
+            try reader.changes(profileID: profile, of: second, from: page.nextSince, limit: 3)
+        }
+        #expect(try reader.changes(profileID: profile, of: 9_999, from: nil, limit: 3).entries.isEmpty)
+    }
+
     /// A first pass records every object under one change; its entries come
     /// back a page at a time instead of in one response.
     @Test func aFirstHarvestIsPagedByEntries() throws {

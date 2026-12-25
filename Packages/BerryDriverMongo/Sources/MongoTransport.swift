@@ -2,6 +2,7 @@ import BerryDataSourceKit
 import BerryDriverKit
 import Foundation
 import Network
+import Security
 
 /// Byte-level transport for the MongoDB wire protocol — abstracted so tests
 /// can substitute a scripted fake instead of a real socket (mirrors how
@@ -16,6 +17,10 @@ protocol MongoTransport: Sendable {
     func close() async
 }
 
+/// The server ended the TLS handshake without a TLS record of its own: it
+/// does not speak TLS on this port.
+struct ServerWithoutTLS: Error {}
+
 /// `NWConnection`-backed TCP transport (`Network.framework` — an Apple
 /// platform framework, not a new SwiftPM dependency; same zero-vendored-
 /// dependency shape as `BerryDriverQdrant`'s `URLSession` client). No
@@ -23,17 +28,19 @@ protocol MongoTransport: Sendable {
 /// transitively — keeping this driver's own dependency footprint independent
 /// of that.
 ///
-/// TLS is on or off (`config.tlsMode != .disable`): MongoDB's wire protocol
-/// has no in-band "try TLS, fall back to plaintext on the same connection"
-/// negotiation the way Postgres's `SSLRequest` byte does, so "prefer"
-/// cannot be honored as designed — documented deviation. `prefer` and
-/// `require` verify the certificate fully against the system roots;
+/// TLS is on or off for one socket: MongoDB's wire protocol has no in-band
+/// "try TLS, fall back to plaintext on the same connection" negotiation the
+/// way Postgres's `SSLRequest` byte does. "Prefer" therefore takes two
+/// sockets: `connect()` reports a server that does not speak TLS as
+/// `ServerWithoutTLS`, and `MongoWireClient` dials again without it. `prefer`
+/// and `require` verify the certificate fully against the system roots;
 /// verify-ca skips only the name check, and in the verifying modes the
 /// profile's CA file replaces the system roots (`ServerTrust`). Client
 /// certificates are not wired in yet, same not-yet-done bucket as SRV DNS
 /// lookup and x.509 client-cert auth.
 final class MongoSocketTransport: MongoTransport, @unchecked Sendable {
     private let connection: NWConnection
+    private let useTLS: Bool
     private let queue = DispatchQueue(label: "berrydb.mongo.transport")
     /// The name the server certificate is checked against when it is not
     /// `host`: the profile's host when `host` is the local end of an SSH
@@ -56,6 +63,7 @@ final class MongoSocketTransport: MongoTransport, @unchecked Sendable {
         host: String, port: Int, useTLS: Bool, serverName: String? = nil, trust: ServerTrust? = nil,
         connectTimeout: Duration = .seconds(10)
     ) {
+        self.useTLS = useTLS
         self.serverName = serverName
         self.trust = trust
         self.connectTimeout = connectTimeout
@@ -95,15 +103,33 @@ final class MongoSocketTransport: MongoTransport, @unchecked Sendable {
         return NWParameters(tls: tls)
     }
 
+    /// What a failed connect is reported as. A MongoDB server without TLS
+    /// ends a connection that opens with a ClientHello: it logs
+    /// "SSL handshake received but server is started without SSL support"
+    /// and closes the socket, and Network.framework reports the handshake as
+    /// `errSSLClosedNoNotify`, -9816 (verified against MongoDB 7.0.50 and
+    /// 9.0.9, and with the listener of `MongoTLSFallbackTests`).
+    ///
+    /// Nothing else counts as a server without TLS. A server that speaks TLS
+    /// and cannot accept the ClientHello answers with an alert
+    /// (https://www.rfc-editor.org/rfc/rfc8446#section-6.2), and a
+    /// certificate is refused on this side. A connection reset during the
+    /// handshake is what a firewall in front of a TLS server sends too, and
+    /// neither of the two MongoDB versions was seen to send one.
+    static func connectFailure(_ error: NWError, useTLS: Bool) -> any Error {
+        guard useTLS, case .tls(let status) = error, status == errSSLClosedNoNotify else { return error }
+        return ServerWithoutTLS()
+    }
+
     func connect() async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let box = ResumeOnce(continuation)
-            connection.stateUpdateHandler = { [connection] state in
+            connection.stateUpdateHandler = { [connection, useTLS] state in
                 switch state {
                 case .ready:
                     box.resume(.success(()))
                 case .failed(let error):
-                    box.resume(.failure(error))
+                    box.resume(.failure(Self.connectFailure(error, useTLS: useTLS)))
                 case .waiting(let error):
                     // `Network.framework` treats a refused/unreachable TCP
                     // connection as "waiting for the network path to become
@@ -116,7 +142,7 @@ final class MongoSocketTransport: MongoTransport, @unchecked Sendable {
                     // as every other driver). Treat it as a hard failure and
                     // stop retrying.
                     connection.cancel()
-                    box.resume(.failure(error))
+                    box.resume(.failure(Self.connectFailure(error, useTLS: useTLS)))
                 case .cancelled:
                     box.resume(.failure(DataSourceError.connectionFailed("Connection cancelled")))
                 default:

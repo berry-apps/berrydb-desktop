@@ -1,0 +1,603 @@
+import BerryDriverKit
+import BerryDriverPostgres
+import BerryDriverSQLServer
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryCore
+@testable import BerryDriverMySQL
+
+/// Other people's sessions on a real server, seen and acted on through the
+/// monitor of an app session. Each scene has a database or schema of its own
+/// and looks only at the sessions it opened, so other tests can use the
+/// server at the same time.
+private struct ActivityScene {
+    let setup: ProcessMonitorScenario.Setup
+    /// The database a client connects to, and the table all scenes use.
+    let config: ConnectionConfig
+    let table: String
+    let name: String
+
+    /// Runs `body` with a table `t (id, v)` of four rows, and removes what it
+    /// made afterwards.
+    static func run(
+        _ server: TestServer, _ driver: DriverID, as login: String? = nil, _ body: (ActivityScene) async throws -> Void
+    ) async throws {
+        switch driver {
+        case .postgres: DriverRegistry.register(PostgresDriver.self)
+        case .mysql: DriverRegistry.register(MySQLDriver.self)
+        default: DriverRegistry.register(SQLServerDriver.self)
+        }
+        let name = "berry_act_\(UUID().uuidString.prefix(8).lowercased())"
+        let base = ConnectionConfig(
+            driver: driver, name: "activity", host: server.host, port: server.port,
+            username: server.username, password: server.password, database: server.database
+        )
+        let admin = try await connect(base)
+        // One database per scene, or a schema on PostgreSQL, which is as
+        // separate and quicker to make.
+        let isSchema = driver == .postgres
+        var failure: (any Error)?
+        do {
+            try await execute("CREATE \(isSchema ? "SCHEMA" : "DATABASE") \(name)", on: admin)
+            let config = isSchema ? base : base.withDatabase(name)
+            let table = isSchema ? "\(name).t" : "t"
+            let maker = try await connect(config)
+            do {
+                try await execute("CREATE TABLE \(table) (id int NOT NULL PRIMARY KEY, v int)", on: maker)
+                try await execute("INSERT INTO \(table) VALUES (1, 0), (2, 0), (3, 0), (4, 0)", on: maker)
+            } catch { failure = error }
+            await maker.close()
+            if let failure { throw failure }
+
+            // A login without privileges signs in to the server's own
+            // database: SQL Server lets it into no database it is not a user of.
+            var signedIn = config
+            if let login {
+                try await createLogin(login, driver: driver, on: admin)
+                signedIn = base.withLogin(login, password: password)
+            }
+            let manager = ConnectionManager()
+            let session = try await manager.open(signedIn)
+            let pool = MetadataConnections(purpose: .monitor)
+            let setup = ProcessMonitorScenario.Setup(
+                manager: manager, session: session, pool: pool, monitor: ServerActivityMonitor(connections: pool), config: signedIn
+            )
+            do {
+                try await body(ActivityScene(setup: setup, config: config, table: table, name: name))
+            } catch { failure = error }
+            await setup.close()
+        } catch { failure = failure ?? error }
+        for statement in cleanup(name, login: login, driver: driver) { try? await execute(statement, on: admin) }
+        await admin.close()
+        if let failure { throw failure }
+    }
+
+    static let password = "Berry_act_2026!"
+
+    private static func createLogin(_ login: String, driver: DriverID, on admin: any DriverConnection) async throws {
+        switch driver {
+        case .postgres: try await execute("CREATE ROLE \(login) LOGIN PASSWORD '\(password)'", on: admin)
+        case .mysql: try await execute("CREATE USER '\(login)'@'%' IDENTIFIED BY '\(password)'", on: admin)
+        default: try await execute("CREATE LOGIN \(login) WITH PASSWORD = '\(password)'", on: admin)
+        }
+        if driver == .mysql { try await execute("GRANT SELECT ON *.* TO '\(login)'@'%'", on: admin) }
+    }
+
+    private static func cleanup(_ name: String, login: String?, driver: DriverID) -> [String] {
+        switch driver {
+        case .postgres:
+            ["DROP SCHEMA IF EXISTS \(name) CASCADE"] + (login.map { ["DROP ROLE IF EXISTS \($0)"] } ?? [])
+        case .mysql:
+            ["DROP DATABASE IF EXISTS \(name)"] + (login.map { ["DROP USER IF EXISTS '\($0)'@'%'"] } ?? [])
+        default:
+            ["ALTER DATABASE \(name) SET SINGLE_USER WITH ROLLBACK IMMEDIATE", "DROP DATABASE IF EXISTS \(name)"]
+                + (login.map { ["DROP LOGIN \($0)"] } ?? [])
+        }
+    }
+
+    static func connect(_ config: ConnectionConfig) async throws -> any DriverConnection {
+        switch config.driver {
+        case .postgres: try await PostgresDriver().connect(config)
+        case .mysql: try await MySQLDriver().connect(config)
+        default: try await SQLServerDriver().connect(config)
+        }
+    }
+
+    /// Through the text protocol on MySQL, see
+    /// `ProcessMonitorMySQLTests.anotherSessionIsEndedAndTheAppsOwnIsRefused()`.
+    static func execute(_ sql: String, on connection: any DriverConnection) async throws {
+        if let mysql = connection as? MySQLDriverConnection {
+            _ = try await mysql.queryAll(sql)
+        } else {
+            _ = try await ProcessMonitorScenario.rows(connection.execute(sql))
+        }
+    }
+
+    /// Opens `count` clients for the time `body` runs.
+    func withClients(
+        _ count: Int, _ body: ([any DriverConnection]) async throws -> Void
+    ) async throws {
+        var clients: [any DriverConnection] = []
+        var failure: (any Error)?
+        do {
+            for _ in 0..<count { clients.append(try await Self.connect(config)) }
+            try await body(clients)
+        } catch { failure = error }
+        // Not awaited: the server ended some of them, or they still wait.
+        for client in clients { Task { await client.close() } }
+        if let failure { throw failure }
+    }
+
+    /// The statement that opens a transaction on this engine.
+    func begin() throws -> String {
+        try #require(setup.session.dialect.transactions.begin)
+    }
+
+    func id(of client: any DriverConnection) throws -> ServerSessionID {
+        try ProcessMonitorScenario.sessionID(of: client)
+    }
+
+    /// The list once `condition` holds for the listed session `id`.
+    func listing(
+        _ id: ServerSessionID, where condition: @escaping (SessionSnapshot) -> Bool
+    ) async throws -> (listing: ServerActivityListing, session: SessionSnapshot) {
+        let listing = try await ProcessMonitorScenario.listing(of: setup) { $0.sessions.contains { $0.id == id && condition($0) } }
+        return (listing, try #require(listing.sessions.first { $0.id == id }))
+    }
+
+    /// The states session `id` goes through until the server lists it no
+    /// more, for up to a minute. Every look comes after a pause, as in the
+    /// app: MySQL answers reads that follow each other closely with the
+    /// same list, see `MySQLDialect.processListSQL()`. Right after a KILL
+    /// it has the session in neither of its lists for a moment, so the
+    /// session is gone when it is missing for a second.
+    func statesUntilGone(_ id: ServerSessionKey) async throws -> [SessionSnapshot] {
+        var seen: [SessionSnapshot] = []
+        var lastSeen = ContinuousClock.now
+        let deadline = lastSeen + .seconds(60)
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(150))
+            let listed = try await setup.monitor.listing(for: setup.session).sessions
+            if let now = listed.first(where: { $0.key == id }) {
+                seen.append(now)
+                lastSeen = .now
+            } else if ContinuousClock.now - lastSeen > .seconds(1) {
+                return seen
+            }
+        }
+        throw ConformanceFailure("session \(id) was still listed after a minute: \(String(describing: seen.last))")
+    }
+
+    // MARK: Scenarios
+
+    /// The statement stops, and the same session runs another one.
+    func cancelKeepsTheSession(sleep: String) async throws {
+        try await withClients(1) { clients in
+            let client = clients[0]
+            let id = try id(of: client)
+            let running = Task { try await Self.execute(sleep, on: client) }
+            let (shown, target) = try await listing(id) { $0.runsStatement && $0.query.contains(sleep) }
+            #expect(target.missingPrivilege == nil)
+            let prompter = RecordingPrompter(.typeExpectedName)
+            let outcome = try await setup.monitor.send(
+                .cancelStatement, to: target, listedIn: shown, on: setup.session, presenter: prompter
+            )
+            #expect(outcome == .sent)
+            #expect(prompter.prompts.count == 1)
+            _ = await running.result
+            let (after, idle) = try await listing(id) { !$0.runsStatement }
+            #expect(idle.key == target.key)
+            try await Self.execute("SELECT 1", on: client)
+            #expect(try self.id(of: client) == id)
+
+            // Nothing runs any more, so a second cancel is refused.
+            await #expect(throws: SessionActionError.sessionChanged) {
+                _ = try await setup.monitor.send(.cancelStatement, to: target, listedIn: after, on: setup.session, presenter: prompter)
+            }
+        }
+    }
+
+    /// A session that changed a row and went idle is listed with the age of
+    /// its transaction, which is what others may be waiting for.
+    func aChangedIdleSessionShowsItsTransaction() async throws {
+        try await withClients(1) { clients in
+            try await Self.execute(begin(), on: clients[0])
+            try await Self.execute("UPDATE \(table) SET v = 1 WHERE id = 1", on: clients[0])
+            let (_, idle) = try await listing(id(of: clients[0])) { $0.state == .idleInTransaction }
+            #expect((idle.transactionAge ?? .seconds(-1)) >= .zero)
+            #expect(!idle.waitsForLock && !idle.runsStatement)
+        }
+    }
+
+    /// The session that reads the list has a time zone seven hours from the
+    /// server's system, as on a server whose `time_zone` is set apart from
+    /// its system's. The ages of a transaction and of a wait are still those
+    /// of a moment ago.
+    func agesDoNotFollowTheTimeZoneOfTheSession() async throws {
+        let monitor = try await setup.pool.connection(for: setup.session)
+        try await Self.execute("SET time_zone = '+07:00'", on: monitor)
+        try await withClients(2) { clients in
+            let ids = try clients.map { try id(of: $0) }
+            try await Self.execute(begin(), on: clients[0])
+            try await Self.execute("UPDATE \(table) SET v = 1 WHERE id = 1", on: clients[0])
+            let second = Task { try await Self.execute("UPDATE \(table) SET v = 2 WHERE id = 1", on: clients[1]) }
+            let (shown, _) = try await listing(ids[1]) { $0.waitsForLock }
+            let recent = Duration.zero..<Duration.seconds(600)
+            let holder = try #require(shown.sessions.first { $0.id == ids[0] })
+            #expect(holder.transactionAge.map(recent.contains) == true, "\(String(describing: holder.transactionAge))")
+            let waits = try #require(shown.lockWaits).of([ids[1]]).waits
+            #expect(!waits.isEmpty)
+            for wait in waits {
+                #expect(wait.age.map(recent.contains) == true, "\(wait)")
+            }
+            try await Self.execute("ROLLBACK", on: clients[0])
+            try await second.value
+        }
+    }
+
+    /// A member of pg_signal_backend without pg_read_all_stats is shown
+    /// another role's session without its statement and without the time it
+    /// began. The session is named as out of reach, and a request to end it
+    /// sends nothing.
+    func aSessionShownWithoutItsStartIsOutOfReach(of login: String) async throws {
+        let other = "\(login)_o"
+        let admin = try await Self.connect(config)
+        var failure: (any Error)?
+        do {
+            try await Self.execute("CREATE ROLE \(other) LOGIN PASSWORD '\(Self.password)'", on: admin)
+            try await Self.execute("GRANT pg_signal_backend TO \(login)", on: admin)
+            let client = try await Self.connect(config.withLogin(other, password: Self.password))
+            do {
+                let (shown, concealed) = try await listing(id(of: client)) { _ in true }
+                #expect(concealed.missingPrivilege == "pg_read_all_stats")
+                #expect(concealed.key.start == nil && concealed.statementStartedAt == nil)
+                await #expect(throws: SessionActionError.sessionChanged) {
+                    _ = try await setup.monitor.send(
+                        .endSession, to: concealed, listedIn: shown, on: setup.session, presenter: RecordingPrompter(.typeExpectedName)
+                    )
+                }
+                try await Self.execute("SELECT 1", on: client)
+            } catch { failure = error }
+            await client.close()
+        } catch { failure = failure ?? error }
+        try? await Self.execute("DROP ROLE IF EXISTS \(other)", on: admin)
+        await admin.close()
+        if let failure { throw failure }
+    }
+
+    /// Ends a session with a large open transaction: the server lists it,
+    /// undoing its changes, until they are undone. The session sits idle
+    /// when it is ended, or runs `during`.
+    func endingALargeTransactionIsSeenThrough(
+        fill: [String], update: String, during: String? = nil
+    ) async throws -> [SessionSnapshot] {
+        var states: [SessionSnapshot] = []
+        try await withClients(1) { clients in
+            let client = clients[0]
+            let session = try self.id(of: client)
+            for statement in fill { try await Self.execute(statement, on: client) }
+            try await Self.execute(begin(), on: client)
+            try await Self.execute(update, on: client)
+            var running: Task<Void, any Error>?
+            if let during { running = Task { try await Self.execute(during, on: client) } }
+            let (shown, target) = try await listing(session) { listed in
+                guard let during else { return listed.state == .idleInTransaction }
+                return listed.runsStatement && listed.query.contains(during)
+            }
+            #expect(target.transactionAge != nil)
+            let prompter = RecordingPrompter(.typeExpectedName)
+            let outcome = try await setup.monitor.send(.endSession, to: target, listedIn: shown, on: setup.session, presenter: prompter)
+            #expect(outcome == .sent)
+            #expect(prompter.prompts.count == 1)
+            states = try await statesUntilGone(target.key)
+            _ = await running?.result
+        }
+        return states
+    }
+
+    /// A login without privileges sees what it lacks, for the list and for
+    /// ending another session.
+    func namesWhatTheLoginLacks(view: String, end: String?, grant: String) async throws {
+        try await withClients(1) { clients in
+            let listing = try await setup.monitor.listing(for: setup.session)
+            #expect(listing.access.missingViewPrivilege == view)
+            let login = try #require(listing.access.login)
+            #expect(setup.session.dialect.activity?.grant(view, login) == grant)
+            let other = listing.sessions.first { $0.id == (try? id(of: clients[0])) }
+            #expect(other?.missingPrivilege == end)
+        }
+    }
+
+    // MARK: Blocking
+
+    /// The tree of these sessions and what they wait for.
+    func blocking(in listing: ServerActivityListing, among ids: [ServerSessionID]) throws -> (tree: BlockingTree, waits: LockWaits) {
+        let own = Set(ids)
+        let waits = try #require(listing.lockWaits).of(own)
+        return (BlockingTree(sessions: listing.sessions.filter { own.contains($0.id) }, waits: waits), waits)
+    }
+
+    /// A changed a row and sits idle, B changed another one and waits for
+    /// A's, C waits for B's.
+    func chainIsReadAsATree() async throws {
+        let open = try begin()
+        try await withClients(3) { clients in
+            let ids = try clients.map { try id(of: $0) }
+            let (a, b, c) = (clients[0], clients[1], clients[2])
+            try await Self.execute(open, on: a)
+            try await Self.execute("UPDATE \(table) SET v = 1 WHERE id = 1", on: a)
+            try await Self.execute(open, on: b)
+            try await Self.execute("UPDATE \(table) SET v = 1 WHERE id = 2", on: b)
+            let second = Task { try await Self.execute("UPDATE \(table) SET v = 2 WHERE id = 1", on: b) }
+            _ = try await listing(ids[1]) { $0.waitsForLock }
+            let third = Task { try await Self.execute("UPDATE \(table) SET v = 3 WHERE id = 2", on: c) }
+            let (shown, last) = try await listing(ids[2]) { $0.waitsForLock }
+            #expect(last.state == .waiting)
+            let first = ids[0]
+            let holder = try #require(shown.sessions.first { $0.id == first })
+            #expect(holder.state == .idleInTransaction && holder.transactionAge != nil)
+
+            let (tree, waits) = try blocking(in: shown, among: ids)
+            #expect(tree.rows.map(\.subject) == ids.map { BlockingTree.Subject.session($0) })
+            #expect(tree.rows.map(\.parent) == [nil, 0, 1])
+            #expect(tree.rows.map(\.behind) == [2, 1, 0])
+            for wait in waits.waits {
+                #expect(wait.lock == "row" && wait.object?.hasSuffix(".t") == true, "\(wait)")
+            }
+
+            try await Self.execute("ROLLBACK", on: a)
+            try await second.value
+            try await Self.execute("ROLLBACK", on: b)
+            try await third.value
+        }
+    }
+
+    /// Someone reads a table in an open transaction, a second changes the
+    /// table, and a third wants to read it.
+    func changeOfATableIsReported(alter: String) async throws {
+        try await withClients(3) { clients in
+            let ids = try clients.map { try id(of: $0) }
+            try await Self.execute(begin(), on: clients[0])
+            try await Self.execute("UPDATE \(table) SET v = 1 WHERE id = 1", on: clients[0])
+            let change = Task { try await Self.execute(alter, on: clients[1]) }
+            _ = try await listing(ids[1]) { $0.waitsForLock }
+            let read = Task { try await Self.execute("SELECT * FROM \(table)", on: clients[2]) }
+            let (shown, _) = try await listing(ids[2]) { $0.waitsForLock }
+            let (tree, waits) = try blocking(in: shown, among: ids)
+            if waits.omitsTableLocks {
+                #expect(tree.rows.first?.subject == .unreported)
+            } else {
+                #expect(tree.rows.map(\.subject) == ids.map { BlockingTree.Subject.session($0) })
+                #expect(waits.waits.allSatisfy { $0.lock == "table" && $0.object?.hasSuffix(".t") == true })
+            }
+            // The change does not wait for the reader that came after it.
+            #expect(!waits.waits.contains { $0.waiter == ids[1] && $0.blocker == .session(ids[2]) })
+            #expect(tree.blockedCount == 2)
+            try await Self.execute("ROLLBACK", on: clients[0])
+            try await change.value
+            try await read.value
+        }
+    }
+
+    /// A transaction prepared for two-phase commit whose session is gone.
+    /// `name` is nil where the server does not tell the name it was given.
+    func preparedTransactionIsNamed(prepare: [String], finish: String, name: String?) async throws {
+        try await withClients(3) { clients in
+            for statement in prepare { try await Self.execute(statement, on: clients[0]) }
+            await clients[0].close()
+            let waiter = try id(of: clients[1])
+            let waiting = Task { try await Self.execute("UPDATE \(table) SET v = 3 WHERE id = 4", on: clients[1]) }
+            var shown: ServerActivityListing?
+            var failure: (any Error)?
+            do {
+                shown = try await ProcessMonitorScenario.listing(of: setup) { listing in
+                    listing.lockWaits?.waits.contains { $0.waiter == waiter } == true
+                }
+            } catch { failure = error }
+            // It outlives its session, so it is undone whatever was read.
+            try await Self.execute(finish, on: clients[2])
+            try await waiting.value
+            if let failure { throw failure }
+            let blockers = shown?.lockWaits?.of([waiter]).waits.map(\.blocker) ?? []
+            #expect(blockers.count == 1)
+            guard case .prepared(let named)? = blockers.first else {
+                Issue.record("\(blockers)")
+                return
+            }
+            #expect(named == name)
+        }
+    }
+}
+
+private extension LockWaits {
+    /// The waits of these sessions only: others use the server too.
+    func of(_ ids: Set<ServerSessionID>) -> LockWaits {
+        var some = self
+        some.waits = waits.filter { ids.contains($0.waiter) }
+        return some
+    }
+}
+
+private extension ConnectionConfig {
+    func withLogin(_ login: String, password: String) -> ConnectionConfig {
+        ConnectionConfig(driver: driver, name: name, host: host, port: port, username: login, password: password, database: database)
+    }
+}
+
+@Suite("Activity on Postgres", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty))
+struct ActivityPostgresTests {
+    @Test(arguments: TestServer.postgresFamily)
+    func aChangedIdleSessionShowsItsTransaction(server: TestServer) async throws {
+        try await ActivityScene.run(server, .postgres) { try await $0.aChangedIdleSessionShowsItsTransaction() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func cancellingKeepsTheSession(server: TestServer) async throws {
+        try await ActivityScene.run(server, .postgres) { try await $0.cancelKeepsTheSession(sleep: "SELECT pg_sleep(60)") }
+    }
+
+    /// A superuser's session is out of reach for any privilege there is to
+    /// give, so none is recommended.
+    @Test(arguments: TestServer.postgresFamily)
+    func missingPrivilegesAreNamed(server: TestServer) async throws {
+        let login = "berry_low_\(UUID().uuidString.prefix(8).lowercased())"
+        try await ActivityScene.run(server, .postgres, as: login) {
+            try await $0.namesWhatTheLoginLacks(
+                view: "pg_read_all_stats", end: "superuser", grant: "GRANT pg_read_all_stats TO \"\(login)\";"
+            )
+        }
+        #expect(PostgresDialect().activity?.grant("superuser", login) == nil)
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aSessionShownWithoutItsStartIsOutOfReach(server: TestServer) async throws {
+        let login = "berry_low_\(UUID().uuidString.prefix(8).lowercased())"
+        try await ActivityScene.run(server, .postgres, as: login) { try await $0.aSessionShownWithoutItsStartIsOutOfReach(of: login) }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aChainOfWaitersIsReadAsATree(server: TestServer) async throws {
+        try await ActivityScene.run(server, .postgres) { try await $0.chainIsReadAsATree() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func waitingForAChangeOfTheTableIsReported(server: TestServer) async throws {
+        try await ActivityScene.run(server, .postgres) { scene in
+            try await scene.changeOfATableIsReported(alter: "ALTER TABLE \(scene.table) ADD z int")
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aPreparedTransactionIsNamed(server: TestServer) async throws {
+        try await ActivityScene.run(server, .postgres) { scene in
+            try await scene.preparedTransactionIsNamed(
+                prepare: ["BEGIN", "UPDATE \(scene.table) SET v = 9 WHERE id = 4", "PREPARE TRANSACTION '\(scene.name)'"],
+                finish: "ROLLBACK PREPARED '\(scene.name)'", name: scene.name
+            )
+        }
+    }
+}
+
+@Suite("Activity on MySQL and MariaDB", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
+struct ActivityMySQLTests {
+    @Test(arguments: TestServer.mysqlFamily)
+    func aChangedIdleSessionShowsItsTransaction(server: TestServer) async throws {
+        try await ActivityScene.run(server, .mysql) { try await $0.aChangedIdleSessionShowsItsTransaction() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func cancellingKeepsTheSession(server: TestServer) async throws {
+        try await ActivityScene.run(server, .mysql) { try await $0.cancelKeepsTheSession(sleep: "SELECT SLEEP(60)") }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func agesDoNotFollowTheTimeZoneOfTheSession(server: TestServer) async throws {
+        try await ActivityScene.run(server, .mysql) { try await $0.agesDoNotFollowTheTimeZoneOfTheSession() }
+    }
+
+    /// Only the sessions of the same user are listed without PROCESS.
+    @Test(arguments: TestServer.mysqlFamily)
+    func missingPrivilegesAreNamed(server: TestServer) async throws {
+        let login = "berry_low_\(UUID().uuidString.prefix(8).lowercased())"
+        try await ActivityScene.run(server, .mysql, as: login) {
+            try await $0.namesWhatTheLoginLacks(view: "PROCESS", end: nil, grant: "GRANT PROCESS ON *.* TO `\(login)`@`%`;")
+        }
+    }
+
+    /// MySQL takes a killed session off its process list before its
+    /// transaction is undone. The rows are many and wide, so that undoing
+    /// them takes several looks at the list: MySQL 8.4.13 and MariaDB
+    /// 11.8.10 undid half as many in 0.3 s.
+    @Test(arguments: TestServer.mysqlFamily)
+    func anEndedSessionIsListedUntilItsChangesAreUndone(server: TestServer) async throws {
+        try await ActivityScene.run(server, .mysql) { scene in
+            let double = "INSERT INTO big (v, p) SELECT v, p FROM big"
+            let states = try await scene.endingALargeTransactionIsSeenThrough(
+                fill: [
+                    "CREATE TABLE big (id int AUTO_INCREMENT PRIMARY KEY, v int, p varchar(300))",
+                    "INSERT INTO big (v, p) VALUES (0, REPEAT('x', 300))",
+                ] + Array(repeating: double, count: 18),
+                update: "UPDATE big SET v = v + 1, p = REPEAT('y', 300)"
+            )
+            #expect(states.contains { $0.state == .undoing }, "\(states.map(\.rawState))")
+        }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aChainOfWaitersIsReadAsATree(server: TestServer) async throws {
+        try await ActivityScene.run(server, .mysql) { try await $0.chainIsReadAsATree() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func waitingForAChangeOfTheTableIsReported(server: TestServer) async throws {
+        try await ActivityScene.run(server, .mysql) { scene in
+            try await scene.changeOfATableIsReported(alter: "ALTER TABLE \(scene.table) ADD z int")
+        }
+    }
+
+    /// The servers have its InnoDB number and not its XA name, which
+    /// `XA RECOVER` lists.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aPreparedTransactionIsNamed(server: TestServer) async throws {
+        try await ActivityScene.run(server, .mysql) { scene in
+            let xa = "'\(scene.name)'"
+            try await scene.preparedTransactionIsNamed(
+                prepare: ["XA START \(xa)", "UPDATE t SET v = 9 WHERE id = 4", "XA END \(xa)", "XA PREPARE \(xa)"],
+                finish: "XA ROLLBACK \(xa)", name: nil
+            )
+        }
+    }
+}
+
+/// `.serialized` for the reason `ProcessMonitorSQLServerTests` gives.
+@Suite("Activity on SQL Server", .serialized, .enabled(if: !TestServer.sqlServerFamily.isEmpty))
+struct ActivitySQLServerTests {
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aChangedIdleSessionShowsItsTransaction(server: TestServer) async throws {
+        try await ActivityScene.run(server, .sqlserver) { try await $0.aChangedIdleSessionShowsItsTransaction() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func missingPrivilegesAreNamed(server: TestServer) async throws {
+        let login = "berry_low_\(UUID().uuidString.prefix(8).lowercased())"
+        try await ActivityScene.run(server, .sqlserver, as: login) {
+            try await $0.namesWhatTheLoginLacks(view: "VIEW SERVER STATE", end: nil, grant: "GRANT VIEW SERVER STATE TO [\(login)];")
+        }
+    }
+
+    /// SQL Server says that it undoes a session's changes only through the
+    /// session's request, so the session runs a statement when it is ended.
+    /// Verified against SQL Server 2022 CU28: ended while it waits in
+    /// `WAITFOR`, its request takes the status "rollback" with a rising
+    /// `percent_complete`; ended while idle in its transaction, it has no
+    /// request and stays listed as an idle session until it is gone.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func theProgressOfUndoingIsReported(server: TestServer) async throws {
+        try await ActivityScene.run(server, .sqlserver) { scene in
+            let states = try await scene.endingALargeTransactionIsSeenThrough(
+                fill: [
+                    "CREATE TABLE big (id int IDENTITY PRIMARY KEY, v int, p char(300))",
+                    "INSERT INTO big (v, p) SELECT TOP 200000 1, 'x' FROM sys.all_columns a CROSS JOIN sys.all_columns b",
+                ],
+                update: "UPDATE big SET v = v + 1, p = 'y'", during: "WAITFOR DELAY '00:01:00'"
+            )
+            let undoing = states.filter { $0.state == .undoing }
+            #expect(!undoing.isEmpty, "\(states.map(\.rawState))")
+            #expect(undoing.contains { $0.progress != nil })
+        }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aChainOfWaitersIsReadAsATree(server: TestServer) async throws {
+        try await ActivityScene.run(server, .sqlserver) { try await $0.chainIsReadAsATree() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func waitingForAChangeOfTheTableIsReported(server: TestServer) async throws {
+        try await ActivityScene.run(server, .sqlserver) { scene in
+            try await scene.changeOfATableIsReported(alter: "ALTER TABLE \(scene.table) ADD z int")
+        }
+    }
+}

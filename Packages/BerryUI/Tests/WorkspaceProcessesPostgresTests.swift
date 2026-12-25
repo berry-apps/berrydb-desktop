@@ -63,9 +63,9 @@ struct WorkspaceProcessesPostgresTests {
             }
             let target = try #require(listing.sessions.first { $0.id == victimID })
 
-            let outcome = try await vm.terminateServerSession(target, listedIn: listing, presenter: Approving())
+            let outcome = try await vm.send(.endSession, to: target, listedIn: listing, presenter: Approving())
 
-            #expect(outcome == .terminated)
+            #expect(outcome == .sent)
             while try await vm.serverActivity().sessions.contains(where: { $0.id == victimID }) {
                 guard ContinuousClock.now < deadline else {
                     throw ConformanceFailure("the ended session is still listed")

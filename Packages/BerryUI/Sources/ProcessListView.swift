@@ -1,20 +1,22 @@
+import AppKit
 import BerryCore
 import BerryDriverKit
 import SwiftUI
 
-/// The server's sessions, with an action that ends one. The list and the
-/// statement that ends a session run on the session's monitor connection;
-/// ending one asks first, and the app's own sessions cannot be ended here.
+/// The server's sessions, those that need attention first, with the actions
+/// that cancel a statement or end a session. The list and those statements
+/// run on the session's monitor connection, and the app's own sessions
+/// cannot be ended here.
+///
+/// The model belongs to the workspace, since this view is on screen only
+/// while its tab is in front.
 struct ProcessListView: View {
-    @State private var model: ProcessListModel
+    @Bindable private var model: ProcessListModel
     @State private var showsHelp = false
     private let onClose: () -> Void
 
-    init(
-        load: @escaping ProcessListModel.Load, terminate: @escaping ProcessListModel.Terminate,
-        onClose: @escaping () -> Void
-    ) {
-        _model = State(initialValue: ProcessListModel(load: load, terminate: terminate))
+    init(model: ProcessListModel, onClose: @escaping () -> Void) {
+        self.model = model
         self.onClose = onClose
     }
 
@@ -22,28 +24,44 @@ struct ProcessListView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            content
-            if let error = model.terminationError {
+            notices
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let entry = model.selected {
                 Divider()
-                Label(error, systemImage: "xmark.octagon.fill")
-                    .font(.caption).foregroundStyle(.red)
-                    .padding(8)
+                // A bar of progress takes a line off the statement below it.
+                SessionDetailView(model: model, entry: entry)
+                    .frame(height: entry.session.progress == nil || model.ended != nil ? 210 : 250)
             }
             Divider()
             footer
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear { model.reload() }
+        .onAppear { model.appear() }
+        .onDisappear { model.disappear() }
     }
 
+    // MARK: Header
+
     private var header: some View {
-        HStack {
-            Image(systemName: "cpu")
-            Text(L("Processes")).font(.headline)
+        HStack(spacing: BerryTheme.Space.sm) {
+            Picker(L("Show"), selection: $model.options.scope) {
+                ForEach(SessionScope.allCases, id: \.self) { scope in
+                    let blocked = model.blocking.blockedCount
+                    Text(scope == .blocking && blocked > 0 ? "\(scope.title) (\(blocked))" : scope.title)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            if model.options.scope != .blocking { filters }
+            Spacer(minLength: 0)
+            if model.state == .loading { ProgressView().controlSize(.small) }
+            ReloadButton { model.reloadOnRequest() }
+                .fixedSize()
+                .disabled(model.state == .loading)
             Button {
                 showsHelp = true
             } label: {
-                Image(systemName: "questionmark.circle")
+                Image(systemName: "questionmark.circle").accessibilityLabel(L("About this list"))
             }
             .buttonStyle(.borderless)
             .help(L("About this list"))
@@ -54,186 +72,216 @@ struct ProcessListView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(12)
             }
-            Spacer()
-            if model.state == .loading {
-                ProgressView().controlSize(.small)
-            }
-            ReloadButton { model.reloadOnRequest() }
-                .disabled(model.state == .loading)
         }
         .padding(10)
+    }
+
+    /// The tree is short and cut short by nothing: a hidden row would leave
+    /// those below it without their cause.
+    @ViewBuilder
+    private var filters: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField(L("Search sessions"), text: $model.options.search).textFieldStyle(.plain)
+        }
+        .padding(.horizontal, 6)
+        .frame(minWidth: 90, idealWidth: 200, maxWidth: 260, minHeight: BerryTheme.Metric.control)
+        .background(BerryTheme.bento, in: RoundedRectangle(cornerRadius: BerryTheme.Radius.control))
+        Menu {
+            Picker(L("Group by"), selection: $model.options.grouping) {
+                Text(L("No Groups")).tag(SessionGrouping?.none)
+                ForEach(SessionGrouping.allCases, id: \.self) { Text($0.title).tag(SessionGrouping?.some($0)) }
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Toggle(L("Hide BerryDB's Own Sessions"), isOn: $model.options.hidesOwn)
+        } label: {
+            Text(model.options.grouping.map { L("By \($0.title)") } ?? L("Group"))
+        }
+        .fixedSize()
+    }
+
+    // MARK: Notices
+
+    @ViewBuilder
+    private var notices: some View {
+        if case .failed(let message) = model.state, let listing = model.listing {
+            notice(
+                L("This list is from \(ProcessListText.time(listing.readAt)). It could not be read again, so nothing can be done with it: \(message)"),
+                symbol: "wifi.exclamationmark", color: .red
+            ) {
+                Button(L("Try Again")) { model.reloadOnRequest() }
+            }
+        }
+        if model.blocking.blockedCount > 0, model.options.scope != .blocking {
+            notice(ProcessListText.blocked(model.blocking), symbol: "lock.trianglebadge.exclamationmark.fill", color: .orange) {
+                Button(L("Show Who Blocks Whom")) { model.options.scope = .blocking }
+            }
+        }
+        if model.options.scope == .blocking {
+            if let waits = model.listing?.lockWaits { lockWaitNotices(waits) }
+            let notes = ProcessListText.notes(on: model.blocking, waits: model.listing?.lockWaits) { model.entriesByID[$0] != nil }
+            ForEach(notes, id: \.self) { notice($0, symbol: "info.circle", color: .secondary) {} }
+        }
+        if let error = model.actionError {
+            notice(error, symbol: "xmark.octagon.fill", color: .red) {}
+        }
+        if let privilege = model.listing?.access.missingViewPrivilege {
+            notice(
+                L("Your login lacks \(privilege), so the server leaves out sessions of others or what they do."),
+                symbol: "eye.slash", color: .secondary
+            ) { grantButton(privilege) }
+        }
+        if let failure = model.listing?.access.listFailure {
+            notice(
+                L("The server did not answer the full list, so open transactions and waits for a row are not known: \(failure)"),
+                symbol: "exclamationmark.triangle", color: .orange
+            ) {}
+        }
     }
 
     @ViewBuilder
-    private var content: some View {
-        switch model.state {
-        case .failed(let message):
-            ContentUnavailableView {
-                Label(L("Could not load the server's sessions"), systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(message)
-            } actions: {
-                Button(L("Try Again")) { model.reloadOnRequest() }
-            }
-            .frame(maxHeight: .infinity)
-        case .loading where model.sessions.isEmpty:
-            ProgressView(L("Loading…"))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .loaded where model.sessions.isEmpty:
-            ContentUnavailableView(
-                L("No other sessions"),
-                systemImage: "cpu",
-                description: Text(L("Sessions of other connections to this server appear here"))
-            )
-            .frame(maxHeight: .infinity)
-        case .loading, .loaded:
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    columnHeader
-                    Divider()
-                    // Keyed by position: SQL Server lists one row per
-                    // request, and a session can run several at once, each
-                    // with its own `request_id`
-                    // (https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-requests-transact-sql),
-                    // so a session id can appear on more than one row.
-                    ForEach(Array(model.sessions.enumerated()), id: \.offset) { _, session in
-                        row(session)
-                        Divider()
-                    }
-                }
-                .padding(.horizontal, 10)
-            }
+    private func lockWaitNotices(_ waits: LockWaits) -> some View {
+        if let privilege = waits.missingPrivilege {
+            notice(
+                L("Your login lacks \(privilege), so the server does not say who blocks whom."), symbol: "eye.slash", color: .secondary
+            ) { grantButton(privilege) }
+        } else if !waits.isRead {
+            notice(L("The server did not say who blocks whom. Reload to ask again."), symbol: "clock.badge.exclamationmark", color: .orange) {}
+        } else if waits.omitsTableLocks {
+            notice(
+                L("This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause."),
+                symbol: "info.circle", color: .secondary
+            ) {}
         }
     }
 
-    private var columnHeader: some View {
-        HStack(spacing: 8) {
-            cell(L("PID"), width: 70).fontWeight(.semibold)
-            cell(L("User"), width: 90).fontWeight(.semibold)
-            cell(L("DB"), width: 90).fontWeight(.semibold)
-            cell(L("State"), width: 90).fontWeight(.semibold)
-            Text(L("Query")).fontWeight(.semibold).frame(maxWidth: .infinity, alignment: .leading)
-            cell(L("Sec"), width: 44).fontWeight(.semibold)
-            Text(verbatim: "").frame(width: 52)
+    @ViewBuilder
+    private func grantButton(_ privilege: String) -> some View {
+        if let grant = model.grantStatement(for: privilege) {
+            CopyTextButton(title: L("Copy Statement for the Administrator"), text: grant)
+        }
+    }
+
+    private func notice<Actions: View>(
+        _ text: String, symbol: String, color: Color, @ViewBuilder actions: () -> Actions
+    ) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: BerryTheme.Space.sm) {
+                Image(systemName: symbol).foregroundStyle(color)
+                Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                actions().controlSize(.small)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            Divider()
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    // MARK: List
+
+    @ViewBuilder
+    private var content: some View {
+        if model.listing == nil {
+            if case .failed(let message) = model.state {
+                ContentUnavailableView {
+                    Label(L("Could not load the server's sessions"), systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(message)
+                } actions: {
+                    Button(L("Try Again")) { model.reloadOnRequest() }
+                }
+            } else {
+                ProgressView(L("Loading…"))
+            }
+        } else if model.options.scope == .blocking, model.blocking.blockedCount == 0 {
+            let waiting = model.sessions.filter(\.waitsForLock).count
+            nothing(ProcessListText.nobodyBlocked(access: access, waiting: waiting, cleared: model.clearedAt))
+        } else if model.options.scope == .blocking {
+            outline(.blocking(model.blocking, model.entriesByID)).id(SessionScope.blocking)
+        } else if !model.arrangement.groups.isEmpty {
+            outline(.list(model.arrangement))
+        } else if !model.options.search.trimmingCharacters(in: .whitespaces).isEmpty {
+            ContentUnavailableView(
+                L("No session matches"), systemImage: "magnifyingglass",
+                description: Text(L("Look for a user, an application, a database, a client or a part of the statement."))
+            )
+        } else if model.sessions.isEmpty || model.options.scope == .all {
+            nothing(ProcessListText.noOtherSessions(access: access))
+        } else {
+            nothing(ProcessListText.nothingNeedsAttention(access: access))
+        }
+    }
+
+    private var access: ActivityAccess { model.listing?.access ?? ActivityAccess() }
+
+    private func nothing(_ note: ProcessListText.Note) -> some View {
+        ContentUnavailableView(note.title, systemImage: note.symbol, description: Text(note.description))
+    }
+
+    private func outline(_ content: SessionOutlineView.Content) -> some View {
+        SessionOutlineView(
+            content: content, progress: model.progress, ended: model.ended?.session.key,
+            order: model.options.order, selection: model.selection,
+            onSelect: { model.selection = $0 }, onSort: { model.options.order = $0 }, menu: menu
+        )
+        .opacity(model.isStale ? 0.6 : 1)
+    }
+
+    private func menu(for entry: SessionEntry) -> [SessionOutlineView.MenuItem] {
+        let session = entry.session
+        let actions: [SessionAction] = model.activity?.cancel == nil ? [.endSession] : [.cancelStatement, .endSession]
+        var items = actions.map { action in
+            SessionOutlineView.MenuItem(title: ProcessListText.title(of: action), isEnabled: model.canSend(action, to: session)) {
+                model.selection = session.key
+                Task { await model.send(action, to: session) }
+            }
+        }
+        items.append(SessionOutlineView.MenuItem(title: L("Copy Statement"), isEnabled: !entry.statement.isEmpty) {
+            GridCopy.write(entry.statement, formulaProtected: false)
+        })
+        return items
+    }
+
+    // MARK: Footer
+
+    private var footer: some View {
+        HStack(spacing: BerryTheme.Space.sm) {
+            if let listing = model.listing {
+                let isBlocking = model.options.scope == .blocking
+                Text(isBlocking ? ProcessListText.blocked(model.blocking) : ProcessListText.summary(of: model.arrangement))
+                    .lineLimit(1).truncationMode(.tail)
+                if !isBlocking, model.arrangement.hidden.count > 0 {
+                    Button(L("Show All")) { model.showAll() }.buttonStyle(.link)
+                }
+                Spacer()
+                Text(L("Read at \(ProcessListText.time(listing.readAt))"))
+            } else {
+                Spacer()
+            }
+            // Escape presses this button from the search field as well. 53
+            // is its key code.
+            Button(L("Close")) {
+                let event = NSApp.currentEvent
+                if model.closes(onEscape: event?.type == .keyDown && event?.keyCode == 53) { onClose() }
+            }
+            .keyboardShortcut(.cancelAction)
         }
         .font(.caption)
         .foregroundStyle(.secondary)
-        .padding(.vertical, 5)
-    }
-
-    private func row(_ session: SessionSnapshot) -> some View {
-        HStack(spacing: 8) {
-            cell(session.id.text, width: 70).font(.system(.caption, design: .monospaced))
-            cell(session.user, width: 90)
-            cell(session.database, width: 90)
-            cell(session.rawState, width: 90)
-            VStack(alignment: .leading, spacing: 1) {
-                if let role = session.ownRole {
-                    Text(ProcessListText.label(for: role))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Text(ProcessListText.statement(of: session))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .help(ProcessListText.details(of: session).joined(separator: "\n"))
-            cell(session.statementAge.map { String($0.components.seconds) } ?? "", width: 44)
-                .font(.system(.caption, design: .monospaced))
-            Button(role: .destructive) {
-                Task { await model.end(session) }
-            } label: {
-                if model.terminating == session.id {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Text(L("Kill"))
-                }
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.red)
-            .frame(width: 52)
-            .disabled(!ProcessListText.canEnd(session) || model.terminating != nil || model.state == .loading)
-        }
-        .font(.callout)
-        .padding(.vertical, 3)
-    }
-
-    private func cell(_ text: String, width: CGFloat) -> some View {
-        Text(text).lineLimit(1).frame(width: width, alignment: .leading)
-    }
-
-    private var footer: some View {
-        HStack {
-            Text(L("\(model.sessions.count) processes")).font(.caption).foregroundStyle(.secondary)
-            Spacer()
-            Button(L("Close")) { onClose() }
-                .keyboardShortcut(.cancelAction)
-        }
         .padding(10)
     }
 }
 
-/// The words the Processes view and the confirmation that ends a session
-/// use for one session.
-enum ProcessListText {
-    /// False for a session a connection of this process holds. A session
-    /// known only by its application name can be ended: the name is sent by
-    /// the client, and it may belong to a copy of the app on another
-    /// machine.
-    static func canEnd(_ session: SessionSnapshot) -> Bool {
-        session.ownRole?.isHeldByThisProcess != true
-    }
+struct CopyTextButton: View {
+    let title: String
+    let text: String
 
-    static func label(for role: OwnSessionRole) -> String {
-        switch role {
-        case .main: L("BerryDB (main connection)")
-        case .metadata: L("BerryDB (metadata)")
-        case .monitor: L("BerryDB (monitor)")
-        case .plan: L("BerryDB (query plans)")
-        case .diagram: L("BerryDB (diagram)")
-        case .aiReadOnly: L("BerryDB (AI, read-only)")
-        case .privilegeCheck: L("BerryDB (privilege check)")
-        case .mcpRelay: L("BerryDB (MCP)")
-        case .mcpHelper: L("BerryDB MCP helper, by application name")
-        }
-    }
-
-    /// One line per fact the server reported about `session`: who it is,
-    /// where it connects from, and what it runs or ran last.
-    static func details(of session: SessionSnapshot) -> [String] {
-        var lines = [L("Session \(session.id.text): user “\(session.user)”, database “\(session.database)”")]
-        if let role = session.ownRole { lines.append(label(for: role)) }
-        if let client = session.clientAddress, !client.isEmpty { lines.append(L("Client: \(client)")) }
-        if let application = session.application, !application.isEmpty {
-            lines.append(L("Application: \(application)"))
-        }
-        if let age = session.transactionAge {
-            lines.append(L("Transaction open for \(Int(age.components.seconds)) s"))
-        }
-        let statement = shortened(Self.statement(of: session))
-        if session.state == .idle || session.state == .idleInTransaction {
-            lines.append(statement.isEmpty ? L("Idle") : L("Idle. Last statement: \(statement)"))
-        } else if !statement.isEmpty {
-            if let age = session.statementAge {
-                lines.append(L("Running for \(Int(age.components.seconds)) s: \(statement)"))
-            } else {
-                lines.append(L("Statement: \(statement)"))
-            }
-        }
-        return lines
-    }
-
-    /// What `session` runs or ran last, as shown: a server lists a statement
-    /// that set a password as it was typed.
-    static func statement(of session: SessionSnapshot) -> String {
-        SQLSecretRedactor.redact(session.query, driver: nil)
-    }
-
-    /// One line of at most 200 characters, like the statements of the
-    /// confirmation dialog.
-    private static func shortened(_ statement: String) -> String {
-        let line = statement.split(whereSeparator: \.isNewline).joined(separator: " ")
-        return line.count > 200 ? String(line.prefix(200)) + "…" : line
+    var body: some View {
+        Button(title, systemImage: "doc.on.doc") { GridCopy.write(text, formulaProtected: false) }
+            .help(text)
     }
 }
+

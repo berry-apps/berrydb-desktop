@@ -23,6 +23,9 @@ final class MySQLCancelBox: @unchecked Sendable {
     private var _cancelLimit = Duration.seconds(60)
     private var _cancelsSent = 0
     private var closed = false
+    /// Whether the cancel under way has no connection to send its KILL on:
+    /// its connect was refused, and it waits to make another.
+    private var cancelLacksConnection = false
     let config: ConnectionConfig
 
     init(config: ConnectionConfig) { self.config = config }
@@ -82,9 +85,14 @@ final class MySQLCancelBox: @unchecked Sendable {
             cancelAsked = true
             guard let connectionID = _connectionID, cancelling !== running else { return nil }
             cancelling = running
+            cancelLacksConnection = false
             _cancelsSent += 1
             return (connectionID, running)
         }
+    }
+
+    func cancelConnection(refused: Bool) {
+        lock.withLock { cancelLacksConnection = refused }
     }
 
     func cancelFinished(for owner: StatementTurn) {
@@ -95,11 +103,14 @@ final class MySQLCancelBox: @unchecked Sendable {
 
     /// Whether a cancel is still being sent for the statement running.
     private var isCancelling: Bool {
-        lock.withLock { running != nil && cancelling === running }
+        lock.withLock { running != nil && cancelling === running && !cancelLacksConnection }
     }
 
     /// Returns once the cancel under way, if there is one, has ended its
-    /// statement or given up, or `limit` has passed.
+    /// statement or given up, or `limit` has passed. A cancel whose
+    /// connection was refused is not waited for: nothing says when a server
+    /// at its connection limit takes the next one, and every close would
+    /// wait out `limit` there.
     func cancelSettled(within limit: Duration) async {
         guard isCancelling else { return }
         // A task of its own, so that a cancelled caller waits as well.
@@ -397,8 +408,12 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// the channel inside `MySQLConnection.connect` and hands it out only
     /// with a finished connection, so its socket stays open until the
     /// server closes it.
+    ///
+    /// `asCause` leaves a failure as the error it came as, for the cancel,
+    /// which has to tell the failures apart (`passesByItself(_:)`).
     private static func makeRawConnection(
-        _ config: ConnectionConfig, within limit: Duration = connectTimeout, on chosen: (any EventLoop)? = nil
+        _ config: ConnectionConfig, within limit: Duration = connectTimeout, on chosen: (any EventLoop)? = nil,
+        asCause: Bool = false
     ) async throws -> MySQLConnection {
         let endpoint = try endpoint(for: config)
         let tls = try tlsConfiguration(for: config)
@@ -459,17 +474,42 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                 let (seconds, attoseconds) = limit.components
                 let nanoseconds = Int(seconds) * 1_000_000_000 + Int(attoseconds / 1_000_000_000)
                 DispatchQueue.global().asyncAfter(deadline: .now() + .nanoseconds(nanoseconds)) {
-                    _ = answer.give(.failure(DriverError.connectionFailed(
-                        "No answer from the MySQL server within \(limit): the connection, greeting or login timed out."
-                    )))
+                    _ = answer.give(.failure(NoAnswer()))
                 }
             }
+        } catch let cause where asCause {
+            throw cause
+        } catch is NoAnswer {
+            throw DriverError.connectionFailed(
+                "No answer from the MySQL server within \(limit): the connection, greeting or login timed out."
+            )
         } catch let error as DriverError {
             throw error
         } catch MySQLError.secureConnectionRequired where requiresTLS(config.tlsMode) {
             throw DriverError.connectionFailed(missingTLSMessage(config.tlsMode))
         } catch {
             throw DriverError.connectionFailed(Self.describe(error))
+        }
+    }
+
+    /// The deadline of a connect passed first.
+    private struct NoAnswer: Error {}
+
+    /// Whether a connect that failed with `error` can pass when it is made
+    /// again with nothing changed: the server or the account is at its
+    /// connection limit (errors 1040, 1203 and 1226,
+    /// https://dev.mysql.com/doc/mysql-errors/8.4/en/server-error-reference.html),
+    /// the server did not answer in time, or the socket was refused or
+    /// reset. A refused login or a refused TLS fails the same way each
+    /// time, and each try counts against an account with
+    /// FAILED_LOGIN_ATTEMPTS
+    /// (https://dev.mysql.com/doc/refman/8.4/en/password-management.html#failed-login-tracking).
+    static func passesByItself(_ error: any Error) -> Bool {
+        switch error {
+        case MySQLError.server(let packet): [1040, 1203, 1226].contains(packet.errorCode.rawValue)
+        case is NoAnswer, ChannelError.connectTimeout: true
+        case let error as IOError: error.errnoCode == ECONNREFUSED || error.errnoCode == ECONNRESET
+        default: false
         }
     }
 
@@ -1035,6 +1075,11 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// How long a cancel waits before it asks the server again.
     private static let cancelInterval: UInt64 = 200_000_000
 
+    /// How long a cancel waits before it makes its connection again. Longer
+    /// than `cancelInterval`: each try is a whole login, and the usual
+    /// refusal comes from a server that is at its connection limit.
+    private static let cancelConnectInterval: UInt64 = 1_000_000_000
+
     /// Sends `KILL QUERY` on a second connection until the statement ends.
     /// `KILL QUERY <connection id>` ends whatever the connection runs
     /// when the server reads it, and MySQL has no form that names the
@@ -1062,17 +1107,42 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// ends, the connection closes, the second connection is lost or
     /// `cancelLimit` passes.
     ///
+    /// The second connection can be refused, as by a server at
+    /// max_connections (error 1040,
+    /// https://dev.mysql.com/doc/refman/8.4/en/too-many-connections.html),
+    /// which accepts it once another session ends. A cancel given up there
+    /// would leave the statement running with nothing shown, so the
+    /// connection is made again within the same bounds. Only a failure that
+    /// can pass by itself is tried again (`passesByItself(_:)`).
+    ///
     /// A statement sent without the connection's turn, such as a catalog
     /// read, may wait behind the cancelled one in MySQLNIO's queue. A KILL
     /// that is on its way when the cancelled one ends can reach it instead.
     private nonisolated func sendCancel(to target: (connectionID: UInt64, owner: StatementTurn)) {
         let cancelBox = cancelBox
         Task {
-            guard let companion = try? await Self.makeRawConnection(cancelBox.config) else {
+            let deadline = ContinuousClock.now + cancelBox.cancelLimit
+            var made: MySQLConnection?
+            while made == nil, cancelBox.isRunning(target.owner), ContinuousClock.now < deadline {
+                let left = deadline - ContinuousClock.now
+                do {
+                    made = try await Self.makeRawConnection(
+                        cancelBox.config, within: min(Self.connectTimeout, left), asCause: true)
+                } catch {
+                    guard Self.passesByItself(error) else { break }
+                    cancelBox.cancelConnection(refused: true)
+                    // Not past the limit: a Stop pressed after it starts a
+                    // cancel of its own, which this one would swallow.
+                    let (seconds, attoseconds) = (deadline - ContinuousClock.now).components
+                    let untilLimit = max(0, seconds * 1_000_000_000 + attoseconds / 1_000_000_000)
+                    try? await Task.sleep(nanoseconds: min(Self.cancelConnectInterval, UInt64(untilLimit)))
+                }
+            }
+            cancelBox.cancelConnection(refused: false)
+            guard let companion = made else {
                 cancelBox.cancelFinished(for: target.owner)
                 return
             }
-            let deadline = ContinuousClock.now + cancelBox.cancelLimit
             while cancelBox.isRunning(target.owner), !companion.isClosed, ContinuousClock.now < deadline {
                 if await Self.runsAStatement(target.connectionID, on: companion), cancelBox.startKill(for: target.owner) {
                     _ = try? await Self.ask(Self.killQuery(connectionID: target.connectionID), on: companion)

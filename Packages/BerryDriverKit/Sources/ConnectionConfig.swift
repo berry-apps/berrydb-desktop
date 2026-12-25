@@ -23,6 +23,28 @@ public enum TLSMode: String, Sendable, CaseIterable, Codable {
     }
 }
 
+extension TLSMode {
+    /// The same finding through an SSH tunnel, whose local end closes the
+    /// same way when the SSH server cannot reach the database server. It
+    /// does not advise a change of the TLS mode: a host that is not
+    /// reachable is no reason to give up encryption.
+    public static var closedHandshakeThroughTunnelMessage: String {
+        String(
+            localized: "The server closed the TLS handshake. It may not offer TLS, or the SSH server could not reach it.",
+            bundle: driverKitModuleBundle
+        )
+    }
+
+    /// What a connection whose mode needs TLS says about a server that does
+    /// not speak it, for a driver that finds this out itself.
+    public static var serverWithoutTLSMessage: String {
+        String(
+            localized: "The server does not offer TLS, and this connection requires it. To connect without encryption, change the TLS mode of the connection.",
+            bundle: driverKitModuleBundle
+        )
+    }
+}
+
 /// SSH tunnel parameters. Secrets (password/passphrase) live in RAM
 /// only, same rule as the database password.
 public struct SSHConfig: Sendable {

@@ -46,6 +46,9 @@ struct ExportSource {
     /// Whether the export sheet starts on every row rather than on the
     /// loaded ones.
     let offersEveryRowFirst: Bool
+    /// The name of the table or of the query tab, for a format that names
+    /// what it holds.
+    var sheetName = ""
 
     func rows(everyRow: Bool) -> ExportRows {
         if everyRow, let query { return .every(query) }
@@ -69,7 +72,7 @@ extension TableTabState {
             return ExportSource(
                 kind: .table(isFiltered: isFiltered), buffer: buffer, query: nil,
                 loadedRowsOnlyReason: L("This tab has no open connection, so only the rows shown can be exported."),
-                offersEveryRowFirst: false
+                offersEveryRowFirst: false, sheetName: object.ref.name
             )
         }
         let sql = session.dialect.select(
@@ -84,7 +87,7 @@ extension TableTabState {
             loadedRowsOnlyReason: onlyReads
                 ? nil
                 : L("The filter may do more than read, so it is not run again. Only the rows shown can be exported."),
-            offersEveryRowFirst: onlyReads
+            offersEveryRowFirst: onlyReads, sheetName: object.ref.name
         )
     }
 }
@@ -95,7 +98,7 @@ extension EditorResult {
     /// one it ran on. The classifier behind write prompts is not enough
     /// here: off production it lets text it cannot read for certain run
     /// without asking, and an export must never repeat a write.
-    func exportSource(session: Session?) -> ExportSource {
+    func exportSource(session: Session?, sheetName: String = "") -> ExportSource {
         let reason: String?
         if origin == .plan {
             // Where the server is switched to showing plans, the text is the
@@ -111,12 +114,36 @@ extension EditorResult {
         let query = reason == nil ? session.map {
             ExportQuery(sql: sql, session: $0.requiring(database: buffer.stats?.database))
         } : nil
-        let stoppedAtLimit = rowLimit.map { buffer.rowCount >= $0 } ?? false
-        let mayHaveMoreRows = buffer.state != .complete || buffer.isCutShort || stoppedAtLimit
         return ExportSource(
             kind: .statement, buffer: buffer, query: query, loadedRowsOnlyReason: reason,
-            offersEveryRowFirst: query != nil && mayHaveMoreRows
+            offersEveryRowFirst: query != nil && mayHaveMoreRows, sheetName: sheetName
         )
+    }
+}
+
+extension EditorResult {
+    /// Whether the statement may return more rows than the grid holds: it
+    /// has not finished, rows were left out for their size, or as many came
+    /// as the automatic limit allows.
+    var mayHaveMoreRows: Bool {
+        let stoppedAtLimit = rowLimit.map { buffer.rowCount >= $0 } ?? false
+        return buffer.state != .complete || buffer.isCutShort || stoppedAtLimit
+    }
+}
+
+extension WorkbookExportError {
+    /// What stopped the export, what became of the file, and another way.
+    var message: String {
+        switch self {
+        case .tooManyColumns(let count):
+            L("The result has \(count) columns, and a sheet holds 16,384. Nothing was written. Export as CSV or JSON instead.")
+        case .tooManyRows:
+            L("The result has more rows than the 1,048,575 that fit on a sheet under the column names. Nothing was written. Export as CSV or JSON instead.")
+        case .cellTooLong(let column, let row, let length):
+            L("Row \(row) of “\(column)” holds \(length) characters, and a cell holds 32,767. Nothing was written. Export as CSV or JSON instead.")
+        case .tooLarge:
+            L("The result is larger than the 4 GB a workbook can be. Nothing was written. Export as CSV or JSON instead.")
+        }
     }
 }
 
@@ -141,6 +168,9 @@ final class ExportRun {
     }
 
     private(set) var state: State = .idle
+    /// The columns in which the finished export wrote a number or a date as
+    /// text (`ExportOutcome`).
+    private(set) var columnsWrittenAsText: [String] = []
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private let confirmBilledRead: BilledReadConfirmation
 
@@ -156,9 +186,14 @@ final class ExportRun {
     func start(_ rows: ExportRows, to destination: ExportDestination) {
         guard !isRunning else { return }
         state = .running(rowsWritten: 0)
+        columnsWrittenAsText = []
         task = Task {
             do {
-                state = .finished(rowCount: try await write(rows, to: destination))
+                let outcome = try await write(rows, to: destination)
+                columnsWrittenAsText = outcome.columnsWrittenAsText
+                state = .finished(rowCount: outcome.rowCount)
+            } catch let error as WorkbookExportError {
+                state = .failed(error.message)
             } catch is CancellationError {
                 state = .cancelled
             } catch DriverError.cancelled {
@@ -179,16 +214,16 @@ final class ExportRun {
 
     func waitUntilFinished() async { await task?.value }
 
-    private func write(_ rows: ExportRows, to destination: ExportDestination) async throws -> Int {
+    private func write(_ rows: ExportRows, to destination: ExportDestination) async throws -> ExportOutcome {
         switch rows {
         case .loaded(let buffer):
-            return try await ExportEngine.export(
-                columns: buffer.columns, rows: buffer.rows, to: destination.url, format: destination.format
+            return try await ExportEngine.outcome(
+                ofExporting: buffer.columns, rows: buffer.rows, to: destination.url, format: destination.format
             )
         case .every(let query):
             if query.needsBilledReadConfirmation, await !confirmBilledRead(query) { throw CancellationError() }
-            return try await ExportEngine.export(
-                stream: QueryService.execute(query.sql, on: query.session, autoLimit: nil, recordHistory: false),
+            return try await ExportEngine.outcome(
+                ofExporting: QueryService.execute(query.sql, on: query.session, autoLimit: nil, recordHistory: false),
                 to: destination.url, format: destination.format,
                 onProgress: { rowCount in
                     Task { @MainActor in self.report(rowCount) }

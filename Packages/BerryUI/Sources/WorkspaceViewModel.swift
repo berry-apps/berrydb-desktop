@@ -223,19 +223,6 @@ public struct InsightsReport: Sendable {
     public let workloadSkipped: ProbeSkipReason?
 }
 
-/// One existence change between two Digital-Twin snapshots (Time Machine
-/// Timeline) — a table/column/index that appeared or
-/// disappeared. Existence-only: a column's attribute-only change (e.g. its
-/// type) is not tracked here.
-public struct TimelineChange: Identifiable, Sendable, Equatable {
-    public let id: String
-    public let isAdded: Bool
-    public let kind: NodeKind
-    public let name: String
-    /// The owning table, for a column/index change — nil for a table-level change.
-    public let tableName: String?
-}
-
 /// ViewModel for one workspace (1 window)
 /// Owns the saved-profile list, the single active session and the tab strip.
 @MainActor
@@ -490,6 +477,22 @@ public final class WorkspaceViewModel {
     /// When the active profile's stored schema last changed. Views that show
     /// the graph reload when it moves.
     public private(set) var graphChangedAt: Date?
+    /// What the schema check of this session found, for the line above the
+    /// object list. Nil while the first pass runs, and on a connection whose
+    /// schema is not recorded.
+    public private(set) var schemaCheck: SchemaCheckNote?
+    /// The session the line is about and the last check before it began,
+    /// which is nil on a connection never checked before.
+    @ObservationIgnored private var schemaBaseline: (sessionID: UUID, checkedAt: Date?)?
+    /// The recorded change the schema history opens at. `serial` moves with
+    /// every request, so asking for the same change twice opens it twice.
+    public private(set) var timelineStart: TimelineStart?
+    @ObservationIgnored private var timelineStartSerial = 0
+
+    public struct TimelineStart: Equatable, Sendable {
+        public let changeID: Int64
+        let serial: Int
+    }
     @ObservationIgnored private var graphLoad: GraphLoad?
     /// Open views that show the full graph. The graph is cached only while
     /// one is open, so a large schema's graph is not held for the session.
@@ -1292,7 +1295,8 @@ public final class WorkspaceViewModel {
     /// `dataSourceSession`. Returns false (caller should not proceed) if a
     /// connection attempt is already in flight.
     public func beginConnect() -> Bool {
-        guard !isConnecting else { return false }
+        // A sample file is not opened while it is being replaced.
+        guard !isConnecting, !isResettingSample else { return false }
         isConnecting = true
         connectAttempt += 1
         watchWhenConnectBegan = tunnelWatch
@@ -1332,9 +1336,15 @@ public final class WorkspaceViewModel {
     /// Defaults to false so every existing direct caller (every test in this
     /// package included) keeps working exactly as before, self-guarding via
     /// its own `beginConnect()` call.
-    public func connect(profile: ConnectionProfile, alreadyBegun: Bool = false) async {
+    public func connect(
+        profile: ConnectionProfile, alreadyBegun: Bool = false, dataDirectory: URL = DataDirectory.current()
+    ) async {
         guard alreadyBegun || beginConnect() else { return }
-        defer { isConnecting = false }
+        connectingProfile = profile
+        defer {
+            isConnecting = false
+            connectingProfile = nil
+        }
         if let driver = profile.driver, driver == .mongodb || driver == .qdrant || driver == .elasticsearch {
             await connectDataSource(profile: profile, alreadyBegun: true)
             return
@@ -1343,6 +1353,10 @@ public final class WorkspaceViewModel {
             await connectKeyValue(profile: profile, alreadyBegun: true)
             return
         }
+        if let path = profile.filePath {
+            await Self.sampleResets.first { SampleDatabase.isFile(at: $0.key, named: path) }?.value.value
+        }
+        await recordSampleHistory(for: profile, in: dataDirectory)
         let secrets = await storedSecrets(of: profile)
         guard let opened = openFiles(of: profile) else { return }
         let previousTokens = fileAccessTokens
@@ -1395,26 +1409,30 @@ public final class WorkspaceViewModel {
         await open(config: ConnectionConfig.sqlite(path: url.path), profileID: nil, alreadyBegun: alreadyBegun)
     }
 
-    /// Builds the sample database if it is missing, saves a profile for it
-    /// unless one already points at the file, and connects with that
-    /// profile. `dataDirectory` is the folder that holds the store; a test
-    /// passes a temporary one so it never touches the app's real data.
+    /// Builds the sample databases that are missing, saves a profile for each
+    /// unless one already points at its file, and connects with the profile
+    /// of the first, the store. The later version is listed beside it under
+    /// its own name. `dataDirectory` is the folder that holds the store; a
+    /// test passes a temporary one so it never touches the app's real data.
     ///
-    /// The profile is saved with a path only. The file is inside the app's
-    /// own data folder, which a sandboxed build reaches without a
+    /// The profiles are saved with a path only. The files are inside the
+    /// app's own data folder, which a sandboxed build reaches without a
     /// security-scoped bookmark, the same way it opens `store.sqlite` there;
     /// the first connect then adds a bookmark like for any other file.
     public func openSampleDatabase(dataDirectory: URL = DataDirectory.current(), alreadyBegun: Bool = false) async {
         guard alreadyBegun || beginConnect() else { return }
         defer { isConnecting = false }
-        let url = SampleDatabase.fileURL(in: dataDirectory)
         do {
-            let script = try SampleDatabase.script()
-            try await Task.detached { try SampleDatabase.ensureFile(at: url, script: script) }.value
+            for edition in SampleDatabase.Edition.allCases {
+                let url = SampleDatabase.fileURL(edition, in: dataDirectory)
+                let script = try SampleDatabase.script(edition)
+                try await Task.detached { try SampleDatabase.ensureFile(at: url, script: script) }.value
+            }
         } catch {
             errorMessage = L("The sample database could not be created: \(error.localizedDescription)")
             return
         }
+        let url = SampleDatabase.fileURL(in: dataDirectory)
         guard let profile = sampleDatabaseProfile(at: url) else {
             // A failed save has already set `storeError`; without a store
             // there is nothing to save into.
@@ -1423,16 +1441,17 @@ public final class WorkspaceViewModel {
             }
             return
         }
-        await connect(profile: profile, alreadyBegun: true)
+        _ = sampleDatabaseProfile(.later, at: SampleDatabase.fileURL(.later, in: dataDirectory))
+        await connect(profile: profile, alreadyBegun: true, dataDirectory: dataDirectory)
     }
 
     /// The saved profile for the sample file at `url`, created and saved if
     /// none points at it yet, so opening the sample again reuses the same
     /// connection. Nil when the profile could not be saved: `save` reports
     /// that through `storeError` and leaves `profiles` unchanged.
-    func sampleDatabaseProfile(at url: URL) -> ConnectionProfile? {
+    func sampleDatabaseProfile(_ edition: SampleDatabase.Edition = .store, at url: URL) -> ConnectionProfile? {
         if let existing = SampleDatabase.existingProfile(for: url, in: profiles) { return existing }
-        let name = L("Sample Database")
+        let name = edition.profileName
         let profile = ConnectionProfile(
             driverID: DriverID.sqlite.rawValue,
             // An earlier sample file has the name already.
@@ -1442,6 +1461,180 @@ public final class WorkspaceViewModel {
         )
         save(profile: profile, secrets: ConnectionSecrets())
         return profiles.first { $0.id == profile.id }
+    }
+
+    /// The recordings of a sample's history in this run of the app, by
+    /// profile, for every window. A window that connects while one runs
+    /// waits for it: two over the same profile would each remove what the
+    /// other wrote. One that is over is not started again before the next
+    /// run or a reset, since a recording that fails every time would build
+    /// three files and read them at every connect.
+    private static var sampleRecordings: [UUID: Task<Void, Never>] = [:]
+    /// The resets that are replacing a sample file, by that file, for every
+    /// window: a connect to the file waits for the new one.
+    private static var sampleResets: [URL: Task<Void, Never>] = [:]
+
+    private static func isOpen(_ profileID: UUID) -> Bool {
+        openWorkspaces.allObjects.contains { $0.activeProfileID == profileID }
+    }
+
+    /// Gives a connection to the first sample its recorded schema history
+    /// before it connects, while its stored schema holds no change of its
+    /// own: none at all, or only the record of a first check, as an earlier
+    /// build left it. A history with a change of its own is never replaced.
+    /// Every other connection is left alone, and so is one that a window
+    /// has open, whose passes would mix with the recorded ones.
+    ///
+    /// Without the history the sample opens all the same, so a failure is
+    /// not reported.
+    private func recordSampleHistory(for profile: ConnectionProfile, in dataDirectory: URL) async {
+        guard intelligenceEntitled, let store, SampleDatabase.edition(of: profile, in: dataDirectory) == .store else { return }
+        if let recording = Self.sampleRecordings[profile.id] { return await recording.value }
+        guard !Self.isOpen(profile.id) else { return }
+        let gate = passGate
+        let recording = Task {
+            do {
+                let marks = try store.schemaChangeMarks(profileID: profile.id)
+                guard marks.count <= 1, marks.allSatisfy(\.addsOnly) else { return }
+                if try store.schemaGraphState(profileID: profile.id) != nil {
+                    try store.deleteSchemaGraph(profileID: profile.id)
+                }
+            } catch {
+                return
+            }
+            do {
+                try await SampleDatabase.recordHistory(
+                    profileID: profile.id, store: store, script: try SampleDatabase.script(), endingAt: Date(),
+                    beside: SampleDatabase.fileURL(in: dataDirectory), passGate: gate
+                )
+            } catch {
+                // Half a history is removed, unless a window has the
+                // connection open by now: the rows are then also those of
+                // its own check, which may still be writing.
+                if !Self.isOpen(profile.id) { try? store.deleteSchemaGraph(profileID: profile.id) }
+            }
+        }
+        Self.sampleRecordings[profile.id] = recording
+        await recording.value
+    }
+
+    /// A reset that has begun: what it builds again and what it closes.
+    struct SampleReset {
+        let profile: ConnectionProfile
+        let edition: SampleDatabase.Edition
+        let dataDirectory: URL
+        /// This window's connection reads the sample file, so it is closed
+        /// before the file is replaced.
+        let closesConnection: Bool
+        /// The profile of that connection, which is opened again afterwards.
+        /// It is not always the one being reset: a copy of the sample's
+        /// connection opens the same file.
+        let reopen: ConnectionProfile?
+    }
+
+    /// Whether this window's connection reads the file at `url`, under
+    /// whichever profile or none.
+    func holdsFile(at url: URL) -> Bool {
+        guard let config = session?.config, config.driver == .sqlite, let path = config.filePath else { return false }
+        return SampleDatabase.isFile(at: url, named: path)
+    }
+
+    /// The name of this window's connection when it reads the file at
+    /// `url`, or is opening it and has no session yet.
+    private func connectionName(reading url: URL) -> String? {
+        if holdsFile(at: url) { return session?.displayName }
+        guard let profile = connectingProfile, let path = profile.filePath else { return nil }
+        return SampleDatabase.isFile(at: url, named: path) ? profile.name : nil
+    }
+
+    /// Why the sample file at `url` cannot be replaced now, or nil. Another
+    /// window that is connected to it, or will be in a moment, would go on
+    /// reading the replaced file and write its journal beside the new one
+    /// (https://www.sqlite.org/howtocorrupt.html, "Mispairing database
+    /// files and hot journals"), and this window cannot close it.
+    func sampleResetRefusal(for url: URL) -> String? {
+        let others = Self.openWorkspaces.allObjects.filter { $0 !== self }
+        guard let name = others.lazy.compactMap({ $0.connectionName(reading: url) }).first else { return nil }
+        return L("Another window is connected to this sample as “\(name)”. Disconnect it there, then reset the sample.")
+    }
+
+    /// The part of a reset that runs at once, before any task: it refuses,
+    /// or marks the reset as running. Only a reset that closes the open
+    /// connection counts as connecting. One of a sample that is not open
+    /// leaves the open connection on screen as it is.
+    func beginSampleReset(of profile: ConnectionProfile, dataDirectory: URL) -> Task<Void, Never>? {
+        guard !isResettingSample, let edition = SampleDatabase.edition(of: profile, in: dataDirectory) else { return nil }
+        let url = SampleDatabase.fileURL(edition, in: dataDirectory)
+        if let refusal = sampleResetRefusal(for: url) {
+            quickActionError = refusal
+            return nil
+        }
+        let closesConnection = holdsFile(at: url)
+        guard closesConnection ? beginConnect() : !isConnecting else { return nil }
+        isResettingSample = !closesConnection
+        let reset = SampleReset(
+            profile: profile, edition: edition, dataDirectory: dataDirectory, closesConnection: closesConnection,
+            reopen: closesConnection ? profiles.first { $0.id == activeProfileID } : nil
+        )
+        let rest = Task { await finishSampleReset(reset) }
+        Self.sampleResets[url] = rest
+        return rest
+    }
+
+    /// The rest of a reset that has begun: it builds the sample file again,
+    /// which takes back every change made in it, and starts its stored
+    /// schema over. The profile stays, with its texts and its place in the
+    /// list, and so does every other connection and file.
+    private func finishSampleReset(_ reset: SampleReset) async {
+        defer {
+            if reset.closesConnection { isConnecting = false }
+            isResettingSample = false
+        }
+        if reset.closesConnection, let old = session {
+            disconnect()
+            await connectionManager.close(old.id)
+            await closingGraphWork?.value
+        }
+        let url = SampleDatabase.fileURL(reset.edition, in: reset.dataDirectory)
+        var failure: String?
+        do {
+            // Taken out before the connect below, which would wait for
+            // this reset itself.
+            defer { Self.sampleResets[url] = nil }
+            let script = try SampleDatabase.script(reset.edition)
+            try await Task.detached { try SampleDatabase.rebuildFile(at: url, script: script) }.value
+            try store?.deleteSchemaGraph(profileID: reset.profile.id)
+            Self.sampleRecordings[reset.profile.id] = nil
+        } catch {
+            failure = L("The sample database could not be reset: \(error.localizedDescription)")
+        }
+        // The new file takes the name only once it is complete, so after a
+        // failure the old one is whole and the connection opens on it again.
+        if let reopen = reset.reopen {
+            await connect(profile: reopen, alreadyBegun: true, dataDirectory: reset.dataDirectory)
+        }
+        if let failure { quickActionError = failure }
+    }
+
+    /// A reset of a sample that is not the open connection is running. The
+    /// open connection stays on screen meanwhile, so this is not
+    /// `isConnecting`; it only keeps a connect and a second reset from
+    /// starting.
+    public private(set) var isResettingSample = false
+    /// The reset a confirmation started, for a test to wait for.
+    @ObservationIgnored var sampleReset: Task<Void, Never>?
+    /// The saved connection that `connect` is opening, until it has a
+    /// session or has failed.
+    @ObservationIgnored private var connectingProfile: ConnectionProfile?
+
+    /// What Time Machine says while it holds no change: why, for a
+    /// connection whose schema is never recorded.
+    public var timelineEmptyText: String {
+        guard let session else { return SchemaChangeText.emptyHistory }
+        if session.isProduction {
+            return L("A production connection is not read in the background, so no schema changes are recorded for it.")
+        }
+        return session.profileID == nil ? L("Schema changes are recorded for saved connections only.") : SchemaChangeText.emptyHistory
     }
 
     private func open(
@@ -1495,6 +1688,7 @@ public final class WorkspaceViewModel {
             selectedObjectID = nil
             restoreEditorSessions(profileID: profileID)
             await beforeReadingNewSchema()
+            await beginSchemaCheck(for: newSession)
             try await refreshObjects()
         } catch {
             // A session that failed after its tunnel was watched is gone.
@@ -1980,6 +2174,8 @@ public final class WorkspaceViewModel {
         // The session or the window may have closed while the pass ran; its
         // work stopped then.
         guard !isClosed, self.session?.id == session.id else { return }
+        await noteSchemaCheck(outcome, session: session, profileID: profileID)
+        guard !isClosed, self.session?.id == session.id else { return }
         switch outcome {
         case .updated, .unchanged:
             if case .updated = outcome {
@@ -1997,6 +2193,64 @@ public final class WorkspaceViewModel {
             // the kept graph is keyed on.
             break
         }
+    }
+
+    /// Remembers the last check of an earlier session before this session's
+    /// first pass moves it: the changes recorded after it are the ones the
+    /// line above the object list counts. Read before the object list, so no
+    /// pass of this session can have run yet.
+    private func beginSchemaCheck(for session: Session) async {
+        schemaCheck = nil
+        schemaBaseline = nil
+        guard intelligenceEntitled, let profileID = session.profileID, store != nil, harvestCoordinator != nil else { return }
+        if session.isProduction {
+            schemaCheck = .notChecked(.production)
+            return
+        }
+        schemaBaseline = (session.id, await storedGraphState(profileID: profileID)?.checkedAt)
+    }
+
+    /// Says what a pass of this session found. A pass that did not complete
+    /// reads as not checked with its cause, never as a schema without
+    /// changes, and so does a stored schema that cannot be read.
+    private func noteSchemaCheck(_ outcome: HarvestOutcome, session: Session, profileID: UUID) async {
+        guard let store, let baseline = schemaBaseline, baseline.sessionID == session.id else { return }
+        let since = baseline.checkedAt
+        let note: SchemaCheckNote = await Task.detached(priority: .userInitiated) {
+            let reader = GraphReader(store: store)
+            do {
+                let state = try reader.state(profileID: profileID)
+                switch outcome {
+                case let .failed(code):
+                    return .notChecked(.failed(code))
+                case .partial, .backingOff:
+                    return .notChecked(.failed(state.lastErrorCode.flatMap(HarvestErrorCode.init(rawValue:))))
+                case .updated, .unchanged:
+                    guard state.checkedAt != nil else { return .notChecked(.failed(nil)) }
+                    guard let since else { return .recorded }
+                    let recorded = try reader.changeMarks(profileID: profileID)
+                    // The history a sample came with ends in a check that
+                    // nobody made, so the first one after it has nothing
+                    // to be compared with.
+                    if let written = SampleDatabase.seededHistoryEnd(of: recorded), since < written { return .recorded }
+                    let marks = recorded.filter { $0.at > since }
+                    guard let firstChangeID = marks.last?.id else { return .unchanged(since: since) }
+                    let count = marks.reduce(0) { $0 + $1.added + $1.changed + $1.removed + $1.relationsAdded + $1.relationsRemoved }
+                    return .changed(count: count, since: since, firstChangeID: firstChangeID)
+                }
+            } catch {
+                return .notChecked(.failed(nil))
+            }
+        }.value
+        guard self.session?.id == session.id else { return }
+        schemaCheck = note
+    }
+
+    /// Opens the schema history at one recorded change.
+    public func openSchemaHistory(at changeID: Int64) {
+        openTool(.timeline)
+        timelineStartSerial += 1
+        timelineStart = TimelineStart(changeID: changeID, serial: timelineStartSerial)
     }
 
     /// Reads the profile's change time and hint off the main actor and
@@ -2139,6 +2393,9 @@ public final class WorkspaceViewModel {
         statisticsRefresh = nil
         graphLoad = nil
         graphChangedAt = nil
+        schemaCheck = nil
+        schemaBaseline = nil
+        timelineStart = nil
         if let profileID { embeddingDrains.cancel(profileID: profileID, ownedBy: workspaceID) }
         let coordinator = harvestCoordinator
         let connections = metadataConnections
@@ -2477,54 +2734,37 @@ public final class WorkspaceViewModel {
         marks.compactMap { load($0).map(judge) }
     }
 
-    /// The Time Machine's marks: the passes that changed the stored schema,
-    /// newest first, each with what it added, changed and removed.
-    public func timelineSnapshots() async -> [SchemaChangeRecord] {
+    /// The schema history's marks: the passes that changed the stored schema,
+    /// newest first, each with what it added, changed and removed. A failed
+    /// read is thrown, so the screen can say so instead of showing a history
+    /// without changes.
+    public func timelineSnapshots() async throws -> [SchemaChangeRecord] {
         guard let profileID = activeProfileID, let store else { return [] }
-        return await Task.detached(priority: .userInitiated) {
-            (try? GraphReader(store: store).changeMarks(profileID: profileID)) ?? []
+        return try await Task.detached(priority: .userInitiated) {
+            try GraphReader(store: store).changeMarks(profileID: profileID)
         }.value
     }
 
-    /// Tables/columns/indexes that appeared or disappeared between the graphs
-    /// at two instants, sorted by owning table then name. Both graphs are
-    /// loaded and compared off the main actor.
-    public func timelineChanges(from earlier: Date, to later: Date) async -> [TimelineChange] {
-        guard let profileID = activeProfileID, let store else { return [] }
-        return await Task.detached(priority: .userInitiated) {
-            let reader = GraphReader(store: store)
-            guard let earlierGraph = try? reader.fullGraph(profileID: profileID, asOf: earlier),
-                  let laterGraph = try? reader.fullGraph(profileID: profileID, asOf: later)
-            else { return [] }
-            return Self.changes(from: earlierGraph, to: laterGraph)
+    /// One page of what the recorded change `changeID` did, read off the main
+    /// actor: `cursor` is nil for the first page, then the `next` of the page
+    /// before, which is nil after the last one. Definitions are read, and
+    /// compared, only for the entries of the page.
+    public func timelineEntries(
+        of changeID: Int64, from cursor: String?
+    ) async throws -> (entries: [GraphReader.ChangeEntry], next: String?) {
+        guard let profileID = activeProfileID, let store else { return ([], nil) }
+        return try await Task.detached(priority: .userInitiated) {
+            let page = try GraphReader(store: store).changes(
+                profileID: profileID, of: changeID, from: cursor, limit: GraphReader.maximumPageSize
+            )
+            return (page.entries, page.nextSince)
         }.value
     }
 
-    nonisolated private static func changes(from earlierGraph: SchemaGraph, to laterGraph: SchemaGraph) -> [TimelineChange] {
-        let diff = earlierGraph.diff(to: laterGraph)
-        var changes: [TimelineChange] = []
-        for id in diff.addedNodes {
-            guard let node = laterGraph.nodes[id] else { continue }
-            changes.append(TimelineChange(
-                id: id, isAdded: true, kind: node.kind, name: node.name,
-                tableName: node.kind == .table ? nil : owningTable(of: id, in: laterGraph)
-            ))
-        }
-        for id in diff.removedNodes {
-            guard let node = earlierGraph.nodes[id] else { continue }
-            changes.append(TimelineChange(
-                id: id, isAdded: false, kind: node.kind, name: node.name,
-                tableName: node.kind == .table ? nil : owningTable(of: id, in: earlierGraph)
-            ))
-        }
-        return changes.sorted {
-            ($0.tableName ?? $0.name, $0.name) < ($1.tableName ?? $1.name, $1.name)
-        }
-    }
-
-    nonisolated private static func owningTable(of nodeID: String, in graph: SchemaGraph) -> String? {
-        graph.neighbors(of: nodeID, direction: .incoming, kinds: [.hasColumn, .hasIndex])
-            .first.flatMap { graph.nodes[$0]?.name }
+    /// The object of the sidebar that a schema change is about, or nil when
+    /// the database no longer lists it.
+    func listedObject(_ changed: SchemaChangeGroup.ID) -> SchemaObject? {
+        objects.first(where: changed.names)
     }
 
     // MARK: - Tabs
@@ -2934,6 +3174,33 @@ public final class WorkspaceViewModel {
 
  // MARK: - Process list
 
+    /// What the Processes tab shows, while that tab is open. Kept here and
+    /// not in the view: only the tab in front has a view, and the sessions
+    /// an action was sent to are followed and remembered across a change of
+    /// tabs.
+    private(set) var processes: ProcessListModel?
+
+    private func makeProcessList() -> ProcessListModel {
+        ProcessListModel(
+            activity: session?.dialect.activity,
+            load: { [weak self] in
+                guard let self else { throw DriverError.notConnected }
+                return try await self.serverActivity()
+            },
+            send: { [weak self] action, target, listing in
+                guard let self else { throw DriverError.notConnected }
+                return try await self.send(action, to: target, listedIn: listing)
+            }
+        )
+    }
+
+    /// Stops the looks the Processes tab takes at the server, and forgets
+    /// what it showed.
+    private func closeProcessList() {
+        processes?.close()
+        processes = nil
+    }
+
     public var processListSupported: Bool {
         guard let session else { return false }
         return session.capabilities.processList && session.dialect.processListSQL() != nil
@@ -2945,22 +3212,23 @@ public final class WorkspaceViewModel {
         return try await ServerActivityMonitor(connections: monitorConnections).listing(for: session)
     }
 
-    /// Ends `target`, which `listing` showed, after the confirmation
-    /// `presenter` shows. The workspace action log gets the session's id,
-    /// user and database; the statement it ran belongs to another session
-    /// and stays out of the log, which the assistant can read.
-    func terminateServerSession(
-        _ target: SessionSnapshot, listedIn listing: ServerActivityListing,
+    /// Cancels or ends `target`, which `listing` showed, after the
+    /// confirmation `presenter` shows. The workspace action log gets the
+    /// session's id, user and database; the statement it ran belongs to
+    /// another session and stays out of the log, which the assistant can read.
+    func send(
+        _ action: SessionAction, to target: SessionSnapshot, listedIn listing: ServerActivityListing,
         presenter: (any WritePrompter)? = QueryService.writePrompter
-    ) async throws -> SessionTerminationOutcome {
+    ) async throws -> SessionActionOutcome {
         guard let session else { throw DriverError.notConnected }
         let outcome = try await ServerActivityMonitor(connections: monitorConnections)
-            .terminate(target, listedIn: listing, on: session, presenter: presenter)
-        if outcome == .terminated {
-            logWorkspaceAction(
-                "session_terminated",
-                description: "Ended server session \(target.id.text) (user \(target.user), database \(target.database))"
-            )
+            .send(action, to: target, listedIn: listing, on: session, presenter: presenter)
+        if outcome == .sent {
+            let place = "server session \(target.id.text) (user \(target.user), database \(target.database))"
+            switch action {
+            case .cancelStatement: logWorkspaceAction("statement_cancelled", description: "Cancelled the statement of \(place)")
+            case .endSession: logWorkspaceAction("session_terminated", description: "Ended \(place)")
+            }
         }
         return outcome
     }
@@ -3237,9 +3505,13 @@ public final class WorkspaceViewModel {
     /// Tools are singletons — one History tab, one Processes tab, etc.
     public func openTool(_ kind: WorkspaceToolKind) {
         let tabID = "tool:\(kind.rawValue)"
+        // Opened by its own button, Time Machine starts at the newest
+        // change, not where the line above the object list last sent it.
+        if kind == .timeline { timelineStart = nil }
         if !tabs.contains(where: { $0.id == tabID }) {
             if kind == .newTable { newTableDraft = TableDesignDraft(startOfNewTable, createsTable: true) }
             if kind == .importCSV { csvImport = ImportCSVModel(driver: session?.config.driver) }
+            if kind == .processes { processes = makeProcessList() }
             tabs.append(.tool(kind))
         }
         activeTabID = tabID
@@ -3396,6 +3668,8 @@ public final class WorkspaceViewModel {
         case .tool(.importCSV):
             csvImport?.stop()
             csvImport = nil
+        case .tool(.processes):
+            closeProcessList()
         case .diagram(let state):
             closeDiagram(state)
         case .tool, .alterTable, .mermaidDiagram:
@@ -3426,6 +3700,7 @@ public final class WorkspaceViewModel {
         focusedGroupID = ""
         newTableDraft = nil
         csvImport = nil
+        closeProcessList()
     }
 
     /// An editor saves its text 800 ms after the last change

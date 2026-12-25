@@ -78,8 +78,14 @@ public enum SessionActivityState: Hashable, Sendable {
     case active
     case idle
     case idleInTransaction
+    /// Waits for a lock.
     case waiting
+    /// A process of the server's own, not a client's session.
     case background
+    /// Told to end, and still there.
+    case ending
+    /// The server is taking back what the session's transaction changed.
+    case undoing
     case unknown
 
     /// Reads the engine's own word: `pg_stat_activity.state` on PostgreSQL
@@ -104,6 +110,10 @@ public enum SessionActivityState: Hashable, Sendable {
             self = .waiting
         case "background", "daemon":
             self = .background
+        case "killed":
+            self = .ending
+        case "rollback", "rolling back":
+            self = .undoing
         default:
             if word.hasPrefix("idle in transaction") {
                 self = .idleInTransaction
@@ -113,6 +123,20 @@ public enum SessionActivityState: Hashable, Sendable {
                 self = .unknown
             }
         }
+    }
+}
+
+/// How far a long operation is, as the server reports it.
+public struct ActivityProgress: Sendable, Equatable {
+    /// From 0 to 1.
+    public let fraction: Double
+    /// The server's name for the step the operation is at.
+    public let step: String?
+
+    public init?(percent: Double?, step: String? = nil) {
+        guard let percent, percent.isFinite, percent > 0 else { return nil }
+        fraction = min(percent / 100, 1)
+        self.step = step
     }
 }
 
@@ -132,6 +156,16 @@ public struct SessionSnapshot: Sendable, Equatable, Identifiable {
     /// When the statement began, by the server's clock. Compared between
     /// two snapshots of one server and never with this machine's clock.
     public let statementStartedAt: Date?
+    /// What the session waits for, in the server's words, such as
+    /// "Lock: transactionid".
+    public let wait: String?
+    /// True when that is a lock another session holds. A server's own
+    /// process keeps the state `background` while it waits for one.
+    public let waitsForLock: Bool
+    public internal(set) var progress: ActivityProgress?
+    /// The privilege the app's login lacks to act on this session. Nil when
+    /// it lacks none, or when the server did not say.
+    public let missingPrivilege: String?
     /// Set when the app itself opened the session.
     public let ownRole: OwnSessionRole?
 
@@ -139,7 +173,8 @@ public struct SessionSnapshot: Sendable, Equatable, Identifiable {
         key: ServerSessionKey, user: String, database: String, clientAddress: String? = nil,
         application: String? = nil, state: SessionActivityState, rawState: String, query: String,
         statementAge: Duration? = nil, transactionAge: Duration? = nil, statementStartedAt: Date? = nil,
-        ownRole: OwnSessionRole? = nil
+        wait: String? = nil, waitsForLock: Bool = false, progress: ActivityProgress? = nil,
+        missingPrivilege: String? = nil, ownRole: OwnSessionRole? = nil
     ) {
         self.key = key
         self.user = user
@@ -152,12 +187,24 @@ public struct SessionSnapshot: Sendable, Equatable, Identifiable {
         self.statementAge = statementAge
         self.transactionAge = transactionAge
         self.statementStartedAt = statementStartedAt
+        self.wait = wait
+        self.waitsForLock = waitsForLock
+        self.progress = progress
+        self.missingPrivilege = missingPrivilege
         self.ownRole = ownRole
     }
 
     public var id: ServerSessionID { key.id }
 
     public var isOwnSession: Bool { ownRole != nil }
+
+    /// Whether there is a statement to cancel.
+    public var runsStatement: Bool {
+        switch state {
+        case .active, .waiting, .unknown: true
+        case .idle, .idleInTransaction, .background, .ending, .undoing: false
+        }
+    }
 
     /// How far two readings of one statement's start may lie apart. MySQL
     /// and MariaDB report a statement's age in whole seconds
@@ -169,24 +216,51 @@ public struct SessionSnapshot: Sendable, Equatable, Identifiable {
     /// True when `other`, read later, is still the session and the
     /// statement this snapshot showed: the same identifier and session
     /// start, the same user and database, the same statement text, and a
-    /// statement start within `statementStartTolerance`.
+    /// statement start within `statementStartTolerance`. Never true when
+    /// the server told neither when the session began nor when its
+    /// statement did: the rest a later session can have as well.
     public func describesSameActivity(as other: SessionSnapshot) -> Bool {
         guard key == other.key, user == other.user, database == other.database, query == other.query else {
             return false
         }
         switch (statementStartedAt, other.statementStartedAt) {
-        case (nil, nil): return true
+        case (nil, nil): return key.start != nil
         case (let shown?, let now?): return abs(shown.timeIntervalSince(now)) <= Self.statementStartTolerance
         default: return false
         }
     }
 }
 
+/// Who the app is signed in as, and what that login may not see.
+public struct ActivityAccess: Sendable, Equatable {
+    /// The account, spelled as the dialect's `ActivitySQL.grant` takes it.
+    public var login: String?
+    /// The privilege without which the server leaves out other sessions or
+    /// what they run. Nil when nothing is left out, or when the server did
+    /// not say.
+    public var missingViewPrivilege: String?
+    /// The server's error when it failed the full list for another reason
+    /// and the list on show is the short one, which has no transactions and
+    /// no waits for a row.
+    public var listFailure: String?
+
+    public init(login: String? = nil, missingViewPrivilege: String? = nil, listFailure: String? = nil) {
+        self.login = login
+        self.missingViewPrivilege = missingViewPrivilege
+        self.listFailure = listFailure
+    }
+
+    /// True when the server left out sessions, or what they do.
+    public var isLimited: Bool { missingViewPrivilege != nil || listFailure != nil }
+}
+
 public struct ActivitySnapshot: Sendable, Equatable {
     public let sessions: [SessionSnapshot]
+    public let access: ActivityAccess
 
-    public init(sessions: [SessionSnapshot]) {
+    public init(sessions: [SessionSnapshot], access: ActivityAccess = ActivityAccess()) {
         self.sessions = sessions
+        self.access = access
     }
 }
 
@@ -224,27 +298,76 @@ public struct ActivityContext: Sendable {
     }
 }
 
-/// How to end one session.
-public struct TerminationPlan: Sendable, Equatable {
-    /// The statement that ends it, for an engine that takes one.
-    public let sql: String?
+/// What can be done to another session.
+public enum SessionAction: Sendable, Hashable {
+    /// Stops the statement that runs and keeps the session.
+    case cancelStatement
+    /// Closes the session, which undoes its open transaction.
+    case endSession
+}
 
-    public init(sql: String?) {
-        self.sql = sql
+/// What an engine is asked besides its list of sessions
+/// (`SQLDialect.processListSQL()`). Its statements only read and name their
+/// columns alike on every engine.
+public struct ActivitySQL: Sendable {
+    /// A list for a login that is refused the full one.
+    public struct LimitedList: Sendable {
+        public let sql: String
+        /// The privilege the full list needs, and the errors that say so.
+        public let privilege: String
+        public let refusals: Set<Int32>
+
+        public init(sql: String, privilege: String, refusals: Set<Int32>) {
+            self.sql = sql
+            self.privilege = privilege
+            self.refusals = refusals
+        }
+    }
+
+    /// One row: `login` and `view_needs`, see `ActivityAccess`.
+    public let access: String
+    public let limited: LimitedList?
+    /// Statements with the columns `pid`, `progress` in percent and `step`.
+    /// They are tried in order until the server knows one, since the
+    /// sources differ between the releases of an engine.
+    public let progress: [String]
+    /// Where the engine says who waits for whom. Each is read.
+    public let lockWaits: [LockWaitSource]
+    /// The statement that stops what a session runs. Nil for an engine that
+    /// can only end the session.
+    public let cancel: (@Sendable (_ id: String) -> String?)?
+    /// The statement that gives a login a privilege. Nil when there is none
+    /// to recommend.
+    public let grant: @Sendable (_ privilege: String, _ login: String) -> String?
+
+    public init(
+        access: String, limited: LimitedList? = nil, progress: [String] = [],
+        lockWaits: [LockWaitSource] = [], cancel: (@Sendable (_ id: String) -> String?)? = nil,
+        grant: @escaping @Sendable (_ privilege: String, _ login: String) -> String?
+    ) {
+        self.access = access
+        self.limited = limited
+        self.progress = progress
+        self.lockWaits = lockWaits
+        self.cancel = cancel
+        self.grant = grant
     }
 }
 
-/// Lists a server's sessions and says how to end one.
+/// Lists a server's sessions and says how to act on one.
 public protocol ActivityProvider: Sendable {
     func snapshot(_ context: ActivityContext) async throws -> ActivitySnapshot
-    /// Nil when the session cannot be ended from here.
-    func terminationPlan(for session: SessionSnapshot) -> TerminationPlan?
+    /// Nil when the engine has no such statement.
+    func statement(for action: SessionAction, on session: SessionSnapshot) -> String?
 }
 
 /// The activity of an engine whose dialect has a list statement and a
 /// statement that ends a session by identifier.
 public struct DialectActivityProvider: ActivityProvider {
-    private let dialect: any SQLDialect
+    /// A statement that has run this long is asked how far it is.
+    static let longRunning: Duration = .seconds(5)
+
+    let dialect: any SQLDialect
 
     public init(dialect: any SQLDialect) {
         self.dialect = dialect
@@ -254,60 +377,114 @@ public struct DialectActivityProvider: ActivityProvider {
         guard let statement = dialect.processListSQL() else {
             throw DriverError.unsupported("This connection has no process list")
         }
-        let result = try await context.querying.rows(statement)
-        return ActivitySnapshot(sessions: Self.sessions(in: result, context: context))
+        let activity = dialect.activity
+        var access = ActivityAccess()
+        // A server that does not answer this still has a list to show.
+        if let sql = activity?.access, let answer = try? await context.querying.rows(sql).records.first {
+            access = ActivityAccess(login: answer.text("login"), missingViewPrivilege: answer.text("view_needs"))
+        }
+        let result: ActivityRows
+        do {
+            result = try await context.querying.rows(statement)
+        } catch let error as DriverError {
+            guard case .queryFailed(let message, let code, _) = error, !error.isStopByServer, let limited = activity?.limited,
+                  let rows = try? await context.querying.rows(limited.sql) else { throw error }
+            result = rows
+            if let code, limited.refusals.contains(code) {
+                access.missingViewPrivilege = limited.privilege
+            } else {
+                access.listFailure = message
+            }
+        }
+        var sessions = Self.sessions(in: result, context: context)
+        // An idle session's age is that of its last statement.
+        let isLongRunning = { (session: SessionSnapshot) -> Bool in
+            guard session.state != .idle, session.state != .idleInTransaction else { return false }
+            return session.progress == nil && session.ownRole == nil && (session.statementAge ?? .zero) >= Self.longRunning
+        }
+        guard let statements = activity?.progress, sessions.contains(where: isLongRunning) else {
+            return ActivitySnapshot(sessions: sessions, access: access)
+        }
+        for statement in statements {
+            guard let rows = try? await context.querying.rows(statement) else { continue }
+            for row in rows.records {
+                guard let id = row.text("pid"), let index = sessions.firstIndex(where: { $0.id.text == id }) else { continue }
+                sessions[index].progress = ActivityProgress(percent: row.number("progress"), step: row.text("step"))
+            }
+            break
+        }
+        return ActivitySnapshot(sessions: sessions, access: access)
     }
 
-    public func terminationPlan(for session: SessionSnapshot) -> TerminationPlan? {
-        dialect.killSessionSQL(id: session.key.id.text).map { TerminationPlan(sql: $0) }
+    public func statement(for action: SessionAction, on session: SessionSnapshot) -> String? {
+        switch action {
+        case .cancelStatement: dialect.activity?.cancel?(session.key.id.text)
+        case .endSession: dialect.killSessionSQL(id: session.key.id.text)
+        }
     }
 
     /// Reads the columns `SQLDialect.processListSQL()` names. Only `pid` is
     /// needed for a row to count; a dialect's list leaves out the optional
     /// columns its engine has no source for.
     static func sessions(in result: ActivityRows, context: ActivityContext) -> [SessionSnapshot] {
-        func index(_ name: String) -> Int? {
-            result.columns.firstIndex { $0.caseInsensitiveCompare(name) == .orderedSame }
-        }
-        let pid = index("pid"), user = index("user"), database = index("db"), state = index("state")
-        let query = index("query"), seconds = index("seconds"), application = index("application")
-        let client = index("client"), sessionStart = index("session_start")
-        let statementStart = index("statement_start"), transactionSeconds = index("transaction_seconds")
-
-        return result.rows.compactMap { row -> SessionSnapshot? in
-            func text(_ index: Int?) -> String? {
-                guard let index, index < row.count else { return nil }
-                return row[index].displayString
-            }
-            func number(_ index: Int?) -> Double? {
-                guard let index, index < row.count else { return nil }
-                switch row[index] {
-                case .int(let value): return Double(value)
-                case .double(let value): return value
-                case .decimal(let value), .text(let value): return Double(value)
-                default: return nil
-                }
-            }
-            guard let identifier = text(pid), !identifier.isEmpty else { return nil }
+        result.records.compactMap { row -> SessionSnapshot? in
+            guard let identifier = row.text("pid"), !identifier.isEmpty else { return nil }
             let id = ServerSessionID(text: identifier)
-            let rawState = text(state) ?? ""
-            let applicationName = text(application)
+            let rawState = row.text("state") ?? ""
+            let applicationName = row.text("application")
+            let transactionAge = row.number("transaction_seconds").map { Duration.seconds($0) }
+            var state = SessionActivityState(rawState: row.text("phase") ?? rawState)
+            // MySQL and SQL Server list such a session as sleeping.
+            if state == .idle, transactionAge != nil { state = .idleInTransaction }
             return SessionSnapshot(
-                key: ServerSessionKey(id: id, start: text(sessionStart)),
-                user: text(user) ?? "",
-                database: text(database) ?? "",
-                clientAddress: text(client),
+                key: ServerSessionKey(id: id, start: row.text("session_start")),
+                user: row.text("user") ?? "",
+                database: row.text("db") ?? "",
+                clientAddress: row.text("client"),
                 application: applicationName,
-                state: SessionActivityState(rawState: rawState),
+                state: state,
                 rawState: rawState,
-                query: text(query) ?? "",
-                statementAge: number(seconds).map { .seconds($0) },
-                transactionAge: number(transactionSeconds).map { .seconds($0) },
-                statementStartedAt: number(statementStart).map { Date(timeIntervalSince1970: $0) },
+                query: row.text("query") ?? "",
+                statementAge: row.number("seconds").map { .seconds($0) },
+                transactionAge: transactionAge,
+                statementStartedAt: row.number("statement_start").map { Date(timeIntervalSince1970: $0) },
+                wait: row.text("wait"),
+                waitsForLock: row.number("lock_wait") == 1,
+                progress: ActivityProgress(percent: row.number("progress")),
+                missingPrivilege: row.text("end_needs"),
                 // The registry knows which connection holds a session; the
                 // application name is only what the client says about itself.
                 ownRole: context.ownSessions[id] ?? applicationName.flatMap { context.ownApplications[$0] }
             )
         }
+    }
+}
+
+/// One row of an activity statement, read by column name.
+struct ActivityRecord {
+    fileprivate let positions: [String: Int]
+    fileprivate let values: [BerryValue]
+
+    private func value(_ column: String) -> BerryValue? {
+        positions[column].flatMap { $0 < values.count ? values[$0] : nil }
+    }
+
+    func text(_ column: String) -> String? { value(column)?.displayString }
+
+    func number(_ column: String) -> Double? {
+        switch value(column) {
+        case .bool(let value)?: value ? 1 : 0
+        case .int(let value)?: Double(value)
+        case .double(let value)?: value
+        case .decimal(let value)?, .text(let value)?: Double(value)
+        default: nil
+        }
+    }
+}
+
+extension ActivityRows {
+    var records: [ActivityRecord] {
+        let positions = Dictionary(columns.enumerated().map { ($1.lowercased(), $0) }) { first, _ in first }
+        return rows.map { ActivityRecord(positions: positions, values: $0) }
     }
 }

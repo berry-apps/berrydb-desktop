@@ -1,7 +1,6 @@
 import BerryDriverKit
 import Foundation
 
-/// Export formats. XLSX is a later phase.
 public enum ExportFormat: Sendable {
     /// `formulaProtection` keeps text cells from running as formulas when
     /// the file is opened in a spreadsheet (see `CSVFormulaProtection`). On
@@ -20,6 +19,17 @@ public enum ExportFormat: Sendable {
         table: TableRef, dialect: any SQLDialect, batchSize: Int = 100, ddlHeader: String? = nil,
         rules: TableInsertRules = TableInsertRules()
     )
+    /// An Excel workbook with one sheet (`WorkbookRowEncoder`), named after
+    /// what was exported.
+    case xlsx(sheetName: String)
+}
+
+/// What an export wrote.
+public struct ExportOutcome: Equatable, Sendable {
+    public let rowCount: Int
+    /// The columns in which a number or a date was written as text, because
+    /// the format cannot hold it as it is. Only a workbook names any.
+    public let columnsWrittenAsText: [String]
 }
 
 /// Streaming exporter: rows are encoded and
@@ -29,11 +39,11 @@ public enum ExportEngine {
     /// Export a live stream (no auto-LIMIT — the caller builds the stream).
     /// Returns the number of exported rows.
     ///
-    /// The file is created with the first bytes to write, so a query the
-    /// server refuses leaves an existing file at `url` as it was. An export
-    /// that fails or is cancelled after that removes the file: half a CSV
-    /// looks like a complete one. `onProgress` gets the rows written so far,
-    /// once per batch.
+    /// The rows go to a file of their own that takes the place of `url`
+    /// once it is complete. An export that fails or is cancelled leaves no
+    /// file, since half a CSV looks like a complete one, and leaves a file
+    /// that was at `url` before as it was. `onProgress` gets the rows
+    /// written so far, once per batch.
     @discardableResult
     public static func export(
         stream: AsyncThrowingStream<ResultEvent, Error>,
@@ -41,27 +51,46 @@ public enum ExportEngine {
         format: ExportFormat,
         onProgress: (@Sendable (Int) -> Void)? = nil
     ) async throws -> Int {
-        var file: FileHandle?
-        func openFile() throws -> FileHandle {
-            if let file { return file }
-            FileManager.default.createFile(atPath: url.path, contents: nil)
-            let handle = try FileHandle(forWritingTo: url)
-            file = handle
-            return handle
+        try await outcome(ofExporting: stream, to: url, format: format, onProgress: onProgress).rowCount
+    }
+
+    /// `export(stream:to:format:onProgress:)`, with what the format had to
+    /// change besides the number of rows.
+    public static func outcome(
+        ofExporting stream: AsyncThrowingStream<ResultEvent, Error>,
+        to url: URL,
+        format: ExportFormat,
+        onProgress: (@Sendable (Int) -> Void)? = nil
+    ) async throws -> ExportOutcome {
+        // The folder the system makes for an item that is to replace
+        // another one, on the volume of `url`
+        // (https://developer.apple.com/documentation/foundation/filemanager/searchpathdirectory/itemreplacementdirectory).
+        // A sandboxed app has access to the file picked in the save panel
+        // but not to the folder it is in, so the part cannot stand beside
+        // it. Tried on macOS 27.3 under `sandbox-exec` with a profile that
+        // allows writing to that one file only: the part took the place of
+        // an existing file and of a missing one, and a file beside it was
+        // refused.
+        let files = FileManager.default
+        let folder = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
+        defer { try? files.removeItem(at: folder) }
+        let part = folder.appendingPathComponent(url.lastPathComponent)
+        // A result with nothing to write is still an exported file.
+        files.createFile(atPath: part.path, contents: nil)
+        let file = try FileHandle(forWritingTo: part)
+        defer { try? file.close() }
+        let outcome = try await encode(
+            stream, format: format, onProgress: onProgress,
+            write: { try file.write(contentsOf: $0) },
+            startOver: { try file.truncate(atOffset: 0) }
+        )
+        try file.close()
+        if files.fileExists(atPath: url.path) {
+            _ = try files.replaceItemAt(url, withItemAt: part)
+        } else {
+            try files.moveItem(at: part, to: url)
         }
-        do {
-            let rowCount = try await encode(
-                stream, format: format, onProgress: onProgress,
-                write: { try openFile().write(contentsOf: $0) },
-                startOver: { try file?.truncate(atOffset: 0) }
-            )
-            // A result with nothing to write is still an exported file.
-            try openFile().close()
-            return rowCount
-        } catch {
-            if let file { discardUnfinishedFile(file, at: url) }
-            throw error
-        }
+        return outcome
     }
 
     /// Append one exported stream to an already-open handle — lets a caller
@@ -78,7 +107,7 @@ public enum ExportEngine {
             stream, format: format, onProgress: nil,
             write: { try handle.write(contentsOf: $0) },
             startOver: { try handle.truncate(atOffset: start) }
-        )
+        ).rowCount
     }
 
     /// Text held before it is written; one row can be longer.
@@ -97,14 +126,14 @@ public enum ExportEngine {
         onProgress: (@Sendable (Int) -> Void)?,
         write: (Data) throws -> Void,
         startOver: () throws -> Void
-    ) async throws -> Int {
+    ) async throws -> ExportOutcome {
         var encoder = makeEncoder(format)
         var rowCount = 0
         var shape: [ColumnMeta]?
 
         func begin(_ columns: [ColumnMeta]) throws {
             shape = columns
-            if let head = encoder.begin(columns: columns) { try write(head) }
+            if let head = try encoder.begin(columns: columns) { try write(head) }
         }
 
         for try await event in stream {
@@ -121,9 +150,12 @@ public enum ExportEngine {
                 if shape == nil { try begin([]) }
                 var chunk = Data()
                 for row in batch {
-                    let text = encoder.encode(row: row)
+                    let text = try encoder.encode(row: row)
                     if chunk.isEmpty { chunk = text } else { chunk.append(text) }
                     rowCount += 1
+                    // Rows already in memory arrive as one batch, which a
+                    // cancelled export would otherwise encode to its end.
+                    if rowCount.isMultiple(of: 4096) { try Task.checkCancellation() }
                     // Rows are batched by number, and a batch of rows with a
                     // file in each is larger still as text.
                     if chunk.count >= chunkByteLimit {
@@ -141,17 +173,8 @@ public enum ExportEngine {
         // `AsyncThrowingStream` returns nil to a cancelled consumer.
         try Task.checkCancellation()
         if shape == nil { try begin([]) }
-        if let tail = encoder.end() { try write(tail) }
-        return rowCount
-    }
-
-    /// Empties the file before removing it. The sandbox grants access to the
-    /// file the user picked, not to its folder, so a refused removal still
-    /// leaves no rows behind.
-    private static func discardUnfinishedFile(_ file: FileHandle, at url: URL) {
-        try? file.truncate(atOffset: 0)
-        try? file.close()
-        try? FileManager.default.removeItem(at: url)
+        if let tail = try encoder.end() { try write(tail) }
+        return ExportOutcome(rowCount: rowCount, columnsWrittenAsText: encoder.columnsWrittenAsText)
     }
 
     /// Export rows already in RAM (a grid's ResultBuffer content).
@@ -162,12 +185,25 @@ public enum ExportEngine {
         to url: URL,
         format: ExportFormat
     ) async throws -> Int {
+        try await outcome(ofExporting: columns, rows: rows, to: url, format: format).rowCount
+    }
+
+    /// `export(columns:rows:to:format:)`, with what the format had to change.
+    /// The rows are counted first, so a result too large for a sheet is
+    /// refused before any of it is encoded.
+    public static func outcome(
+        ofExporting columns: [ColumnMeta],
+        rows: [[BerryValue]],
+        to url: URL,
+        format: ExportFormat
+    ) async throws -> ExportOutcome {
+        if case .xlsx = format { try WorkbookRowEncoder.checkFits(columnCount: columns.count, rowCount: rows.count) }
         let stream = AsyncThrowingStream<ResultEvent, Error> { continuation in
             continuation.yield(.columns(columns))
             continuation.yield(.rows(rows))
             continuation.finish()
         }
-        return try await export(stream: stream, to: url, format: format)
+        return try await outcome(ofExporting: stream, to: url, format: format)
     }
 
     private static func makeEncoder(_ format: ExportFormat) -> any RowEncoder {
@@ -186,6 +222,8 @@ public enum ExportEngine {
                 table: table, dialect: dialect,
                 batchSize: max(1, batchSize), ddlHeader: ddlHeader, rules: rules
             )
+        case .xlsx(let sheetName):
+            WorkbookRowEncoder(sheetName: sheetName)
         }
     }
 }
@@ -193,9 +231,14 @@ public enum ExportEngine {
 // MARK: - Encoders
 
 protocol RowEncoder {
-    mutating func begin(columns: [ColumnMeta]) -> Data?
-    mutating func encode(row: [BerryValue]) -> Data
-    mutating func end() -> Data?
+    mutating func begin(columns: [ColumnMeta]) throws -> Data?
+    mutating func encode(row: [BerryValue]) throws -> Data
+    mutating func end() throws -> Data?
+    var columnsWrittenAsText: [String] { get }
+}
+
+extension RowEncoder {
+    var columnsWrittenAsText: [String] { [] }
 }
 
 struct CSVRowEncoder: RowEncoder {

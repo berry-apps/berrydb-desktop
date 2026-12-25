@@ -258,6 +258,15 @@ public struct WorkspaceCommands: Commands {
         return ShortcutStore.shared.keyboardShortcut(for: action)
     }
 
+    /// Never disabled: without an editor to go to, the command beeps.
+    private func editorCommands(_ commands: [EditorCommand]) -> some View {
+        _ = shortcutsRev
+        return ForEach(commands) { command in
+            Button(command.title) { command.send() }
+                .keyboardShortcut(command.keyboardShortcut)
+        }
+    }
+
     public var body: some Commands {
         CommandGroup(replacing: .appInfo) {
             Button(L("About BerryDB")) { showAbout() }
@@ -288,6 +297,10 @@ public struct WorkspaceCommands: Commands {
                 Button(L("Import Data from an Earlier Version…")) { importLegacyData() }
             }
             Divider()
+        }
+
+        CommandGroup(after: .textEditing) {
+            Menu(L("Find")) { editorCommands([.find, .replace, .next, .previous, .useSelection]) }
         }
 
         CommandMenu(L("Query")) {
@@ -378,6 +391,8 @@ public struct WorkspaceCommands: Commands {
                 get: { actions?.showsButtonLabels ?? false },
                 set: { _ in actions?.toggleButtonLabels() }
             ))
+            editorCommands([.larger, .smaller, .actualSize])
+            Divider()
             Button(L("Command Palette")) { actions?.commandPalette() }
                 .keyboardShortcut(combo(.commandPalette))
             Button(L("AI Assistant")) { actions?.toggleAI() }

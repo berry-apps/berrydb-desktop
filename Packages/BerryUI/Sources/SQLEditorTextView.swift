@@ -43,6 +43,9 @@ struct SQLEditorTextView: NSViewRepresentable {
     var onDidFocus: (() -> Void)?
     var highlight: @MainActor (NSTextStorage) -> Void = { SQLSyntaxHighlighter.highlight($0) }
     var showsLineNumbers = true
+    var settings = EditorSettings.shared
+    /// Shows a text to look at only.
+    var isSample = false
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -61,9 +64,12 @@ struct SQLEditorTextView: NSViewRepresentable {
         coordinator.wirePopup(into: textView)
 
         textView.string = text
-        let editor = NumberedEditorView(textView: textView)
+        textView.isEditable = !isSample
+        textView.isSelectable = !isSample
+        let editor = NumberedEditorView(textView: textView, settings: settings)
         editor.gutter.isHidden = !showsLineNumbers
         coordinator.editor = editor
+        editor.show(tabID: documentID)
         coordinator.takeOver(self)
         coordinator.lastTextLength = (text as NSString).length
         coordinator.highlight(textView)
@@ -106,7 +112,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         }
         if isAnotherDocument {
             coordinator.takeOver(self)
-            editor.startOver()
+            editor.startOver(tabID: documentID)
         }
         editor.errorMark = errorMark
         if coordinator.lastFormatID != formatRequestID {
@@ -132,6 +138,8 @@ struct SQLEditorTextView: NSViewRepresentable {
 
     static func dismantleNSView(_ editor: NumberedEditorView, coordinator: Coordinator) {
         coordinator.popup.hide()
+        // A search that still reads the text would go on for nobody.
+        editor.finder?.close()
     }
 
     /// Point the text view's run callbacks at the CURRENT representable, so
@@ -321,6 +329,7 @@ struct SQLEditorTextView: NSViewRepresentable {
 
         private func reportSelection() {
             guard let textView else { return }
+            editor?.finder?.selectionChanged()
             editor?.updateLines()
             var selection = textView.selectedRange()
             // The part an input method works on is not one the user selected.
@@ -458,6 +467,15 @@ final class RunnableTextView: NSTextView {
             for line in oldValue + errorUnderlines { setNeedsDisplay(line) }
         }
     }
+    /// What was found, marked behind the text for the same reason.
+    var findHighlights: [FindHighlight] = [] {
+        didSet {
+            guard findHighlights != oldValue else { return }
+            for highlight in oldValue + findHighlights { setNeedsDisplay(highlight.frame) }
+        }
+    }
+    /// Escape, when no suggestions are open. Returns whether it did anything.
+    var onEscape: (() -> Bool)?
     /// What VoiceOver reads at the place of an error.
     var errorNote: (range: NSRange, text: String)?
 
@@ -465,7 +483,6 @@ final class RunnableTextView: NSTextView {
     func setUpForCode() {
         isRichText = false
         allowsUndo = true
-        font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         isAutomaticQuoteSubstitutionEnabled = false
         isAutomaticDashSubstitutionEnabled = false
         isAutomaticSpellingCorrectionEnabled = false
@@ -478,6 +495,15 @@ final class RunnableTextView: NSTextView {
         // No drops: a workspace tab dragged over the editor would be inserted
         // as text. The drop handling of the pane moves and splits tabs.
         unregisterDraggedTypes()
+    }
+
+    /// Changes attributes only, which the undo steps do not hold.
+    func set(_ style: EditorStyle) {
+        let paragraph = style.paragraphStyle
+        font = style.font
+        defaultParagraphStyle = paragraph
+        typingAttributes[.paragraphStyle] = paragraph
+        textStorage?.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: textStorage?.length ?? 0))
     }
 
     override var font: NSFont? {
@@ -495,6 +521,7 @@ final class RunnableTextView: NSTextView {
             EditorColors.currentLine.setFill()
             currentLineBand.intersection(rect).fill(using: .sourceOver)
         }
+        for highlight in findHighlights where highlight.frame.intersects(rect) { highlight.draw() }
         NSColor.systemRed.setFill()
         for line in errorUnderlines where line.intersects(rect) { line.fill() }
     }
@@ -565,7 +592,31 @@ final class RunnableTextView: NSTextView {
             default: break
             }
         }
+        if event.keyCode == 53, !hasMarkedText(), onEscape?() == true { return }
         super.keyDown(with: event)
+    }
+
+    /// Replaces a part of the text as one step of undo and leaves a caret,
+    /// also after undo and redo. The step is not the one `shouldChangeText`
+    /// records: once the text view has fallen back to TextKit 1, the undo of
+    /// that step selects what it puts back (seen on macOS 27.3, where with
+    /// TextKit 2 it leaves a caret behind that text). Run sends a selection
+    /// in place of the whole text, and after `DELETE FROM t` was replaced
+    /// that would be the statement without the `WHERE` behind it.
+    func replace(_ range: NSRange, with new: String, caret: Int) {
+        guard isEditable else { return }
+        breakUndoCoalescing()
+        let old = (string as NSString).substring(with: range), before = selectedRange().location
+        let put = NSRange(location: range.location, length: (new as NSString).length)
+        undoManager?.registerUndo(withTarget: self) { view in
+            MainActor.assumeIsolated { view.replace(put, with: old, caret: before) }
+        }
+        undoManager?.setActionName(L("Replace"))
+        // Nobody typed, so no suggestions.
+        didAcceptCompletion = true
+        replaceCharacters(in: range, with: new)
+        didChangeText()
+        setSelectedRange(NSRange(location: caret, length: 0))
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

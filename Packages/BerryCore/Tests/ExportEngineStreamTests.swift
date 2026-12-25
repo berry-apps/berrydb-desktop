@@ -1,5 +1,6 @@
 import BerryDriverKit
 import Foundation
+import os
 import Testing
 
 @testable import BerryCore
@@ -33,8 +34,11 @@ struct ExportEngineStreamTests {
         continuation.yield(.columns(columns))
         continuation.yield(.rows([[.int(1)]]))
 
-        let export = Task { try await ExportEngine.export(stream: stream, to: url, format: .csv()) }
-        while byteCount(of: url) == 0 { try await Task.sleep(nanoseconds: 1_000_000) }
+        let written = OSAllocatedUnfairLock(initialState: 0)
+        let export = Task {
+            try await ExportEngine.export(stream: stream, to: url, format: .csv()) { rowCount in written.withLock { $0 = rowCount } }
+        }
+        while written.withLock({ $0 }) == 0 { try await Task.sleep(nanoseconds: 1_000_000) }
         export.cancel()
 
         await #expect(throws: CancellationError.self) { try await export.value }
@@ -55,6 +59,38 @@ struct ExportEngineStreamTests {
             try await ExportEngine.export(stream: stream, to: url, format: .csv())
         }
         #expect(!exists(url))
+    }
+
+    /// The save panel lets the user pick a file that already exists, such as
+    /// the report of last week. An export that stops half way has nothing
+    /// complete to put in its place, so that file stays as it was.
+    @Test func anExportThatFailsOrIsCancelledKeepsTheFileItWasToReplace() async throws {
+        let url = temporaryFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("kept".utf8).write(to: url)
+        let failing = AsyncThrowingStream<ResultEvent, Error> { continuation in
+            continuation.yield(.columns(columns))
+            continuation.yield(.rows([[.int(1)]]))
+            continuation.finish(throwing: DriverError.queryFailed(message: "connection reset", code: nil))
+        }
+        await #expect(throws: DriverError.self) { try await ExportEngine.export(stream: failing, to: url, format: .csv()) }
+        #expect(try String(contentsOf: url, encoding: .utf8) == "kept")
+
+        let (stream, continuation) = AsyncThrowingStream<ResultEvent, Error>.makeStream()
+        continuation.yield(.columns(columns))
+        continuation.yield(.rows([[.int(1)]]))
+        let written = OSAllocatedUnfairLock(initialState: 0)
+        let export = Task {
+            try await ExportEngine.export(stream: stream, to: url, format: .csv()) { rowCount in written.withLock { $0 = rowCount } }
+        }
+        while written.withLock({ $0 }) == 0 { try await Task.sleep(nanoseconds: 1_000_000) }
+        export.cancel()
+        await #expect(throws: CancellationError.self) { try await export.value }
+        continuation.finish()
+        #expect(try String(contentsOf: url, encoding: .utf8) == "kept")
+
+        try await ExportEngine.export(columns: columns, rows: [[.int(7)]], to: url, format: .csv())
+        #expect(try String(contentsOf: url, encoding: .utf8) == "id\n7\n")
     }
 
     /// The save panel lets the user pick a file that already exists. A query

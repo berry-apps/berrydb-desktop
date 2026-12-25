@@ -26,18 +26,25 @@ struct LibSQLConformanceTests {
         }
     }
 
-    /// The offset is one into the statement as it was sent.
+    /// The offset is one into the statement as it was sent. While another
+    /// connection changes the schema, as the other suites do, the server can
+    /// leave it out: libSQL server 0.24.33 did so in 4 of 130,000 answers.
+    /// It is asked again then.
     @Test func aMissingColumnHasItsPlace() async throws {
         let conn = try await harness.makeConnection()
         defer { Task { await conn.close() } }
-        let sql = "SELECT 'Hà Nội',\n nmae FROM sqlite_master"
-        let error = await #expect(throws: DriverError.self) { _ = try await harness.drain(conn.execute(sql)) }
-        guard case .queryFailed(let message, _, let fields)? = error else {
-            Issue.record("\(String(describing: error))")
-            return
-        }
         let before = "SELECT 'Hà Nội',\n "
-        #expect(fields?.place == .utf8(before.utf8.count), "\(message)")
+        let sql = before + "nmae FROM sqlite_master"
+        var place: ErrorPlace?
+        for _ in 0 ..< 20 where place == nil {
+            let error = await #expect(throws: DriverError.self) { _ = try await harness.drain(conn.execute(sql)) }
+            guard case .queryFailed(_, _, let fields)? = error else {
+                Issue.record("\(String(describing: error))")
+                return
+            }
+            place = fields?.place
+        }
+        #expect(place == .utf8(before.utf8.count))
     }
 
     @Test func typeRoundTrip() async throws {

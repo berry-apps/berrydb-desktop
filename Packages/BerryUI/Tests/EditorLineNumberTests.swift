@@ -9,6 +9,7 @@ import Testing
 final class EditorHost: NSObject {
     private final class Script {
         var text: String
+        var runs: [NSRange?] = []
         init(_ text: String) { self.text = text }
     }
 
@@ -27,15 +28,16 @@ final class EditorHost: NSObject {
     var textView: RunnableTextView { editor.textView }
     var string: NSString { textView.string as NSString }
 
-    init(_ text: String, width: CGFloat = 500, height: CGFloat = 300) {
+    init(_ text: String, width: CGFloat = 500, height: CGFloat = 300, settings: EditorSettings = .shared) {
         let script = Script(text)
         self.script = script
         let view = SQLEditorTextView(
             text: Binding(get: { script.text }, set: { script.text = $0 }),
-            onCursorMove: { _ in }, onRunCurrent: { _ in }, onRunAll: {}
+            onCursorMove: { _ in }, onRunCurrent: { script.runs.append($0) }, onRunAll: {}, settings: settings
         )
         coordinator = view.makeCoordinator()
         editor = view.makeEditor(coordinator)
+        editor.lastFind = LastFind()
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: width, height: height),
             styleMask: [.borderless], backing: .buffered, defer: false
@@ -74,6 +76,27 @@ final class EditorHost: NSObject {
 
     func select(_ location: Int, _ length: Int = 0) {
         textView.setSelectedRange(NSRange(location: location, length: length))
+    }
+
+    /// Presses Command-R in the text. Returns the part Run is given to send,
+    /// which is nil for the whole text.
+    func run() throws -> NSRange? {
+        window.makeFirstResponder(textView)
+        let key = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "r", charactersIgnoringModifiers: "r", isARepeat: false, keyCode: 15
+        ))
+        let before = script.runs.count
+        #expect(textView.performKeyEquivalent(with: key) && script.runs.count == before + 1)
+        return script.runs.last ?? nil
+    }
+
+    /// Every key and every command is an event of its own in the app, and
+    /// the end of the event ends the step of undo it made. Ending the step
+    /// by hand instead leaves the undo manager unable to begin the next one.
+    func endUndoStep() async throws {
+        for _ in 0..<1_000 where textView.undoManager?.groupingLevel != 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+        try #require(textView.undoManager?.groupingLevel == 0)
     }
 
     func scroll(to y: CGFloat) {

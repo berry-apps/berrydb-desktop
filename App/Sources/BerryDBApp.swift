@@ -55,12 +55,14 @@ struct BerryDBApp: App {
             WorkspaceCommands(checkForUpdates: appStoreAwareCheckForUpdates)
         }
 
-        // Settings (⌘,): keyboard shortcuts, and the MCP projects coding
+        // Settings (⌘,): keyboard shortcuts, the query editors, and the MCP projects coding
         // agents reach through the berrydb-mcp helper.
         Settings {
             TabView {
                 ShortcutSettingsView()
                     .tabItem { Label(L("Shortcuts"), systemImage: "keyboard") }
+                EditorSettingsView()
+                    .tabItem { Label(L("Editor"), systemImage: "curlybraces") }
                 MCPProjectsSettingsView()
                     .tabItem { Label(L("AI Agents"), systemImage: "terminal") }
             }
