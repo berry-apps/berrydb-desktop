@@ -21,7 +21,8 @@ struct ProcessListView: View {
 
     /// What the height of the pane leaves room for.
     private enum Room: Int, Comparable {
-        /// Half of the smallest window: neither the chart nor its buttons.
+        /// Half of the smallest window: neither the chart nor its buttons,
+        /// and of the details what the buttons in them act on.
         case tiny
         /// The buttons of the chart without its lines.
         case low
@@ -66,10 +67,11 @@ struct ProcessListView: View {
             Divider()
         }
         notices
-        content.frame(maxWidth: .infinity, minHeight: 28, maxHeight: .infinity)
+        // The titles of the columns and two rows.
+        content.frame(maxWidth: .infinity, minHeight: 76, maxHeight: .infinity)
         if let entry = model.selected {
             Divider()
-            SessionDetailView(model: model, entry: entry)
+            SessionDetailView(model: model, entry: entry, isFolded: room == .tiny)
                 .frame(maxHeight: detailHeight(of: entry))
                 .layoutPriority(1)
         }
@@ -103,7 +105,8 @@ struct ProcessListView: View {
                 if !isNarrow { actions }
             }
         }
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, room == .tiny ? 4 : 10)
         // The width of the pane, not that of what does not fit it.
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: Bool.self) { $0.size.width < 480 } action: { isNarrow = $0 }
@@ -180,8 +183,10 @@ struct ProcessListView: View {
     @ViewBuilder
     private var notices: some View {
         if let past = model.past {
+            let time = ProcessListText.time(past.moment.readAt)
             notice(
-                L("This is the list of \(ProcessListText.time(past.moment.readAt)). Nothing can be done with it."),
+                past.reading == nil
+                    ? L("These are the numbers of \(time).") : L("This is the list of \(time). Nothing can be done with it."),
                 symbol: "clock.arrow.circlepath", color: .accentColor
             ) {
                 Button(L("Back to Now")) { model.showNow() }
@@ -262,7 +267,7 @@ struct ProcessListView: View {
                 actions().controlSize(.small)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.vertical, room == .tiny ? 3 : 7)
             Divider()
         }
         .accessibilityElement(children: .contain)
