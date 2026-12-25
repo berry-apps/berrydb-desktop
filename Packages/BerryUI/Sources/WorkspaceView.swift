@@ -291,6 +291,11 @@ public struct WorkspaceView: View {
                 onClose: { schemaScope = nil }
             )
         }
+        .onChange(of: viewModel.protectionToEdit) { _, profile in
+            guard let profile else { return }
+            viewModel.protectionToEdit = nil
+            connectionSheetTarget = .protection(profile)
+        }
         .sheet(item: $connectionSheetTarget) { target in
             // item-based so editing a profile builds a fresh sheet with that
             // profile's fields, instead of reusing the "new" sheet's empty state
@@ -306,7 +311,8 @@ public struct WorkspaceView: View {
                 onTest: { config in await viewModel.testConnection(config) },
                 onSave: { profile, secrets in
                     viewModel.save(profile: profile, secrets: secrets)
-                }
+                },
+                tab: target.tab
             )
         }
         .modifier(SSHConnectionAlerts(
@@ -2848,18 +2854,25 @@ public struct WorkspaceView: View {
 private enum ConnectionSheetTarget: Identifiable {
     case new
     case edit(ConnectionProfile)
+    /// The same editor on the tab with the protection of the connection.
+    case protection(ConnectionProfile)
 
     var id: String {
         switch self {
         case .new: return "new"
-        case .edit(let profile): return profile.id.uuidString
+        case .edit(let profile), .protection(let profile): return profile.id.uuidString
         }
+    }
+
+    var tab: ConnectionSheet.ConfigTab {
+        if case .protection = self { return .advanced }
+        return .general
     }
 
     var profile: ConnectionProfile? {
         switch self {
         case .new: return nil
-        case .edit(let profile): return profile
+        case .edit(let profile), .protection(let profile): return profile
         }
     }
 }

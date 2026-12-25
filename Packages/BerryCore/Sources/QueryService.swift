@@ -148,7 +148,7 @@ public enum QueryService {
     ) async -> WriteAuthorization? {
         let policy = policy(for: session)
         var estimate: WriteEstimate?
-        if let file, policy.isProduction {
+        if let file, policy.asksBeforeScripts {
             estimate = .script(await SQLScriptPrescan.estimate(of: file, driver: session.config.driver))
         }
         return await ProtectionGate.authorize(
@@ -170,7 +170,7 @@ public enum QueryService {
         let policy = policy(for: session)
         let tableName = [table.database, table.name].compactMap { $0 }.joined(separator: ".")
         var estimate: WriteEstimate?
-        if policy.isProduction {
+        if policy.asksBeforeScripts {
             estimate = .rowImport(RowImportEstimate(
                 table: tableName, rowCount: rowCount, tableContents: try await contents(of: table, on: session)
             ))

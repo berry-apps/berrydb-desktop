@@ -25,6 +25,18 @@ struct ConnectionProtectionStoreTests {
         #expect(ConnectionProfile(driverID: "postgres", name: "Shop", envColor: stored).environment == nil)
     }
 
+    @Test(arguments: [("never", .never), ("destructive", .destructive), ("everyWrite", .everyWrite), ("someday", .everyWrite)] as [(String, WriteConfirmation)])
+    func aLevelIsReadBackAndAnUnknownOneIsTheStrictest(stored: String, level: WriteConfirmation) throws {
+        let store = try BerryStore(path: ":memory:")
+        var chosen = ConnectionProfile(driverID: "postgres", name: "A"), other = ConnectionProfile(driverID: "postgres", name: "B")
+        other.sortOrder = 1
+        try store.save(chosen)
+        try store.save(other)
+        chosen.writeConfirmation = stored
+        try store.save(chosen)
+        #expect(try store.allProfiles().map(\.protection.chosenConfirmation) == [level, nil])
+    }
+
     /// The last migrations of version 1.2.2 and of the build before labels
     /// had names.
     @Test(arguments: ["v38-file-bookmarks", "v42-query-replay-plan-kind"])

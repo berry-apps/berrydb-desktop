@@ -42,6 +42,14 @@ public enum DangerReason: Equatable, Sendable {
     /// An account created on production with grants that give control over
     /// the server itself, such as SQL Server's `sysadmin` role.
     case highPrivilegeGrant([String])
+    /// The same as the production cases above and below, on a connection that
+    /// is not production and still asks before every write.
+    case write
+    case unrecognized
+    case batch(count: Int)
+    case script(name: String)
+    case importRows(table: String)
+    case externalTool(tool: String, destructive: Bool)
     /// A script file run on production, approved as a whole.
     case scriptOnProduction(name: String)
     /// The rows of a data file inserted into one table on production,
@@ -76,8 +84,9 @@ public enum DangerGuard {
     }
 
     /// What running `sql` alone on `target` would ask for under the
-    /// production rules or the off-production ones. The soft deletion
-    /// switch is not applied, so a card can still name the risk.
+    /// production rules or the off-production ones. Neither the soft deletion
+    /// switch nor a connection that never asks is applied, so a card can
+    /// still name the risk.
     public static func classify(
         _ sql: String, isProduction: Bool, driver: DriverID?, target: WriteTarget
     ) -> DangerLevel {
@@ -89,7 +98,7 @@ public enum DangerGuard {
     ) -> DangerLevel {
         ProtectionGate.level(
             for: [classify(sql, driver: driver)],
-            policy: ProtectionPolicy(protection, softDeletionConfirms: true),
+            policy: .namingRisks(of: protection),
             target: target
         )
     }

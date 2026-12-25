@@ -877,6 +877,20 @@ public final class WorkspaceViewModel {
         return open?.tightened(by: saved)
     }
 
+    /// Set to have the window open the editor of its connection.
+    var protectionToEdit: ConnectionProfile?
+
+    /// What opens the editor of the saved connection behind the open session
+    /// `id`, in whichever window that is. Nil for a session without one.
+    static func protectionEditor(ofSession id: UUID) -> (@MainActor () -> Void)? {
+        for workspace in openWorkspaces.allObjects {
+            let open = [workspace.session?.id, workspace.dataSourceSession?.id, workspace.keyValueSession?.id]
+            guard open.contains(id), let profile = workspace.profiles.first(where: { $0.id == workspace.activeProfileID }) else { continue }
+            return { workspace.protectionToEdit = profile }
+        }
+        return nil
+    }
+
     public var isProductionSession: Bool { openProtection?.isProduction ?? false }
 
     /// The tab object for a given id.

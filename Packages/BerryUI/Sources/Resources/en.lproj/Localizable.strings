@@ -2222,3 +2222,29 @@
 "Its group is called Production. With the label, every write asks first and names what it changes." = "Its group is called Production. With the label, every write asks first and names what it changes.";
 "Label as Production" = "Label as Production";
 "Save Without Label" = "Save Without Label";
+
+/* When a connection asks before writing */
+"Confirmation" = "Confirmation";
+"Ask before writing" = "Ask before writing";
+"Never" = "Never";
+"Before destructive statements" = "Before destructive statements";
+"Before every write" = "Before every write";
+"A production connection always asks before every write." = "A production connection always asks before every write.";
+"Asks before statements that delete or drop something, unless that warning is turned off for the whole app." = "Asks before statements that delete or drop something, unless that warning is turned off for the whole app.";
+"Statements you run start at once. Ending a session and dropping an account still ask, and the assistant still waits for your approval." = "Statements you run start at once. Ending a session and dropping an account still ask, and the assistant still waits for your approval.";
+"Asks before statements that delete or drop something, and once before each script, whatever is set for the whole app." = "Asks before statements that delete or drop something, and once before each script, whatever is set for the whole app.";
+"Asks before every statement that is not known to only read. A run of several asks once." = "Asks before every statement that is not known to only read. A run of several asks once.";
+"Writes run without a question, also those that delete or drop something." = "Writes run without a question, also those that delete or drop something.";
+"Connection Settings…" = "Connection Settings…";
+"Runs nothing and opens the settings of this connection." = "Runs nothing and opens the settings of this connection.";
+"A production connection asks before every write." = "A production connection asks before every write.";
+"This connection asks before every write." = "This connection asks before every write.";
+"This connection asks before statements that delete or drop something." = "This connection asks before statements that delete or drop something.";
+"This connection asks only before a session is ended or an account is dropped." = "This connection asks only before a session is ended or an account is dropped.";
+"This statement writes." = "This statement writes.";
+"This statement is not recognized as a read." = "This statement is not recognized as a read.";
+"Run %lld statements that write?" = "Run %lld statements that write?";
+"Run the script “%@”?" = "Run the script “%@”?";
+"Import rows into “%@”?" = "Import rows into “%@”?";
+"Run %@?" = "Run %@?";
+"Run %@? It drops or deletes existing data." = "Run %@? It drops or deletes existing data.";

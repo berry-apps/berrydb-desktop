@@ -289,7 +289,8 @@ public struct ApprovedToolRun: Sendable {
 extension ProtectionGate {
     /// What a client tool run asks for. On production the database name is
     /// typed for every run, whatever the estimate holds: an estimate that is
-    /// empty, partial or missing lowers nothing. Elsewhere the run asks what
+    /// empty, partial or missing lowers nothing. Where a chosen level asks
+    /// before scripts, every run takes a click. Elsewhere the run asks what
     /// its statements would ask one by one in an in-process import, once,
     /// as far as the estimate read them: the soft deletion confirms are not
     /// asked, as for a script, so an UPDATE or DELETE without WHERE asks and
@@ -300,6 +301,9 @@ extension ProtectionGate {
                 objectName: target.confirmationName,
                 reason: .externalToolOnProduction(tool: run.executable.binaryName, destructive: run.destructive)
             )
+        }
+        if policy.asksBeforeScripts {
+            return .confirm(.externalTool(tool: run.executable.binaryName, destructive: run.destructive))
         }
         guard case .script(let script)? = run.estimate else { return .safe }
         let operations = script.effects.map { ClassifiedOperation(effect: $0.effect, display: "") }
