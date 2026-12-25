@@ -106,7 +106,7 @@ final class ProcessListModel {
     var isAway = false {
         didSet {
             guard isAway != oldValue else { return }
-            if isAway { stopReading() } else if views > 0 { goOnReading() }
+            if isAway { stopReading() } else if views > 0 { comeBack() }
         }
     }
 
@@ -116,8 +116,15 @@ final class ProcessListModel {
     @ObservationIgnored private var nextRefresh: ContinuousClock.Instant?
     /// How long the server is left alone after the last read. One that took
     /// long gets nine times as long, so that watching it keeps it busy for a
-    /// tenth of the time at the most.
+    /// tenth of the time, up to `longestRest`.
     @ObservationIgnored private var rest: Duration = .zero
+    static let longestRest: Duration = .seconds(60)
+    /// The seconds between two reads while they are more than the chosen
+    /// interval.
+    private(set) var slowedTo: Int?
+    /// The time of a read tells how busy the server is, unless the Mac slept
+    /// meanwhile.
+    @ObservationIgnored private var isMeasured = true
     /// Something kept the list from being read since the last time.
     @ObservationIgnored private var isInterrupted = false
     @ObservationIgnored private let clock: () -> ContinuousClock.Instant
@@ -142,10 +149,10 @@ final class ProcessListModel {
     @ObservationIgnored private let openPlan: OpenPlan?
 
     init(
-        activity: ActivitySQL?, listsOperations: Bool = false, driver: DriverID? = nil, interval: RefreshInterval = .off, load: @escaping Load, send: @escaping Send,
-        openPlan: OpenPlan? = nil,
-        pause: @escaping Pause = { try await Task.sleep(for: $0) },
-        clock: @escaping () -> ContinuousClock.Instant = { .now }, onIntervalChange: @escaping (RefreshInterval) -> Void = { _ in }
+        activity: ActivitySQL?, listsOperations: Bool = false, driver: DriverID? = nil, interval: RefreshInterval = .off,
+        load: @escaping Load, send: @escaping Send, openPlan: OpenPlan? = nil,
+        pause: @escaping Pause = { try await Task.sleep(for: $0) }, clock: @escaping () -> ContinuousClock.Instant = { .now },
+        onIntervalChange: @escaping (RefreshInterval) -> Void = { _ in }
     ) {
         self.activity = activity
         self.listsOperations = listsOperations
@@ -210,10 +217,12 @@ final class ProcessListModel {
         if !quietly || now == nil { state = .loading }
         refresher?.cancel()
         refresher = nil
+        isMeasured = true
         let began = clock()
         loadTask = Task {
             do {
                 let listing = try await load(earlier)
+                failures = 0
                 setNextRefresh(after: began)
                 let (reading, history) = await Self.digest(listing, adding: history, followsGap: endsGap(at: listing.readAt))
                 // Read here and not before the waits, during which another
@@ -229,11 +238,10 @@ final class ProcessListModel {
                     ended = isListed ? nil : ended ?? before
                     arrange(after: quietly ? arrangement : nil)
                 }
-                failures = 0
                 state = .loaded
             } catch {
-                setNextRefresh(after: began)
                 failures += 1
+                setNextRefresh(after: began)
                 isInterrupted = true
                 state = .failed(error.localizedDescription)
             }
@@ -270,6 +278,7 @@ final class ProcessListModel {
         onIntervalChange(interval)
         isInterrupted = true
         nextRefresh = nil
+        slowedTo = nil
         scheduleRefresh()
     }
 
@@ -292,10 +301,17 @@ final class ProcessListModel {
     private var isAsking: Bool { progress.values.contains(.sending) }
 
     /// The next read begins one interval after this one did, or after `rest`.
+    /// The first read says little about the server, as it opens the
+    /// connection. After a failure the rests grow, so that a network that
+    /// takes half a minute to come back does not use up the attempts.
     private func setNextRefresh(after began: ContinuousClock.Instant) {
         let ended = clock()
-        rest = (ended - began) * 9
-        nextRefresh = max(began + interval.duration, ended + rest)
+        rest = isMeasured && now != nil ? min((ended - began) * 9, Self.longestRest) : .zero
+        if failures > 0 { rest = max(rest, .seconds(10 * failures * failures)) }
+        let next = max(began + interval.duration, ended + rest)
+        nextRefresh = next
+        let seconds = Int((next - began).seconds.rounded(.up))
+        slowedTo = interval != .off && rest > .zero && seconds > interval.rawValue ? seconds : nil
     }
 
     /// Waits for the next read. There is one wait at a time and none while a
@@ -389,6 +405,7 @@ final class ProcessListModel {
 
     private func stopReading() {
         isInterrupted = true
+        isMeasured = false
         refresher?.cancel()
         refresher = nil
         for looks in followers.values { looks.cancel() }
@@ -405,6 +422,20 @@ final class ProcessListModel {
     /// was left.
     private func goOnReading() {
         if now == nil || !isPaused && !hasStopped { reload() }
+        goOnFollowing()
+    }
+
+    /// The window is in sight again, which it can be many times a minute. The
+    /// list is read at once when a read is due by now, as it is after the Mac
+    /// slept, and not before. A read that was under way then has its answer
+    /// from before, and the next follows it.
+    private func comeBack() {
+        if !hasStopped { failures = 0 }
+        if now == nil { reload() } else { scheduleRefresh() }
+        goOnFollowing()
+    }
+
+    private func goOnFollowing() {
         for key in followed.keys where followers[key] == nil {
             followers[key] = Task { await self.look(at: key) }
         }
@@ -521,13 +552,14 @@ final class ProcessListModel {
     }
 
     /// The waits between two looks at the list: a few seconds closely, then
-    /// up to ten minutes, since a large transaction takes long to undo. No
-    /// look follows the one before or the action at once: MySQL answers
-    /// reads that follow each other closely with the same list, in which a
-    /// session that was just ended is missing, see
+    /// every five for ten minutes, since a large transaction takes long to
+    /// undo. No look follows the one before or the action at once: MySQL
+    /// answers reads that follow each other closely with the same list, in
+    /// which a session that was just ended is missing, see
     /// `MySQLDialect.processListSQL()`.
-    private static let pauses = closePauses + Array(repeating: Duration.seconds(5), count: 120)
     private static let closePauses: [Duration] = [.milliseconds(500), .seconds(1), .seconds(1), .seconds(2)]
+    private static let laterPause: Duration = .seconds(5)
+    private static let longestWatch: Duration = .seconds(600)
     private static let shortWait: Duration = .seconds(4)
 
     /// An action the list has yet to show the result of.
@@ -555,9 +587,10 @@ final class ProcessListModel {
     /// session `key`. Cancelled, it stops and leaves everything as it is:
     /// the tab was hidden, or another action on the session took over.
     private func look(at key: ServerSessionKey) async {
-        while let following = followed[key], following.looks < Self.pauses.count {
+        while let following = followed[key], following.waited < Self.longestWatch {
             let isClose = following.looks < Self.closePauses.count
-            let wait = max(Self.pauses[following.looks], isClose ? .zero : rest)
+            let wait = isClose
+                ? Self.closePauses[following.looks] : max(Self.laterPause, rest, activity?.refreshFloor ?? .zero)
             do { try await pause(wait) } catch { return }
             if Task.isCancelled { return }
             // A question about another session is open.

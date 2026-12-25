@@ -1,5 +1,6 @@
 import AppKit
 import BerryCore
+import BerryDriverKit
 import SwiftUI
 
 /// What the sessions of a server did over the last minutes, as three lines,
@@ -43,12 +44,19 @@ struct ActivityChart: View {
     private func bar(isShort: Bool) -> some View {
         HStack(spacing: BerryTheme.Space.md) {
             ForEach(kinds, id: \.name) { series in
+                let count = "\(named?.counts[keyPath: series.count] ?? 0)"
                 HStack(spacing: 4) {
                     RoundedRectangle(cornerRadius: 1).fill(series.color).frame(width: 10, height: 3)
-                    if !isShort { Text(series.name).foregroundStyle(.secondary) }
-                    Text(verbatim: "\(named?.counts[keyPath: series.count] ?? 0)").monospacedDigit()
+                    // The rows of the list have the same symbols.
+                    if isShort { Image(systemName: series.symbol).foregroundStyle(.secondary) } else {
+                        Text(series.name).foregroundStyle(.secondary)
+                    }
+                    Text(verbatim: count).monospacedDigit()
                 }
                 .help(series.name)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(series.name)
+                .accessibilityValue(count)
             }
             if !isShort, let named, named != moments.last {
                 Text(ProcessListText.time(named.readAt)).monospacedDigit().foregroundStyle(.secondary)
@@ -70,17 +78,13 @@ struct ActivityChart: View {
             }
             .pickerStyle(.inline)
         } label: {
-            if isShort || model.interval == .off {
-                Text(model.interval == .off ? L("Refresh: off") : L("\(model.interval.rawValue) s"))
-            } else {
-                Text(model.interval.title)
-            }
+            Text(rhythm(isShort: isShort))
         }
         .controlSize(.small)
         .fixedSize()
         .help(L("How often the list is read again. A server that takes long to answer is asked less often."))
         .accessibilityLabel(L("Refresh"))
-        .accessibilityValue(model.interval.title)
+        .accessibilityValue(rhythm(isShort: false))
         if model.interval != .off {
             let title = model.isPaused ? L("Go On Refreshing") : L("Pause Refreshing")
             Button {
@@ -93,10 +97,20 @@ struct ActivityChart: View {
         }
     }
 
+    /// How often the list is really read.
+    func rhythm(isShort: Bool) -> String {
+        if model.interval == .off { return L("Refresh: off") }
+        if model.isPaused { return L("Paused") }
+        if isShort { return L("\(model.slowedTo ?? model.interval.rawValue) s") }
+        return model.slowedTo.map { L("Slowed to every \($0) seconds") } ?? model.interval.title
+    }
+
     // MARK: Lines
 
     struct Series {
-        let name: String
+        let state: SessionActivityState
+        var name: String { ProcessListText.name(of: state) }
+        var symbol: String { ProcessListText.look(of: state).symbol }
         let count: KeyPath<SessionHistory.Counts, Int> & Sendable
         let color: Color
     }
@@ -105,10 +119,10 @@ struct ActivityChart: View {
     /// neighbours are at least 24 apart in the OKLab distance (times 100) for
     /// each kind of colour blindness, and have a contrast of 3 to 1.
     static let series: [Series] = [
-        Series(name: ProcessListText.name(of: .active), count: \.active, color: BerryTheme.dynamic(light: 0x2A78D6, dark: 0x3987E5)),
-        Series(name: ProcessListText.name(of: .waiting), count: \.waiting, color: BerryTheme.dynamic(light: 0xEB6834, dark: 0xD95926)),
+        Series(state: .active, count: \.active, color: BerryTheme.dynamic(light: 0x2A78D6, dark: 0x3987E5)),
+        Series(state: .waiting, count: \.waiting, color: BerryTheme.dynamic(light: 0xEB6834, dark: 0xD95926)),
         Series(
-            name: ProcessListText.name(of: .idleInTransaction), count: \.idleInTransaction,
+            state: .idleInTransaction, count: \.idleInTransaction,
             color: BerryTheme.dynamic(light: 0x7A4FD0, dark: 0x9085E9)
         ),
     ]
@@ -150,9 +164,11 @@ struct ActivityChart: View {
 
     private var times: some View {
         HStack {
-            if let first = moments.first, first != moments.last { Text(ProcessListText.time(first.readAt)) }
-            Spacer()
-            if let last = moments.last { Text(ProcessListText.time(last.readAt)) }
+            if let last = moments.last {
+                Text(ProcessListText.time(Scale(moments, size: .zero).start))
+                Spacer()
+                Text(ProcessListText.time(last.readAt))
+            }
         }
         .font(.caption2)
         .monospacedDigit()
@@ -177,7 +193,7 @@ struct ActivityChart: View {
 
     /// Where a moment and a count are in the plot.
     struct Scale {
-        private let start: Date
+        let start: Date
         private let length: TimeInterval
         let highest: Int
         private let size: CGSize
@@ -186,8 +202,9 @@ struct ActivityChart: View {
 
         init(_ moments: [SessionHistory.Moment], size: CGSize) {
             let last = moments.last?.readAt ?? Date()
-            // The first minutes start at the left and do not fill the width
-            // with two points.
+            // The last moment is at the right edge. During the first minute
+            // the lines grow from there, so that two points do not fill the
+            // width.
             length = max(last.timeIntervalSince(moments.first?.readAt ?? last), 60)
             start = last.addingTimeInterval(-length)
             highest = ActivityChart.highest(of: moments)

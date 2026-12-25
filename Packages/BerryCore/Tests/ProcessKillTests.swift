@@ -575,6 +575,22 @@ struct ProcessKillTests {
         #expect(listing.sessions.map(\.waitsForLock) == [true])
     }
 
+    /// A connection can break without either end being told.
+    @Test func aServerThatNeverAnswersIsNotWaitedForForever() async throws {
+        let fixture = await Self.fixture(lists: [[Self.row()]])
+        defer { Task { await fixture.pool.closeAll() } }
+        await fixture.script.hold(PostgresDialect().processListSQL())
+        var monitor = fixture.monitor
+        monitor.listBound = .milliseconds(50)
+        let error = await #expect(throws: DriverError.self) { _ = try await monitor.listing(for: fixture.session) }
+        guard case .connectionLost? = error else {
+            Issue.record("\(String(describing: error))")
+            return
+        }
+        // The next list opens another connection.
+        #expect(await fixture.pool.cachedSessionCount == 0)
+    }
+
     // MARK: Plans
 
     private static func plan(_ fixture: Fixture, in monitor: ServerActivityMonitor? = nil) async throws -> RunningPlan {
@@ -630,6 +646,7 @@ struct ProcessKillTests {
 
     private static let refusals: [(Int32, RunningPlanError)] = [
         (1227, .missingPrivilege("PROCESS")), (1045, .missingPrivilege("PROCESS")), (3012, .noPlan), (1933, .noPlan),
+        (1064, .tooOld),
     ]
 
     @Test(arguments: refusals)
@@ -655,7 +672,7 @@ struct ProcessKillTests {
     ])
     func whatCannotBeEstimated(query: String, isWhole: Int64, plansPlaceholders: Int64, expected: RunningPlanError) async throws {
         let fixture = await Self.fixture(lists: [[Self.row(query: query)]])
-        guard case .estimate(let check)? = PostgresDialect().activity?.plan else { throw DriverError.notConnected }
+        guard case .estimate(let check, _)? = PostgresDialect().activity?.plan else { throw DriverError.notConnected }
         await fixture.script.answer(
             try #require(check("4242")), columns: ["is_whole", "plans_placeholders"],
             with: .success([.int(isWhole), .int(plansPlaceholders)])

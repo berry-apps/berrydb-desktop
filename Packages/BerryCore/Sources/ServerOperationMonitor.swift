@@ -13,27 +13,53 @@ public actor ServerOperationMonitor {
     private let profileID: UUID?
     private let ownSessions: OwnServerSessions
     private let open: Open
+    private let listBound: Duration
     private var opening: Task<any OperationMonitoring, any Error>?
     private var isClosed = false
 
     /// `sessionID` and `profileID` are those the person's own connection is
     /// registered with in `ownSessions`.
     public init(sessionID: UUID, profileID: UUID?, ownSessions: OwnServerSessions = .shared, open: @escaping Open) {
+        self.init(
+            sessionID: sessionID, profileID: profileID, ownSessions: ownSessions, listBound: ServerActivityMonitor.listBound, open: open
+        )
+    }
+
+    /// `listBound` as in `ServerActivityMonitor`.
+    init(sessionID: UUID, profileID: UUID?, ownSessions: OwnServerSessions, listBound: Duration, open: @escaping Open) {
         self.sessionID = sessionID
         self.profileID = profileID
         self.ownSessions = ownSessions
+        self.listBound = listBound
         self.open = open
     }
 
     public func listing(following earlier: ServerActivityListing? = nil) async throws -> ServerActivityListing {
         let connection = try await connected()
+        guard let listing = try await boundedResult(within: listBound, of: {
+            try await self.read(from: connection, following: earlier)
+        }) else {
+            await forget(connection)
+            // Closing can wait for what never comes as well.
+            Task { await connection.close() }
+            throw ServerActivityMonitor.noAnswer(within: listBound)
+        }
+        return listing
+    }
+
+    private func read(
+        from connection: any OperationMonitoring, following earlier: ServerActivityListing?
+    ) async throws -> ServerActivityListing {
         let known = earlier?.connectionID == connection.id ? earlier?.access : nil
         let own = await ownSessions.roles(sessionID: sessionID, profileID: profileID)
         do {
             let snapshot = try await connection.operations(ownConnections: own, knownAccess: known)
             return ServerActivityListing(sessions: snapshot.sessions, access: snapshot.access, connectionID: connection.id)
         } catch {
-            if await !connection.ping() { await discard(connection) }
+            if await !connection.ping() {
+                await forget(connection)
+                await connection.close()
+            }
             throw error
         }
     }
@@ -92,9 +118,9 @@ public actor ServerOperationMonitor {
         }
     }
 
-    private func discard(_ connection: any OperationMonitoring) async {
+    /// The next list opens another connection.
+    private func forget(_ connection: any OperationMonitoring) async {
         guard let opening, let current = try? await opening.value, current.id == connection.id else { return }
         self.opening = nil
-        await connection.close()
     }
 }

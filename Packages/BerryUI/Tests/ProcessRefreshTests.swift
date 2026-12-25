@@ -19,6 +19,8 @@ private final class Watched {
     var onAsk: () async -> Void = {}
     /// How long the server takes for a read.
     var readTime: Duration = .zero
+    /// Called while a read is under way.
+    var onRead: () -> Void = {}
     private(set) var reads = 0
     /// How many of them followed the list on show.
     private(set) var refreshes = 0
@@ -46,8 +48,10 @@ private final class Watched {
     }
 
     /// A model whose view is on screen and that has read its first list.
-    func watchedModel(interval: RefreshInterval = .fiveSeconds) async -> ProcessListModel {
-        let model = self.model(interval: interval)
+    func watchedModel(
+        interval: RefreshInterval = .fiveSeconds, activity: ActivitySQL? = PostgresDialect().activity
+    ) async -> ProcessListModel {
+        let model = self.model(interval: interval, activity: activity)
         model.appear()
         await model.waitForLoad()
         return model
@@ -57,6 +61,7 @@ private final class Watched {
         reads += 1
         if earlier != nil { refreshes += 1 }
         time += readTime
+        onRead()
         if let failure { throw failure }
         return ServerActivityListing(sessions: sessions, access: ActivityAccess(login: "alice"), readAt: date, connectionID: UUID())
     }
@@ -157,16 +162,20 @@ struct ProcessRefreshTests {
     @Test func nothingIsReadWhileTheListIsOutOfSight() async throws {
         let server = Watched()
         let model = await server.watchedModel()
-        for (leave, comeBack) in [
-            ({ model.disappear() }, { model.appear() }), ({ model.isAway = true }, { model.isAway = false }),
-        ] as [(() -> Void, () -> Void)] {
+        for isTab in [true, false] {
             let reads = server.reads
-            leave()
+            if isTab { model.disappear() } else { model.isAway = true }
             #expect(!model.isRefreshWaiting)
             server.pass(.seconds(60))
             #expect(server.reads == reads)
-            comeBack()
-            await model.waitForLoad()
+            if isTab {
+                model.appear()
+                await model.waitForLoad()
+            } else {
+                model.isAway = false
+                await server.refresh(model)
+                #expect(server.waits.contains(.zero))
+            }
             #expect(server.reads == reads + 1)
             #expect(model.isRefreshWaiting)
             // The chart shows that nothing was read meanwhile.
@@ -218,6 +227,74 @@ struct ProcessRefreshTests {
         #expect(server.reads == 4)
     }
 
+    /// Half a minute for one read does not keep the list from being read for
+    /// five, and the menu tells how often it is.
+    @Test func aVerySlowServerIsAskedAfterAMinuteAtTheLatest() async {
+        let server = Watched()
+        // Opening the connection says nothing about the server.
+        server.readTime = .seconds(30)
+        let model = await server.watchedModel()
+        #expect(model.slowedTo == nil)
+        await server.refresh(model)
+        await server.settle()
+        #expect(server.waits == [.zero, ProcessListModel.longestRest])
+        #expect(model.slowedTo == 90)
+        #expect(ActivityChart(model: model, isLow: false).rhythm(isShort: false) == L("Slowed to every \(90) seconds"))
+        server.readTime = .milliseconds(10)
+        await server.refresh(model)
+        #expect(model.slowedTo == nil)
+        #expect(ActivityChart(model: model, isLow: false).rhythm(isShort: false) == RefreshInterval.fiveSeconds.title)
+    }
+
+    /// The Mac goes to sleep during a read, and its answer comes hours later.
+    @Test func theListIsReadAgainAtOnceAfterASleepDuringARead() async {
+        let server = Watched()
+        let model = await server.watchedModel()
+        server.onRead = {
+            model.isAway = true
+            server.pass(.seconds(3_600))
+            model.isAway = false
+        }
+        await server.refresh(model)
+        server.onRead = {}
+        await server.settle()
+        #expect(server.reads == 2 && server.waits.last == .zero)
+        #expect(model.slowedTo == nil)
+        await server.refresh(model)
+        await server.settle()
+        #expect(server.reads == 3 && server.waits.last == .seconds(5))
+    }
+
+    /// A window comes into sight many times a minute.
+    @Test func comingBackSoonBringsNoReadBeforeItsTime() async {
+        let server = Watched()
+        let model = await server.watchedModel()
+        for _ in 0..<5 {
+            model.isAway = true
+            server.pass(.milliseconds(500))
+            model.isAway = false
+        }
+        await server.settle()
+        #expect(server.reads == 1 && server.runningTimers == 1)
+        #expect(server.waits.last == .milliseconds(2_500))
+        // Refreshing by itself is off, and stays so.
+        model.refresh(every: .off)
+        model.isAway = true
+        server.pass(.seconds(3_600))
+        model.isAway = false
+        await server.settle()
+        #expect(server.reads == 1)
+    }
+
+    @Test func thePauseIsWrittenWhereTheIntervalIs() async {
+        let model = await Watched().watchedModel()
+        let chart = ActivityChart(model: model, isLow: false)
+        model.pauseRefreshing(true)
+        #expect(chart.rhythm(isShort: false) == L("Paused") && chart.rhythm(isShort: true) == L("Paused"))
+        model.pauseRefreshing(false)
+        #expect(chart.rhythm(isShort: true) == L("\(5) s"))
+    }
+
     /// The first looks after an action come soon, since the person waits for
     /// them. A session that takes long to end is not watched more often than
     /// the list is.
@@ -230,6 +307,17 @@ struct ProcessRefreshTests {
         let looks: [Duration] = [.milliseconds(500), .seconds(1), .seconds(1), .seconds(2), .seconds(36)]
         #expect(Array(server.waits.dropFirst().prefix(5)) == looks)
         #expect(server.sent == 1 && server.reads == 6)
+        model.close()
+        await sending.value
+    }
+
+    /// Neither does an action make a list that costs more be read more often.
+    @Test func sqlServerIsLookedAtEveryTenSecondsAfterAnAction() async {
+        let server = Watched()
+        let model = await server.watchedModel(interval: .off, activity: SQLServerDialect().activity)
+        let sending = Task { await model.send(.endSession, to: ProcessListStateTests.session(1)) }
+        for _ in 0..<5 { await server.refresh(model) }
+        #expect(server.waits.prefix(5) == [.milliseconds(500), .seconds(1), .seconds(1), .seconds(2), .seconds(10)])
         model.close()
         await sending.value
     }
@@ -301,6 +389,8 @@ struct ProcessRefreshTests {
             #expect(model.isStale && model.listing != nil)
             #expect(model.hasStopped == (number == ProcessListModel.failureLimit))
         }
+        // A network that comes back after half a minute is waited for.
+        #expect(server.waits.suffix(3) == [.seconds(5), .seconds(10), .seconds(40)])
         #expect(!model.isRefreshWaiting)
         #expect(!model.canSend(.endSession, to: model.sessions[0]))
 
@@ -316,6 +406,13 @@ struct ProcessRefreshTests {
         server.failure = nil
         await server.refresh(model)
         #expect(model.failures == 0 && model.state == .loaded)
+
+        // So does coming back, after a sleep for example.
+        server.failure = DriverError.connectionLost("reset by peer")
+        for _ in 1..<ProcessListModel.failureLimit { await server.refresh(model) }
+        model.isAway = true
+        model.isAway = false
+        #expect(model.failures == 0 && model.isRefreshWaiting)
     }
 
     // MARK: Acting
@@ -428,24 +525,38 @@ struct ProcessRefreshTests {
 
     // MARK: The window
 
-    @Test func aWindowInTheDockAndAnAppThatIsHiddenAreOutOfSight() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
+    private final class SeenWindow: NSWindow {
+        var isSeen = false {
+            didSet { NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self) }
+        }
+        override var occlusionState: NSWindow.OcclusionState { isSeen ? .visible : [] }
+    }
+
+    @Test func aWindowThatNobodyCanSeeIsOutOfSight() {
+        func makeWindow() -> SeenWindow {
+            let window = SeenWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: true
+            )
+            window.isReleasedWhenClosed = false
+            return window
+        }
+        let window = makeWindow()
         var reports: [Bool] = []
         let view = WindowSightObserver.ObserverView { reports.append($0) }
         window.contentView = view
+        // It is about to open.
         #expect(reports.isEmpty)
-        func post(_ name: Notification.Name, _ object: Any? = nil) { NotificationCenter.default.post(name: name, object: object) }
-        post(NSWindow.didMiniaturizeNotification, NSWindow())
+        window.isSeen = true
+        makeWindow().isSeen = false
         #expect(reports.isEmpty)
-        post(NSWindow.didMiniaturizeNotification, window)
-        post(NSWindow.didDeminiaturizeNotification, window)
+        window.isSeen = false
+        window.isSeen = true
         #expect(reports == [true, false])
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
         #expect(reports == [true, false, true, false])
         window.contentView = nil
-        post(NSWindow.didMiniaturizeNotification, window)
+        window.isSeen = false
         #expect(reports.count == 4)
     }
 
@@ -464,6 +575,12 @@ struct ProcessRefreshTests {
         #expect(scale.nearest(to: 100, in: moments)?.id == 2)
         #expect(scale.nearest(to: -50, in: moments)?.id == 0)
         #expect(scale.nearest(to: 5, in: []) == nil)
+        #expect(scale.start == moments.first?.readAt)
+
+        // In the first minute the plot begins before the first moment, and
+        // the time at its left edge says so.
+        let early = ActivityChart.Scale(Array(moments.prefix(1)), size: CGSize(width: 308, height: 40))
+        #expect(early.x(moments[0]) == 304 && early.start == moments[0].readAt.addingTimeInterval(-60))
     }
 
     @Test func voiceOverHearsTheNumbersOfAMoment() {
