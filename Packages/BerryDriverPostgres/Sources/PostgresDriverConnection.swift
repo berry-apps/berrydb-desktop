@@ -1557,7 +1557,7 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
     private func firstText(_ sql: String) async throws -> String? {
         var first: String?
         for try await row in try await send(PostgresQuery(unsafeSQL: sql)) {
-            if first == nil, case .text(let text)? = Array(row).first.map { Self.berryValue(from: $0) } {
+            if first == nil, case .text(let text)? = Array(row).first.map({ Self.berryValue(from: $0) }) {
                 first = text
             }
         }

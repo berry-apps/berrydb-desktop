@@ -13,7 +13,7 @@ struct ReplaySaveButton: View {
     /// Brief check mark after a save, as `CopyButton` confirms a copy.
     @State private var justSaved = false
 
-    static let longestNote = 200
+    nonisolated static let longestNote = 200
 
     var body: some View {
         if let message = feedback?.message {
