@@ -57,7 +57,7 @@ package struct ValueMask: Sendable {
     // The default boundaries see one word in `db.auth`.
     nonisolated(unsafe) private static let secret = try! Regex(
         #"(?i)pass(?:word|wd|phrase|code)|pwd|secret|token|credential|identified|(?:api|private|access|master|account)[_ ]*key"#
-            + #"|crypt|\bauth(?!or)|\bsalt\b|://[^\s/]*@|pragma\s+(?:hex)?(?:re)?key|saslstart"#
+            + #"|crypt|\bauth(?!or)|\bsalt\b|://[^\s/]*@|pragma\s+(?:hex)?(?:re)?key|saslstart|\bkey\s+'"#
             + #"|(?:create|update|drop|grant|revoke)\w*(?:user|role)|users?info"#
             + #"|\b(?:create|alter|drop|rename|grant|revoke|reassign)\b[\s\S]*?\b(?:user|role|login|subscription|server|authorization)\b"#
     ).wordBoundaryKind(.simple)

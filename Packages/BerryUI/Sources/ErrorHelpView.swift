@@ -155,7 +155,7 @@ struct ErrorQuestionPreview: View {
             .frame(height: 260)
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
             let isAboutSecrets = question?.isAboutSecrets ?? false
-            Toggle(L("Include the values for this question"), isOn: $includesValues).disabled(isAboutSecrets)
+            Toggle(L("Include the values for this question"), isOn: $includesValues).disabled(question == nil || isAboutSecrets)
             Text(isAboutSecrets
                 ? L("This is about a user, a password or a key, so its values are never sent.")
                 : L("Without them, every value is replaced by a word such as VALUE_1."))
