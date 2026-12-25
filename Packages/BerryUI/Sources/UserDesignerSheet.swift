@@ -31,6 +31,10 @@ struct UserDesignerSheet: View {
     private var highPrivileges: [String] { design.highPrivileges(in: grantOptions) }
     private var statements: [String] { preview(design) }
 
+    private func label(of privilege: String) -> String {
+        grantOptions.first { $0.id == privilege }?.label ?? privilege
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
@@ -106,7 +110,7 @@ struct UserDesignerSheet: View {
                         Image(systemName: "minus.circle")
                     }
                     .buttonStyle(.borderless)
-                    .iconName(L("Remove"), spoken: L("Remove grant \(grantOptions.first { $0.id == grant.privilege }?.label ?? "")"))
+                    .iconName(L("Remove"), spoken: L("Remove grant \(label(of: grant.privilege))"))
                 }
             }
             if !highPrivileges.isEmpty {

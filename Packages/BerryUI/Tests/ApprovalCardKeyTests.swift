@@ -67,7 +67,10 @@ struct ApprovalCardKeyTests {
         let panel = try open()
         defer { panel.window.close() }
         let asking = Task { await ask(panel.controller) }
-        func isAsking() -> Bool { panel.controller.pendingApproval != nil || panel.controller.pendingMCPApproval != nil }
+        @MainActor func isAsking() -> Bool {
+            if panel.controller.pendingApproval != nil { return true }
+            return panel.controller.pendingMCPApproval != nil
+        }
         for _ in 0..<2_000 where !isAsking() { try await Task.sleep(for: .milliseconds(5)) }
         try #require(isAsking())
         try await panel.settle()
