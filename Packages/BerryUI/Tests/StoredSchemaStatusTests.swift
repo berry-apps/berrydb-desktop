@@ -60,6 +60,9 @@ struct StoredSchemaStatusTests {
         #expect(StoredSchemaPanel.showing(checked: Self.day, isReading: true).status.line.hasSuffix(age))
         let production = StoredSchemaPanel.showing(.production, checked: Self.day, objects: 3).status
         #expect(production.line.hasPrefix(age) && production.actions == [.deleteCopy])
+        // Also where the copy of an empty database leaves nothing to show.
+        #expect(StoredSchemaPanel.showing(.production, checked: Self.day).status.detail.hasPrefix(age))
+        #expect(StoredSchemaPanel.showing(.production).status.detail == production.explanation)
         // There is no schema to choose on an engine without schemas.
         #expect(StoredSchemaPanel.showing(.saved(hasSchemas: false), checked: Self.day, hint: "selectSchemas").status.situation == .current)
     }

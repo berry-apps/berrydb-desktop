@@ -39,7 +39,7 @@ struct InsightPanelView: View {
                 Button { Task { await refresh() } } label: {
                     Label(L("Refresh"), systemImage: "arrow.clockwise")
                 }
-                .disabled(isLoading)
+                .disabled(isLoading || !schema.status.hasCopy)
                 Button(L("Close")) { onClose() }
             }
             .padding()

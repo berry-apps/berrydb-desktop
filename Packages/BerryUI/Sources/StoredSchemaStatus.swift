@@ -110,6 +110,9 @@ struct StoredSchemaStatus: Equatable, Sendable {
         }
     }
 
+    /// The explanation with the age of the copy, if there was a whole read.
+    var detail: String { checkedAt == nil || situation == .current || situation == .reading ? explanation : line }
+
     var symbol: String {
         switch situation {
         case .current: "checkmark.circle"
@@ -142,9 +145,9 @@ struct StoredSchemaFrame<Content: View>: View {
 
     var body: some View {
         Group {
-            // With tables in a copy that is current, only the screen itself
-            // can say why it has nothing to show.
-            if isEmpty, status.situation != .current || status.objectCount == 0 {
+            // With tables in the copy, only the screen itself can say why it
+            // has nothing to show.
+            if isEmpty, status.objectCount == 0 {
                 explanation
             } else {
                 VStack(spacing: 0) {
@@ -184,7 +187,7 @@ struct StoredSchemaFrame<Content: View>: View {
                 Label(status.title, systemImage: status.symbol)
             }
         } description: {
-            Text(status.explanation)
+            Text(status.detail)
         } actions: {
             buttons
         }
