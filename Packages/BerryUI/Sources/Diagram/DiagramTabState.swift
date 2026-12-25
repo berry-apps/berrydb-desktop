@@ -382,7 +382,7 @@ public final class DiagramTabState {
             let expanded = expanded.union([reading.root].compactMap { $0 })
             content.texts[.mermaid] = await text(of: reading, expanded: expanded, as: .mermaid)
             content.statements = await loader.statements(making: reading.model.tables.map(\.ref))
-            content.missingParents = reading.model.missingParents
+            content.missingParents = reading.model.absentParents(of: reading.model.relationships)
             content.texts[.dbml] = await text(of: reading, expanded: expanded, as: .dbml)
             return content
         }

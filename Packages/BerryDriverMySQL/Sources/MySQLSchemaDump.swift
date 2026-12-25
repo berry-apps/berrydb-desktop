@@ -110,8 +110,9 @@ extension MySQLIntrospector: SchemaDumping {
     /// SHOW CREATE quotes names the way of the reading session's mode.
     static func opening(ansiQuotes: Bool, skipsKeyChecks: Bool = true, setsMode: Bool = true) -> [String] {
         let mode = "NO_AUTO_VALUE_ON_ZERO,STRICT_ALL_TABLES,ALLOW_INVALID_DATES" + (ansiQuotes ? ",ANSI_QUOTES" : "")
-        let settings = (skipsKeyChecks ? ["SET SESSION foreign_key_checks = 0"] : [])
-            + (setsMode ? ["SET SESSION sql_mode = '\(mode)'"] : [])
+        var settings: [String] = []
+        if skipsKeyChecks { settings.append("SET SESSION foreign_key_checks = 0") }
+        if setsMode { settings.append("SET SESSION sql_mode = '\(mode)'") }
         return settings.isEmpty ? [] : [saving] + settings
     }
 

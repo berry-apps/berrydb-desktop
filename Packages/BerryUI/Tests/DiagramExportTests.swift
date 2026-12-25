@@ -296,8 +296,8 @@ struct DiagramExportTests {
         }
         try await save(state)
         #expect(notes == [
-            .mermaid: "Not included: 1 column in no primary or foreign key, the schema name, 4 key names.",
-            .dbml: "Not included: 1 column in no primary or foreign key.", .sql: "With columns, keys, checks and indexes. Without triggers and rows."
+            .mermaid: "Not included: 2 columns in no primary or foreign key, the schema name, 4 key names.",
+            .dbml: "Not included: 2 columns in no primary or foreign key.", .sql: "With columns, keys, checks and indexes. Without triggers and rows."
                 + " Not complete: foreign keys lead to tables that this file does not make: products.",
         ])
         state.cancel()

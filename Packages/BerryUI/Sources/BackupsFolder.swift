@@ -83,6 +83,16 @@ enum BackupsFolder {
         .sorted { $0.modified > $1.modified }
     }
 
+    /// A backup can be the only copy of its rows, so it is not removed at
+    /// once: the Trash keeps it until a person empties it.
+    /// - Returns: where the file is in the Trash.
+    @discardableResult
+    static func trash(_ file: BackupFile) throws -> URL? {
+        var place: NSURL?
+        try FileManager.default.trashItem(at: file.url, resultingItemURL: &place)
+        return place as URL?
+    }
+
     /// The key falls back to the connection's display name, which is free
     /// text. The allowlist keeps `.`, so "." or ".." alone would name the
     /// backups folder itself or the data folder; those map to "default" like

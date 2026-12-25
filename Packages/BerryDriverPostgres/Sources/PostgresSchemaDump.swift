@@ -480,13 +480,14 @@ struct PostgresDumpBuilder {
     private mutating func writeSettings(all: Bool, hasRoutines: Bool) {
         let dialect = PostgresDialect()
         let path = catalog.searchPath.isEmpty ? "\"\"" : catalog.searchPath.map(dialect.quoteIdentifier).joined(separator: ", ")
-        let settings = [
-            (!catalog.searchPath.isEmpty && catalog.searchPath != ["public"],
-             "SELECT pg_catalog.set_config('search_path', \(dialect.stringLiteral(path)), false)"),
+        let looksElsewhere = !catalog.searchPath.isEmpty && catalog.searchPath != ["public"]
+        let each: [(isNeeded: Bool, sql: String)] = [
+            (looksElsewhere, "SELECT pg_catalog.set_config('search_path', \(dialect.stringLiteral(path)), false)"),
             (hasRoutines, "SET check_function_bodies = off"),
             (!catalog.dateStyle.hasPrefix("ISO"), "SET datestyle = \(dialect.stringLiteral(catalog.dateStyle))"),
             (catalog.intervalStyle != "postgres", "SET intervalstyle = \(dialect.stringLiteral(catalog.intervalStyle))"),
-        ].filter { isNeeded, _ in all || isNeeded }.map(\.1)
+        ]
+        let settings = each.filter { all || $0.isNeeded }.map(\.sql)
         guard !settings.isEmpty else { return }
         dump.opening = [Self.settings.saving] + settings
         dump.closing = Self.settings.puttingBack

@@ -1,4 +1,3 @@
-import BerryCore
 import Foundation
 import Testing
 
@@ -20,7 +19,7 @@ struct BackupManagerTests {
     @Test func aDeletedBackupIsInTheTrash() throws {
         let file = try backup(in: folder)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let place = try #require(try WorkspaceViewModel(storePath: ":memory:").deleteBackup(file))
+        let place = try #require(try BackupsFolder.trash(file))
         defer { try? FileManager.default.removeItem(at: place) }
         #expect(!FileManager.default.fileExists(atPath: file.url.path))
         #expect(FileManager.default.fileExists(atPath: place.path))
@@ -34,8 +33,7 @@ struct BackupManagerTests {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
             try? FileManager.default.removeItem(at: folder)
         }
-        let workspace = try WorkspaceViewModel(storePath: ":memory:")
-        #expect(throws: CocoaError.self) { try workspace.deleteBackup(file) }
+        #expect(throws: CocoaError.self) { try BackupsFolder.trash(file) }
         #expect(FileManager.default.fileExists(atPath: file.url.path))
     }
 }

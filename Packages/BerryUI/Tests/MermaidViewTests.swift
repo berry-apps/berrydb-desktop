@@ -178,7 +178,6 @@ struct MermaidViewTests {
     /// The tab has no other place that says a file was saved.
     @Test func theExportButtonConfirmsASave() async throws {
         let source = "flowchart LR\n  A --> B\n  %% \(UUID().uuidString.prefix(8))"
-        _ = try await drawn(source)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("Mermaid-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: file) }
         let suite = "Mermaid-\(UUID().uuidString)"
@@ -189,6 +188,7 @@ struct MermaidViewTests {
         let tab = MermaidTabView(source: source, title: "Diagram", exporter: exporter)
         let (window, hosting) = host(tab, size: NSSize(width: 500, height: 300))
         _ = window
+        _ = try await drawn(source)
         func bar() -> Data? {
             hosting.layoutSubtreeIfNeeded()
             let area = NSRect(x: 0, y: hosting.isFlipped ? 0 : hosting.bounds.maxY - 30, width: hosting.bounds.width, height: 30)
@@ -205,8 +205,18 @@ struct MermaidViewTests {
         answer?.resume(returning: file)
         try await waitUntil { !buttons().isEmpty }
         #expect(FileManager.default.fileExists(atPath: file.path))
-        try await waitUntil { bar() != before }
-        try await waitUntil { bar() == before }
+        // The symbol is another one for a moment. `waitUntil` ends without
+        // a failure when its time is up, so what it saw is kept.
+        var (isConfirmed, isBack) = (false, false)
+        try await waitUntil {
+            isConfirmed = bar() != before
+            return isConfirmed
+        }
+        try await waitUntil {
+            isBack = bar() == before
+            return isBack
+        }
+        #expect(isConfirmed && isBack)
     }
 
     /// A `click … href` or a label link becomes a link in the PDF; its URL

@@ -93,7 +93,9 @@ struct BackupManagerView: View {
             toolButton(L("Restore from File…"), "arrow.counterclockwise.circle", enabled: !isRestoring && (viewModel.session != nil || viewModel.dataSourceSession != nil)) {
                 restoreRequest = RestoreRequest(file: nil)
             }
-            toolButton(L("Delete"), "trash", enabled: selectedFile != nil) {
+            // Not under a restore, which reads the file, and whose progress
+            // is where a failure of Delete would be shown.
+            toolButton(L("Delete"), "trash", enabled: selectedFile != nil && !isRestoring) {
                 do {
                     if let file = selectedFile { try viewModel.deleteBackup(file) }
                     (selection, status) = (nil, nil)

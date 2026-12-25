@@ -3664,13 +3664,9 @@ public final class WorkspaceViewModel {
         }
     }
 
-    /// - Returns: where the file is in the Trash.
-    @discardableResult
-    public func deleteBackup(_ file: BackupFile) throws -> URL? {
-        var place: NSURL?
-        try FileManager.default.trashItem(at: file.url, resultingItemURL: &place)
+    public func deleteBackup(_ file: BackupFile) throws {
+        try BackupsFolder.trash(file)
         refreshBackups()
-        return place as URL?
     }
 
     public func deleteSavedQuery(id: UUID) {
