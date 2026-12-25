@@ -186,7 +186,7 @@ public enum BackupService {
     /// What the server calls its version, for the header. Nothing depends on
     /// it, so a server that does not say is no reason to stop. Only a
     /// connection on another database than the one asked for is.
-    private static func serverVersion(of session: Session) async throws -> String {
+    package static func serverVersion(of session: Session) async throws -> String {
         let query: String
         switch session.config.driver {
         case .postgres: query = "SHOW server_version"

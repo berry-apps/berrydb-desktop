@@ -27,7 +27,10 @@ public struct QueryFailure: Sendable, Equatable {
     /// that ran out; no other engine has a code 1205.
     private static let conflicts: Set = ["25P02", "40P01", "40001", "1205"]
 
-    public init(message: String) { self.message = message }
+    public init(message: String, isConnectionLost: Bool = false) {
+        self.message = message
+        self.isConnectionLost = isConnectionLost
+    }
 
     /// Without the passwords of `statement`, and without those in statements
     /// a function of the server ran for it, which any part can quote.
