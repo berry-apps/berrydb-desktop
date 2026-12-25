@@ -47,7 +47,6 @@ struct ExplanationLevelPicker: View {
         Picker(L("Explain like I'm…"), selection: $level) {
             Text(L("Default")).tag("")
             Text(L("a beginner")).tag("beginner")
-            Text(L("a data analyst")).tag("analyst")
             Text(L("an intermediate developer")).tag("intermediate")
             Text(L("an advanced developer")).tag("advanced")
             Text(L("a DBA")).tag("dba")
@@ -58,18 +57,31 @@ struct ExplanationLevelPicker: View {
 /// The language of the app, kept where System Settings keeps its choice for
 /// one app: `AppleLanguages` in the app's own domain. It is read when the app
 /// starts.
-struct LanguagePreference {
+@MainActor
+@Observable
+final class LanguagePreference {
     enum Choice: String, CaseIterable {
         case system = "", english = "en", vietnamese = "vi"
     }
 
     private static let key = "AppleLanguages"
 
-    var defaults = UserDefaults.standard
-    var domain = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
-    var systemLanguages = UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)?[key] as? [String] ?? []
+    private let defaults: UserDefaults
+    private let domain: String
+    private let systemLanguages: [String]
     /// The language this run of the app shows.
-    var running = berryModuleBundle.preferredLocalizations.first ?? Choice.english.rawValue
+    private let running: String
+
+    init(
+        defaults: UserDefaults = .standard, domain: String = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName,
+        systemLanguages: [String]? = nil, running: String = berryModuleBundle.preferredLocalizations.first ?? Choice.english.rawValue
+    ) {
+        self.defaults = defaults
+        self.domain = domain
+        let ofSystem = UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)?[Self.key] as? [String]
+        self.systemLanguages = systemLanguages ?? ofSystem ?? []
+        self.running = running
+    }
 
     /// System Settings also offers languages the app has no texts in, and
     /// then the app shows English.
@@ -78,16 +90,21 @@ struct LanguagePreference {
             ?? Choice.english.rawValue
     }
 
+    /// The user defaults are its only place: reading it changes nothing, and
+    /// a new choice is stored before a view draws again.
     var choice: Choice {
         get {
+            access(keyPath: \.choice)
             let languages = defaults.persistentDomain(forName: domain)?[Self.key] as? [String] ?? []
             return languages.isEmpty ? .system : Choice(rawValue: Self.shown(for: languages)) ?? .english
         }
-        nonmutating set {
-            if newValue == .system {
-                defaults.removeObject(forKey: Self.key)
-            } else {
-                defaults.set([newValue.rawValue], forKey: Self.key)
+        set {
+            withMutation(keyPath: \.choice) {
+                if newValue == .system {
+                    defaults.removeObject(forKey: Self.key)
+                } else {
+                    defaults.set([newValue.rawValue], forKey: Self.key)
+                }
             }
         }
     }
@@ -106,8 +123,10 @@ public enum AppRestart {
     static func begin() {
         isRequested = true
         NSApplication.shared.terminate(nil)
-        // Reached only when the app did not quit.
+        // Reached only when the app did not quit: somebody chose Cancel, or a
+        // window shows a sheet, which AppKit lets finish first without a word.
         isRequested = false
+        if NSApplication.shared.windows.contains(where: { $0.attachedSheet != nil }) { NSSound.beep() }
     }
 
     /// Opens the next run once this one has saved and closed everything, so
@@ -116,6 +135,14 @@ public enum AppRestart {
         guard isRequested else { return }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
-        _ = try? await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration)
+        do {
+            _ = try await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration)
+        } catch {
+            // The connections are closed by now, so this run still ends.
+            let alert = NSAlert()
+            alert.messageText = L("BerryDB could not open again.")
+            alert.informativeText = L("BerryDB quits now. Open it again yourself.") + "\n\n" + error.localizedDescription
+            alert.runModal()
+        }
     }
 }

@@ -481,7 +481,6 @@
 "No saved queries yet" = "No saved queries yet";
 "Save" = "Save";
 "Open in Editor" = "Open in Editor";
-"Delete" = "Delete";
 
 /* FK jump */
 "Jump to %@" = "Jump to %@";
@@ -716,7 +715,6 @@
 
 /* AI assistant */
 "AI Assistant" = "AI Assistant";
-"No connection" = "No connection";
 "Connect to a database to use the AI assistant." = "Connect to a database to use the AI assistant.";
 "AI needs a trial or license" = "AI needs a trial or license";
 "BerryDB itself is free — start a free trial to use the AI assistant, billed as pay-as-you-go credit." = "BerryDB itself is free — start a free trial to use the AI assistant, billed as pay-as-you-go credit.";
@@ -737,7 +735,6 @@
 "The assistant wants the query plan of this SQL" = "The assistant wants the query plan of this SQL";
 "Only gets the plan. The statement is not run." = "Only gets the plan. The statement is not run.";
 "Deny" = "Deny";
-"Run" = "Run";
 "Run anyway" = "Run anyway";
 "Run All Safe" = "Run All Safe";
 "Run this and every other read-only statement in this turn without asking again. Other statements still need your approval." = "Run this and every other read-only statement in this turn without asking again. Other statements still need your approval.";
@@ -843,7 +840,6 @@
 "Graph Explorer" = "Graph Explorer";
 "No graph yet" = "No graph yet";
 "Connect and refresh the schema to build the dependency graph." = "Connect and refresh the schema to build the dependency graph.";
-"Select a table" = "Select a table";
 "Pick a table to see its dependencies." = "Pick a table to see its dependencies.";
 "Depends on" = "Depends on";
 "Depended on by" = "Depended on by";
@@ -1113,12 +1109,13 @@
 "Same as system" = "Same as system";
 "BerryDB shows the new language after a restart." = "BerryDB shows the new language after a restart.";
 "Restart BerryDB" = "Restart BerryDB";
-"Shows the name of a button beside its icon, in the toolbar and in every tab." = "Shows the name of a button beside its icon, in the toolbar and in every tab.";
-"Row limit of new SQL tabs" = "Row limit of new SQL tabs";
+"Shows the name of a button beside its icon, in the toolbar, in query tabs and in collections. Table and diagram tabs show the names wherever there is room." = "Shows the name of a button beside its icon, in the toolbar, in query tabs and in collections. Table and diagram tabs show the names wherever there is room.";
+"BerryDB could not open again." = "BerryDB could not open again.";
+"BerryDB quits now. Open it again yourself." = "BerryDB quits now. Open it again yourself.";
+"Row limit for new SQL tabs" = "Row limit for new SQL tabs";
 "Without a limit, a query on a large table returns all of its rows. This takes longer and loads the server and the network." = "Without a limit, a query on a large table returns all of its rows. This takes longer and loads the server and the network.";
-"An open tab keeps its own limit, which is in the bar above its text." = "An open tab keeps its own limit, which is in the bar above its text.";
+"Open tabs keep their own limit. Change it above the editor." = "Open tabs keep their own limit. Change it above the editor.";
 "On a production connection BerryDB asks before it changes or deletes data, also when this is off." = "On a production connection BerryDB asks before it changes or deletes data, also when this is off.";
-"a data analyst" = "a data analyst";
 "Answers then come from this Mac, and questions are not sent to BerryDB’s AI service." = "Answers then come from this Mac, and questions are not sent to BerryDB’s AI service.";
 "For Each Connection" = "For Each Connection";
 "Open Assistant" = "Open Assistant";
