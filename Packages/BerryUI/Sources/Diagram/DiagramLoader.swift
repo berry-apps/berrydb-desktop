@@ -207,6 +207,11 @@ final class DiagramLoader {
                     )
                 case .group(let tables, _, _, _):
                     try await Self.read(tables, in: nil, limit: limit, choice, addingChildrenOf: parent, from: catalog, report: report)
+                case .saved(_, let tables, _, _):
+                    // A person put each of them there and could read it then.
+                    try await Self.read(
+                        tables, in: nil, limit: .max, choice, addingChildrenOf: parent, from: catalog, absence: .missing, report: report
+                    )
                 }
                 self?.end(reading)
             } catch {
@@ -291,7 +296,7 @@ final class DiagramLoader {
     ///   - scope: nil when only `tables` are read, which are not grouped.
     private nonisolated static func read(
         _ tables: [TableRef]?, in scope: SchemaScope?, limit: Int, _ choice: DiagramChoice, addingChildrenOf parent: TableRef?,
-        from catalog: Catalog,
+        from catalog: Catalog, absence: DiagramTableState? = nil,
         report: @escaping @MainActor @Sendable (DiagramReading, Progress) -> Void
     ) async throws -> DiagramReading {
         var listed = tables ?? []
@@ -344,7 +349,7 @@ final class DiagramLoader {
             await report(result, .portion(start, of: tables.count))
             details += try await catalog.details(of: Array(tables[start..<min(start + portion, tables.count)]))
         }
-        show(unread: catalog.absence)
+        show(unread: absence ?? catalog.absence)
         return result
     }
 

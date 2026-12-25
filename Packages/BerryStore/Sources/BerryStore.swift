@@ -1175,6 +1175,17 @@ public final class BerryStore: Sendable {
                 t.add(column: "planKind", .text)
             }
         }
+        migrator.registerMigration("v47-saved-diagrams") { db in
+            try db.create(table: "saved_diagram") { t in
+                t.primaryKey("id", .blob)
+                t.column("profileID", .blob).notNull().indexed()
+                    .references("connection_profile", onDelete: .cascade)
+                t.column("name", .text).notNull()
+                t.column("database", .text).notNull()
+                t.column("content", .blob).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+        }
         return migrator
     }
 

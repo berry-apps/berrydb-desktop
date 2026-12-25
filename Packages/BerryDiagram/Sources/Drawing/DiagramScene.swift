@@ -157,6 +157,9 @@ public struct DiagramScene: Sendable, Equatable {
     let gridTitle: Text?
     /// Stands below all of it.
     var caption: Text?
+    /// Behind the tables, and what a person wrote on top of them.
+    var areas: [Area] = []
+    var notes: [Note] = []
 }
 
 extension DiagramScene {

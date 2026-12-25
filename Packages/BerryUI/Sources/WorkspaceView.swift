@@ -1152,6 +1152,11 @@ public struct WorkspaceView: View {
                                         }
                                     }
                                 }
+                                if !viewModel.savedDiagrams.isEmpty {
+                                    let isExpanded = groupExpanded("__saved_diagrams__")
+                                    sectionHeader(L("Diagrams (\(viewModel.savedDiagrams.count))"), binding: isExpanded)
+                                    if isExpanded.wrappedValue { SavedDiagramRows(viewModel: viewModel) }
+                                }
                             } else if let dataSourceSession = viewModel.dataSourceSession {
                                 dataSourceContent(dataSourceSession)
                             } else if let keyValueSession = viewModel.keyValueSession {

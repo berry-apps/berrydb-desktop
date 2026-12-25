@@ -31,12 +31,14 @@ struct DiagramPictures {
     }
 
     private func write(
-        _ state: DiagramTabState, _ name: String, size: CGSize = narrow, isProduction: Bool = false, isConnectionLost: Bool = false,
-        looks: [ViewSnapshot.Look] = ViewSnapshot.Look.allCases, prepare: (NSView) async throws -> Void = { _ in }
+        _ state: DiagramTabState, _ name: String, size: CGSize = narrow, objects: [SchemaObject] = [], isProduction: Bool = false,
+        isConnectionLost: Bool = false, looks: [ViewSnapshot.Look] = ViewSnapshot.Look.allCases, prepare: (NSView) async throws -> Void = { _ in }
     ) async throws {
         try await ViewSnapshot.write(
             name, size: size, looks: looks, settle: .milliseconds(400), prepare: prepare,
-            DiagramTabView(state: state, isProduction: isProduction, isConnectionLost: isConnectionLost, onTable: { _, _ in })
+            DiagramTabView(
+                state: state, objects: objects, isProduction: isProduction, isConnectionLost: isConnectionLost, onTable: { _, _ in }
+            )
         )
     }
 
@@ -138,6 +140,57 @@ struct DiagramPictures {
             try picture.copy().png?.write(to: folder.appendingPathComponent("likely-file.png"))
             try picture.copy().pdf?.write(to: folder.appendingPathComponent("likely-file.pdf"))
             try Data((picture.svg() ?? "").utf8).write(to: folder.appendingPathComponent("likely-file.svg"))
+        }
+    }
+
+    /// A diagram that is kept, with areas and notes, and what is said of it.
+    @Test func kept() async throws {
+        try await withSample { vm in
+            let opened = try await diagram(of: "orders", in: vm)
+            try await Server.wait { opened.canKeep }
+            vm.keepDiagram(opened, named: "Orders and shipping")
+            guard case .diagram(let state)? = vm.activeTab else { throw DriverError.notConnected }
+            try await Server.wait { state.canEdit }
+            @MainActor func change(_ body: () -> Void) async throws {
+                body()
+                try await Server.wait { state.unshown == nil }
+            }
+            func id(_ name: String) -> DiagramNodeID { DiagramNodeID(TableRef(name: name)) }
+            let names = state.reading?.model.tables.map(\.ref.name) ?? []
+            let (orders, other) = (id("orders"), id(try #require(names.first { $0 != "orders" })))
+            try await change { state.edit { board in
+                board.add(.init(title: "Sales", color: 0, tables: [orders]))
+                board.add(.init(title: "People", color: 4, tables: [other]))
+            } }
+            try await change { state.put(.init(
+                text: "**Closed** orders are archived *yearly*, see [runbook](https://example.com/archive).\n- `status` = 9\n- kept 10 years",
+                table: orders, place: CGPoint(x: 0, y: -150)
+            )) }
+            try await write(state, "kept", size: CGSize(width: 1000, height: 600))
+            try await write(state, "kept-narrow", size: CGSize(width: 480, height: 420))
+            state.viewport = DiagramViewport(zoom: 0.25, center: CGPoint(x: 400, y: 300))
+            try await write(state, "kept-far")
+            state.viewport = nil
+            state.compare(with: vm.objects.filter { !$0.name.hasPrefix("product") && $0.name != "categories" })
+            try await write(state, "kept-new-tables", objects: vm.objects)
+            if let folder = ViewSnapshot.folder, let picture = state.drawing?.picture {
+                try picture.copy().png?.write(to: folder.appendingPathComponent("kept-file.png"))
+                try Data((picture.svg() ?? "").utf8).write(to: folder.appendingPathComponent("kept-file.svg"))
+            }
+            let note = try #require(state.board?.notes.first), area = try #require(state.board?.areas.first)
+            try await ViewSnapshot.write("kept-note", size: CGSize(width: 360, height: 290), DiagramDraftSheet(state: state, draft: .note(note)))
+            try await ViewSnapshot.write("kept-group", size: CGSize(width: 360, height: 190), DiagramDraftSheet(state: state, draft: .area(area)))
+            vm.duplicateDiagram(try #require(vm.savedDiagrams.first))
+            try await ViewSnapshot.write("kept-sidebar", size: CGSize(width: 260, height: 80), VStack(spacing: 1) { SavedDiagramRows(viewModel: vm) }.padding(8))
+            let left = try #require(state.kept())
+            let subject = DiagramSubject.saved(UUID(), left.refs, name: "Orders and shipping", catalog: nil)
+            let elsewhere = DiagramTabState(loader: try #require(vm.makeDiagramLoader(for: subject)), database: left.database, driver: .sqlite)
+            var keeper = DiagramKeeper(id: UUID(), name: "Orders and shipping") { _ in }
+            keeper.otherDatabase = "archive.sqlite"
+            elsewhere.open(left, keeper: keeper)
+            elsewhere.load()
+            try await finish(elsewhere)
+            try await write(elsewhere, "kept-other-database")
         }
     }
 

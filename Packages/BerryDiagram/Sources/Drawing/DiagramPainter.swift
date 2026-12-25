@@ -58,7 +58,10 @@ private struct Highlight {
         lines = links.compactMap(\.line)
         for link in links { rows.merge(link.rows) { $0.union($1) } }
         selectedCard = if case .table(let id)? = aids?.selected { id } else { nil }
-        chosen = aids?.selected.map(scene.tables)
+        chosen = switch aids?.selected {
+        case .table?, .keys?: aids?.selected.map(scene.tables)
+        case .note?, .area?, nil: nil
+        }
     }
 }
 
@@ -84,6 +87,8 @@ private struct Drawing<Surface: DrawingSurface> {
         // Of all cards and not of those in the clip, or the choice would
         // change with what is scrolled into view.
         let names = closeness == .names ? NameLabel.labels(of: scene, zoom: zoom, texts: texts) : []
+        defer { drawNotes() }
+        drawAreas()
         guard let chosen = highlight.chosen else {
             draw(scene.trunks, palette.line, width: DiagramMetrics.lineWidth)
             drawHighlightedLines()
@@ -101,9 +106,65 @@ private struct Drawing<Surface: DrawingSurface> {
         draw(highlight.lines, palette.accent, width: DiagramMetrics.litLineWidth)
     }
 
+    // MARK: Areas and notes
+
+    /// A selection leaves them as they are: they say where a table belongs.
+    private func drawAreas() {
+        var ink = Ink()
+        for area in scene.areas where area.frame.intersects(clip) {
+            let color = palette.groups[area.color % palette.groups.count]
+            box(area.frame, radius: 10, palette.area(area.color), color, isSelected: aids?.selected == .area(area.id))
+            // As large as the room allows from far away.
+            write(area.title, palette.text, scale: scale(of: area.title, upTo: max(1, min(0.7 / zoom, 4))), &ink)
+        }
+        ink.draw(in: context, grid)
+        // From each note to the table it is about, below the cards.
+        context.beginPath()
+        for note in scene.notes {
+            guard let table = note.table else { continue }
+            context.move(to: CGPoint(x: note.frame.midX, y: note.frame.midY))
+            context.addLine(to: table)
+        }
+        context.setLineWidth(grid.width(DiagramMetrics.borderWidth))
+        context.setStrokeColor(palette.border.cgColor)
+        context.drawPath(using: .stroke)
+    }
+
+    private func drawNotes() {
+        var (ink, underlines) = (Ink(), [CGRect]())
+        for note in scene.notes where note.frame.intersects(clip) {
+            box(note.frame, radius: 4, palette.note, palette.border, isSelected: aids?.selected == .note(note.id))
+            guard closeness != .names else { continue }
+            for piece in note.pieces {
+                guard closeness == .everything else {
+                    addBar(for: piece.text, &ink)
+                    continue
+                }
+                write(piece.text, palette.text, &ink)
+                let text = piece.text
+                if piece.link != nil { underlines.append(CGRect(x: text.x, y: text.middle + 7, width: text.width, height: 1)) }
+            }
+        }
+        context.setFillColor(palette.bar.cgColor)
+        fill(ink.bars)
+        context.setFillColor(palette.text.cgColor)
+        fill(underlines.map(grid.rect))
+        ink.draw(in: context, grid)
+    }
+
+    private func box(_ frame: CGRect, radius: CGFloat, _ ground: DiagramColor, _ border: DiagramColor, isSelected: Bool) {
+        let width = grid.width(isSelected ? DiagramMetrics.litLineWidth : DiagramMetrics.borderWidth), radius = grid.corner(radius)
+        let place = grid.rect(frame).insetBy(dx: width / 2, dy: width / 2)
+        context.addPath(CGPath(roundedRect: place, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        context.setFillColor(ground.cgColor)
+        context.setStrokeColor((isSelected ? palette.accent : border).cgColor)
+        context.setLineWidth(width)
+        context.drawPath(using: .fillStroke)
+    }
+
     private func drawCards(_ cards: [Int], _ names: [(card: Int, label: NameLabel)], withTitle: Bool = true) {
         var ink = Ink()
-        let near = clip.insetBy(dx: -DiagramScene.OpenEnd.width, dy: aids?.found.isEmpty == false ? -4 / zoom : 0)
+        let near = clip.insetBy(dx: -DiagramScene.OpenEnd.width, dy: aids?.found.isEmpty == false || aids?.chosen.isEmpty == false ? -4 / zoom : 0)
         for index in cards where scene.cards[index].frame.intersects(near) { draw(scene.cards[index], &ink) }
         if withTitle, let title = scene.gridTitle, closeness != .names { write(title, palette.secondaryText, &ink) }
         if withTitle, let caption = scene.caption { write(caption, palette.text, &ink) }
@@ -340,7 +401,8 @@ private struct Drawing<Surface: DrawingSurface> {
         }
 
         let found = aids?.found[card.id]
-        if found != nil { ring(frame) }
+        if found != nil { ring(frame, palette.found) }
+        if aids?.chosen.contains(card.id) == true { ring(frame, palette.accent) }
         guard closeness != .names else { return }
         for row in card.rows where found?.contains(row.name.string) == true { light(row, of: card, palette.foundRow, palette.found) }
         for row in highlight.rows[card.id] ?? [] { light(card.rows[row], of: card, palette.litRow, palette.accent) }
@@ -361,15 +423,15 @@ private struct Drawing<Surface: DrawingSurface> {
         strokeSymbol()
     }
 
-    /// Marks a card that a search found, at every zoom: outside its border,
-    /// where a selected card has none.
-    private func ring(_ frame: CGRect) {
+    /// Marks a card at every zoom: outside its border, where a selected card
+    /// has none.
+    private func ring(_ frame: CGRect, _ color: DiagramColor) {
         let width = grid.width(max(2, 2 / zoom))
         let place = frame.insetBy(dx: -1.5 * width, dy: -1.5 * width)
         let radius = grid.corner(DiagramMetrics.cornerRadius) + 1.5 * width
         context.addPath(CGPath(roundedRect: place, cornerWidth: radius, cornerHeight: radius, transform: nil))
         context.setLineWidth(width)
-        context.setStrokeColor(palette.found.cgColor)
+        context.setStrokeColor(color.cgColor)
         context.strokePath()
     }
 

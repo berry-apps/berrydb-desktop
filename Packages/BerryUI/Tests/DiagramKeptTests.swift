@@ -1,0 +1,372 @@
+import AppKit
+import BerryCredentials
+import BerryDriverKit
+import BerryDriverSQLite
+import SwiftUI
+import Testing
+
+@testable import BerryCore
+@testable import BerryDiagram
+@testable import BerryStore
+@testable import BerryUI
+
+@MainActor
+@Suite("Kept diagrams")
+struct DiagramKeptTests {
+    private typealias Server = DiagramServer
+
+    private static func id(_ name: String) -> DiagramNodeID { DiagramNodeID(TableRef(database: "public", name: name)) }
+
+    /// What a tab writes, in place of the store.
+    @MainActor
+    private final class Shelf {
+        var kept: KeptDiagram?
+        var writes = 0
+    }
+
+    private func open(
+        _ kept: KeptDiagram = shop, on server: Server = .shop(), shelf: Shelf = Shelf(), otherDatabase: String? = nil
+    ) async throws -> DiagramTabState {
+        let subject = DiagramSubject.saved(UUID(), kept.refs, name: "Shop", catalog: kept.catalog)
+        let loader = DiagramLoader(subject, session: server.session(), reader: DiagramReader(connections: Server.connections()))
+        let state = DiagramTabState(loader: loader, database: kept.database, driver: .postgres, pasteboard: .withUniqueName())
+        var keeper = DiagramKeeper(id: UUID(), name: "Shop") { kept in
+            // As the store does.
+            shelf.kept = try JSONDecoder().decode(KeptDiagram.self, from: JSONEncoder().encode(kept))
+            shelf.writes += 1
+        }
+        keeper.otherDatabase = otherDatabase
+        state.open(kept, keeper: keeper)
+        state.load()
+        try await Server.wait { state.drawing != nil && state.unshown == nil && !state.isReading }
+        return state
+    }
+
+    private static let shop = KeptDiagram(
+        database: "shop", tables: ["customers", "addresses", "orders"].map { .init(schema: "public", name: $0) }
+    )
+
+    /// After a change is on the screen.
+    private func change(_ state: DiagramTabState, _ body: () -> Void) async throws {
+        body()
+        try await Server.wait { state.unshown == nil && !state.isReading }
+    }
+
+    private func places(_ state: DiagramTabState) -> [DiagramNodeID: CGPoint] { state.drawing?.frames.mapValues(\.origin) ?? [:] }
+
+    // MARK: Keeping
+
+    @Test func aDiagramOpensAsItWasLeft() async throws {
+        let shelf = Shelf()
+        let state = try await open(shelf: shelf)
+        try await change(state) { state.move([.table(Self.id("orders"))], by: CGVector(dx: -700, dy: 90)) }
+        try await change(state) { state.edit { $0.add(.init(title: "Sales", color: 2, tables: [Self.id("orders"), Self.id("customers")])) } }
+        try await change(state) { state.put(.init(text: "Archived **yearly**", table: Self.id("orders"), place: CGPoint(x: 0, y: -60))) }
+        try await change(state) { state.toggleColumn("name", of: Self.id("customers")) }
+        state.viewport = DiagramViewport(zoom: 0.8, center: CGPoint(x: 300, y: 200))
+        let (places, offset) = (self.places(state), try #require(state.drawing?.offset))
+        // Closing the tab is enough.
+        state.cancel()
+
+        let again = try await open(try #require(shelf.kept))
+        #expect(self.places(again) == places)
+        #expect(again.board?.areas.map(\.title) == ["Sales"] && again.board?.notes.map(\.text) == ["Archived **yearly**"])
+        #expect(again.drawing?.scene.lines(of: Self.id("customers")).columns.contains { $0.name == "name" }
+            == state.drawing?.scene.lines(of: Self.id("customers")).columns.contains { $0.name == "name" })
+        let shown = try #require(again.viewport), nowOffset = try #require(again.drawing?.offset)
+        #expect(shown.zoom == 0.8 && shown.center.x - nowOffset.dx == 300 - offset.dx && shown.center.y - nowOffset.dy == 200 - offset.dy)
+    }
+
+    /// Names and the person's own texts, and nothing else of the database.
+    @Test func onlyNamesPlacesAndTextsAreKept() async throws {
+        let shelf = Shelf()
+        let state = try await open(shelf: shelf)
+        try await change(state) { state.move([.table(Self.id("orders"))], by: CGVector(dx: 10, dy: 0)) }
+        state.write()
+        let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(shelf.kept)) as? [String: Any])
+        #expect(Set(json.keys).isSubset(of: [
+            "database", "catalog", "tables", "known", "board", "expanded", "showsLikely", "hiddenLikely", "viewport",
+        ]))
+        #expect(Set((json["board"] as? [String: Any] ?? [:]).keys) == ["places", "routes", "areas", "notes", "columns"])
+    }
+
+    @Test func nothingIsWrittenThatDidNotChange() async throws {
+        let shelf = Shelf()
+        let state = try await open(shelf: shelf)
+        state.write()
+        let writes = shelf.writes
+        state.write()
+        state.cancel()
+        #expect(shelf.writes == writes)
+    }
+
+    // MARK: Undo
+
+    @Test func everyChangeCanBeUndoneAndDoneAgain() async throws {
+        let server = Server.shop()
+        let state = try await open(on: server)
+        let orders = Self.id("orders"), customers = Self.id("customers")
+        let note = DiagramBoard.Note(text: "a", table: customers, place: .zero)
+        let changes: [() -> Void] = [
+            { state.move([.table(orders)], by: CGVector(dx: 500, dy: 300)) },
+            { state.edit { $0.add(.init(title: "A", color: 0, tables: [orders])) } },
+            { state.put(note) },
+            { state.move([.note(note.id)], by: CGVector(dx: 30, dy: -200)) },
+            { state.toggleColumn("id", of: customers) },
+            { state.toggleColumns(of: customers) },
+            { state.edit(arranging: .all) },
+            { state.edit(arranging: .some([orders, customers])) },
+            { state.remove(customers) },
+        ]
+        func look() -> [String] {
+            let columns = state.drawing?.cards.map { "\($0.id.rawValue) \($0.columns) \($0.frame)" } ?? []
+            return columns + ["\(state.board?.areas ?? [])", "\(state.board?.notes ?? [])", "\(state.reading?.model.relationships.map(\.id).sorted() ?? [])"]
+        }
+        var looks = [look()]
+        for body in changes {
+            try await change(state, body)
+            looks.append(look())
+        }
+        #expect(state.done.count == changes.count)
+        let calls = server.calls
+        for lookBefore in looks.dropLast().reversed() {
+            try await change(state) { state.undo() }
+            #expect(look() == lookBefore)
+        }
+        #expect(state.done.isEmpty)
+        for lookAfter in looks.dropFirst() {
+            try await change(state) { state.redo() }
+            #expect(look() == lookAfter)
+        }
+        // The server is not needed for a step back.
+        #expect(server.calls == calls)
+    }
+
+    @Test func tablesThatWereAddedGoWithUndo() async throws {
+        let state = try await open()
+        let before = places(state)
+        state.add(.tables([TableRef(database: "public", name: "products")], nextTo: Self.id("orders")))
+        try await Server.wait { state.canChange && state.reading?.model.tables.count == 4 }
+        for (id, place) in before { #expect(places(state)[id] == place) }
+        try await change(state) { state.undo() }
+        #expect(places(state) == before)
+        // The next reading does not bring it back.
+        state.load()
+        try await Server.wait { state.canChange }
+        #expect(places(state) == before)
+    }
+
+    @Test func movesInARowAreAllKept() async throws {
+        let state = try await open()
+        let start = try #require(places(state)[Self.id("orders")])
+        for _ in 1...5 { state.move([.table(Self.id("orders"))], by: CGVector(dx: 10, dy: 5)) }
+        try await Server.wait { state.unshown == nil }
+        #expect(places(state)[Self.id("orders")] == CGPoint(x: start.x + 50, y: start.y + 25))
+    }
+
+    // MARK: Changes of the database
+
+    @Test func aTableThatIsGoneStaysWithItsNotes() async throws {
+        var kept = Self.shop
+        kept.tables.append(.init(schema: "public", name: "gone"))
+        kept.board.notes = [.init(text: "why", table: Self.id("gone"), place: .zero)]
+        let shelf = Shelf()
+        let state = try await open(kept, shelf: shelf)
+        #expect(state.reading?.model.tables.first { $0.id == Self.id("gone") }?.state == .missing)
+        #expect(state.drawing?.scene.marks.count == 1)
+        try await change(state) { state.remove(Self.id("gone")) }
+        state.write()
+        #expect(shelf.kept?.board.notes.isEmpty == true && shelf.kept?.tables.count == 3)
+    }
+
+    @Test func newTablesAreOfferedAndNotShown() async throws {
+        let shelf = Shelf()
+        let state = try await open(shelf: shelf)
+        let listed = ["customers", "addresses", "orders", "order_items"].map { Server.object($0) }
+        // What is there when it is looked at for the first time is not new.
+        state.compare(with: listed)
+        #expect(state.keeper?.newTables.isEmpty == true)
+        state.compare(with: listed + [Server.object("products")])
+        #expect(state.keeper?.newTables.map(\.name) == ["products"] && state.reading?.model.tables.count == 3)
+        let before = places(state)
+        state.addNewTables()
+        try await Server.wait { state.canChange && state.reading?.model.tables.count == 4 }
+        state.compare(with: listed + [Server.object("products")])
+        #expect(state.keeper?.newTables.isEmpty == true)
+        for (id, place) in before { #expect(places(state)[id] == place) }
+
+        state.compare(with: listed + ["products", "extra"].map { Server.object($0) })
+        #expect(state.keeper?.newTables.map(\.name) == ["extra"])
+        state.dismissNewTables()
+        state.write()
+        let again = try await open(try #require(shelf.kept))
+        again.compare(with: listed + ["products", "extra"].map { Server.object($0) })
+        #expect(again.keeper?.newTables.isEmpty == true)
+    }
+
+    @Test func nothingIsReadFromAnotherDatabase() async throws {
+        let (server, shelf) = (Server.shop(), Shelf())
+        let state = try await open(on: server, shelf: shelf, otherDatabase: "test")
+        #expect(server.calls.isEmpty)
+        #expect(state.drawing?.cards.count == 3 && !state.canEdit && !state.canChange)
+        let notice = DiagramText.otherDatabase("shop", now: "test")
+        #expect(notice.contains("“shop”") && notice.contains("“test”"))
+        state.write()
+        #expect(shelf.writes == 0)
+        state.readFromOtherDatabase()
+        try await Server.wait { state.canChange }
+        state.write()
+        #expect(shelf.kept?.database == "test")
+    }
+
+    // MARK: The canvas
+
+    /// A tab in a window that is not on the screen.
+    private func canvas(of state: DiagramTabState) async throws -> (NSWindow, DiagramCanvasView) {
+        let size = CGSize(width: 900, height: 600)
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: DiagramTabView(
+            state: state, isProduction: false, isConnectionLost: false, onTable: { _, _ in }
+        ).frame(width: size.width, height: size.height))
+        func find(_ view: NSView) -> DiagramCanvasView? { (view as? DiagramCanvasView) ?? view.subviews.lazy.compactMap(find).first }
+        try await Server.wait {
+            window.contentView?.layoutSubtreeIfNeeded()
+            return window.contentView.flatMap(find)?.editor != nil
+        }
+        return (window, try #require(window.contentView.flatMap(find)))
+    }
+
+    private func drag(_ canvas: DiagramCanvasView, from start: CGPoint, by distance: CGVector) throws {
+        let steps: [(NSEvent.EventType, CGPoint)] = [
+            (.leftMouseDown, start), (.leftMouseDragged, CGPoint(x: start.x + distance.dx, y: start.y + distance.dy)),
+            (.leftMouseUp, CGPoint(x: start.x + distance.dx, y: start.y + distance.dy)),
+        ]
+        for (type, place) in steps {
+            let event = try #require(NSEvent.mouseEvent(
+                with: type, location: canvas.convert(place, to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: canvas.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+            switch type {
+            case .leftMouseDown: canvas.mouseDown(with: event)
+            case .leftMouseDragged: canvas.mouseDragged(with: event)
+            default: canvas.mouseUp(with: event)
+            }
+        }
+    }
+
+    @Test func draggingMovesWhatIsUnderThePointer() async throws {
+        let state = try await open()
+        try await change(state) { state.edit { $0.add(.init(title: "A", color: 0, tables: [Self.id("orders"), Self.id("customers")])) } }
+        let (window, canvas) = try await canvas(of: state)
+        defer { window.contentView = nil }
+        let area = try #require(state.board?.areas.first?.id)
+        let before = places(state)
+        let title = try #require(state.drawing?.scene.frame(ofArea: area))
+        try drag(canvas, from: CGPoint(x: title.minX + 20, y: title.minY + 10), by: CGVector(dx: 30, dy: 20))
+        try await Server.wait { state.unshown == nil }
+        for (id, place) in places(state) {
+            let isInside = id != Self.id("addresses"), old = try #require(before[id])
+            #expect(abs(place.x - old.x - (isInside ? 30 : 0)) <= 1 && abs(place.y - old.y - (isInside ? 20 : 0)) <= 1)
+        }
+    }
+
+    @Test func theMenuHasWhatTheMouseDoes() async throws {
+        let state = try await open()
+        let (window, canvas) = try await canvas(of: state)
+        defer { window.contentView = nil }
+        let orders = DiagramTarget.table(Self.id("orders"))
+        canvas.choose([Self.id("orders"), Self.id("customers")])
+        let titles = canvas.menu(for: orders).items.map(\.title)
+        for title in ["Columns", "Add Note…", "New Group of 2 Tables…", "Arrange Selected Tables"] { #expect(titles.contains(title)) }
+        #expect(canvas.menu(for: nil).items.map(\.title).contains("Arrange All Tables"))
+
+        canvas.select(orders)
+        let before = try #require(places(state)[Self.id("orders")])
+        canvas.nudge(by: CGVector(dx: 16, dy: 0))
+        try await Server.wait { state.unshown == nil }
+        #expect(places(state)[Self.id("orders")]?.x == before.x + 16)
+        #expect(canvas.validateUserInterfaceItem(NSMenuItem(title: "", action: #selector(DiagramCanvasView.undo(_:)), keyEquivalent: "")))
+    }
+
+    @Test func aLinkOpensOnlyWithAClick() async throws {
+        let state = try await open()
+        try await change(state) { state.put(.init(text: "[docs](https://example.com/a)", table: nil, place: CGPoint(x: -300, y: 0))) }
+        let (window, canvas) = try await canvas(of: state)
+        defer { window.contentView = nil }
+        var opened: [URL] = []
+        canvas.openLink = { opened.append($0) }
+        canvas.enclosingScrollView?.magnification = 1
+        let note = try #require(state.board?.notes.first?.id)
+        let frame = try #require(state.drawing?.scene.frame(ofNote: note))
+        let place = CGPoint(x: frame.minX + NoteText.padding + 4, y: frame.minY + NoteText.padding + 8)
+        canvas.point(at: place)
+        canvas.go(to: .note(note))
+        #expect(opened.isEmpty)
+        try drag(canvas, from: place, by: .zero)
+        #expect(opened.map(\.absoluteString) == ["https://example.com/a"])
+    }
+
+    @Test func voiceOverReadsNotesAndGroups() async throws {
+        let state = try await open()
+        try await change(state) { state.edit { board in
+            board.add(.init(title: "Sales", color: 0, tables: [Self.id("orders")]))
+            board.notes = [.init(text: "Archived", table: Self.id("orders"), place: .zero)]
+        } }
+        let (window, canvas) = try await canvas(of: state)
+        defer { window.contentView = nil }
+        let labels = (canvas.accessibilityChildren() ?? []).compactMap { ($0 as? DiagramElement)?.accessibilityLabel() }
+        #expect(labels.contains("group Sales, orders") && labels.contains("note on orders, Archived"))
+    }
+
+    // MARK: The workspace
+
+    @Test func aDiagramIsListedWithItsConnection() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DiagramKeptTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        await vm.openSampleDatabase(dataDirectory: folder)
+        let object = try #require(vm.objects.first { $0.name == "orders" })
+        vm.openDiagram(of: object)
+        func state() throws -> DiagramTabState {
+            guard case .diagram(let state)? = vm.activeTab else { throw DriverError.notConnected }
+            return state
+        }
+        let opened = try state()
+        try await Server.wait { opened.canKeep }
+        vm.keepDiagram(opened, named: " Orders ")
+        #expect(vm.savedDiagrams.map(\.name) == ["Orders"])
+        let kept = try state()
+        #expect(kept !== opened && kept.name == "Orders")
+        try await Server.wait { kept.canChange }
+        #expect(kept.drawing?.frames == opened.drawing?.frames)
+        let orders = DiagramNodeID(TableRef(name: "orders"))
+        kept.move([.table(orders)], by: CGVector(dx: 40, dy: 40))
+        let place = kept.board?.places[orders]
+
+        // The change is there after a disconnect a moment later, also under
+        // another name of the connection.
+        let id = try #require(vm.savedDiagrams.first)
+        vm.renameDiagram(id.id, to: "All orders")
+        #expect(kept.name == "All orders")
+        vm.disconnect()
+        #expect(vm.savedDiagrams.isEmpty)
+        var profile = try #require(vm.profiles.first { $0.filePath == SampleDatabase.fileURL(in: folder).path })
+        profile.name = "renamed"
+        vm.save(profile: profile, secrets: ConnectionSecrets())
+        await vm.openSampleDatabase(dataDirectory: folder)
+        #expect(vm.savedDiagrams.map(\.name) == ["All orders"])
+        vm.openSavedDiagram(id.id)
+        let again = try state()
+        try await Server.wait { again.canChange }
+        #expect(again.keeper?.otherDatabase == nil && again.board?.places[orders] == place)
+
+        vm.duplicateDiagram(try #require(vm.savedDiagrams.first))
+        #expect(vm.savedDiagrams.map(\.name) == ["All orders", "All orders copy"])
+        vm.deleteDiagram(id.id)
+        #expect(vm.savedDiagrams.map(\.name) == ["All orders copy"])
+        #expect(!vm.tabs.contains { $0.id == WorkspaceTab.diagramID(ofSaved: id.id) })
+        vm.disconnect()
+    }
+}

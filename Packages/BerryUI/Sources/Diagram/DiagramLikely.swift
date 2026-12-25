@@ -62,6 +62,7 @@ extension DiagramTabState {
 
     private func changeLikely(_ change: (inout DiagramLikelyChoice) -> Void) {
         guard canChange, let earlier = drawing, var reading else { return }
+        remember()
         change(&reading.choice.likely)
         show(reading, after: earlier) { [self] drawing in
             viewport = viewport.map { drawing.viewport($0, after: earlier) }

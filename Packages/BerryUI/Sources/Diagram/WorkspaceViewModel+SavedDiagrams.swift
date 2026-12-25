@@ -1,0 +1,145 @@
+import BerryCore
+import BerryDiagram
+import BerryDriverKit
+import BerryStore
+import Foundation
+
+extension WorkspaceViewModel {
+    func refreshSavedDiagrams() {
+        let items = activeProfileID.flatMap { id in session == nil ? nil : try? store?.savedDiagrams(profileID: id) } ?? []
+        if items != savedDiagrams { savedDiagrams = items }
+    }
+
+    /// Whether a diagram can be kept: only a saved connection has a list.
+    var canKeepDiagrams: Bool { store != nil && activeProfileID != nil && activeProfileID == session?.profileID }
+
+    /// Keeps what a tab shows under a name, and opens it in a tab of its own.
+    func keepDiagram(_ state: DiagramTabState, named name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard canKeepDiagrams, !name.isEmpty, var kept = state.kept() else { return }
+        kept.known = [:]
+        if let current = session.flatMap({ activeDatabase(of: kept, in: $0) }) { kept.database = current }
+        guard let id = add(kept, named: name) else { return }
+        openSavedDiagram(id)
+    }
+
+    private func add(_ kept: KeptDiagram, named name: String) -> UUID? {
+        guard let profileID = activeProfileID, let store else { return nil }
+        return changing {
+            let diagram = SavedDiagram(profileID: profileID, name: name, database: kept.database, content: try JSONEncoder().encode(kept))
+            try store.addDiagram(diagram)
+            return diagram.id
+        }
+    }
+
+    /// Lists the diagrams again after `change`, or says why it failed.
+    @discardableResult
+    private func changing<Result>(_ change: () throws -> Result) -> Result? {
+        defer { refreshSavedDiagrams() }
+        do {
+            return try change()
+        } catch {
+            quickActionError = error.localizedDescription
+            return nil
+        }
+    }
+
+    func openSavedDiagram(_ id: UUID) {
+        guard let session, let store else { return }
+        let tabID = WorkspaceTab.diagramID(ofSaved: id)
+        if case .diagram(let state)? = tab(for: tabID) {
+            state.wantsFocus = true
+            activeTabID = tabID
+            return
+        }
+        guard let diagram = changing({ try store.savedDiagram(id: id) }) ?? nil else { return }
+        guard let kept = try? JSONDecoder().decode(KeptDiagram.self, from: diagram.content) else {
+            quickActionError = DiagramText.unreadable(diagram.name)
+            return
+        }
+        let subject = DiagramSubject.saved(id, kept.refs, name: diagram.name, catalog: kept.catalog)
+        guard let loader = makeDiagramLoader(for: subject) else { return }
+        let state = DiagramTabState(loader: loader, database: kept.database, driver: session.config.driver) { [weak self] in
+            self?.joinReader(for: session)
+        }
+        var keeper = DiagramKeeper(id: id, name: diagram.name) { kept in
+            try store.updateDiagram(id: id, database: kept.database, content: try JSONEncoder().encode(kept))
+        }
+        // On MySQL the name of a table has its database, and on SQL Server the
+        // diagram names the one that is read.
+        let current = activeDatabase(of: kept, in: session)
+        keeper.otherDatabase = current == kept.database ? nil : current
+        state.open(kept, keeper: keeper)
+        openTab(.diagram(state))
+        state.load()
+    }
+
+    /// The database that the tables of a diagram would be read from, where
+    /// neither they nor the diagram say it. Not the name of the connection,
+    /// which can be changed. Nil when it is not known.
+    private func activeDatabase(of kept: KeptDiagram, in session: Session) -> String? {
+        guard kept.catalog == nil, session.config.driver != .mysql else { return nil }
+        return session.config.database ?? session.config.filePath.map { URL(fileURLWithPath: $0).lastPathComponent }
+    }
+
+    func renameDiagram(_ id: UUID, to name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let store, changing({ try store.renameDiagram(id: id, to: name) }) != nil else { return }
+        savedTab(id)?.keeper?.name = name
+    }
+
+    func duplicateDiagram(_ item: SavedDiagramItem) {
+        guard let store else { return }
+        savedTab(item.id)?.write()
+        changing {
+            guard var diagram = try store.savedDiagram(id: item.id) else { return }
+            let names = Set(savedDiagrams.map(\.name))
+            let copy = DiagramText.copy(of: item.name)
+            diagram.id = UUID()
+            diagram.name = names.contains(copy) ? (2...).lazy.map { "\(copy) \($0)" }.first { !names.contains($0) } ?? copy : copy
+            try store.addDiagram(diagram)
+        }
+    }
+
+    func deleteDiagram(_ id: UUID) {
+        guard let store, changing({ try store.deleteDiagram(id: id) }) != nil else { return }
+        guard let state = savedTab(id) else { return }
+        state.keeper = nil
+        closeTab(id: WorkspaceTab.diagramID(ofSaved: id))
+    }
+
+    private func savedTab(_ id: UUID) -> DiagramTabState? {
+        if case .diagram(let state)? = tab(for: WorkspaceTab.diagramID(ofSaved: id)) { state } else { nil }
+    }
+
+    /// Before the tabs are dropped: a diagram is written a moment after its
+    /// last change.
+    func writeDiagrams() {
+        for case .diagram(let state) in tabs { state.write() }
+    }
+}
+
+extension DiagramTabState {
+    /// Before the first reading.
+    func open(_ kept: KeptDiagram, keeper: DiagramKeeper) {
+        self.keeper = keeper
+        (board, known, expanded, written) = (kept.board, kept.known, kept.expanded, kept)
+    }
+
+    /// Reads the tables of these names from the database that the connection
+    /// is in, and keeps the diagram as one of that database from then on.
+    func readFromOtherDatabase() {
+        guard let other = keeper?.otherDatabase else { return }
+        (database, known) = (other, [:])
+        keeper?.otherDatabase = nil
+        load()
+    }
+}
+
+extension DiagramText {
+    static func unreadable(_ name: String) -> String {
+        localized("The diagram “\(name)” cannot be read. A newer version of BerryDB may have written it. It was not changed.", berryModuleBundle)
+    }
+
+    static func copy(of name: String, bundle: Bundle = berryModuleBundle) -> String { localized("\(name) copy", bundle) }
+}

@@ -94,6 +94,7 @@ extension WorkspaceViewModel {
         case .schema(let schema, let name, let catalog), .group(_, let name, let schema, let catalog):
             // The name of a group is not that of a database.
             session.config.driver == .mysql ? schema ?? name : catalog ?? session.config.database ?? schema ?? session.displayName
+        case .saved: ""
         }
         let state = DiagramTabState(loader: loader, database: database, driver: session.config.driver) { [weak self] in
             self?.joinReader(for: session)
@@ -139,7 +140,7 @@ extension WorkspaceViewModel {
     /// Reads the joins of the statements that were run on the connection
     /// before. Nil for one that logs none, also when older ones are there:
     /// who turned the log off does not expect it to be used.
-    private func joinReader(for session: Session) -> DiagramJoinReader? {
+    func joinReader(for session: Session) -> DiagramJoinReader? {
         guard let store, let profile = profiles.first(where: { $0.id == session.profileID }), profile.historyEnabled else { return nil }
         let (names, driver) = (tableNames(of: session), session.config.driver)
         return { [id = profile.id] in
