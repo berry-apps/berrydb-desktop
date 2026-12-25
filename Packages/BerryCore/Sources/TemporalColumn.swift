@@ -88,13 +88,15 @@ public struct TemporalColumn: Equatable, Sendable {
         func number(_ group: Int) -> Int { groups[group].flatMap { Int($0) } ?? 0 }
         guard hasDay == (groups[1] != nil), hasDay || groups[5] != nil else { throw unread }
 
+        let time = try clockText(groups, number, unread)
+        let zone = try zoneText(groups, number, unread)
         var day = ""
         let isBC = groups[15] != nil
         if hasDay {
             let year = number(1)
             // MySQL stores this day unless its mode forbids it, and then says
             // so. Another day of the month or the year 0 would become it.
-            let isZero = driver == .mysql && year == 0 && number(2) == 0 && number(3) == 0
+            let isZero = driver == .mysql && year == 0 && number(2) == 0 && number(3) == 0 && time == "00:00:00"
             let exists = BerryValue.daysSince1970(year: isBC ? 1 - year : year, month: number(2), day: number(3)) != nil
             guard isZero || (year > 0 && exists), driver == .postgres || (year <= 9999 && !isBC) else { throw unread }
             day = String(format: "%04d-%02d-%02d", year, number(2), number(3))
@@ -108,8 +110,6 @@ public struct TemporalColumn: Equatable, Sendable {
             throw unread
         }
 
-        let time = try clockText(groups, number, unread)
-        let zone = try zoneText(groups, number, unread)
         let era = isBC ? " BC" : ""
         // Midnight of a day is all that a column of days can take.
         guard clock != nil else {

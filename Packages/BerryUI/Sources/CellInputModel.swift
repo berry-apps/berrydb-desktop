@@ -208,7 +208,8 @@ final class CellInputModel {
     var keys: String? {
         guard !isList else { return nil }
         var keys: [String] = []
-        if hasCalendar { keys += ["↑↓ " + L("Day"), "⇞⇟ " + L("Month"), "⌘T " + L("Today")] }
+        if hasCalendar, isOnCalendar { keys += ["↑↓ " + L("Day"), "⇞⇟ " + L("Month")] }
+        if hasCalendar { keys.append("⌘T " + L("Today")) }
         if takesNull { keys.append("⌘N NULL") }
         if let defaultName { keys.append("⌘D " + defaultName) }
         // A key stays on the line of what it does.

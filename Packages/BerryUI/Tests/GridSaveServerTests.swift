@@ -1154,7 +1154,8 @@ struct GridSaveSQLServerTests {
         }
     }
 
-    /// The login has the language, and `SET LANGUAGE` repeats it.
+    /// DB-Library signs in with a language of its own, which takes the place
+    /// of the one the login has. A statement can still change it.
     @Test(arguments: TestServer.sqlServerFamily)
     func whatIsEnteredIsStored(server: TestServer) async throws {
         let columns: [GridOnServer.Entered] = [
@@ -1168,7 +1169,8 @@ struct GridSaveSQLServerTests {
         ]
         let login = "berry_british_\(UUID().uuidString.prefix(8).lowercased())"
         try await GridOnServer.with(spelling, server, login: login) {
-            #expect(try await $0.languageOfTheGrid() == "British")
+            let language = try await $0.languageOfTheGrid()
+            #expect(language == "us_english", "\(language ?? "NULL")")
             try await $0.whatIsEnteredIsStored(
                 columns, after: ["SET LANGUAGE British"],
                 misread: [
