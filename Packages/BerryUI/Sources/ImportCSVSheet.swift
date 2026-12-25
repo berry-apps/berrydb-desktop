@@ -256,7 +256,8 @@ struct ImportCSVSheet: View {
                         ForEach(model.targets.indices, id: \.self) { index in
                             ColumnRow(
                                 model: model, index: index, name: names[index], tableColumns: tableColumns,
-                                target: model.targets[index]
+                                target: model.targets[index], emptyFields: model.emptyFieldValue(for: index),
+                                emptyFieldChoices: model.emptyFieldChoices(for: index)
                             )
                         }
                     }
@@ -382,6 +383,8 @@ private struct ColumnRow: View {
     let name: String
     let tableColumns: [String]
     let target: String?
+    let emptyFields: CSVImporter.EmptyFieldValue
+    let emptyFieldChoices: [CSVImporter.EmptyFieldValue]
 
     var body: some View {
         GridRow {
@@ -394,7 +397,7 @@ private struct ColumnRow: View {
                 ForEach(tableColumns, id: \.self) { Text($0).tag(Optional($0)) }
             }
             .frame(width: 170, alignment: .leading)
-            ImportCSVEmptyFields(model: model, index: index)
+            ImportCSVEmptyFields(value: emptyFields, choices: emptyFieldChoices) { model.choose(emptyFields: $0, for: index) }
         }
         .labelsHidden()
     }
@@ -402,20 +405,17 @@ private struct ColumnRow: View {
 
 /// What the empty fields of a column are stored as, nothing for one without.
 struct ImportCSVEmptyFields: View {
-    let model: ImportCSVModel
-    let index: Int
+    let value: CSVImporter.EmptyFieldValue
+    let choices: [CSVImporter.EmptyFieldValue]
+    let onChoose: (CSVImporter.EmptyFieldValue) -> Void
 
     var body: some View {
-        // A menu can ask once more after a file with fewer columns was read.
-        let emptyFieldChoices = model.targets.indices.contains(index) ? model.emptyFieldChoices(for: index) : []
         Group {
-            if emptyFieldChoices == [.null] {
+            if choices == [.null] {
                 Text(Self.label(of: .null)).foregroundStyle(.secondary)
-            } else if !emptyFieldChoices.isEmpty {
-                Picker(L("Empty fields"), selection: Binding(
-                    get: { model.emptyFieldValue(for: index) }, set: { model.choose(emptyFields: $0, for: index) }
-                )) {
-                    ForEach(emptyFieldChoices, id: \.self) { Text(Self.label(of: $0)).tag($0) }
+            } else if !choices.isEmpty {
+                Picker(L("Empty fields"), selection: Binding(get: { value }, set: onChoose)) {
+                    ForEach(choices, id: \.self) { Text(Self.label(of: $0)).tag($0) }
                 }
                 .fixedSize()
             }

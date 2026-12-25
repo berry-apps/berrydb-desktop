@@ -20,14 +20,18 @@ struct ImportCSVNewTableColumns: View {
             }
             .font(.caption).foregroundStyle(.secondary)
             ForEach(table.columns.indices, id: \.self) { index in
-                if names.indices.contains(index) { row(index, name: names[index]) }
+                if names.indices.contains(index), table.columns.indices.contains(index) { row(index, name: names[index]) }
             }
         }
         .labelsHidden()
         .padding(.trailing, 6)
     }
 
+    /// A menu can ask for its selection once more after a file with fewer
+    /// columns was read, so it gets values that were taken before.
     private func row(_ index: Int, name: String) -> some View {
+        let kind = table.kind(of: index)
+        let kinds = table.kinds(of: index).map { (kind: $0, type: table.type(of: index, as: $0) ?? "") }
         let column = Binding(
             get: { table.columns.indices.contains(index) ? table.columns[index] : .init(name: "") },
             set: { if table.columns.indices.contains(index) { table.columns[index] = $0 } }
@@ -44,9 +48,9 @@ struct ImportCSVNewTableColumns: View {
                 .font(.system(.callout, design: .monospaced))
                 .frame(minWidth: 90)
                 .disabled(!isIncluded)
-            Picker(L("Type"), selection: Binding(get: { table.kind(of: index) }, set: { column.wrappedValue.chosenKind = $0 })) {
-                ForEach(table.kinds(of: index), id: \.self) { kind in
-                    Text(verbatim: "\(Self.label(of: kind)) (\(table.type(of: index, as: kind) ?? ""))").tag(kind)
+            Picker(L("Type"), selection: Binding(get: { kind }, set: { column.wrappedValue.chosenKind = $0 })) {
+                ForEach(kinds, id: \.kind) { choice in
+                    Text(verbatim: "\(Self.label(of: choice.kind)) (\(choice.type))").tag(choice.kind)
                 }
             }
             .frame(width: 210)
@@ -56,7 +60,9 @@ struct ImportCSVNewTableColumns: View {
             ))
             .disabled(!isIncluded || column.wrappedValue.isKey)
             Toggle(L("Primary key"), isOn: column.isKey).disabled(!isIncluded)
-            ImportCSVEmptyFields(model: model, index: index)
+            ImportCSVEmptyFields(value: model.emptyFieldValue(for: index), choices: model.emptyFieldChoices(for: index)) {
+                model.choose(emptyFields: $0, for: index)
+            }
         }
     }
 

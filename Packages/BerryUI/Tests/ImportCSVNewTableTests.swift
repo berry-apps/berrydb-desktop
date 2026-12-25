@@ -203,7 +203,12 @@ struct ImportCSVNewTableTests {
     /// MySQL saves the table before the rows, and cannot take it back.
     @Test func aTableThatStaysIsSaidToAndCanBeRemoved() async throws {
         let refused = DriverError.queryFailed(message: "refused", code: nil)
-        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.mysql), .fails("INSERT", with: refused)])
+        let connection = RecordedConnection(
+            matching: .contains, replies: [.noTransactionIsOpen(.mysql), .fails("INSERT", with: refused)],
+            tableStats: TableStats(
+                estimatedRowCount: 0, sizeBytes: 0, engine: "InnoDB", engineSupportsTransactions: true, comment: nil
+            )
+        )
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         let session = Session(
             id: UUID(), profileID: UUID(), isProduction: false, config: ConnectionConfig(driver: .mysql, name: "Shop"),

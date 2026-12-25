@@ -311,12 +311,19 @@ struct ImportCSVModelTests {
 
     /// The menus of the columns that are gone ask for their selection once
     /// more.
-    @Test func aFileWithFewerColumnsTakesThePlaceOfAWiderOne() async throws {
+    @Test(arguments: [false, true])
+    func aFileWithFewerColumnsTakesThePlaceOfAWiderOne(isForANewTable: Bool) async throws {
         let names = (1...20).map { "c\($0)" }
         try await open(names.joined(separator: ",") + "\n1\n", into: names.map { column($0) }) { model in
+            let creation: ((TableDesign) -> String)? = isForANewTable ? { $0.name } : nil
             let host = NSHostingView(rootView: ImportCSVSheet(
-                model: model, tables: [], loadTarget: { _ in ImportTarget() }, onImport: {}, onClose: {}
+                model: model, tables: [], loadTarget: { _ in ImportTarget() }, creation: creation,
+                onImport: {}, onClose: {}
             ))
+            if isForANewTable {
+                model.chooseNewTable(schemas: [])
+                await model.newTable?.profiling?.value
+            }
             let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 900, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.contentView = host
@@ -327,6 +334,7 @@ struct ImportCSVModelTests {
             model.open(url)
             host.layoutSubtreeIfNeeded()
             await model.reading?.value
+            await model.newTable?.profiling?.value
             host.layoutSubtreeIfNeeded()
             #expect(model.targets == ["c1", "c2"])
         }

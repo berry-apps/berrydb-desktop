@@ -294,7 +294,8 @@ struct MySQLCSVImportModeTests {
             for mode in [CSVImporter.Mode.replace, .update(key: ["id"])] {
                 await #expect(throws: CSVImporter.ModeNeedsTransactions.self) { try await check.importing(["1 a x"], mode) }
             }
-            #expect(try await check.stored() == ImportModeCheck.before)
+            let stored = try await check.stored()
+            #expect(stored == ImportModeCheck.before)
         }
     }
 }
