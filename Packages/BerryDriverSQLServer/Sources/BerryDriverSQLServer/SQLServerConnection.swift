@@ -271,10 +271,8 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         _ sql: String, in database: String?, readsCount: Bool = false
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         // The thread that runs the statement asks its turn.
-        StatementTurn.stream(stop: { _ in }) { statement, continuation in
-            await self.run(
-                sql: sql, in: database, readsCount: readsCount, statement: statement, continuation: continuation
-            )
+        StatementTurn.stream(stop: { _ in }) {
+            await self.run(sql: sql, in: database, readsCount: readsCount, statement: $0, continuation: $1)
         }
     }
 

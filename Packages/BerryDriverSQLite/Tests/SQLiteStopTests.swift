@@ -1,0 +1,49 @@
+import BerryDriverKit
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryDriverSQLite
+
+@Suite("SQLite stop")
+struct SQLiteStopTests {
+    /// SQLite counts the rows of a table within one of its steps, and asks no
+    /// progress handler meanwhile. Later statements of the connection wait
+    /// for the end of it.
+    @Test(arguments: [false, true])
+    func aStatementOfOneLongStepIsStopped(isReadOnly: Bool) async throws {
+        let path = NSTemporaryDirectory() + "berrydb-stop-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let connection = try SQLiteConnection(path: path, registrar: nil)
+        // A page for each row.
+        try await within {
+            _ = try await rows("""
+                PRAGMA page_size = 512; CREATE TABLE t (b BLOB);
+                WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 20000)
+                INSERT INTO t SELECT zeroblob(450) FROM c
+                """, on: connection)
+        }
+        let sql = "SELECT " + Array(repeating: "(SELECT count(*) FROM t)", count: 60).joined(separator: ", ")
+        @Sendable func read(as turn: StatementTurn) async throws {
+            let events = StatementTurn.$offered.withValue(turn) {
+                isReadOnly ? connection.executeReadOnly(sql, timeout: .seconds(60)) : connection.execute(sql)
+            }
+            for try await _ in events {}
+        }
+        let clock = ContinuousClock()
+        let whole = try await clock.measure { try await within { try await read(as: StatementTurn()) } }
+        // On a busy machine a stop can come when the statement is over.
+        for _ in 1...20 {
+            let turn = StatementTurn()
+            let reading = Task { try await read(as: turn) }
+            try await until { turn.wasSent }
+            try await Task.sleep(for: whole / 10)
+            reading.cancel()
+            let wait = try await clock.measure { try await within { _ = await connection.ping() } }
+            if wait < whole / 4 { return await connection.close() }
+        }
+        Issue.record("the statement ran to its end")
+        await connection.close()
+    }
+}

@@ -27,6 +27,8 @@ public final class StatementRun: Sendable {
 
     private let turn = StatementTurn()
     private let state = Mutex(State())
+    /// The user's open transaction is gone with the statement.
+    let hasUndoneTransaction = Atomic(false)
 
     public init() {}
 
@@ -114,15 +116,14 @@ public final class StatementRun: Sendable {
     /// its driver cannot tell one that was ended from one that was finished.
     /// MySQL keeps the rows a table without transactions had changed by then
     /// (https://dev.mysql.com/doc/refman/8.4/en/kill.html). A procedure or a
-    /// batch can hold several statements, of which the first ones stay.
+    /// batch can hold several statements, of which the first ones stay. A
+    /// query counts as a read also when it calls a function that a user wrote
+    /// and that changes data, since its text does not show that.
     private static func effect(of sql: String, driver: DriverID?) -> Effect {
-        if SQLReadProof.isPortablyReadOnly(sql, driver: driver) {
-            return SQLReadProof.callsUnlistedFunction(sql, driver: driver) ? .undone(.cancelled) : .nothing
-        }
-        guard let driver, [.postgres, .sqlite, .sqlserver].contains(driver) else { return .unknown }
+        if SQLReadProof.isPortablyReadOnly(sql, driver: driver) { return .nothing }
+        guard let driver, [.postgres, .sqlite, .sqlserver].contains(driver), !SQLReadProof.mayActOutside(sql) else { return .unknown }
         // Such as a read of a column that is named like a statement.
-        if let query = SingleQuery(sql, driver: driver), !query.mayLeadOn, !query.words.contains("INTO"),
-           !SQLReadProof.mayActOutside(sql) {
+        if let query = SingleQuery(sql, driver: driver), !query.mayLeadOn, !query.words.contains("INTO") {
             return .undone(.cancelled)
         }
         guard driver != .sqlserver,

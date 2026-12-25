@@ -82,15 +82,18 @@ struct StatementRunTests {
     /// A reader that leaves does not hear what became of a write.
     @MainActor
     @Test(arguments: [
-        ("SELECT 2", true, ExecutedStatement.Status.cancelled), ("UPDATE t SET a = 2", true, .unconfirmed),
-        ("SELECT 2 EXEC p", true, .unconfirmed),
-        ("SELECT 2", false, .notCarriedOut), ("UPDATE t SET a = 2", false, .notCarriedOut),
+        ("SELECT 2", DriverID.sqlserver, true, ExecutedStatement.Status.cancelled),
+        ("SELECT f(a) FROM (SELECT 1 AS a) AS x WHERE (a = 2)", .postgres, true, .cancelled),
+        ("UPDATE t SET a = 2", .sqlserver, true, .unconfirmed), ("SELECT 2 EXEC p", .sqlserver, true, .unconfirmed),
+        ("SELECT 2", .sqlserver, false, .notCarriedOut), ("UPDATE t SET a = 2", .sqlserver, false, .notCarriedOut),
     ])
-    func aReaderThatLeavesKnowsWhatIsCertain(sql: String, isSent: Bool, expected: ExecutedStatement.Status) async throws {
+    func aReaderThatLeavesKnowsWhatIsCertain(
+        sql: String, driver: DriverID, isSent: Bool, expected: ExecutedStatement.Status
+    ) async throws {
         let held = HeldStatement(sql)
         defer { held.release() }
         let connection = RecordedConnection(matching: .contains, hold: held.hold)
-        let ended = try await outcome(of: sql, isSent: isSent, on: connection) { $0.cancel() }
+        let ended = try await outcome(of: sql, driver: driver, isSent: isSent, on: connection) { $0.cancel() }
         #expect(ended.state == .cancelled)
         #expect(ended.statuses == [expected, expected])
         #expect(connection.statements.contains(sql) == isSent)
@@ -110,6 +113,7 @@ struct StatementRunTests {
         ("SELECT my_function()", .postgres, .cancelled), ("SELECT my_function()", .mysql, .cancelled),
         ("SELECT comment FROM t", .postgres, .cancelled), ("SELECT pg_notify('a', 'b')", .postgres, .unconfirmed),
         ("SELECT 1 AS a INTO t", .postgres, .unconfirmed),
+        ("INSERT INTO t SELECT dblink_exec('x', 'DELETE FROM u')", .postgres, .unconfirmed),
     ])
     func theServersAnswerSaysWhatBecameOfIt(
         sql: String, driver: DriverID, expected: ExecutedStatement.Status
@@ -189,6 +193,24 @@ struct StatementRunTests {
         }
         #expect([buffer.cancellation] + recorded.map(\.status) == [.notCarriedOut, .notCarriedOut])
         #expect(!connection.statements.contains("DELETE FROM t"))
+    }
+
+    /// The sender has settled the end before the reader took the last of it.
+    @MainActor
+    @Test func aStatementThatIsOverIsReadToItsEndWhateverIsPressed() async throws {
+        let (buffer, run) = (ResultBuffer(), StatementRun())
+        #expect(run.begin("DELETE FROM t", driver: .postgres))
+        let (stream, sender) = AsyncThrowingStream.makeStream(of: ResultEvent.self, throwing: (any Error).self)
+        buffer.consume(stream, run: run)
+        sender.yield(.complete(QueryStats(rowsAffected: 3, duration: .zero)))
+        sender.finish()
+        #expect(run.succeed() == .success)
+        buffer.stop(within: hangLimit)
+        buffer.stop(within: hangLimit)
+        try await within { await buffer.waitUntilFinished() }
+        #expect(buffer.state == .complete)
+        #expect(buffer.isStopping)
+        #expect(buffer.stats?.rowsAffected == 3)
     }
 
     /// Stopped at any moment before it is sent, it never is.

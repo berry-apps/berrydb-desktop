@@ -46,7 +46,7 @@ struct DataSourceStatusBar: View {
                     Text(missing).lineLimit(1).textSelection(.enabled).help(missing)
                 }
             case .cancelled:
-                Text(L("Cancelled — kept \(buffer.itemCount) received items"))
+                Text(L("Stopped — kept \(buffer.itemCount) received items"))
             case .failed(let message):
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
                 Text(message).lineLimit(1).textSelection(.enabled).help(message)

@@ -368,19 +368,6 @@ package enum SQLReadProof {
         return true
     }
 
-    /// Whether a proven read calls a function that is not known to come with
-    /// the engine. Only on PostgreSQL and MySQL can one a user wrote change
-    /// data. `IN (` and its like count as calls, which costs the caller
-    /// nothing but a short wait.
-    static func callsUnlistedFunction(_ sql: String, driver: DriverID?) -> Bool {
-        guard let driver, driver == .postgres || driver == .mysql, let tokens = sqlTokens(sql) else { return false }
-        let listed = Set(SQLBuiltins.functions(for: driver)).union(["COUNT", "SUM", "AVG", "MIN", "MAX", "IN", "AS"])
-        return zip(tokens, tokens.dropFirst()).contains { name, next in
-            guard next == .punctuation("("), case .word(let word) = name else { return false }
-            return !listed.contains(word)
-        }
-    }
-
     /// Whether `sql` calls a function that acts outside the statement, or is
     /// text of which that is not certain.
     static func mayActOutside(_ sql: String) -> Bool {

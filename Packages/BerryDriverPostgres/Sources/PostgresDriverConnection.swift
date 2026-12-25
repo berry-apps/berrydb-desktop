@@ -375,9 +375,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         }
     }
 
-    private func run(
-        sql: String, statement: StatementTurn, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
-    ) async {
+    private func run(sql: String, statement: StatementTurn, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation) async {
         guard !isClosed else {
             continuation.finish(throwing: DriverError.notConnected)
             return
@@ -1097,10 +1095,8 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
     public nonisolated func executeReadOnly(
         _ sql: String, parameters: [SQLParameter], timeout: Duration
     ) -> AsyncThrowingStream<ResultEvent, Error> {
-        StatementTurn.stream(stop: { self.cancel($0.id) }) { statement, continuation in
-            await self.runReadOnly(
-                sql, parameters: parameters, timeout: timeout, statement: statement, continuation: continuation
-            )
+        StatementTurn.stream(stop: { self.cancel($0.id) }) {
+            await self.runReadOnly(sql, parameters: parameters, timeout: timeout, statement: $0, continuation: $1)
         }
     }
 

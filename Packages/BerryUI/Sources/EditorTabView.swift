@@ -646,7 +646,7 @@ struct EditorTabView: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                             let isFailure = result.failure != nil
-                            Text(messageLine(result))
+                            Text(Self.messageLine(result))
                                 .font(.caption)
                                 .textSelection(.enabled)
                                 .foregroundStyle(isFailure ? .red : .primary)
@@ -729,17 +729,17 @@ struct EditorTabView: View {
         .font(.callout)
     }
 
-    private func messageLine(_ result: EditorResult) -> String {
+    static func messageLine(_ result: EditorResult) -> String {
+        let note = stopText(of: result.buffer)
         switch result.buffer.state {
-        case .running: return result.buffer.isStopping ? stoppingText() : L("Running…")
-        case .cancelled: return cancelledText(of: result.buffer)
+        case .running: return note ?? L("Running…")
+        case .cancelled: return note ?? ""
         case .failed(let message): return result.failure.map { [$0.advice, $0.message].compactMap(\.self).joined(separator: " ") } ?? message
         case .complete:
             let time = result.buffer.stats.map { " · " + BufferStatusBar.format($0.duration) } ?? ""
-            if let affected = result.buffer.stats?.rowsAffected {
-                return L("\(Int(affected)) row(s) affected") + time
-            }
-            return L("\(result.buffer.rowCount) row(s) returned") + time
+            let rows = result.buffer.stats?.rowsAffected.map { L("\(Int($0)) row(s) affected") }
+                ?? L("\(result.buffer.rowCount) row(s) returned")
+            return [note, rows + time].compactMap(\.self).joined(separator: " ")
         }
     }
 

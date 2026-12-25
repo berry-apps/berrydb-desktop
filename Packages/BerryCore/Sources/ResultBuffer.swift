@@ -22,6 +22,7 @@ public final class ResultBuffer {
     /// What is known of the stopped statement while `state` is `.cancelled`.
     public private(set) var cancellation = ExecutedStatement.Status.cancelled
     @ObservationIgnored private var run: StatementRun?
+    public var hasUndoneTransaction: Bool { run?.hasUndoneTransaction.load(ordering: .relaxed) == true }
     /// True once `stop` waits for the server. A statement that is `.complete`
     /// all the same had ended before the stop reached it.
     public private(set) var isStopping = false
@@ -333,6 +334,8 @@ public final class ResultBuffer {
         }
         if state == .running {
             run?.leave()
+            // Carried out before that, with its last rows still to be read.
+            if run?.cancellation() == .success { return }
             markCancelled()
         }
         task?.cancel()

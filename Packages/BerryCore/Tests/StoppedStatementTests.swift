@@ -75,14 +75,16 @@ struct StopTarget: Sendable, CustomStringConvertible {
     /// Runs `sql` as a tab does, and returns once the driver has sent it if
     /// `isSent`.
     @MainActor
-    private func start(_ sql: String, on session: Session, isSent: Bool = true) async throws -> ResultBuffer {
-        let (buffer, run) = (ResultBuffer(), StatementRun())
+    fileprivate func start(
+        _ sql: String, on session: Session, isSent: Bool = true, as run: StatementRun = StatementRun()
+    ) async throws -> ResultBuffer {
+        let buffer = ResultBuffer()
         buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false, run: run), run: run)
         if isSent { try await until { run.wasSent } }
         return buffer
     }
 
-    private func values(of table: String, on session: Session) async throws -> [[BerryValue]] {
+    fileprivate func values(of table: String, on session: Session) async throws -> [[BerryValue]] {
         try await within { try await rows("SELECT v FROM \(table)", on: session.connection) }
     }
 
@@ -94,15 +96,17 @@ struct StopTarget: Sendable, CustomStringConvertible {
     func checkAStopWhileItWaitsLeavesTheOtherStatement(staysToHear: Bool) async throws {
         try await withTable { session, table in
             let ahead = try await start(slowRead, on: session)
-            let waiting = try await start("UPDATE \(table) SET v = 1", on: session, isSent: false)
+            let run = StatementRun()
+            let waiting = try await start("UPDATE \(table) SET v = 1", on: session, isSent: false, as: run)
             if staysToHear { waiting.stop(within: hangLimit) } else { waiting.cancel() }
             try await within { await waiting.waitUntilFinished() }
             #expect(waiting.state == .cancelled)
             try await within { await ahead.waitUntilFinished() }
             #expect(ahead.state == .complete)
-            // Unless the machine took longer to get here than the first
-            // statement takes.
-            if waiting.cancellation == .notCarriedOut {
+            // It is sent when the machine took longer to get here than the
+            // first statement takes.
+            if !run.wasSent {
+                #expect(waiting.cancellation == .notCarriedOut)
                 #expect(try await values(of: table, on: session) == [[.int(0)]])
             }
         }
@@ -168,6 +172,27 @@ struct StoppedStatementSQLiteTests {
 
     @Test func aStopEndsTheRunningStatementAndSaysSo() async throws {
         try await StopTarget.sqlite.checkAStopEndsTheRunningStatementAndSaysSo()
+    }
+
+    /// SQLite undoes the open transaction with a write it is made to end.
+    @MainActor
+    @Test func aStoppedWriteSaysThatItsTransactionIsUndone() async throws {
+        let target = StopTarget.sqlite
+        try await target.withTable { session, table in
+            for sql in ["BEGIN", "UPDATE \(table) SET v = 7"] {
+                let step = try await target.start(sql, on: session)
+                try await within { await step.waitUntilFinished() }
+                #expect(step.state == .complete)
+            }
+            let stopped = try await target.start("UPDATE \(table) SET v = \(target.endless)", on: session)
+            stopped.stop(within: hangLimit)
+            try await within { await stopped.waitUntilFinished() }
+            #expect(stopped.cancellation == .notCarriedOut)
+            // It stays when the stop came before the first step of the write.
+            let isUndone = try await target.values(of: table, on: session) == [[.int(0)]]
+            #expect(stopped.hasUndoneTransaction == isUndone)
+            #expect(SessionStateTracker.shared.state(for: session.id).hasOpenTransaction != isUndone)
+        }
     }
 
     /// SQLite steps two statements of one connection by turns, and an

@@ -42,8 +42,8 @@
 "Unlocking the SSH key…" = "Unlocking the SSH key…";
 "Loading…" = "Loading…";
 "%lld rows" = "%lld rows";
-"Cancelled — kept %lld received rows" = "Cancelled — kept %lld received rows";
-"Cancelled. The statement was not carried out." = "Cancelled. The statement was not carried out.";
+"Stopped." = "Stopped.";
+"Stopped. The statement was not carried out." = "Stopped. The statement was not carried out.";
 "Stopped. Check the data before running it again: the statement may have been carried out." = "Stopped. Check the data before running it again: the statement may have been carried out.";
 "Kept %lld received rows." = "Kept %lld received rows.";
 "The statement was carried out before it could be stopped." = "The statement was carried out before it could be stopped.";
@@ -850,7 +850,7 @@
 "Pick a collection from the sidebar" = "Pick a collection from the sidebar";
 "Collections (%lld)" = "Collections (%lld)";
 "%lld items" = "%lld items";
-"Cancelled — kept %lld received items" = "Cancelled — kept %lld received items";
+"Stopped — kept %lld received items" = "Stopped — kept %lld received items";
 "JSON filter, e.g. { \"active\": true }" = "JSON filter, e.g. { \"active\": true }";
 "Query vector JSON, e.g. [0.1, 0.2] — empty browses all points" = "Query vector JSON, e.g. [0.1, 0.2] — empty browses all points";
 "New Collection…" = "New Collection…";

@@ -42,8 +42,8 @@
 "Unlocking the SSH key…" = "Đang mở khóa SSH…";
 "Loading…" = "Đang tải…";
 "%lld rows" = "%lld dòng";
-"Cancelled — kept %lld received rows" = "Đã hủy — giữ %lld dòng đã nhận";
-"Cancelled. The statement was not carried out." = "Đã hủy. Câu lệnh chưa được thực hiện.";
+"Stopped." = "Đã dừng.";
+"Stopped. The statement was not carried out." = "Đã dừng. Câu lệnh chưa được thực hiện.";
 "Stopped. Check the data before running it again: the statement may have been carried out." = "Đã dừng. Hãy kiểm tra dữ liệu trước khi chạy lại: câu lệnh có thể đã được thực hiện.";
 "Kept %lld received rows." = "Đã giữ %lld dòng nhận được.";
 "The statement was carried out before it could be stopped." = "Câu lệnh đã được thực hiện xong trước khi kịp dừng.";
@@ -850,7 +850,7 @@
 "Pick a collection from the sidebar" = "Chọn một collection từ thanh bên";
 "Collections (%lld)" = "Collections (%lld)";
 "%lld items" = "%lld mục";
-"Cancelled — kept %lld received items" = "Đã huỷ — giữ lại %lld mục đã nhận";
+"Stopped — kept %lld received items" = "Đã dừng — giữ lại %lld mục đã nhận";
 "JSON filter, e.g. { \"active\": true }" = "Bộ lọc JSON, ví dụ { \"active\": true }";
 "Query vector JSON, e.g. [0.1, 0.2] — empty browses all points" = "Vector truy vấn dạng JSON, ví dụ [0.1, 0.2] — để trống sẽ duyệt tất cả point";
 "New Collection…" = "Collection mới…";

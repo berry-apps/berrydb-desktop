@@ -340,6 +340,7 @@ public enum QueryService {
                 func recordServerTransactionState(afterFailure: Bool) async {
                     guard tracksSessionState else { return }
                     let tracker = SessionStateTracker.shared
+                    let undone = tracker.undoneCount(for: sessionID)
                     var serverState = ServerTransactionState.unknown
                     // In a task of its own, since a stopped statement's is
                     // cancelled.
@@ -349,6 +350,7 @@ public enum QueryService {
                         serverState = await session.probedTransactionState()
                     }
                     tracker.recordServerTransactionState(serverState, sessionID: sessionID, afterFailure: afterFailure)
+                    run.hasUndoneTransaction.store(tracker.undoneCount(for: sessionID) != undone, ordering: .relaxed)
                 }
 
                 // A statement copied from history holds the mask instead of

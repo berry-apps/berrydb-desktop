@@ -1597,9 +1597,7 @@ extension MySQLDriverConnection: ReadOnlyExecuting {
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         PacedStream.make(reading: Self.event(from:)) { writer in
             self.start(writer) {
-                await self.runReadOnly(
-                    sql, parameters: parameters, timeout: timeout, statementTurn: $0, writer: writer
-                )
+                await self.runReadOnly(sql, parameters: parameters, timeout: timeout, statementTurn: $0, writer: writer)
             }
         }
     }

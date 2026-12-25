@@ -230,6 +230,57 @@ struct ConnectionWaitTests {
         #expect(other.results.map(\.buffer.state) == [.complete])
     }
 
+    /// Such a statement has no columns, so the tab shows its messages.
+    @Test func theMessagesSayThatAWriteWasCarriedOutBeforeTheStop() async throws {
+        let (buffer, run) = (ResultBuffer(), StatementRun())
+        #expect(run.begin("DELETE FROM t", driver: .postgres))
+        let (stream, sender) = AsyncThrowingStream.makeStream(of: ResultEvent.self, throwing: (any Error).self)
+        buffer.consume(stream, run: run)
+        #expect(run.succeed() == .success)
+        buffer.stop(within: hangLimit)
+        sender.yield(.complete(QueryStats(rowsAffected: 3, duration: .zero)))
+        sender.finish()
+        try await within { await buffer.waitUntilFinished() }
+        let line = EditorTabView.messageLine(EditorResult(
+            sql: "DELETE FROM t", buffer: buffer, origin: .run, sessionID: nil, rowLimit: nil
+        ))
+        #expect(line.hasPrefix(L("The statement was carried out before it could be stopped.") + " " + L("\(3) row(s) affected")))
+    }
+
+    /// Rows a write returned do not count once it is undone.
+    @Test(arguments: [(DriverID.postgres, false), (.mysql, true)])
+    func theRowsKeptAreNamedUnlessTheWriteIsUndone(driver: DriverID, areNamed: Bool) async throws {
+        let (buffer, run) = (ResultBuffer(), StatementRun())
+        #expect(run.begin("DELETE FROM t RETURNING a", driver: driver))
+        let (stream, sender) = AsyncThrowingStream.makeStream(of: ResultEvent.self, throwing: (any Error).self)
+        buffer.consume(stream, run: run)
+        sender.yield(.columns([ColumnMeta(name: "a", declaredType: "")]))
+        sender.yield(.rows([[.int(1)], [.int(2)]]))
+        sender.finish(throwing: DriverError.cancelled)
+        try await within { await buffer.waitUntilFinished() }
+        let line = EditorTabView.messageLine(EditorResult(
+            sql: "DELETE FROM t RETURNING a", buffer: buffer, origin: .run, sessionID: nil, rowLimit: nil
+        ))
+        #expect(line.contains(L("Kept \(2) received rows.")) == areNamed)
+    }
+
+    @Test func theMessagesSayThatTheTransactionIsUndone() async throws {
+        let held = HeldStatement("DELETE")
+        let connection = RecordedConnection(matching: .contains, hold: held.hold)
+        let session = session(on: connection)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let document = EditorDocument(title: "Stopped", text: "BEGIN; DELETE FROM t")
+        document.run(.all, on: session, presenter: GateTestPrompter(.approve))
+        try await until { connection.statements.contains { $0.contains("DELETE") } }
+        await connection.reportServerTransactionState(.none)
+
+        document.stop()
+
+        try await until { await !document.isRunning }
+        let line = EditorTabView.messageLine(try #require(document.results.last))
+        #expect(line.hasSuffix(L("The transaction that was open has ended, so its changes in tables that support transactions were undone.")))
+    }
+
     @Test func aStoppedStatementIsExplainedInBothLanguages() throws {
         func bundle(_ language: String) throws -> Bundle {
             let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))

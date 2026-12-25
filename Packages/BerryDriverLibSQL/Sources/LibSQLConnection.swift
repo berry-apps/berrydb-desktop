@@ -187,9 +187,7 @@ public actor LibSQLConnection: TransactionStateReporting {
 
     // MARK: - Execution
 
-    private func run(
-        sql: String, statement: StatementTurn, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
-    ) async {
+    private func run(sql: String, statement: StatementTurn, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation) async {
         await turn.take()
         defer { turn.give() }
 
