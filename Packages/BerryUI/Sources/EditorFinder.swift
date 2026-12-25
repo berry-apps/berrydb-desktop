@@ -107,7 +107,17 @@ final class EditorFinder {
         let last = max(first, matches.partitioningIndex { $0.location >= oldEnd })
         current = current.flatMap { $0 < first ? $0 : $0 >= last ? $0 - (last - first) : nil }
         matches.removeSubrange(first..<last)
-        for index in first..<matches.count { matches[index].location += delta }
+        // Through a pointer: with 70,000 matches behind the caret, going
+        // through the array cost 10 ms for each key in a build for debugging.
+        matches.withUnsafeMutableBufferPointer { all in
+            guard var match = all.baseAddress else { return }
+            let end = match + all.count
+            match += first
+            while match < end {
+                match.pointee.location += delta
+                match += 1
+            }
+        }
         scope = scope.map(moved)
         selection = selection.map(moved)
         (next, replaced) = (nil, nil)

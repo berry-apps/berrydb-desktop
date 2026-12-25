@@ -193,7 +193,8 @@ struct EditorLineNumberSpeedTests {
         let again = try await search {}
         finder.bar.replaceField.stringValue = "id_số"
         let replaced = try await search { finder.replaceAll() }
-        #expect(finder.bar.status.stringValue == "140000 replaced")
+        // The number is written as the language of the machine writes it.
+        #expect(finder.bar.status.stringValue == L("\(140_000) replaced"))
         let without = summary(typed[0]), with = summary(typed[1])
         print("BENCH find in \(script.utf8.count) bytes, ms: typing \(without), with 140,000 matches \(with)")
         print("BENCH find, main thread blocked and time in all, ms: first \(found), after typing \(again), replace all \(replaced)")
