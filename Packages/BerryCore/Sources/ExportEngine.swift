@@ -19,8 +19,9 @@ public enum ExportFormat: Sendable {
         table: TableRef, dialect: any SQLDialect, batchSize: Int = 100, ddlHeader: String? = nil,
         rules: TableInsertRules = TableInsertRules()
     )
-    /// An Excel workbook with one sheet (`WorkbookRowEncoder`).
-    case xlsx
+    /// An Excel workbook with one sheet (`WorkbookRowEncoder`), named after
+    /// what was exported.
+    case xlsx(sheetName: String)
 }
 
 /// What an export wrote.
@@ -222,8 +223,8 @@ public enum ExportEngine {
                 table: table, dialect: dialect,
                 batchSize: max(1, batchSize), ddlHeader: ddlHeader, rules: rules
             )
-        case .xlsx:
-            WorkbookRowEncoder()
+        case .xlsx(let sheetName):
+            WorkbookRowEncoder(sheetName: sheetName)
         }
     }
 }

@@ -216,7 +216,7 @@ struct ResultChartPictures {
         defer { try? FileManager.default.removeItem(at: file) }
 
         let run = ExportRun()
-        run.start(source.rows(everyRow: false), to: ExportDestination(url: file, format: .xlsx))
+        run.start(source.rows(everyRow: false), to: ExportDestination(url: file, format: .xlsx(sheetName: "orders")))
         await run.waitUntilFinished()
         try await ViewSnapshot.write(
             "export-workbook-finished", size: CGSize(width: 400, height: 220), looks: ViewSnapshot.Look.allCases,

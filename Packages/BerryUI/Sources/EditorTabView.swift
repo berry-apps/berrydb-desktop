@@ -450,7 +450,7 @@ struct EditorTabView: View {
                 .buttonStyle(.iconAction).help(L("Export…"))
                 .disabled(result.buffer.rowCount == 0)
                 .sheet(isPresented: $showExport) {
-                    ExportSheet(source: result.exportSource(session: session))
+                    ExportSheet(source: result.exportSource(session: session, sheetName: document.title))
                 }
                 Button { showVisualize = true } label: {
                     Image(systemName: "chart.bar")

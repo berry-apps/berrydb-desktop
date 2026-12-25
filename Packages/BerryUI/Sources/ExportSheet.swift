@@ -146,7 +146,7 @@ extension ExportSheet where Options == EmptyView {
     init(source: ExportSource, run: ExportRun = ExportRun()) {
         self.init(
             title: L("Export Rows"), systemImage: "square.and.arrow.up", source: source, run: run,
-            chooseDestination: { ExportPanel.chooseDestination() }, options: { EmptyView() }
+            chooseDestination: { ExportPanel.chooseDestination(sheetName: source.sheetName) }, options: { EmptyView() }
         )
     }
 }

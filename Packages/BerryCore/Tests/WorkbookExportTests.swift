@@ -122,11 +122,13 @@ struct WorkbookExportTests {
     private func columns(_ names: [String]) -> [ColumnMeta] { names.map { ColumnMeta(name: $0, declaredType: "") } }
 
     private func exported(
-        _ names: [String], _ rows: [[BerryValue]]
+        _ names: [String], _ rows: [[BerryValue]], sheetName: String = "orders"
     ) async throws -> (workbook: WorkbookFile, outcome: ExportOutcome) {
         let url = temporaryFile()
         defer { try? FileManager.default.removeItem(at: url) }
-        let outcome = try await ExportEngine.outcome(ofExporting: columns(names), rows: rows, to: url, format: .xlsx)
+        let outcome = try await ExportEngine.outcome(
+            ofExporting: columns(names), rows: rows, to: url, format: .xlsx(sheetName: sheetName)
+        )
         return (try WorkbookFile(url), outcome)
     }
 
@@ -146,8 +148,8 @@ struct WorkbookExportTests {
         )
 
         #expect(outcome == ExportOutcome(rowCount: 1, columnsWrittenAsText: []))
-        #expect(workbook.cells["A1"] == .init(type: "inlineStr", value: "id"))
-        #expect(workbook.cells["K1"] == .init(type: "inlineStr", value: "raw"))
+        #expect(workbook.cells["A1"] == .init(type: "inlineStr", style: "4", value: "id"))
+        #expect(workbook.cells["K1"] == .init(type: "inlineStr", style: "3", value: "raw"))
         #expect(workbook.cells["A2"] == .init(value: "-42"))
         #expect(workbook.cells["B2"] == .init(value: "12.50"))
         #expect(workbook.cells["C2"] == .init(value: "0.25"))
@@ -168,8 +170,6 @@ struct WorkbookExportTests {
         let pane = try #require(workbook.sheet.elements(forName: "sheetViews").first?.elements(forName: "sheetView").first?.elements(forName: "pane").first)
         #expect(pane.attribute(forName: "ySplit")?.stringValue == "1")
         #expect(pane.attribute(forName: "state")?.stringValue == "frozen")
-        // A reader stops at an element it does not expect in this place.
-        #expect(workbook.sheet.children?.compactMap(\.name) == ["sheetViews", "sheetFormatPr", "sheetData"])
         let styles = try workbook.text("xl/styles.xml")
         #expect(styles.contains(#"formatCode="yyyy-mm-dd""#))
         #expect(styles.contains(#"formatCode="yyyy-mm-dd hh:mm:ss""#))
@@ -183,7 +183,7 @@ struct WorkbookExportTests {
     func textThatReadsAsAFormulaStaysText(text: String) async throws {
         let (workbook, _) = try await exported([text], [[.text(text)]])
 
-        #expect(workbook.cells["A1"] == .init(type: "inlineStr", value: text))
+        #expect(workbook.cells["A1"] == .init(type: "inlineStr", style: "3", value: text))
         #expect(workbook.cells["A2"] == .init(type: "inlineStr", value: text))
         #expect(try !workbook.text("xl/worksheets/sheet1.xml").contains("<f"))
     }
@@ -254,13 +254,13 @@ struct WorkbookExportTests {
         let url = temporaryFile()
         defer { try? FileManager.default.removeItem(at: url) }
         let longest = String(repeating: "é", count: 32_767)
-        try await ExportEngine.export(columns: columns(["note"]), rows: [[.text(longest)]], to: url, format: .xlsx)
+        try await ExportEngine.export(columns: columns(["note"]), rows: [[.text(longest)]], to: url, format: .xlsx(sheetName: "orders"))
         #expect(try WorkbookFile(url).cells["A2"]?.value == longest)
 
         await #expect(throws: WorkbookExportError.cellTooLong(column: "note", row: 2, length: 32_768)) {
             try await ExportEngine.export(
                 columns: columns(["id", "note"]), rows: [[.int(1), .text("short")], [.int(2), .text(longest + "é")]], to: url,
-                format: .xlsx
+                format: .xlsx(sheetName: "orders")
             )
         }
         #expect(!FileManager.default.fileExists(atPath: url.path))
@@ -272,17 +272,17 @@ struct WorkbookExportTests {
         try Data("kept".utf8).write(to: url)
 
         await #expect(throws: WorkbookExportError.tooManyColumns(16_385)) {
-            try await ExportEngine.export(columns: columns((0 ... 16_384).map { "c\($0)" }), rows: [], to: url, format: .xlsx)
+            try await ExportEngine.export(columns: columns((0 ... 16_384).map { "c\($0)" }), rows: [], to: url, format: .xlsx(sheetName: "orders"))
         }
         await #expect(throws: WorkbookExportError.tooManyRows) {
             try await ExportEngine.export(
-                columns: columns(["id"]), rows: Array(repeating: [.int(1)], count: 1_048_576), to: url, format: .xlsx
+                columns: columns(["id"]), rows: Array(repeating: [.int(1)], count: 1_048_576), to: url, format: .xlsx(sheetName: "orders")
             )
         }
         #expect(try Data(contentsOf: url) == Data("kept".utf8))
 
         // The widest sheet has a last column named XFD.
-        try await ExportEngine.export(columns: columns((1 ... 16_384).map { "c\($0)" }), rows: [], to: url, format: .xlsx)
+        try await ExportEngine.export(columns: columns((1 ... 16_384).map { "c\($0)" }), rows: [], to: url, format: .xlsx(sheetName: "orders"))
         #expect(try WorkbookFile(url).cells["XFD1"]?.value == "c16384")
     }
 
@@ -291,7 +291,150 @@ struct WorkbookExportTests {
 
         #expect(outcome.rowCount == 0)
         #expect(workbook.cells.isEmpty)
-        #expect(workbook.sheet.elements(forName: "sheetData").count == 1)
+        #expect(workbook.sheet.children?.compactMap(\.name) == ["sheetFormatPr", "sheetData", "pageMargins", "pageSetup"])
+        #expect(try !workbook.text("xl/workbook.xml").contains("definedName"))
+    }
+
+    // MARK: The look of the sheet
+
+    private func attributes(_ element: XMLElement?) -> [String: String] {
+        var result: [String: String] = [:]
+        for attribute in element?.attributes ?? [] {
+            if let name = attribute.name { result[name] = attribute.stringValue ?? "" }
+        }
+        return result
+    }
+
+    private func part(_ name: String, of workbook: WorkbookFile) throws -> XMLElement {
+        let data = try #require(workbook.parts[name])
+        return try #require(try XMLDocument(data: data).rootElement())
+    }
+
+    @Test func columnsAreAsWideAsWhatTheyHold() async throws {
+        let seen = Date(timeIntervalSince1970: 1_704_105_000)
+        let (workbook, _) = try await exported(
+            ["id", "born", "seen", "note", "a_rather_long_column_name", "empty"],
+            [
+                [.int(1), day(2024, 1, 1), .timestamp(seen, hasTimezone: false), .text(String(repeating: "x", count: 30)), .int(2), .null],
+                [.int(-2), day(2024, 1, 2), .timestamp(seen, hasTimezone: false), .text(String(repeating: "x", count: 300)), .int(3), .null],
+            ]
+        )
+
+        let columns = try #require(workbook.sheet.elements(forName: "cols").first).elements(forName: "col").map(attributes)
+        #expect(columns.map { $0["min"] } == ["1", "2", "3", "4", "5", "6"])
+        #expect(columns.map { $0["max"] } == ["1", "2", "3", "4", "5", "6"])
+        #expect(columns.allSatisfy { $0["customWidth"] == "1" })
+        // A name with room for the button of the filter, a day, a time, the
+        // limit, a long name, the least.
+        #expect(columns.map { Double($0["width"] ?? "") } == [8, 11, 20, 50, 28, 8])
+    }
+
+    @Test func onlyTheFirstRowsSetTheWidthsAndEveryRowIsWritten() async throws {
+        var rows: [[BerryValue]] = (1 ... 300).map { [.int(Int64($0)), .text("ab")] }
+        rows[199][1] = .text(String(repeating: "x", count: 20))
+        rows[200][1] = .text(String(repeating: "x", count: 40))
+        let (workbook, outcome) = try await exported(["id", "note"], rows)
+
+        #expect(outcome.rowCount == 300)
+        let columns = try #require(workbook.sheet.elements(forName: "cols").first).elements(forName: "col").map(attributes)
+        #expect(columns.map { Double($0["width"] ?? "") } == [8, 22])
+        let written = try #require(workbook.sheet.elements(forName: "sheetData").first).elements(forName: "row")
+        #expect(written.map { $0.attribute(forName: "r")?.stringValue } == (1 ... 301).map { String($0) })
+        #expect(workbook.cells["A1"]?.value == "id")
+        #expect(workbook.cells["A201"]?.value == "200")
+        #expect(workbook.cells["B202"]?.value == String(repeating: "x", count: 40))
+        #expect(workbook.cells["A301"]?.value == "300")
+    }
+
+    @Test func theHeaderIsBoldOnAQuietFillAndAlignedLikeItsColumn() async throws {
+        let (workbook, _) = try await exported(
+            ["id", "name", "born", "empty", "ok"], [[.int(1), .text("a"), day(2024, 1, 1), .null, .bool(true)], [.null, .text("b"), .null, .null, .null]]
+        )
+
+        #expect(["A1", "B1", "C1", "D1", "E1"].map { workbook.cells[$0]?.style } == ["4", "3", "4", "3", "3"])
+        let styles = try part("xl/styles.xml", of: workbook)
+        let formats = try #require(styles.elements(forName: "cellXfs").first).elements(forName: "xf")
+        #expect(formats.count == 5)
+        for (index, side) in [(3, "left"), (4, "right")] {
+            let format = attributes(formats[index])
+            #expect(format["fontId"] == "1")
+            #expect(format["fillId"] == "2")
+            #expect(format["borderId"] == "1")
+            #expect(format["applyFont"] == "1" && format["applyFill"] == "1" && format["applyBorder"] == "1" && format["applyAlignment"] == "1")
+            #expect(attributes(formats[index].elements(forName: "alignment").first) == ["horizontal": side])
+        }
+        let font = try #require(styles.elements(forName: "fonts").first).elements(forName: "font")[1]
+        #expect(font.elements(forName: "b").count == 1)
+        // The fill is light whatever the appearance, so the letters are
+        // given their colour with it.
+        #expect(font.elements(forName: "color").first?.attribute(forName: "rgb")?.stringValue == "FF000000")
+        let fills = try #require(styles.elements(forName: "fills").first).elements(forName: "fill")
+        let fill = try #require(fills[2].elements(forName: "patternFill").first)
+        #expect(fill.attribute(forName: "patternType")?.stringValue == "solid")
+        #expect(fill.elements(forName: "fgColor").first?.attribute(forName: "rgb")?.stringValue == "FFEDEDED")
+        let border = try #require(styles.elements(forName: "borders").first).elements(forName: "border")[1]
+        #expect(border.elements(forName: "bottom").first?.attribute(forName: "style")?.stringValue == "thin")
+    }
+
+    @Test func theSheetHasAFilterOverWhatWasWrittenAndPrintsWithItsHeader() async throws {
+        let (workbook, _) = try await exported(["id", "note"], (1 ... 3).map { [.int($0), .text("one\ntwo")] }, sheetName: "it's")
+
+        // A reader stops at an element it does not expect in this place.
+        #expect(workbook.sheet.children?.compactMap(\.name)
+            == ["sheetViews", "sheetFormatPr", "cols", "sheetData", "autoFilter", "pageMargins", "pageSetup"])
+        #expect(workbook.sheet.elements(forName: "autoFilter").first?.attribute(forName: "ref")?.stringValue == "A1:B4")
+        #expect(workbook.sheet.elements(forName: "pageSetup").first?.attribute(forName: "orientation")?.stringValue == "landscape")
+        let book = try part("xl/workbook.xml", of: workbook)
+        #expect(book.children?.compactMap(\.name) == ["bookViews", "sheets", "definedNames"])
+        #expect(book.elements(forName: "sheets").first?.elements(forName: "sheet").first?.attribute(forName: "name")?.stringValue == "it's")
+        let names = try #require(book.elements(forName: "definedNames").first).elements(forName: "definedName")
+        #expect(names.map(attributes) == [
+            ["name": "_xlnm._FilterDatabase", "localSheetId": "0", "hidden": "1"], ["name": "_xlnm.Print_Titles", "localSheetId": "0"],
+        ])
+        #expect(names.map(\.stringValue) == ["'it''s'!$A$1:$B$4", "'it''s'!$1:$1"])
+        // Rows stay even: text with a line break is not wrapped and no row
+        // has a height of its own.
+        #expect(workbook.cells["B2"]?.value == "one\ntwo")
+        #expect(try !workbook.text("xl/styles.xml").contains("wrapText"))
+        let written = try #require(workbook.sheet.elements(forName: "sheetData").first).elements(forName: "row")
+        #expect(written.allSatisfy { $0.attribute(forName: "ht") == nil })
+    }
+
+    @Test func aResultWithoutRowsAndOneOfOneColumnHaveTheirFilter() async throws {
+        let (empty, _) = try await exported(["id", "a_longer_name"], [])
+        #expect(empty.sheet.elements(forName: "autoFilter").first?.attribute(forName: "ref")?.stringValue == "A1:B1")
+        let columns = try #require(empty.sheet.elements(forName: "cols").first).elements(forName: "col").map(attributes)
+        #expect(columns.map { Double($0["width"] ?? "") } == [8, 16])
+        #expect(["A1", "B1"].map { empty.cells[$0]?.style } == ["3", "3"])
+
+        let (single, _) = try await exported(["id"], [[.int(1)]])
+        #expect(single.sheet.elements(forName: "autoFilter").first?.attribute(forName: "ref")?.stringValue == "A1:A2")
+        let book = try part("xl/workbook.xml", of: single)
+        let names = try #require(book.elements(forName: "definedNames").first)
+        #expect(names.elements(forName: "definedName").first?.stringValue == "'orders'!$A$1:$A$2")
+    }
+
+    @Test(arguments: [
+        ("orders", "orders"),
+        ("a/b\\c?d*e[f]g:h", "a_b_c_d_e_f_g_h"),
+        ("'quoted'", "quoted"),
+        ("it's", "it's"),
+        ("", "Sheet1"),
+        (" \n ", "Sheet1"),
+        ("'", "Sheet1"),
+        ("History", "History_"),
+        ("history", "history_"),
+        ("R&D \"x\" <1>", "R&D \"x\" <1>"),
+        ("tab\tand\u{1}control", "tab and control"),
+        (String(repeating: "é", count: 40), String(repeating: "é", count: 31)),
+        (String(repeating: "🫐", count: 20), String(repeating: "🫐", count: 15)),
+        (String(repeating: "x", count: 30) + "'y", String(repeating: "x", count: 30)),
+    ])
+    func theSheetIsNamedWithinTheRulesOfExcel(given: String, expected: String) async throws {
+        #expect(WorkbookRowEncoder.sheetName(given) == expected)
+        let (workbook, _) = try await exported(["id"], [[.int(1)]], sheetName: given)
+        let book = try part("xl/workbook.xml", of: workbook)
+        #expect(book.elements(forName: "sheets").first?.elements(forName: "sheet").first?.attribute(forName: "name")?.stringValue == expected)
     }
 
     @Test func aLaterResultSetReplacesTheEarlierOne() async throws {
@@ -305,7 +448,7 @@ struct WorkbookExportTests {
             continuation.finish()
         }
 
-        #expect(try await ExportEngine.export(stream: stream, to: url, format: .xlsx) == 1)
+        #expect(try await ExportEngine.export(stream: stream, to: url, format: .xlsx(sheetName: "orders")) == 1)
         let workbook = try WorkbookFile(url)
         #expect(workbook.cells.keys.sorted() == ["A1", "A2", "B1", "B2"])
         #expect(workbook.cells["A1"]?.value == "second")
@@ -319,7 +462,7 @@ struct WorkbookExportTests {
         continuation.yield(.columns(columns(["id"])))
         continuation.yield(.rows([[.int(1)]]))
 
-        let export = Task { try await ExportEngine.export(stream: stream, to: url, format: .xlsx) }
+        let export = Task { try await ExportEngine.export(stream: stream, to: url, format: .xlsx(sheetName: "orders")) }
         while !FileManager.default.fileExists(atPath: url.path) { try await Task.sleep(nanoseconds: 1_000_000) }
         export.cancel()
 
@@ -353,7 +496,7 @@ struct WorkbookExportTests {
         let peak = OSAllocatedUnfairLock(initialState: start)
 
         await #expect(throws: WorkbookExportError.tooManyRows) {
-            try await ExportEngine.export(stream: stream, to: url, format: .xlsx) { rowCount in
+            try await ExportEngine.export(stream: stream, to: url, format: .xlsx(sheetName: "orders")) { rowCount in
                 let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
                 sizes.withLock { $0[rowCount] = size }
                 peak.withLock { $0 = max($0, WorkbookMemory.footprint()) }
@@ -387,7 +530,22 @@ struct WorkbookExportTests {
         rows += (7 ... 3000).map { [.int(Int64($0)), .text("row \($0)"), .double(Double($0) / 8), .bool($0.isMultiple(of: 2)), .null, .null, .null] }
         try await ExportEngine.export(
             columns: columns(["id", "note", "amount", "ok", "day", "seen", "big"]), rows: rows,
-            to: folder.appendingPathComponent("sample.xlsx"), format: .xlsx
+            to: folder.appendingPathComponent("sample.xlsx"), format: .xlsx(sheetName: "orders")
+        )
+        let orders: [[BerryValue]] = (1 ... 400).map { number in
+            [
+                .int(Int64(number)), .text(number.isMultiple(of: 7) ? "Nguyễn Thị Minh Khai" : "Trần Văn An"),
+                day(2024, 1 + number % 12, 1 + number % 28),
+                .timestamp(Date(timeIntervalSince1970: 1_704_105_000 + Double(number) * 3_671), hasTimezone: true),
+                .decimal(number.isMultiple(of: 5) ? "-1250000.50" : "\(number * 1_000).25"), .bool(number.isMultiple(of: 3)),
+                number.isMultiple(of: 9)
+                    ? .text("Giao hàng trong giờ hành chính.\nGọi trước khi giao; nếu không ai nhận máy thì để lại ở quầy lễ tân của toà nhà.")
+                    : .null,
+            ]
+        }
+        try await ExportEngine.export(
+            columns: columns(["Mã đơn", "Khách hàng", "Ngày đặt", "Thời điểm thanh toán", "Số tiền", "Đã giao", "Ghi chú"]), rows: orders,
+            to: folder.appendingPathComponent("sample-2.xlsx"), format: .xlsx(sheetName: "Đơn hàng")
         )
     }
 }

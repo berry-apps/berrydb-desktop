@@ -291,7 +291,7 @@ struct TableExportTests {
         let run = ExportRun()
 
         for rows in [state.exportSource(session: fixture.session).rows(everyRow: false), .every(ExportQuery(sql: "SELECT * FROM \"people\"", session: fixture.session))] {
-            run.start(rows, to: ExportDestination(url: fixture.file, format: .xlsx))
+            run.start(rows, to: ExportDestination(url: fixture.file, format: .xlsx(sheetName: "orders")))
             await run.waitUntilFinished()
 
             #expect(run.state == .finished(rowCount: 1))
@@ -309,7 +309,7 @@ struct TableExportTests {
         state.reload(session: fixture.session)
         await state.buffer.waitUntilFinished()
 
-        let outcome = await fixture.export(state.exportSource(session: fixture.session), format: .xlsx)
+        let outcome = await fixture.export(state.exportSource(session: fixture.session), format: .xlsx(sheetName: "orders"))
 
         #expect(outcome == .failed(WorkbookExportError.cellTooLong(column: "bio", row: 2, length: 40_000).message))
         #expect(!fixture.fileExists)

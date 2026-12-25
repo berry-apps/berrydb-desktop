@@ -46,6 +46,9 @@ struct ExportSource {
     /// Whether the export sheet starts on every row rather than on the
     /// loaded ones.
     let offersEveryRowFirst: Bool
+    /// The name of the table or of the query tab, for a format that names
+    /// what it holds.
+    var sheetName = ""
 
     func rows(everyRow: Bool) -> ExportRows {
         if everyRow, let query { return .every(query) }
@@ -69,7 +72,7 @@ extension TableTabState {
             return ExportSource(
                 kind: .table(isFiltered: isFiltered), buffer: buffer, query: nil,
                 loadedRowsOnlyReason: L("This tab has no open connection, so only the rows shown can be exported."),
-                offersEveryRowFirst: false
+                offersEveryRowFirst: false, sheetName: object.ref.name
             )
         }
         let sql = session.dialect.select(
@@ -84,7 +87,7 @@ extension TableTabState {
             loadedRowsOnlyReason: onlyReads
                 ? nil
                 : L("The filter may do more than read, so it is not run again. Only the rows shown can be exported."),
-            offersEveryRowFirst: onlyReads
+            offersEveryRowFirst: onlyReads, sheetName: object.ref.name
         )
     }
 }
@@ -95,7 +98,7 @@ extension EditorResult {
     /// one it ran on. The classifier behind write prompts is not enough
     /// here: off production it lets text it cannot read for certain run
     /// without asking, and an export must never repeat a write.
-    func exportSource(session: Session?) -> ExportSource {
+    func exportSource(session: Session?, sheetName: String = "") -> ExportSource {
         let reason: String?
         if origin == .plan {
             // Where the server is switched to showing plans, the text is the
@@ -113,7 +116,7 @@ extension EditorResult {
         } : nil
         return ExportSource(
             kind: .statement, buffer: buffer, query: query, loadedRowsOnlyReason: reason,
-            offersEveryRowFirst: query != nil && mayHaveMoreRows
+            offersEveryRowFirst: query != nil && mayHaveMoreRows, sheetName: sheetName
         )
     }
 }

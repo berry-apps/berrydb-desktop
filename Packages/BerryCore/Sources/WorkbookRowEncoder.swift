@@ -20,6 +20,10 @@ public enum WorkbookExportError: Error, Equatable, Sendable {
 /// a zip archive of XML parts with one sheet, whose first row holds the
 /// column names and stays in view.
 ///
+/// - The sheet opens readable and prints with its header: columns as wide
+///   as what the first rows hold, the names in bold over a filter, the page
+///   on its side. The values are left as they are: no separators, no
+///   rounding, no wrapping, and no bands, which a sort would break.
 /// - A number is a number, a boolean a boolean, a day or a time a number
 ///   with a date format, NULL no cell at all. A number of more than 15
 ///   significant digits, which a sheet rounds, and a day a sheet cannot
@@ -43,8 +47,23 @@ struct WorkbookRowEncoder: RowEncoder {
     private enum Style: String {
         case day = "1"
         case time = "2"
+        case nameOfText = "3"
+        case nameOfNumbers = "4"
     }
 
+    /// The widths of the columns stand before the rows in the part, and the
+    /// rows are written as they arrive, so this many are held back and
+    /// measured first.
+    static let rowsMeasured = 200
+
+    private let sheetName: String
+    /// Whether the part of the sheet is begun. Until then `pending` holds
+    /// every row.
+    private var isBegun = false
+    /// The characters the widest measured cell of each column needs.
+    private var widths: [Int] = []
+    private var holdsNumbers: [Bool] = []
+    private var holdsText: [Bool] = []
     private var archive = ZipWriter()
     private var names: [String] = []
     /// Column letters, `A` to `XFD`.
@@ -61,6 +80,25 @@ struct WorkbookRowEncoder: RowEncoder {
 
     var columnsWrittenAsText: [String] { zip(names, isWrittenAsText).filter(\.1).map(\.0) }
 
+    init(sheetName: String) { self.sheetName = Self.sheetName(sheetName) }
+
+    /// A name Excel takes for a sheet
+    /// (https://support.microsoft.com/en-us/office/rename-a-worksheet-3f1f7148-ee83-404d-8ef0-9ff99fbad1f9):
+    /// at most 31 UTF-16 units, none of `: \ / ? * [ ]`, no apostrophe at
+    /// either end, not empty and not "History", which Excel keeps to itself.
+    static func sheetName(_ name: String) -> String {
+        var cleaned = String(name.map { character -> Character in
+            if ":\\/?*[]".contains(character) { return "_" }
+            return character.unicodeScalars.contains { $0.properties.generalCategory == .control } ? " " : character
+        })
+        let ends = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "'"))
+        cleaned = cleaned.trimmingCharacters(in: ends)
+        while cleaned.utf16.count > 31 { cleaned.removeLast() }
+        cleaned = cleaned.trimmingCharacters(in: ends)
+        if cleaned.isEmpty { return "Sheet1" }
+        return cleaned.lowercased() == "history" ? cleaned + "_" : cleaned
+    }
+
     static func checkFits(columnCount: Int, rowCount: Int) throws {
         guard columnCount <= maxColumns else { throw WorkbookExportError.tooManyColumns(columnCount) }
         guard rowCount <= maxRows else { throw WorkbookExportError.tooManyRows }
@@ -69,31 +107,56 @@ struct WorkbookRowEncoder: RowEncoder {
     mutating func begin(columns: [ColumnMeta]) throws -> Data? {
         try Self.checkFits(columnCount: columns.count, rowCount: 0)
         names = columns.map(\.name)
+        for name in names where name.utf16.count > Self.maxCellLength {
+            throw WorkbookExportError.cellTooLong(column: name, row: 0, length: name.utf16.count)
+        }
         isWrittenAsText = Array(repeating: false, count: names.count)
+        // A name leaves room for the button of the filter beside it.
+        widths = names.map { $0.count + 3 }
+        holdsNumbers = isWrittenAsText
+        holdsText = isWrittenAsText
         var output = Data()
         try Self.wrap {
             for (name, text) in Self.fixedParts {
                 try archive.begin(name, into: &output)
                 try archive.write(Array((Self.declaration + text).utf8), into: &output)
             }
-            try archive.begin("xl/worksheets/sheet1.xml", into: &output)
-            var sheet = Array("\(Self.declaration)<worksheet xmlns=\"\(Self.mainNamespace)\">".utf8)
-            if !names.isEmpty {
-                sheet += #"<sheetViews><sheetView workbookViewId="0">"#.utf8
-                sheet += #"<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>"#.utf8
-            }
-            sheet += #"<sheetFormatPr defaultRowHeight="15"/><sheetData>"#.utf8
-            if !names.isEmpty {
-                rowDigits = [UInt8(ascii: "1")]
-                sheet += #"<row r="1">"#.utf8
-                for (index, name) in names.enumerated() {
-                    try appendText(name, column: index, to: &sheet)
-                }
-                sheet += "</row>".utf8
-            }
-            try archive.write(sheet, into: &output)
         }
         return output
+    }
+
+    /// Begins the part of the sheet with what stands before its rows, in the
+    /// order of the schema (`CT_Worksheet`, ECMA-376 part 1, 18.3.1.99): a
+    /// reader stops at an element out of its place.
+    private mutating func beginSheet(into output: inout Data) throws {
+        isBegun = true
+        try archive.begin("xl/worksheets/sheet1.xml", into: &output)
+        var sheet = Array("\(Self.declaration)<worksheet xmlns=\"\(Self.mainNamespace)\">".utf8)
+        if !names.isEmpty {
+            sheet += #"<sheetViews><sheetView workbookViewId="0">"#.utf8
+            sheet += #"<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>"#.utf8
+        }
+        sheet += #"<sheetFormatPr defaultRowHeight="15"/>"#.utf8
+        if !names.isEmpty {
+            sheet += "<cols>".utf8
+            for (index, width) in widths.enumerated() {
+                sheet += Array(#"<col min="\#(index + 1)" max="\#(index + 1)" width="\#(min(max(width, 8), 50))" customWidth="1"/>"#.utf8)
+            }
+            sheet += "</cols>".utf8
+        }
+        sheet += "<sheetData>".utf8
+        if !names.isEmpty {
+            rowDigits = [UInt8(ascii: "1")]
+            sheet += #"<row r="1">"#.utf8
+            for (index, name) in names.enumerated() {
+                // A name stands on the side of its column: numbers and dates
+                // are drawn at the right.
+                let style = holdsNumbers[index] && !holdsText[index] ? Style.nameOfNumbers : .nameOfText
+                try appendText(name, style: style, column: index, to: &sheet)
+            }
+            sheet += "</row>".utf8
+        }
+        try archive.write(sheet, into: &output)
     }
 
     mutating func encode(row: [BerryValue]) throws -> Data {
@@ -112,7 +175,8 @@ struct WorkbookRowEncoder: RowEncoder {
         }
         xml += "</row>".utf8
         var output = Data()
-        if xml.count >= Self.pendingLimit {
+        if !isBegun, rowCount == Self.rowsMeasured { try Self.wrap { try beginSheet(into: &output) } }
+        if isBegun, xml.count >= Self.pendingLimit {
             try Self.wrap { try archive.write(xml, into: &output) }
             xml.removeAll(keepingCapacity: true)
         }
@@ -123,11 +187,42 @@ struct WorkbookRowEncoder: RowEncoder {
     mutating func end() throws -> Data? {
         var output = Data()
         try Self.wrap {
-            try archive.write(pending + Array("</sheetData></worksheet>".utf8), into: &output)
+            if !isBegun { try beginSheet(into: &output) }
+            var rest = pending
+            rest += "</sheetData>".utf8
+            if !names.isEmpty { rest += Array(#"<autoFilter ref="A1:\#(lastColumn)\#(rowCount + 1)"/>"#.utf8) }
+            rest += #"<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>"#.utf8
+            rest += #"<pageSetup orientation="landscape"/></worksheet>"#.utf8
+            try archive.write(rest, into: &output)
+            try archive.begin("xl/workbook.xml", into: &output)
+            try archive.write(Array((Self.declaration + workbook).utf8), into: &output)
             try archive.finish(into: &output)
         }
         pending = []
         return output
+    }
+
+    private var lastColumn: String { String(decoding: Self.letters(ofColumn: max(0, names.count - 1)), as: UTF8.self) }
+
+    /// The workbook part, written last: it names the range of the filter,
+    /// which ends with the last row. Excel keeps that range under a hidden
+    /// name beside the `autoFilter` of the sheet, and the row to repeat on
+    /// each printed page under another (ECMA-376 part 1, 18.2.5).
+    private var workbook: String {
+        func escaped(_ text: String) -> String {
+            var bytes: [UInt8] = []
+            Self.appendEscaped(text, to: &bytes)
+            return String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: "\"", with: "&quot;")
+        }
+        var text = #"<workbook xmlns="\#(Self.mainNamespace)" xmlns:r="\#(Self.relationshipNamespace)"><bookViews><workbookView/></bookViews>"#
+        text += #"<sheets><sheet name="\#(escaped(sheetName))" sheetId="1" r:id="rId1"/></sheets>"#
+        if !names.isEmpty {
+            let sheet = "'\(escaped(sheetName.replacingOccurrences(of: "'", with: "''")))'"
+            text += #"<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">"#
+            text += "\(sheet)!$A$1:$\(lastColumn)$\(rowCount + 1)</definedName>"
+            text += #"<definedName name="_xlnm.Print_Titles" localSheetId="0">\#(sheet)!$1:$1</definedName></definedNames>"#
+        }
+        return text + "</workbook>"
     }
 
     private static func wrap(_ body: () throws -> Void) throws {
@@ -195,6 +290,7 @@ struct WorkbookRowEncoder: RowEncoder {
     private mutating func appendCell(
         _ value: String, type: String? = nil, style: Style? = nil, column: Int, to xml: inout [UInt8]
     ) {
+        measure(style == .day ? 11 : style == .time ? 20 : value.utf8.count + 2, isNumber: type == nil, column: column)
         appendReference(column: column, to: &xml)
         if let type { xml += Array(" t=\"\(type)\"".utf8) }
         if let style { xml += Array(" s=\"\(style.rawValue)\"".utf8) }
@@ -203,8 +299,14 @@ struct WorkbookRowEncoder: RowEncoder {
         xml += "</v></c>".utf8
     }
 
-    /// `rowCount` is still 0 for a column name.
-    private mutating func appendText(_ text: String, column: Int, to xml: inout [UInt8]) throws {
+    /// What a cell of a measured row asks of its column.
+    private mutating func measure(_ width: Int, isNumber: Bool, column: Int) {
+        guard !isBegun, column < widths.count else { return }
+        widths[column] = max(widths[column], width)
+        if isNumber { holdsNumbers[column] = true } else { holdsText[column] = true }
+    }
+
+    private mutating func appendText(_ text: String, style: Style? = nil, column: Int, to xml: inout [UInt8]) throws {
         let length = text.utf16.count
         guard length <= Self.maxCellLength else {
             throw WorkbookExportError.cellTooLong(
@@ -212,7 +314,9 @@ struct WorkbookRowEncoder: RowEncoder {
                 row: rowCount, length: length
             )
         }
+        measure(length + 2, isNumber: false, column: column)
         appendReference(column: column, to: &xml)
+        if let style { xml += Array(" s=\"\(style.rawValue)\"".utf8) }
         // Without `xml:space`, a reader may drop spaces at either end.
         xml += #" t="inlineStr"><is><t xml:space="preserve">"#.utf8
         Self.appendEscaped(text, to: &xml)
@@ -344,9 +448,12 @@ struct WorkbookRowEncoder: RowEncoder {
     private static let relationshipNamespace = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     private static let contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml"
 
-    /// Everything but the sheet, in the order of the archive. The styles
-    /// hold the two date formats; the elements before them are the least a
-    /// reader accepts.
+    /// Everything but the sheet and the workbook, in the order of the
+    /// archive. The styles hold the two date formats and the two looks of a
+    /// column name: bold on a light grey with a line below, at the left or
+    /// at the right. The name is given black letters with its fill, so that
+    /// reading it does not depend on the colour a program gives to letters
+    /// that have none.
     private static let fixedParts: [(name: String, text: String)] = [
         (
             "[Content_Types].xml",
@@ -367,14 +474,6 @@ struct WorkbookRowEncoder: RowEncoder {
             ].joined()
         ),
         (
-            "xl/workbook.xml",
-            [
-                #"<workbook xmlns="\#(mainNamespace)" xmlns:r="\#(relationshipNamespace)">"#,
-                #"<bookViews><workbookView/></bookViews>"#,
-                #"<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
-            ].joined()
-        ),
-        (
             "xl/_rels/workbook.xml.rels",
             [
                 #"<Relationships xmlns="\#(packageNamespace)/relationships">"#,
@@ -388,13 +487,20 @@ struct WorkbookRowEncoder: RowEncoder {
                 #"<styleSheet xmlns="\#(mainNamespace)">"#,
                 #"<numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/>"#,
                 #"<numFmt numFmtId="165" formatCode="yyyy-mm-dd hh:mm:ss"/></numFmts>"#,
-                #"<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>"#,
-                #"<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>"#,
-                #"<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"#,
+                #"<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>"#,
+                #"<font><b/><sz val="11"/><color rgb="FF000000"/><name val="Calibri"/></font></fonts>"#,
+                #"<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>"#,
+                #"<fill><patternFill patternType="solid"><fgColor rgb="FFEDEDED"/><bgColor indexed="64"/></patternFill></fill></fills>"#,
+                #"<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>"#,
+                #"<border><left/><right/><top/><bottom style="thin"><color rgb="FF7F7F7F"/></bottom><diagonal/></border></borders>"#,
                 #"<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>"#,
-                #"<cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>"#,
+                #"<cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>"#,
                 #"<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>"#,
-                #"<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>"#,
+                #"<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>"#,
+                #"<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">"#,
+                #"<alignment horizontal="left"/></xf>"#,
+                #"<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">"#,
+                #"<alignment horizontal="right"/></xf></cellXfs>"#,
                 #"<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#,
             ].joined()
         ),

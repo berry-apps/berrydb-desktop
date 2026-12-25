@@ -138,7 +138,7 @@ private final class FormatChoice: NSObject {
 enum ExportPanel {
     /// CSV, TSV, JSON or an Excel workbook. The file extension follows the
     /// chosen format.
-    static func chooseDestination() -> ExportDestination? {
+    static func chooseDestination(sheetName: String) -> ExportDestination? {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "export.csv"
         panel.allowsOtherFileTypes = true
@@ -209,7 +209,7 @@ enum ExportPanel {
         case 1: .csv(delimiter: "\t", header: header, encoding: encoding, formulaProtection: protection)
         case 2: .jsonArray
         case 3: .ndjson
-        default: .xlsx
+        default: .xlsx(sheetName: sheetName)
         }
         return ExportDestination(url: url, format: format)
     }
