@@ -2174,7 +2174,6 @@ public struct WorkspaceView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .top, spacing: 0) { tunnelEndNotice }
             .connectionWaitBanner(viewModel.session)
-            .crashNotice()
     }
 
     /// Keeps a connection whose SSH tunnel ended visibly dead after its

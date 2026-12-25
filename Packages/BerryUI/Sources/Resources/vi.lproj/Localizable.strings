@@ -1040,13 +1040,6 @@
 "⌘R runs every statement in the editor" = "⌘R chạy toàn bộ câu lệnh trong editor";
 "⌘R runs every statement in the script" = "⌘R chạy toàn bộ câu lệnh trong script";
 "Show Button Labels" = "Hiện nhãn nút chức năng";
-"Offer Details After a Crash" = "Hiện chi tiết sau khi ứng dụng gặp sự cố";
-"macOS records where the app stopped. BerryDB shows it at the next start and sends nothing." = "macOS ghi lại vị trí ứng dụng dừng. BerryDB hiện thông tin này ở lần mở kế tiếp và không gửi đi đâu.";
-"BerryDB quit unexpectedly the last time." = "Lần trước BerryDB đã dừng đột ngột.";
-"Deletes the details of the crash." = "Xóa chi tiết về sự cố.";
-"Crash Details" = "Chi tiết sự cố";
-"This is all that BerryDB kept of the crash. It has no SQL, results, connections or passwords, and nothing is sent. Copy or save it to add it to a bug report." = "Đây là tất cả những gì BerryDB giữ lại về sự cố, không có SQL, kết quả, kết nối hay mật khẩu, và không được gửi đi đâu. Sao chép hoặc lưu lại để đính kèm khi báo lỗi.";
-"Save…" = "Lưu…";
 "Remove from queue: %@" = "Xoá khỏi hàng đợi: %@";
 "Previous version" = "Phiên bản trước";
 "Next version" = "Phiên bản sau";

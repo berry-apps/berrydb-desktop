@@ -11,7 +11,6 @@ enum AppPreference {
     static let rowLimit = "berry.query.rowLimit"
     static let explanationLevel = "berry.ai.detailLevel"
     static let usesOnDeviceModel = "berry.ai.onDevice"
-    static let showsCrashDetails = "berry.crashDetails"
 }
 
 /// The row limit a new SQL tab starts with.

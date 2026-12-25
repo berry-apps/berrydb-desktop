@@ -56,7 +56,6 @@ struct GeneralSettingsView: View {
     var storeURL: () throws -> URL = { try BerryStore.defaultStoreURL() }
     @State private var choice = LanguagePreference.Choice.system
     @AppStorage(AppPreference.showsButtonLabels) private var showsButtonLabels = false
-    @AppStorage(AppPreference.showsCrashDetails) private var showsCrashDetails = true
 
     var body: some View {
         SettingsForm(title: L("General")) {
@@ -79,10 +78,6 @@ struct GeneralSettingsView: View {
             Section {
                 Toggle(L("Show Button Labels"), isOn: $showsButtonLabels)
                 SettingsNote(L("Shows the name of a button beside its icon, in the toolbar and in every tab."))
-            }
-            Section {
-                Toggle(L("Offer Details After a Crash"), isOn: $showsCrashDetails)
-                SettingsNote(L("macOS records where the app stopped. BerryDB shows it at the next start and sends nothing."))
             }
             LocalDataSection(storeURL: storeURL)
         }
