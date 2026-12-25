@@ -187,14 +187,7 @@ public enum BackupService {
     /// it, so a server that does not say is no reason to stop. Only a
     /// connection on another database than the one asked for is.
     private static func serverVersion(of session: Session) async throws -> String {
-        let query: String
-        switch session.config.driver {
-        case .postgres: query = "SHOW server_version"
-        case .mysql: query = "SELECT VERSION()"
-        case .sqlite, .libsql: query = "SELECT sqlite_version()"
-        case .sqlserver: query = "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion'))"
-        case .redis, .dynamodb, .mongodb, .qdrant, .elasticsearch: return "unknown"
-        }
+        guard let query = ServerVersion.query(session.config.driver) else { return "unknown" }
         var version = "unknown"
         do {
             for try await event in QueryService.execute(query, on: session, autoLimit: nil, recordHistory: false) {

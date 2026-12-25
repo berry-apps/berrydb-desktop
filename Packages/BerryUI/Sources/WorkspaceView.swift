@@ -2625,11 +2625,12 @@ public struct WorkspaceView: View {
                 onAttachProfile: { profile in
                     viewModel.confirmingConnect { await viewModel.connect(profile: profile, alreadyBegun: true) }
                 },
-                onSaveQueryReplay: { sql, durationMS, origin, rowLimit in
+                onSaveQueryReplay: { sql, durationMS, origin, rowLimit, note in
                     await viewModel.saveQueryReplay(
-                        sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit
+                        sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, note: note
                     )
-                }
+                },
+                planLibrary: viewModel.planLibrary
             )
         case .tool(let kind):
             toolTabView(kind, groupID: groupID)

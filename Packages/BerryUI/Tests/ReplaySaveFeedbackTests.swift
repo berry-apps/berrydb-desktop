@@ -76,13 +76,14 @@ struct ReplaySaveFeedbackTests {
         let result = EditorResult(sql: "SELECT 1", buffer: buffer, origin: .run, sessionID: nil, rowLimit: 500)
         let document = EditorDocument(title: "Replay", text: "")
 
-        let first = await document.saveForReplay(result) { sql, durationMS, origin, rowLimit in
+        let first = await document.saveForReplay(result, note: "before") { sql, durationMS, origin, rowLimit, note in
+            #expect(note == "before")
             #expect(sql == "SELECT 1")
             #expect(durationMS == 1500)
             #expect(origin == .run)
             #expect(rowLimit == 500)
             #expect(document.savingForReplay == [result.id])
-            let second = await document.saveForReplay(result) { _, _, _, _ in .failed(message: "saved twice") }
+            let second = await document.saveForReplay(result) { _, _, _, _, _ in .failed(message: "saved twice") }
             #expect(second == nil)
             return .saved(comparison: nil, plan: .estimated)
         }
@@ -119,10 +120,10 @@ struct ReplaySaveFeedbackTests {
     @Test func eachReasonHasItsOwnMessage() {
         let messages = [
             ReplaySaveOutcome.notSaved(.featureUnavailable), .notSaved(.noProfile), .notSaved(.noStore),
-            .notSaved(.snapshotResult), .failed(message: "disk full"),
+            .notSaved(.snapshotResult), .notSaved(.password), .notSaved(.tooLarge), .failed(message: "disk full"),
         ].compactMap { ReplaySaveFeedback($0).message }
 
-        #expect(Set(messages).count == 5)
+        #expect(Set(messages).count == 7)
     }
 
     @Test func failedSaveShowsTheStoreError() {

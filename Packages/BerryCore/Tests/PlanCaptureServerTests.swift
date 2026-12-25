@@ -118,9 +118,8 @@ struct PlanCaptureServerTests {
         }
     }
 
-    /// The plan stored with a saved run. MySQL measures a read and MariaDB,
-    /// which has no `EXPLAIN ANALYZE`, forecasts it. Neither plans a write on
-    /// a connection that cannot write.
+    /// The plan stored with a saved run is a forecast that can be read again.
+    /// A connection that cannot write plans no write.
     @Test(arguments: TestServer.mysqlFamily)
     func asidePlansReadsAndWrites(server: TestServer) async throws {
         try await withSession(on: server) { session, table in
@@ -132,12 +131,12 @@ struct PlanCaptureServerTests {
                 let (plan, kind) = try await router.captureAside(
                     of: "SELECT * FROM \(table)", rowLimit: 5, mayMeasure: true, on: session
                 )
-                #expect(kind == (isMariaDB ? .estimated : .actual))
-                #expect(plan.format == (isMariaDB ? .mysqlTable : .mysqlTree))
-                let nodes = try #require(PlanNode.kept(from: plan))
-                let json = try #require(PlanNode.jsonString(of: nodes))
-                #expect(json.contains(table))
-                #expect(json.contains("actual time") == !isMariaDB)
+                #expect(kind == .estimated && plan.format == .mysqlJSON)
+                let version = await router.serverVersion(of: session)
+                #expect(version?.contains("MariaDB") == isMariaDB)
+                let engine = try #require(KeptPlan.Engine(.mysql, version: version))
+                let kept = KeptPlan(plan, engine: engine, statement: "SELECT * FROM \(table)", serverVersion: version)
+                #expect(try kept.read().graph.steps.contains { $0.object?.name == table })
 
                 for write in [
                     "INSERT INTO \(table) VALUES (3)", "UPDATE \(table) SET id = 2", "DELETE FROM \(table)",

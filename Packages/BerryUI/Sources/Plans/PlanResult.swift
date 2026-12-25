@@ -25,6 +25,8 @@ struct PlanResult {
     var work = Work.planning
     /// Nil until the plan has arrived and was read.
     var reading: Reading?
+    /// The plan to save and to compare, once it was read.
+    var kept: KeptPlan?
 
     enum Work {
         case planning
@@ -55,6 +57,19 @@ struct PlanResult {
         isExplain = PlanReader.isExplain(statement, driver: session.config.driver)
         canHavePlan = SQLExplain.opensPlannedStatement(statement, driver: session.config.driver)
         parameter = session.config.driver == .postgres ? PlanReader.parameter(in: statement) : nil
+    }
+
+    /// A plan that was kept, away from its session.
+    init(_ kept: KeptPlan, statement: String, connectionName: String) {
+        self.statement = statement
+        engineName = kept.engine.rawValue
+        self.connectionName = connectionName
+        requestedAt = kept.takenAt ?? .distantPast
+        missingRowLimit = nil
+        parameter = nil
+        isExplain = false
+        canHavePlan = true
+        self.kept = kept
     }
 
     /// Advice above the reason why there is no plan, when there is some.

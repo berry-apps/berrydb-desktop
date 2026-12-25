@@ -32,6 +32,8 @@ struct EditorTabView: View {
     /// Saves a Query Replay snapshot of a result and reports whether one was
     /// stored.
     var onSaveQueryReplay: EditorDocument.ReplaySave?
+    /// The plans that one here can be compared with.
+    var planLibrary: PlanLibrary?
 
  /// Label mode for the exec cluster — shared app-wide setting.
     @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
@@ -40,13 +42,6 @@ struct EditorTabView: View {
     @State private var persistTask: Task<Void, Never>?
     @State private var viewerTarget: CellTarget?
     @State private var isRowInspectorOpen = false
-    /// The last "Save for Replay" and the result it was pressed on. Every
-    /// result tab draws the same button, so the feedback is shown only on
-    /// the result it belongs to.
-    @State private var replayAttempt: ReplayAttempt?
-    /// Brief check mark after "Save for Replay" stored a snapshot, as
-    /// `CopyButton` confirms a copy.
-    @State private var justSavedReplay = false
  /// Visualize Result — chart sheet for the currently
     /// displayed result.
     @State private var showVisualize = false
@@ -250,7 +245,7 @@ struct EditorTabView: View {
     private func measureButton(_ session: Session) -> some View {
         let isAvailable = StatementMeasurement.isAvailable(on: session.config.driver)
         return Button {
-            confirmReread { document.measure(on: session, objects: objects) }
+            confirmReread { document.measure(on: session, through: planRouter, objects: objects) }
         } label: {
             Label(L("Run and Measure"), systemImage: "stopwatch")
         }
@@ -263,7 +258,7 @@ struct EditorTabView: View {
             : Text(L("\(session.driverDisplayName) only estimates. It cannot measure a statement.")))
         .sheet(item: $document.measurementToReview) { review in
             MeasurementSheet(measurement: review.measurement, session: session) { limit in
-                document.measure(review, within: limit, on: session, objects: objects)
+                document.measure(review, within: limit, on: session, through: planRouter, objects: objects)
             }
         }
     }
@@ -385,7 +380,10 @@ struct EditorTabView: View {
                     if case .result(let id) = document.shownTab,
                        let result = document.results.first(where: { $0.id == id }) {
                         if let plan = result.plan {
-                            PlanActions(plan: plan, buffer: result.buffer, showsOriginal: $document.pane.showsPlanGrid)
+                            PlanActions(
+                                plan: plan, buffer: result.buffer, showsOriginal: $document.pane.showsPlanGrid,
+                                library: planLibrary, resultID: result.id
+                            )
                         } else {
                             resultActions(result)
                             Divider().frame(height: 14)
@@ -491,55 +489,16 @@ struct EditorTabView: View {
                     )
                 }
                 if let onSaveQueryReplay, result.offersSaveForReplay {
-                    let feedback = replayFeedback(for: result)
-                    let isSaving = document.savingForReplay.contains(result.id)
-                    if let message = feedback?.message {
-                        Label(message, systemImage: "exclamationmark.triangle")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: 280, alignment: .trailing)
-                            .help(message)
+                    ReplaySaveButton(
+                        help: ReplaySaveFeedback.defaultHelp, isSaving: document.savingForReplay.contains(result.id)
+                    ) { note in
+                        await document.saveForReplay(result, note: note, through: onSaveQueryReplay)
                     }
-                    Button {
-                        Task {
-                            guard let outcome = await document.saveForReplay(result, through: onSaveQueryReplay)
-                            else { return }
-                            let latest = ReplaySaveFeedback(outcome)
-                            replayAttempt = ReplayAttempt(resultID: result.id, feedback: latest)
-                            justSavedReplay = latest.showsCheckmark
-                            // nanoseconds, not Task.sleep(for:) — see
-                            // schedulePersist above.
-                            try? await Task.sleep(nanoseconds: 2_000_000_000)
-                            justSavedReplay = false
-                        }
-                    } label: {
-                        // The save waits for a plan, up to
-                        // `ReplayPlanCapture.bound`.
-                        if isSaving {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: justSavedReplay && feedback?.showsCheckmark == true
-                                ? "checkmark" : "clock.badge.checkmark")
-                        }
-                    }
-                    .buttonStyle(.iconAction)
-                    .disabled(isSaving)
-                    .help(feedback?.help ?? ReplaySaveFeedback.defaultHelp)
-                    .accessibilityLabel(L("Save for Replay"))
+                    // Each result says what became of its own save.
+                    .id(result.id)
                 }
             }
         }
-    }
-
-    private struct ReplayAttempt {
-        let resultID: EditorResult.ID
-        let feedback: ReplaySaveFeedback
-    }
-
-    private func replayFeedback(for result: EditorResult) -> ReplaySaveFeedback? {
-        replayAttempt?.resultID == result.id ? replayAttempt?.feedback : nil
     }
 
     private var goToError: (() -> Void)? {

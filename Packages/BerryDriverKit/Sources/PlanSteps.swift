@@ -41,8 +41,8 @@ public enum PlanFormat: Sendable, Equatable {
 
 /// How much of a plan is asked for.
 public enum PlanDetail: Sendable, Equatable {
-    /// The form people read, which stored plans, the assistant and the
-    /// background analyzer take apart as text.
+    /// The form people read, which the assistant and the background analyzer
+    /// take apart as text.
     case text
     /// The form made for programs, with everything the server tells about
     /// each step. An engine without one answers as for `text`; `PlanSteps`

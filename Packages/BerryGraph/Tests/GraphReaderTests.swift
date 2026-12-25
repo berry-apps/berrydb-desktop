@@ -520,6 +520,27 @@ struct GraphReaderTests {
         #expect(whole.entries.map(\.name).suffix(1) == ["invoices"])
     }
 
+    /// Between two instants, of the asked tables only, and never what the
+    /// first check found.
+    @Test func changesOfNamedTables() throws {
+        let store = try seeded()
+        try Self.seed(store, profileID: profile, objects: Self.objects, details: [Self.customers, Self.ordersWithNote], at: t2)
+        try store.updateSchemaGraphState(profileID: profile) { $0.lastCheckedAt = t3 }
+        let reader = GraphReader(store: store)
+        func names(_ tables: [(database: String?, name: String)], from: Date, through: Date) throws -> [String] {
+            let found = try reader.changes(profileID: profile, of: tables, from: from, through: through)
+            #expect(found.isWhole)
+            return found.entries.map { "\($0.name) \($0.kind.rawValue)" }
+        }
+        let early = Date(timeIntervalSince1970: 0)
+        #expect(try names([(nil, "ORDERS"), (nil, "customers")], from: early, through: t3) == ["orders changed"])
+        #expect(try names([("shop", "orders")], from: t1, through: t2) == ["orders changed"])
+        #expect(try names([("other", "orders")], from: t1, through: t2).isEmpty)
+        #expect(try names([(nil, "customers")], from: t1, through: t2).isEmpty)
+        #expect(try names([(nil, "orders")], from: t2, through: t3).isEmpty)
+        #expect(try names([], from: early, through: t3).isEmpty)
+    }
+
     /// The marks follow the change feed's gate: a change stamped after the
     /// last check belongs to a pass that has not completed, which can still
     /// add to it, and a profile never checked has no marks.

@@ -262,7 +262,11 @@ extension PlanResult {
     var help: String {
         let limit = 600
         let shown = statement.count > limit ? statement.prefix(limit) + "…" : statement
-        return "\(shown)\n" + L("Requested at \(requestedAt.formatted(date: .omitted, time: .standard))")
+        // A plan of an earlier day is shown as well.
+        let isToday = Calendar.current.isDateInToday(requestedAt)
+        let time = requestedAt.formatted(date: isToday ? .omitted : .abbreviated, time: .standard)
+        let place = [kept?.database, kept?.serverVersion].compactMap(\.self).joined(separator: " · ")
+        return "\(shown)\n" + L("Requested at \(time)") + (place.isEmpty ? "" : "\n" + place)
     }
 }
 

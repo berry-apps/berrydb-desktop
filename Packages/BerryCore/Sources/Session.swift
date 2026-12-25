@@ -30,6 +30,8 @@ public struct Session: Sendable, Identifiable {
     public var onDatabaseChanged: (@Sendable () -> Void)?
     /// One for the connection: every copy of this value shares it.
     public let gate = SessionGate()
+    /// One for the connection, like `gate`.
+    public let serverVersion = ServerVersion()
 
     /// This session bound to `database`, or as it is when nil.
     public func requiring(database: String?) -> Session {

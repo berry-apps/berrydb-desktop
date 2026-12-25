@@ -2626,10 +2626,10 @@ public final class WorkspaceViewModel {
     /// `PlanRouter.captureAside` states which connection makes the plan and
     /// when it is measured.
     public func saveQueryReplay(
-        sql: String, durationMS: Double, origin: EditorResult.Origin, rowLimit: Int? = nil
+        sql: String, durationMS: Double, origin: EditorResult.Origin, rowLimit: Int? = nil, note: String? = nil
     ) async -> ReplaySaveOutcome {
         await Self.saveQueryReplay(
-            sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit,
+            sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, note: note,
             entitled: intelligenceEntitled, session: session, router: planRouter, profileID: activeProfileID,
             store: store
         )
@@ -2640,7 +2640,7 @@ public final class WorkspaceViewModel {
     /// the plan is made. The plan may take `planBound`; the run is stored
     /// without one after that, as after any other failure to get it.
     static func saveQueryReplay(
-        sql: String, durationMS: Double, origin: EditorResult.Origin, rowLimit: Int?,
+        sql: String, durationMS: Double, origin: EditorResult.Origin, rowLimit: Int?, note: String? = nil,
         entitled: Bool, session: Session?, router: PlanRouter, profileID: UUID?, store: BerryStore?,
         planBound: Duration = ReplayPlanCapture.bound
     ) async -> ReplaySaveOutcome {
@@ -2658,13 +2658,13 @@ public final class WorkspaceViewModel {
         let hash = QueryReplayRecord.hash(of: stored)
         let snapshot = QueryReplaySnapshotRecord(
             profileID: profileID, queryHash: hash, sql: stored, ts: Date(), durationMS: durationMS,
-            planJSON: plan.json, planKind: plan.kind
+            planKind: plan.kind, keptPlan: plan.text, note: note
         )
         do {
             // Read before the insert, so the newest stored snapshot is the
             // previous one. A failed read stops the save: reporting a save
             // with nothing to compare would claim a first save.
-            let previous = try store.queryReplaySnapshots(profileID: profileID, queryHash: hash).first
+            let previous = try store.queryReplaySnapshots(profileID: profileID, queryHash: hash).first { !$0.isPlanOnly }
             try store.saveQueryReplaySnapshot(snapshot)
             return .saved(
                 comparison: previous.map { QueryReplayComparator.compare(earlier: $0, later: snapshot) },

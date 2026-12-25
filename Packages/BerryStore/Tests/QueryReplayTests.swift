@@ -77,6 +77,34 @@ struct QueryReplayTests {
         #expect(try store.queryReplaySnapshots(profileID: snapshot.profileID, queryHash: "hash") == [snapshot])
     }
 
+    @Test func savedPlansAreListedNotedAndDeleted() throws {
+        let store = try makeStore()
+        let profileID = UUID()
+        func save(_ hash: String, at second: Double, plan: String?, isPlanOnly: Bool = false) throws -> UUID {
+            let record = QueryReplaySnapshotRecord(
+                profileID: profileID, queryHash: hash, sql: "SELECT 1", ts: Date(timeIntervalSince1970: second),
+                durationMS: 5, planKind: .actual, keptPlan: plan, note: "first", isPlanOnly: isPlanOnly
+            )
+            try store.saveQueryReplaySnapshot(record)
+            #expect(try store.queryReplaySnapshots(profileID: profileID, queryHash: hash).contains(record))
+            return record.id
+        }
+        let older = try save("a", at: 1, plan: "one"), newer = try save("a", at: 2, plan: "two", isPlanOnly: true)
+        let other = try save("b", at: 3, plan: "three")
+        _ = try save("a", at: 4, plan: nil)
+
+        #expect(try store.savedPlans().map(\.id) == [other, newer, older])
+        let ofQuery = try store.savedPlans(of: (profileID, "a"))
+        #expect(ofQuery.map(\.id) == [newer, older] && ofQuery.map(\.isPlanOnly) == [true, false])
+        #expect(try store.savedPlans(of: (UUID(), "a")).isEmpty)
+        #expect(try store.keptPlan(id: older) == "one")
+
+        try store.setNote("after the index", ofQueryReplay: older)
+        try store.deleteQueryReplaySnapshots(ids: [newer, other])
+        #expect(try store.savedPlans().map(\.note) == ["after the index"])
+        #expect(try store.keptPlan(id: newer) == nil)
+    }
+
     /// The texts in the store, which a renamed case must not change.
     @Test func planKindsHaveFixedNames() {
         #expect(ReplayPlanKind(rawValue: "actual") == .actual)

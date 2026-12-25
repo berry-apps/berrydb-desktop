@@ -1175,6 +1175,15 @@ public final class BerryStore: Sendable {
                 t.add(column: "planKind", .text)
             }
         }
+        migrator.registerMigration("v43-query-replay-kept-plan") { db in
+            // The plan as the server sent it, which `planJSON` is not, so
+            // that it can be read again and compared. Older saves have none.
+            try db.alter(table: "query_replay") { t in
+                t.add(column: "keptPlan", .text)
+                t.add(column: "note", .text)
+                t.add(column: "isPlanOnly", .boolean).notNull().defaults(to: false)
+            }
+        }
         return migrator
     }
 
@@ -2207,6 +2216,33 @@ public final class BerryStore: Sendable {
                 .order(Column("ts").desc)
                 .fetchAll(db)
         }
+    }
+
+    /// The saves that hold a plan which can be shown and compared, newest
+    /// first: all of them, or those of one query of a connection.
+    public func savedPlans(of query: (profileID: UUID, hash: String)? = nil) throws -> [SavedPlanRecord] {
+        try read { db in
+            let isOfQuery = query == nil ? "" : "AND profileID = ? AND queryHash = ?"
+            return try SavedPlanRecord.fetchAll(db, sql: """
+                SELECT id, profileID, sql, ts, durationMS, planKind, isPlanOnly, note FROM query_replay
+                WHERE keptPlan IS NOT NULL \(isOfQuery) ORDER BY ts DESC
+                """, arguments: query.map { [$0.profileID, $0.hash] } ?? [])
+        }
+    }
+
+    /// Nil when the save is gone.
+    public func keptPlan(id: UUID) throws -> String? {
+        try read { db in
+            try String.fetchOne(db, sql: "SELECT keptPlan FROM query_replay WHERE id = ?", arguments: [id])
+        }
+    }
+
+    public func setNote(_ note: String?, ofQueryReplay id: UUID) throws {
+        try write { db in try db.execute(sql: "UPDATE query_replay SET note = ? WHERE id = ?", arguments: [note, id]) }
+    }
+
+    public func deleteQueryReplaySnapshots(ids: Set<UUID>) throws {
+        _ = try write { db in try QueryReplaySnapshotRecord.deleteAll(db, keys: ids) }
     }
 
  // MARK: - Daily review digest

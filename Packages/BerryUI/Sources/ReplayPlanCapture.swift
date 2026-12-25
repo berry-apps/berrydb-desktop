@@ -6,7 +6,7 @@ import Foundation
 /// The plan that Save for Replay stores with a run, or why there is none. A
 /// plan that cannot be had never keeps the run from being stored.
 enum ReplayPlanCapture: Sendable, Equatable {
-    case plan(json: String, kind: ReplayPlanKind)
+    case plan(String, kind: ReplayPlanKind)
     /// The text completes "saved without a plan: …".
     case unavailable(String)
 
@@ -16,13 +16,11 @@ enum ReplayPlanCapture: Sendable, Equatable {
     /// Measuring runs the statement again, so it is left out after a run that
     /// took longer than this many milliseconds.
     static let longestRepeatedRun = 10_000.0
-    /// In bytes of JSON. SQL Server's XML of a large batch goes on for
-    /// megabytes, and a plan cut short cannot be read.
-    static let largestPlan = 1 << 20
 
-    var json: String? {
-        guard case .plan(let json, _) = self else { return nil }
-        return json
+    /// `KeptPlan.stored`.
+    var text: String? {
+        guard case .plan(let text, _) = self else { return nil }
+        return text
     }
 
     var kind: ReplayPlanKind? {
@@ -53,7 +51,10 @@ enum ReplayPlanCapture: Sendable, Equatable {
                 let (plan, kind) = try await router.captureAside(
                     of: sql, rowLimit: rowLimit, mayMeasure: mayMeasure, on: session
                 )
-                return stored(plan, kind: kind)
+                let version = await router.serverVersion(of: session)
+                // The plan is of the text that ran, with its row limit.
+                let sent = QueryService.limited(sql, dialect: session.dialect, driver: session.config.driver, limit: rowLimit).sql
+                return stored(KeptPlan(plan, of: sent, on: session, version: version, takenAt: Date()), kind: kind)
             } catch {
                 return .unavailable(reason(for: error))
             }
@@ -61,15 +62,10 @@ enum ReplayPlanCapture: Sendable, Equatable {
         return captured ?? .unavailable(L("the plan took too long"))
     }
 
-    private static func stored(_ plan: RawPlan, kind: PlanKind) -> ReplayPlanCapture {
-        guard let nodes = PlanNode.kept(from: plan), let json = PlanNode.jsonString(of: nodes) else {
-            return .unavailable(L("the server sent no plan"))
-        }
-        guard json.utf8.count <= largestPlan else { return .unavailable(L("the plan is too large to keep")) }
-        return switch kind {
-        case .actual: .plan(json: json, kind: .actual)
-        case .estimated: .plan(json: json, kind: .estimated)
-        }
+    private static func stored(_ plan: KeptPlan?, kind: PlanKind) -> ReplayPlanCapture {
+        guard let plan, plan.hasText else { return .unavailable(L("the server sent no plan")) }
+        guard let text = plan.stored else { return .unavailable(L("the plan is too large to keep")) }
+        return .plan(text, kind: kind == .actual ? .actual : .estimated)
     }
 
     private static func reason(for error: any Error) -> String {
@@ -81,5 +77,18 @@ enum ReplayPlanCapture: Sendable, Equatable {
         case is CancellationError, DriverError.cancelled: L("the plan was stopped before it was ready")
         default: error.localizedDescription
         }
+    }
+}
+
+extension KeptPlan {
+    /// The plan that `session` gave. Nil for an engine whose plans are not
+    /// read.
+    init?(_ plan: RawPlan, of statement: String, on session: Session, version: String?, takenAt: Date) {
+        guard let engine = Engine(session.config.driver, version: version) else { return nil }
+        let announced = (session.connection as? any CurrentDatabaseAnnouncing)?.announcedDatabase ?? session.config.database
+        let file = session.config.filePath.map { ($0 as NSString).lastPathComponent }
+        self.init(
+            plan, engine: engine, statement: statement, serverVersion: version, database: announced ?? file, takenAt: takenAt
+        )
     }
 }
