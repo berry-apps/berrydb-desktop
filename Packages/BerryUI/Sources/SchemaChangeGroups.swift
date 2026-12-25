@@ -176,6 +176,13 @@ struct SchemaChangeGroups: Equatable, Sendable {
     }
 }
 
+extension SchemaChangeRecord {
+    /// Whether the record can be what the first check of a connection found:
+    /// it only added. The oldest such record is shown as the first record,
+    /// not as a change that added every table.
+    var addsOnly: Bool { changed == 0 && removed == 0 && relationsRemoved == 0 }
+}
+
 /// The words of the schema history. Each line says in words whether a thing
 /// was added, changed or removed, so the difference never rests on a colour,
 /// and `spoken` gives VoiceOver the old and the new value in one sentence.
@@ -190,14 +197,22 @@ enum SchemaChangeText {
     }
 
     /// The object's kind with what happened to it: a view is called a view.
+    /// A group without a change of its own holds foreign keys, which only a
+    /// table has.
     static func caption(of group: SchemaChangeGroup) -> String {
         let isView = group.id.kind == "view"
         switch group.change {
         case .added: return isView ? L("View added") : L("Table added")
         case .changed: return isView ? L("View changed") : L("Table changed")
         case .removed: return isView ? L("View removed") : L("Table removed")
-        case nil: return isView ? L("View") : L("Table")
+        case nil: return L("Table")
         }
+    }
+
+    /// What the history says while it holds no change, for a connection
+    /// whose schema is recorded.
+    static var emptyHistory: String {
+        L("The schema is recorded when the connection opens and each time it is refreshed. Every change found then is listed here.")
     }
 
     /// The name a row is listed under, or nil for a row that is a sentence of
@@ -257,8 +272,10 @@ enum SchemaChangeText {
     }
 
     /// What a recorded change counted. A change of foreign keys alone would
-    /// read as nothing without the last two parts.
-    static func summary(of mark: SchemaChangeRecord) -> String {
+    /// read as nothing without the last two parts. The first record of a
+    /// connection counts what was there, since nothing of it was added then.
+    static func summary(of mark: SchemaChangeRecord, isFirstRecord: Bool = false) -> String {
+        if isFirstRecord { return L("First recorded check: \(mark.added) objects") }
         var parts = [L("\(mark.added) added · \(mark.changed) changed · \(mark.removed) removed")]
         if mark.relationsAdded > 0 { parts.append(L("Foreign keys added: \(mark.relationsAdded)")) }
         if mark.relationsRemoved > 0 { parts.append(L("Foreign keys removed: \(mark.relationsRemoved)")) }

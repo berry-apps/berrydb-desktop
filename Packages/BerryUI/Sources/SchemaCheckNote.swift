@@ -16,7 +16,9 @@ public enum SchemaCheckNote: Equatable, Sendable {
     /// `since`, the last check of an earlier session. `firstChangeID` is the
     /// oldest recorded change among them, where the history opens.
     case changed(count: Int, since: Date, firstChangeID: Int64)
-    case unchanged(checkedAt: Date)
+    /// Nothing was recorded since `since`, the last check of an earlier
+    /// session.
+    case unchanged(since: Date)
     /// The first check of this connection: there is nothing to compare with.
     case recorded(checkedAt: Date)
     case notChecked(Cause)
@@ -32,9 +34,13 @@ public enum SchemaCheckNote: Equatable, Sendable {
     var text: String {
         switch self {
         case let .changed(count, since, _):
-            return L("Schema changes since \(Self.date(since)): \(count)")
-        case let .unchanged(checkedAt):
-            return L("No schema changes. Last checked \(Self.date(checkedAt))")
+            // The count comes first: after the time it would read as its
+            // seconds.
+            return count == 1
+                ? L("1 schema change since \(Self.date(since))")
+                : L("\(count) schema changes since \(Self.date(since))")
+        case let .unchanged(since):
+            return L("No schema changes since the last check on \(Self.date(since))")
         case let .recorded(checkedAt):
             return L("Schema recorded for the first time. Checked \(Self.date(checkedAt))")
         case let .notChecked(cause):
@@ -60,7 +66,7 @@ public enum SchemaCheckNote: Equatable, Sendable {
 }
 
 /// One line, not a dialog: it takes no focus and asks nothing. With changes
-/// it is a button that opens the schema history at the oldest of them.
+/// it is a button that opens Time Machine at the oldest of them.
 struct SchemaCheckLine: View {
     let note: SchemaCheckNote
     let open: (Int64) -> Void
@@ -79,8 +85,8 @@ struct SchemaCheckLine: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(L("Show these changes in the schema history"))
-                .accessibilityHint(L("Show these changes in the schema history"))
+                .help(L("Show these changes in Time Machine"))
+                .accessibilityHint(L("Show these changes in Time Machine"))
             } else {
                 label.foregroundStyle(.secondary)
             }

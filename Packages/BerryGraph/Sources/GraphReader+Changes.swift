@@ -22,19 +22,6 @@ extension GraphReader {
         public let objectKind: String
         public let diff: SchemaDefinitionDiff?
         public let relation: String?
-
-        public init(
-            at: Date, kind: Kind, database: String?, name: String, objectKind: String,
-            diff: SchemaDefinitionDiff?, relation: String?
-        ) {
-            self.at = at
-            self.kind = kind
-            self.database = database
-            self.name = name
-            self.objectKind = objectKind
-            self.diff = diff
-            self.relation = relation
-        }
     }
 
     /// Entries in the order their changes were written. `nextSince` is an

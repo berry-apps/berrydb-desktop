@@ -25,6 +25,9 @@ final class SchemaHistoryModel {
         var groups = SchemaChangeGroups()
         var isLoading = true
         var failure: String?
+        /// The oldest record: what the first check found, which is not a
+        /// change, so nothing of it is read or listed.
+        var isFirstRecord = false
     }
 
     private(set) var marks: Marks = .loading
@@ -88,6 +91,11 @@ final class SchemaHistoryModel {
         detailLoad?.cancel()
         guard let markID = selectedID else {
             detail = nil
+            detailLoad = nil
+            return
+        }
+        if case let .loaded(loaded) = marks, let oldest = loaded.last, oldest.id == markID, oldest.addsOnly {
+            detail = Detail(markID: markID, isLoading: false, isFirstRecord: true)
             detailLoad = nil
             return
         }

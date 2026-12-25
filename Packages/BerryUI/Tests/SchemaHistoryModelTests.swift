@@ -1,9 +1,9 @@
 import BerryDriverTestKit
-import BerryGraph
 import BerryStore
 import Foundation
 import Testing
 
+@testable import BerryGraph
 @testable import BerryUI
 
 /// The schema history's loading: marks, then the selected change a page at a
@@ -79,6 +79,40 @@ struct SchemaHistoryModelTests {
         #expect(model.detail?.groups.groups.map(\.id.name) == ["a", "b", "c"])
         #expect(model.detail?.isLoading == false)
         #expect(cursors.value == [nil, "page-2"])
+    }
+
+    /// The oldest record that only added is what the first check found. Its
+    /// tables are not listed as added, and nothing of it is read.
+    @Test func theFirstRecordedCheckIsNotReadAsAChange() async {
+        let reads = Shared(0)
+        let first = SchemaChangeRecord(
+            id: 1, profileID: profile, at: Date(timeIntervalSince1970: 1_000),
+            added: 14, changed: 0, removed: 0, relationsAdded: 9, relationsRemoved: 0
+        )
+        let model = SchemaHistoryModel(marks: { [mark(2), first] }, entries: { _, _ in
+            reads.value += 1
+            return (added("a"), nil)
+        })
+        await model.loadMarks()
+        await model.detailLoad?.value
+        #expect(reads.value == 1)
+
+        model.selectedID = 1
+        await model.detailLoad?.value
+
+        #expect(model.detail?.markID == 1)
+        #expect(model.detail?.isFirstRecord == true)
+        #expect(model.detail?.isLoading == false)
+        #expect(model.detail?.groups.isEmpty == true)
+        #expect(reads.value == 1)
+
+        // An oldest record that changed something is a change like any other.
+        let other = SchemaHistoryModel(marks: { [mark(2), mark(1)] }, entries: { _, _ in (added("a"), nil) })
+        await other.loadMarks()
+        other.selectedID = 1
+        await other.detailLoad?.value
+        #expect(other.detail?.isFirstRecord == false)
+        #expect(other.detail?.groups.groups.count == 1)
     }
 
     @Test func aFailedReadOfTheMarksIsShownAndReadAgain() async {

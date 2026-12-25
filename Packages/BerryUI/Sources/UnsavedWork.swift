@@ -303,22 +303,34 @@ extension WorkspaceViewModel {
 
     /// Builds the sample database of `profile` again after a question that
     /// always comes: the changes made in the sample cannot be brought back.
-    /// Unsaved work is named only when the sample is the open connection,
-    /// since no other connection is touched.
+    /// Unsaved work is named only when this window's connection reads the
+    /// sample file, under whichever profile, since no other connection is
+    /// touched.
     func confirmingSampleReset(
         of profile: ConnectionProfile, dataDirectory: URL = DataDirectory.current(),
         window: NSWindow? = NSApp?.keyWindow ?? NSApp?.mainWindow
     ) {
+        guard let edition = SampleDatabase.edition(of: profile, in: dataDirectory) else { return }
+        let url = SampleDatabase.fileURL(edition, in: dataDirectory)
+        // Asking first and refusing afterwards would be a question about
+        // nothing.
+        if let refusal = sampleResetRefusal(for: url) {
+            quickActionError = refusal
+            return
+        }
         let step = UnsavedWork.Step.resettingSample(profile.name)
         let reset: @MainActor () -> Void = { [self] in
-            Task { await resetSampleDatabase(profile, dataDirectory: dataDirectory) }
+            // Begun here and not in the task, so that no connect starts
+            // between the answer and the task's turn.
+            guard let begun = beginSampleReset(of: profile, dataDirectory: dataDirectory) else { return }
+            sampleReset = Task { await finishSampleReset(begun) }
         }
-        guard activeProfileID != profile.id else {
-            return confirmingUnsavedWork(before: step, window: window, then: reset)
+        guard holdsFile(at: url) else {
+            return askAboutUnsavedWork(UnsavedWork(step: step, items: []), window) { answer in
+                if case .discard = answer { reset() }
+            }
         }
-        askAboutUnsavedWork(UnsavedWork(step: step, items: []), window) { answer in
-            if case .discard = answer { reset() }
-        }
+        confirmingUnsavedWork(before: step, window: window, then: reset)
     }
 
     /// Connects with `connect` once the open connection may go.

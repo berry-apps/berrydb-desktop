@@ -1,9 +1,10 @@
-import BerryGraph
+import AppKit
 import BerryStore
 import Foundation
 import SwiftUI
 import Testing
 
+@testable import BerryGraph
 @testable import BerryUI
 
 /// Every state of the schema history, for a person to look at.
@@ -67,11 +68,12 @@ struct SchemaHistoryPictures {
     }
 
     private func write(
-        _ name: String, size: CGSize = wide, marks: [SchemaChangeRecord], sampleBefore: Date? = nil,
+        _ name: String, size: CGSize = wide, marks: [SchemaChangeRecord], openAt: Int64? = nil, sampleBefore: Date? = nil,
         entries: @escaping @MainActor (Int64, String?) async throws -> SchemaHistoryModel.Page
     ) async throws {
         try await ViewSnapshot.write(name, size: size, settle: .milliseconds(400), TimeMachineView(
-            graphChangedAt: nil, sampleBefore: sampleBefore, marks: { marks }, entries: entries,
+            graphChangedAt: nil, start: openAt.map { .init(changeID: $0, serial: 1) }, sampleBefore: sampleBefore,
+            marks: { marks }, entries: entries,
             reveal: { changed in changed.name == "import_log" ? nil : {} }, onClose: {}
         ))
     }
@@ -83,6 +85,8 @@ struct SchemaHistoryPictures {
         try await write("history-changes", marks: marks) { _, _ in (all, nil) }
         try await write("history-changes-narrow", size: Self.narrow, marks: marks) { _, _ in (all, nil) }
         try await write("history-sample", marks: marks, sampleBefore: Self.day.addingTimeInterval(86_400 * 30)) { _, _ in (all, nil) }
+        try await write("history-foreign-keys", marks: marks) { _, _ in (Array(all.suffix(3)), nil) }
+        try await write("history-first-record", marks: marks, openAt: 1) { _, _ in (all, nil) }
         try await write("history-empty", marks: []) { _, _ in ([], nil) }
         try await write("history-change-loading", marks: marks) { _, _ in
             try await Task.sleep(for: .seconds(30))
@@ -96,7 +100,7 @@ struct SchemaHistoryPictures {
         try await write("history-change-not-kept", marks: marks) { _, _ in ([], nil) }
 
         let many = (0..<3_000).map { entry(.added, String(format: "table_%04d", $0)) }
-        try await write("history-large", marks: [mark(1, added: 3_000)]) { _, cursor in
+        try await write("history-large", marks: [mark(2, added: 3_000), mark(1, added: 2)]) { _, cursor in
             let start = cursor.flatMap(Int.init) ?? 0
             let end = min(start + 200, many.count)
             return (Array(many[start..<end]), end < many.count ? String(end) : nil)
@@ -121,15 +125,36 @@ struct SchemaCheckLinePictures {
     @Test func everyState() async throws {
         let day = Date(timeIntervalSince1970: 1_797_000_000)
         let notes: [SchemaCheckNote] = [
-            .changed(count: 12, since: day, firstChangeID: 4), .unchanged(checkedAt: day), .recorded(checkedAt: day),
+            .changed(count: 12, since: day, firstChangeID: 4), .changed(count: 1, since: day, firstChangeID: 4),
+            .unchanged(since: day), .recorded(checkedAt: day),
             .notChecked(.failed(.timeout)), .notChecked(.failed(.connectionFailed)), .notChecked(.production),
         ]
-        try await ViewSnapshot.write("check-line", size: CGSize(width: 260, height: 300), VStack(alignment: .leading, spacing: 0) {
+        try await ViewSnapshot.write("check-line", size: CGSize(width: 260, height: 340), VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
                 SchemaCheckLine(note: note) { _ in }
                 Divider()
             }
             Spacer()
         })
+    }
+}
+
+/// The question before a sample is reset, as its alert draws it.
+@MainActor
+@Suite("Sample reset pictures", .enabled(if: ViewSnapshot.folder != nil), .serialized)
+struct SampleResetPictures {
+    @Test func theQuestion() throws {
+        let folder = try #require(ViewSnapshot.folder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for look in ViewSnapshot.Look.allCases {
+            let alert = UnsavedWorkAlert.make(for: UnsavedWork(step: .resettingSample(L("Sample Database")), items: []))
+            alert.window.appearance = look.appearance
+            alert.layout()
+            let view = try #require(alert.window.contentView)
+            let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let file = folder.appendingPathComponent("reset-alert.\(look.rawValue).png")
+            try #require(bitmap.representation(using: .png, properties: [:])).write(to: file)
+        }
     }
 }

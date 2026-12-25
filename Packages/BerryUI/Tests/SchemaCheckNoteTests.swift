@@ -74,24 +74,33 @@ struct SchemaCheckNoteTests {
         let newest = try #require(marks[0].id)
         // A changed table, an added table and its foreign key.
         #expect(vm.schemaCheck == .changed(count: 3, since: lastVisit, firstChangeID: newest))
-        #expect(vm.schemaCheck?.text.hasSuffix(": 3") == true)
+        #expect(vm.schemaCheck?.text.hasPrefix("3 schema changes since ") == true)
 
         vm.openSchemaHistory(at: newest)
         #expect(vm.timelineStart?.changeID == newest)
         #expect(vm.activeTab?.id == "tool:timeline")
+        // Asked for again, the same change opens again.
+        let opened = vm.timelineStart
+        vm.openSchemaHistory(at: newest)
+        #expect(vm.timelineStart != opened)
+        // Opened from the toolbar afterwards, the history starts at its
+        // newest change, not at the one the line once pointed to.
+        vm.openTool(.timeline)
+        #expect(vm.timelineStart == nil)
         vm.disconnect()
 
         // Nothing changed before the third visit: the line gives the date of
-        // its check.
+        // the check before it.
+        let thirdVisit = Date()
         try await visit(vm, profile)
-        guard case .unchanged(let checkedAt)? = vm.schemaCheck else {
+        guard case .unchanged(let since)? = vm.schemaCheck else {
             Issue.record("nothing changed since the second visit: \(String(describing: vm.schemaCheck))")
             return
         }
-        // A later pass of the same visit may have moved the stored time on.
-        let stored = try lastCheck(vm, profile)
-        #expect(checkedAt > lastVisit && checkedAt <= stored)
-        #expect(vm.schemaCheck?.text.contains(checkedAt.formatted(date: .abbreviated, time: .shortened)) == true)
+        // The time is the one of the check it compares with, made in the
+        // second visit, not the one of the check that just ran.
+        #expect(since > lastVisit && since < thirdVisit)
+        #expect(vm.schemaCheck?.text == "No schema changes since the last check on " + since.formatted(date: .abbreviated, time: .shortened))
         vm.disconnect()
     }
 
@@ -121,6 +130,7 @@ struct SchemaCheckNoteTests {
         await vm.harvestGraphNow()
 
         #expect(vm.schemaCheck == .notChecked(.production))
+        #expect(vm.timelineEmptyText == "A production connection is not read in the background, so no schema changes are recorded for it.")
         vm.disconnect()
     }
 
@@ -131,12 +141,14 @@ struct SchemaCheckNoteTests {
         let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
         let bundle = try #require(Bundle(path: path))
         for key in [
-            "Schema changes since %@: %lld", "No schema changes. Last checked %@",
+            "%lld schema changes since %@", "1 schema change since %@", "No schema changes since the last check on %@",
+            "A production connection is not read in the background, so no schema changes are recorded for it.",
+            "Schema changes are recorded for saved connections only.",
             "Schema recorded for the first time. Checked %@", "Schema changes not checked: %@",
             "a production connection is not read in the background",
             "the connection for reading the schema could not be opened", "reading the schema took too long",
             "the check was stopped", "the result could not be saved", "the database did not answer a read of its schema",
-            "the last check did not finish", "Show these changes in the schema history",
+            "the last check did not finish", "Show these changes in Time Machine",
         ] {
             let missing = "\u{0}missing"
             #expect(bundle.localizedString(forKey: key, value: missing, table: nil) != missing, "\(language).lproj has no entry for \(key)")

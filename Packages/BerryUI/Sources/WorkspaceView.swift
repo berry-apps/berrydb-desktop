@@ -1735,7 +1735,7 @@ public struct WorkspaceView: View {
                 Button(L("Reset Sample…")) {
                     viewModel.confirmingSampleReset(of: profile)
                 }
-                .disabled(viewModel.isConnecting)
+                .disabled(viewModel.isConnecting || viewModel.isResettingSample)
             }
             Button(L("Delete…"), role: .destructive) {
                 viewModel.confirmingDeletion(of: profile)
@@ -2818,6 +2818,7 @@ public struct WorkspaceView: View {
                 graphChangedAt: viewModel.graphChangedAt,
                 start: viewModel.timelineStart,
                 sampleBefore: viewModel.sampleHistoryEnd,
+                emptyText: viewModel.timelineEmptyText,
                 marks: { try await viewModel.timelineSnapshots() },
                 entries: { try await viewModel.timelineEntries(of: $0, from: $1) },
                 reveal: { changed in viewModel.listedObject(changed).map { object in { viewModel.select(object) } } },

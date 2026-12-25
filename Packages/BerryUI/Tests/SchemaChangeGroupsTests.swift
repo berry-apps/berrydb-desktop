@@ -1,9 +1,9 @@
 import BerryDriverKit
-import BerryGraph
 import BerryStore
 import Foundation
 import Testing
 
+@testable import BerryGraph
 @testable import BerryUI
 
 /// What the schema history says about the entries of one recorded change.
@@ -177,20 +177,22 @@ struct SchemaChangeGroupsTests {
         let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
         let bundle = try #require(Bundle(path: path))
         for key in [
-            "Table added", "Table changed", "Table removed", "Table", "View added", "View changed", "View removed", "View",
+            "Table added", "Table changed", "Table removed", "Table", "View added", "View changed", "View removed",
             "Column added", "Column changed", "Column removed", "Index added", "Index changed", "Index removed",
             "Foreign key added", "Foreign key removed", "Column order changed",
             "The definition before this change is no longer kept, so the difference cannot be shown.",
             "The definition changed. The difference is not in its columns or indexes.",
             "Type", "Nullable", "Default", "Primary key", "Columns", "Unique", "yes", "no", "none",
             "%@: was %@, now %@", "Foreign keys added: %lld", "Foreign keys removed: %lld",
-            "Reading the schema history…", "The schema history could not be read", "Try Again", "No schema history yet",
+            "Reading the recorded changes…", "The recorded changes could not be read", "Try Again", "No recorded changes yet",
+            "First recorded check: %lld objects", "Nothing earlier to compare against.",
             "The schema is recorded when the connection opens and each time it is refreshed. Every change found then is listed here.",
             "Sample", "Recorded schema changes",
-            "Sample data: this change was recorded with the sample database, to show what a schema history looks like.",
+            "Sample data: this change came with the sample database, to show what Time Machine records. Its details age out like those of any change; Reset Sample… records them again.",
             "Reading the changes…", "Reading more changes…", "The changes could not be read: %@",
             "The details of this change are no longer kept.", "Select a change", "Pick a date to see what changed.",
-            "The database no longer has this object.", "Show in the sidebar", "Reveal %@",
+            "Not in the object list of this connection.",
+            "Another window is connected to this sample as “%@”. Disconnect it there, then reset the sample.", "Show in the sidebar", "Reveal %@",
         ] {
             let missing = "\u{0}missing"
             #expect(bundle.localizedString(forKey: key, value: missing, table: nil) != missing, "\(language).lproj has no entry for \(key)")

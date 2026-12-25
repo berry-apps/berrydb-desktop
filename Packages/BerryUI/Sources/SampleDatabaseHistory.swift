@@ -14,16 +14,17 @@ import os
 /// SQLite introspector computes, and the first real pass over the sample finds
 /// nothing changed.
 extension SampleDatabase {
-    /// An earlier state of the schema: how many days before the sample file
-    /// was made it was recorded, and the statements that turn the state
-    /// recorded after it back into this one.
+    /// An earlier state of the schema: how many days before the moment the
+    /// history is written it is dated, and the statements that turn the
+    /// state recorded after it back into this one. The days count from that
+    /// moment and not from the day the file was made, so every part of the
+    /// history is as far from the 90 days the store keeps as it can be.
     struct EarlierVersion: Sendable {
         let daysBefore: Double
         let undo: String
     }
 
-    /// How many days before the sample file was made its present schema was
-    /// recorded.
+    /// How many days before that moment the present schema is dated.
     static let recordedDaysBefore = 4.0
 
     /// Newest first. Each `undo` runs on a copy of the state before it in this
@@ -67,23 +68,19 @@ extension SampleDatabase {
             """),
     ]
 
-    /// The instant the sample's recorded history ends before: when its file
-    /// was made. Every pass over the file itself comes later, so a change
-    /// recorded before this instant is sample data. Nil when the file is not
-    /// there.
-    static func historyEnd(of url: URL) -> Date? {
-        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.creationDate] as? Date
-    }
-
-    /// `historyEnd` of the file at `path` when it is the first sample by its
-    /// name and folder, wherever the data folder is. It only labels entries
-    /// of the schema history; nothing is written or deleted by it.
-    static func storeHistoryEnd(ofFileAt path: String) -> Date? {
-        let url = URL(fileURLWithPath: path)
-        guard url.lastPathComponent == Edition.store.fileName,
-              url.deletingLastPathComponent().lastPathComponent == folderName
-        else { return nil }
-        return historyEnd(of: url)
+    /// The instant before which the changes among `marks`, newest first, are
+    /// the ones the sample came with: the moment its history was written.
+    /// Nil when the oldest three are not that history. They are told by
+    /// their distances, which are whole days to the fraction of a second;
+    /// the checks of a connection in use never are. Nothing but the label of
+    /// those entries rests on it.
+    static func seededHistoryEnd(of marks: [SchemaChangeRecord]) -> Date? {
+        let days = [recordedDaysBefore] + earlierVersions.map(\.daysBefore)
+        let seeded = marks.suffix(days.count)
+        guard seeded.count == days.count, let oldest = seeded.last, let longest = days.last else { return nil }
+        let end = oldest.at.addingTimeInterval(longest * 86_400)
+        let isSeeded = zip(seeded, days).allSatisfy { mark, day in abs(end.timeIntervalSince(mark.at) - day * 86_400) < 1 }
+        return isSeeded ? end : nil
     }
 
     /// Writes the history into `store` for `profileID`, which must have no
@@ -91,7 +88,7 @@ extension SampleDatabase {
     /// beside the sample, inside the app's own data folder, and removed
     /// again.
     static func recordHistory(
-        profileID: UUID, store: BerryStore, script: String, before end: Date, beside url: URL, passGate: HarvestPassGate
+        profileID: UUID, store: BerryStore, script: String, endingAt end: Date, beside url: URL, passGate: HarvestPassGate
     ) async throws {
         guard let driver = DriverRegistry.driverType(for: .sqlite) else {
             throw BuildError(message: L("The sample history could not be recorded."))

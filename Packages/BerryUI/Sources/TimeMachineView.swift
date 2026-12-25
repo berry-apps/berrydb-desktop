@@ -2,7 +2,7 @@ import BerryGraph
 import BerryStore
 import SwiftUI
 
-/// The schema history: the recorded changes of the stored schema on the left,
+/// Time Machine, the schema history: the recorded changes of the stored schema on the left,
 /// and what the selected one did on the right, grouped by table or view, with
 /// the old and the new value of everything that changed. Presentation only:
 /// `SchemaHistoryModel` reads through the view model, in tasks, a page at a
@@ -15,8 +15,10 @@ struct TimeMachineView: View {
     /// A change recorded before this instant came with the sample database.
     /// Nil for every other connection.
     let sampleBefore: Date?
+    /// What is said while no change is recorded.
+    let emptyText: String
     /// The action that opens an object in the sidebar, or nil when the
-    /// database no longer has it.
+    /// object list of the connection does not hold it.
     let reveal: (SchemaChangeGroup.ID) -> (() -> Void)?
     let onClose: () -> Void
 
@@ -24,6 +26,7 @@ struct TimeMachineView: View {
 
     init(
         graphChangedAt: Date?, start: WorkspaceViewModel.TimelineStart? = nil, sampleBefore: Date? = nil,
+        emptyText: String = SchemaChangeText.emptyHistory,
         marks: @escaping @MainActor () async throws -> [SchemaChangeRecord],
         entries: @escaping @MainActor (Int64, String?) async throws -> SchemaHistoryModel.Page,
         reveal: @escaping (SchemaChangeGroup.ID) -> (() -> Void)?,
@@ -32,6 +35,7 @@ struct TimeMachineView: View {
         self.graphChangedAt = graphChangedAt
         self.start = start
         self.sampleBefore = sampleBefore
+        self.emptyText = emptyText
         self.reveal = reveal
         self.onClose = onClose
         _model = State(initialValue: SchemaHistoryModel(startID: start?.changeID, marks: marks, entries: entries))
@@ -55,11 +59,11 @@ struct TimeMachineView: View {
     @ViewBuilder private var content: some View {
         switch model.marks {
         case .loading:
-            ProgressView(L("Reading the schema history…"))
+            ProgressView(L("Reading the recorded changes…"))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case let .failed(reason):
             ContentUnavailableView {
-                Label(L("The schema history could not be read"), systemImage: "exclamationmark.triangle")
+                Label(L("The recorded changes could not be read"), systemImage: "exclamationmark.triangle")
             } description: {
                 Text(reason)
             } actions: {
@@ -68,9 +72,9 @@ struct TimeMachineView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case let .loaded(marks) where marks.isEmpty:
             ContentUnavailableView(
-                L("No schema history yet"),
+                L("No recorded changes yet"),
                 systemImage: "clock.arrow.circlepath",
-                description: Text(L("The schema is recorded when the connection opens and each time it is refreshed. Every change found then is listed here."))
+                description: Text(emptyText)
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case let .loaded(marks):
@@ -101,7 +105,7 @@ struct TimeMachineView: View {
                                 .background(.quaternary, in: Capsule())
                         }
                     }
-                    Text(SchemaChangeText.summary(of: mark))
+                    Text(SchemaChangeText.summary(of: mark, isFirstRecord: mark.id == marks.last?.id && mark.addsOnly))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -118,7 +122,13 @@ struct TimeMachineView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: BerryTheme.Space.lg) {
                     if isSample(mark) {
-                        note(L("Sample data: this change was recorded with the sample database, to show what a schema history looks like."))
+                        note(L("Sample data: this change came with the sample database, to show what Time Machine records. Its details age out like those of any change; Reset Sample… records them again."))
+                    }
+                    if detail.isFirstRecord {
+                        // What the first check found was there before it,
+                        // so it is not listed as added.
+                        note(SchemaChangeText.summary(of: mark, isFirstRecord: true))
+                        note(L("Nothing earlier to compare against."))
                     }
                     ForEach(detail.groups.groups) { group in
                         changeGroup(group)
@@ -134,7 +144,7 @@ struct TimeMachineView: View {
                             note(L("The changes could not be read: \(failure)"))
                             Button(L("Try Again")) { model.loadDetail() }
                         }
-                    } else if detail.groups.isEmpty {
+                    } else if detail.groups.isEmpty, !detail.isFirstRecord {
                         // The mark counted something, so it never reads as a
                         // change of nothing: its versions are gone.
                         note(L("The details of this change are no longer kept."))
@@ -173,7 +183,7 @@ struct TimeMachineView: View {
         return VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
             HStack(alignment: .firstTextBaseline) {
                 Label {
-                    Text(group.id.qualifiedName).font(.subheadline.weight(.semibold))
+                    Text(group.id.qualifiedName).font(.subheadline.weight(.semibold)).textSelection(.enabled)
                     Text(SchemaChangeText.caption(of: group)).font(.caption).foregroundStyle(.secondary)
                 } icon: {
                     Image(systemName: SchemaChangeText.symbol(group.change)).foregroundStyle(tint(group.change))
@@ -189,7 +199,7 @@ struct TimeMachineView: View {
                 .buttonStyle(.borderless)
                 .font(.callout)
                 .disabled(open == nil)
-                .help(open == nil ? L("The database no longer has this object.") : L("Show in the sidebar"))
+                .help(open == nil ? L("Not in the object list of this connection.") : L("Show in the sidebar"))
                 .accessibilityLabel(L("Reveal \(group.id.qualifiedName)"))
             }
             ForEach(group.rows) { row in
@@ -205,7 +215,7 @@ struct TimeMachineView: View {
             VStack(alignment: .leading, spacing: 2) {
                 if let name = SchemaChangeText.name(of: row) {
                     HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.sm) {
-                        Text(name).font(.callout.monospaced())
+                        Text(name).font(.callout.monospaced()).textSelection(.enabled)
                         Text(SchemaChangeText.caption(of: row)).font(.caption).foregroundStyle(.secondary)
                     }
                 } else {
@@ -216,9 +226,9 @@ struct TimeMachineView: View {
                         ForEach(Array(row.attributes.enumerated()), id: \.offset) { _, attribute in
                             GridRow {
                                 Text(SchemaChangeText.name(of: attribute.name)).foregroundStyle(.secondary)
-                                Text(SchemaChangeText.value(attribute.before)).strikethrough().monospaced()
+                                Text(SchemaChangeText.value(attribute.before)).strikethrough().monospaced().textSelection(.enabled)
                                 Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                                Text(SchemaChangeText.value(attribute.after)).monospaced()
+                                Text(SchemaChangeText.value(attribute.after)).monospaced().textSelection(.enabled)
                             }
                         }
                     }

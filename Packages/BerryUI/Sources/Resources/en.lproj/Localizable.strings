@@ -659,7 +659,6 @@
 "View added" = "View added";
 "View changed" = "View changed";
 "View removed" = "View removed";
-"View" = "View";
 "Column added" = "Column added";
 "Column changed" = "Column changed";
 "Column removed" = "Column removed";
@@ -678,23 +677,23 @@
 "%@: was %@, now %@" = "%@: was %@, now %@";
 "Foreign keys added: %lld" = "Foreign keys added: %lld";
 "Foreign keys removed: %lld" = "Foreign keys removed: %lld";
-"Reading the schema history…" = "Reading the schema history…";
-"The schema history could not be read" = "The schema history could not be read";
-"No schema history yet" = "No schema history yet";
+"Reading the recorded changes…" = "Reading the recorded changes…";
+"The recorded changes could not be read" = "The recorded changes could not be read";
+"No recorded changes yet" = "No recorded changes yet";
 "The schema is recorded when the connection opens and each time it is refreshed. Every change found then is listed here." = "The schema is recorded when the connection opens and each time it is refreshed. Every change found then is listed here.";
 "Sample" = "Sample";
 "Recorded schema changes" = "Recorded schema changes";
-"Sample data: this change was recorded with the sample database, to show what a schema history looks like." = "Sample data: this change was recorded with the sample database, to show what a schema history looks like.";
+"Sample data: this change came with the sample database, to show what Time Machine records. Its details age out like those of any change; Reset Sample… records them again." = "Sample data: this change came with the sample database, to show what Time Machine records. Its details age out like those of any change; Reset Sample… records them again.";
 "Reading the changes…" = "Reading the changes…";
 "Reading more changes…" = "Reading more changes…";
 "The changes could not be read: %@" = "The changes could not be read: %@";
 "The details of this change are no longer kept." = "The details of this change are no longer kept.";
 "Select a change" = "Select a change";
-"The database no longer has this object." = "The database no longer has this object.";
+"Not in the object list of this connection." = "Not in the object list of this connection.";
 "Show in the sidebar" = "Show in the sidebar";
 "Reveal %@" = "Reveal %@";
-"Schema changes since %@: %lld" = "Schema changes since %@: %lld";
-"No schema changes. Last checked %@" = "No schema changes. Last checked %@";
+"%lld schema changes since %@" = "%lld schema changes since %@";
+"No schema changes since the last check on %@" = "No schema changes since the last check on %@";
 "Schema recorded for the first time. Checked %@" = "Schema recorded for the first time. Checked %@";
 "Schema changes not checked: %@" = "Schema changes not checked: %@";
 "a production connection is not read in the background" = "a production connection is not read in the background";
@@ -704,7 +703,13 @@
 "the result could not be saved" = "the result could not be saved";
 "the database did not answer a read of its schema" = "the database did not answer a read of its schema";
 "the last check did not finish" = "the last check did not finish";
-"Show these changes in the schema history" = "Show these changes in the schema history";
+"Show these changes in Time Machine" = "Show these changes in Time Machine";
+"1 schema change since %@" = "1 schema change since %@";
+"First recorded check: %lld objects" = "First recorded check: %lld objects";
+"Nothing earlier to compare against." = "Nothing earlier to compare against.";
+"A production connection is not read in the background, so no schema changes are recorded for it." = "A production connection is not read in the background, so no schema changes are recorded for it.";
+"Schema changes are recorded for saved connections only." = "Schema changes are recorded for saved connections only.";
+"Another window is connected to this sample as “%@”. Disconnect it there, then reset the sample." = "Another window is connected to this sample as “%@”. Disconnect it there, then reset the sample.";
 
 /* Visualize Result (AI SQL Copilot) */
 "Visualize Result" = "Visualize Result";
@@ -1280,7 +1285,7 @@
 "If you used an earlier version of BerryDB on this Mac, its connections can be brought over. Choose its data folder to import them." = "If you used an earlier version of BerryDB on this Mac, its connections can be brought over. Choose its data folder to import them.";
 "Open Sample Database" = "Open Sample Database";
 "Sample Database" = "Sample Database";
-"Sample Database (Later Version)" = "Sample Database (Later Version)";
+"Sample Database (Next Schema Version)" = "Sample Database (Next Schema Version)";
 "The sample history could not be recorded." = "The sample history could not be recorded.";
 "The sample database could not be reset: %@" = "The sample database could not be reset: %@";
 "Reset the sample “%@”?" = "Reset the sample “%@”?";

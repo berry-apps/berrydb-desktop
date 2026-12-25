@@ -37,7 +37,7 @@ enum SampleDatabase {
         var profileName: String {
             switch self {
             case .store: L("Sample Database")
-            case .later: L("Sample Database (Later Version)")
+            case .later: L("Sample Database (Next Schema Version)")
             }
         }
     }
@@ -166,10 +166,17 @@ enum SampleDatabase {
     /// compared through symlinks: a temporary or container path can be
     /// stored as `/var/...` and resolve to `/private/var/...`.
     static func existingProfile(for url: URL, in profiles: [ConnectionProfile]) -> ConnectionProfile? {
-        let target = url.standardizedFileURL.resolvingSymlinksInPath().path
-        return profiles.first { profile in
+        profiles.first { profile in
             guard profile.driver == .sqlite, let path = profile.filePath else { return false }
-            return URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path == target
+            return isFile(at: url, named: path)
         }
+    }
+
+    /// Whether `path` names the file at `url`, with the links of both
+    /// resolved: the data folder is reached through a link in a sandboxed
+    /// build.
+    static func isFile(at url: URL, named path: String) -> Bool {
+        URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+            == url.standardizedFileURL.resolvingSymlinksInPath().path
     }
 }
