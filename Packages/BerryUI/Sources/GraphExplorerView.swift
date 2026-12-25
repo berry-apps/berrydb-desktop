@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerryGraph
 import SwiftUI
 
@@ -9,6 +10,8 @@ import SwiftUI
 struct GraphExplorerView: View {
     /// The stored schema; the view loads again when its revision moves.
     let schema: StoredSchemaPanel
+    /// Moves when a pass stored rules, which is after the schema itself.
+    let rulesRevision: Int
     let objects: () async -> [GraphObject]
     /// By node id; nil when the stored schema no longer has the object.
     let overview: (String) async -> TableGraphOverview?
@@ -16,6 +19,8 @@ struct GraphExplorerView: View {
  /// — nil only when the feature itself is unavailable, not for "no
     /// matches" (see `WorkspaceViewModel.simulateImpact`).
     let simulateImpact: (String) async -> ImpactSimulator.Report?
+    /// By node id; nil while the rules of the object have not been read.
+    let rules: (String) async -> TableRules?
     let onReveal: (GraphObject) -> Void
     let onClose: () -> Void
 
@@ -23,11 +28,13 @@ struct GraphExplorerView: View {
         let id: String
         let overview: TableGraphOverview?
         let impact: ImpactSimulator.Report?
+        let rules: TableRulesText?
     }
 
     private struct DetailKey: Equatable {
         let id: String?
         let revision: Int?
+        let rulesRevision: Int
     }
 
     @State private var listed: [GraphObject] = []
@@ -36,15 +43,18 @@ struct GraphExplorerView: View {
     @State private var detailShown: Detail?
 
     init(
-        schema: StoredSchemaPanel, selected: String? = nil, objects: @escaping () async -> [GraphObject],
+        schema: StoredSchemaPanel, rulesRevision: Int = 0, selected: String? = nil, objects: @escaping () async -> [GraphObject],
         overview: @escaping (String) async -> TableGraphOverview?,
         simulateImpact: @escaping (String) async -> ImpactSimulator.Report?,
+        rules: @escaping (String) async -> TableRules? = { _ in nil },
         onReveal: @escaping (GraphObject) -> Void, onClose: @escaping () -> Void
     ) {
         self.schema = schema
+        self.rulesRevision = rulesRevision
         self.objects = objects
         self.overview = overview
         self.simulateImpact = simulateImpact
+        self.rules = rules
         self.onReveal = onReveal
         self.onClose = onClose
         _selected = State(initialValue: selected)
@@ -78,15 +88,16 @@ struct GraphExplorerView: View {
             listed = loaded
             isLoaded = true
         }
-        .task(id: DetailKey(id: selected, revision: schema.status.revision)) {
+        .task(id: DetailKey(id: selected, revision: schema.status.revision, rulesRevision: rulesRevision)) {
             guard let selected else {
                 detailShown = nil
                 return
             }
             let dependencies = await overview(selected)
             let impact = await simulateImpact(selected)
+            let text = await rules(selected).map(TableRulesText.init)
             guard !Task.isCancelled else { return }
-            detailShown = Detail(id: selected, overview: dependencies, impact: impact)
+            detailShown = Detail(id: selected, overview: dependencies, impact: impact, rules: text)
         }
     }
 
@@ -114,6 +125,7 @@ struct GraphExplorerView: View {
                     group(L("Blast radius"), systemImage: "burst",
                           overview.blastRadius.map { .init(object: $0, keys: []) },
                           empty: L("Changing it affects nothing downstream."), notKnown: viewsNotKnown(overview))
+                    rulesGroup(shown.rules)
                     impactGroup(shown.impact)
                 }
                 .padding()
@@ -185,6 +197,44 @@ struct GraphExplorerView: View {
     private static func columns(of key: [ColumnPair]) -> String {
         func side(_ names: [String]) -> String { names.count == 1 ? names[0] : "(\(names.joined(separator: ", ")))" }
         return side(key.map(\.column)) + " → " + side(key.map(\.referencedColumn))
+    }
+
+    @ViewBuilder private func rulesGroup(_ rules: TableRulesText?) -> some View {
+        VStack(alignment: .leading, spacing: BerryTheme.Space.md) {
+            Label(L("Rules"), systemImage: "checkmark.shield").font(.subheadline.weight(.semibold))
+            if let rules {
+                ForEach(rules.notes, id: \.self) { Text($0).font(.callout).foregroundStyle(.secondary) }
+                if rules.sections.isEmpty, rules.notes.isEmpty {
+                    Text(L("No constraints, indexes or column details.")).font(.callout).foregroundStyle(.secondary)
+                }
+                ForEach(rules.sections) { section in
+                    VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
+                        Text(section.title).font(.callout.weight(.medium))
+                        ForEach(section.lines) { ruleLine($0) }
+                    }
+                }
+            } else {
+                Text(L("Not read yet. Refresh the schema to read constraints, indexes and column details."))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .bentoCard()
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func ruleLine(_ line: TableRulesText.Line) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if !line.title.isEmpty { Text(line.title).font(.callout) }
+            if !line.text.isEmpty {
+                Text(line.text).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+            }
+            ForEach(line.notes, id: \.self) { note in
+                Label(note, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
     }
 
  /// Quantified impact against real recent workload

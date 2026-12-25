@@ -520,7 +520,7 @@ extension SQLServerIntrospector: SchemaDumping {
         guard let id = try await connection.queryAll("SELECT OBJECT_ID(\(name))", in: database).first?.integer(0) else {
             throw DriverError.queryFailed(message: "Cannot fetch definition for \(ref.name)", code: nil)
         }
-        let catalog = try await SQLServerCatalogReader(connection: connection, database: database, object: id).table()
+        let catalog = try await SQLServerCatalogReader(connection: connection, database: database, objects: [id]).table()
         guard let object = catalog.objects.first else {
             throw DriverError.queryFailed(message: "Cannot fetch definition for \(ref.name)", code: nil)
         }

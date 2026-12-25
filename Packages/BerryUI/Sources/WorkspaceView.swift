@@ -2823,10 +2823,11 @@ public struct WorkspaceView: View {
             .task { await viewModel.reloadSchemaStatus() }
         case .graphExplorer:
             GraphExplorerView(
-                schema: schemaPanel,
+                schema: schemaPanel, rulesRevision: viewModel.rulesRevision,
                 objects: { await viewModel.graphObjects() },
                 overview: { await viewModel.graphOverview(of: $0) },
                 simulateImpact: { await viewModel.simulateImpact(ofNode: $0) },
+                rules: { await viewModel.storedRules(ofNode: $0) },
                 onReveal: { viewModel.revealObject($0) },
                 onClose: close
             )

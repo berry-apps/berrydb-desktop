@@ -1,0 +1,98 @@
+import BerryDriverKit
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryDriverMySQL
+
+@Suite("Rules of a MySQL column from its catalog row")
+struct MySQLColumnRulesTests {
+    @Test(arguments: [
+        ("auto_increment", "AUTO_INCREMENT", nil, false),
+        ("DEFAULT_GENERATED on update CURRENT_TIMESTAMP(3)", nil, "CURRENT_TIMESTAMP(3)", false),
+        ("on update current_timestamp(), INVISIBLE", nil, "current_timestamp()", true),
+        ("", nil, nil, false),
+    ] as [(String, String?, String?, Bool)])
+    func extrasAreToldApart(extra: String, identity: String?, onUpdate: String?, isInvisible: Bool) {
+        let facts = MySQLIntrospector.column("a", collation: nil, comment: "", extra: extra, expression: "")
+        #expect(facts.identity == identity && facts.onUpdate == onUpdate && facts.isInvisible == (isInvisible ? true : nil))
+        #expect(facts.comment == nil && facts.generation == nil)
+    }
+
+    @Test func aGeneratedColumnWithoutItsExpressionSaysSo() {
+        let known = MySQLIntrospector.column("a", collation: nil, comment: "c", extra: "STORED GENERATED", expression: "`b` + 1")
+        #expect(known.generation == .stored && known.expression == "`b` + 1" && known.comment == "c" && known.unknown == nil)
+        let hidden = MySQLIntrospector.column("a", collation: nil, comment: nil, extra: "VIRTUAL GENERATED", expression: nil)
+        #expect(hidden.generation == .virtual && hidden.unknown == ["expression"])
+    }
+}
+
+/// Runs on every MySQL and MariaDB server that is set; skipped when none is.
+@Suite("Rules of a table on MySQL and MariaDB", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
+struct MySQLTableRulesTests {
+    private static let database = "bd_rules"
+
+    private func ref(_ name: String) -> TableRef { TableRef(database: Self.database, name: name) }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func everyRuleIsRead(server: TestServer) async throws {
+        let connection = try await MySQLDriverConnection(config: ConnectionConfig(
+            driver: .mysql, name: "rules", host: server.host, port: server.port,
+            username: server.username, password: server.password, database: server.database
+        ))
+        func exec(_ statements: [String]) async throws {
+            for sql in statements { for try await _ in connection.execute(sql) {} }
+        }
+        let drop = "DROP DATABASE IF EXISTS \(Self.database)"
+        do {
+            try await exec([
+                drop, "CREATE DATABASE \(Self.database) CHARACTER SET utf8mb4", "USE \(Self.database)",
+                "CREATE TABLE p (a int, b int, PRIMARY KEY (b, a))",
+                """
+                CREATE TABLE t (
+                    id int NOT NULL AUTO_INCREMENT PRIMARY KEY, x varchar(20) CHARACTER SET latin1 COLLATE latin1_bin COMMENT 'it''s',
+                    y int, z int, twice varchar(30) AS (concat(x, 'a')) STORED,
+                    seen timestamp NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
+                    CONSTRAINT positive CHECK (x <> 'q'), CONSTRAINT pair UNIQUE (y, x),
+                    KEY parts (x(5) DESC, y),
+                    CONSTRAINT up FOREIGN KEY (y, z) REFERENCES p (b, a) ON DELETE CASCADE ON UPDATE SET NULL)
+                """,
+                "CREATE VIEW v AS SELECT id FROM t",
+            ])
+            let introspector = try #require(connection.introspector as? any TableRulesReading)
+            let all = try await introspector.tableRules([ref("t"), ref("v"), ref("p"), ref("gone")])
+            #expect(Set(all.keys) == Set(["t", "v", "p"].map(ref)))
+            #expect(all[ref("v")]?.viewText?.lowercased().contains("select") == true)
+
+            let table = try #require(all[ref("t")])
+            let columns = Dictionary(uniqueKeysWithValues: table.columns.map { ($0.name, $0) })
+            #expect(columns["id"]?.identity == "AUTO_INCREMENT")
+            #expect(columns["x"]?.collation == "latin1_bin" && columns["x"]?.comment == "it's")
+            #expect(columns["twice"]?.generation == .stored && columns["twice"]?.collation == nil)
+            // The character set in front of a text is the session's.
+            let expression = try #require(columns["twice"]?.expression)
+            #expect(expression.hasPrefix("concat(`x`,") && expression.hasSuffix("'a')") && !expression.contains("\\"))
+            #expect(columns["seen"]?.onUpdate?.uppercased().hasPrefix("CURRENT_TIMESTAMP") == true)
+
+            let constraints = Dictionary(uniqueKeysWithValues: table.constraints.map { ($0.name ?? "", $0) })
+            #expect(Set(constraints.keys) == ["PRIMARY", "positive", "pair"])
+            #expect(constraints["PRIMARY"]?.kind == .primaryKey && constraints["pair"]?.columns == ["y", "x"])
+            let check = try #require(constraints["positive"]?.definition)
+            #expect(check.contains("`x` <> ") && check.contains("'q'") && !check.contains("\\"))
+
+            let index = try #require(table.indexes.first { $0.name == "parts" })
+            #expect(index.method == "BTREE" && !index.isUnique && index.isValid == nil)
+            #expect(index.parts == [.init("x", options: "(5) DESC"), .init("y")])
+
+            let key = try #require(table.foreignKeys.first)
+            #expect(key.name == "up" && key.columns == ["y", "z"] && key.referencedColumns == ["b", "a"])
+            #expect(key.onDelete == "CASCADE" && key.onUpdate == "SET NULL")
+        } catch {
+            try? await exec([drop])
+            await connection.close()
+            throw error
+        }
+        try await exec([drop])
+        await connection.close()
+    }
+}

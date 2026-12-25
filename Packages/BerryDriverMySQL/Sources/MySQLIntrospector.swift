@@ -430,11 +430,15 @@ public struct MySQLIntrospector: Introspector {
 
     /// `refs` with the connection's database where they name none.
     private func resolved(_ refs: [TableRef]) async throws -> [TableRef] {
+        try await resolvedPairs(refs).map(\.table)
+    }
+
+    func resolvedPairs(_ refs: [TableRef]) async throws -> [(ref: TableRef, table: TableRef)] {
         var current = defaultDatabase
         if current == nil, refs.contains(where: { $0.database == nil }) {
             current = try await connection.queryAll("SELECT DATABASE()").first?.text(0)
         }
-        return refs.compactMap { ref in (ref.database ?? current).map { TableRef(database: $0, name: ref.name) } }
+        return refs.compactMap { ref in (ref.database ?? current).map { (ref, TableRef(database: $0, name: ref.name)) } }
     }
 
     /// The rows of `tables`, and on MariaDB also those of a table whose name

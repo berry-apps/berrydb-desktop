@@ -68,7 +68,8 @@ public actor HarvestCoordinator {
 
     private struct Running {
         let task: Task<Void, Never>
-        let waiters: [Waiter]
+        /// Empty once they have the outcome, while the pass still reads rules.
+        var waiters: [Waiter]
         let reason: HarvestReason
         let isScopeRetry: Bool
     }
@@ -88,6 +89,7 @@ public actor HarvestCoordinator {
     private let store: BerryStore
     private let provider: IntrospectorProvider
     private let dropConnection: @Sendable (UUID) async -> Void
+    private let onRulesRead: @Sendable (UUID) async -> Void
     private let passGate: HarvestPassGate
     private let maxConcurrent: Int
     private let chunkSize: Int
@@ -123,10 +125,14 @@ public actor HarvestCoordinator {
     /// pooler or an SSH tunnel closes an idle connection on its own schedule,
     /// and every later pass would otherwise fail on the dead one. A pass that
     /// was cancelled, timed out or failed writing the store keeps it.
+    ///
+    /// `onRulesRead` is called when a pass stored rules, which is after its
+    /// waiters had their outcome.
     public init(
         store: BerryStore,
         introspector: @escaping IntrospectorProvider,
         dropConnection: @escaping @Sendable (UUID) async -> Void = { _ in },
+        onRulesRead: @escaping @Sendable (UUID) async -> Void = { _ in },
         maxConcurrent: Int = 2,
         chunkSize: Int = 500,
         passGate: HarvestPassGate = HarvestPassGate(),
@@ -136,6 +142,7 @@ public actor HarvestCoordinator {
         self.store = store
         self.provider = introspector
         self.dropConnection = dropConnection
+        self.onRulesRead = onRulesRead
         self.passGate = passGate
         self.maxConcurrent = maxConcurrent
         self.chunkSize = chunkSize
@@ -154,8 +161,11 @@ public actor HarvestCoordinator {
     public func request(_ reason: HarvestReason, for profileID: UUID) async -> HarvestOutcome {
         await withCheckedContinuation { waiter in
             var profile = profiles[profileID] ?? Profile()
-            if profile.running != nil {
+            if let running = profile.running {
                 profile.followUp = joining(profile.followUp, reason, waiter)
+                // What is left of that pass is reading rules, which the pass
+                // asked for here does again.
+                if running.waiters.isEmpty { running.task.cancel() }
             } else {
                 profile.queued = joining(profile.queued, reason, waiter)
             }
@@ -325,11 +335,18 @@ public actor HarvestCoordinator {
         // what this one wrote.
         let gate = passGate
         let dropConnection = dropConnection
+        let onRulesRead = onRulesRead
         let task = Task.detached { [self] in
             let result: PassResult
             do {
                 try await gate.enter(profileID: profileID)
                 result = await pass.run()
+                // Whoever waits for the schema does not wait for the rules,
+                // which take several queries more over the whole catalog. They
+                // are read in the same place, so passes still do not overlap.
+                if result.readsRules, await deliver(profileID, result.outcome), await pass.readRules(after: result) {
+                    await onRulesRead(profileID)
+                }
                 await gate.leave(profileID: profileID)
                 // After the place is given back: closing a connection whose
                 // peer is gone can take a while, and holds nothing the next
@@ -350,6 +367,16 @@ public actor HarvestCoordinator {
         )
         profiles[profileID] = profile
         runningCount += 1
+    }
+
+    /// Gives the pass's waiters their outcome before the pass is over.
+    /// Returns false when another request waits already: its pass reads the
+    /// rules.
+    private func deliver(_ profileID: UUID, _ outcome: HarvestOutcome) -> Bool {
+        let waiters = profiles[profileID]?.running?.waiters ?? []
+        profiles[profileID]?.running?.waiters = []
+        for waiter in waiters { waiter.resume(returning: outcome) }
+        return profiles[profileID]?.followUp == nil
     }
 
     private func finish(_ profileID: UUID, _ result: PassResult) {
@@ -397,6 +424,18 @@ private struct PassResult: Sendable {
     var scopeChanged = false
     /// Why the pass stopped, when it failed; a partial outcome does not say.
     var failure: HarvestErrorCode?
+    /// The catalog's version is the one of the pass before.
+    var isSameVersion = false
+    /// What the pass read with.
+    var introspector: (any Introspector)?
+
+    /// A pass that stopped half-way has nothing to add rules to.
+    var readsRules: Bool {
+        switch outcome {
+        case .unchanged, .updated: true
+        case .partial, .failed, .backingOff: false
+        }
+    }
 }
 
 /// What a pass wrote before it stopped, kept outside the throwing work so a
@@ -412,6 +451,8 @@ private struct PassProgress {
     var relationsRemoved = 0
     var detailed = 0
     var total = 0
+    var isSameVersion = false
+    var introspector: (any Introspector)?
 
     /// Object and relation rows the pass inserted, closed or completed; a new
     /// version closes one row and inserts another.
@@ -473,9 +514,57 @@ struct HarvestPass: Sendable {
         }
         do {
             let outcome = try await harvest(state: state, checkedAt: checkedAt, progress: &progress)
-            return PassResult(outcome: outcome, isFailure: false, prunedAt: pruneDue ? prune(at: checkedAt) : nil)
+            return PassResult(
+                outcome: outcome, isFailure: false, prunedAt: pruneDue ? prune(at: checkedAt) : nil,
+                isSameVersion: progress.isSameVersion, introspector: progress.introspector
+            )
         } catch {
             return failed(error, progress: progress)
+        }
+    }
+
+    /// Reads the rules of the stored objects, those without any first, and
+    /// returns whether it stored some. The fingerprints do not see a check, a
+    /// comment or the body of a view, so every pass over a changed or unknown
+    /// catalog reads all of them again, and so does a refresh by hand.
+    ///
+    /// Not part of the pass's outcome: what could not be read stays as it
+    /// was, an object without rules saying so, and the next pass tries again.
+    func readRules(after result: PassResult) async -> Bool {
+        guard let reader = result.introspector as? any TableRulesReading else { return false }
+        var isChanged = false
+        do {
+            let onlyMissing = result.isSameVersion && reason < .userAction
+            let scope = PassScope(selectedSchemas: try store.schemaGraphState(profileID: profileID)?.selectedSchemas)
+            let objects = try store.schemaObjectsByRules(profileID: profileID)
+                .filter { !(onlyMissing && $0.hasRules) }.map(\.object)
+            for start in stride(from: 0, to: objects.count, by: chunkSize) {
+                try Task.checkCancellation()
+                let chunk = objects[start..<min(start + chunkSize, objects.count)]
+                let rules = try await rules(of: chunk, from: reader)
+                try Task.checkCancellation()
+                if try store.applySchemaRules(profileID: profileID, rules: rules, scope: scope) { isChanged = true }
+            }
+        } catch {}
+        store.checkpoint()
+        return isChanged
+    }
+
+    private func rules(
+        of objects: ArraySlice<SchemaListedObject>, from reader: any TableRulesReading
+    ) async throws -> [SchemaRulesRecord] {
+        let refs = objects.map { TableRef(database: $0.database, name: $0.name) }
+        let rules: [TableRef: TableRules]
+        // A transaction of its own for each chunk, so none stays open over
+        // the whole catalog.
+        if let scoping = reader as? any CatalogReadScoping {
+            rules = try await scoping.withCatalogReads { try await reader.tableRules(refs) }
+        } else {
+            rules = try await reader.tableRules(refs)
+        }
+        return try zip(objects, refs).compactMap { object, ref in
+            guard let rules = rules[ref] else { return nil }
+            return SchemaRulesRecord(database: object.database, name: object.name, kind: object.kind, rules: try rules.json())
         }
     }
 
@@ -490,6 +579,7 @@ struct HarvestPass: Sendable {
         } catch {
             throw ProviderFailure(underlying: error)
         }
+        progress.introspector = introspector
         // A bounded Postgres metadata connection reads the whole pass in one
         // transaction, rolled back when the pass fails or is cancelled.
         if let scoping = introspector as? any CatalogReadScoping {
@@ -516,6 +606,7 @@ struct HarvestPass: Sendable {
             try stored {
                 try store.updateSchemaGraphState(profileID: profileID, scope: passScope) { Self.markChecked(&$0, at: checkedAt) }
             }
+            progress.isSameVersion = true
             return .unchanged(checkedAt: checkedAt)
         }
 

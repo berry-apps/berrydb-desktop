@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerryGraph
 import Foundation
 
@@ -16,6 +17,8 @@ import Foundation
 @MainActor
 public final class GraphToolExecutor: AIToolExecutor {
     nonisolated private static let topKDefault = 10
+    /// Of several tables with one name; a single one is given whole.
+    nonisolated private static let rulesBytes = 32_768
 
     private let service: BerryGraphQueryService
     private let profileID: UUID
@@ -35,7 +38,7 @@ public final class GraphToolExecutor: AIToolExecutor {
     public var toolSpecs: [AIToolSpec] {
         [
             AIToolSpec(name: "get_stats", description: "Summary statistics of the schema dependency graph (node/edge counts, top objects).", parametersJSON: #"{"type":"object","properties":{}}"#),
-            AIToolSpec(name: "graph_query", description: "Query the schema dependency graph. op: neighbors|path|blast_radius|circular_dependencies|top_centrality.", parametersJSON: #"{"type":"object","properties":{"op":{"type":"string","enum":["neighbors","path","blast_radius","circular_dependencies","top_centrality"]},"table":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"}},"required":["op"]}"#),
+            AIToolSpec(name: "graph_query", description: "Query the schema dependency graph. op: neighbors|path|blast_radius|circular_dependencies|top_centrality|rules. rules returns the constraints, index options, foreign key actions, generated columns and view text of one table as they were last read; its unknown lists what the server did not give.", parametersJSON: #"{"type":"object","properties":{"op":{"type":"string","enum":["neighbors","path","blast_radius","circular_dependencies","top_centrality","rules"]},"table":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"}},"required":["op"]}"#),
         ]
     }
 
@@ -57,6 +60,7 @@ public final class GraphToolExecutor: AIToolExecutor {
             case "blast_radius": return try blastRadius(call.args)
             case "scc", "circular_dependencies": return try scc()
             case "top_centrality": return try topCentrality(call.args)
+            case "rules": return try rules(call.args)
             case let op:
                 // Preserve the legacy executor's error precedence: an empty
                 // profile reports the missing harvest before an invalid op.
@@ -64,7 +68,7 @@ public final class GraphToolExecutor: AIToolExecutor {
                 // the query service rather than preflighting it here.
                 try service.validateSnapshot(profileID: profileID)
                 return .failed("graph_query: unknown op '\(op)' " +
-                    "(neighbors|path|blast_radius|scc|top_centrality)")
+                    "(neighbors|path|blast_radius|scc|top_centrality|rules)")
             }
         } catch {
             return .failed(error.localizedDescription)
@@ -82,7 +86,7 @@ public final class GraphToolExecutor: AIToolExecutor {
 
     nonisolated private func neighbors(_ args: [String: String]) throws -> ToolOutcome {
         let result = try service.neighbors(
-            profileID: profileID, node: args["node"] ?? "", resolution: .legacyFirstStableID
+            profileID: profileID, node: Self.table(args), resolution: .legacyFirstStableID
         )
         return .ok(Self.json([
             "node": result.node,
@@ -108,7 +112,7 @@ public final class GraphToolExecutor: AIToolExecutor {
 
     nonisolated private func blastRadius(_ args: [String: String]) throws -> ToolOutcome {
         let result = try service.blastRadius(
-            profileID: profileID, node: args["node"] ?? "", resolution: .legacyFirstStableID
+            profileID: profileID, node: Self.table(args), resolution: .legacyFirstStableID
         )
         return .ok(Self.json([
             "node": result.node,
@@ -133,6 +137,33 @@ public final class GraphToolExecutor: AIToolExecutor {
         }
         return .ok(Self.json(["top_by_dependents": top]))
     }
+
+    /// What `get_schema` of the MCP server lists as an object's rules, by the
+    /// same reader and encoding.
+    nonisolated private func rules(_ args: [String: String]) throws -> ToolOutcome {
+        let name = Self.table(args)
+        let page = try service.schema(
+            profileID: profileID, objectNames: [name], detail: .full, offset: 0, limit: 10, maxBytes: Self.rulesBytes
+        )
+        guard !page.objects.isEmpty else { return .failed("graph_query: no table or view '\(name)'") }
+        struct Entry: Encodable {
+            let table: String
+            let rules: TableRules?
+            let rulesPending: Bool
+            enum CodingKeys: String, CodingKey { case table, rules, rulesPending = "rules_pending" }
+        }
+        let entries = page.objects.map { object in
+            let qualified = object.database.map { "\($0).\(object.name)" } ?? object.name
+            return Entry(table: qualified, rules: object.rules, rulesPending: object.rulesPending ?? true)
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return .ok(String(decoding: try encoder.encode(entries), as: UTF8.self))
+    }
+
+    /// The tool declares `table`; `node` is what its other operations read
+    /// first.
+    nonisolated private static func table(_ args: [String: String]) -> String { args["node"] ?? args["table"] ?? "" }
 
     // MARK: - get_stats
 

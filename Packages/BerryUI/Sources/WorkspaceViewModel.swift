@@ -467,6 +467,9 @@ public final class WorkspaceViewModel {
     /// When the active profile's stored schema last changed. Views that show
     /// the graph reload when it moves.
     public private(set) var graphChangedAt: Date?
+    /// Moves when a pass of the active profile stored rules, which come after
+    /// the schema and leave `graphChangedAt` as it was.
+    private(set) var rulesRevision = 0
     /// What the schema check of this session found, for the line above the
     /// object list. Nil while the first pass runs, and on a connection whose
     /// schema is not recorded.
@@ -614,13 +617,18 @@ public final class WorkspaceViewModel {
             if let sessionID { await connections.discard(sessionID: sessionID) }
         }
         harvestCoordinator = HarvestCoordinator(
-            store: store, introspector: introspector, dropConnection: dropConnection, passGate: passGate
+            store: store, introspector: introspector, dropConnection: dropConnection,
+            onRulesRead: { [weak self] profileID in await self?.noteRulesRead(profileID) }, passGate: passGate
         )
     }
 
     /// A pass was requested for a profile with no open session; the
     /// coordinator records it as a connection failure.
     struct NoOpenSession: Error {}
+
+    private func noteRulesRead(_ profileID: UUID) {
+        if activeProfileID == profileID { rulesRevision += 1 }
+    }
 
     /// The session a pass for `profileID` reads the catalog through. A pass
     /// for a profile this workspace has left was cancelled with its session,
@@ -2545,7 +2553,8 @@ public final class WorkspaceViewModel {
                     at: marks.map(\.at), load: { try? reader.fullGraph(profileID: profileID, asOf: $0) },
                     judge: ConventionMemory.hasIndexNamingConvention
                 )
-                return InsightEngine.analyze(graph, dialect: dialect)
+                let rules = (try? reader.rules(profileID: profileID)) ?? []
+                return InsightEngine.analyze(graph, dialect: dialect) + InsightEngine.analyze(rules: rules, dialect: dialect)
                     + ConventionMemory.namingMismatches(graph, historyHeldConvention: history)
             }.value
         }
@@ -2635,6 +2644,15 @@ public final class WorkspaceViewModel {
     public func graphOverview(of id: String) async -> TableGraphOverview? {
         guard let graph = await latestGraph(.tables) else { return nil }
         return await Task.detached(priority: .userInitiated) { TableGraphOverview(of: id, in: graph) }.value
+    }
+
+    /// The stored rules of a table or view of the graph; nil when they have
+    /// not been read.
+    func storedRules(ofNode id: String) async -> TableRules? {
+        guard let profileID = activeProfileID, let store, let node = await latestGraph(.tables)?.nodes[id] else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            try? GraphReader(store: store).rules(profileID: profileID, of: TableRef(database: node.database, name: node.name))
+        }.value
     }
 
  /// Quantified impact of a hypothetical change to `table`

@@ -1,0 +1,81 @@
+import BerryDriverKit
+import BerryDriverTestKit
+import Foundation
+import Testing
+
+@testable import BerryDriverPostgres
+
+/// Runs on every PostgreSQL server that is set; skipped when none is.
+@Suite("Rules of a table on Postgres", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty))
+struct PostgresTableRulesTests {
+    private static let schema = "bd_rules"
+
+    private func ref(_ name: String) -> TableRef { TableRef(database: Self.schema, name: name) }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func everyRuleIsRead(server: TestServer) async throws {
+        let connection = try await PostgresDriverConnection(config: ConnectionConfig(
+            driver: .postgres, name: "rules", host: server.host, port: server.port,
+            username: server.username, password: server.password, database: server.database
+        ))
+        func exec(_ statements: [String]) async throws {
+            for sql in statements { for try await _ in connection.execute(sql) {} }
+        }
+        let drop = "DROP SCHEMA IF EXISTS \(Self.schema) CASCADE"
+        do {
+            try await exec([
+                drop, "CREATE SCHEMA \(Self.schema)", "SET search_path = \(Self.schema)",
+                "CREATE TABLE p (a int, b int, PRIMARY KEY (b, a))",
+                """
+                CREATE TABLE t (
+                    id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, x text COLLATE "C", y int, z int DEFAULT 1,
+                    twice int GENERATED ALWAYS AS (y * 2) STORED, during int4range,
+                    CONSTRAINT pair UNIQUE (y, x),
+                    CONSTRAINT apart EXCLUDE USING gist (during WITH &&),
+                    CONSTRAINT up FOREIGN KEY (y, z) REFERENCES p (b, a) ON DELETE CASCADE ON UPDATE SET NULL)
+                """,
+                "ALTER TABLE t ADD CONSTRAINT positive CHECK (y > 0) NOT VALID",
+                "COMMENT ON COLUMN t.x IS 'it''s'",
+                "CREATE INDEX parts ON t (lower(x) text_pattern_ops, y DESC, z NULLS FIRST, x COLLATE \"POSIX\") INCLUDE (id) WHERE z > 1",
+                "CREATE VIEW v AS SELECT id FROM t", "CREATE MATERIALIZED VIEW m AS SELECT id FROM t",
+            ])
+            let introspector = PostgresIntrospector(connection: connection)
+            let all = try await introspector.tableRules([ref("t"), ref("v"), ref("m"), ref("p"), ref("gone")])
+            #expect(Set(all.keys) == Set(["t", "v", "m", "p"].map(ref)))
+            #expect(all[ref("v")]?.viewText?.contains("SELECT") == true && all[ref("m")]?.viewText?.contains("SELECT") == true)
+
+            let table = try #require(all[ref("t")])
+            let columns = Dictionary(uniqueKeysWithValues: table.columns.map { ($0.name, $0) })
+            #expect(Set(columns.keys) == ["id", "x", "twice"])
+            #expect(columns["id"]?.identity == "GENERATED ALWAYS AS IDENTITY")
+            #expect(columns["x"]?.collation == "pg_catalog.\"C\"" && columns["x"]?.comment == "it's")
+            #expect(columns["twice"]?.expression == "(y * 2)" && columns["twice"]?.generation == .stored)
+
+            let constraints = Dictionary(uniqueKeysWithValues: table.constraints.map { ($0.name ?? "", $0) })
+            #expect(Set(constraints.keys) == ["t_pkey", "pair", "apart", "positive"])
+            #expect(constraints["pair"]?.columns == ["y", "x"] && constraints["pair"]?.definition == "UNIQUE (y, x)")
+            #expect(constraints["apart"]?.kind == .exclusion)
+            #expect(constraints["apart"]?.definition?.hasPrefix("EXCLUDE USING gist") == true)
+            #expect(constraints["positive"]?.definition?.hasPrefix("CHECK ((y > 0))") == true)
+            #expect(constraints["positive"]?.isValidated == false && constraints["positive"]?.isEnforced == true)
+
+            let index = try #require(table.indexes.first { $0.name == "parts" })
+            #expect(index.method == "btree" && index.included == ["id"] && index.filter == "(z > 1)" && !index.isUnique)
+            // `lower(x)` has the collation of `x`.
+            #expect(index.parts == [
+                .init("lower(x)", isExpression: true, options: "COLLATE pg_catalog.\"C\" text_pattern_ops"), .init("y", options: "DESC"),
+                .init("z", options: "NULLS FIRST"), .init("x", options: "COLLATE pg_catalog.\"POSIX\""),
+            ])
+
+            let key = try #require(table.foreignKeys.first)
+            #expect(key.name == "up" && key.columns == ["y", "z"] && key.referencedColumns == ["b", "a"])
+            #expect(key.onDelete == "CASCADE" && key.onUpdate == "SET NULL" && key.isEnforced == true && key.isValidated == true)
+        } catch {
+            try? await exec([drop])
+            await connection.close()
+            throw error
+        }
+        try await exec([drop])
+        await connection.close()
+    }
+}

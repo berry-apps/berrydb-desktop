@@ -1,0 +1,172 @@
+import BerryDriverKit
+import Foundation
+
+extension MySQLIntrospector: TableRulesReading {
+    /// `information_schema` for all of `refs` at once. SHOW CREATE TABLE has
+    /// more, but takes one statement per table.
+    public func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
+        let resolved = try await resolvedPairs(refs)
+        guard !resolved.isEmpty else { return [:] }
+        let tables = resolved.map(\.table)
+        let shape = try await catalogShape()
+        var rules: [String: TableRules] = [:]
+        var collations: [String: String] = [:]
+
+        let condition = Self.condition(tables, "TABLE_SCHEMA", "TABLE_NAME")
+        for row in try await connection.queryAll(
+            "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_COLLATION FROM information_schema.TABLES WHERE \(condition)"
+        ) {
+            guard let table = Self.table(row) else { continue }
+            rules[table] = TableRules()
+            collations[table] = row.text(2)
+        }
+        for row in try await connection.queryAll(
+            "SELECT TABLE_SCHEMA, TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS WHERE \(condition)"
+        ) {
+            guard let table = Self.table(row) else { continue }
+            // Empty for an account without SHOW VIEW
+            // (https://dev.mysql.com/doc/refman/8.4/en/information-schema-views-table.html).
+            let text = row.text(2) ?? ""
+            rules[table]?.viewText = text.isEmpty ? nil : text
+            if text.isEmpty { rules[table]?.unknown = ["view_text"] }
+        }
+        let expression = shape.contains("COLUMNS.GENERATION_EXPRESSION") ? "GENERATION_EXPRESSION" : "NULL"
+        for row in try await connection.queryAll(
+            """
+            SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLLATION_NAME, COLUMN_COMMENT, EXTRA, \(expression)
+            FROM information_schema.COLUMNS WHERE \(condition) ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION
+            """
+        ) {
+            guard let table = Self.table(row), let name = row.text(2) else { continue }
+            let facts = Self.column(
+                name, collation: row.text(3) == collations[table] ? nil : row.text(3), comment: row.text(4),
+                extra: row.text(5) ?? "", expression: row.text(6).map { Self.unescaped($0, isMariaDB: shape.isMariaDB) }
+            )
+            if !facts.isPlain { rules[table]?.columns.append(facts) }
+        }
+        for (table, index) in try await indexes(condition, shape: shape) {
+            if index.isUnique {
+                // The server keeps a unique constraint as its index alone.
+                let columns = index.parts.contains { $0.isExpression == true } ? nil : index.parts.map(\.text)
+                rules[table]?.constraints.append(
+                    .init(name: index.name, kind: index.name == "PRIMARY" ? .primaryKey : .unique, columns: columns)
+                )
+            }
+            rules[table]?.indexes.append(index)
+        }
+        for (table, check) in try await checks(tables, shape: shape) { rules[table]?.constraints.append(check) }
+        var result: [TableRef: TableRules] = [:]
+        for pair in resolved { result[pair.ref] = rules[pair.table.spelledOut] }
+        return result
+    }
+
+    private static func table(_ row: [BerryValue]) -> String? {
+        guard let schema = row.text(0), let name = row.text(1) else { return nil }
+        return TableRef(database: schema, name: name).spelledOut
+    }
+
+    private struct CatalogShape {
+        let columns: Set<String>
+        func contains(_ column: String) -> Bool { columns.contains(column) }
+        /// Only MariaDB keeps the table beside the name of a check, which is
+        /// unique within a table there and within a database on MySQL
+        /// (https://mariadb.com/kb/en/information-schema-check_constraints-table/).
+        var isMariaDB: Bool { contains("CHECK_CONSTRAINTS.TABLE_NAME") }
+    }
+
+    /// Which of the columns that came with some version the server has.
+    private func catalogShape() async throws -> CatalogShape {
+        let rows = try await connection.queryAll(
+            """
+            SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = 'information_schema' AND TABLE_NAME IN ('COLUMNS', 'STATISTICS', 'CHECK_CONSTRAINTS', 'TABLE_CONSTRAINTS')
+            """
+        )
+        return CatalogShape(columns: Set(rows.compactMap { row in
+            row.text(0).flatMap { table in row.text(1).map { "\(table).\($0)".uppercased() } }
+        }))
+    }
+
+    static func column(_ name: String, collation: String?, comment: String?, extra: String, expression: String?) -> TableRules.Column {
+        var facts = TableRules.Column(name: name)
+        facts.collation = collation
+        facts.comment = comment.flatMap { $0.isEmpty ? nil : $0 }
+        let words = extra.uppercased()
+        if words.contains("AUTO_INCREMENT") { facts.identity = "AUTO_INCREMENT" }
+        if words.contains("INVISIBLE") { facts.isInvisible = true }
+        if let range = extra.range(of: "on update ", options: .caseInsensitive) {
+            facts.onUpdate = String(extra[range.upperBound...].prefix { $0 != " " && $0 != "," })
+        }
+        // `DEFAULT_GENERATED` is a default that is an expression.
+        if words.contains("VIRTUAL GENERATED") || words.contains("STORED GENERATED") {
+            facts.generation = words.contains("STORED GENERATED") ? .stored : .virtual
+            facts.expression = expression.flatMap { $0.isEmpty ? nil : $0 }
+            if facts.expression == nil { facts.unknown = ["expression"] }
+        }
+        return facts
+    }
+
+    /// MySQL escapes the quotes of an expression once more in
+    /// `information_schema`: `concat(_utf8mb4\'a\')`, where SHOW CREATE TABLE
+    /// writes `_utf8mb4'a'` (observed with MySQL 8.4). MariaDB does not.
+    static func unescaped(_ text: String, isMariaDB: Bool) -> String {
+        isMariaDB ? text : text.replacingOccurrences(of: "\\'", with: "'")
+    }
+
+    private func indexes(_ condition: String, shape: CatalogShape) async throws -> [(table: String, index: TableRules.Index)] {
+        let expression = shape.contains("STATISTICS.EXPRESSION") ? "EXPRESSION" : "NULL"
+        let isUnused = shape.contains("STATISTICS.IS_VISIBLE") ? "IS_VISIBLE = 'NO'"
+            : shape.contains("STATISTICS.IGNORED") ? "IGNORED = 'YES'" : "0"
+        let rows = try await connection.queryAll(
+            """
+            SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE, INDEX_TYPE, COLUMN_NAME, \(expression), COLLATION, SUB_PART, \(isUnused)
+            FROM information_schema.STATISTICS WHERE \(condition) ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX
+            """
+        )
+        var indexes: [(table: String, index: TableRules.Index)] = []
+        for row in rows {
+            guard let table = Self.table(row), let name = row.text(2) else { continue }
+            if indexes.last?.table != table || indexes.last?.index.name != name {
+                var index = TableRules.Index(name: name, method: row.text(4), isUnique: row.integer(3) == 0)
+                index.isValid = row.integer(9) == 1 ? false : nil
+                indexes.append((table, index))
+            }
+            var options: [String] = []
+            if let length = row.integer(8) { options.append("(\(length))") }
+            if row.text(7) == "D" { options.append("DESC") }
+            let column = row.text(5)
+            let text = column ?? row.text(6).map { Self.unescaped($0, isMariaDB: shape.isMariaDB) } ?? ""
+            indexes[indexes.count - 1].index.parts.append(
+                .init(text, isExpression: column == nil, options: options.isEmpty ? nil : options.joined(separator: " "))
+            )
+        }
+        return indexes
+    }
+
+    /// A server before MySQL 8.0.16 reads a check and forgets it
+    /// (https://dev.mysql.com/doc/refman/8.4/en/create-table-check-constraints.html).
+    private func checks(_ tables: [TableRef], shape: CatalogShape) async throws -> [(table: String, check: TableRules.Constraint)] {
+        guard shape.contains("CHECK_CONSTRAINTS.CHECK_CLAUSE") else { return [] }
+        let condition = Self.condition(tables, "t.TABLE_SCHEMA", "t.TABLE_NAME")
+        let isEnforced = shape.contains("TABLE_CONSTRAINTS.ENFORCED") ? "t.ENFORCED" : "NULL"
+        let rows = try await connection.queryAll(
+            """
+            SELECT t.TABLE_SCHEMA, t.TABLE_NAME, c.CONSTRAINT_NAME, c.CHECK_CLAUSE, \(isEnforced)
+            FROM information_schema.TABLE_CONSTRAINTS t
+            JOIN information_schema.CHECK_CONSTRAINTS c
+              ON c.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME
+             \(shape.isMariaDB ? "AND c.TABLE_NAME = t.TABLE_NAME" : "")
+            WHERE t.CONSTRAINT_TYPE = 'CHECK' AND \(condition)
+            ORDER BY t.TABLE_SCHEMA, t.TABLE_NAME, c.CONSTRAINT_NAME
+            """
+        )
+        return rows.compactMap { row in
+            guard let table = Self.table(row) else { return nil }
+            let text = row.text(3).map { Self.unescaped($0, isMariaDB: shape.isMariaDB) }
+            var check = TableRules.Constraint(name: row.text(2), kind: .check, definition: text)
+            check.isEnforced = row.text(4).map { $0.uppercased() == "YES" }
+            check.unknown = text == nil ? ["definition"] : nil
+            return (table, check)
+        }
+    }
+}

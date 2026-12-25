@@ -92,6 +92,7 @@ extension BerryStore {
                 // the listing has it. Asking the store instead, once per
                 // removal, read every current row of the profile each time.
                 try Self.deleteEmbeddings(of: removedNames.subtracting(objects.map(\.name)), profileID: profileID, db)
+                try Self.deleteOutdatedRules(profileID: profileID, db)
             }
 
             var relationDiff = RelationDiff()
@@ -158,6 +159,9 @@ extension BerryStore {
                 UPDATE schema_object SET definition = ?, definitionHash = ?, fingerprint = ?, columnText = ?, indexText = ?
                 WHERE id = ?
                 """)
+            let forgetRules = try db.cachedStatement(sql: """
+                DELETE FROM schema_object_rules WHERE profileID = ? AND database = ? AND name = ? AND kind = ?
+                """)
             var changed = 0
             var unchanged = 0
             var completed = 0
@@ -200,6 +204,8 @@ extension BerryStore {
                         previousID: id, changeID: versionChange, needsEmbedding: queued
                     )
                     try next.insert(db)
+                    // They describe the version before.
+                    try forgetRules.execute(arguments: arguments)
                     changed += 1
                 }
             }
@@ -400,6 +406,7 @@ extension BerryStore {
                 db, outside.filter(Column("removedAt") == nil).select(Column("name"))
             )
             _ = try outside.deleteAll(db)
+            try Self.deleteOutdatedRules(profileID: profileID, db)
             _ = try SchemaRelationRecord
                 .filter(Column("profileID") == profileID)
                 .filter(!keep.contains(Column("srcDatabase")))
@@ -1218,7 +1225,8 @@ extension BerryStore {
     /// `deleteProfile` runs it in the same transaction as the profile row.
     static func deleteSchemaGraphRows(_ db: Database, profileID: UUID) throws {
         for table in [
-            "schema_object", "schema_relation", "schema_view_sources", "schema_stats", "schema_change", "schema_graph_state",
+            "schema_object", "schema_object_rules", "schema_relation", "schema_view_sources", "schema_stats", "schema_change",
+            "schema_graph_state",
         ] {
             try db.execute(sql: "DELETE FROM \(table) WHERE profileID = ?", arguments: [profileID])
         }
@@ -1394,7 +1402,7 @@ extension BerryStore {
     /// Throws `ScopeChanged` when `scope` is given and the stored scope is
     /// another, inside the caller's transaction, so the comparison and the
     /// write cannot be separated by a scope change.
-    private static func requireScope(_ scope: PassScope?, profileID: UUID, _ db: Database) throws {
+    static func requireScope(_ scope: PassScope?, profileID: UUID, _ db: Database) throws {
         guard let scope else { return }
         let row = try Row.fetchOne(
             db, sql: "SELECT selectedSchemas FROM schema_graph_state WHERE profileID = ?", arguments: [profileID]

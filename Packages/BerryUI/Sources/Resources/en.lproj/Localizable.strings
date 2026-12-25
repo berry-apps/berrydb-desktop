@@ -2236,3 +2236,14 @@
 "The server did not answer the full list, so open transactions and waits for a row are not known: %@" = "The server did not answer the full list, so open transactions and waits for a row are not known: %@";
 "The last ones were free again when the list was read at %@." = "The last ones were free again when the list was read at %@.";
 "Sessions that wait for a lock appear here, below the one they wait for." = "Sessions that wait for a lock appear here, below the one they wait for.";
+"Constraints" = "Constraints";
+"Foreign keys" = "Foreign keys";
+"Column details" = "Column details";
+"View query" = "View query";
+"The server did not give: %@" = "The server did not give: %@";
+"Not enforced" = "Not enforced";
+"Existing rows not checked" = "Existing rows not checked";
+"Not used by the server" = "Not used by the server";
+"Rules" = "Rules";
+"No constraints, indexes or column details." = "No constraints, indexes or column details.";
+"Not read yet. Refresh the schema to read constraints, indexes and column details." = "Not read yet. Refresh the schema to read constraints, indexes and column details.";

@@ -76,7 +76,7 @@ public enum MCPToolCatalog {
             input = object([:])
             output = object(["connections": array(of: connectionItem)], required: ["connections"])
         case .getSchema:
-            description = "Lists tables and views of one connection from its last harvested schema, one page per call: at most 200, and fewer at full detail once a page reaches about 512 KB. Overview returns names; full adds columns, indexes and foreign keys, one entry per column; entries with the same key number form one foreign key. Pass next_offset as offset for the next page; detail_pending marks an object whose columns were not read yet."
+            description = "Lists tables and views of one connection from its last harvested schema, one page per call: at most 200, and fewer at full detail once a page reaches about 512 KB. Overview returns names; full adds columns, indexes and foreign keys, one entry per column; entries with the same key number form one foreign key. In rules it has the constraints, index options, generated columns and view text in the server's own words, with unknown naming what the server did not give. Pass next_offset as offset for the next page; detail_pending marks an object whose columns were not read yet, rules_pending one whose rules were not."
             input = object(
                 [
                     "connection_id": connectionID,
@@ -317,6 +317,49 @@ public enum MCPToolCatalog {
         )
     }()
 
+    /// The JSON of `TableRules`.
+    private static let rulesSchema: Value = {
+        let unknown = array(of: text)
+        let column = object(
+            [
+                "name": text, "collation": text, "comment": text, "expression": text,
+                "generation": ["type": "string", "enum": ["stored", "virtual"]], "identity": text, "on_update": text,
+                "invisible": boolean, "unknown": unknown,
+            ],
+            required: ["name"]
+        )
+        let constraint = object(
+            [
+                "name": text, "kind": ["type": "string", "enum": ["primary_key", "unique", "check", "exclusion"]],
+                "columns": array(of: text), "definition": text, "enforced": boolean, "validated": boolean, "unknown": unknown,
+            ],
+            required: ["kind"]
+        )
+        let part = object(["text": text, "expression": boolean, "options": text], required: ["text"])
+        let index = object(
+            [
+                "name": text, "method": text, "unique": boolean, "parts": array(of: part), "included": array(of: text),
+                "filter": text, "valid": boolean, "unknown": unknown,
+            ],
+            required: ["name", "unique", "parts"]
+        )
+        let foreignKey = object(
+            [
+                "name": text, "columns": array(of: text), "referenced_database": text, "referenced_table": text,
+                "referenced_columns": array(of: text), "on_delete": text, "on_update": text, "enforced": boolean,
+                "validated": boolean,
+            ],
+            required: ["columns", "referenced_columns"]
+        )
+        return object(
+            [
+                "columns": array(of: column), "constraints": array(of: constraint), "indexes": array(of: index),
+                "foreign_keys": array(of: foreignKey), "view_text": text, "unknown": unknown,
+            ],
+            required: ["columns", "constraints", "indexes", "foreign_keys"]
+        )
+    }()
+
     private static let schemaOutput: Value = {
         let column = object(
             ["name": text, "type": text, "nullable": ["type": "boolean"], "primary_key": ["type": "boolean"]],
@@ -337,7 +380,7 @@ public enum MCPToolCatalog {
             [
                 "name": text, "database": text, "kind": ["type": "string", "enum": ["table", "view"]],
                 "columns": array(of: column), "indexes": array(of: index), "foreign_keys": array(of: foreignKey),
-                "detail_pending": boolean,
+                "detail_pending": boolean, "rules": rulesSchema, "rules_pending": boolean,
             ],
             required: ["name", "kind", "columns", "indexes", "foreign_keys", "detail_pending"]
         )

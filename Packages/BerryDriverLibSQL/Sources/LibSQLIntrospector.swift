@@ -618,3 +618,9 @@ private extension BerryValue {
         }
     }
 }
+
+extension LibSQLIntrospector: TableRulesReading {
+    func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
+        try await SQLiteRules(dialect: dialect) { [connection] in try await connection.queryAll($0) }.rules(of: refs)
+    }
+}

@@ -1,0 +1,82 @@
+import BerryDriverKit
+
+/// MySQL and MariaDB commit each schema change on its own, but one ALTER
+/// TABLE with several clauses is applied as a whole or not at all on InnoDB
+/// (https://dev.mysql.com/doc/refman/8.4/en/atomic-ddl.html). So all changes
+/// of an existing table become the clauses of one statement.
+struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
+    /// A new table and its indexes are statements of their own, in the form
+    /// the other engines take, and changes are not collected past a CREATE or
+    /// DROP TABLE, which they may depend on.
+    func statements(for plan: SchemaChangePlan, dialect: any SQLDialect) throws -> [PlannedStatement] {
+        var statements: [PlannedStatement] = []
+        var created: Set<TableRef> = []
+        var altered: [TableRef] = []
+        var clauses: [TableRef: [String]] = [:]
+        var risks: [TableRef: Set<ChangeRisk>] = [:]
+        func finishAlterations() {
+            statements += altered.map { table in
+                let list = clauses[table] ?? []
+                let separator = list.count > 1 ? "\n  " : " "
+                return PlannedStatement(
+                    sql: "ALTER TABLE \(dialect.qualifiedName(of: table))\(separator)" + list.joined(separator: ",\n  "),
+                    risks: risks[table] ?? []
+                )
+            }
+            altered = []
+            clauses = [:]
+            risks = [:]
+        }
+        for change in plan.changes {
+            switch change {
+            case .createTable(let table, let spec):
+                finishAlterations()
+                created.insert(table)
+                statements.append(PlannedStatement(
+                    sql: createTable(spec, named: table, dialect: dialect, leavingOutOwnSchema: true)
+                ))
+            case .dropTable(let table, _):
+                finishAlterations()
+                statements.append(PlannedStatement(sql: dropTable(table, dialect: dialect), risks: plan.risks(of: change)))
+            case .createIndex(let table, let spec) where created.contains(table) && clauses[table] == nil:
+                statements.append(PlannedStatement(sql: createIndex(spec, on: table, dialect: dialect)))
+            default:
+                if clauses[change.table] == nil { altered.append(change.table) }
+                clauses[change.table, default: []].append(try clause(for: change, dialect: dialect))
+                risks[change.table, default: []].formUnion(plan.risks(of: change))
+            }
+        }
+        finishAlterations()
+        return statements.markingNonTransactional(dialect)
+    }
+
+    /// https://dev.mysql.com/doc/refman/8.4/en/alter-table.html. A server
+    /// without RENAME COLUMN, such as MySQL 5.7, refuses the whole statement
+    /// as a syntax error.
+    private func clause(for change: SchemaChange, dialect: any SQLDialect) throws -> String {
+        switch change {
+        case .createTable, .dropTable:
+            // Not clauses of an ALTER TABLE; `statements(for:dialect:)`
+            // writes them.
+            throw SchemaChangeNotExpressible(change: change)
+        case .addColumn(_, let column):
+            return "ADD COLUMN \(try columnDefinition(column, of: change, dialect: dialect))"
+        case .dropColumn(_, let column):
+            return "DROP COLUMN \(dialect.quoteIdentifier(column.name))"
+        case .renameColumn(_, let from, let to):
+            return "RENAME COLUMN \(dialect.quoteIdentifier(from)) TO \(dialect.quoteIdentifier(to))"
+        case .createIndex(_, let spec):
+            let unique = spec.isUnique ? "UNIQUE " : ""
+            return "ADD \(unique)INDEX \(dialect.quoteIdentifier(spec.name)) \(columnList(spec, dialect: dialect))"
+        case .dropIndex(_, let spec):
+            return "DROP INDEX \(dialect.quoteIdentifier(spec.name))"
+        case .renameIndex(_, let from, let to):
+            return "RENAME INDEX \(dialect.quoteIdentifier(from)) TO \(dialect.quoteIdentifier(to))"
+        case .addForeignKey(let table, let key):
+            return addForeignKey(key, to: table, dialect: dialect, leavingOutOwnSchema: true)
+        case .dropForeignKey(_, let key):
+            guard let name = key.constraintName else { throw SchemaChangeNotExpressible(change: change) }
+            return "DROP FOREIGN KEY \(dialect.quoteIdentifier(name))"
+        }
+    }
+}
