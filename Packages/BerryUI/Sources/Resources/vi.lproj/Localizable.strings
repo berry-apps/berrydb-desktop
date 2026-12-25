@@ -2231,3 +2231,9 @@
 "a closing ] is missing" = "thiếu dấu ] đóng";
 "a closing } is missing" = "thiếu dấu } đóng";
 "the document has ended before this" = "tài liệu đã kết thúc trước chỗ này";
+
+/* States */
+"Outcome unknown" = "Không rõ kết quả";
+"New row" = "Dòng mới";
+"Marked for deletion" = "Đánh dấu để xóa";
+"Changed" = "Đã thay đổi";
