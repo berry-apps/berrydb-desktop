@@ -18,6 +18,9 @@ struct UnsavedWork {
         case replacingResults
         /// The name of the connection.
         case deletingConnection(String)
+        /// Building a sample database again, with the name of its
+        /// connection. The connection stays, and so do its texts.
+        case resettingSample(String)
         case quitting
         /// Quitting after the store with its saved queries and texts is deleted.
         case resetting
@@ -29,13 +32,17 @@ struct UnsavedWork {
         var keepsStoredText: Bool {
             switch self {
             case .closingTabs, .deletingConnection, .resetting: false
-            case .closingWindow, .disconnecting, .connecting, .reconnecting, .rereading, .replacingResults, .quitting: true
+            case .closingWindow, .disconnecting, .connecting, .reconnecting, .rereading, .replacingResults, .resettingSample,
+                 .quitting: true
             }
         }
 
         /// Whether the step is asked about even when nothing is unsaved.
         var alwaysAsks: Bool {
-            if case .deletingConnection = self { true } else { false }
+            switch self {
+            case .deletingConnection, .resettingSample: true
+            default: false
+            }
         }
 
         /// Whether the saved queries go too, so that saving a text as one
@@ -49,7 +56,7 @@ struct UnsavedWork {
         var endsTransaction: Bool {
             switch self {
             case .closingTabs, .reconnecting, .rereading, .replacingResults: false
-            case .closingWindow, .disconnecting, .connecting, .deletingConnection, .quitting, .resetting: true
+            case .closingWindow, .disconnecting, .connecting, .deletingConnection, .resettingSample, .quitting, .resetting: true
             }
         }
     }
@@ -293,6 +300,21 @@ extension WorkspaceViewModel {
         }
     }
 
+    /// Builds the sample database of `profile` again after a question that
+    /// always comes: the changes made in the sample cannot be brought back.
+    /// Unsaved work is named only when the sample is the open connection,
+    /// since no other connection is touched.
+    func confirmingSampleReset(of profile: ConnectionProfile, window: NSWindow? = NSApp?.keyWindow ?? NSApp?.mainWindow) {
+        let step = UnsavedWork.Step.resettingSample(profile.name)
+        let reset: @MainActor () -> Void = { [self] in Task { await resetSampleDatabase(profile) } }
+        guard activeProfileID != profile.id else {
+            return confirmingUnsavedWork(before: step, window: window, then: reset)
+        }
+        askAboutUnsavedWork(UnsavedWork(step: step, items: []), window) { answer in
+            if case .discard = answer { reset() }
+        }
+    }
+
     /// Connects with `connect` once the open connection may go.
     func confirmingConnect(
         _ step: UnsavedWork.Step = .connecting, _ connect: @escaping @MainActor () async -> Void
@@ -430,6 +452,7 @@ enum UnsavedWorkAlert {
         case .rereading: String(localized: "Reload the rows without saving?", bundle: bundle)
         case .replacingResults: String(localized: "Replace the results without saving?", bundle: bundle)
         case .deletingConnection(let name): String(localized: "Delete the connection “\(name)”?", bundle: bundle)
+        case .resettingSample(let name): String(localized: "Reset the sample “\(name)”?", bundle: bundle)
         case .quitting: String(localized: "Quit BerryDB without saving?", bundle: bundle)
         case .resetting: String(localized: "Delete all local data and quit?", bundle: bundle)
         }
@@ -437,11 +460,19 @@ enum UnsavedWorkAlert {
 
     /// What the step itself takes, beside unsaved work.
     private static func consequence(of step: UnsavedWork.Step, bundle: Bundle) -> String? {
-        guard case .deletingConnection = step else { return nil }
-        return String(
-            localized: "Its settings, saved passwords and saved queries go with it. The database itself is not changed.",
-            bundle: bundle
-        )
+        switch step {
+        case .deletingConnection:
+            String(
+                localized: "Its settings, saved passwords and saved queries go with it. The database itself is not changed.",
+                bundle: bundle
+            )
+        case .resettingSample:
+            String(
+                localized: "The sample gets its original tables and rows back. Every change made in it is lost. No other connection or file is touched.",
+                bundle: bundle
+            )
+        default: nil
+        }
     }
 
     private static func title(
@@ -449,7 +480,12 @@ enum UnsavedWorkAlert {
     ) -> String {
         switch answer {
         case .save: String(localized: "Save", bundle: bundle)
-        case .discard where step.alwaysAsks: String(localized: "Delete", bundle: bundle)
+        case .discard where step.alwaysAsks:
+            if case .resettingSample = step {
+                String(localized: "Reset Sample", bundle: bundle)
+            } else {
+                String(localized: "Delete", bundle: bundle)
+            }
         case .discard where step.deletesStore: String(localized: "Reset & Quit", bundle: bundle)
         case .discard where stopsWork:
             switch step {

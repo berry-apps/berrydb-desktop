@@ -1,0 +1,146 @@
+import BerryDriverTestKit
+import BerryGraph
+import BerryStore
+import Foundation
+import Testing
+
+@testable import BerryUI
+
+/// The schema history's loading: marks, then the selected change a page at a
+/// time.
+@MainActor
+@Suite("Schema history model")
+struct SchemaHistoryModelTests {
+    private struct Unreadable: Error, LocalizedError {
+        var errorDescription: String? { "the store is locked" }
+    }
+
+    /// Lets a test hold back a page until it has looked at the model.
+    @MainActor
+    private final class Gate {
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        private var isOpen = false
+
+        func wait() async {
+            if isOpen { return }
+            await withCheckedContinuation { waiting.append($0) }
+        }
+
+        func open() {
+            isOpen = true
+            waiting.forEach { $0.resume() }
+            waiting = []
+        }
+    }
+
+    /// A value a reading closure and its test share. The closures are bound
+    /// to the main actor, like the test.
+    @MainActor
+    private final class Shared<Value> {
+        var value: Value
+        init(_ value: Value) { self.value = value }
+    }
+
+    private let profile = UUID()
+
+    private func mark(_ id: Int64, changed: Int = 1) -> SchemaChangeRecord {
+        SchemaChangeRecord(
+            id: id, profileID: profile, at: Date(timeIntervalSince1970: Double(id) * 1_000),
+            added: 0, changed: changed, removed: 0, relationsAdded: 0, relationsRemoved: 0
+        )
+    }
+
+    private func added(_ names: String...) -> [GraphReader.ChangeEntry] {
+        names.map {
+            GraphReader.ChangeEntry(
+                at: Date(timeIntervalSince1970: 1_000), kind: .added, database: nil, name: $0, objectKind: "table",
+                diff: nil, relation: nil
+            )
+        }
+    }
+
+    @Test func theFirstPageIsShownWhileTheRestIsRead() async throws {
+        let gate = Gate()
+        let cursors = Shared<[String?]>([])
+        let model = SchemaHistoryModel(marks: { [mark(2), mark(1)] }, entries: { _, cursor in
+            cursors.value.append(cursor)
+            if cursor == nil { return (added("a", "b"), "page-2") }
+            await gate.wait()
+            return (added("c"), nil)
+        })
+
+        await model.loadMarks()
+        try await within { while await model.detail?.groups.groups.count != 2 { try await Task.sleep(for: .milliseconds(2)) } }
+
+        #expect(model.selectedID == 2)
+        #expect(model.detail?.isLoading == true)
+        gate.open()
+        await model.detailLoad?.value
+        #expect(model.detail?.groups.groups.map(\.id.name) == ["a", "b", "c"])
+        #expect(model.detail?.isLoading == false)
+        #expect(cursors.value == [nil, "page-2"])
+    }
+
+    @Test func aFailedReadOfTheMarksIsShownAndReadAgain() async {
+        let fails = Shared(true)
+        let model = SchemaHistoryModel(marks: {
+            if fails.value { throw Unreadable() }
+            return [mark(1)]
+        }, entries: { _, _ in ([], nil) })
+
+        await model.loadMarks()
+        guard case .failed("the store is locked") = model.marks else {
+            Issue.record("a failed read must not show as a history without changes")
+            return
+        }
+
+        fails.value = false
+        await model.loadMarks()
+        guard case let .loaded(marks) = model.marks else {
+            Issue.record("the second read succeeded")
+            return
+        }
+        #expect(marks.map(\.id) == [1])
+    }
+
+    /// A change that counted an object never opens as a change of nothing:
+    /// a failed read is a failure, and it can be read again.
+    @Test func aFailedReadOfAChangeIsAFailureNotAnEmptyChange() async {
+        let fails = Shared(true)
+        let model = SchemaHistoryModel(marks: { [mark(1)] }, entries: { _, _ in
+            if fails.value { throw Unreadable() }
+            return (added("a"), nil)
+        })
+
+        await model.loadMarks()
+        await model.detailLoad?.value
+        #expect(model.detail?.failure == "the store is locked")
+        #expect(model.detail?.isLoading == false)
+
+        fails.value = false
+        model.loadDetail()
+        await model.detailLoad?.value
+        #expect(model.detail?.failure == nil)
+        #expect(model.detail?.groups.groups.map(\.id.name) == ["a"])
+    }
+
+    @Test func theHistoryOpensAtTheChangeItWasOpenedFor() async {
+        let read = Shared<[Int64]>([])
+        let model = SchemaHistoryModel(startID: 2, marks: { [mark(3), mark(2), mark(1)] }, entries: { id, _ in
+            read.value.append(id)
+            return ([], nil)
+        })
+
+        await model.loadMarks()
+        await model.detailLoad?.value
+        #expect(model.selectedID == 2)
+
+        // A later pass adds a mark; the selection stays where it is.
+        await model.loadMarks()
+        #expect(model.selectedID == 2)
+        model.open(at: 1)
+        await model.detailLoad?.value
+        #expect(model.selectedID == 1)
+        #expect(read.value == [2, 1])
+    }
+}

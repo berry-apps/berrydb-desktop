@@ -977,7 +977,7 @@ struct UnsavedWorkQuestionTests {
         }
         let steps: [UnsavedWork.Step] = [
             .closingTabs, .closingWindow, .disconnecting, .connecting, .reconnecting, .rereading, .replacingResults,
-            .deletingConnection("x"), .quitting, .resetting,
+            .deletingConnection("x"), .resettingSample("x"), .quitting, .resetting,
         ]
         for step in steps {
             let titles = bundles.map { UnsavedWorkAlert.make(for: UnsavedWork(step: step, items: [.newTable]), bundle: $0).messageText }

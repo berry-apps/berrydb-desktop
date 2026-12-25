@@ -1,5 +1,7 @@
+import AppKit
 import BerryDriverKit
 import BerryDriverSQLite
+import BerryGraph
 import BerryStore
 import Foundation
 import SQLite3
@@ -375,7 +377,8 @@ struct SampleDatabaseTests {
         await viewModel.openSampleDatabase(dataDirectory: directory)
 
         #expect(try Data(contentsOf: old) == content)
-        #expect(Set(viewModel.profiles.map(\.name)) == [L("Sample Database"), L("Sample Database") + " 2"])
+        #expect(Set(viewModel.profiles.map(\.name))
+            == [L("Sample Database"), L("Sample Database") + " 2", L("Sample Database (Later Version)")])
         #expect(viewModel.objects.contains { $0.name == "shipments" })
         viewModel.disconnect()
     }
@@ -392,15 +395,211 @@ struct SampleDatabaseTests {
         #expect(viewModel.errorMessage == nil)
         #expect(viewModel.session != nil)
         #expect(viewModel.isConnecting == false)
+        // The two versions are told apart by their names in the list.
+        #expect(viewModel.profiles.map(\.name) == [L("Sample Database"), L("Sample Database (Later Version)")])
         let profile = try #require(viewModel.profiles.first)
         #expect(viewModel.activeProfileID == profile.id)
         #expect(Set(viewModel.objects.map(\.name)).isSuperset(of: ["customers", "orders", "order_items", "products"]))
+        #expect(viewModel.profiles.map { SampleDatabase.edition(of: $0, in: directory) } == [.store, .later])
 
         viewModel.disconnect()
         await viewModel.openSampleDatabase(dataDirectory: directory)
 
-        #expect(viewModel.profiles.count == 1)
+        #expect(viewModel.profiles.count == 2)
         #expect(viewModel.activeProfileID == profile.id)
+        #expect(viewModel.session != nil)
+        viewModel.disconnect()
+    }
+
+    /// Answers every question with Cancel and keeps what was asked.
+    @MainActor
+    private final class Questions {
+        var works: [UnsavedWork] = []
+
+        func ask(_ work: UnsavedWork, _ window: NSWindow?, _ reply: @escaping @MainActor (UnsavedWork.Answer) -> Void) {
+            works.append(work)
+            reply(.cancel)
+        }
+    }
+
+    // MARK: - The later version
+
+    /// The second sample holds the same rows and differs in its schema by a
+    /// new column, a changed type and a removed index.
+    @Test func theLaterVersionDiffersByAColumnATypeAndAnIndex() throws {
+        let directory = try makeDataDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = SampleDatabase.fileURL(in: directory)
+        let later = SampleDatabase.fileURL(.later, in: directory)
+        try SampleDatabase.ensureFile(at: first, script: SampleDatabase.script())
+        try SampleDatabase.ensureFile(at: later, script: SampleDatabase.script(.later))
+
+        #expect(later.lastPathComponent != first.lastPathComponent)
+        #expect(later.deletingLastPathComponent() == first.deletingLastPathComponent())
+        #expect(try rows("PRAGMA quick_check", in: later) == [["ok"]])
+        #expect(try rows("PRAGMA foreign_key_check", in: later).isEmpty)
+        for (table, expected) in Self.rowCounts {
+            #expect(try count(table, in: later) == expected, "\(table)")
+        }
+        func columns(_ table: String, in url: URL) throws -> [[String]] {
+            try rows("SELECT name, type FROM pragma_table_info('\(table)') ORDER BY cid", in: url)
+        }
+        func indexes(in url: URL) throws -> [String] {
+            try rows("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name", in: url).map { $0[0] }
+        }
+        #expect(try columns("customers", in: later) == (try columns("customers", in: first)) + [["phone", "TEXT"]])
+        #expect(try columns("reviews", in: first).contains(["rating", "INTEGER"]))
+        #expect(try columns("reviews", in: later).contains(["rating", "REAL"]))
+        let laterIndexes = try indexes(in: later)
+        #expect(try indexes(in: first).filter { !laterIndexes.contains($0) } == ["orders_billing_address_id"])
+        #expect(laterIndexes.count == 12)
+        #expect(try rows("SELECT typeof(rating), count(*) FROM reviews GROUP BY 1", in: later) == [["real", "36"]])
+    }
+
+    // MARK: - The recorded history
+
+    private func groups(of mark: SchemaChangeRecord, in viewModel: WorkspaceViewModel) async throws -> [SchemaChangeGroup] {
+        var groups = SchemaChangeGroups()
+        var cursor: String?
+        repeat {
+            let page = try await viewModel.timelineEntries(of: try #require(mark.id), from: cursor)
+            groups.append(page.entries)
+            cursor = page.next
+        } while cursor != nil
+        return groups.groups
+    }
+
+    /// The first sample opens with a history that shows an added, a changed
+    /// and a removed item, every entry of it before the day the file was
+    /// made, and the pass over the file itself finds nothing changed.
+    @Test func theFirstSampleOpensWithARecordedHistory() async throws {
+        defer { store.remove() }
+        DriverRegistry.register(SQLiteDriver.self)
+        let directory = try makeDataDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let viewModel = try WorkspaceViewModel(storePath: store.path)
+
+        await viewModel.openSampleDatabase(dataDirectory: directory)
+        await viewModel.harvestGraphNow()
+
+        let marks = try await viewModel.timelineSnapshots()
+        try #require(marks.count == 3)
+        let end = try #require(viewModel.sampleHistoryEnd)
+        #expect(marks.allSatisfy { $0.at < end })
+        #expect(marks.map { Int((end.timeIntervalSince($0.at) / 86_400).rounded()) } == [4, 18, 40])
+        guard case .unchanged? = viewModel.schemaCheck else {
+            Issue.record("the pass over the sample itself must find the recorded schema: \(String(describing: viewModel.schemaCheck))")
+            return
+        }
+
+        let newest = try await groups(of: marks[0], in: viewModel)
+        func group(_ name: String) throws -> SchemaChangeGroup { try #require(newest.first { $0.id.name == name }) }
+        #expect(try group("shipments").change == .added)
+        #expect(try group("newsletter_signups").change == .removed)
+        #expect(try group("products").rows == [
+            SchemaChangeRow(kind: .changed, subject: .column("price"), attributes: [
+                .init(name: .type, before: .text("INTEGER"), after: .text("REAL")),
+            ]),
+        ])
+        #expect(try group("orders").rows == [
+            SchemaChangeRow(kind: .removed, subject: .column("note")),
+            SchemaChangeRow(kind: .changed, subject: .index("orders_customer_id"), attributes: [
+                .init(name: .columns, before: .text("customer_id, ordered_at"), after: .text("customer_id")),
+            ]),
+            SchemaChangeRow(kind: .added, subject: .index("orders_status_ordered_at")),
+            SchemaChangeRow(kind: .removed, subject: .index("orders_ordered_at")),
+        ])
+        #expect(try group("suppliers").rows == [SchemaChangeRow(kind: .added, subject: .column("email"))])
+        #expect(try group("shipments").rows == [SchemaChangeRow(kind: .added, subject: .foreignKey("order_id → orders.id"))])
+
+        let middle = try await groups(of: marks[1], in: viewModel)
+        #expect(middle.map(\.id.name) == ["customers", "product_revenue", "reviews"])
+        #expect(middle.map(SchemaChangeText.caption(of:)) == [L("Table changed"), L("View added"), L("Table added")])
+        #expect(try await groups(of: marks[2], in: viewModel).count == 10)
+
+        // No folder of earlier states is left beside the samples.
+        let left = try FileManager.default.contentsOfDirectory(atPath: SampleDatabase.fileURL(in: directory).deletingLastPathComponent().path)
+        #expect(left.sorted() == ["BerryDB Sample 2 Later.sqlite", "BerryDB Sample 2.sqlite"])
+
+        // Opening it again records nothing twice.
+        viewModel.disconnect()
+        await viewModel.openSampleDatabase(dataDirectory: directory)
+        await viewModel.harvestGraphNow()
+        #expect(try await viewModel.timelineSnapshots().count == 3)
+        viewModel.disconnect()
+    }
+
+    // MARK: - Reset
+
+    @Test func resetRestoresTheSampleAndTouchesNothingElse() async throws {
+        defer { store.remove() }
+        DriverRegistry.register(SQLiteDriver.self)
+        let directory = try makeDataDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let viewModel = try WorkspaceViewModel(storePath: store.path)
+        let other = directory.appendingPathComponent("mine.sqlite")
+        try SampleDatabase.ensureFile(at: other, script: "CREATE TABLE mine (id INTEGER PRIMARY KEY); INSERT INTO mine VALUES (7);")
+        let otherContent = try Data(contentsOf: other)
+        let mine = ConnectionProfile(driverID: "sqlite", name: "Mine", filePath: other.path)
+        viewModel.save(profile: mine, secrets: .init())
+
+        await viewModel.openSampleDatabase(dataDirectory: directory)
+        let url = SampleDatabase.fileURL(in: directory)
+        let laterContent = try Data(contentsOf: SampleDatabase.fileURL(.later, in: directory))
+        let original = try dump(url)
+        let profile = try #require(viewModel.profiles.first { $0.name == L("Sample Database") })
+        let session = try #require(viewModel.session)
+        for try await _ in session.connection.execute("DROP TABLE reviews") {}
+        for try await _ in session.connection.execute("DELETE FROM shipment_items") {}
+        await viewModel.harvestGraphNow()
+        #expect(try await viewModel.timelineSnapshots().count == 4)
+
+        // A connection that is not a sample is never reset.
+        await viewModel.resetSampleDatabase(mine, dataDirectory: directory)
+        #expect(try Data(contentsOf: other) == otherContent)
+        #expect(throws: SampleDatabase.BuildError.self) { try count("reviews", in: url) }
+
+        await viewModel.resetSampleDatabase(profile, dataDirectory: directory)
+
+        #expect(viewModel.errorMessage == nil)
+        #expect(try dump(url) == original)
+        #expect(try Data(contentsOf: other) == otherContent)
+        #expect(try Data(contentsOf: SampleDatabase.fileURL(.later, in: directory)) == laterContent)
+        #expect(viewModel.profiles.map(\.id).contains(profile.id))
+        #expect(viewModel.profiles.count == 3)
+        // The sample was the open connection, so it is open again, with the
+        // history it came with and nothing of the changes that are gone.
+        #expect(viewModel.activeProfileID == profile.id)
+        #expect(viewModel.objects.contains { $0.name == "reviews" })
+        await viewModel.harvestGraphNow()
+        #expect(try await viewModel.timelineSnapshots().count == 3)
+        viewModel.disconnect()
+    }
+
+    @Test func resetAsksFirstAndCanBeCancelled() async throws {
+        defer { store.remove() }
+        DriverRegistry.register(SQLiteDriver.self)
+        let directory = try makeDataDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let viewModel = try WorkspaceViewModel(storePath: store.path)
+        await viewModel.openSampleDatabase(dataDirectory: directory)
+        let profile = try #require(viewModel.profiles.first)
+        let questions = Questions()
+        viewModel.askAboutUnsavedWork = questions.ask
+
+        viewModel.confirmingSampleReset(of: profile, window: nil)
+
+        let asked = questions.works
+        try #require(asked.count == 1)
+        guard case .resettingSample(let name) = asked[0].step else {
+            Issue.record("the question is about the reset")
+            return
+        }
+        #expect(name == profile.name)
+        let alert = UnsavedWorkAlert.make(for: asked[0], bundle: berryModuleBundle)
+        #expect(alert.messageText == "Reset the sample “Sample Database”?")
+        #expect(alert.informativeText.contains("No other connection or file is touched."))
+        #expect(alert.buttons.map(\.title) == ["Reset Sample", "Cancel"])
         #expect(viewModel.session != nil)
         viewModel.disconnect()
     }

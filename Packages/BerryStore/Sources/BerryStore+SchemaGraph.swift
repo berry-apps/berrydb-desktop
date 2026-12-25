@@ -1080,6 +1080,12 @@ extension BerryStore {
         }
     }
 
+    /// Forgets the stored schema of a profile that stays: its history starts
+    /// over with the next pass, as for a connection never read before.
+    public func deleteSchemaGraph(profileID: UUID) throws {
+        try write { try Self.deleteSchemaGraphRows($0, profileID: profileID) }
+    }
+
     /// Removes everything the store holds about a profile's schema: versions,
     /// relations, statistics, change rows, harvest state and name embeddings.
     /// `deleteProfile` runs it in the same transaction as the profile row.
