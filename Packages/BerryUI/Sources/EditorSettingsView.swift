@@ -11,12 +11,10 @@ public struct EditorSettingsView: View {
     init(settings: EditorSettings) { self.settings = settings }
 
     private static let sample = """
-    -- Orders of this year
-    SELECT o.id, c.name, SUM(o.price) AS total
+    SELECT o.id, SUM(o.price) AS total -- of this year
     FROM orders o
     \tJOIN customers c ON c.id = o.customer_id
-    WHERE o.created_at >= '2026-01-01' AND c.city = 'Hanoi'
-    GROUP BY o.id, c.name;
+    WHERE o.created_at >= '2026-01-01' AND c.city = 'Hanoi' GROUP BY o.id;
     """
 
     public var body: some View {
@@ -61,7 +59,6 @@ public struct EditorSettingsView: View {
                 }
             }
             .formStyle(.grouped)
-            .contentMargins(.vertical, 4, for: .scrollContent)
             Text(L("Used by the query editors of all databases. ⌘+ and ⌘− change the size in one tab, and ⌘0 returns to this one."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -71,7 +68,7 @@ public struct EditorSettingsView: View {
             )
             .frame(maxWidth: .infinity)
             // Its lines and no more, so that the form shows every choice.
-            .frame(height: 112)
+            .frame(height: 80)
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
         }
