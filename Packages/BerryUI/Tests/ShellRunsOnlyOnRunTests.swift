@@ -181,7 +181,7 @@ struct ShellRunsOnlyOnRunTests {
         )
         let document = EditorDocument(title: "SQL", text: "INSERT INTO t VALUES (1)")
         try await showTwice(EditorTabView(
-            document: document, session: session, isProduction: false
+            document: document, session: session, isProduction: false, confirmReread: { $0() }
         ))
         #expect(!sql.statements.contains { $0.contains("INSERT") })
         #expect(document.results.isEmpty)
