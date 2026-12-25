@@ -299,6 +299,7 @@ public struct WriteAuthorization: Sendable {
     /// inside it still asks.
     func covers(_ sql: String, sessionID: UUID, policy currentPolicy: ProtectionPolicy, level: DangerLevel) -> Bool {
         guard sessionID == self.sessionID, currentPolicy.environment == policy.environment else { return false }
+        if allowance.isForOwnStatements { return allowance.consume(sql) }
         if allowance.isStream, !policy.isProduction {
             guard case .confirm(let reason) = level, reason.isSoftDataDeletion else { return false }
         }
@@ -320,15 +321,20 @@ public struct WriteAuthorization: Sendable {
         private var remaining: [String: Int]
         private var finished = false
         let isStream: Bool
+        /// The app writes every statement of the stream itself, and the
+        /// question said what they do together.
+        let isForOwnStatements: Bool
 
         init(statements: [String]) {
             remaining = statements.reduce(into: [:]) { $0[$1, default: 0] += 1 }
             isStream = false
+            isForOwnStatements = false
         }
 
-        init(stream: Void) {
+        init(stream: Void, isForOwnStatements: Bool = false) {
             remaining = [:]
             isStream = true
+            self.isForOwnStatements = isForOwnStatements
         }
 
         func consume(_ sql: String) -> Bool {
@@ -456,6 +462,32 @@ extension ProtectionGate {
 }
 
 extension ProtectionGate {
+    /// Approval of a data file's import that does more than add rows. Built
+    /// apart from a script's, which off production leaves each statement to
+    /// be asked about on its own: here the app writes them, and one question
+    /// names what they do. Replacing the rows of a table is asked about on
+    /// every connection, whatever the switch for soft deletions says.
+    static func authorize(
+        _ rows: RowImportEstimate, from file: CSVImporter.SourceFile?, policy: ProtectionPolicy, target: WriteTarget,
+        presenter: (any WritePrompter)?
+    ) async -> WriteAuthorization? {
+        let name = file?.name ?? rows.table, estimate = WriteEstimate.rowImport(rows)
+        let level: DangerLevel = if policy.isProduction {
+            productionLevel(forStreamNamed: name, estimate: estimate, target: target)
+        } else {
+            estimate.isDestructive ? .confirm(.replaceRows(table: rows.table)) : .safe
+        }
+        var prompt = WritePrompt(
+            level: level, operations: [], scriptName: name, byteCount: file?.byteCount, target: target,
+            isProduction: policy.isProduction
+        )
+        prompt.estimate = estimate
+        guard await approves(prompt, policy: policy, presenter: presenter) else { return nil }
+        return WriteAuthorization(
+            sessionID: target.sessionID, policy: policy, allowance: .init(stream: (), isForOwnStatements: true)
+        )
+    }
+
     /// Approval to act on `session` by running `sql` once. Built apart from
     /// the classifier: the request says what it does, so it asks whatever
     /// the engine's statement looks like, and it names the session's own

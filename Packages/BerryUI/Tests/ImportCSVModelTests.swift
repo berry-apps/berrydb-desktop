@@ -315,7 +315,7 @@ struct ImportCSVModelTests {
         let names = (1...20).map { "c\($0)" }
         try await open(names.joined(separator: ",") + "\n1\n", into: names.map { column($0) }) { model in
             let host = NSHostingView(rootView: ImportCSVSheet(
-                model: model, tables: [], loadColumns: { _ in [] }, onImport: {}, onClose: {}
+                model: model, tables: [], loadTarget: { _ in ImportTarget() }, onImport: {}, onClose: {}
             ))
             let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 900, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -392,6 +392,95 @@ struct ImportCSVModelTests {
         }
     }
 
+    // MARK: Rows that are in the table already
+
+    private static let id = ColumnInfo(name: "id", declaredType: "int", isNullable: false, defaultValue: nil, isPrimaryKey: true)
+    private static let keys = [UniqueKey(name: "t_pkey", columns: ["id"]), UniqueKey(name: "t_code", columns: ["code"])]
+
+    /// `id`, `code` and `v`, with what is known about the table.
+    private func choose(_ keys: [UniqueKey]?, undoesRows: Bool? = true, in model: ImportCSVModel) async {
+        let columns = [Self.id, column("code"), column("v")]
+        await model.choose(SchemaObject(kind: .table, name: "t", database: "public"), target: { _ in
+            ImportTarget(columns: columns, keys: keys, undoesRows: undoesRows)
+        })
+    }
+
+    @Test func theKeyDecidesWhatIsImportedHow() async throws {
+        try await open("id,code,v\n1,a,x\n") { model in
+            await choose(Self.keys, in: model)
+            #expect(model.ways == ImportCSVModel.Way.allCases)
+            #expect(model.missingWaysReason() == nil)
+            #expect(model.mode == .add)
+            #expect(model.key == nil)
+
+            model.choose(way: .update)
+            #expect(model.mode == .update(key: ["id"]))
+            #expect(model.key.map(model.isPrimary) == true)
+            model.choose(way: .skip, key: Self.keys[1])
+            #expect(model.mode == .skip(key: ["code"]))
+            model.choose(way: .replace)
+            #expect(model.mode == .replace)
+            #expect(model.canImport)
+
+            // Nothing is deleted from a table because of a choice for another.
+            await choose(Self.keys, in: model)
+            #expect(model.mode == .add)
+        }
+    }
+
+    @Test func aWayThatTheTableCannotTakeIsNotOffered() async throws {
+        try await open("id,code,v\n1,a,x\n") { model in
+            let bundle = try english()
+            @MainActor func reason() -> String { model.missingWaysReason(bundle: bundle) ?? "" }
+            await choose([], in: model)
+            #expect(model.ways == [.add, .replace])
+            #expect(reason().contains("no primary key or unique constraint"))
+            await choose(nil, in: model)
+            #expect(model.ways == [.add, .replace])
+            #expect(reason().contains("keys of the table could not be read"))
+            await choose(Self.keys, undoesRows: false, in: model)
+            #expect(model.ways == [.add])
+            #expect(reason().contains("cannot undo an import"))
+            await choose(Self.keys, undoesRows: nil, in: model)
+            #expect(model.ways == [.add])
+            #expect(reason().contains("engine of the table could not be read"))
+        }
+        try await open(Data("id\n1\n".utf8), on: .dynamodb) { model in
+            await choose(Self.keys, undoesRows: false, in: model)
+            #expect(model.ways.isEmpty)
+            #expect(model.missingWaysReason() == nil)
+        }
+    }
+
+    @Test func theKeyHasToBeInTheFile() async throws {
+        try await open("id,v\n1,x\n") { model in
+            let bundle = try english()
+            await choose(Self.keys, in: model)
+            model.choose(way: .update, key: Self.keys[1])
+            #expect(!model.canImport)
+            #expect(model.notes(bundle: bundle).contains { $0.isBlocking && $0.text.contains("“code”") })
+            model.choose(way: .update, key: Self.keys[0])
+            #expect(model.canImport)
+            model.choose(target: nil, for: 1)
+            #expect(!model.canImport)
+            #expect(model.notes(bundle: bundle).contains { $0.isBlocking && $0.text.hasPrefix("Only the key") })
+            // Rows can be added by their key alone.
+            model.choose(way: .skip)
+            #expect(model.canImport)
+        }
+    }
+
+    @Test func anotherWayCanFollowAnImport() async throws {
+        try await open("id,v\n1,x\n") { model in
+            await choose(Self.keys, in: model)
+            model.run { _ in ImportOutcome(text: "", kind: .done) }
+            try await until { await model.outcome?.kind == .done }
+            #expect(!model.canImport)
+            model.choose(way: .update)
+            #expect(model.canImport)
+        }
+    }
+
     @Test(arguments: ["en", "vi"])
     func messagesAreTranslated(language: String) throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -419,9 +508,26 @@ struct ImportCSVModelTests {
             "Remove the apostrophe before =, +, - and @",
             "Values that start like '=, '+, '- or '@: %lld. An export adds the apostrophe so that a spreadsheet does not run the value as a formula.",
             "The file is empty, so there is nothing to import.",
+            "Import mode", "Key", "Add rows only", "Update rows by key", "Skip rows by key", "Replace the content",
+            "Every row of the table is deleted, then the rows of the file are added. Triggers run for both, and foreign keys can delete or change rows in other tables. If the import fails or is stopped, the earlier rows are still there.",
+            "Rows with the same key get the values of the file, and columns that are not imported stay as they are. The other rows are added.",
+            "Rows of the file whose key is in the table are left out. The others are added.",
+            "The storage engine of the table cannot undo an import, so rows can only be added.",
+            "The storage engine of the table could not be read, so rows can only be added.",
+            "The keys of the table could not be read, so its rows cannot be compared with those of the file.",
+            "The table has no primary key or unique constraint, so its rows cannot be compared with those of the file.",
+            "Rows are compared by the key, so choose a column of the file for each of its columns: %@.",
+            "Only the key is imported, so there is nothing to update. Choose where another column goes.",
             "The file has one row, which is taken as the header, so there is nothing to import.",
         ] {
             #expect(strings[key] != nil, "\(key)")
         }
+    }
+}
+
+extension ImportCSVModel {
+    /// For what does not depend on the keys of the table.
+    func choose(_ table: SchemaObject?, columns: (SchemaObject) async -> [ColumnInfo]) async {
+        await choose(table, target: { ImportTarget(columns: await columns($0)) })
     }
 }

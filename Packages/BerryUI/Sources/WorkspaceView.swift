@@ -2765,7 +2765,7 @@ public struct WorkspaceView: View {
                 ImportCSVSheet(
                     model: model,
                     tables: viewModel.importableTables(),
-                    loadColumns: { object in await viewModel.columnDetails(of: object) },
+                    loadTarget: { await viewModel.importTarget(of: $0) },
                     onImport: { viewModel.startCSVImport() },
                     onClose: close
                 )

@@ -16,7 +16,7 @@ public enum WriteEstimate: Equatable, Sendable {
         switch self {
         case .script(let script): script.isDestructive
         case .archive(let archive): archive.dropsObjectsFirst
-        case .rowImport: false
+        case .rowImport(let rows): rows.mode == .replace && rows.tableContents != .empty
         }
     }
 }
@@ -31,19 +31,40 @@ public struct RowImportEstimate: Equatable, Sendable {
         case unknown
     }
 
+    /// What an import that replaces the table's rows takes away.
+    public struct Removal: Equatable, Sendable {
+        /// Nil when they could not be counted.
+        public let rowCount: Int?
+        /// The other tables that change with it, nil when the foreign keys
+        /// could not be read.
+        public let dependents: [DependentTable]?
+
+        public init(rowCount: Int?, dependents: [DependentTable]?) {
+            self.rowCount = rowCount
+            self.dependents = dependents
+        }
+    }
+
     /// The target table as the dialog names it, not quoted for SQL.
     public let table: String
     public let rowCount: Int
     public let tableContents: TableContents
+    public let mode: CSVImporter.Mode
+    /// For the mode `replace`.
+    public let removal: Removal?
 
     /// Internal to this module, as `WriteAuthorization`'s is: `.empty` lowers
     /// the question to a click, and the approval it gives covers every
     /// statement until it ends. Only `QueryService`, which looked at the
     /// table, says so.
-    init(table: String, rowCount: Int, tableContents: TableContents) {
+    init(
+        table: String, rowCount: Int, tableContents: TableContents, mode: CSVImporter.Mode = .add, removal: Removal? = nil
+    ) {
         self.table = table
         self.rowCount = rowCount
         self.tableContents = tableContents
+        self.mode = mode
+        self.removal = removal
     }
 }
 

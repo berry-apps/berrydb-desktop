@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 struct ImportCSVSheet: View {
     @Bindable var model: ImportCSVModel
     let tables: [SchemaObject]
-    let loadColumns: (SchemaObject) async -> [ColumnInfo]
+    let loadTarget: (SchemaObject) async -> ImportTarget
     let onImport: () -> Void
     /// Close this tool tab.
     let onClose: () -> Void
@@ -89,13 +89,15 @@ struct ImportCSVSheet: View {
 
             Picker(L("Target table"), selection: Binding(
                 get: { model.table?.id },
-                set: { id in Task { await model.choose(tables.first { $0.id == id }, columns: loadColumns) } }
+                set: { id in Task { await model.choose(tables.first { $0.id == id }, target: loadTarget) } }
             )) {
                 Text(L("Select…")).tag(String?.none)
                 ForEach(tables) { table in
                     Text(table.name).tag(Optional(table.id))
                 }
             }
+
+            if !model.ways.isEmpty { wayPicker }
 
             DisclosureGroup(L("More options"), isExpanded: $showsMoreOptions) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -122,6 +124,47 @@ struct ImportCSVSheet: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var wayPicker: some View {
+        if model.ways.count > 1 {
+            Picker(L("Import mode"), selection: Binding(get: { model.way }, set: { model.choose(way: $0) })) {
+                ForEach(model.ways, id: \.self) { Text(Self.label(of: $0)).tag($0) }
+            }
+        }
+        if let key = model.key {
+            Picker(L("Key"), selection: Binding(get: { key }, set: { model.choose(way: model.way, key: $0) })) {
+                ForEach(model.keys, id: \.self) { key in
+                    let columns = key.columns.joined(separator: ", ")
+                    Text(verbatim: "\(model.isPrimary(key) ? L("Primary key") : key.name ?? L("Unique")) (\(columns))").tag(key)
+                }
+            }
+        }
+        if model.way == .replace {
+            caption(L("Every row of the table is deleted, then the rows of the file are added. Triggers run for both, and foreign keys can delete or change rows in other tables. If the import fails or is stopped, the earlier rows are still there."), systemImage: "trash", tint: .red)
+        } else if model.way == .update {
+            caption(L("Rows with the same key get the values of the file, and columns that are not imported stay as they are. The other rows are added."))
+        } else if model.way == .skip {
+            caption(L("Rows of the file whose key is in the table are left out. The others are added."))
+        }
+        if let reason = model.missingWaysReason() { caption(reason) }
+    }
+
+    private func caption(_ text: String, systemImage: String = "info.circle", tint: Color = .secondary) -> some View {
+        Label { Text(text) } icon: { Image(systemName: systemImage).foregroundStyle(tint) }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private static func label(of way: ImportCSVModel.Way) -> String {
+        switch way {
+        case .add: L("Add rows only")
+        case .update: L("Update rows by key")
+        case .skip: L("Skip rows by key")
+        case .replace: L("Replace the content")
+        }
     }
 
     private static func label(of delimiter: Character) -> String {

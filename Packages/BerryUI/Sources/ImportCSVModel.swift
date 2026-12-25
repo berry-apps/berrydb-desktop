@@ -16,6 +16,17 @@ public struct ImportOutcome: Equatable, Sendable {
     public let kind: Kind
 }
 
+/// What is known about the table that rows are imported into.
+struct ImportTarget: Sendable {
+    var columns: [ColumnInfo] = []
+    /// The columns that no two of its rows share, nil when the server does
+    /// not say.
+    var keys: [UniqueKey]?
+    /// Whether an import that fails leaves the table as it was, nil when that
+    /// could not be read.
+    var undoesRows: Bool?
+}
+
 /// An import as the tab sets it up and runs it: the file, read again when its
 /// delimiter or encoding is chosen, the table columns its columns go into, and
 /// what is said about both before anything is written. The workspace keeps it,
@@ -175,7 +186,8 @@ final class ImportCSVModel {
     // MARK: - Columns
 
     private(set) var table: SchemaObject?
-    private var definedColumns: [ColumnInfo] = []
+    private var target = ImportTarget()
+    private var definedColumns: [ColumnInfo] { target.columns }
     private(set) var isLoadingColumns = false
     /// Where a column of the file can go. DynamoDB defines the key alone and
     /// takes any other attribute with an item, so there the names in the file
@@ -185,18 +197,20 @@ final class ImportCSVModel {
     private(set) var targets: [String?] = []
     private var chosenEmptyFields: [Int: CSVImporter.EmptyFieldValue] = [:]
 
-    func choose(_ table: SchemaObject?, columns: (SchemaObject) async -> [ColumnInfo]) async {
+    func choose(_ table: SchemaObject?, target: (SchemaObject) async -> ImportTarget) async {
         self.table = table
-        definedColumns = []
+        self.target = ImportTarget()
+        way = .add
+        chosenKey = nil
         tableColumns = []
         targets = []
         outcome = nil
         isLoadingColumns = table != nil
         guard let table else { return }
-        let columns = await columns(table)
+        let found = await target(table)
         // Another table can have been chosen meanwhile.
         guard self.table?.id == table.id else { return }
-        definedColumns = columns
+        self.target = found
         isLoadingColumns = false
         findHeader()
         matchColumns()
@@ -279,6 +293,70 @@ final class ImportCSVModel {
                     emptyFields: emptyFieldValue(for: index)
                 )
             }
+        }
+    }
+
+    // MARK: - Rows that are in the table already
+
+    /// `CSVImporter.Mode` before a key is chosen.
+    enum Way: CaseIterable {
+        case add, update, skip, replace
+
+        var comparesKeys: Bool { self == .update || self == .skip }
+    }
+
+    private(set) var way = Way.add
+    private var chosenKey: UniqueKey?
+
+    /// What can be done with this table. Empty where there is no choice at
+    /// all: DynamoDB has no transaction that a whole file fits in.
+    var ways: [Way] {
+        guard driver != .dynamodb, !definedColumns.isEmpty else { return [] }
+        guard target.undoesRows == true else { return [.add] }
+        return keys.isEmpty ? [.add, .replace] : Way.allCases
+    }
+
+    var keys: [UniqueKey] { target.keys ?? [] }
+    var key: UniqueKey? { way.comparesKeys ? chosenKey ?? keys.first : nil }
+
+    func isPrimary(_ key: UniqueKey) -> Bool {
+        Set(key.columns) == Set(definedColumns.filter(\.isPrimaryKey).map(\.name))
+    }
+
+    /// A chosen way allows the same file once more: an update after an import
+    /// that only added rows, for example.
+    func choose(way: Way, key: UniqueKey? = nil) {
+        self.way = way
+        chosenKey = key
+        outcome = nil
+    }
+
+    var mode: CSVImporter.Mode {
+        switch (way, key) {
+        case (.update, let key?): .update(key: key.columns)
+        case (.skip, let key?): .skip(key: key.columns)
+        case (.replace, _): .replace
+        default: .add
+        }
+    }
+
+    /// Why some of the ways are missing.
+    func missingWaysReason(bundle: Bundle = berryModuleBundle) -> String? {
+        guard !ways.isEmpty, ways != Way.allCases else { return nil }
+        switch (target.undoesRows, target.keys) {
+        case (false?, _):
+            return String(localized: "The storage engine of the table cannot undo an import, so rows can only be added.", bundle: bundle)
+        case (nil, _):
+            return String(localized: "The storage engine of the table could not be read, so rows can only be added.", bundle: bundle)
+        case (_, nil):
+            return String(
+                localized: "The keys of the table could not be read, so its rows cannot be compared with those of the file.", bundle: bundle
+            )
+        case (_, _?):
+            return String(
+                localized: "The table has no primary key or unique constraint, so its rows cannot be compared with those of the file.",
+                bundle: bundle
+            )
         }
     }
 
@@ -376,6 +454,21 @@ final class ImportCSVModel {
             notes.append(Note(text: String(
                 localized: "Not imported from the file: \(names(of: left)). To import a column, choose where it goes.", bundle: bundle
             ), isBlocking: false))
+        }
+        if let key {
+            let missing = key.columns.filter { !targets.contains($0) }
+            if !missing.isEmpty {
+                let names = missing.map { "“\($0)”" }.joined(separator: ", ")
+                notes.append(Note(text: String(
+                    localized: "Rows are compared by the key, so choose a column of the file for each of its columns: \(names).",
+                    bundle: bundle
+                ), isBlocking: true))
+            } else if way == .update, mapping.allSatisfy({ key.columns.contains($0.tableColumn) }) {
+                notes.append(Note(text: String(
+                    localized: "Only the key is imported, so there is nothing to update. Choose where another column goes.",
+                    bundle: bundle
+                ), isBlocking: true))
+            }
         }
         let untyped = targets.indices.filter { index in
             targets[index] != nil && !definedColumns.contains { $0.name == targets[index] }

@@ -234,6 +234,8 @@ public struct AlertWritePrompter: WritePrompter {
             String(localized: "Run a script on a PRODUCTION connection?", bundle: berryModuleBundle)
         case .importOnProduction:
             String(localized: "Import rows on a PRODUCTION connection?", bundle: berryModuleBundle)
+        case .replaceRows(let table):
+            String(localized: "Replace every row of “\(table)”?", bundle: berryModuleBundle)
         }
     }
 

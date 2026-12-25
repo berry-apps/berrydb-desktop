@@ -163,12 +163,18 @@ public enum QueryService {
     /// when the session's policy asks before such an import. Throws when that
     /// shows the import cannot run, as a lost connection does.
     static func authorizeRowImport(
-        from file: CSVImporter.SourceFile?, rowCount: Int, into table: TableRef, on session: Session,
-        presenter: (any WritePrompter)?
+        from file: CSVImporter.SourceFile?, rowCount: Int, into table: TableRef, mode: CSVImporter.Mode = .add,
+        on session: Session, presenter: (any WritePrompter)?
     ) async throws -> WriteAuthorization? {
         let session = session.requiring(database: table.catalog)
         let policy = policy(for: session)
         let tableName = [table.database, table.name].compactMap { $0 }.joined(separator: ".")
+        if mode != .add {
+            let rows = try await estimate(of: mode, rowCount: rowCount, table, named: tableName, on: session, policy: policy)
+            return await ProtectionGate.authorize(
+                rows, from: file, policy: policy, target: WriteTarget(session: session), presenter: presenter
+            )
+        }
         var estimate: WriteEstimate?
         if policy.isProduction {
             estimate = .rowImport(RowImportEstimate(
@@ -182,6 +188,43 @@ public enum QueryService {
             ),
             policy: policy, presenter: presenter
         )
+    }
+
+    /// What an import that changes rows does. What a replacement removes is
+    /// read on every connection, since it is asked about on every one.
+    private static func estimate(
+        of mode: CSVImporter.Mode, rowCount: Int, _ table: TableRef, named name: String, on session: Session,
+        policy: ProtectionPolicy
+    ) async throws -> RowImportEstimate {
+        guard mode == .replace else {
+            let contents = policy.isProduction ? try await contents(of: table, on: session) : .unknown
+            return RowImportEstimate(table: name, rowCount: rowCount, tableContents: contents, mode: mode)
+        }
+        let count = try await count(of: table, on: session)
+        var dependents: [DependentTable]?
+        do {
+            dependents = count == 0 ? [] : try await SchemaCatalog(session: session).dependents(of: table)
+        } catch DriverError.queryFailed, DriverError.unsupported {
+            dependents = nil
+        }
+        return RowImportEstimate(
+            table: name, rowCount: rowCount, tableContents: count.map { $0 == 0 ? .empty : .holdsRows } ?? .unknown,
+            mode: mode, removal: .init(rowCount: count, dependents: dependents)
+        )
+    }
+
+    /// The rows of `table`, counted as `contents(of:on:)` looks for one. Nil
+    /// when the server refuses to.
+    private static func count(of table: TableRef, on session: Session) async throws -> Int? {
+        var options = TransactionScope.Options(recordHistory: false, work: .csvImport)
+        options.joinsOnly = true
+        do {
+            return try await TransactionScope.run(on: session, options: options) { runner -> (Int, TransactionScope.End) in
+                (try await runner.number("SELECT COUNT(*) FROM \(session.dialect.qualifiedName(of: table))"), .commit)
+            }.value
+        } catch DriverError.queryFailed {
+            return nil
+        }
     }
 
     /// Whether `table` holds a row, from a read of at most one. The read runs
