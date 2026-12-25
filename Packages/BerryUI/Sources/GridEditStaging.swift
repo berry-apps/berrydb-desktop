@@ -314,9 +314,9 @@ final class GridEditStaging {
         let shown = displayValue(row: row, column: column) ?? stored
         if let shownText = shown?.displayString, text == shownText { return }
         let catalogType = typeName(of: buffer.columns[column])
-        let input = input(of: buffer.columns[column])?.input ?? .text
-        let text = input.sent(text)
-        if case .number(let limit) = input, let refusal = limit.refusal(of: text) {
+        let entry = input(of: buffer.columns[column])?.input ?? .text
+        let text = entry.sent(text)
+        if case .number(let limit) = entry, let refusal = limit.refusal(of: text) {
             editError = refusal.message(for: text)
             return
         }
@@ -337,7 +337,7 @@ final class GridEditStaging {
         }
         guard !isRowDeleted(row), let pk = pkValues(forRow: row), row < buffer.rowCount else { return }
         let original = buffer.rows[row][column]
-        if text == original.displayString.map(input.sent) { return takeBack(row: row, column: column, pk: pk, as: L("Edit Cell")) }
+        if text == original.displayString.map(entry.sent) { return takeBack(row: row, column: column, pk: pk, as: L("Edit Cell")) }
         // Bytes staged over NULL are shown shortened like stored ones.
         var like = original
         if let shown, case .bytes = shown { like = shown }

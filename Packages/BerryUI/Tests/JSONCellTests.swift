@@ -77,7 +77,7 @@ struct JSONCellTests {
 
     // MARK: The editor
 
-    private func editor(_ text: Binding<String>, isEditable: Bool = true) -> (SQLEditorTextView.Coordinator, NumberedEditorView) {
+    private func makeEditor(_ text: Binding<String>, isEditable: Bool = true) -> (SQLEditorTextView.Coordinator, NumberedEditorView) {
         let view = SQLEditorTextView(
             text: text, onCursorMove: { _ in }, onRunCurrent: { _ in }, onRunAll: {},
             highlight: JSONSyntaxHighlighter.highlight, isEditable: isEditable, layOut: { JSONText.laidOut($0, .indented) }
@@ -88,7 +88,7 @@ struct JSONCellTests {
 
     @Test func formatIsOneStepToUndo() {
         var text = Self.stored
-        let (coordinator, editor) = editor(Binding(get: { text }, set: { text = $0 }))
+        let (coordinator, editor) = makeEditor(Binding(get: { text }, set: { text = $0 }))
         // Kept for as long as the text view needs its delegate.
         withExtendedLifetime(coordinator) {
             coordinator.performFormat()
@@ -113,7 +113,7 @@ struct JSONCellTests {
     }
 
     @Test func aTextToLookAtCanBeSelectedButNotTyped() {
-        let (coordinator, editor) = editor(.constant(Self.stored), isEditable: false)
+        let (coordinator, editor) = makeEditor(.constant(Self.stored), isEditable: false)
         withExtendedLifetime(coordinator) { #expect(!editor.textView.isEditable && editor.textView.isSelectable) }
     }
 
