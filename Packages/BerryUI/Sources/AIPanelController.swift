@@ -810,6 +810,7 @@ public final class AIPanelController {
     private var mcpApprovalContinuation: CheckedContinuation<Bool, Never>?
     private var mcpExecutor: MCPToolExecutor?
     private var capabilityHost: LocalCapabilityHost?
+    @ObservationIgnored private(set) var toolRouter: ToolRouter?
  /// The curated MCP allowlist, for the settings UI.
     public let mcpAllowlist: [MCPServerManifest] = MCPAllowlist.bundled()
 
@@ -1235,6 +1236,7 @@ public final class AIPanelController {
         paletteSession?.stopTurn()
         // Abandon any approval left pending on the previous connection.
         abandonApprovals()
+        askedNames = []
 
         self.session = session
         self.dataSourceSession = dataSourceSession
@@ -1308,7 +1310,12 @@ public final class AIPanelController {
                 catalog: isNoSQL ? nil : catalog,
                 gate: gate,
                 options: .init(allowSampleRows: allowSampleRows, autoApproveSelects: autoApproveSelects),
-                onPropose: { [weak self] sql, title in self?.onPropose?(sql, title) },
+                onPropose: { [weak self] sql, title in
+                    guard let self else { return }
+                    // It was made without the comments and values of the tab,
+                    // so it does not take the place of them.
+                    if holdsErrorQuestion { createDebugTab?(sql, title) } else { onPropose?(sql, title) }
+                },
                 readActiveTab: { [weak self] in
                     guard let self, let tab = readActiveTab?() else { return nil }
                     guard holdsErrorQuestion else { return tab }
@@ -1432,11 +1439,13 @@ public final class AIPanelController {
         if let old = mcpExecutor { Task { await old.disconnectAll() } }
         let mcpExecutor = MCPToolExecutor(gate: MCPApprovalAdapter(controller: self))
         self.mcpExecutor = mcpExecutor
-        let toolRouter: any AIToolExecutor = ToolRouter(
+        let toolRouter = ToolRouter(
             routes: routes,
             prefixRoutes: [("skill:", skillExecutor), ("mcp:", mcpExecutor)],
-            fallback: executor
+            fallback: executor,
+            refusal: { [weak self] call in self?.refusal(of: call, schemaNames) }
         )
+        self.toolRouter = toolRouter
         let capabilityHost = LocalCapabilityHost(executor: toolRouter)
         self.capabilityHost = capabilityHost
         let toolExecutor: any AIToolExecutor = capabilityHost
@@ -1763,6 +1772,7 @@ public final class AIPanelController {
     struct Fix {
         let query: FailedQuery
         let statement: String
+        let droppedComments: Bool
         fileprivate let answerID: UUID
     }
 
@@ -1776,13 +1786,26 @@ public final class AIPanelController {
         let errorDescription: String? = "The statements of a tab are not read in a conversation about an error. The user can run them."
     }
 
+    private var maskLanguage: ValueMask.Language { dataSourceSession == nil ? .sql(session?.config.driver) : .script }
+
+    /// A tool that is given `VALUE_1` would write it into a tab, a file or the
+    /// database in the place of the user's value.
+    private func refusal(of call: AIToolCall, _ names: [String]) -> String? {
+        guard holdsErrorQuestion,
+              call.args.values.contains(where: { ValueMask.hasPlaceholder($0, names: names + askedNames, in: maskLanguage) })
+        else { return nil }
+        return "Not done: the text has words such as VALUE_1 or NAME_1, which stand for what was left out of this conversation. "
+            + "Write the statement in your answer instead. Suggest a Fix, below the error, puts back what was left out."
+    }
+
     private func masked(_ text: String, _ names: [String]) -> String {
-        let language: ValueMask.Language = dataSourceSession == nil ? .sql(session?.config.driver) : .script
+        let language = maskLanguage
         var mask = ValueMask(names: names + askedNames, language: language)
         guard text.utf8.count <= FailedQuery.statementLimit, !ValueMask.isAboutSecrets(text), let masked = mask.mask(statement: text) else {
             return "The text is not given in a conversation about an error."
         }
-        return "Values and unknown words are left out here too. The numbers of VALUE_1 and NAME_1 are for this text alone.\n\n" + masked
+        let note = "Values and unknown words are left out here too. The numbers of VALUE_1 and NAME_1 are for this text alone."
+        return ([note, masked] + mask.resemblances).joined(separator: "\n\n")
     }
 
     private var offeredFix: Fix?
@@ -1846,7 +1869,7 @@ public final class AIPanelController {
         func run() async {
             let answer = await aiSession.run(admission)
             guard kind == .fix, let answer, let statement = content.correction(in: answer.text) else { return }
-            offeredFix = Fix(query: query, statement: statement, answerID: answer.id)
+            offeredFix = Fix(query: query, statement: statement, droppedComments: content.droppedComments, answerID: answer.id)
         }
         if provider == nil { await refreshingBalance(of: aiSession, after: run) } else { await run() }
     }

@@ -2862,7 +2862,9 @@
 "The assistant is still answering." = "Trợ lý đang trả lời.";
 "Question" = "Câu hỏi";
 "Include the values for this question" = "Gửi kèm giá trị cho câu hỏi này";
-"Without them, values and unknown words are replaced by words such as VALUE_1 and NAME_1, and comments are left out." = "Nếu không gửi kèm, giá trị và từ lạ được thay bằng các từ như VALUE_1 và NAME_1, còn chú thích bị bỏ đi.";
+"Without them, values and unknown words are replaced by words such as VALUE_1 and NAME_1, and comments are left out. Names of tables and columns are sent, also those an unknown word resembles." = "Nếu không gửi kèm, giá trị và từ lạ được thay bằng các từ như VALUE_1 và NAME_1, còn chú thích bị bỏ đi. Tên bảng và tên cột được gửi đi, kể cả tên gần giống một từ lạ.";
+"Instructions for the assistant" = "Hướng dẫn cho trợ lý";
+"It has not been run. The comments are removed." = "Câu lệnh này chưa được chạy. Các chú thích đã bị bỏ.";
 "Errors about accounts, passwords, keys, tokens or attached files are never sent to the assistant." = "Lỗi liên quan đến tài khoản, mật khẩu, khóa, token hoặc tệp đính kèm không bao giờ được gửi cho trợ lý.";
 "Explain this error" = "Giải thích lỗi này";
 "Suggest a fix for this error" = "Đề xuất cách sửa lỗi này";

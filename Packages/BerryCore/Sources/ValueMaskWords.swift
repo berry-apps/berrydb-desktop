@@ -44,21 +44,22 @@ enum ValueMaskWords {
         substring sum sysdate sysdatetime to_json to_jsonb translate trunc try_convert variance week
         """)
     /// The shell of MongoDB beside `MongoShellBuiltins`, and what queries of
-    /// Elasticsearch and Qdrant are made of.
+    /// Elasticsearch and Qdrant are made of, in their exact spelling.
     private static let script = set("""
-        add addfields aggs all analyzer any asc avg bindata bool boost boosting bucket bucketauto cardinality collection
-        collections comment concat cond count createindex date date_histogram dayofmonth db delete delete_by_query deletemany
-        deleteone desc divide doc document dropindex elemmatch eq except exists expr facet false fields filter find findone
-        first from function_score fuzzy geo_bounding_box geo_distance geo_radius geowithin getcollection gt gte has_id
-        highlight hint histogram hits id ids ifnull in inc index insertmany insertone intervals is_empty is_null isodate
-        jsonschema key knn last limit literal lookup lt lte match match_all match_phrase match_phrase_prefix max maxkey merge
-        min min_should_match minimum_should_match minkey missing mod month multi_match multiply must must_not natural ne near
-        nested nested_path new nin null num_candidates numberdecimal numberint numberlong objectid offset op operator options
+        add addFields aggs all analyzer any asc avg BinData bool boost boosting bucket bucketAuto cardinality collection
+        collections comment concat cond count createIndex date Date date_histogram dayOfMonth db delete delete_by_query deleteMany
+        deleteOne desc divide doc document dropIndex elemMatch eq except exists expr facet false fields filter find findOne
+        first from function_score fuzzy geo_bounding_box geo_distance geo_radius geoWithin getCollection gt gte has_id
+        highlight hint histogram hits id ids ifNull in inc index insertMany insertOne intervals is_empty is_null
+        ISODate
+        jsonSchema key knn last limit literal lookup lt lte match match_all match_phrase match_phrase_prefix max MaxKey merge
+        min min_should_match minimum_should_match MinKey missing mod month multi_match multiply must must_not natural ne near
+        nested nested_path new nin null num_candidates NumberDecimal NumberInt NumberLong ObjectId offset op operator options
         order order_by out path payload point points prefix pretty project pull push query query_string query_vector range
-        regex regexp replaceone replaceroot runcommand sample score_threshold script_score scroll search search_after set
-        should show similarity simple_query_string size skip slice sort sortbycount source subtract sum switch term terms
-        terms_set text timestamp todate toint tolist top top_hits topk tostring track_total_hits true type undefined unset
-        unwind update updatemany updateone upsert use uuid value values values_count vector vectors where wildcard
+        regex regexp replaceOne replaceRoot runCommand sample score_threshold script_score scroll search search_after set
+        should show similarity simple_query_string size skip slice sort sortByCount source subtract sum switch term terms
+        terms_set text timestamp Timestamp toDate toInt toArray top top_hits topk toString track_total_hits true type undefined unset
+        unwind update updateMany updateOne upsert use uuid UUID value values values_count vector vectors where wildcard
         with_payload with_vector with_vectors year
         """)
 
@@ -68,18 +69,18 @@ enum ValueMaskWords {
         case .sql(let driver):
             sql.union(functions).union((driver.map(SQLBuiltins.functions) ?? []).map { $0.lowercased() })
         case .script:
-            script.union((MongoShellBuiltins.methods.map(\.name) + MongoShellBuiltins.allOperators).map { $0.lowercased() })
+            script.union(MongoShellBuiltins.methods.map(\.name) + MongoShellBuiltins.allOperators)
         }
     }
 
     /// What servers and drivers write around names and values. Not in here:
     /// words that are also names of people, such as "will" and "mark".
     static let messages = set("""
-        a aborted access add after aggregate aggregates aggregation ago alias aliases allowed already ambiguous an another api
+        a aborted access add after aggregate aggregates aggregation ago alias aliases allow allowed already ambiguous an another api
         appear are argument arguments array as assign assigned associated at attempt attempted attribute authorized available
         b be because been begins belongs binding body bound built but by bytes call called can cannot cant casts changed
-        characters child class clause clauses clustered code collation collection collections comma command compatible compile
-        compiled composite conflicting conflicts connection consider contain contained contains context conversion convert
+        characters child class clause clauses clustered code collation collection collections column columns comma command compatible compile
+        compiled composite conflicting conflicts connection consider constraint contain contained contains context conversion convert
         converted converting copy correct corresponds could count create created currently cursor cyclic data deadlock
         deadlocked defined definition delete denied dependent depends detail did different dimension dimensions directly
         directory disk divide division document documents does doesn dup duplicate duplicated e11000 either element elements
@@ -88,7 +89,7 @@ enum ValueMaskWords {
         field fields file filter find finished follow for format found function functionally functions given got grouped has
         have hint http id identifier if illegal immediately implicit implicitly import in incompatible incorrect index
         index_not_found_exception input inside instead insufficient integrity interrupted invalid is it items its
-        json_parse_exception kind large latin1 length less like limit line list location lock longer lossy malformed manual
+        json_parse_exception key kind large latin1 length less like limit line list location lock longer lossy malformed manual
         many map mapper_parsing_exception mapping mariadb match matches matching maximum maybe mean meant method might
         mismatch mismatched missing more most multiple must mysql name named names near needs neither nested no nonaggregated
         nonexistent nor not null nullable number numbers numeric object occurred of old on once one only operand operands
@@ -99,7 +100,7 @@ enum ValueMaskWords {
         referencing regular related relation request requested require required requires reserved resolved resource result
         results return returned returning returns right root row rows rule running s same scalar schema search see separate
         server set shape should side single size some something specified specify sql sqlite sqlstate stage start starts state
-        statement still string strings subquery such supplied support supported symbol syntax system t table tables target
+        statement still stopped string strings subquery such supplied support supported symbol syntax system t table tables target
         terminated than that the there these they this timeout times to token too transaction transition trigger truncated try
         type types unable unclosed undeclared undefined unexpected unique unit unknown unquoted unrecognized unresolved
         unsupported unterminated update updated updating upstream use used using utf8 utf8mb4 utf8mb4_0900_ai_ci valid value

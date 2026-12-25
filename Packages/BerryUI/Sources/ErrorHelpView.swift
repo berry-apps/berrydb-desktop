@@ -139,7 +139,8 @@ struct ErrorQuestionPreview: View {
     /// Forgotten with the popover: it is a choice for one question.
     @State var includesValues = false
     /// Kept, since it is made anew for each change of the choices only.
-    @State private var text = ""
+    @State private var content: ErrorQuestion.Content?
+    @State var showsInstructions = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.md) {
@@ -149,12 +150,13 @@ struct ErrorQuestionPreview: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             ScrollView {
-                if question != nil {
-                    Text(verbatim: text)
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(BerryTheme.Space.sm)
+                if let content {
+                    VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
+                        SentText(text: content.facts)
+                        FoldButton(title: L("Instructions for the assistant"), isOpen: $showsInstructions).foregroundStyle(.secondary)
+                        if showsInstructions { SentText(text: content.instructions) }
+                    }
+                    .padding(BerryTheme.Space.sm)
                 } else {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(BerryTheme.Space.md)
                 }
@@ -162,7 +164,7 @@ struct ErrorQuestionPreview: View {
             .frame(height: 260)
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
             Toggle(L("Include the values for this question"), isOn: $includesValues).disabled(question == nil)
-            Text(L("Without them, values and unknown words are replaced by words such as VALUE_1 and NAME_1, and comments are left out."))
+            Text(L("Without them, values and unknown words are replaced by words such as VALUE_1 and NAME_1, and comments are left out. Names of tables and columns are sent, also those an unknown word resembles."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -178,8 +180,33 @@ struct ErrorQuestionPreview: View {
         .task { if question == nil { question = await load() } }
         .task(id: [kind == .fix, includesValues, question == nil]) {
             let content = await question?.content(kind, includingValues: includesValues)
-            if !Task.isCancelled { text = content?.text ?? "" }
+            if !Task.isCancelled { self.content = content }
         }
+    }
+}
+
+private struct SentText: View {
+    let text: String
+
+    var body: some View {
+        Text(verbatim: text)
+            .font(.system(.caption, design: .monospaced))
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A disclosure group draws its arrow in the accent color, the one of the
+/// bubble this is in.
+private struct FoldButton: View {
+    let title: String
+    @Binding var isOpen: Bool
+
+    var body: some View {
+        Button { isOpen.toggle() } label: { Label(title, systemImage: isOpen ? "chevron.down" : "chevron.right") }
+            .buttonStyle(.plain)
+            .font(.caption)
+            .accessibilityValue(isOpen ? L("Expanded") : L("Collapsed"))
     }
 }
 
@@ -195,20 +222,8 @@ struct ErrorQuestionMessage: View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
             Text(kind.message)
             if text.hasSuffix(ErrorQuestion.valuesNote) { Text(L("It was sent with its values.")).font(.caption) }
-            // A disclosure group draws its arrow in the accent color, the one
-            // of the bubble.
-            Button { showsText.toggle() } label: {
-                Label(L("Text for the assistant"), systemImage: showsText ? "chevron.down" : "chevron.right")
-            }
-            .buttonStyle(.plain)
-            .font(.caption)
-            .accessibilityValue(showsText ? L("Expanded") : L("Collapsed"))
-            if showsText {
-                Text(verbatim: text)
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            FoldButton(title: L("Text for the assistant"), isOpen: $showsText)
+            if showsText { SentText(text: text) }
         }
         .onChange(of: showsText) { onLayoutChange() }
     }
@@ -241,7 +256,7 @@ struct FixCard: View {
             .fixedSize(horizontal: false, vertical: true)
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
             HStack {
-                Text(L("It has not been run."))
+                Text(fix.droppedComments ? L("It has not been run. The comments are removed.") : L("It has not been run."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()

@@ -2862,7 +2862,9 @@
 "The assistant is still answering." = "The assistant is still answering.";
 "Question" = "Question";
 "Include the values for this question" = "Include the values for this question";
-"Without them, values and unknown words are replaced by words such as VALUE_1 and NAME_1, and comments are left out." = "Without them, values and unknown words are replaced by words such as VALUE_1 and NAME_1, and comments are left out.";
+"Without them, values and unknown words are replaced by words such as VALUE_1 and NAME_1, and comments are left out. Names of tables and columns are sent, also those an unknown word resembles." = "Without them, values and unknown words are replaced by words such as VALUE_1 and NAME_1, and comments are left out. Names of tables and columns are sent, also those an unknown word resembles.";
+"Instructions for the assistant" = "Instructions for the assistant";
+"It has not been run. The comments are removed." = "It has not been run. The comments are removed.";
 "Errors about accounts, passwords, keys, tokens or attached files are never sent to the assistant." = "Errors about accounts, passwords, keys, tokens or attached files are never sent to the assistant.";
 "Explain this error" = "Explain this error";
 "Suggest a fix for this error" = "Suggest a fix for this error";
