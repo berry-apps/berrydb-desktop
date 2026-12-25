@@ -36,6 +36,20 @@ extension WorkspaceViewModel {
         return object?.kind == .table ? object : nil
     }
 
+    /// Prints the diagram in front. Nil when there is none, or none to print
+    /// yet.
+    var printDiagram: (() -> Void)? {
+        switch activeTab {
+        case .diagram(let state) where state.canExport: { state.print() }
+        case .mermaidDiagram(let state): {
+            // Not observed: the menu cannot tell when the drawing arrives.
+            guard let rendering = try? MermaidRenderer.shared.cachedResult(source: state.source, isDark: false)?.get() else { return }
+            Task { await DiagramExporter().print(rendering.picture, named: state.title) }
+        }
+        default: nil
+        }
+    }
+
     private var selectedTable: SchemaObject? {
         guard selectedObjectIDs.count <= 1, let id = selectedObjectIDs.first ?? selectedObjectID else { return nil }
         return objects.first { $0.id == id }

@@ -237,8 +237,8 @@ struct DiagramExportTests {
         }
         for count in [1, 2] {
             let losses = [TextLoss(kind: .columnsLeftOut, subjects: Array(repeating: "t.a", count: count))]
-            #expect(DiagramText.notIncluded(losses, withColumns: true, bundle: vi)
-                == ["Không có trong văn bản: \(count) cột không thuộc khóa chính hay khóa ngoại."])
+            #expect(DiagramText.notIncluded(losses, ofFile: true, bundle: vi)
+                == ["Không có trong văn bản: vị trí của các bảng, \(count) cột không thuộc khóa chính hay khóa ngoại."])
         }
     }
 
@@ -296,11 +296,117 @@ struct DiagramExportTests {
         }
         try await save(state)
         #expect(notes == [
-            .mermaid: "Not included: 2 columns in no primary or foreign key, the schema name, 4 key names.",
-            .dbml: "Not included: 2 columns in no primary or foreign key.", .sql: "With columns, keys, checks and indexes. Without triggers and rows."
+            .mermaid: "Not included: the positions of the tables, 2 columns in no primary or foreign key, the schema name, 4 key names.",
+            .dbml: "Not included: the positions of the tables, 2 columns in no primary or foreign key.", .sql: "With columns, keys, checks and indexes. Without triggers and rows."
                 + " Not complete: foreign keys lead to tables that this file does not make: products.",
         ])
         state.cancel()
+    }
+
+    // MARK: Printing
+
+    /// What is printed when `picture` is, as a file: no dialog, no printer.
+    private func printed(_ picture: DiagramPicture, in place: Place) async throws -> (page: PDFPage, info: NSPrintInfo, title: String?) {
+        var asked: [NSPrintOperation] = []
+        let exporter = DiagramExporter(defaults: place.defaults, runPrint: { asked.append($0) })
+        await exporter.print(picture, named: "orders")
+        let operation = try #require(asked.first)
+        #expect(asked.count == 1 && exporter.notice == nil)
+        let file = place.folder.appendingPathComponent("printed.pdf")
+        operation.printInfo.jobDisposition = .save
+        operation.printInfo.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = file
+        operation.showsPrintPanel = false
+        operation.showsProgressPanel = false
+        #expect(operation.run())
+        let document = try #require(PDFDocument(url: file))
+        #expect(document.pageCount == 1)
+        return (try #require(document.page(at: 0)), operation.printInfo, operation.jobTitle)
+    }
+
+    /// The part of a page that is not white, in points from its lower left.
+    private func drawn(on page: PDFPage) throws -> CGRect {
+        let size = page.bounds(for: .mediaBox).size
+        let (width, height) = (Int(size.width), Int(size.height))
+        let context = try #require(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ))
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(origin: .zero, size: size))
+        page.draw(with: .mediaBox, to: context)
+        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        var area = CGRect.null
+        for y in 0..<height {
+            for x in 0..<width where pixels[y * width + x] < 250 {
+                area = area.union(CGRect(x: x, y: height - 1 - y, width: 1, height: 1))
+            }
+        }
+        return area
+    }
+
+    @Test(arguments: [CGSize(width: 3000, height: 1000), CGSize(width: 500, height: 4000), CGSize(width: 200, height: 100)])
+    func aPrintFitsOnOnePage(size: CGSize) async throws {
+        let picture = DiagramPicture(size: size) { context, _ in
+            context.setFillColor(gray: 0.3, alpha: 1)
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        let shared = NSPrintInfo.shared.orientation
+        let (page, info, title) = try await printed(picture, in: Place())
+        #expect(title == "orders" && NSPrintInfo.shared.orientation == shared)
+        #expect(info.orientation == (size.width > size.height ? .landscape : .portrait))
+        let paper = page.bounds(for: .mediaBox)
+        #expect((paper.width > paper.height) == (size.width > size.height))
+
+        // All of it is on the paper, in its own shape, as large as fits.
+        let area = try drawn(on: page)
+        #expect(paper.insetBy(dx: 5, dy: 5).contains(area), "\(area) on \(paper)")
+        #expect(abs(area.width / area.height - size.width / size.height) < 0.15, "\(area)")
+        let isSmall = size.width < 300
+        let share = max(area.width / paper.width, area.height / paper.height)
+        #expect(isSmall ? abs(area.width - size.width) < 3 : share > 0.85, "\(area) on \(paper)")
+        #expect(abs(area.midX - paper.midX) < 25 && abs(area.midY - paper.midY) < 25, "\(area) on \(paper)")
+    }
+
+    @Test func aPrintedDiagramHasItsTablesOnWhite() async throws {
+        let place = try Place()
+        let state = try await self.state(in: place)
+        let picture = try #require(state.drawing).picture
+        let (page, _, _) = try await printed(picture, in: place)
+        let text = try #require(page.string)
+        for table in ["addresses", "customers", "order_items", "orders"] { #expect(text.contains(table), "\(table)") }
+        let image = page.thumbnail(of: page.bounds(for: .mediaBox).size, for: .mediaBox)
+        let pixels = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        #expect(pixels.colorAt(x: pixels.pixelsWide / 2, y: 2)?.usingColorSpace(.deviceRGB)?.brightnessComponent ?? 0 > 0.98)
+        state.cancel()
+    }
+
+    /// Nothing is printed before there is a diagram, and once for each time
+    /// it is asked for.
+    @Test func theTabPrintsAFinishedDiagram() async throws {
+        let place = try Place()
+        var titles: [String?] = []
+        let loader = DiagramLoader(
+            .table(Server.object("orders")), session: Server.shop().session(), reader: DiagramReader(connections: Server.connections())
+        )
+        let exporter = DiagramExporter(defaults: place.defaults, runPrint: { titles.append($0.jobTitle) })
+        let state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName(), exporter: exporter)
+        state.print()
+        state.load()
+        try await Server.wait { state.reading != nil }
+        #expect(titles.isEmpty)
+        state.print()
+        #expect(!state.canExport)
+        try await Server.wait { state.canExport }
+        #expect(titles == ["orders"])
+        state.cancel()
+    }
+
+    @Test func aDiagramThatCannotBeDrawnIsNotPrinted() async throws {
+        var count = 0
+        let exporter = DiagramExporter(defaults: try Place().defaults, runPrint: { _ in count += 1 })
+        await exporter.print(DiagramPicture(size: .zero) { _, _ in }, named: "orders")
+        #expect(count == 0)
+        #expect(exporter.notice?.title == "“orders” was not printed.")
     }
 
     // MARK: Dragging

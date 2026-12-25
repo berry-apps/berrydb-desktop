@@ -930,6 +930,7 @@ public struct WorkspaceView: View {
             openDiagram: (viewModel.diagramTarget.map(DiagramSubject.table) ?? viewModel.diagramSchema).map { subject in
                 { viewModel.openDiagram(subject) }
             },
+            printDiagram: viewModel.printDiagram,
             commandPalette: { showCommandPalette = true },
             importLegacyData: LegacyDataImportPresenter.folder == nil ? nil : { showLegacyImport = true }
         )

@@ -55,6 +55,7 @@ Install it from the DMG by dragging it into Applications.
 | 13 | Import a CSV file. Import a SQL file with "use the command-line client" on, then off. | All three imports complete. With the toggle on, the bundled or system client runs without a denial. |
 | 14 | Restore a PostgreSQL dump (custom format, and one compressed with lz4 or zstd). | The bundled `pg_restore` runs and the restore completes. The Docker suite "pg_restore of lz4 and zstd archives" (`scripts/test-docker.sh`) already restores lz4 and zstd archives with the `pg_restore` the app ships, outside the sandbox; this row checks that the app starts it inside the sandbox and that its libraries load from the bundle. |
 | 15 | Export CSV and SQL to a folder chosen in the save panel; run a backup. | The files are written. |
+| 15a | Open the diagram of a table and choose Print…, then PDF > Save as PDF in the print dialog. Do the same in the tab of a Mermaid diagram of the assistant. | The print dialog opens with a preview of the whole diagram on one page. The file is written. Without the print entitlement, macOS says that the app does not support printing. |
 | 16 | MCP from Claude Code with the app open: list tables, run a read query. | Both answer. |
 | 17 | MCP from Claude Code with the app closed and "launch in background" on. | The app starts hidden, without a Dock icon or window, and the agent's call is answered. |
 | 18 | `berrydb_status` from the agent. | It reports the release's version, not `dev`. |

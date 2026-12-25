@@ -192,6 +192,11 @@ struct MermaidTabView: View {
                     rendering.map { exporter.promise(of: DiagramFileContent(picture: $0.picture), named: title) }
                 }
                 .disabled(rendering == nil || exporter.isSaving)
+                DiagramPrintButton(showsLabel: false) {
+                    guard let picture = rendering?.picture else { return }
+                    Task { await exporter.print(picture, named: title) }
+                }
+                .disabled(rendering == nil || exporter.isSaving)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)

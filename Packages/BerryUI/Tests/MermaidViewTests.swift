@@ -270,6 +270,11 @@ struct MermaidViewTests {
         #expect(page.annotations.isEmpty)
         for name in ["Kho hàng", "订单 & more"] { #expect(!document.findString(name, withOptions: []).isEmpty, "\(name)") }
 
+        var printed: [NSPrintOperation] = []
+        await DiagramExporter(runPrint: { printed.append($0) }).print(rendering.picture, named: "Diagram 1")
+        #expect(printed.map(\.jobTitle) == ["Diagram 1"])
+        #expect(printed.first?.printInfo.orientation == .landscape)
+
         let pasteboard = NSPasteboard.withUniqueName()
         DiagramExporter.put(rendering.picture.copy(), on: pasteboard)
         #expect(pasteboard.types?.contains(.png) == true && pasteboard.types?.contains(.pdf) == true)

@@ -153,12 +153,12 @@ final class DiagramExportOptions {
             return [L("With columns, keys, checks and indexes. Without triggers and rows."), DiagramText.incomplete(without: content.missingParents)]
                 .compactMap(\.self).joined(separator: " ")
         }
-        let missing = content.texts[format].map { DiagramText.notIncluded($0.losses, withColumns: true) } ?? []
+        let missing = content.texts[format].map { DiagramText.notIncluded($0.losses, ofFile: true) } ?? []
         return missing.isEmpty ? nil : missing.joined(separator: " ")
     }
 }
 
-/// Saves diagrams: those of tables, and those that the assistant drew.
+/// Saves and prints diagrams: those of tables, and those that the assistant drew.
 @MainActor
 @Observable
 final class DiagramExporter {
@@ -176,11 +176,27 @@ final class DiagramExporter {
     private(set) var isSaving = false
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let dialog: Dialog
+    @ObservationIgnored private let runPrint: @MainActor (NSPrintOperation) -> Void
 
-    init(defaults: UserDefaults = .standard, dialog: @escaping Dialog = DiagramExportPanel.choose) {
+    init(
+        defaults: UserDefaults = .standard, dialog: @escaping Dialog = DiagramExportPanel.choose,
+        runPrint: @escaping @MainActor (NSPrintOperation) -> Void = DiagramPrint.run
+    ) {
         self.defaults = defaults
         self.dialog = dialog
+        self.runPrint = runPrint
     }
+
+    func print(_ picture: DiagramPicture, named name: String) async {
+        guard let pdf = await Self.pdf(of: picture), let operation = DiagramPrint.operation(for: pdf, named: name) else {
+            notice = Notice(title: L("“\(name)” was not printed."), detail: DiagramExportError.notDrawn.localizedDescription)
+            return
+        }
+        runPrint(operation)
+    }
+
+    /// Off the main actor: a large picture takes a while.
+    private nonisolated static func pdf(of picture: DiagramPicture) async -> Data? { picture.pdf() }
 
     /// Asks for the format and the place.
     /// - Returns: the name of the file. Nil when none was written, or when

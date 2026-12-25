@@ -346,7 +346,7 @@ public final class DiagramTabState {
         }
     }
 
-    // MARK: Saving
+    // MARK: Saving and printing
 
     /// One at a time.
     var canExport: Bool { canCopy && saving == nil }
@@ -361,6 +361,15 @@ public final class DiagramTabState {
             let contents = await Self.contents(of: drawing, reading, expanded: expanded, selection: selection, from: loader)
             guard !Task.isCancelled, let file = await exporter.save(contents, named: subject.name) else { return }
             announce(DiagramText.saved(file), for: Self.messageDuration)
+        }
+    }
+
+    /// Prints all of the diagram.
+    func print() {
+        guard canExport, let drawing else { return }
+        saving = Task {
+            defer { saving = nil }
+            await exporter.print(drawing.picture, named: subject.name)
         }
     }
 
