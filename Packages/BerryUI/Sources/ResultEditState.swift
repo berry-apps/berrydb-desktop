@@ -44,6 +44,11 @@ final class ResultEditState: EditableGrid {
     /// `readOnlyReason` on every rejection so the UI can explain why.
     func resolve(sql: String, buffer: ResultBuffer, objects: [SchemaObject], catalog: SchemaCatalog?) async {
         guard !resolved else { return }
+        if catalog?.isReadOnly == true {
+            resolved = true
+            readOnlyReason = ReadOnlyText.reason
+            return
+        }
         self.sql = sql
         resolveCall += 1
         let call = resolveCall

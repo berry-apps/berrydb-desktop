@@ -1189,6 +1189,11 @@ public final class BerryStore: Sendable {
                 t.add(column: "writeConfirmation", .text)
             }
         }
+        migrator.registerMigration("v45-read-only-connection") { db in
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "isReadOnly", .boolean).notNull().defaults(to: false)
+            }
+        }
         return migrator
     }
 

@@ -59,10 +59,14 @@ public struct ConnectionProtection: Hashable, Sendable {
     /// The level chosen for this connection. Nil follows the label and, off
     /// production, the app-wide switch for the warning before deletions.
     public var chosenConfirmation: WriteConfirmation?
+    /// Nothing that changes something is sent, whoever asks and whatever was
+    /// approved.
+    public var isReadOnly: Bool
 
-    public init(label: EnvironmentLabel? = nil, confirmation: WriteConfirmation? = nil) {
+    public init(label: EnvironmentLabel? = nil, confirmation: WriteConfirmation? = nil, isReadOnly: Bool = false) {
         self.label = label
         chosenConfirmation = confirmation
+        self.isReadOnly = isReadOnly
     }
 
     public init(isProduction: Bool) {
@@ -81,7 +85,8 @@ public struct ConnectionProtection: Hashable, Sendable {
     public func tightened(by saved: ConnectionProtection) -> ConnectionProtection {
         ConnectionProtection(
             label: isProduction ? label : saved.label,
-            confirmation: Self.stricter(chosenConfirmation, saved.chosenConfirmation)
+            confirmation: Self.stricter(chosenConfirmation, saved.chosenConfirmation),
+            isReadOnly: isReadOnly || saved.isReadOnly
         )
     }
 
@@ -91,4 +96,24 @@ public struct ConnectionProtection: Hashable, Sendable {
         guard let one, let other else { return (one ?? other).flatMap { $0 == .never ? nil : $0 } }
         return max(one, other)
     }
+}
+
+/// Why a connection in read-only mode does not send something.
+public enum ReadOnlyRefusal: Equatable, Sendable {
+    /// It changes something on the server.
+    case change
+    /// It is not known to only read.
+    case unrecognized
+    /// It would let later statements write.
+    case endsMode
+    /// A script, a backup or a file of rows, whose statements are not known
+    /// before it runs.
+    case file
+}
+
+extension DriverID {
+    /// Whether the driver has the server itself refuse writes on a connection
+    /// in read-only mode. On the other engines only the check before a
+    /// statement is sent does.
+    public var enforcesReadOnlyMode: Bool { self == .postgres || self == .mysql || self == .sqlite }
 }

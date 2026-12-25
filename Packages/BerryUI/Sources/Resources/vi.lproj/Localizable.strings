@@ -2248,3 +2248,15 @@
 "Import rows into “%@”?" = "Nhập các dòng vào “%@”?";
 "Run %@?" = "Chạy %@?";
 "Run %@? It drops or deletes existing data." = "Chạy %@? Lệnh này xoá dữ liệu hoặc đối tượng đang có.";
+"Read-only" = "Chỉ đọc";
+"This connection is read-only, so nothing can be changed here." = "Kết nối này chỉ đọc nên không thay đổi được gì ở đây.";
+"Nothing was sent" = "Chưa gửi gì";
+"Statements that change data or structure can run again." = "Câu lệnh thay đổi dữ liệu hoặc cấu trúc lại chạy được.";
+"Open in Read-Only Mode" = "Mở ở chế độ chỉ đọc";
+"For a connection you only look at. You can turn it off below." = "Dành cho kết nối chỉ để xem. Có thể tắt ở bên dưới.";
+"Refuse everything that writes" = "Từ chối mọi thao tác ghi";
+"PostgreSQL refuses writes to tables itself, also inside functions. A function that writes files or reaches another server can still do so if the account may." = "PostgreSQL tự từ chối việc ghi vào bảng, kể cả trong hàm. Hàm ghi tệp hoặc kết nối tới server khác vẫn chạy được nếu tài khoản có quyền.";
+"The server refuses writes to tables itself, also inside functions. An account with the FILE right can still write files on the server." = "Server tự từ chối việc ghi vào bảng, kể cả trong hàm. Tài khoản có quyền FILE vẫn ghi được tệp trên server.";
+"SQLite refuses writes to the database file itself." = "SQLite tự từ chối việc ghi vào tệp cơ sở dữ liệu.";
+"This check is BerryDB's own: it refuses writes and what it does not recognize before sending them. The server does not enforce it." = "Đây là bước kiểm tra của riêng BerryDB: lệnh ghi và lệnh không nhận ra bị từ chối trước khi gửi. Server không tự chặn.";
+"For sensitive data, also use an account with fewer rights." = "Với dữ liệu nhạy cảm, hãy dùng thêm tài khoản có ít quyền hơn.";

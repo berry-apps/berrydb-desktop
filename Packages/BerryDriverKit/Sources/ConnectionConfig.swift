@@ -211,6 +211,11 @@ public struct ConnectionConfig: Sendable {
     /// match when a DNS server name is set; once one does and the drivers
     /// depend on it, the TCP port is enough and this socket can go.
     public let tunnelSocketPath: String?
+    /// Every statement on the connection must run in a mode where the server
+    /// refuses writes, on the engines of `DriverID.enforcesReadOnlyMode`. A
+    /// driver that cannot set the mode does not connect. Kept by every copy
+    /// of the configuration, so a side connection and a reconnect have it too.
+    public var isReadOnly: Bool
 
     public init(
         driver: DriverID,
@@ -239,7 +244,8 @@ public struct ConnectionConfig: Sendable {
         throughSSHTunnel: Bool = false,
         tlsServerName: String? = nil,
         tunnelTargetPort: Int? = nil,
-        tunnelSocketPath: String? = nil
+        tunnelSocketPath: String? = nil,
+        isReadOnly: Bool = false
     ) {
         self.driver = driver
         self.name = name
@@ -271,6 +277,7 @@ public struct ConnectionConfig: Sendable {
         self.tlsServerName = tlsServerName
         self.tunnelTargetPort = tunnelTargetPort
         self.tunnelSocketPath = tunnelSocketPath
+        self.isReadOnly = isReadOnly
     }
 
     /// The name the server certificate is checked against: the profile's own
@@ -339,7 +346,7 @@ public struct ConnectionConfig: Sendable {
             mongoAuthMechanism: mongoAuthMechanism, mongoAppName: mongoAppName,
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: name,
             throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName,
-            tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath
+            tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath, isReadOnly: isReadOnly
         )
     }
 
@@ -357,7 +364,7 @@ public struct ConnectionConfig: Sendable {
             mongoAuthMechanism: mongoAuthMechanism, mongoAppName: mongoAppName,
             elasticsearchAPIKey: elasticsearchAPIKey, applicationName: applicationName,
             throughSSHTunnel: throughSSHTunnel, tlsServerName: tlsServerName,
-            tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath
+            tunnelTargetPort: tunnelTargetPort, tunnelSocketPath: tunnelSocketPath, isReadOnly: isReadOnly
         )
     }
 
@@ -541,7 +548,7 @@ public struct ConnectionConfig: Sendable {
             throughSSHTunnel: true,
             tlsServerName: tlsServerName ?? (self.host?.isEmpty == false ? self.host : nil),
             tunnelTargetPort: throughSSHTunnel ? tunnelTargetPort : self.port,
-            tunnelSocketPath: socketPath
+            tunnelSocketPath: socketPath, isReadOnly: isReadOnly
         )
     }
 }

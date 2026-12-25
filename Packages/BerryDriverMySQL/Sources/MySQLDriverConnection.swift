@@ -232,6 +232,8 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// The current database, so that a result can say where it was read
     /// without a round trip for each statement.
     private var current: CurrentDatabase { didSet { announce() } }
+    /// The user has a transaction open. Kept only for read-only mode.
+    private var holdsTransaction = false
     private nonisolated let announced = OSAllocatedUnfairLock<String?>(initialState: nil)
     /// Whether names that differ in case are one database, once read.
     private var ignoresDatabaseCase: Bool?
@@ -269,6 +271,13 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         await Self.shareLoop(connection, gate: readGate)
         await refreshConnectionID()
         announce()
+        guard config.isReadOnly else { return }
+        do {
+            try await requireReadOnlyMode()
+        } catch {
+            await close()
+            throw error
+        }
     }
 
     /// Connections, and the SSH tunnel, share the event loops of one group,
@@ -722,6 +731,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         // The check of the database is part of the statement for a cancel:
         // Stop pressed during it must keep the statement from being sent.
         cancelBox.started(by: statementTurn)
+        var isAlone = false
         do {
             let lead = Self.leadingWord(of: statement)
             if let database {
@@ -735,10 +745,13 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                 }
             }
             if Self.mayChangeDatabase(statement) { current = .unknown }
+            isAlone = try await enterReadOnlyMode(for: statement)
             var stats = try await stream(
                 bounded(statement), owner: statementTurn, clock: clock, started: started, into: writer
             )
             await cancelBox.ended(by: statementTurn)
+            holdsTransaction = TransactionDialect.mysql.boundary(statement).map { $0 == .opens } ?? holdsTransaction
+            if isAlone { _ = try? await connection.simpleQuery("COMMIT").get() }
             let database = Self.reads.contains(lead) || lead == "USE" ? await databaseOfLastStatement() : nil
             if lead != "USE" { stats.database = database }
             writer.yield(.complete(stats))
@@ -746,7 +759,50 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         } catch {
             let isOwnStop = isLimitedByApp || isCancelled(statementTurn)
             await cancelBox.ended(by: statementTurn)
+            if isAlone { _ = try? await connection.simpleQuery("ROLLBACK").get() }
             writer.finish(throwing: Self.mapError(error, isOwnStop: isOwnStop))
+        }
+    }
+
+    /// In read-only mode, makes the session read-only again and opens a
+    /// read-only transaction for `statement` alone, unless the user has one
+    /// open or `statement` is about transactions. True when it opened one.
+    ///
+    /// The session's mode decides about a transaction the user starts and is
+    /// set each time, since a stored function can change it. The transaction
+    /// is for that function itself: what it changes of the session counts
+    /// only for later transactions
+    /// (https://dev.mysql.com/doc/refman/8.4/en/set-transaction.html). SET
+    /// gets none, because SET TRANSACTION fails inside one.
+    private func enterReadOnlyMode(for statement: String) async throws -> Bool {
+        guard config.isReadOnly else { return false }
+        let isAlone = !holdsTransaction && !TransactionDialect.mysql.isTransactionControl(statement)
+            && Self.leadingWord(of: statement) != "SET"
+        do {
+            for control in isAlone ? Self.readOnlyPreamble : Array(Self.readOnlyPreamble.prefix(1)) {
+                _ = try await connection.simpleQuery(control).get()
+            }
+        } catch {
+            throw DriverError.readOnlySetupFailure(Self.mapError(error))
+        }
+        return isAlone
+    }
+
+    /// Sets the read-only mode of the session and reads it back. Servers
+    /// before MySQL 5.7.20 and MariaDB 11.1.1 know the variable only as
+    /// `tx_read_only`, and MySQL 8.0.3 removed that name
+    /// (https://dev.mysql.com/doc/refman/5.7/en/server-system-variables.html#sysvar_transaction_read_only,
+    /// https://mariadb.com/kb/en/server-system-variables/#transaction_read_only).
+    private func requireReadOnlyMode() async throws {
+        do {
+            _ = try await textQuery(Self.readOnlyPreamble[0])
+            var mode = try? await textQuery("SELECT @@SESSION.transaction_read_only")
+            if mode == nil { mode = try await textQuery("SELECT @@SESSION.tx_read_only") }
+            guard mode?.first?.first?.displayString == "1" else {
+                throw DriverError.readOnlyUnavailable("transaction_read_only did not read back as on")
+            }
+        } catch {
+            throw DriverError.readOnlySetupFailure(Self.mapError(error))
         }
     }
 

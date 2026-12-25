@@ -190,8 +190,9 @@ public struct WorkspaceView: View {
         // NSWindow.title is the only source that UI reads. An empty title
         // here previously left native tabs blank.
         .navigationTitle(viewModel.connectionTitle)
-        .navigationSubtitle(viewModel.openProtection?.label?.title ?? "")
+        .navigationSubtitle(viewModel.protectionSubtitle)
         .environment(\.connectionEnvironment, viewModel.openProtection?.label)
+        .environment(\.isReadOnlyConnection, viewModel.isReadOnlySession)
         // Each window owns its workspace; when the window closes, its AI turn,
         // schema passes, drains and catalog connections stop with it.
         .background(WindowCloseObserver(
@@ -737,6 +738,7 @@ public struct WorkspaceView: View {
                     Image(systemName: "tablecells.badge.ellipsis")
                 }
                 .help(L("New Table…"))
+                .startsWrite()
             }
 
             if viewModel.dataSourceSession != nil {
@@ -746,6 +748,7 @@ public struct WorkspaceView: View {
                     Image(systemName: "folder.badge.plus")
                 }
                 .help(L("New Collection…"))
+                .startsWrite()
             }
         }
 
@@ -837,7 +840,8 @@ public struct WorkspaceView: View {
             // SQL, Mongo, AND Qdrant sessions alike.
             hasAnySession: viewModel.session != nil || viewModel.dataSourceSession != nil,
             hasIntelligence: license.hasFeature(LicenseFeature.intelligence),
-            canImport: !viewModel.importableTables().isEmpty,
+            canImport: !viewModel.importableTables().isEmpty && !viewModel.isReadOnlySession,
+            canWrite: !viewModel.isReadOnlySession,
             processListSupported: viewModel.processListSupported,
             userManagementSupported: viewModel.userManagementSupported,
             focusedTabIsEditor: viewModel.focusedTabIsEditor,
@@ -1799,6 +1803,7 @@ public struct WorkspaceView: View {
                         }
                     }
                 }
+                .startsWrite()
             }
             if object.kind == .view {
                 Button(L("Edit View…")) {
@@ -1830,10 +1835,12 @@ public struct WorkspaceView: View {
                 Button(L("Quick Info…")) { statsObject = object }
             }
             Divider()
+            ReadOnlyMenuNote()
             if object.kind == .table {
                 Button(L("Truncate Table…"), role: .destructive) {
                     viewModel.truncate(object)
                 }
+                .startsWrite()
                 dropButton(L("Drop Table…"), object)
             }
             if object.kind == .view {
@@ -1853,6 +1860,7 @@ public struct WorkspaceView: View {
                 Button(L("Drop Selected Objects (\(viewModel.selectedObjectIDs.count))…"), role: .destructive) {
                     viewModel.dropSelectedObjects()
                 }
+                .startsWrite()
             }
         }
     }
@@ -1866,6 +1874,7 @@ public struct WorkspaceView: View {
         let isAvailable = viewModel.canDrop(object)
         Button(title, role: .destructive) { viewModel.dropObjects([object]) }
             .disabled(!isAvailable)
+            .startsWrite()
         if !isAvailable {
             Text(DropPlan.unavailableReason(for: object.kind))
         }
@@ -1915,6 +1924,7 @@ public struct WorkspaceView: View {
                 pasteboard.setString(ref.name, forType: .string)
             }
             Button(L("Open Collection")) { viewModel.openCollection(ref) }
+            ReadOnlyMenuNote()
             switch viewModel.dataSourceSession?.kind {
             case .vector:
                 // Qdrant has no shell syntax — its actions use the JSON query tab
@@ -1936,6 +1946,7 @@ public struct WorkspaceView: View {
                         }
                     }
                 }
+                .startsWrite()
             case .search:
                 // Elasticsearch has no shell syntax either — its actions use
  // the JSON query tab, but unlike
@@ -1954,6 +1965,7 @@ public struct WorkspaceView: View {
                         }
                     }
                 }
+                .startsWrite()
                 Button(L("Drop Collection…"), role: .destructive) {
                     Task {
                         if let error = await viewModel.applyDataSourceWrite(.dropCollection(collection: ref.name)) {
@@ -1961,11 +1973,13 @@ public struct WorkspaceView: View {
                         }
                     }
                 }
+                .startsWrite()
                 if viewModel.selectedObjectIDs.count > 1 {
                     Divider()
                     Button(L("Drop Selected Collections (\(viewModel.selectedObjectIDs.count))…"), role: .destructive) {
                         viewModel.dropSelectedObjects()
                     }
+                    .startsWrite()
                 }
             case .document, nil:
                 Button(L("Mongo Shell Query")) { viewModel.newMongoShellTab(text: "db.\(ref.name).find({})", title: ref.name) }
@@ -1979,6 +1993,7 @@ public struct WorkspaceView: View {
                         }
                     }
                 }
+                .startsWrite()
                 Button(L("Drop Collection…"), role: .destructive) {
                     Task {
                         if let error = await viewModel.applyDataSourceWrite(.dropCollection(collection: ref.name)) {
@@ -1986,11 +2001,13 @@ public struct WorkspaceView: View {
                         }
                     }
                 }
+                .startsWrite()
                 if viewModel.selectedObjectIDs.count > 1 {
                     Divider()
                     Button(L("Drop Selected Collections (\(viewModel.selectedObjectIDs.count))…"), role: .destructive) {
                         viewModel.dropSelectedObjects()
                     }
+                    .startsWrite()
                 }
             }
         }
@@ -2285,11 +2302,14 @@ public struct WorkspaceView: View {
             headerButton(L("New Table…"), "tablecells.badge.ellipsis",
                          enabled: viewModel.session != nil,
                          isActive: isToolActive(.newTable)) { viewModel.openTool(.newTable) }
+                .startsWrite()
             headerButton(L("New Collection…"), "folder.badge.plus",
                          enabled: viewModel.dataSourceSession != nil) { showNewCollectionSheet = true }
+                .startsWrite()
             headerButton(L("Import CSV…"), "square.and.arrow.down",
                          enabled: !viewModel.importableTables().isEmpty,
                          isActive: isToolActive(.importCSV)) { viewModel.openTool(.importCSV) }
+                .startsWrite()
  // Backup manager (feature/04) opens as a tab: a list of
             // this connection's backups with New Backup / Restore. SQL → .sql dump;
             // Mongo/Qdrant → bundle.

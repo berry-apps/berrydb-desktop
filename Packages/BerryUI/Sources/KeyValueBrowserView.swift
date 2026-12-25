@@ -163,6 +163,7 @@ struct KeyValueBrowserView: View {
                 Label(L("New Key…"), systemImage: "plus")
             }
             .fixedSize()
+            .startsWrite()
         }
     }
 
@@ -209,6 +210,7 @@ struct KeyValueBrowserView: View {
                             }
                             .buttonStyle(.borderless)
                             .disabled(deletingKey != nil)
+                            .startsWrite()
                         }
                     }
                     .tag(entry.key)
@@ -402,6 +404,7 @@ private struct AddRow: View {
                 }
                 Button(replaces ? L("Replace") : L("Add")) { Task { await onAdd() } }
                     .disabled(!isAddable)
+                    .startsWrite()
             }
             if let previewText {
                 Text(previewText).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
@@ -432,6 +435,7 @@ private struct HashEditor: View {
                                 Task { await apply(.hashFieldDelete(key: key, field: field.name)) }
                             } label: { Image(systemName: "trash") }
                             .buttonStyle(.borderless)
+                            .startsWrite()
                         }
                     }
                 }
@@ -478,6 +482,7 @@ private struct ListEditor: View {
                                 Task { await apply(.listRemove(key: key, index: index, value: item)) }
                             } label: { Image(systemName: "trash") }
                             .buttonStyle(.borderless)
+                            .startsWrite()
                         }
                     }
                 }
@@ -501,6 +506,7 @@ private struct ListEditor: View {
                             }
                         }
                         .disabled(newValue.isEmpty)
+                        .startsWrite()
                     }
                     if !newValue.isEmpty {
                         Text(preview(.listPush(key: key, value: newValue, end: end)))
@@ -563,6 +569,7 @@ private struct SortedSetEditor: View {
                                 Task { await apply(.sortedSetRemove(key: key, member: member.member)) }
                             } label: { Image(systemName: "trash") }
                             .buttonStyle(.borderless)
+                            .startsWrite()
                         }
                     }
                 }
@@ -652,7 +659,7 @@ private struct FlowChips: View {
                     .background(Capsule().fill(Color.secondary.opacity(0.15)))
                     .contextMenu {
                         if let onRemove {
-                            Button(L("Remove"), role: .destructive) { onRemove(item) }
+                            Button(L("Remove"), role: .destructive) { onRemove(item) }.startsWrite()
                         }
                     }
             }

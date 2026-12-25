@@ -88,13 +88,16 @@ struct EnvironmentBadge: View {
     }
 }
 
-/// The badge of the window's connection, nothing for one without a label.
+/// The badge of the window's connection and whether it is read-only, nothing
+/// for one that is neither labelled nor read-only.
 struct WindowEnvironmentBadge: View {
     var connectionName: String?
     @Environment(\.connectionEnvironment) private var label
+    @Environment(\.isReadOnlyConnection) private var isReadOnly
 
     var body: some View {
         if let label { EnvironmentBadge(label: label, connectionName: connectionName) }
+        if isReadOnly { ReadOnlyBadge() }
     }
 }
 

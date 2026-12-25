@@ -137,6 +137,7 @@ public struct ImportSQLSheet: View {
                 Button(isFinished ? L("Done") : L("Import"), action: isFinished ? onDismiss : startImport)
                     .buttonStyle(.borderedProminent)
                     .disabled(selectedFileURL == nil || isRunning)
+                    .startsWrite()
             }
             .padding(12)
         }

@@ -60,6 +60,7 @@ struct SessionDetailView: View {
             Task { await model.send(action, to: session) }
         }
         .disabled(!model.canSend(action, to: session))
+        .startsWrite()
     }
 
     private func bar(_ progress: ActivityProgress) -> some View {

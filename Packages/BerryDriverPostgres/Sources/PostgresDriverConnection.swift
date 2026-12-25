@@ -173,6 +173,8 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     private var statementTimeout: Duration?
     /// The catalog read scope whose transaction is open.
     private var openScope: CatalogReadScope?
+    /// The user has a transaction open. Known only in read-only mode.
+    private var holdsTransaction = false
     /// A scope, or a statement made outside every scope, holds the
     /// connection's turn until it ends: a statement sent
     /// while another scope's transaction is open would run inside it, and a
@@ -195,6 +197,13 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         self.cancelBox = PostgresCancelBox(config: config)
         self.connection = try await Self.makeRawConnection(config)
         await refreshBackendPID()
+        guard config.isReadOnly else { return }
+        do {
+            try await prepareReadOnly()
+        } catch {
+            await close()
+            throw error
+        }
     }
 
  /// Client TLS config for the verifying modes. A custom CA replaces
@@ -366,7 +375,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let started = clock.now
         do {
             let affected = try await inTurn {
-                try await recorded(sql, of: statement) { try await rowsAffected(by: sql) }
+                try await inReadOnlyMode(sql) { try await recorded(sql, of: statement) { try await rowsAffected(by: sql) } }
             }
             continuation.yield(.complete(QueryStats(rowsAffected: affected, duration: clock.now - started)))
             continuation.finish()
@@ -384,11 +393,13 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let started = clock.now
         do {
             try await inTurn {
-                try await recorded(sql, of: statement) {
-                    if TransactionDialect.postgres.mayRollBackInsteadOfCommitting(sql) {
-                        try await commit(sql)
-                    } else {
-                        try await streamRows(sql, into: continuation)
+                try await inReadOnlyMode(sql) {
+                    try await recorded(sql, of: statement) {
+                        if TransactionDialect.postgres.mayRollBackInsteadOfCommitting(sql) {
+                            try await commit(sql)
+                        } else {
+                            try await streamRows(sql, into: continuation)
+                        }
                     }
                 }
             }
@@ -869,6 +880,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         try? await connection.close()
         connection = newConnection
         config = newConfig
+        holdsTransaction = false
         await refreshBackendPID()
     }
 
@@ -1059,6 +1071,66 @@ extension PostgresDriverConnection: TransactionStateProbing {
         case "25P01": .none
         case "25P02": .open
         default: .unknown
+        }
+    }
+}
+
+// MARK: - Read-only mode of the whole connection
+
+extension PostgresDriverConnection {
+    /// `body`, which sends `sql`, inside a read-only transaction when the
+    /// connection is in read-only mode: the user's own while one is open, and
+    /// otherwise one around this statement alone. The mode is never set for
+    /// the session, because a pooler in transaction mode would hand such a
+    /// session on to other clients (https://www.pgbouncer.org/features.html).
+    ///
+    /// Inside a read-only transaction the server refuses writes to tables,
+    /// also from a function
+    /// (https://www.postgresql.org/docs/current/sql-set-transaction.html).
+    private func inReadOnlyMode<T: Sendable>(_ sql: String, _ body: () async throws -> T) async throws -> T {
+        // The transaction of a catalog read scope is read-only already.
+        guard config.isReadOnly, openScope == nil else { return try await body() }
+        if let boundary = TransactionDialect.postgres.boundary(sql) {
+            holdsTransaction = false
+            let result = try await body()
+            guard boundary == .opens else { return result }
+            try await makeTransactionReadOnly()
+            holdsTransaction = true
+            return result
+        }
+        guard !holdsTransaction, !TransactionDialect.postgres.isTransactionControl(sql) else { return try await body() }
+        do {
+            try await command("BEGIN READ ONLY")
+        } catch {
+            throw DriverError.readOnlySetupFailure(Self.mapError(error))
+        }
+        do {
+            let result = try await body()
+            // A setting changed by the statement lasts only once this went
+            // through.
+            try await command("COMMIT")
+            return result
+        } catch {
+            await finishTransaction(commit: false)
+            throw error
+        }
+    }
+
+    /// Makes the transaction the user has just opened read-only. Sent as a
+    /// query, not as SET, it also fixes the mode: after the first query the
+    /// server refuses to go back to read-write
+    /// (https://www.postgresql.org/docs/current/sql-set-transaction.html).
+    /// It refuses a change of the isolation level from then on as well, so
+    /// the level has to be part of the BEGIN.
+    private func makeTransactionReadOnly() async throws {
+        do {
+            let mode = try await firstText("SELECT set_config('transaction_read_only', 'on', true)")
+            guard mode == "on" else {
+                throw DriverError.readOnlyUnavailable("transaction_read_only reads \(mode ?? "nothing") after it was set")
+            }
+        } catch {
+            await finishTransaction(commit: false)
+            throw DriverError.readOnlySetupFailure(Self.mapError(error))
         }
     }
 }

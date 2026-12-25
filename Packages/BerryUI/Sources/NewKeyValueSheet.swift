@@ -69,6 +69,7 @@ struct NewKeyValueSheet: View {
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .disabled(change == nil || isCreating)
+                .startsWrite()
             }
         }
         .padding(16)

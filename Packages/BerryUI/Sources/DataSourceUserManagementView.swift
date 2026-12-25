@@ -59,6 +59,7 @@ struct DataSourceUserManagementView: View {
             } label: {
                 Label(L("New User…"), systemImage: "plus")
             }
+            .startsWrite()
             ReloadButton { Task { await reload() } }
         }
         .padding(10)
@@ -129,6 +130,7 @@ struct DataSourceUserManagementView: View {
             .foregroundStyle(.red)
             .frame(width: 56)
             .disabled(droppingUser != nil)
+            .startsWrite()
         }
         .font(.callout)
         .padding(.vertical, 3)

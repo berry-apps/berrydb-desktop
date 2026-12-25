@@ -11,12 +11,14 @@ extension WriteAuthorization {
     ///
     /// A request approved as a script covers every operation until it
     /// finishes where scripts are asked about as a whole. Elsewhere nothing
-    /// was asked for it, so it covers only operations that need no confirmation or a soft deletion one, as it
-    /// does for SQL statements.
+    /// was asked for it, so it covers only operations that need no
+    /// confirmation or a soft deletion one, as it does for SQL statements.
     public func covers(
         _ operation: ClassifiedOperation, sessionID: UUID, policy currentPolicy: ProtectionPolicy
     ) -> Bool {
         guard sessionID == self.sessionID, currentPolicy.isMet(by: policy) else { return false }
+        // The mode may have been turned on after the approval.
+        if currentPolicy.protection.isReadOnly, ReadOnlyMode.refusal(of: [operation]) != nil { return false }
         if allowance.isStream, !policy.asksBeforeScripts,
            let ask = ProtectionGate.ask(for: operation, policy: currentPolicy),
            ask.isTyped || !ask.reason.isSoftDataDeletion {

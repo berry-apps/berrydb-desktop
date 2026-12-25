@@ -366,6 +366,11 @@ public enum QueryService {
                     return
                 }
 
+                if let refusal = readOnlyRefusal(of: sql, on: session) {
+                    continuation.finish(throwing: DriverError.refusedReadOnly(refusal))
+                    return
+                }
+
                 // The run can be stopped before this task starts, or while
                 // the question is open.
                 guard await isApproved(approvalSQL, on: session, authorization: authorization), !Task.isCancelled else {
@@ -395,6 +400,8 @@ public enum QueryService {
                 }
                 do {
                     try await check?()
+                    // The mode may have been turned on while this waited.
+                    if let refusal = readOnlyRefusal(of: sql, on: session) { throw DriverError.refusedReadOnly(refusal) }
                     // Sent for a reader that is gone, the statement would be
                     // cancelled on the server, which on PostgreSQL aborts
                     // the user's transaction.
@@ -478,6 +485,10 @@ public enum QueryService {
                 }
             }
         }
+    }
+
+    private static func readOnlyRefusal(of sql: String, on session: Session) -> ReadOnlyRefusal? {
+        session.protection.isReadOnly ? ReadOnlyMode.refusal(of: sql, driver: session.config.driver) : nil
     }
 
     /// True when `sql` needs no prompt, is covered by `authorization`, or

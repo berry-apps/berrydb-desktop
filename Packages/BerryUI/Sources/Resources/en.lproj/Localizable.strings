@@ -2248,3 +2248,15 @@
 "Import rows into “%@”?" = "Import rows into “%@”?";
 "Run %@?" = "Run %@?";
 "Run %@? It drops or deletes existing data." = "Run %@? It drops or deletes existing data.";
+"Read-only" = "Read-only";
+"This connection is read-only, so nothing can be changed here." = "This connection is read-only, so nothing can be changed here.";
+"Nothing was sent" = "Nothing was sent";
+"Statements that change data or structure can run again." = "Statements that change data or structure can run again.";
+"Open in Read-Only Mode" = "Open in Read-Only Mode";
+"For a connection you only look at. You can turn it off below." = "For a connection you only look at. You can turn it off below.";
+"Refuse everything that writes" = "Refuse everything that writes";
+"PostgreSQL refuses writes to tables itself, also inside functions. A function that writes files or reaches another server can still do so if the account may." = "PostgreSQL refuses writes to tables itself, also inside functions. A function that writes files or reaches another server can still do so if the account may.";
+"The server refuses writes to tables itself, also inside functions. An account with the FILE right can still write files on the server." = "The server refuses writes to tables itself, also inside functions. An account with the FILE right can still write files on the server.";
+"SQLite refuses writes to the database file itself." = "SQLite refuses writes to the database file itself.";
+"This check is BerryDB's own: it refuses writes and what it does not recognize before sending them. The server does not enforce it." = "This check is BerryDB's own: it refuses writes and what it does not recognize before sending them. The server does not enforce it.";
+"For sensitive data, also use an account with fewer rights." = "For sensitive data, also use an account with fewer rights.";

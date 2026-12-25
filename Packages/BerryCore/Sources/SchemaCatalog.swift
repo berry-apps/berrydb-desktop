@@ -28,6 +28,7 @@ public actor SchemaCatalog {
 
     /// The engine the metadata is read from.
     public nonisolated var driver: DriverID? { session.config.driver }
+    package nonisolated var isReadOnly: Bool { session.protection.isReadOnly }
 
     public func objects(forceRefresh: Bool = false) async throws -> [SchemaObject] {
         if !forceRefresh, let cachedObjects {

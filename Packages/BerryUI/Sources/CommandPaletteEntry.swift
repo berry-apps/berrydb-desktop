@@ -53,7 +53,7 @@ public enum CommandPaletteEntries {
             ),
             CommandPaletteEntry(
                 title: L("New Table…"), subtitle: L("Create a table"),
-                isEnabled: actions.hasSession, action: "new_table", perform: actions.newTable
+                isEnabled: actions.hasSession && actions.canWrite, action: "new_table", perform: actions.newTable
             ),
             CommandPaletteEntry(
                 title: L("Refresh Schema"), subtitle: L("Re-read tables, views, and indexes"),

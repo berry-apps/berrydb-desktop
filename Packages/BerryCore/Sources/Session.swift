@@ -312,6 +312,12 @@ public actor ConnectionManager {
         guard let driverType = driverType(config.driver) else {
             throw DriverError.unsupported("Driver \(config.driver.rawValue) is not registered")
         }
+        // The check before a statement is sent and the server's own mode are
+        // both on or both off, whichever of the two the caller asked for.
+        var protection = protection ?? ConnectionProtection(isProduction: isProduction)
+        var config = config
+        protection.isReadOnly = protection.isReadOnly || config.isReadOnly
+        config.isReadOnly = protection.isReadOnly
         let (effectiveConfig, tunnel) = try await prepareEndpoint(config, progress: progress)
 
         let sessionID = UUID()
@@ -329,7 +335,6 @@ public actor ConnectionManager {
         let session = Session(
             id: sessionID,
             profileID: profileID,
-            isProduction: isProduction,
             protection: protection,
             config: config,
             connection: connection,

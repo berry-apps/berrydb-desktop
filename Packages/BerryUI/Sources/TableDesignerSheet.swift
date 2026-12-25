@@ -508,6 +508,7 @@ struct TableDesignerSheet: View {
             .buttonStyle(.borderedProminent)
             .accessibilityHint(L("Shows the SQL before anything is saved."))
             .disabled(!canReview)
+            .startsWrite()
         }
         .padding(10)
     }
