@@ -2210,6 +2210,7 @@ public struct WorkspaceView: View {
             .safeAreaInset(edge: .top, spacing: 0) { tunnelEndNotice }
             .safeAreaInset(edge: .top, spacing: 0) { ReadOnlyReconnectNotice(viewModel: viewModel) }
             .connectionWaitBanner(viewModel.session)
+            .crashNotice()
     }
 
     /// Keeps a connection whose SSH tunnel ended visibly dead after its
