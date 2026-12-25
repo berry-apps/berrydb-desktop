@@ -38,7 +38,7 @@ struct PaneKeyboard: NSViewRepresentable {
                 DispatchQueue.main.async { [weak self] in self?.handOver() }
             }
         }
-        private var isFocused: Bool { focusedPane.wrappedValue == pane }
+        fileprivate var isFocused: Bool { focusedPane.wrappedValue == pane }
         private var observation: NSKeyValueObservation?
 
         override func viewDidMoveToWindow() {
@@ -60,7 +60,7 @@ struct PaneKeyboard: NSViewRepresentable {
 
         /// By its place in the window: SwiftUI puts the views of all panes
         /// side by side.
-        private func contains(_ view: NSView) -> Bool {
+        fileprivate func contains(_ view: NSView) -> Bool {
             let visible = view.shownRectInWindow
             return !visible.isEmpty && convert(bounds, to: nil).insetBy(dx: -1, dy: -1).contains(visible)
         }

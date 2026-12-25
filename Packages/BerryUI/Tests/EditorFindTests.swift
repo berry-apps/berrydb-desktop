@@ -79,8 +79,6 @@ struct FindQueryTests {
 @MainActor
 @Suite("Find bar of the editors", .serialized)
 struct EditorFindTests {
-    init() { EditorFinder.last = (FindQuery(), "") }
-
     private func open(_ host: EditorHost, _ command: EditorCommand = .find) throws -> EditorFinder {
         host.editor.perform(command)
         host.layOut()
@@ -205,7 +203,7 @@ struct EditorFindTests {
 
     @Test func theSelectionBecomesTheSearch() async throws {
         let host = EditorHost("a.b axb a.b")
-        EditorFinder.last.query.isExpression = true
+        host.editor.lastFind.query.isExpression = true
         host.select(0, 3)
         let finder = try open(host, .useSelection)
         try await finish(finder)
@@ -351,6 +349,7 @@ struct EditorFindTests {
     @Test func anotherTabIsSearchedForTheSame() async throws {
         let one = EditorDocument(title: "One", text: "a a"), two = EditorDocument(title: "Two", text: "a a a")
         let host = try PaneHost(one)
+        host.editor.lastFind = LastFind()
         host.editor.perform(.find)
         let finder = try #require(host.editor.finder)
         try type("a", into: finder.bar.field)
@@ -388,24 +387,6 @@ struct EditorFindTests {
         window.makeFirstResponder(nil)
         EditorCommand.find.send(in: window)
         #expect(one.editor.finder != nil)
-    }
-
-    @Test func theOtherQueryLanguagesHaveTheSameBar() async throws {
-        let root = NSHostingView(rootView: MongoShellTextView(text: .constant("{\"a\": 1, \"a\": 2}"), onCursorMove: { _ in }, onRun: {}))
-        root.frame = NSRect(x: 0, y: 0, width: 600, height: 300)
-        let window = NSWindow(contentRect: root.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = root
-        root.layoutSubtreeIfNeeded()
-        EditorCommand.find.send(in: window)
-        let editor = try #require(PaneKeyboard.editor(in: window))
-        let finder = try #require(editor.finder)
-        try type("\"a\"", into: finder.bar.field)
-        try await finish(finder)
-        root.layoutSubtreeIfNeeded()
-        editor.updateLines()
-        #expect(finder.matches.count == 2 && editor.textView.findHighlights.count == 2)
-        window.contentView = nil
     }
 
     @Test func theFindCommandsTakeNoKeyThatIsInUse() {

@@ -27,15 +27,16 @@ final class EditorHost: NSObject {
     var textView: RunnableTextView { editor.textView }
     var string: NSString { textView.string as NSString }
 
-    init(_ text: String, width: CGFloat = 500, height: CGFloat = 300) {
+    init(_ text: String, width: CGFloat = 500, height: CGFloat = 300, settings: EditorSettings = .shared) {
         let script = Script(text)
         self.script = script
         let view = SQLEditorTextView(
             text: Binding(get: { script.text }, set: { script.text = $0 }),
-            onCursorMove: { _ in }, onRunCurrent: { _ in }, onRunAll: {}
+            onCursorMove: { _ in }, onRunCurrent: { _ in }, onRunAll: {}, settings: settings
         )
         coordinator = view.makeCoordinator()
         editor = view.makeEditor(coordinator)
+        editor.lastFind = LastFind()
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: width, height: height),
             styleMask: [.borderless], backing: .buffered, defer: false

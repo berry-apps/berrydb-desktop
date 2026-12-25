@@ -67,6 +67,20 @@ public struct StoredShortcut: Codable, Equatable, Sendable {
     public var key: String
     public var modifiers: [String]
 
+    init(key: String, modifiers: [String]) {
+        self.key = key
+        self.modifiers = modifiers
+    }
+
+    /// The keys of a key press.
+    init(_ event: NSEvent) {
+        let names: [(NSEvent.ModifierFlags, String)] = [(.command, "cmd"), (.shift, "shift"), (.option, "opt"), (.control, "ctrl")]
+        self.init(
+            key: event.charactersIgnoringModifiers?.lowercased() ?? "",
+            modifiers: names.filter { event.modifierFlags.contains($0.0) }.map(\.1)
+        )
+    }
+
     var eventModifiers: EventModifiers {
         var result: EventModifiers = []
         if modifiers.contains("cmd") { result.insert(.command) }
@@ -271,19 +285,11 @@ public struct ShortcutSettingsView: View {
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             defer { stopRecording() }
             if event.keyCode == 53 { return nil } // Esc cancels
-            guard let raw = event.charactersIgnoringModifiers?.lowercased(),
-                  let character = raw.first, !character.isWhitespace else { return nil }
-            var modifiers: [String] = []
-            if event.modifierFlags.contains(.command) { modifiers.append("cmd") }
-            if event.modifierFlags.contains(.shift) { modifiers.append("shift") }
-            if event.modifierFlags.contains(.option) { modifiers.append("opt") }
-            if event.modifierFlags.contains(.control) { modifiers.append("ctrl") }
+            var shortcut = StoredShortcut(event)
             // Menu shortcuts need at least one chording modifier.
-            guard !modifiers.isEmpty else { return nil }
-            ShortcutStore.shared.set(
-                StoredShortcut(key: String(character), modifiers: modifiers),
-                for: action
-            )
+            guard let character = shortcut.key.first, !character.isWhitespace, !shortcut.modifiers.isEmpty else { return nil }
+            shortcut.key = String(character)
+            ShortcutStore.shared.set(shortcut, for: action)
             return nil
         }
     }

@@ -38,7 +38,7 @@ final class FindBar: NSView, NSTextFieldDelegate {
         super.init(frame: .zero)
         disclosure.bezelStyle = .disclosure
         disclosure.setButtonType(.pushOnPushOff)
-        for (field, name) in [(field, L("Find")), (replaceField, L("Replace with"))] {
+        for (field, name) in [(field as NSTextField, L("Find")), (replaceField, L("Replace with"))] {
             field.placeholderString = name
             field.setAccessibilityLabel(name)
             field.delegate = self
@@ -74,7 +74,7 @@ final class FindBar: NSView, NSTextFieldDelegate {
         setAccessibilityLabel(L("Find"))
 
         // SwiftUI has no order for the views of an editor.
-        let order = [
+        let order: [NSView] = [
             field, replaceField, matchCase, wholeWords, expression, inSelection, previous, next, done, replaceOne, replaceEvery, disclosure,
         ]
         for (view, following) in zip(order, order.dropFirst() + [field]) { view.nextKeyView = following }
@@ -105,7 +105,7 @@ final class FindBar: NSView, NSTextFieldDelegate {
     }
 
     private func toggle(_ title: String, _ help: String, symbol: String? = nil, _ action: Selector = #selector(queryChanged)) -> NSButton {
-        let button = button(title, help, symbol: symbol, action)
+        let button = self.button(title, help, symbol: symbol, action)
         button.setButtonType(.pushOnPushOff)
         return button
     }

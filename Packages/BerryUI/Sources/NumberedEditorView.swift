@@ -28,6 +28,7 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     private(set) var goToLineBox: GoToLineBox?
     /// There while the Find bar is open.
     private(set) var finder: EditorFinder?
+    var lastFind = LastFind.shared
     private(set) var lineStarts = LineStartIndex()
     /// Between an edit and the layout that follows it, the text layout does
     /// not describe the text.
@@ -43,9 +44,15 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     }
     private var errorTips: [(view: NSView, place: NSRect, tag: NSView.ToolTipTag)] = []
 
-    init(textView: RunnableTextView, gutter: EditorGutterView = EditorGutterView()) {
+    private let settings: EditorSettings
+    /// The tab whose text size is shown. A text without a tab has its own.
+    private var tabID = UUID()
+    private var style: EditorStyle?
+
+    init(textView: RunnableTextView, gutter: EditorGutterView = EditorGutterView(), settings: EditorSettings = .shared) {
         self.textView = textView
         self.gutter = gutter
+        self.settings = settings
         super.init(frame: .zero)
         lineStarts = LineStartIndex(textView.string as NSString)
         scrollView.documentView = textView
@@ -72,6 +79,8 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
             gutter.fit(lineCount: lineStarts.lineCount)
             needsLayout = true
         }
+        applyStyle()
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged), name: EditorSettings.didChange, object: settings)
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(
             self, selector: #selector(textDidScroll),
@@ -126,6 +135,53 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
         scrollView.layoutSubtreeIfNeeded()
     }
 
+    // MARK: Font and layout
+
+    @objc private func settingsChanged() {
+        guard settings.style(in: tabID) != style else { return }
+        let place = placeOnScreen()
+        applyStyle()
+        layoutSubtreeIfNeeded()
+        if let place { restore(place) }
+    }
+
+    /// Takes the text size of a tab over.
+    func show(tabID: UUID?) {
+        self.tabID = tabID ?? UUID()
+        applyStyle()
+    }
+
+    private func applyStyle() {
+        let new = settings.style(in: tabID)
+        guard new != style else { return }
+        let wrapped = style?.wrapsLines ?? true
+        style = new
+        textView.set(new)
+        if new.wrapsLines != wrapped { setWrapping(new.wrapsLines) }
+    }
+
+    private func setWrapping(_ wraps: Bool) {
+        let unlimited: CGFloat = 10_000_000
+        scrollView.hasHorizontalScroller = !wraps
+        textView.maxSize = NSSize(width: unlimited, height: unlimited)
+        textView.isHorizontallyResizable = !wraps
+        textView.textContainer?.widthTracksTextView = wraps
+        let width = scrollView.contentSize.width
+        textView.textContainer?.size = NSSize(width: wraps ? max(width - 2 * textView.textContainerInset.width, 0) : unlimited, height: unlimited)
+        guard wraps else { return }
+        textView.setFrameSize(NSSize(width: width, height: textView.frame.height))
+        textView.scroll(NSPoint(x: 0, y: textView.visibleRect.minY))
+    }
+
+    /// Before the menu, whose key is only the plus sign and not the equals
+    /// sign on the same key.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard (window?.firstResponder as? NSView)?.isDescendant(of: self) == true, let command = ZoomCommand(event), command != .fit,
+              !ShortcutStore.shared.isTaken(StoredShortcut(event)) else { return super.performKeyEquivalent(with: event) }
+        settings.zoom(command, in: tabID)
+        return true
+    }
+
     @objc private func textDidScroll() {
         gutter.needsDisplay = true
         // Not here: until the layout that follows a jump, the lines are
@@ -136,7 +192,8 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     // MARK: Lines
 
     /// The text view holds the text of another tab from now on.
-    func startOver() {
+    func startOver(tabID: UUID?) {
+        show(tabID: tabID)
         gutter.fit(lineCount: lineStarts.lineCount, isAnotherText: true)
         finder?.startOver()
         needsLayout = true
@@ -341,6 +398,9 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
         switch command {
         case .find: showFind()
         case .replace: showFind(replacing: true)
+        case .larger: settings.zoom(.zoomIn, in: tabID)
+        case .smaller: settings.zoom(.zoomOut, in: tabID)
+        case .actualSize: settings.zoom(.actualSize, in: tabID)
         case .next, .previous:
             // Without a bar, it opens with what was searched for last.
             if finder == nil { showFind(takingKeyboard: false) }
@@ -413,10 +473,14 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     }
 
     /// Selects nothing, because Run would then send only the selection.
-    func putCaret(at location: Int) {
-        let place = NSRange(location: location, length: 0)
-        textView.setSelectedRange(place)
-        guard !isOnScreen(lineStarts.line(at: location)) else { return }
+    func putCaret(at location: Int, showing length: Int = 0) {
+        textView.setSelectedRange(NSRange(location: location, length: 0))
+        let place = NSRange(location: location, length: length)
+        guard !isOnScreen(lineStarts.line(at: location)) else {
+            // A line that does not wrap can go on beside what is shown.
+            if style?.wrapsLines == false { textView.scrollRangeToVisible(place) }
+            return
+        }
         textView.scrollRangeToVisible(place)
         layoutSubtreeIfNeeded()
         textView.centerSelectionInVisibleArea(nil)

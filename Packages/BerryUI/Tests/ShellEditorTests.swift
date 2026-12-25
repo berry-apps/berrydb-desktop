@@ -159,4 +159,23 @@ struct ShellEditorTests {
         #expect(scrollView.convert(scrollView.bounds, to: nil).minX == 0)
         #expect(host.textView.currentLineBand == nil)
     }
+
+    @Test(arguments: Kind.allCases) func theTabIsSearchedAndSetLikeAnSQLEditor(_ kind: Kind) async throws {
+        let tab = Tab(kind, #"{"a": 1, "a": 2}"#)
+        let host = try Host(tab)
+        try #require(PaneKeyboard.editor(in: host.window)).lastFind = LastFind()
+        EditorCommand.find.send(in: host.window)
+        let finder = try #require(PaneKeyboard.editor(in: host.window)?.finder)
+        finder.bar.set(FindQuery(text: "\"a\""), replacement: "\"b\"")
+        finder.queryChanged()
+        try await host.wait { finder.matches.count == 2 && host.textView.findHighlights.count == 2 }
+        finder.replaceAll()
+        try await host.wait { tab.text() == #"{"b": 1, "b": 2}"# }
+        // Nothing waits in between, so no other test sees the change.
+        let settings = EditorSettings.shared, style = settings.style
+        settings.style.size = 21
+        #expect(host.textView.font?.pointSize == 21)
+        settings.style = style
+        #expect(host.textView.font?.pointSize == CGFloat(style.size))
+    }
 }

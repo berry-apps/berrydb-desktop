@@ -223,11 +223,31 @@ class EditorGutterView: NSView {
 /// The colors of the numbers, of the line that holds the caret and of what is
 /// found.
 enum EditorColors {
+    /// With "Increase contrast" turned on in macOS, views have an appearance
+    /// of its own.
+    private static func look(_ appearance: NSAppearance) -> NSAppearance.Name {
+        appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) ?? .aqua
+    }
+
+    /// A color for text, from hexadecimal numbers. Increased contrast takes
+    /// it further from the background.
+    static func text(light: Int, dark: Int) -> NSColor {
+        func color(_ hex: Int) -> NSColor {
+            let parts = [16, 8, 0].map { CGFloat(hex >> $0 & 0xFF) / 255 }
+            return NSColor(srgbRed: parts[0], green: parts[1], blue: parts[2], alpha: 1)
+        }
+        return NSColor(name: nil) { appearance in
+            switch look(appearance) {
+            case .darkAqua: color(dark)
+            case .accessibilityHighContrastAqua: color(light).blended(withFraction: 0.4, of: .black) ?? .labelColor
+            case .accessibilityHighContrastDarkAqua: color(dark).blended(withFraction: 0.4, of: .white) ?? .labelColor
+            default: color(light)
+            }
+        }
+    }
+
     static let lineNumber = NSColor(name: nil) { appearance in
-        let names: [NSAppearance.Name] = [
-            .aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua,
-        ]
-        switch appearance.bestMatch(from: names) ?? .aqua {
+        switch look(appearance) {
         case .darkAqua: return NSColor(srgbRed: 0.60, green: 0.60, blue: 0.60, alpha: 1)
         case .accessibilityHighContrastAqua: return NSColor(srgbRed: 0.25, green: 0.25, blue: 0.25, alpha: 1)
         case .accessibilityHighContrastDarkAqua: return NSColor(srgbRed: 0.80, green: 0.80, blue: 0.80, alpha: 1)
@@ -236,9 +256,12 @@ enum EditorColors {
     }
     static let currentLineNumber = NSColor.labelColor
     static let currentLine = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.07)
-            : NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.045)
+        switch look(appearance) {
+        case .darkAqua: NSColor(white: 1, alpha: 0.07)
+        case .accessibilityHighContrastAqua: NSColor(white: 0, alpha: 0.10)
+        case .accessibilityHighContrastDarkAqua: NSColor(white: 1, alpha: 0.15)
+        default: NSColor(white: 0, alpha: 0.045)
+        }
     }
     static let match = NSColor.systemYellow.withAlphaComponent(0.35)
     static let currentMatch = NSColor.systemOrange.withAlphaComponent(0.45)

@@ -43,6 +43,9 @@ struct SQLEditorTextView: NSViewRepresentable {
     var onDidFocus: (() -> Void)?
     var highlight: @MainActor (NSTextStorage) -> Void = { SQLSyntaxHighlighter.highlight($0) }
     var showsLineNumbers = true
+    var settings = EditorSettings.shared
+    /// Shows a text to look at only.
+    var isSample = false
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -61,9 +64,12 @@ struct SQLEditorTextView: NSViewRepresentable {
         coordinator.wirePopup(into: textView)
 
         textView.string = text
-        let editor = NumberedEditorView(textView: textView)
+        textView.isEditable = !isSample
+        textView.isSelectable = !isSample
+        let editor = NumberedEditorView(textView: textView, settings: settings)
         editor.gutter.isHidden = !showsLineNumbers
         coordinator.editor = editor
+        editor.show(tabID: documentID)
         coordinator.takeOver(self)
         coordinator.lastTextLength = (text as NSString).length
         coordinator.highlight(textView)
@@ -106,7 +112,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         }
         if isAnotherDocument {
             coordinator.takeOver(self)
-            editor.startOver()
+            editor.startOver(tabID: documentID)
         }
         editor.errorMark = errorMark
         if coordinator.lastFormatID != formatRequestID {
@@ -475,7 +481,6 @@ final class RunnableTextView: NSTextView {
     func setUpForCode() {
         isRichText = false
         allowsUndo = true
-        font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         isAutomaticQuoteSubstitutionEnabled = false
         isAutomaticDashSubstitutionEnabled = false
         isAutomaticSpellingCorrectionEnabled = false
@@ -488,6 +493,15 @@ final class RunnableTextView: NSTextView {
         // No drops: a workspace tab dragged over the editor would be inserted
         // as text. The drop handling of the pane moves and splits tabs.
         unregisterDraggedTypes()
+    }
+
+    /// Changes attributes only, which the undo steps do not hold.
+    func set(_ style: EditorStyle) {
+        let paragraph = style.paragraphStyle
+        font = style.font
+        defaultParagraphStyle = paragraph
+        typingAttributes[.paragraphStyle] = paragraph
+        textStorage?.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: textStorage?.length ?? 0))
     }
 
     override var font: NSFont? {

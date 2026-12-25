@@ -1,5 +1,13 @@
 import Foundation
 
+/// What the next Find bar starts with, in whichever editor it opens.
+@MainActor
+final class LastFind {
+    static let shared = LastFind()
+    var query = FindQuery()
+    var replacement = ""
+}
+
 /// What is searched for in the text of a query editor.
 struct FindQuery: Equatable, Sendable {
     var text = ""

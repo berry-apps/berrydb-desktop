@@ -5,6 +5,7 @@ import SwiftUI
 /// to the view rather than to its tab, because two panes can show one tab.
 public enum EditorCommand: CaseIterable, Identifiable {
     case find, replace, next, previous, useSelection
+    case larger, smaller, actualSize
 
     public var id: Self { self }
 
@@ -15,6 +16,9 @@ public enum EditorCommand: CaseIterable, Identifiable {
         case .next: L("Find Next")
         case .previous: L("Find Previous")
         case .useSelection: L("Use Selection for Find")
+        case .larger: L("Larger Editor Text")
+        case .smaller: L("Smaller Editor Text")
+        case .actualSize: L("Editor Text Size from Settings")
         }
     }
 
@@ -27,6 +31,9 @@ public enum EditorCommand: CaseIterable, Identifiable {
         case .next: StoredShortcut(key: "g", modifiers: ["cmd"])
         case .previous: StoredShortcut(key: "g", modifiers: ["cmd", "shift"])
         case .useSelection: nil
+        case .larger: StoredShortcut(key: "+", modifiers: ["cmd"])
+        case .smaller: StoredShortcut(key: "-", modifiers: ["cmd"])
+        case .actualSize: StoredShortcut(key: "0", modifiers: ["cmd"])
         }
     }
 
@@ -35,13 +42,14 @@ public enum EditorCommand: CaseIterable, Identifiable {
         shortcut.flatMap { ShortcutStore.shared.isTaken($0) ? nil : $0.keyboardShortcut }
     }
 
-    private var textFinderAction: NSTextFinder.Action {
+    private var textFinderAction: NSTextFinder.Action? {
         switch self {
         case .find: .showFindInterface
         case .replace: .showReplaceInterface
         case .next: .nextMatch
         case .previous: .previousMatch
         case .useSelection: .setSearchString
+        case .larger, .smaller, .actualSize: nil
         }
     }
 
@@ -53,9 +61,9 @@ public enum EditorCommand: CaseIterable, Identifiable {
         var view = window.firstResponder as? NSView
         while let place = view {
             if let editor = place as? NumberedEditorView { return editor.perform(self) }
-            if let text = (place as? NSScrollView)?.documentView as? NSTextView, text.usesFindBar {
+            if let action = textFinderAction, let text = (place as? NSScrollView)?.documentView as? NSTextView, text.usesFindBar {
                 let item = NSMenuItem()
-                item.tag = textFinderAction.rawValue
+                item.tag = action.rawValue
                 return text.performTextFinderAction(item)
             }
             view = place.superview

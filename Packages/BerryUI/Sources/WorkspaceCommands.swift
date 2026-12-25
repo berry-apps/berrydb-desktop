@@ -397,6 +397,8 @@ public struct WorkspaceCommands: Commands {
                 get: { actions?.showsButtonLabels ?? false },
                 set: { _ in actions?.toggleButtonLabels() }
             ))
+            editorCommands([.larger, .smaller, .actualSize])
+            Divider()
             Button(L("Command Palette")) { actions?.commandPalette() }
                 .keyboardShortcut(combo(.commandPalette))
             Button(L("AI Assistant")) { actions?.toggleAI() }

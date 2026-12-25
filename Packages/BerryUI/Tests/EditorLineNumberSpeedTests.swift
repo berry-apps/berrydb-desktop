@@ -149,6 +149,57 @@ struct EditorLineNumberSpeedTests {
         #expect(summary(keys).p95 < 6)
     }
 
+    /// Every line has two matches, and the text is not ASCII only, which
+    /// costs more to read.
+    @Test(.enabled(if: benchEnabled)) func searchingInSeveralMegabytes() async throws {
+        let script = (1...70_000).map { "SELECT mã, tên FROM đơn_hàng WHERE mã = \($0); -- khách ở Đà Nẵng" }.joined(separator: "\n")
+        let plain = EditorHost(script, width: 900, height: 700), searched = EditorHost(script, width: 900, height: 700)
+        for host in [plain, searched] {
+            host.select(script.utf16.count / 2)
+            host.textView.scrollRangeToVisible(host.textView.selectedRange())
+            host.layOut()
+        }
+        searched.editor.perform(.find)
+        let finder = try #require(searched.editor.finder)
+        /// The longest time the main thread was not free, and the time until
+        /// the text was read.
+        func search(_ start: () -> Void) async throws -> (blocked: Double, all: Double) {
+            var last = ContinuousClock.now, longest = Duration.zero
+            let begin = last
+            start()
+            repeat {
+                longest = max(longest, .now - last)
+                last = .now
+                await Task.yield()
+            } while finder.isSearching && .now - begin < .seconds(60)
+            try #require(!finder.isSearching)
+            longest = max(longest, .now - last)
+            return (longest / .milliseconds(1), (ContinuousClock.now - begin) / .milliseconds(1))
+        }
+        finder.bar.field.stringValue = "mã"
+        let found = try await search { finder.queryChanged() }
+        #expect(finder.matches.count == 140_000)
+        searched.layOut()
+        #expect(searched.textView.findHighlights.count > 20)
+        var typed: [[Double]] = [[], []]
+        for _ in 0..<200 {
+            for (index, host) in [plain, searched].enumerated() {
+                typed[index].append(milliseconds {
+                    host.textView.insertText("x", replacementRange: host.textView.selectedRange())
+                    host.window.layoutIfNeeded()
+                })
+            }
+        }
+        let again = try await search {}
+        finder.bar.replaceField.stringValue = "id_số"
+        let replaced = try await search { finder.replaceAll() }
+        #expect(finder.bar.status.stringValue == "140000 replaced")
+        let without = summary(typed[0]), with = summary(typed[1])
+        print("BENCH find in \(script.utf8.count) bytes, ms: typing \(without), with 140,000 matches \(with)")
+        print("BENCH find, main thread blocked and time in all, ms: first \(found), after typing \(again), replace all \(replaced)")
+        #expect(with.p95 - without.p95 < 6)
+    }
+
     @Test(.enabled(if: benchEnabled)) func scrollingThroughFiftyThousandLines() {
         let plain = plainEditor(Self.script)
         let host = EditorHost(Self.script, width: 900, height: 700)

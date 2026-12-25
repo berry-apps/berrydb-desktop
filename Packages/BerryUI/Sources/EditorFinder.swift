@@ -4,11 +4,9 @@ import AppKit
 /// it closes.
 @MainActor
 final class EditorFinder {
-    /// What a bar starts with that is opened next, in any editor.
-    static var last = (query: FindQuery(), replacement: "")
-
     let bar = FindBar()
     private weak var editor: NumberedEditorView?
+    private let last: LastFind
     /// In the order of the text. Moved with every edit until the text has
     /// been searched again.
     private(set) var matches: [NSRange] = []
@@ -17,7 +15,7 @@ final class EditorFinder {
     private(set) var scope: NSRange?
     /// What was selected last. Going to a match takes the selection away.
     private var selection: NSRange?
-    private var query = last.query
+    private var query: FindQuery
     private var isInvalid = false
     /// How many places Replace All changed, until the next step.
     private var replaced: Int?
@@ -31,8 +29,10 @@ final class EditorFinder {
 
     init(_ editor: NumberedEditorView) {
         self.editor = editor
+        last = editor.lastFind
+        query = last.query
         bar.finder = self
-        bar.set(query, replacement: Self.last.replacement)
+        bar.set(query, replacement: last.replacement)
         selectionChanged()
         search()
     }
@@ -42,7 +42,7 @@ final class EditorFinder {
     func queryChanged() {
         guard bar.query != query else { return }
         query = bar.query
-        Self.last.query = query
+        last.query = query
         replaced = nil
         current = nil
         next = query.text.isEmpty ? nil : .forward
@@ -152,19 +152,19 @@ final class EditorFinder {
         // The caret stands in front of the current match until it is moved.
         let isThere = current.map { matches[$0].location == caret } ?? false
         let index = switch step {
-        case .forward: isThere ? current! + 1 : index(from: caret)
-        case .back: (isThere ? current! : index(from: caret)) - 1
+        case .forward: isThere ? current! + 1 : self.index(from: caret)
+        case .back: (isThere ? current! : self.index(from: caret)) - 1
         }
         let count = matches.count
         current = (index + count) % count
         // Not selected: Run sends only the selection when there is one.
-        editor.putCaret(at: matches[current!].location)
+        editor.putCaret(at: matches[current!].location, showing: matches[current!].length)
         show(announcing: true)
     }
 
     // MARK: Replacing
 
-    func replacementChanged() { Self.last.replacement = bar.replacement }
+    func replacementChanged() { last.replacement = bar.replacement }
 
     /// Replaces the current match and goes to the next one.
     func replace() {
@@ -178,9 +178,9 @@ final class EditorFinder {
         // The matches behind it have moved with the edit, so there is no need
         // to wait for the search that the edit has started.
         if !matches.isEmpty {
-            let index = index(from: place.location + (new as NSString).length) % matches.count
+            let index = self.index(from: place.location + (new as NSString).length) % matches.count
             self.current = index
-            editor.putCaret(at: matches[index].location)
+            editor.putCaret(at: matches[index].location, showing: matches[index].length)
         }
         show(announcing: true)
     }
@@ -226,7 +226,9 @@ final class EditorFinder {
     /// `last`, places in the text.
     func highlights(from first: Int, to last: Int) -> [(place: NSRange, kind: FindHighlight.Kind)] {
         let start = matches.partitioningIndex { $0.upperBound >= first }, end = max(start, index(from: last))
-        return (scope.map { [($0, .scope)] } ?? []) + (start..<end).map { (matches[$0], $0 == current ? .current : .match) }
+        var found: [(place: NSRange, kind: FindHighlight.Kind)] = scope.map { [($0, .scope)] } ?? []
+        for index in start..<end { found.append((matches[index], index == current ? .current : .match)) }
+        return found
     }
 }
 
