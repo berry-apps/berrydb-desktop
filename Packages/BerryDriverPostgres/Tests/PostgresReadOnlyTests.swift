@@ -388,6 +388,13 @@ struct PostgresReadOnlyLiveTests {
         #expect(waits < 200, "the plan was never asked for")
         planning.cancel()
         _ = await planning.result
+        // Long before the time limit of the read, 30 seconds.
+        waits = 0
+        while waits < 200, try await drain(opened.main.execute(isPlanning)) != [[.int(0)]] {
+            waits += 1
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(waits < 200, "the server went on planning")
         #expect(try await readOnly(preparedPlans, on: opened) == [[.int(0)]])
         try await drain(opened.main.execute("DROP FUNCTION \(slow)()"))
     }

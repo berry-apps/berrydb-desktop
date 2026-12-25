@@ -12,7 +12,7 @@ final class PostgresCancelBox: @unchecked Sendable {
     private let lock = NSLock()
     private var _backendPID: Int32?
     private var _transactionPID: Int32?
-    private var running: [UUID: String] = [:]
+    private var running: [UUID: [String]] = [:]
     /// The statements of `running` that were asked to stop.
     private var cancelAsked: Set<UUID> = []
     /// Those a cancel is being sent for.
@@ -61,10 +61,21 @@ final class PostgresCancelBox: @unchecked Sendable {
     func started(_ sql: String, as id: UUID = UUID()) async -> UUID {
         while !update({
             guard mayStart else { return false }
-            running[id] = sql
+            running[id] = [sql]
             return true
         }) { await cancelsAreOver(starts: true) }
         return id
+    }
+
+    /// Records that the running statement `id` is now sent as `sql`, the text
+    /// the server shows. False when it was asked to stop, and `sql` must not
+    /// be sent.
+    func goesOn(as sql: String, _ id: UUID) -> Bool {
+        update {
+            guard !cancelAsked.contains(id) else { return false }
+            running[id]?.append(sql)
+            return true
+        }
     }
 
     /// Returns whether the statement was asked to stop, and only once no
@@ -99,7 +110,7 @@ final class PostgresCancelBox: @unchecked Sendable {
     /// until `cancelAnswered(_:)` is called with the `id`.
     func sendCancel(for statements: Set<UUID>) -> (id: UUID, texts: [String])? {
         update {
-            let texts = running.filter { statements.contains($0.key) }.map(\.value)
+            let texts = running.filter { statements.contains($0.key) }.flatMap(\.value)
             guard !texts.isEmpty else { return nil }
             let id = UUID()
             unanswered.insert(id)
@@ -1182,7 +1193,9 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
         do {
             try await recorded(sql, of: statement, limit: timeout) {
                 if parameters.isEmpty, sql.hasPrefix(PostgresDialect.genericPlan) {
-                    try await streamGenericPlan(of: String(sql.dropFirst(PostgresDialect.genericPlan.count)), into: continuation)
+                    try await streamGenericPlan(
+                        of: String(sql.dropFirst(PostgresDialect.genericPlan.count)), as: statement.id, into: continuation
+                    )
                 } else {
                     try await streamRows(sql, parameters: parameters, into: continuation)
                 }
@@ -1208,18 +1221,23 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
     /// out functions marked immutable or stable, as with every EXPLAIN, which
     /// the read-only transaction and its time limit cover.
     private func streamGenericPlan(
-        of statement: String, into continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+        of statement: String, as id: UUID, into continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async throws {
+        // A cancel finds a statement by the text the server runs.
+        func noted(_ sql: String) throws -> String {
+            guard cancelBox.goesOn(as: sql, id) else { throw DriverError.cancelled }
+            return sql
+        }
         // Of one use. It outlives the transaction, also one that is rolled
         // back, so each way out removes it.
         let name = "berrydb_plan_" + UUID().uuidString.prefix(8).lowercased()
         try await command("SET LOCAL plan_cache_mode = force_generic_plan")
         try await command("SAVEPOINT \(name)")
         do {
-            try await command("PREPARE \(name) AS \(statement)")
+            try await command(noted("PREPARE \(name) AS \(statement)"))
             let count = try await lastInt32("SELECT cardinality(parameter_types) FROM pg_prepared_statements WHERE name = '\(name)'") ?? 0
             let values = count > 0 ? "(\(Array(repeating: "NULL", count: Int(count)).joined(separator: ", ")))" : ""
-            try await streamRows("EXPLAIN (VERBOSE, FORMAT JSON) EXECUTE \(name)\(values)", parameters: [], into: continuation)
+            try await streamRows(noted("EXPLAIN (VERBOSE, FORMAT JSON) EXECUTE \(name)\(values)"), into: continuation)
         } catch {
             await deallocate(name)
             throw error

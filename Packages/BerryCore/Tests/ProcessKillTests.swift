@@ -656,6 +656,16 @@ struct ProcessKillTests {
         await Self.fails(with: expected, fixture)
     }
 
+    /// PostgreSQL's SQLSTATE is the `code` of the fields.
+    @Test(arguments: [("42P01", true), ("42883", true), ("42601", false), (nil, false)])
+    func whichErrorsAreOfAnUnknownName(code: String?, expected: Bool) {
+        var fields = ServerErrorFields()
+        fields.code = code
+        let error = DriverError.queryFailed(message: "refused", code: nil, fields: fields)
+        #expect(ServerActivityMonitor.unknownName(in: error) == (expected ? "refused" : nil))
+        #expect(ServerActivityMonitor.unknownName(in: DriverError.cancelled) == nil)
+    }
+
     @Test func aPlanThatTakesTooLongIsNotWaitedFor() async throws {
         let fixture = await Self.fixture(driver: .mysql, lists: [[Self.running]])
         await fixture.script.hold(Self.explain)
