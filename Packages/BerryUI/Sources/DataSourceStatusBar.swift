@@ -8,6 +8,9 @@ import SwiftUI
 struct DataSourceStatusBar: View {
     let buffer: DataSourceResultBuffer
     var writeError: String? = nil
+    /// False in a query tab that has not run anything: its buffer still waits
+    /// for the first result.
+    var isRunning = true
     /// The tab shows a collection and has no field for a query.
     var isBrowsing = false
 
@@ -27,6 +30,8 @@ struct DataSourceStatusBar: View {
         HStack(spacing: 12) {
             WindowEnvironmentBadge()
             switch buffer.state {
+            case .running where !isRunning:
+                Text(L("Not run yet")).foregroundStyle(.secondary)
             case .running:
                 ProgressView().controlSize(.small)
                 Text(L("Running…"))

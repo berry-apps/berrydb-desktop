@@ -79,7 +79,7 @@ struct ElasticsearchQueryTabView: View {
             VStack(spacing: 0) {
                 DocumentGridView(buffer: state.buffer)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                DataSourceStatusBar(buffer: state.buffer)
+                DataSourceStatusBar(buffer: state.buffer, isRunning: state.isRunning)
             }
         }
     }

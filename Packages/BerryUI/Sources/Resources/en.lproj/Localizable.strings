@@ -975,6 +975,7 @@
 "Duration" = "Duration";
 "Affected" = "Affected";
 "Running…" = "Running…";
+"Not run yet" = "Not run yet";
 "%lld row(s) affected" = "%lld row(s) affected";
 "%lld row(s) returned" = "%lld row(s) returned";
 "Waiting for payment…" = "Waiting for payment…";

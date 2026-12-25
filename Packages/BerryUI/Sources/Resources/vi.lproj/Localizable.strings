@@ -975,6 +975,7 @@
 "Duration" = "Thời lượng";
 "Affected" = "Bị ảnh hưởng";
 "Running…" = "Đang chạy…";
+"Not run yet" = "Chưa chạy";
 "%lld row(s) affected" = "%lld dòng bị ảnh hưởng";
 "%lld row(s) returned" = "%lld dòng trả về";
 "Waiting for payment…" = "Đang chờ thanh toán…";
