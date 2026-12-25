@@ -881,7 +881,7 @@ public final class WorkspaceViewModel {
         return sessions.lazy.compactMap { $0 }.first
     }
 
-    private var openProfile: ConnectionProfile? { profiles.first { $0.id == activeProfileID } }
+    var openProfile: ConnectionProfile? { profiles.first { $0.id == activeProfileID } }
 
     /// The protection of the open connection, nil without one. The sessions
     /// hold it outside of what a view observes, so what the saved connection

@@ -3,14 +3,8 @@ import BerryStore
 import SwiftUI
 
 extension WorkspaceViewModel {
-    /// The saved connection a lost one can be opened again with.
-    private var profileToReconnect: ConnectionProfile? { profiles.first { $0.id == activeProfileID } }
-    var canReconnect: Bool { profileToReconnect != nil }
-
-    func reconnect() {
-        guard let profile = profileToReconnect else { return }
-        confirmingConnect(.reconnecting) { [self] in await connect(profile: profile, alreadyBegun: true) }
-    }
+    /// Whether the connection is a saved one, which `reconnect` needs.
+    var canReconnect: Bool { openProfile != nil }
 
     /// Opens the assistant's panel, which explains itself what is missing
     /// when the assistant may not be asked: nil then.
