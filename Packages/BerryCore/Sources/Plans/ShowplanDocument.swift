@@ -15,7 +15,7 @@ struct ShowplanDocument {
         var type: String
         /// Whether a procedure or a function runs it.
         var isNested: Bool
-        var suggestedIndexes: [SuggestedIndex] = []
+        var suggestedIndexes: [PlanSuggestedIndex] = []
 
         /// Whether the server says that converting a value can keep it from
         /// searching an index
@@ -23,19 +23,6 @@ struct ShowplanDocument {
         var mayLoseAnIndex: Bool {
             attributes.first { $0.name == "Warnings" }?.values
                 .contains { $0.hasPrefix("PlanAffectingConvert, ConvertIssue Seek Plan") } == true
-        }
-    }
-
-    struct SuggestedIndex {
-        /// By how many percent the server expects the cost to fall.
-        var impact: String
-        var table: String
-        var columns: [String] = []
-        var included: [String] = []
-
-        var text: String {
-            let include = included.isEmpty ? "" : " INCLUDE (\(included.joined(separator: ", ")))"
-            return "\(table) (\(columns.joined(separator: ", ")))\(include), Impact \(impact)"
         }
     }
 
@@ -106,6 +93,13 @@ extension [PlanAttribute] {
     }
 }
 
+extension PlanSuggestedIndex {
+    fileprivate var text: String {
+        let include = included.isEmpty ? "" : " INCLUDE (\(included.joined(separator: ", ")))"
+        return "\(table) (\(columns.joined(separator: ", ")))\(include), Impact \(impact)"
+    }
+}
+
 private final class ShowplanParser: NSObject, XMLParserDelegate {
     private(set) var statements: [ShowplanDocument.Statement] = []
     private(set) var operators: [ShowplanDocument.Operator] = []
@@ -117,7 +111,7 @@ private final class ShowplanParser: NSObject, XMLParserDelegate {
     private var openOperators: [OpenOperator] = []
     /// Where the warnings about a whole statement began.
     private var warnings: Int?
-    private var impact = ""
+    private var impact = 0.0
     private var columnUsage: String?
 
     private struct OpenOperator {
@@ -186,7 +180,7 @@ private final class ShowplanParser: NSObject, XMLParserDelegate {
     private func startInSuggestion(_ name: String, _ attributes: [String: String], _ statement: Int) {
         let last = statements[statement].suggestedIndexes.count - 1
         switch name {
-        case "MissingIndexGroup": impact = attributes["Impact"] ?? ""
+        case "MissingIndexGroup": impact = attributes["Impact"].flatMap(Double.init) ?? 0
         case "MissingIndex":
             let table = ShowplanDocument.unquoted(attributes["Table"] ?? "")
             statements[statement].suggestedIndexes.append(.init(impact: impact, table: table))

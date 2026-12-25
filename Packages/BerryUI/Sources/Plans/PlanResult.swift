@@ -65,19 +65,25 @@ struct PlanResult {
 
     /// Reads `raw` away from the main thread: a plan can have thousands of
     /// steps and the list of tables many thousands of names. Cancelled with
-    /// the task that asks.
+    /// the task that asks. `tables` looks up what the plan leaves out about the
+    /// tables it reads whole.
     static func read(
         _ raw: RawPlan, statement: String, objects: [SchemaObject], schema: PlanSchema = PlanSchema(),
-        driver: DriverID
+        driver: DriverID, tables: @escaping @Sendable (PlanGraph) async -> [Int: PlanSchema.Table] = { _ in [:] }
     ) async -> Reading {
         let work = Task.detached(priority: .userInitiated) { () -> Reading in
             if Task.isCancelled { return .stopped }
             switch PlanReader.read(
                 raw, statement: statement, objects: objects, schema: schema, driver: driver
             ) {
-            case .plan(let graph, let summary):
+            case .plan(let graph, var summary):
+                let findings = PlanFindings.make(
+                    of: graph, statement: statement, tables: await tables(graph), driver: driver
+                )
+                // It says the same with the rows of the table.
+                if findings.suggestsIndex(on: summary.advice?.table) { summary.advice = nil }
                 return Task.isCancelled
-                    ? .stopped : .plan(summary, PlanOutline(graph, marksHeaviest: summary.marksHeaviest))
+                    ? .stopped : .plan(summary, PlanOutline(graph, marksHeaviest: summary.marksHeaviest, findings: findings))
             case .noSteps: return .noSteps
             case .unreadable(.cancelled): return .stopped
             case .unreadable(let failure): return .unreadable(isTooLarge: failure == .tooLarge)

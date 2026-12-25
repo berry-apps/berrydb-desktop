@@ -378,7 +378,8 @@ public final class EditorDocument: Identifiable {
         let task = Task {
             let schema = await PlanReader.schema(for: plan.statement, objects: objects, on: session)
             return await PlanResult.read(
-                raw, statement: plan.statement, objects: objects, schema: schema, driver: session.config.driver
+                raw, statement: plan.statement, objects: objects, schema: schema, driver: session.config.driver,
+                tables: { await PlanReader.tablesReadWhole(in: $0, schema: schema, on: session) }
             )
         }
         planReadings[id] = task

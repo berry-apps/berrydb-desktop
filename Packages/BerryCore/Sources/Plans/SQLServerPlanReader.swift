@@ -40,6 +40,8 @@ enum SQLServerPlanReader {
             attributes: runsOthers ? [] : planned.flatMap { document.statements[$0].attributes }
         )
         graph.smallCost = smallCost
+        // Of several statements, which ones run is not known.
+        if !runsOthers { graph.suggestedIndexes = document.statements.flatMap(\.suggestedIndexes) }
         return graph
     }
 
@@ -52,11 +54,6 @@ enum SQLServerPlanReader {
         guard graph.weights != .severalStatements else { return summary }
         // A function without a query of its own has no steps.
         if document.statements.count > 1 { summary.cautions.append(.leavesOutFunctions) }
-        if summary.isWorthALook {
-            let suggested = document.statements.flatMap(\.suggestedIndexes)
-            summary.suggestedIndex = suggested.max { Double($0.impact) ?? 0 < Double($1.impact) ?? 0 }
-                .map { PlanSummary.SuggestedIndex(table: $0.table, columns: $0.columns) }
-        }
         return summary
     }
 }

@@ -12,6 +12,9 @@ public struct PlanSchema: Sendable {
         public var notIndexable: Set<String> = []
         /// The columns whose index does not find a number, in lower case.
         public var texts: Set<String> = []
+        public var indexes: [IndexInfo] = []
+        /// As the server last counted or estimated them.
+        public var rows: Double?
 
         public init(columns: Set<String>, indexedFirst: Set<String> = []) {
             self.columns = columns
@@ -20,6 +23,7 @@ public struct PlanSchema: Sendable {
 
         init(_ detail: TableDetail, driver: DriverID) {
             columns = Set(detail.columns.map { $0.name.lowercased() })
+            indexes = detail.indexes
             indexedFirst = Set(detail.indexes.compactMap { $0.columns.first?.lowercased() })
             // `INTEGER PRIMARY KEY` is the table itself and has no index.
             let key = detail.columns.filter(\.isPrimaryKey)
@@ -37,6 +41,13 @@ public struct PlanSchema: Sendable {
                 }
                 notIndexable = columns(of: "TEXT", "BLOB", "JSON")
                 texts = columns(of: "CHAR", "BINARY")
+            } else if driver == .postgres {
+                // Types without an order
+                // (https://www.postgresql.org/docs/current/indexes-types.html).
+                let unordered: Set<String> = ["json", "xml", "point", "line", "lseg", "box", "path", "polygon", "circle"]
+                notIndexable = Set(detail.columns.filter { unordered.contains($0.declaredType.lowercased()) }.map {
+                    $0.name.lowercased()
+                })
             }
         }
     }
@@ -136,6 +147,30 @@ public enum PlanReader {
             schema.tables[name.lowercased()] = PlanSchema.Table(detail, driver: driver)
         }
         return schema
+    }
+
+    /// What `PlanFindings` needs to know about the tables that `graph` reads
+    /// whole, by step. What cannot be had is left out, and then less is said.
+    public static func tablesReadWhole(in graph: PlanGraph, schema: PlanSchema, on session: Session) async -> [Int: PlanSchema.Table] {
+        let catalog = SchemaCatalog(session: session)
+        var tables: [Int: PlanSchema.Table] = [:]
+        for id in PlanFindings.tablesToKnow(in: graph) {
+            guard !Task.isCancelled, let object = graph.steps[id].object else { break }
+            if let known = schema.tables[object.name.lowercased()] {
+                tables[id] = known
+                continue
+            }
+            let ref = TableRef(database: object.schema, name: object.name)
+            guard let detail = try? await catalog.tableDetail(ref, quietly: true) else { continue }
+            var table = PlanSchema.Table(detail, driver: session.config.driver)
+            // An estimate of PostgreSQL has the rows that are left and not
+            // those that were read.
+            if session.config.driver == .postgres, graph.kind == .estimated {
+                table.rows = (try? await catalog.tableStats(ref, quietly: true))?.estimatedRowCount.map(Double.init)
+            }
+            tables[id] = table
+        }
+        return tables
     }
 
     /// Nil when they cannot be had.

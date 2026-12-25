@@ -17,6 +17,13 @@ enum PlanPicture {
         return part[end...].trimmingCharacters(in: .newlines)
     }
 
+    /// The texts of one language.
+    static func bundle(_ language: String) throws -> Bundle {
+        let path = berryModuleBundle.path(forResource: language, ofType: "lproj")
+        guard let bundle = path.flatMap(Bundle.init(path:)) else { throw CocoaError(.fileNoSuchFile) }
+        return bundle
+    }
+
     static func buffer(_ document: String) async -> ResultBuffer {
         let buffer = ResultBuffer()
         buffer.consume(AsyncThrowingStream { continuation in
