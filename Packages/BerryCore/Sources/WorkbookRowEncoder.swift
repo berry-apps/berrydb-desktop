@@ -230,10 +230,12 @@ struct WorkbookRowEncoder: RowEncoder {
     /// 1.70411E+12, in a cell without a number format
     /// (https://support.microsoft.com/en-us/office/display-numbers-in-scientific-exponential-notation-f85a96c0-18a1-4249-81c3-e934cd2aae25).
     /// Order numbers and milliseconds since 1970 are such numbers, so whole
-    /// ones up to the size of a 64-bit integer get the format that shows
-    /// every digit.
-    private static func style(ofNumber value: Double?) -> Style? {
-        guard let value, abs(value) >= 1e11, abs(value) < 1e19, value == value.rounded() else { return nil }
+    /// ones get the format that shows every digit. A number written with an
+    /// exponent keeps the general format: its column is as wide as its
+    /// text, and all its digits would not fit there.
+    private static func style(ofNumber text: String) -> Style? {
+        guard !text.utf8.contains(where: { $0 == UInt8(ascii: "e") || $0 == UInt8(ascii: "E") }), let value = Double(text),
+              abs(value) >= 1e11, value == value.rounded() else { return nil }
         return .everyDigit
     }
 
@@ -252,19 +254,19 @@ struct WorkbookRowEncoder: RowEncoder {
         case .int(let number):
             let text = String(number)
             if Self.fitsDigits(of: text) {
-                appendCell(text, style: Self.style(ofNumber: Double(number)), column: column, to: &xml)
+                appendCell(text, style: Self.style(ofNumber: text), column: column, to: &xml)
             } else {
                 try appendUnfitting(text, column: column, to: &xml)
             }
         case .double(let number):
             if Self.fitsRange(number) {
-                appendCell(String(number), style: Self.style(ofNumber: number), column: column, to: &xml)
+                appendCell(String(number), style: Self.style(ofNumber: String(number)), column: column, to: &xml)
             } else {
                 try appendUnfitting(String(number), column: column, to: &xml)
             }
         case .decimal(let text):
             if let number = Self.number(text) {
-                appendCell(number, style: Self.style(ofNumber: Double(number)), column: column, to: &xml)
+                appendCell(number, style: Self.style(ofNumber: number), column: column, to: &xml)
             } else {
                 try appendUnfitting(text, column: column, to: &xml)
             }

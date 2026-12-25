@@ -276,14 +276,18 @@ struct WorkbookExportTests {
     /// cell without a number format
     /// (https://support.microsoft.com/en-us/office/display-numbers-in-scientific-exponential-notation-f85a96c0-18a1-4249-81c3-e934cd2aae25).
     /// Order numbers, phone numbers and milliseconds since 1970 are such
-    /// numbers, and whole ones are shown digit by digit.
+    /// numbers, and whole ones are shown digit by digit. A number written
+    /// with an exponent keeps the general format: its column is as wide as
+    /// its text, too narrow for all its digits.
     @Test func longWholeNumbersAreShownDigitByDigit() async throws {
         let (workbook, _) = try await exported(["n"], [
             [.int(1_704_110_400_000)], [.int(-123_456_789_012_345)], [.int(99_999_999_999)], [.decimal("123456789012.00")],
-            [.decimal("123456789012.5")], [.double(1.5e12)], [.double(1e300)], [.int(100_000_000_000)],
+            [.decimal("123456789012.5")], [.double(1.5e12)], [.double(1e18)], [.int(100_000_000_000)], [.decimal("1.5e12")],
         ])
 
-        #expect((2 ... 9).map { workbook.cells["A\($0)"]?.style } == ["5", "5", nil, "5", nil, "5", nil, "5"])
+        #expect((2 ... 10).map { workbook.cells["A\($0)"]?.style } == ["5", "5", nil, "5", nil, "5", nil, "5", nil])
+        let column = try #require(workbook.sheet.elements(forName: "cols").first?.elements(forName: "col").first)
+        #expect(attributes(column)["width"] == "18")
         #expect(workbook.cells["A2"]?.value == "1704110400000")
         let styles = try part("xl/styles.xml", of: workbook)
         let formats = try #require(styles.elements(forName: "cellXfs").first).elements(forName: "xf")
