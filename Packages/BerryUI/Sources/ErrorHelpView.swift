@@ -266,7 +266,7 @@ struct FixCard: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button(L("Use in Editor")) { finish(true) }.buttonStyle(.borderedProminent).controlSize(.small)
+                Button(L("Use in Editor")) { finish(true) }.buttonStyle(.borderedProminent).controlSize(.small).fixedSize()
             }
         }
         .padding(.horizontal, 12)
