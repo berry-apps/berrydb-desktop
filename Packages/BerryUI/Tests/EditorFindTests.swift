@@ -405,9 +405,10 @@ struct EditorFindTests {
         #expect(host.textView.textStorage?.attribute(.backgroundColor, at: 7, effectiveRange: nil) == nil)
     }
 
-    @Test func anotherTabIsSearchedForTheSame() async throws {
+    @Test(arguments: [false, true]) func anotherTabIsSearchedForTheSame(_ hasLeftTextKit2: Bool) async throws {
         let one = EditorDocument(title: "One", text: "a a"), two = EditorDocument(title: "Two", text: "a a a")
         let host = try PaneHost(one)
+        if hasLeftTextKit2 { _ = host.editor.textView.layoutManager }
         host.editor.lastFind = LastFind()
         host.editor.perform(.find)
         let finder = try #require(host.editor.finder)
@@ -422,7 +423,8 @@ struct EditorFindTests {
         finder.replaceAll()
         try await host.wait { two.text == "b b b" }
         #expect(one.text == "a a")
-        // The menu and the toolbar run what the tab holds as selected.
+        // The menu and the toolbar run what the tab holds as selected. With
+        // TextKit 1 the undo that the text view records would select here.
         host.editor.textView.undoManager?.undo()
         try await host.wait { two.text == "a a a" }
         #expect(two.selectedRange.length == 0)
