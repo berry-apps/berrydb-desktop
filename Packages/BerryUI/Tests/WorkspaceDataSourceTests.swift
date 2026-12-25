@@ -38,9 +38,7 @@ struct WorkspaceMongoDataSourceTests {
             driverID: "mongodb", name: "test-mongo",
             host: server.host, port: server.port,
             username: server.username, database: server.database,
-            // The test container speaks plain TCP — tlsMode defaults to
- // prefer, which both drivers treat as "use TLS"
- // TLS is a binary on/off, not a prefer/require spectrum).
+            // The test container speaks plain TCP.
             tlsMode: TLSMode.disable.rawValue
         )
         KeychainService.savePassword(server.password, kind: .database, profileID: profile.id)
@@ -48,25 +46,11 @@ struct WorkspaceMongoDataSourceTests {
 
         await vm.connectDataSource(profile: profile)
         #expect(vm.errorMessage == nil)
-        let session = try #require(vm.dataSourceSession)
-        #expect(session.kind == .document)
+        #expect(vm.dataSourceSession?.kind == .document)
 
         let name = "berry_ui_conf_\(UUID().uuidString.prefix(8))"
-        let ref = CollectionRef(database: server.database, name: name)
-        // `.document` collections open a Mongo shell tab, not a `.collection`
- // tab (Task 8's `openCollection` split) — the
-        // tab is pre-seeded with a `find({}).limit(50)` that has already run
-        // once by the time `openCollection` returns control here.
-        vm.openCollection(ref)
-        // openCollection appends a collection tab for every data-source
-        // kind, so no Mongo shell tab becomes active here.
-        guard let shell = mongoShellTabState(vm) else {
-            withKnownIssue("openCollection opens a collection tab, not a Mongo shell tab") {
-                Issue.record("No Mongo shell tab is active after openCollection")
-            }
-            return
-        }
-        while shell.isRunning { await Task.yield() }
+        let shell = try openShell(vm)
+        try await run("db.\(name).find({});", in: shell, vm)
         #expect(shell.results.last?.buffer.itemCount == 0)
 
         let insertError = await vm.applyDataSourceWrite(
@@ -74,9 +58,7 @@ struct WorkspaceMongoDataSourceTests {
         )
         #expect(insertError == nil)
 
-        shell.text = "db.\(name).find({});"
-        shell.run(session: session, applyWrites: { DataSourceBatchOutcome(succeeded: $0.count, outcome: .succeeded) })
-        while shell.isRunning { await Task.yield() }
+        try await run("db.\(name).find({});", in: shell, vm)
         #expect(shell.results.last?.buffer.itemCount == 1)
 
         let inserted = try #require(shell.results.last?.buffer.items.first)
@@ -86,8 +68,7 @@ struct WorkspaceMongoDataSourceTests {
         let deleteError = await vm.applyDataSourceWrite(.delete(collection: name, id: id), presenter: nil)
         #expect(deleteError == nil)
 
-        shell.run(session: session, applyWrites: { DataSourceBatchOutcome(succeeded: $0.count, outcome: .succeeded) })
-        while shell.isRunning { await Task.yield() }
+        try await run("db.\(name).find({});", in: shell, vm)
         #expect(shell.results.last?.buffer.itemCount == 0)
 
         vm.disconnect()
@@ -193,7 +174,6 @@ struct WorkspaceMongoDataSourceTests {
 
         await vm.connectDataSource(profile: profile)
         #expect(vm.errorMessage == nil)
-        let session = try #require(vm.dataSourceSession)
 
         let name = "berry_ui_create_\(UUID().uuidString.prefix(8))"
         #expect(!vm.collections.contains { $0.name == name })
@@ -202,17 +182,8 @@ struct WorkspaceMongoDataSourceTests {
         #expect(createError == nil)
         #expect(vm.collections.contains { $0.name == name })
 
-        let ref = CollectionRef(database: server.database, name: name)
-        vm.openCollection(ref)
-        // openCollection appends a collection tab for every data-source
-        // kind, so no Mongo shell tab becomes active here.
-        guard let shell = mongoShellTabState(vm) else {
-            withKnownIssue("openCollection opens a collection tab, not a Mongo shell tab") {
-                Issue.record("No Mongo shell tab is active after openCollection")
-            }
-            return
-        }
-        while shell.isRunning { await Task.yield() }
+        let shell = try openShell(vm)
+        try await run("db.\(name).find({});", in: shell, vm)
         #expect(shell.results.last?.buffer.itemCount == 0)
 
         let insertError = await vm.applyDataSourceWrite(
@@ -220,9 +191,7 @@ struct WorkspaceMongoDataSourceTests {
         )
         #expect(insertError == nil)
 
-        shell.text = "db.\(name).find({});"
-        shell.run(session: session, applyWrites: { DataSourceBatchOutcome(succeeded: $0.count, outcome: .succeeded) })
-        while shell.isRunning { await Task.yield() }
+        try await run("db.\(name).find({});", in: shell, vm)
         #expect(shell.results.last?.buffer.itemCount == 1)
 
         let inserted = try #require(shell.results.last?.buffer.items.first)
@@ -234,12 +203,10 @@ struct WorkspaceMongoDataSourceTests {
         #expect(vm.dataSourceSession == nil)
     }
 
- /// Aggregation-pipeline mode (query UI): a Mongo
-    /// shell tab's `db.<coll>.aggregate([...])` statement resolves to
-    /// `.mongoAggregate` (`MongoShellResolver`, Task 6) — this exercises that
-    /// path end-to-end against a real `mongod`, not just the pure
-    /// parser/resolver branching already covered by `MongoShellParserTests`/
-    /// `MongoShellResolverTests`.
+    /// A shell tab's `db.<collection>.aggregate([...])` resolves to
+    /// `.mongoAggregate` (`MongoShellResolver`). `MongoShellParserTests` and
+    /// `MongoShellResolverTests` cover the parsing and the resolving; this
+    /// runs the pipeline on a real `mongod`.
     @Test func aggregationPipelineFiltersAndSorts() async throws {
         DataSourceRegistry.register(MongoDriver.self)
 
@@ -255,20 +222,9 @@ struct WorkspaceMongoDataSourceTests {
 
         await vm.connectDataSource(profile: profile)
         #expect(vm.errorMessage == nil)
-        let session = try #require(vm.dataSourceSession)
 
         let name = "berry_ui_agg_\(UUID().uuidString.prefix(8))"
-        let ref = CollectionRef(database: server.database, name: name)
-        vm.openCollection(ref)
-        // openCollection appends a collection tab for every data-source
-        // kind, so no Mongo shell tab becomes active here.
-        guard let shell = mongoShellTabState(vm) else {
-            withKnownIssue("openCollection opens a collection tab, not a Mongo shell tab") {
-                Issue.record("No Mongo shell tab is active after openCollection")
-            }
-            return
-        }
-        while shell.isRunning { await Task.yield() }
+        let shell = try openShell(vm)
 
         for (active, price) in [(true, 10), (true, 20), (false, 30)] {
             let insertError = await vm.applyDataSourceWrite(
@@ -279,9 +235,7 @@ struct WorkspaceMongoDataSourceTests {
             #expect(insertError == nil)
         }
 
-        shell.text = "db.\(name).aggregate([{ $match: { active: true } }, { $sort: { price: 1 } }]);"
-        shell.run(session: session, applyWrites: { DataSourceBatchOutcome(succeeded: $0.count, outcome: .succeeded) })
-        while shell.isRunning { await Task.yield() }
+        try await run("db.\(name).aggregate([{ $match: { active: true } }, { $sort: { price: 1 } }]);", in: shell, vm)
 
         let aggregated = try #require(shell.results.last)
         #expect(aggregated.buffer.itemCount == 2)
@@ -290,9 +244,7 @@ struct WorkspaceMongoDataSourceTests {
         // Cleanup via `find({})` (match all) — the pipeline's own $match
         // intentionally excludes one of the three inserted documents, so a
         // plain find is needed to see (and delete) all of them.
-        shell.text = "db.\(name).find({});"
-        shell.run(session: session, applyWrites: { DataSourceBatchOutcome(succeeded: $0.count, outcome: .succeeded) })
-        while shell.isRunning { await Task.yield() }
+        try await run("db.\(name).find({});", in: shell, vm)
         for doc in shell.results.last?.buffer.items ?? [] {
             _ = await vm.applyDataSourceWrite(.delete(collection: name, id: CollectionTabState.id(of: doc, kind: .document)), presenter: nil)
         }
@@ -415,10 +367,30 @@ struct WorkspaceMongoDataSourceTests {
         vm.disconnect()
     }
 
-    /// The active tab right after `vm.openCollection(ref)` for a `.document`
-    /// session is a fresh `.mongoShell` tab, keyed by a UUID unknown ahead of
-    /// time (unlike `.collection`'s `CollectionRef`-derived id) — so this
-    /// looks the tab up via `activeTabID` instead of a predictable id string.
+    /// The shell tab that New Query opens on a MongoDB connection. Opening a
+    /// collection gives a collection tab, for every kind of data source.
+    private func openShell(_ vm: WorkspaceViewModel) throws -> MongoShellTabState {
+        vm.newQueryTab()
+        return try #require(mongoShellTabState(vm), "New Query opened no Mongo shell tab")
+    }
+
+    /// Runs `text` the way Run does in the app (`WorkspaceView`), writes
+    /// through the workspace's gate included, and waits for the end. A
+    /// statement that failed shows no documents either, so the end is
+    /// checked: without that, a count of 0 would pass for a failure.
+    private func run(
+        _ text: String, in shell: MongoShellTabState, _ vm: WorkspaceViewModel,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        let session = try #require(vm.dataSourceSession, sourceLocation: sourceLocation)
+        shell.text = text
+        shell.run(session: session, applyWrites: { await vm.applyDataSourceWrites($0) })
+        while shell.isRunning { await Task.yield() }
+        #expect(shell.results.last?.buffer.state == .complete, sourceLocation: sourceLocation)
+    }
+
+    /// A shell tab's id holds a UUID made when it opens, so the tab is found
+    /// as the active one.
     private func mongoShellTabState(_ vm: WorkspaceViewModel) -> MongoShellTabState? {
         guard let activeTabID = vm.activeTabID, case .mongoShell(let state)? = vm.tab(for: activeTabID) else { return nil }
         return state
