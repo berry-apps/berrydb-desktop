@@ -34,6 +34,8 @@ class CheckUITextsTests(unittest.TestCase):
             'Button(role: .destructive) {\n    run()\n} label: {\n    Image(systemName: isOn ? "a" : "b")\n}\n.font(.body)',
             'Menu { Button { run() } label: { Text(title) } } label: { Image(systemName: "chevron.down") }',
             'Button { run() } label: { Image(systemName: "trash").accessibilityHidden(true) }',
+            'Button(action: run, label: { Image(systemName: "trash").accessibilityHidden(true) })',
+            'Button { run() } label: { HStack(spacing: 4) { Image(systemName: "trash").accessibilityHidden(true) } }',
             'Row { Button { run() } label: { Image(systemName: "trash") } }.accessibilityElement(children: .ignore)',
             '// .iconName("said in a comment only")\nToggle(isOn: $on) { Image(systemName: "pin") }',
         ):
@@ -48,6 +50,7 @@ class CheckUITextsTests(unittest.TestCase):
             'Button { run() } label: { Image(systemName: "trash").accessibilityLabel(title) }',
             'Button { run() } label: { Label(title, systemImage: "trash") }',
             'Button { run() } label: { HStack { Image(systemName: "trash").accessibilityHidden(true); Text(title) } }',
+            'Button { run() } label: { HStack { Image(systemName: "trash").accessibilityHidden(true); label } }',
             'Button(title, systemImage: "trash") { run() }',
             'Button { run() } label: { Image(systemName: "trash") } // ui-texts: named by the row',
             'Button { run() } label: { Image(systemName: "trash") }.buttonStyle(.plain).accessibilityHidden(true)',
