@@ -260,6 +260,7 @@ struct DiagramOutlineView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .foregroundStyle(.secondary)
+            if key.isLikely { Text(verbatim: L("likely")).italic().foregroundStyle(.secondary).fixedSize() }
         }
         .font(.callout)
         .padding(.leading, 18)

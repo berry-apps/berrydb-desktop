@@ -52,7 +52,7 @@ struct DiagramTabView: View {
                 Divider()
             } else if let reading = state.reading,
                let notice = DiagramText.notice(for: reading, of: state.subject.name, isGroup: state.subject.isGroup, on: state.driver) {
-                noticeRow(notice, interruption: reading.interruption)
+                noticeRow(notice, interruption: reading.interruption, hiddenLikely: reading.likely?.hiddenCount ?? 0)
                 Divider()
             }
             if !state.unknownNames.isEmpty {
@@ -165,6 +165,13 @@ struct DiagramTabView: View {
                 .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabels))
                 .disabled(state.reading == nil || state.hasGroups)
                 .help(Text(L("Find Tables and Columns")) + Text(verbatim: "  ⌘F"))
+            Button { state.toggleLikely() } label: { Label(L("Likely"), systemImage: "point.topleft.down.to.point.bottomright.curvepath") }
+                .buttonStyle(IconButtonStyle(showsLabel: showsLabels, isActive: state.showsLikely))
+                .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabels))
+                .disabled(!state.canChange)
+                .help(L("Show Likely Relationships"))
+                .accessibilityLabel(L("Show Likely Relationships"))
+                .accessibilityAddTraits(state.showsLikely ? .isSelected : [])
             Spacer()
         }
         .padding(.horizontal, 6)
@@ -172,7 +179,7 @@ struct DiagramTabView: View {
         .background(.bar)
     }
 
-    private func noticeRow(_ text: String, interruption: DiagramReading.Interruption?) -> some View {
+    private func noticeRow(_ text: String, interruption: DiagramReading.Interruption?, hiddenLikely: Int = 0) -> some View {
         let isWarning = interruption != nil && interruption != .stopped
         return HStack(spacing: 8) {
             Image(systemName: isWarning ? "exclamationmark.triangle.fill" : "info.circle")
@@ -186,6 +193,7 @@ struct DiagramTabView: View {
                 Button(L("Try Again")) { state.tryAgain() }
                     .disabled(state.isReading)
             }
+            if hiddenLikely > 0 { Button(L("Show Hidden")) { state.showHiddenLikely() }.disabled(!state.canChange) }
         }
         .font(.caption)
         .controlSize(.small)

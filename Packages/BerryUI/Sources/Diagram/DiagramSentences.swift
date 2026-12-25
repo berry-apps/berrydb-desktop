@@ -25,18 +25,20 @@ extension DiagramText {
             else { return nil }
             return DiagramNote(title: name(of: table.ref, in: model), sentences: [mostReferenced(in: table, bundle: bundle)].compactMap { $0 })
         case .keys(let ids):
-            let keys = model.relationships.filter { ids.contains($0.id) }
+            let keys = model.lines.filter { ids.contains($0.id) }
             guard let first = keys.first else { return nil }
             if keys.count == 1 {
                 let sentences = sentences(on: first, in: model, hasPlus: hasPlus, bundle: bundle)
                 return DiagramNote(title: columns(of: first, in: model, bundle: bundle), sentences: hasPlus ? Array(sentences.prefix(2)) : sentences)
             }
             var lines = keys.prefix(listedKeys).map { key in
-                [columns(of: key, in: model, bundle: bundle), key.constraint.onDelete.map { "ON DELETE \($0.rawValue)" }, key.keyCount?.there.formatted()]
+                [columns(of: key, in: model, bundle: bundle), key.constraint.onDelete.map { "ON DELETE \($0.rawValue)" }, key.keyCount?.there.formatted(), key.isLikely ? localized("likely", bundle) : nil]
                     .compactMap { $0 }.joined(separator: "  ")
                     + (back(of: key, in: model, bundle: bundle).map { "\n" + $0.columns + "  " + $0.count.formatted() } ?? "")
             }
             if keys.count > listedKeys { lines.append(localized("And \(keys.count - listedKeys) more", bundle)) }
+            // Keys and likely relationships never run as one line.
+            if first.isLikely { return DiagramNote(title: likelyRelationships(keys.count, bundle), sentences: lines) }
             return DiagramNote(title: foreignKeys(keys.reduce(0) { $0 + ($1.keyCount.map { $0.there + $0.back } ?? 1) }, bundle), sentences: lines)
         }
     }
@@ -97,6 +99,10 @@ extension DiagramText {
         if let count = key.keyCount {
             return [foreignKeys(count.there, bundle), back(of: key, in: model, bundle: bundle).map { $0.columns + ": " + foreignKeys($0.count, bundle) }]
                 .compactMap { $0 }
+        }
+        if let evidence = key.evidence {
+            return [localized("Likely relationship. No foreign key declares it.", bundle)]
+                + reasons(evidence, for: key, in: model, bundle).map { $0 + "." }
         }
         let constraint = key.constraint
         guard constraint.isTargetKnown else { return [] }

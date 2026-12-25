@@ -152,4 +152,12 @@ struct DiagramLayoutBenchmarks {
         let time = medianTime { _ = DiagramScene(layout, of: model, measuring: FixedWidthText()) }
         report("scene of 400 keys not enforced", time, budget: .milliseconds(200))
     }
+
+    /// Every key is one that the names tell, and none is declared.
+    @Test func likelyRelationships() throws {
+        var model = model(tables: 500, keys: 750)
+        model.relationships = []
+        #expect(try LikelyRelationships.find(in: model).count > 600)
+        report("likely relationships n=500", try medianTime { _ = try LikelyRelationships.find(in: model) }, budget: .milliseconds(100))
+    }
 }

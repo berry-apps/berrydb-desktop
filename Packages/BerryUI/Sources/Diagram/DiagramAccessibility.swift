@@ -105,7 +105,7 @@ extension DiagramDrawing {
             card.setAccessibilityChildren(columns + openEnds + [footnote].compactMap { $0 })
             return card
         }
-        let keys = model.relationships.compactMap { key -> DiagramElement? in
+        let keys = model.lines.compactMap { key -> DiagramElement? in
             guard let place = scene.place(ofKey: key.id) else { return nil }
             let target = DiagramTarget.keys([key.id])
             return DiagramElement(
@@ -122,11 +122,13 @@ extension DiagramText {
     static func description(of table: DiagramTable, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> String {
         if table.state == .group { return table.ref.name + ", " + localized("group", bundle) }
         let (columns, keys) = (table.columns.count, model.relationships.count { $0.child == table.id || $0.parent == table.id })
+        let likely = model.guesses.count { $0.child == table.id || $0.parent == table.id }
         return [
             table.ref.name,
             table.ref.database.map { localized("table in schema \($0)", bundle) } ?? localized("table", bundle),
             table.state != .loaded ? nil : columns == 1 ? localized("1 column", bundle) : localized("\(columns) columns", bundle),
             keys == 1 ? localized("1 relationship", bundle) : localized("\(keys) relationships", bundle),
+            likely == 0 ? nil : likelyRelationships(likely, bundle),
         ].compactMap { $0 }.joined(separator: ", ")
     }
 
@@ -142,6 +144,10 @@ extension DiagramText {
 
     static func description(of key: DiagramRelationship, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> String {
         let (child, parent) = ends(of: key, in: model, bundle: bundle)
+        if let evidence = key.evidence {
+            return ([localized("likely relationship", bundle), localized("\(child) may refer to \(parent)", bundle)]
+                + reasons(evidence, for: key, in: model, bundle)).joined(separator: ", ")
+        }
         let isKnown = knownEnds(of: key, in: model)
         return [
             localized("\(child) references \(parent)", bundle), key.keyCount.map { foreignKeys($0.there, bundle) },

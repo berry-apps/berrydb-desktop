@@ -46,7 +46,7 @@ struct DiagramOutline: Sendable {
         self.tables = tables
         byID = Dictionary(tables.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var keys: [DiagramNodeID: [DiagramRelationship]] = [:]
-        for key in model.relationships {
+        for key in model.lines {
             for table in Set([key.child, key.parent]) { keys[table, default: []].append(key) }
         }
         self.keys = keys

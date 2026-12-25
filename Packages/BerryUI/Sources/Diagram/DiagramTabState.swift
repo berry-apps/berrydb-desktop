@@ -74,6 +74,10 @@ public final class DiagramTabState {
     /// goes before them would only flicker.
     private let patience: Duration
     let pasteboard: NSPasteboard
+    /// Nil where no queries are logged.
+    let joinReader: @MainActor () -> DiagramJoinReader?
+    /// What it read, for as long as the diagram is not read again.
+    @ObservationIgnored var joins: [DiagramJoin: Int]?
     private let picture: @Sendable (DiagramDrawing) -> Picture
     @ObservationIgnored private var waiting: Task<Void, Never>?
     @ObservationIgnored private var arranging: Task<Void, Never>?
@@ -89,6 +93,7 @@ public final class DiagramTabState {
     init(
         loader: DiagramLoader, database: String, driver: DriverID, patience: Duration = .milliseconds(300),
         pasteboard: NSPasteboard = .general, exporter: DiagramExporter = DiagramExporter(),
+        joinReader: @escaping @MainActor () -> DiagramJoinReader? = { nil },
         picture: @escaping @Sendable (DiagramDrawing) -> Picture = { DiagramTabState.picture(of: $0) }
     ) {
         self.loader = loader
@@ -97,6 +102,7 @@ public final class DiagramTabState {
         self.patience = patience
         self.pasteboard = pasteboard
         self.exporter = exporter
+        self.joinReader = joinReader
         self.picture = picture
         loader.onEnd = { [weak self] in self?.arrange($0) }
     }
@@ -157,13 +163,16 @@ public final class DiagramTabState {
     private func read(_ addition: DiagramAddition?) {
         guard !isReading else { return }
         self.addition = addition
+        if addition == nil { joins = nil }
         message = nil
         // With a change that is still being laid out.
         var choice = (unshown?.reading ?? reading)?.choice ?? DiagramChoice()
         if case .tables(let tables, _)? = addition { choice.add(tables) }
         if addition == .takenOff { choice.putBack() }
         if case .path(let tables, _, let earlier)? = addition {
+            let likely = choice.likely
             choice = earlier
+            choice.likely = likely
             choice.add(tables)
         }
         let parent: DiagramNodeID? = if case .children(let id)? = addition { id } else { nil }
@@ -259,14 +268,15 @@ public final class DiagramTabState {
         }
     }
 
-    private func show(
+    func show(
         _ reading: DiagramReading, after earlier: DiagramDrawing?, anchor: DiagramNodeID? = nil, focus: DiagramTarget? = nil,
         column: String? = nil, finish: @escaping (DiagramDrawing) -> Void = { _ in }
     ) {
         arranging?.cancel()
         unshown = (reading, finish)
         arranging = Task {
-            guard var drawing = await Self.drawing(of: reading, expanded: expanded, after: earlier, anchor: anchor, focus: focus),
+            guard let reading = await checked(reading),
+                  var drawing = await Self.drawing(of: reading, expanded: expanded, after: earlier, anchor: anchor, focus: focus),
                   !Task.isCancelled else { return }
             drawing.focusedColumn = column
             unshown = nil
@@ -420,6 +430,16 @@ public final class DiagramTabState {
         from loader: DiagramLoader
     ) async -> [DiagramFileContent] {
         func content(_ reading: DiagramReading, _ drawing: DiagramDrawing, title: String) async -> DiagramFileContent {
+            var content = await file(reading, drawing, title: title)
+            guard !reading.model.guesses.isEmpty else { return content }
+            var declared = reading
+            declared.model.guesses = []
+            if let drawing = await Self.drawing(of: declared, expanded: expanded, after: drawing) {
+                content.declared = [await file(declared, drawing, title: title)]
+            }
+            return content
+        }
+        func file(_ reading: DiagramReading, _ drawing: DiagramDrawing, title: String) async -> DiagramFileContent {
             var content = DiagramFileContent(title: title, picture: drawing.picture)
             guard reading.groups.isEmpty else { return content }
             let expanded = expanded.union([reading.root].compactMap { $0 })
@@ -436,7 +456,7 @@ public final class DiagramTabState {
         let tables = part.model.tables
         let first: DiagramNodeID? = switch selection {
         case .table(let id): id
-        case .keys(let ids): part.model.relationships.first { ids.contains($0.id) }?.child
+        case .keys(let ids): part.model.lines.first { ids.contains($0.id) }?.child
         }
         guard tables.count < count, let name = tables.first(where: { $0.id == first })?.ref.name,
               let picture = await Self.drawing(of: part, expanded: expanded) else { return [all] }
