@@ -59,14 +59,15 @@ struct StopTarget: Sendable, CustomStringConvertible {
         let table = "berry_stop_\(UUID().uuidString.prefix(8).lowercased())"
         var failure: (any Error)?
         do {
-            try await rows("CREATE TABLE \(table) (v BIGINT NOT NULL)", on: session.connection)
-            try await rows("INSERT INTO \(table) VALUES (0)", on: session.connection)
+            for sql in ["CREATE TABLE \(table) (v BIGINT NOT NULL)", "INSERT INTO \(table) VALUES (0)"] {
+                _ = try await within { try await rows(sql, on: session.connection) }
+            }
             try await body(session, table)
         } catch {
             failure = error
         }
-        try? await within { try await rows("DROP TABLE \(table)", on: session.connection) }
-        await manager.close(session.id)
+        _ = try? await within { try await rows("DROP TABLE \(table)", on: session.connection) }
+        _ = try? await within { await manager.close(session.id) }
         SessionStateTracker.shared.forget(sessionID: session.id)
         if let failure { throw failure }
     }
@@ -142,7 +143,7 @@ struct StoppedStatementSQLiteTests {
     @Test func aStopLeavesAStatementWhoseRowsAreHalfRead() async throws {
         try await StopTarget.sqlite.withTable { session, table in
             let read = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 20000) SELECT x FROM c"
-            var iterator = session.connection.execute(read).makeAsyncIterator()
+            let halfRead = session.connection.execute(read)
             let run = StatementRun()
             let update = "UPDATE \(table) SET v = 1 + \(StopTarget.sqlite.endless)"
             let stopped = ResultBuffer()
@@ -153,9 +154,10 @@ struct StoppedStatementSQLiteTests {
             stopped.stop(within: hangLimit)
             try await within { await stopped.waitUntilFinished() }
             #expect(stopped.cancellation == .notCarriedOut)
-            var count = 0
-            while let event = try await iterator.next() {
-                if case .rows(let batch) = event { count += batch.count }
+            let count = try await within {
+                var count = 0
+                for try await case .rows(let batch) in halfRead { count += batch.count }
+                return count
             }
             #expect(count == 20_000)
         }

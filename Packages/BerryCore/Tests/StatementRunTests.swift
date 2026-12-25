@@ -8,12 +8,14 @@ import Testing
 
 @Suite("Statement run")
 struct StatementRunTests {
-    /// A server that does not answer a stop, and ends its statement when a
-    /// test says so.
+    /// A server that does not answer a stop of `sql`, and ends it when a test
+    /// says so. It answers any other statement at once.
     private actor DeafConnection: DriverConnection {
         nonisolated let id = UUID()
         nonisolated var introspector: any Introspector { RecordedConnection().introspector }
-        private nonisolated let held = HeldStatement()
+        private nonisolated let held: HeldStatement
+
+        init(holding sql: String) { held = HeldStatement(sql) }
 
         nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, any Error> {
             StatementTurn.stream(stop: { _ in }) { statement, continuation in
@@ -66,12 +68,12 @@ struct StatementRunTests {
         let session = Self.session(on: connection, driver: driver)
         let (buffer, run) = (ResultBuffer(), StatementRun())
         let recorded = try await RecordedHistory.statements(of: session, atLeast: 1) {
-            let ahead = isSent ? nil : try await session.gate.enter(.csvImport, alone: true)
+            let ahead = isSent ? nil : try await within { try await session.gate.enter(.csvImport, alone: true) }
+            defer { ahead?.leave() }
             buffer.consume(QueryService.execute(sql, on: session, autoLimit: nil, run: run), run: run)
             try await until { isSent ? run.wasSent : session.gate.queuedCount == 1 }
             try await stop(buffer)
             try await within { await buffer.waitUntilFinished() }
-            ahead?.leave()
         }
         #expect(run.wasSent == isSent)
         return (buffer.state, [buffer.cancellation] + recorded.map(\.status))
@@ -85,7 +87,9 @@ struct StatementRunTests {
         ("SELECT 2", false, .notCarriedOut), ("UPDATE t SET a = 2", false, .notCarriedOut),
     ])
     func aReaderThatLeavesKnowsWhatIsCertain(sql: String, isSent: Bool, expected: ExecutedStatement.Status) async throws {
-        let connection = RecordedConnection(matching: .contains, hold: HeldStatement(sql).hold)
+        let held = HeldStatement(sql)
+        defer { held.release() }
+        let connection = RecordedConnection(matching: .contains, hold: held.hold)
         let ended = try await outcome(of: sql, isSent: isSent, on: connection) { $0.cancel() }
         #expect(ended.state == .cancelled)
         #expect(ended.statuses == [expected, expected])
@@ -110,7 +114,9 @@ struct StatementRunTests {
     func theServersAnswerSaysWhatBecameOfIt(
         sql: String, driver: DriverID, expected: ExecutedStatement.Status
     ) async throws {
-        let connection = RecordedConnection(matching: .contains, hold: HeldStatement(sql).hold)
+        let held = HeldStatement(sql)
+        defer { held.release() }
+        let connection = RecordedConnection(matching: .contains, hold: held.hold)
         let ended = try await outcome(of: sql, driver: driver, on: connection) { $0.stop(within: hangLimit) }
         #expect(ended.state == .cancelled)
         #expect(ended.statuses == [expected, expected])
@@ -119,7 +125,8 @@ struct StatementRunTests {
     /// The stop came too late, which is not a guess: the server says so.
     @MainActor
     @Test func aStatementThatEndedFirstWasCarriedOut() async throws {
-        let connection = DeafConnection()
+        let connection = DeafConnection(holding: "DELETE")
+        defer { connection.release() }
         let ended = try await outcome(of: "DELETE FROM t", on: connection) { buffer in
             buffer.stop(within: hangLimit)
             #expect(buffer.state == .running)
@@ -138,7 +145,7 @@ struct StatementRunTests {
     @MainActor
     @Test(arguments: Impatience.allCases)
     func withoutAnAnswerItMayHaveBeenCarriedOut(why: Impatience) async throws {
-        let connection = DeafConnection()
+        let connection = DeafConnection(holding: "DELETE")
         defer { connection.release() }
         let ended = try await outcome(of: "DELETE FROM t", on: connection) { buffer in
             switch why {
@@ -157,7 +164,7 @@ struct StatementRunTests {
     /// Its answer changes nothing for the user.
     @MainActor
     @Test func aStoppedReadDoesNotWaitForTheServer() async throws {
-        let connection = DeafConnection()
+        let connection = DeafConnection(holding: "SELECT 2")
         defer { connection.release() }
         let ended = try await outcome(of: "SELECT 2", on: connection) { buffer in
             buffer.stop(within: hangLimit)
