@@ -40,6 +40,7 @@ struct DiagramPictures {
             DiagramTabView(
                 state: state, objects: objects, isConnectionLost: isConnectionLost, onKeep: onKeep, onTable: { _, _ in }
             )
+            .environment(\.connectionEnvironment, isProduction ? .production : nil)
         )
     }
 
