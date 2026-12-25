@@ -183,15 +183,7 @@ private struct Names {
 
     init(_ names: [String], largest: Int) {
         self.names = names
-        let words = names.map { name in
-            name.split(separator: "_").flatMap { part -> [Substring] in
-                var starts = [part.startIndex]
-                for (before, index) in zip(part, part.indices.dropFirst()) where before.isLowercase && part[index].isUppercase {
-                    starts.append(index)
-                }
-                return zip(starts, starts.dropFirst() + [part.endIndex]).map { part[$0..<$1] }
-            }
-        }
+        let words = names.map(LikelyRelationships.parts)
         self.words = words
         shared = Dictionary(grouping: words.compactMap(\.first), by: Self.singular).first { Double($0.value.count) > 0.8 * Double(names.count) }?.key
         divide(Array(names.indices), after: 0, largest: largest)

@@ -63,7 +63,13 @@ public struct LikelyRelationships {
     /// - Parameter joins: how many statements have each of them.
     /// - Throws: `CancellationError`.
     public static func find(in model: DiagramModel, joins: [DiagramJoin: Int] = [:]) throws -> [DiagramRelationship] {
-        try LikelyRelationships(model.tables.filter { $0.state == .loaded }).find(besides: model.relationships, joins)
+        try find(in: model.tables.filter { $0.state == .loaded }, besides: model.relationships.map(\.constraint), joins: joins)
+    }
+
+    public static func find(
+        in tables: [DiagramTable], besides declared: [ForeignKeyConstraint], joins: [DiagramJoin: Int] = [:]
+    ) throws -> [DiagramRelationship] {
+        try LikelyRelationships(tables).find(besides: declared, joins)
     }
 
     private init(_ tables: [DiagramTable]) {
@@ -94,14 +100,14 @@ public struct LikelyRelationships {
         }
     }
 
-    private func find(besides declared: [DiagramRelationship], _ joins: [DiagramJoin: Int]) throws -> [DiagramRelationship] {
+    private func find(besides declared: [ForeignKeyConstraint], _ joins: [DiagramJoin: Int]) throws -> [DiagramRelationship] {
         var pairs: Set<DiagramJoin> = [], referring: Set<DiagramJoin.Side> = []
         for key in declared {
-            for pair in key.constraint.pairs {
-                let child = DiagramJoin.Side(table: key.constraint.source, column: pair.column)
+            for pair in key.pairs {
+                let child = DiagramJoin.Side(table: key.source, column: pair.column)
                 // A declared key says what its only column refers to.
-                if key.constraint.pairs.count == 1 { referring.insert(child) }
-                if let column = pair.referencedColumn { pairs.insert(DiagramJoin(child, .init(table: key.constraint.target, column: column))) }
+                if key.pairs.count == 1 { referring.insert(child) }
+                if let column = pair.referencedColumn { pairs.insert(DiagramJoin(child, .init(table: key.target, column: column))) }
             }
         }
         var guesses: [String: Guess] = [:]
@@ -177,19 +183,17 @@ public struct LikelyRelationships {
     }
 
     /// `OrderItems` and `order_items` are two words.
-    static func words(of name: String) -> [String] {
-        var words: [String] = [], word = ""
-        var previous: Character?
-        for character in name {
-            let isStart = character.isUppercase && previous.map { $0.isLowercase || $0.isNumber } == true
-            if isStart || !(character.isLetter || character.isNumber), !word.isEmpty {
-                words.append(word)
-                word = ""
+    static func words(of name: String) -> [String] { parts(of: name).map { $0.lowercased() } }
+
+    /// The words as they stand in the name.
+    static func parts(of name: String) -> [Substring] {
+        name.split { !($0.isLetter || $0.isNumber) }.flatMap { part -> [Substring] in
+            var starts = [part.startIndex]
+            for (before, index) in zip(part, part.indices.dropFirst()) where part[index].isUppercase && (before.isLowercase || before.isNumber) {
+                starts.append(index)
             }
-            if character.isLetter || character.isNumber { word += character.lowercased() }
-            previous = character
+            return zip(starts, starts.dropFirst() + [part.endIndex]).map { part[$0..<$1] }
         }
-        return word.isEmpty ? words : words + [word]
     }
 
     /// A table's name as it is and with its last word in the singular. Not a
