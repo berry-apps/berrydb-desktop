@@ -1,0 +1,41 @@
+import BerryKeyValueKit
+import SwiftUI
+
+/// What the key-value views do on their connection. Writes go through
+/// `KeyValueWriteGate`, whatever starts them.
+@MainActor
+struct KeyValueAccess {
+    var scan: @MainActor (_ pattern: String, _ cursor: String?) async throws -> KeyValueScanPage
+    var page: @MainActor (_ key: KeyValueBytes, _ next: String?) async throws -> KeyValuePage
+    var ttl: @MainActor (_ key: KeyValueBytes) async throws -> TimeInterval?
+    var write: @MainActor (KeyValueChangeSet) async throws -> Void
+    /// Switches the numbered database without reconnecting; the reason when
+    /// that failed.
+    var selectDatabase: @MainActor (Int) async -> String?
+}
+
+/// Every control that writes to a key-value store is one of these.
+struct KeyValueWriteButton<Label: View>: View {
+    var role: ButtonRole?
+    let action: @MainActor () async -> Void
+    @ViewBuilder let label: Label
+
+    var body: some View {
+        Button(role: role) { Task { await action() } } label: { label }
+    }
+}
+
+extension KeyValueWriteButton where Label == Text {
+    init(_ title: String, role: ButtonRole? = nil, action: @escaping @MainActor () async -> Void) {
+        self.init(role: role, action: action) { Text(verbatim: title) }
+    }
+}
+
+extension KeyValueBytes {
+    /// `display` for a row, which has no room for a value of megabytes.
+    var rowText: String {
+        let limit = 400
+        guard data.count > limit else { return display }
+        return KeyValueBytes(Data(Self.withoutCutCharacter(data.prefix(limit)))).display + "…"
+    }
+}

@@ -449,21 +449,21 @@ private struct StubSearch: DataSourceDriver {
     func connect(_ config: ConnectionConfig) async throws -> any DataSourceConnection { StubConnection() }
 }
 
-private actor StubKeyConnection: KeyValueConnection {
+actor StubKeyConnection: KeyValueConnection {
     nonisolated let id = UUID()
     func selectDatabase(_ index: Int) async throws {}
     func scan(pattern: String, cursor: String?) async throws -> KeyValueScanPage {
         KeyValueScanPage(entries: (0..<60).map { KeyValueEntry(key: "session:\($0)", type: .string) }, nextCursor: "60")
     }
-    func get(_ key: String) async throws -> KeyValueValue { .string("value") }
-    func ttl(_ key: String) async throws -> TimeInterval? { nil }
+    func page(_ key: KeyValueBytes, after next: String?) async throws -> KeyValuePage { KeyValuePage(value: .string("value")) }
+    func ttl(_ key: KeyValueBytes) async throws -> TimeInterval? { nil }
     func write(_ change: KeyValueChangeSet) async throws {}
     nonisolated func cancelCurrentQuery() {}
     func ping() async -> Bool { true }
     func close() async {}
 }
 
-private struct StubKeys: KeyValueDriver {
+struct StubKeys: KeyValueDriver {
     static let id = DriverID.redis, displayName = "Redis"
     static let capabilities = KeyValueCapabilities(write: true, ttl: true, numberedDatabases: true)
     func connect(_ config: ConnectionConfig) async throws -> any KeyValueConnection { StubKeyConnection() }

@@ -2206,3 +2206,78 @@
 "The server did not answer the full list, so open transactions and waits for a row are not known: %@" = "Server không trả về danh sách đầy đủ, nên không biết transaction nào đang mở và phiên nào chờ khóa dòng: %@";
 "The last ones were free again when the list was read at %@." = "Khi danh sách được đọc lúc %@, các phiên bị chặn gần nhất đã hết bị chặn.";
 "Sessions that wait for a lock appear here, below the one they wait for." = "Phiên đang chờ khóa hiện ở đây, bên dưới phiên mà phiên đó chờ.";
+
+/* Key browser of a key-value connection */
+"Keys" = "Khóa";
+"Scan" = "Quét";
+"Scan failed" = "Quét không thành công";
+"Pattern (e.g. user:*)" = "Mẫu (ví dụ user:*)";
+"New Key…" = "Khóa mới…";
+"No keys" = "Không có khóa";
+"Matching keys appear here" = "Các khóa khớp mẫu hiện ở đây";
+"Load More" = "Tải thêm";
+"Select a key" = "Chọn một khóa";
+"Pick a key from the list to see its value" = "Chọn một khóa trong danh sách để xem giá trị";
+"Field" = "Trường";
+"Member" = "Phần tử";
+"Score" = "Điểm";
+"Head" = "Đầu";
+"Tail" = "Cuối";
+"Push" = "Thêm vào";
+"End of the list" = "Phía thêm vào danh sách";
+"%@ of %@ loaded" = "Đã tải %@ trên %@";
+"Read the value again" = "Đọc lại giá trị";
+"The value could not be read" = "Không đọc được giá trị";
+"The key does not exist" = "Khóa không tồn tại";
+"The key has expired" = "Khóa đã hết hạn";
+"On the server now:" = "Hiện có trên máy chủ:";
+"Use the server's value" = "Dùng giá trị của máy chủ";
+"Keep what I typed" = "Giữ nội dung đã nhập";
+"What you typed is not saved." = "Nội dung đã nhập chưa được lưu.";
+"Show as" = "Hiển thị dạng";
+"One Line" = "Một dòng";
+"Takes out the line breaks and the indentation. What stands in the editor is what is saved." = "Bỏ các dấu xuống dòng và thụt lề. Nội dung trong khung soạn thảo là nội dung được lưu.";
+"Revert" = "Hoàn lại";
+"Load All" = "Tải toàn bộ";
+"The first part of %@." = "Phần đầu của %@.";
+"The first part of %@. A value this long cannot be opened here." = "Phần đầu của %@. Giá trị dài như vậy không mở được ở đây.";
+"%@, not text, so it cannot be edited here." = "%@, không phải văn bản nên không sửa được ở đây.";
+"The value is not text, so it cannot be edited here." = "Giá trị không phải văn bản nên không sửa được ở đây.";
+"It is not on the server any more." = "Mục này không còn trên máy chủ.";
+
+/* The time a key has left */
+"Expires in %@" = "Hết hạn sau %@";
+"No expiry" = "Không hết hạn";
+"Change when the key expires" = "Đổi thời điểm khóa hết hạn";
+"Expires" = "Hết hạn";
+"After" = "Sau";
+"At" = "Vào lúc";
+"Never" = "Không bao giờ";
+"Seconds" = "Số giây";
+"Set" = "Đặt";
+"The key stays until it is deleted." = "Khóa còn đó cho đến khi bị xóa.";
+"Enter a time to come. At a time that is over, the server deletes the key." = "Nhập một thời điểm trong tương lai. Với thời điểm đã qua, máy chủ sẽ xóa khóa.";
+
+/* Why a write to a key was not made */
+"“%@” is already there, so nothing was changed. Edit it in the list, or load more to find it." = "“%@” đã có nên chưa có gì thay đổi. Sửa mục này trong danh sách, hoặc tải thêm để tìm.";
+"The key is gone: it expired or was deleted. Nothing was changed." = "Khóa không còn: đã hết hạn hoặc đã bị xóa. Chưa có gì thay đổi.";
+"The value was changed on the server after it was read, so nothing was written." = "Giá trị trên máy chủ đã thay đổi sau khi được đọc nên chưa ghi gì.";
+"The value was removed on the server after it was read, so nothing was written." = "Giá trị trên máy chủ đã bị xóa sau khi được đọc nên chưa ghi gì.";
+"The server did not answer in time." = "Máy chủ không trả lời kịp thời.";
+
+/* What is wrong in a JSON document */
+"Line %lld, column %lld: %@" = "Dòng %lld, cột %lld: %@";
+"a value is missing here" = "thiếu một giá trị ở đây";
+"a comma or a closing bracket is missing here" = "thiếu dấu phẩy hoặc dấu ngoặc đóng ở đây";
+"a colon is missing after the key" = "thiếu dấu hai chấm sau khóa";
+"a key in double quotes is expected here" = "ở đây cần một khóa trong dấu ngoặc kép";
+"this comma has nothing after it" = "sau dấu phẩy này không có gì";
+"text needs double quotes; only true, false and null stand without them" = "văn bản cần dấu ngoặc kép; chỉ true, false và null được viết không có ngoặc";
+"this is not a valid number" = "đây không phải là số hợp lệ";
+"this backslash sequence is not valid" = "chuỗi bắt đầu bằng dấu gạch chéo ngược này không hợp lệ";
+"a tab or another control character in a text has to be written as an escape, such as \\t" = "dấu tab hoặc ký tự điều khiển khác trong văn bản phải được viết dạng thoát, ví dụ \\t";
+"the text that starts here has no closing quote" = "văn bản bắt đầu ở đây thiếu dấu ngoặc kép đóng";
+"a closing ] is missing" = "thiếu dấu ] đóng";
+"a closing } is missing" = "thiếu dấu } đóng";
+"the document has ended before this" = "tài liệu đã kết thúc trước chỗ này";
+"seconds" = "giây";

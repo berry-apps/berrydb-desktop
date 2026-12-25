@@ -2231,22 +2231,10 @@ public struct WorkspaceView: View {
             }
         } else if viewModel.isConnecting {
             ProgressView(viewModel.connectingStatus)
-        } else if let keyValueSession = viewModel.keyValueSession {
-            // Redis has no tabs/collections — shown directly as the main
- // content, bypassing paneContainer entirely.
-            KeyValueBrowserView(
-                capabilities: keyValueSession.capabilities,
-                initialDatabase: keyValueSession.database,
-                onScan: { pattern, cursor in try await viewModel.scanKeys(pattern: pattern, cursor: cursor) },
-                onGet: { key in try await viewModel.getKeyValue(key) },
-                onTTL: { key in await viewModel.keyTTL(key) },
-                preview: { change in KeyValueCommandPreview.render(change) },
-                onWrite: { change in await viewModel.writeKeyValue(change) },
-                onSelectDatabase: { index in await viewModel.selectKeyValueDatabase(index) }
-            )
-            // The database picker is state of the view, and a new connection
-            // starts on the database of its profile.
-            .id(keyValueSession.id)
+        } else if let keyBrowser = viewModel.keyBrowser {
+            // Redis has no tabs/collections: shown directly as the main
+            // content, bypassing paneContainer entirely.
+            KeyValueBrowserView(model: keyBrowser).id(ObjectIdentifier(keyBrowser))
         } else if !viewModel.tabs.isEmpty {
             paneContainer
         } else if viewModel.session == nil && viewModel.dataSourceSession == nil {

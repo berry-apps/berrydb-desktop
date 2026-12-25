@@ -123,11 +123,11 @@ actor GateTestKeyValueConnection: KeyValueConnection {
         return KeyValueScanPage(entries: [], nextCursor: nil)
     }
 
-    func get(_ key: String) async throws -> KeyValueValue {
-        return .none
+    func page(_ key: KeyValueBytes, after next: String?) async throws -> KeyValuePage {
+        KeyValuePage(value: .none)
     }
 
-    func ttl(_ key: String) async throws -> TimeInterval? { nil }
+    func ttl(_ key: KeyValueBytes) async throws -> TimeInterval? { nil }
 
     func write(_ change: KeyValueChangeSet) async throws {
         if let failure { throw failure }

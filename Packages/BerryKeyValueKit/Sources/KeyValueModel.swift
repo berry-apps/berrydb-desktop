@@ -9,10 +9,10 @@ public enum KeyValueType: String, Sendable, Equatable, Hashable {
 /// One `SCAN` result row — key + its type, so the browser can pick a value
 /// viewer before fetching the value itself.
 public struct KeyValueEntry: Sendable, Equatable {
-    public let key: String
+    public let key: KeyValueBytes
     public let type: KeyValueType
 
-    public init(key: String, type: KeyValueType) {
+    public init(key: KeyValueBytes, type: KeyValueType) {
         self.key = key
         self.type = type
     }
@@ -34,23 +34,22 @@ public struct KeyValueScanPage: Sendable, Equatable {
 
 /// One member of a sorted set (`ZRANGE ... WITHSCORES`).
 public struct SortedSetMember: Sendable, Equatable {
-    public let member: String
+    public let member: KeyValueBytes
     public let score: Double
 
-    public init(member: String, score: Double) {
+    public init(member: KeyValueBytes, score: Double) {
         self.member = member
         self.score = score
     }
 }
 
 /// One field of a hash or of a stream entry. A list of them, not a
-/// dictionary: a stream entry can hold a field twice, and two hash fields
-/// whose names are not UTF-8 can read alike.
+/// dictionary: a stream entry can hold a field twice.
 public struct KeyValueField: Sendable, Equatable {
-    public let name: String
-    public let value: String
+    public let name: KeyValueBytes
+    public let value: KeyValueBytes
 
-    public init(name: String, value: String) {
+    public init(name: KeyValueBytes, value: KeyValueBytes) {
         self.name = name
         self.value = value
     }
@@ -73,37 +72,71 @@ public struct KeyValueStreamEntry: Sendable, Equatable {
 public enum KeyValueValue: Sendable, Equatable {
     /// The key does not exist (`GET` returned nil / `TYPE` returned "none").
     case none
-    case string(String)
+    case string(KeyValueBytes)
     case hash([KeyValueField])
-    case list([String])
-    case set([String])
+    case list([KeyValueBytes])
+    case set([KeyValueBytes])
     case sortedSet([SortedSetMember])
     case stream([KeyValueStreamEntry])
 }
 
+/// One part of a key's value. A collection comes in parts, and so does a
+/// string too long to be loaded without asking.
+public struct KeyValuePage: Sendable, Equatable {
+    public let value: KeyValueValue
+    /// All members of the collection, or all bytes of the string.
+    public let total: Int?
+    /// Asks for the next part; nil when this is the last one. What follows the
+    /// first part of a string is the whole string, read at once, since parts
+    /// read at different times need not fit together.
+    public let next: String?
+    /// Until the key expires; nil when it does not.
+    public let timeLeft: TimeInterval?
+
+    public init(value: KeyValueValue, total: Int? = nil, next: String? = nil, timeLeft: TimeInterval? = nil) {
+        self.value = value
+        self.total = total
+        self.next = next
+        self.timeLeft = timeLeft
+    }
+}
+
 /// A single write, always previewed before it runs (mirrors
-/// `DataSourceChangeSet`) — one field/member/element at a time, mirroring
-/// `NewKeyValueSheet`'s own one-value-at-a-time scope for the string case.
+/// `DataSourceChangeSet`), one field, member or element at a time.
+///
+/// A case that carries `expected` changes what was read before. The write is
+/// refused with `KeyValueWriteError.valueChanged` when the server holds
+/// something else by then.
 public enum KeyValueChangeSet: Sendable, Equatable {
     /// A new string. Refused with `KeyValueWriteError.keyExists` where a key
     /// of that name exists, whatever its type.
-    case create(key: String, value: String, ttl: TimeInterval?)
-    case delete(key: String)
-    case expire(key: String, ttl: TimeInterval)
-    case hashFieldSet(key: String, field: String, value: String)
-    case hashFieldDelete(key: String, field: String)
-    case listPush(key: String, value: String, end: ListEnd)
+    case create(key: KeyValueBytes, value: KeyValueBytes, ttl: TimeInterval?)
+    /// Keeps the time the key has left.
+    case stringReplace(key: KeyValueBytes, value: KeyValueBytes, expected: KeyValueBytes)
+    case delete(key: KeyValueBytes)
+    /// Refused with `KeyValueWriteError.keyMissing` where the key is gone, as
+    /// are the next two.
+    case expire(key: KeyValueBytes, ttl: TimeInterval)
+    case expireAt(key: KeyValueBytes, date: Date)
+    case persist(key: KeyValueBytes)
+    /// A new field. Refused with `KeyValueWriteError.memberExists` where the
+    /// hash has one of that name, which need not be among the loaded ones.
+    case hashFieldSet(key: KeyValueBytes, field: KeyValueBytes, value: KeyValueBytes)
+    /// Keeps the time the field has left, where the server knows one.
+    case hashFieldReplace(key: KeyValueBytes, field: KeyValueBytes, value: KeyValueBytes, expected: KeyValueBytes)
+    case hashFieldDelete(key: KeyValueBytes, field: KeyValueBytes)
+    case listPush(key: KeyValueBytes, value: KeyValueBytes, end: ListEnd)
     /// Removes the element at `index`, which must still be `value`;
     /// otherwise refused with `KeyValueWriteError.listChanged`.
-    case listRemove(key: String, index: Int, value: String)
-    case setAdd(key: String, member: String)
-    case setRemove(key: String, member: String)
-    case sortedSetAdd(key: String, member: String, score: Double)
-    case sortedSetRemove(key: String, member: String)
-    /// `XADD key * field value` — a single field/value pair per append, same
-    /// one-at-a-time scope as the hash case; multi-field appends are
- /// deferred.
-    case streamAdd(key: String, field: String, value: String)
+    case listRemove(key: KeyValueBytes, index: Int, value: KeyValueBytes)
+    case setAdd(key: KeyValueBytes, member: KeyValueBytes)
+    case setRemove(key: KeyValueBytes, member: KeyValueBytes)
+    /// A new member, as `hashFieldSet` is a new field.
+    case sortedSetAdd(key: KeyValueBytes, member: KeyValueBytes, score: Double)
+    case sortedSetScore(key: KeyValueBytes, member: KeyValueBytes, score: Double, expected: Double)
+    case sortedSetRemove(key: KeyValueBytes, member: KeyValueBytes)
+    /// `XADD key * field value`: a single field and value per append.
+    case streamAdd(key: KeyValueBytes, field: KeyValueBytes, value: KeyValueBytes)
 }
 
 /// Which end of a list to push a new element onto (`LPUSH`/`RPUSH`).
@@ -113,6 +146,10 @@ public enum ListEnd: String, Sendable, Equatable {
 
 /// Why a write that would have changed something else was not made.
 public enum KeyValueWriteError: Error, Equatable {
-    case keyExists(String)
+    case keyExists(KeyValueBytes)
+    case memberExists(KeyValueBytes)
+    case keyMissing
     case listChanged
+    /// What the server holds now; nil when it is gone or of another type.
+    case valueChanged(now: KeyValueBytes?)
 }

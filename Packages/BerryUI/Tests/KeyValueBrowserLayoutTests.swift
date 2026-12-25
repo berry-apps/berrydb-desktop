@@ -9,12 +9,9 @@ import Testing
 @Suite("Redis browser layout", .serialized)
 struct KeyValueBrowserLayoutTests {
     @Test func wrappingTheToolbarPreservesThePatternFieldAndFocus() throws {
-        let view = KeyValueBrowserView(
-            capabilities: .init(numberedDatabases: true), initialDatabase: 0,
-            onScan: { _, _ in .init(entries: [], nextCursor: nil) },
-            onGet: { _ in .none }, onTTL: { _ in nil },
-            preview: { _ in "" }, onWrite: { _ in nil }, onSelectDatabase: { _ in nil }
-        )
+        let view = KeyValueBrowserView(model: KeyBrowserModel(
+            capabilities: .init(numberedDatabases: true), database: 0, access: FakeKeyValueStore().access
+        ))
         let host = NSHostingView(rootView: view)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
                               styleMask: [.titled], backing: .buffered, defer: false)

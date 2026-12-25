@@ -59,7 +59,7 @@ public actor RedisConnection: KeyValueConnection {
             }
         } catch {
             runTask.cancel()
-            throw error
+            throw readable(error)
         }
         return (client, runTask)
     }
@@ -146,177 +146,296 @@ public actor RedisConnection: KeyValueConnection {
     }
 
     /// Caps reads over the collection-shaped types so a full result set is
-    /// never buffered: batches of 500-1000. Applies to `get()`'s
-    /// hash/list/set/sortedSet/stream reads AND to `scan()`'s own page size.
-    /// A key with more members than this shows only the first batch, and
-    /// `KeyValueValue` has no truncation indicator yet. That is still better
-    /// than pulling an unbounded collection (a hash/list/set/zset/stream can
-    /// hold millions of entries in real Redis usage) into memory in one shot.
+    /// never buffered: batches of 500-1000. A hash, list, set, sorted set or
+    /// stream can hold millions of entries in real Redis usage, so each one
+    /// comes in parts of this size, and the reader asks for the next.
     private static let maxCollectionMembers = 1000
+    /// A string above this many bytes is not loaded without being asked for,
+    /// and shows only its first `shownOfLongString`.
+    static let maxStringUnasked = 1 << 20
+    static let shownOfLongString = 64 << 10
+
+    /// The replies to `commands`, sent together, in one round trip. The first
+    /// error among them is thrown.
+    private static func send(_ commands: [[KeyValueBytes]], on client: ValkeyClient) async throws -> [KeyValueReply] {
+        let pipeline: [any ValkeyCommand] = commands.map { RedisCommand($0) }
+        do {
+            return try await client.execute(pipeline).map { KeyValueReply(try $0.get()) }
+        } catch {
+            throw readable(error)
+        }
+    }
+
+    private static func send(_ command: [KeyValueBytes], on client: ValkeyClient) async throws -> KeyValueReply {
+        do {
+            return KeyValueReply(try await client.execute(RedisCommand(command)))
+        } catch {
+            throw readable(error)
+        }
+    }
 
     public func scan(pattern: String, cursor: String?) async throws -> KeyValueScanPage {
-        let cursorInt = cursor.flatMap { Int($0) } ?? 0
         // One client for the whole page: `selectDatabase` can put another in
-        // its place meanwhile. It is captured by the tasks below, not the
-        // actor, so that their waits overlap.
+        // its place meanwhile.
         let client = self.client
-        let response = try await client.scan(
-            cursor: cursorInt,
-            pattern: pattern.isEmpty ? nil : pattern,
-            count: 200
-        )
-        let keys = try response.keys.map { try $0.decode(as: String.self) }
-        // Concurrent, not sequential: this used to be 1 TYPE round trip per
-        // key, awaited one at a time — up to 200 serialized network round
-        // trips for a single page.
-        let entries = try await withThrowingTaskGroup(of: (Int, KeyValueEntry).self) { group in
-            for (index, key) in keys.enumerated() {
-                group.addTask {
-                    let bulk = try await client.type(ValkeyKey(key))
-                    let type = Self.mapRedisTypeName(bulk.map { String(decoding: $0, as: UTF8.self) })
-                    return (index, KeyValueEntry(key: key, type: type))
-                }
-            }
-            var ordered = [KeyValueEntry?](repeating: nil, count: keys.count)
-            for try await (index, entry) in group {
-                ordered[index] = entry
-            }
-            return ordered.compactMap { $0 }
-        }
-        let nextCursor = response.cursor == 0 ? nil : String(response.cursor)
-        return KeyValueScanPage(entries: entries, nextCursor: nextCursor)
+        var command: [KeyValueBytes] = ["SCAN", KeyValueBytes(cursor ?? "0"), "COUNT", "200"]
+        if !pattern.isEmpty { command += ["MATCH", KeyValueBytes(pattern)] }
+        let reply = try await Self.send(command, on: client).items
+        let keys = reply.last?.items.compactMap(\.bytes) ?? []
+        // One round trip for the types of the page, not one for each key.
+        let types = keys.isEmpty ? [] : try await Self.send(keys.map { ["TYPE", $0] }, on: client)
+        let entries = zip(keys, types).map { KeyValueEntry(key: $0, type: Self.mapRedisTypeName($1.text)) }
+        return KeyValueScanPage(entries: entries, nextCursor: Self.nextCursor(in: reply))
     }
 
-    public func get(_ key: String) async throws -> KeyValueValue {
+    /// Nil at the end, which the server says with the cursor 0.
+    private static func nextCursor(in reply: [KeyValueReply]) -> String? {
+        guard let cursor = reply.first?.text, cursor != "0" else { return nil }
+        return cursor
+    }
+
+    public func page(_ key: KeyValueBytes, after next: String?) async throws -> KeyValuePage {
         // One client for the type and the value, as in `scan`.
         let client = self.client
-        switch try await Self.keyType(key, on: client) {
+        let batch = KeyValueBytes(String(Self.maxCollectionMembers))
+        let cursor = KeyValueBytes(next ?? "0")
+        let count: KeyValueBytes, read: [KeyValueBytes]
+        let type = Self.mapRedisTypeName(try await Self.send(["TYPE", key], on: client).text)
+        switch type {
         case .none:
-            return .none
+            return KeyValuePage(value: .none)
         case .string:
-            guard let bulk = try await client.get(ValkeyKey(key)) else { return .none }
-            return .string(String(decoding: bulk, as: UTF8.self))
-        case .hash:
-            // HSCAN, not HGETALL (see maxCollectionMembers) — bounded to
-            // one page instead of the whole hash.
-            let response = try await client.hscan(ValkeyKey(key), cursor: 0, count: Self.maxCollectionMembers)
-            return .hash(try response.members.withValues().map {
-                KeyValueField(name: String(decoding: $0.field, as: UTF8.self), value: String(decoding: $0.value, as: UTF8.self))
-            })
+            count = "STRLEN"
+            read = next == nil ? ["GETRANGE", key, "0", KeyValueBytes(String(Self.maxStringUnasked - 1))] : ["GET", key]
+        // HSCAN, SSCAN and ZSCAN, not HGETALL, SMEMBERS and ZRANGE 0 -1: see
+        // maxCollectionMembers. Their cursors also go on after a change.
+        case .hash: (count, read) = ("HLEN", ["HSCAN", key, cursor, "COUNT", batch])
+        case .set: (count, read) = ("SCARD", ["SSCAN", key, cursor, "COUNT", batch])
+        case .sortedSet: (count, read) = ("ZCARD", ["ZSCAN", key, cursor, "COUNT", batch])
         case .list:
-            // Bounded range, not `0 -1` — a list can hold millions of
-            // entries (e.g. an event log).
-            let array = try await client.lrange(ValkeyKey(key), start: 0, stop: Self.maxCollectionMembers - 1)
-            return .list(try array.decode(as: [String].self))
-        case .set:
-            // SSCAN, not SMEMBERS — same reasoning as hash.
-            let response = try await client.sscan(ValkeyKey(key), cursor: 0, count: Self.maxCollectionMembers)
-            return .set(try response.elements.decode(as: [String].self))
-        case .sortedSet:
-            // ZSCAN, not `ZRANGE 0 -1` — same reasoning as hash. Also
-            // sidesteps the RESP3 nested-pair decode entirely: ZSCAN's reply
-            // shape is the flat cursor-family shape regardless of protocol
-            // version, unlike ZRANGE WITHSCORES.
-            let response = try await client.zscan(ValkeyKey(key), cursor: 0, count: Self.maxCollectionMembers)
-            let members = try response.members.withScores().map {
-                SortedSetMember(member: String(decoding: $0.value, as: UTF8.self), score: $0.score)
-            }
-            return .sortedSet(members)
+            let start = Int(next ?? "0") ?? 0
+            count = "LLEN"
+            read = ["LRANGE", key, KeyValueBytes(String(start)), KeyValueBytes(String(start + Self.maxCollectionMembers - 1))]
         case .stream:
-            // Bounded count, not `count: nil` — a stream used as an
-            // event log can hold far more than fits in memory at once.
-            let messages = try await client.xrange(
-                ValkeyKey(key), start: "-", end: "+", count: Self.maxCollectionMembers
-            )
-            let entries = messages.map { message in
-                KeyValueStreamEntry(
-                    id: message.id,
-                    fields: message.fields.map {
-                        KeyValueField(name: $0.key, value: String(decoding: $0.value, as: UTF8.self))
-                    }
-                )
+            (count, read) = ("XLEN", ["XRANGE", key, KeyValueBytes(next ?? "-"), "+", "COUNT", batch])
+        }
+        let replies = try await Self.send([["PTTL", key], [count, key], read], on: client)
+        // -2 when the key has gone since its type was asked for, -1 without
+        // an expiry: https://redis.io/docs/latest/commands/pttl/
+        guard let left = replies[0].integer, left != -2 else { return KeyValuePage(value: .none) }
+        let total = replies[1].integer, reply = replies[2]
+        func page(_ value: KeyValueValue, next: String?) -> KeyValuePage {
+            KeyValuePage(value: value, total: total, next: next, timeLeft: left >= 0 ? Double(left) / 1000 : nil)
+        }
+        let found = reply.items.last?.items ?? []
+        switch type {
+        case .none:
+            return KeyValuePage(value: .none)
+        case .string:
+            guard let bytes = reply.bytes else { return KeyValuePage(value: .none) }
+            guard next == nil, let total, total > Self.maxStringUnasked else { return page(.string(bytes), next: nil) }
+            let start = KeyValueBytes.withoutCutCharacter(bytes.data.prefix(Self.shownOfLongString))
+            return page(.string(KeyValueBytes(Data(start))), next: "whole")
+        case .hash:
+            return page(.hash(Self.fields(in: found)), next: Self.nextCursor(in: reply.items))
+        case .set:
+            return page(.set(found.compactMap(\.bytes)), next: Self.nextCursor(in: reply.items))
+        case .sortedSet:
+            let members = Self.fields(in: found).map {
+                SortedSetMember(member: $0.name, score: $0.value.text.flatMap(Double.init) ?? .nan)
             }
-            return .stream(entries)
+            return page(.sortedSet(members), next: Self.nextCursor(in: reply.items))
+        case .list:
+            let end = (Int(next ?? "0") ?? 0) + reply.items.count
+            let hasMore = !reply.items.isEmpty && end < total ?? 0
+            return page(.list(reply.items.compactMap(\.bytes)), next: hasMore ? String(end) : nil)
+        case .stream:
+            let entries = reply.items.compactMap { entry -> KeyValueStreamEntry? in
+                guard let id = entry.items.first?.text else { return nil }
+                return KeyValueStreamEntry(id: id, fields: Self.fields(in: entry.items.last?.items ?? []))
+            }
+            let isFull = entries.count == Self.maxCollectionMembers
+            return page(.stream(entries), next: isFull ? entries.last.flatMap { Self.streamID(after: $0.id) } : nil)
         }
     }
 
-    public func ttl(_ key: String) async throws -> TimeInterval? {
-        let seconds = try await client.ttl(ValkeyKey(key))
-        // Redis: -1 = no TTL set, -2 = key doesn't exist. Both mean "no TTL"
-        // from this app's point of view — the browser shows the key's
-        // existence via get()/scan(), not ttl().
-        return seconds >= 0 ? TimeInterval(seconds) : nil
+    /// Names and values in turn, as the older protocol lists them.
+    private static func fields(in items: [KeyValueReply]) -> [KeyValueField] {
+        stride(from: 0, to: items.count - 1, by: 2).compactMap { index in
+            guard let name = items[index].bytes, let value = items[index + 1].bytes else { return nil }
+            return KeyValueField(name: name, value: value)
+        }
+    }
+
+    /// The smallest ID behind `id`. Servers before 6.2 do not know the form
+    /// `(id` for an open start: https://redis.io/docs/latest/commands/xrange/
+    private static func streamID(after id: String) -> String? {
+        let parts = id.split(separator: "-")
+        guard parts.count == 2, let sequence = UInt64(parts[1]), sequence < .max else { return nil }
+        return "\(parts[0])-\(sequence + 1)"
+    }
+
+    public func ttl(_ key: KeyValueBytes) async throws -> TimeInterval? {
+        // -1 without an expiry, -2 without the key. Both mean "no TTL" here:
+        // that a key is gone is what `page` says.
+        guard let left = try await Self.send(["PTTL", key], on: client).integer, left >= 0 else { return nil }
+        return Double(left) / 1000
     }
 
     public func write(_ change: KeyValueChangeSet) async throws {
+        let client = self.client
         switch change {
         case .create(let key, let value, let ttl):
-            let expiration: SET<String>.Expiration? = ttl.map { .seconds(Int($0)) }
-            let reply = try await client.set(ValkeyKey(key), value: value, condition: .nx, expiration: expiration)
+            let expiry: [KeyValueBytes] = ttl.map { ["EX", Self.number(Int($0))] } ?? []
             // SET with NX answers nil when it did nothing.
-            guard reply != nil else { throw KeyValueWriteError.keyExists(key) }
-        case .delete(let key):
-            _ = try await client.del(keys: [ValkeyKey(key)])
-        case .expire(let key, let ttl):
-            _ = try await client.expire(ValkeyKey(key), seconds: Int(ttl))
-        case .hashFieldSet(let key, let field, let value):
-            _ = try await client.hset(ValkeyKey(key), data: [.init(field: field, value: value)])
-        case .hashFieldDelete(let key, let field):
-            _ = try await client.hdel(ValkeyKey(key), fields: [field])
-        case .listPush(let key, let value, let end):
-            switch end {
-            case .head: _ = try await client.lpush(ValkeyKey(key), elements: [value])
-            case .tail: _ = try await client.rpush(ValkeyKey(key), elements: [value])
+            guard try await Self.send(["SET", key, value, "NX"] + expiry, on: client) != .null else {
+                throw KeyValueWriteError.keyExists(key)
             }
+        case .stringReplace(let key, let value, let expected):
+            // KEEPTTL is as old as the HELLO that valkey-swift signs on with,
+            // both of 6.0, so no server that is connected lacks it:
+            // https://redis.io/docs/latest/commands/set/
+            try await replace(in: key, reading: ["GET", key], on: client) { $0.bytes == expected } with: { _ in
+                [["SET", key, value, "XX", "KEEPTTL"]]
+            }
+        case .delete(let key):
+            _ = try await Self.send(["DEL", key], on: client)
+        case .expire(let key, let ttl):
+            try await changeExpiry(["EXPIRE", key, Self.number(Int(ttl))], on: client)
+        case .expireAt(let key, let date):
+            try await changeExpiry(["EXPIREAT", key, Self.number(Int(date.timeIntervalSince1970))], on: client)
+        case .persist(let key):
+            // 0 also answers for a key that has no expiry, which is what was
+            // asked for.
+            guard try await Self.send(["PERSIST", key], on: client).integer == 0 else { return }
+            guard try await Self.send(["EXISTS", key], on: client).integer == 1 else { throw KeyValueWriteError.keyMissing }
+        case .hashFieldSet(let key, let field, let value):
+            guard try await Self.send(["HSETNX", key, field, value], on: client).integer == 1 else {
+                throw KeyValueWriteError.memberExists(field)
+            }
+        case .hashFieldReplace(let key, let field, let value, let expected):
+            try await replace(in: key, reading: ["HGET", key, field], on: client) { $0.bytes == expected } with: { connection in
+                let set: [KeyValueBytes] = ["HSET", key, field, value]
+                guard let time = await Self.expiry(ofField: field, in: key, on: connection) else { return [set] }
+                return [set, ["HPEXPIREAT", key, time, "FIELDS", "1", field]]
+            }
+        case .hashFieldDelete(let key, let field):
+            _ = try await Self.send(["HDEL", key, field], on: client)
+        case .listPush(let key, let value, let end):
+            _ = try await Self.send([end == .head ? "LPUSH" : "RPUSH", key, value], on: client)
         case .listRemove(let key, let index, let value):
-            try await removeListElement(at: index, holding: value, from: ValkeyKey(key))
+            try await removeListElement(at: Self.number(index), holding: value, from: key, on: client)
         case .setAdd(let key, let member):
-            _ = try await client.sadd(ValkeyKey(key), members: [member])
+            _ = try await Self.send(["SADD", key, member], on: client)
         case .setRemove(let key, let member):
-            _ = try await client.srem(ValkeyKey(key), members: [member])
+            _ = try await Self.send(["SREM", key, member], on: client)
         case .sortedSetAdd(let key, let member, let score):
-            _ = try await client.zadd(ValkeyKey(key), data: [.init(score: score, member: member)])
+            guard try await Self.send(["ZADD", key, "NX", Self.number(score), member], on: client).integer == 1 else {
+                throw KeyValueWriteError.memberExists(member)
+            }
+        case .sortedSetScore(let key, let member, let score, let expected):
+            try await replace(in: key, reading: ["ZSCORE", key, member], on: client) { $0.number == expected } with: { _ in
+                [["ZADD", key, "XX", Self.number(score), member]]
+            }
         case .sortedSetRemove(let key, let member):
-            _ = try await client.zrem(ValkeyKey(key), members: [member])
+            _ = try await Self.send(["ZREM", key, member], on: client)
         case .streamAdd(let key, let field, let value):
-            _ = try await client.xadd(ValkeyKey(key), idSelector: .autoId, data: [.init(field: field, value: value)])
+            _ = try await Self.send(["XADD", key, "*", field, value], on: client)
+        }
+    }
+
+    private static func number(_ value: Int) -> KeyValueBytes { KeyValueBytes(String(value)) }
+    private static func number(_ value: Double) -> KeyValueBytes { KeyValueBytes(String(value)) }
+
+    private func changeExpiry(_ command: [KeyValueBytes], on client: ValkeyClient) async throws {
+        guard try await Self.send(command, on: client).integer == 1 else { throw KeyValueWriteError.keyMissing }
+    }
+
+    /// When a field of a hash expires, in milliseconds since 1970. HSET would
+    /// take that from it (seen on Valkey 9.2.2). Nil without an expiry, and on
+    /// a server that knows none for fields and refuses the command.
+    private static func expiry(
+        ofField field: KeyValueBytes, in key: KeyValueBytes, on connection: ValkeyConnection
+    ) async -> KeyValueBytes? {
+        let command = RedisCommand(["HPEXPIRETIME", key, "FIELDS", "1", field])
+        guard let reply = try? await connection.execute(command) else { return nil }
+        guard let time = KeyValueReply(reply).items.first?.integer, time > 0 else { return nil }
+        return KeyValueBytes(String(time))
+    }
+
+    /// Runs `commands` as one transaction, and only while `reading` still
+    /// answers what `isExpected` accepts. WATCH makes the server drop the
+    /// transaction when the key changed after it was read
+    /// (https://redis.io/docs/latest/develop/using-commands/transactions/).
+    /// It watches the whole key, so another field of the hash or the expiry
+    /// can be what changed, and then it is read again.
+    private func replace(
+        in key: KeyValueBytes, reading: [KeyValueBytes], on client: ValkeyClient,
+        while isExpected: @Sendable (KeyValueReply) -> Bool,
+        with commands: @Sendable (ValkeyConnection) async throws -> [[KeyValueBytes]]
+    ) async throws {
+        do {
+            try await client.withConnection { connection in
+                var last: KeyValueBytes?
+                for _ in 0..<20 {
+                    _ = try await connection.execute(RedisCommand(["WATCH", key]))
+                    let changes: [any ValkeyCommand]
+                    do {
+                        let now = try await Self.reply(to: reading, on: connection)
+                        last = now.bytes
+                        guard isExpected(now) else { throw KeyValueWriteError.valueChanged(now: now.bytes) }
+                        changes = try await commands(connection).map { RedisCommand($0) }
+                    } catch {
+                        // The connection goes back to the pool.
+                        _ = try? await connection.execute(RedisCommand(["UNWATCH"]))
+                        throw error
+                    }
+                    if try await Self.run(changes, on: connection) { return }
+                }
+                throw KeyValueWriteError.valueChanged(now: last)
+            }
+        } catch {
+            throw readable(error)
+        }
+    }
+
+    /// A key that holds another type by now has changed.
+    private static func reply(to command: [KeyValueBytes], on connection: ValkeyConnection) async throws -> KeyValueReply {
+        do {
+            return KeyValueReply(try await connection.execute(RedisCommand(command)))
+        } catch where error.message?.hasPrefix("WRONGTYPE") == true {
+            return .null
+        }
+    }
+
+    /// False when a watched key changed and nothing was done.
+    private static func run(_ commands: [any ValkeyCommand], on connection: ValkeyConnection) async throws -> Bool {
+        do {
+            for result in try await connection.transaction(commands) { _ = try result.get() }
+            return true
+        } catch ValkeyTransactionError.transactionAborted {
+            return false
+        } catch ValkeyTransactionError.transactionErrors(let queued, let failure) {
+            // The refused command says more than EXEC, which only answers
+            // that an earlier one failed.
+            for case .failure(let refused) in queued { throw refused }
+            throw failure
         }
     }
 
     /// No command removes the element at an index, LREM takes a value, and
     /// equal elements are common. So the element is first set to a mark no
     /// other element has and the mark is then removed, in one transaction.
-    /// WATCH makes the server drop that transaction when the list changed
-    /// after the element was compared
-    /// (https://redis.io/docs/latest/develop/using-commands/transactions/).
-    private func removeListElement(at index: Int, holding value: String, from key: ValkeyKey) async throws {
-        let mark = "berrydb-removed-\(UUID().uuidString)"
-        try await client.withConnection { connection in
-            try await connection.watch(keys: [key])
-            do {
-                let element = try await connection.lindex(key, index: index)
-                guard element.map({ String(decoding: $0, as: UTF8.self) }) == value else {
-                    throw KeyValueWriteError.listChanged
-                }
-            } catch {
-                // The connection goes back to the pool.
-                try? await connection.unwatch()
-                throw error
+    private func removeListElement(
+        at index: KeyValueBytes, holding value: KeyValueBytes, from key: KeyValueBytes, on client: ValkeyClient
+    ) async throws {
+        let mark = KeyValueBytes("berrydb-removed-\(UUID().uuidString)")
+        do {
+            try await replace(in: key, reading: ["LINDEX", key, index], on: client) { $0.bytes == value } with: { _ in
+                [["LSET", key, index, mark], ["LREM", key, "1", mark]]
             }
-            do {
-                let (marked, removed) = try await connection.transaction(
-                    LSET(key, index: index, element: mark), LREM(key, count: 1, element: mark)
-                )
-                _ = try marked.get()
-                _ = try removed.get()
-            } catch ValkeyTransactionError.transactionAborted {
-                throw KeyValueWriteError.listChanged
-            } catch ValkeyTransactionError.transactionErrors(let queued, let failure) {
-                // The refused command says more than EXEC, which only answers
-                // that an earlier one failed.
-                for case .failure(let refused) in queued { throw refused }
-                throw failure
-            }
+        } catch KeyValueWriteError.valueChanged {
+            throw KeyValueWriteError.listChanged
         }
     }
 
@@ -335,14 +454,6 @@ public actor RedisConnection: KeyValueConnection {
         runTask.cancel()
     }
 
-    private static func keyType(_ key: String, on client: ValkeyClient) async throws -> KeyValueType {
-        let bulk = try await client.type(ValkeyKey(key))
-        return mapRedisTypeName(bulk.map { String(decoding: $0, as: UTF8.self) })
-    }
-
-    /// Shared by `keyType(_:on:)` (used by `get()`) and `scan()`'s
-    /// concurrent `TYPE` dispatch (plain child tasks, not actor-isolated) — pure
-    /// so both can call it without an actor hop.
     private static func mapRedisTypeName(_ name: String?) -> KeyValueType {
         switch name {
         case "string": return .string

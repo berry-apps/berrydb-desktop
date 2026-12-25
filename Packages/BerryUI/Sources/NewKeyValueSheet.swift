@@ -7,7 +7,6 @@ import SwiftUI
 /// without internal scrolling. The generated command is always shown
 /// before Create, same rule as `UserDesignerSheet`/`TableDesignerSheet`.
 struct NewKeyValueSheet: View {
-    let preview: (KeyValueChangeSet) -> String
     let onCreate: (KeyValueChangeSet) async -> String?
     let onClose: () -> Void
 
@@ -20,7 +19,7 @@ struct NewKeyValueSheet: View {
     private var change: KeyValueChangeSet? {
         let trimmedKey = key.trimmingCharacters(in: .whitespaces)
         guard !trimmedKey.isEmpty else { return nil }
-        return .create(key: trimmedKey, value: value, ttl: Self.seconds(ttlText))
+        return .create(key: KeyValueBytes(trimmedKey), value: KeyValueBytes(value), ttl: Self.seconds(ttlText))
     }
 
     /// Nil for a text that is no number of seconds. `TimeInterval(_:)` also
@@ -46,11 +45,7 @@ struct NewKeyValueSheet: View {
             TextField(L("TTL in seconds (optional)"), text: $ttlText)
                 .textFieldStyle(.roundedBorder)
 
-            if let change {
-                Text(preview(change))
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
+            if let change { KeyValueCommandText(change: change) }
 
             if let errorMessage {
                 Text(errorMessage).font(.caption).foregroundStyle(.red)
@@ -61,8 +56,8 @@ struct NewKeyValueSheet: View {
                 Spacer()
                 Button(L("Cancel")) { onClose() }
                     .keyboardShortcut(.cancelAction)
-                Button {
-                    Task { await submit() }
+                KeyValueWriteButton {
+                    await submit()
                 } label: {
                     if isCreating { ProgressView().controlSize(.small) } else { Text(L("Create")) }
                 }

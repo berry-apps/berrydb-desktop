@@ -2206,3 +2206,78 @@
 "The server did not answer the full list, so open transactions and waits for a row are not known: %@" = "The server did not answer the full list, so open transactions and waits for a row are not known: %@";
 "The last ones were free again when the list was read at %@." = "The last ones were free again when the list was read at %@.";
 "Sessions that wait for a lock appear here, below the one they wait for." = "Sessions that wait for a lock appear here, below the one they wait for.";
+
+/* Key browser of a key-value connection */
+"Keys" = "Keys";
+"Scan" = "Scan";
+"Scan failed" = "Scan failed";
+"Pattern (e.g. user:*)" = "Pattern (e.g. user:*)";
+"New Key…" = "New Key…";
+"No keys" = "No keys";
+"Matching keys appear here" = "Matching keys appear here";
+"Load More" = "Load More";
+"Select a key" = "Select a key";
+"Pick a key from the list to see its value" = "Pick a key from the list to see its value";
+"Field" = "Field";
+"Member" = "Member";
+"Score" = "Score";
+"Head" = "Head";
+"Tail" = "Tail";
+"Push" = "Push";
+"End of the list" = "End of the list";
+"%@ of %@ loaded" = "%@ of %@ loaded";
+"Read the value again" = "Read the value again";
+"The value could not be read" = "The value could not be read";
+"The key does not exist" = "The key does not exist";
+"The key has expired" = "The key has expired";
+"On the server now:" = "On the server now:";
+"Use the server's value" = "Use the server's value";
+"Keep what I typed" = "Keep what I typed";
+"What you typed is not saved." = "What you typed is not saved.";
+"Show as" = "Show as";
+"One Line" = "One Line";
+"Takes out the line breaks and the indentation. What stands in the editor is what is saved." = "Takes out the line breaks and the indentation. What stands in the editor is what is saved.";
+"Revert" = "Revert";
+"Load All" = "Load All";
+"The first part of %@." = "The first part of %@.";
+"The first part of %@. A value this long cannot be opened here." = "The first part of %@. A value this long cannot be opened here.";
+"%@, not text, so it cannot be edited here." = "%@, not text, so it cannot be edited here.";
+"The value is not text, so it cannot be edited here." = "The value is not text, so it cannot be edited here.";
+"It is not on the server any more." = "It is not on the server any more.";
+
+/* The time a key has left */
+"Expires in %@" = "Expires in %@";
+"No expiry" = "No expiry";
+"Change when the key expires" = "Change when the key expires";
+"Expires" = "Expires";
+"After" = "After";
+"At" = "At";
+"Never" = "Never";
+"Seconds" = "Seconds";
+"Set" = "Set";
+"The key stays until it is deleted." = "The key stays until it is deleted.";
+"Enter a time to come. At a time that is over, the server deletes the key." = "Enter a time to come. At a time that is over, the server deletes the key.";
+
+/* Why a write to a key was not made */
+"“%@” is already there, so nothing was changed. Edit it in the list, or load more to find it." = "“%@” is already there, so nothing was changed. Edit it in the list, or load more to find it.";
+"The key is gone: it expired or was deleted. Nothing was changed." = "The key is gone: it expired or was deleted. Nothing was changed.";
+"The value was changed on the server after it was read, so nothing was written." = "The value was changed on the server after it was read, so nothing was written.";
+"The value was removed on the server after it was read, so nothing was written." = "The value was removed on the server after it was read, so nothing was written.";
+"The server did not answer in time." = "The server did not answer in time.";
+
+/* What is wrong in a JSON document */
+"Line %lld, column %lld: %@" = "Line %lld, column %lld: %@";
+"a value is missing here" = "a value is missing here";
+"a comma or a closing bracket is missing here" = "a comma or a closing bracket is missing here";
+"a colon is missing after the key" = "a colon is missing after the key";
+"a key in double quotes is expected here" = "a key in double quotes is expected here";
+"this comma has nothing after it" = "this comma has nothing after it";
+"text needs double quotes; only true, false and null stand without them" = "text needs double quotes; only true, false and null stand without them";
+"this is not a valid number" = "this is not a valid number";
+"this backslash sequence is not valid" = "this backslash sequence is not valid";
+"a tab or another control character in a text has to be written as an escape, such as \\t" = "a tab or another control character in a text has to be written as an escape, such as \\t";
+"the text that starts here has no closing quote" = "the text that starts here has no closing quote";
+"a closing ] is missing" = "a closing ] is missing";
+"a closing } is missing" = "a closing } is missing";
+"the document has ended before this" = "the document has ended before this";
+"seconds" = "seconds";

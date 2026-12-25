@@ -319,32 +319,60 @@ enum KeyValueWriteGate {
         try await session.connection.write(change)
     }
 
-    /// Approves `change`, then writes it. Nil on success; otherwise the
-    /// error, which for a declined confirmation is `WriteNotApprovedError`'s
-    /// description.
+    /// Approves `change`, then writes it.
     ///
     /// `isStillShown` says whether the database that `change` was made for is
     /// still the chosen one once the approval is there.
+    static func run(
+        _ change: KeyValueChangeSet, on session: KeyValueSession, presenter: (any WritePrompter)?,
+        isStillShown: @MainActor () -> Bool = { true }
+    ) async throws {
+        guard let authorization = await authorize([change], on: session, presenter: presenter) else {
+            throw WriteNotApprovedError()
+        }
+        defer { authorization.finish() }
+        guard await isStillShown() else { throw DatabaseChangedError() }
+        try await write(change, on: session, authorization: authorization)
+    }
+
+    /// `run` with nil on success; otherwise the error, which for a declined
+    /// confirmation is `WriteNotApprovedError`'s description.
     static func apply(
         _ change: KeyValueChangeSet, on session: KeyValueSession, presenter: (any WritePrompter)?,
         isStillShown: @MainActor () -> Bool = { true }
     ) async -> String? {
-        guard let authorization = await authorize([change], on: session, presenter: presenter) else {
-            return WriteNotApprovedError().localizedDescription
-        }
-        defer { authorization.finish() }
-        guard await isStillShown() else {
-            return L("Another database was chosen meanwhile, so nothing was changed.")
-        }
         do {
-            try await write(change, on: session, authorization: authorization)
+            try await run(change, on: session, presenter: presenter, isStillShown: isStillShown)
             return nil
-        } catch KeyValueWriteError.keyExists(let key) {
-            return L("A key named “\(key)” already exists. Choose another name.")
-        } catch KeyValueWriteError.listChanged {
-            return L("The list had changed, so nothing was removed. This is how it is now.")
         } catch {
-            return error.localizedDescription
+            return message(for: error)
         }
+    }
+
+    static func message(for error: any Error) -> String {
+        switch error {
+        case KeyValueWriteError.keyExists(let key):
+            L("A key named “\(key.display)” already exists. Choose another name.")
+        case KeyValueWriteError.memberExists(let name):
+            L("“\(name.display)” is already there, so nothing was changed. Edit it in the list, or load more to find it.")
+        case KeyValueWriteError.keyMissing:
+            L("The key is gone: it expired or was deleted. Nothing was changed.")
+        case KeyValueWriteError.listChanged:
+            L("The list had changed, so nothing was removed. This is how it is now.")
+        case KeyValueWriteError.valueChanged(now: nil):
+            L("The value was removed on the server after it was read, so nothing was written.")
+        case KeyValueWriteError.valueChanged:
+            L("The value was changed on the server after it was read, so nothing was written.")
+        case KeyValueConnectionError.lost:
+            L("Connection lost")
+        case KeyValueConnectionError.noAnswer:
+            L("The server did not answer in time.")
+        default:
+            error.localizedDescription
+        }
+    }
+
+    struct DatabaseChangedError: LocalizedError {
+        var errorDescription: String? { L("Another database was chosen meanwhile, so nothing was changed.") }
     }
 }

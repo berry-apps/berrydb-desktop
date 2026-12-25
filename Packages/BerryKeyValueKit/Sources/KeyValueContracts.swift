@@ -32,13 +32,22 @@ public protocol KeyValueConnection: Actor {
     /// the server. `cursor: nil` starts a new scan; a `nil` `nextCursor` in
     /// the result means the scan is complete.
     func scan(pattern: String, cursor: String?) async throws -> KeyValueScanPage
-    func get(_ key: String) async throws -> KeyValueValue
+    /// The part of the value that `next` of an earlier part asks for; nil
+    /// asks for the first.
+    func page(_ key: KeyValueBytes, after next: String?) async throws -> KeyValuePage
     /// `nil` means no TTL is set (the key doesn't expire).
-    func ttl(_ key: String) async throws -> TimeInterval?
+    func ttl(_ key: KeyValueBytes) async throws -> TimeInterval?
     /// Nothing is confirmed here: the caller holds an approval of the write
     /// gate that covers `change`, as for `DataSourceConnection.write`.
     func write(_ change: KeyValueChangeSet) async throws
     nonisolated func cancelCurrentQuery()
     func ping() async -> Bool
     func close() async
+}
+
+extension KeyValueConnection {
+    /// The first part of the value.
+    public func get(_ key: KeyValueBytes) async throws -> KeyValueValue {
+        try await page(key, after: nil).value
+    }
 }

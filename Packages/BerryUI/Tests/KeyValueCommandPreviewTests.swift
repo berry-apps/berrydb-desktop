@@ -1,4 +1,5 @@
 import BerryKeyValueKit
+import Foundation
 import Testing
 
 @testable import BerryUI
@@ -22,7 +23,7 @@ struct KeyValueCommandPreviewTests {
     }
 
     @Test func hashFieldSet() {
-        #expect(KeyValueCommandPreview.render(.hashFieldSet(key: "h", field: "f", value: "v")) == "HSET h f v")
+        #expect(KeyValueCommandPreview.render(.hashFieldSet(key: "h", field: "f", value: "v")) == "HSETNX h f v")
     }
 
     @Test func hashFieldDelete() {
@@ -56,7 +57,7 @@ struct KeyValueCommandPreviewTests {
     }
 
     @Test func sortedSetAdd() {
-        #expect(KeyValueCommandPreview.render(.sortedSetAdd(key: "z", member: "m", score: 1.5)) == "ZADD z 1.5 m")
+        #expect(KeyValueCommandPreview.render(.sortedSetAdd(key: "z", member: "m", score: 1.5)) == "ZADD z NX 1.5 m")
     }
 
     @Test func sortedSetRemove() {
@@ -65,5 +66,27 @@ struct KeyValueCommandPreviewTests {
 
     @Test func streamAdd() {
         #expect(KeyValueCommandPreview.render(.streamAdd(key: "st", field: "f", value: "v")) == "XADD st * f v")
+    }
+
+    @Test(arguments: [
+        (KeyValueChangeSet.stringReplace(key: "k", value: "a b", expected: "a"), #"SET k "a b" XX KEEPTTL"#),
+        (.hashFieldReplace(key: "h", field: "f", value: "", expected: "a"), #"HSET h f """#),
+        (.sortedSetScore(key: "z", member: "m", score: 2, expected: 1), "ZADD z XX 2.0 m"),
+        (.expireAt(key: "k", date: Date(timeIntervalSince1970: 1_800_000_000)), "EXPIREAT k 1800000000"),
+        (.persist(key: "k"), "PERSIST k"),
+    ])
+    func aChangeOfWhatIsThere(_ change: KeyValueChangeSet, _ command: String) {
+        #expect(KeyValueCommandPreview.render(change) == command)
+    }
+
+    @Test func aNameWithSpacesAndBytesThatAreNoTextIsQuoted() {
+        let key = KeyValueBytes(Data([0x6B, 0x20, 0xFF, 0x22]))
+        #expect(KeyValueCommandPreview.render(.delete(key: key)) == #"DEL "k \xff\"""#)
+    }
+
+    @Test func aLongValueIsCut() {
+        let command = KeyValueCommandPreview.render(.setAdd(key: "s", member: KeyValueBytes(String(repeating: "é", count: 5000))))
+        #expect(command.hasSuffix("é… (10000 bytes)"))
+        #expect(command.utf8.count < 1100)
     }
 }
