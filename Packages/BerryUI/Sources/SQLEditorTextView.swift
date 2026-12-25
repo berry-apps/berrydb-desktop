@@ -244,12 +244,18 @@ struct SQLEditorTextView: NSViewRepresentable {
 
         func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
             guard let show = parent.onShowTables else { return menu }
+            // The click that opened the menu is where the statement is, unless
+            // it was made on what a person had selected.
+            let selected = view.selectedRange()
+            let isChosen = selected == (view as? RunnableTextView)?.chosenSelection
+            let source = isChosen ? selected : NSRange(location: charIndex, length: 0)
+            let pasting = [#selector(NSText.paste(_:)), #selector(NSTextView.pasteAsPlainText(_:))]
+            let place = (menu.items.lastIndex { $0.action.map(pasting.contains) == true } ?? menu.items.count - 1) + 1
+            menu.insertItem(.separator(), at: place)
             menu.insertItem(ActionMenuItem(L("Show Tables as Diagram"), key: "", isEnabled: true) { [weak view] in
-                // The click that opened the menu is where the statement is.
-                if let view, view.selectedRange().length == 0 { view.setSelectedRange(NSRange(location: charIndex, length: 0)) }
+                view?.setSelectedRange(source)
                 show()
-            }, at: 0)
-            menu.insertItem(.separator(), at: 1)
+            }, at: place + 1)
             return menu
         }
 
@@ -617,7 +623,22 @@ final class RunnableTextView: NSTextView {
         super.viewWillMove(toWindow: newWindow)
     }
 
+    /// What a person had selected before a right click. AppKit selects the
+    /// word under the click before it asks the delegate for the menu, and it
+    /// stays selected when the menu closes.
+    private(set) var chosenSelection: NSRange?
+    private var wordOfMenu: NSRange?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let before = selectedRange()
+        chosenSelection = before.length > 0 && before != wordOfMenu ? before : nil
+        let menu = super.menu(for: event)
+        if selectedRange() != before { wordOfMenu = selectedRange() }
+        return menu
+    }
+
     override func mouseDown(with event: NSEvent) {
+        wordOfMenu = nil
         // Clicking back into the text dismisses the suggestions.
         completionPopup?.hide()
         super.mouseDown(with: event)
