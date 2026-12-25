@@ -39,6 +39,7 @@ private func drawn(_ tree: BlockingTree) -> [String] {
         case .prepared(let name): "prepared \(name ?? "")"
         case .other(let name): "other \(name ?? "")"
         case .deadlock: "deadlock"
+        case .concealed(let id): "concealed \(id.text)"
         case .hidden: "hidden"
         case .unreported: "unreported"
         }
@@ -120,6 +121,20 @@ struct BlockingTreeTests {
             #expect(Set(drawn(BlockingTree(sessions: sessions, waits: waits))) == ["5 (1)", "  1", "unreported (1)", "  2"])
         }
         #expect(BlockingTree(sessions: [], waits: LockWaits()) == BlockingTree())
+    }
+
+    /// The waits can name a session by its number that the list leaves out.
+    /// It did not end: the login may not see it.
+    @Test func aNamedSessionTheListLeavesOutIsConcealed() {
+        let sessions = [waiting(2), waiting(3)]
+        let waits = LockWaits([wait(2, for: 1), wait(3, for: 2), wait(3, for: 7)])
+        let access = ActivityAccess(missingViewPrivilege: "PROCESS", leavesOutSessions: true)
+        #expect(drawn(BlockingTree(sessions: sessions, waits: waits, access: access)) == [
+            "concealed 1 (2)", "  2 (1)", "    3", "concealed 7 (1)", "  3",
+        ])
+        // PostgreSQL lists every session, so one that is missing is gone.
+        let whole = ActivityAccess(missingViewPrivilege: "pg_read_all_stats")
+        #expect(drawn(BlockingTree(sessions: sessions, waits: waits, access: whole)).first == "1 (2)")
     }
 
     /// The list and who waits for whom are two reads. A session that got

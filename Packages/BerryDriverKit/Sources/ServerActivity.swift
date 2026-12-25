@@ -243,11 +243,17 @@ public struct ActivityAccess: Sendable, Equatable {
     /// and the list on show is the short one, which has no transactions and
     /// no waits for a row.
     public var listFailure: String?
+    /// True when, for want of the privilege, sessions of others are not in
+    /// the list at all. PostgreSQL lists them without what they do.
+    public var leavesOutSessions: Bool
 
-    public init(login: String? = nil, missingViewPrivilege: String? = nil, listFailure: String? = nil) {
+    public init(
+        login: String? = nil, missingViewPrivilege: String? = nil, listFailure: String? = nil, leavesOutSessions: Bool = false
+    ) {
         self.login = login
         self.missingViewPrivilege = missingViewPrivilege
         self.listFailure = listFailure
+        self.leavesOutSessions = leavesOutSessions
     }
 
     /// True when the server left out sessions, or what they do.
@@ -392,6 +398,7 @@ public struct DialectActivityProvider: ActivityProvider {
             result = rows
             if let code, limited.refusals.contains(code) {
                 access.missingViewPrivilege = limited.privilege
+                access.leavesOutSessions = true
             } else {
                 access.listFailure = message
             }

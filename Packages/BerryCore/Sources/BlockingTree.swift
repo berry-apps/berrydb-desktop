@@ -9,6 +9,9 @@ import Foundation
 public struct BlockingTree: Sendable, Equatable {
     public enum Subject: Hashable, Sendable {
         case session(ServerSessionID)
+        /// A session the server names in a wait and leaves out of the list,
+        /// since the login may not see it.
+        case concealed(ServerSessionID)
         case prepared(String?)
         case other(String?)
         /// Sessions that wait for each other. Its rows are those sessions.
@@ -18,6 +21,13 @@ public struct BlockingTree: Sendable, Equatable {
         case hidden
         /// The same where the server does not say who it is.
         case unreported
+
+        public var sessionID: ServerSessionID? {
+            switch self {
+            case .session(let id), .concealed(let id): id
+            case .prepared, .other, .deadlock, .hidden, .unreported: nil
+            }
+        }
     }
 
     public struct Row: Sendable, Equatable {
@@ -71,6 +81,15 @@ public struct BlockingTree: Sendable, Equatable {
         guard blockedCount > 0 else { return }
         graph.gatherDeadlocks()
         rows = graph.rows()
+        guard access.leavesOutSessions else { return }
+        let listed = Set(sessions.map(\.id))
+        rows = rows.map { row in
+            guard case .session(let id) = row.subject, !listed.contains(id) else { return row }
+            return Row(
+                subject: .concealed(id), parent: row.parent, waits: row.waits, behind: row.behind, longestWait: row.longestWait,
+                isRepeated: row.isRepeated
+            )
+        }
     }
 }
 
@@ -85,10 +104,7 @@ private extension BlockingTree.Subject {
 }
 
 private extension BlockingTree.Subject {
-    var number: Int64 {
-        if case .session(let id) = self { return Int64(id.text) ?? .max }
-        return .max
-    }
+    var number: Int64 { sessionID.flatMap { Int64($0.text) } ?? .max }
 }
 
 private struct Graph {

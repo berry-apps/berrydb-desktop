@@ -2453,7 +2453,9 @@
 "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause." = "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause.";
 "No session is blocked" = "No session is blocked";
 "No other session is listed" = "No other session is listed";
-"None of the listed sessions is blocked" = "None of the listed sessions is blocked";
+"Blocked sessions may be hidden" = "Blocked sessions may be hidden";
+"Without %@ the server hides sessions that wait for a lock, and who blocks them." = "Without %@ the server hides sessions that wait for a lock, and who blocks them.";
+"Your login may not see who this session belongs to or what it does." = "Your login may not see who this session belongs to or what it does.";
 "None of the listed sessions needs attention" = "None of the listed sessions needs attention";
 "The server leaves out sessions or what they do, so this is not the whole picture." = "The server leaves out sessions or what they do, so this is not the whole picture.";
 "The server named no blocker" = "The server named no blocker";

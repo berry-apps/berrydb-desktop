@@ -114,7 +114,8 @@ enum ProcessListText {
     /// not just empty all at once.
     static func nobodyBlocked(access: ActivityAccess, waiting: Int, cleared: Date?) -> Note {
         if access.isLimited {
-            return Note(title: L("None of the listed sessions is blocked"), symbol: "eye.slash", description: cutShort)
+            let description = access.missingViewPrivilege.map { L("Without \($0) the server hides sessions that wait for a lock, and who blocks them.") }
+            return Note(title: L("Blocked sessions may be hidden"), symbol: "eye.slash", description: description ?? cutShort)
         }
         if waiting > 0 {
             let description = waiting == 1
@@ -159,7 +160,7 @@ enum ProcessListText {
         for row in tree.rows {
             switch row.subject {
             case .session(let id) where isListed(id): continue
-            case .hidden: continue
+            case .hidden, .concealed: continue
             case .unreported where waits?.isRead != true || waits?.omitsTableLocks == true: continue
             default: break
             }
@@ -207,7 +208,7 @@ enum ProcessListText {
         case .prepared: L("Prepared transaction")
         case .other: L("Not a session")
         case .deadlock: L("Deadlock")
-        case .hidden: L("Hidden by your privileges")
+        case .hidden, .concealed: L("Hidden by your privileges")
         case .unreported: L("Not reported")
         }
     }
@@ -218,7 +219,7 @@ enum ProcessListText {
         case .prepared: "tray.full"
         case .other: "gearshape"
         case .deadlock: "arrow.triangle.2.circlepath"
-        case .hidden: "eye.slash"
+        case .hidden, .concealed: "eye.slash"
         }
     }
 
@@ -231,6 +232,7 @@ enum ProcessListText {
         case .other(let name): name ?? ""
         case .deadlock: L("These sessions wait for each other. The server usually ends the statement of one of them.")
         case .hidden: L("Your login may not see who blocks these sessions.")
+        case .concealed: L("Your login may not see who this session belongs to or what it does.")
         case .unreported: L("The server does not say who blocks these sessions.")
         }
     }
@@ -240,7 +242,13 @@ enum ProcessListText {
         var parts = [L("Level \(level)")]
         if !row.waits.isEmpty { parts.append(L("waits for \(waits(row))")) }
         if row.behind > 0 { parts.append(L("blocks \(behind(row))")) }
-        parts.append(entry.map { spoken($0, progress: nil) } ?? "\(name(of: row.subject)), \(explanation(of: row.subject))")
+        if let entry {
+            parts.append(spoken(entry, progress: nil))
+        } else {
+            parts.append(name(of: row.subject))
+            if let id = row.subject.sessionID { parts.append(L("Session \(id.text)")) }
+            parts.append(explanation(of: row.subject))
+        }
         return parts.joined(separator: ", ")
     }
 

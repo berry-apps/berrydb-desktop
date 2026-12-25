@@ -327,9 +327,7 @@ struct SessionOutlineView: NSViewRepresentable {
             switch column {
             case .state: return ProcessListText.name(of: row.subject)
             case .statement: return ProcessListText.explanation(of: row.subject)
-            case .session:
-                if case .session(let id) = row.subject { return id.text }
-                return ""
+            case .session: return row.subject.sessionID?.text ?? ""
             default: return ""
             }
         }
