@@ -227,9 +227,8 @@ struct AIPanelView: View {
 
     // MARK: - Chat
 
-    /// True while a card is showing above the composer that takes Return —
-    /// see the Send button's own `.keyboardShortcut` below for why this
-    /// matters.
+    /// True while a card is showing above the composer. See the Send button's
+    /// own `.keyboardShortcut` below for why this matters.
     private var hasCompetingReturnShortcutCard: Bool {
         controller.pendingApproval != nil
             || controller.pendingMCPApproval != nil
@@ -715,18 +714,18 @@ struct AIPanelView: View {
             }
             HStack {
                 Spacer()
-                Button(L("Deny")) { controller.resolveApproval(false) }
+                CardButton(L("Deny")) { controller.resolveApproval(false) }
                     .keyboardShortcut(.cancelAction)
                 // Offered only on a statement proven read-only (e.g. a batch
                 // of SELECTs prompting one by one); writes, DDL and
                 // multi-statement text never get this shortcut.
                 if approval.offersRunAllSafe {
-                    Button(L("Run All Safe")) {
+                    CardButton(L("Run All Safe")) {
                         controller.resolveApproval(true, trustRemainingSafeThisTurn: true)
                     }
                     .help(L(String.LocalizationValue(Self.runAllSafeHelp)))
                 }
-                Button(approval.planOnly ? L("Explain") : approval.isDangerous ? L("Run anyway") : L("Run"), action: approve)
+                CardButton(approval.planOnly ? L("Explain") : approval.isDangerous ? L("Run anyway") : L("Run"), action: approve)
                     .buttonStyle(.borderedProminent)
                     .tint(approval.isDangerous ? .red : .accentColor)
                     .disabled(!isApprovable)
@@ -757,10 +756,10 @@ struct AIPanelView: View {
             .frame(maxHeight: 120)
             HStack {
                 Spacer()
-                Button(L("Deny")) { controller.resolveMCPApproval(false) }
+                CardButton(L("Deny")) { controller.resolveMCPApproval(false) }
                     .keyboardShortcut(.cancelAction)
-                Button(L("Trust server")) { controller.resolveMCPApproval(true, trustServer: true) }
-                Button(L("Run")) { controller.resolveMCPApproval(true) }
+                CardButton(L("Trust server")) { controller.resolveMCPApproval(true, trustServer: true) }
+                CardButton(L("Run")) { controller.resolveMCPApproval(true) }
                     .buttonStyle(.borderedProminent)
             }
         }
@@ -804,7 +803,6 @@ struct AIPanelView: View {
                 Button(L("Refine with AI")) {
                     controller.resolveReportDraft(confirmed: true, attachContext: draft.attachContext)
                 }
-                .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
             }
         }
@@ -849,7 +847,6 @@ struct AIPanelView: View {
                 Button(L("Confirm Report")) {
                     controller.resolveReport(confirmed: true, attachContext: report.attachContext)
                 }
-                .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .disabled(controller.isInteractionResolving || !canConfirmReport(report))
             }
@@ -962,7 +959,6 @@ struct AIPanelView: View {
                 Button(isSubmitting ? L("Sending…") : L("Send Report")) {
                     controller.submitConfirmedReport()
                 }
-                .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .disabled(!isReady || isSubmitting)
             }
@@ -1012,7 +1008,14 @@ struct AIPanelView: View {
     }
 
     private func clarificationCard(_ clarification: AISession.PendingClarification) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let isBlank = { clarificationAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let answer = {
+            guard !isBlank() else { return }
+            let text = clarificationAnswer
+            clarificationAnswer = ""
+            controller.resolveClarification(.answer(text))
+        }
+        return VStack(alignment: .leading, spacing: 8) {
             Label(L("Clarification needed"), systemImage: "questionmark.bubble")
                 .font(.subheadline.weight(.semibold))
             Text(clarification.question)
@@ -1044,11 +1047,7 @@ struct AIPanelView: View {
             if clarification.allowFreeText {
                 TextField(L("Your answer"), text: $clarificationAnswer)
                     .textFieldStyle(.roundedBorder)
-                    .onSubmit {
-                        let answer = clarificationAnswer
-                        clarificationAnswer = ""
-                        controller.resolveClarification(.answer(answer))
-                    }
+                    .onSubmit(answer)
                     .disabled(controller.isInteractionResolving)
             }
             HStack {
@@ -1067,20 +1066,9 @@ struct AIPanelView: View {
                 .disabled(controller.isInteractionResolving)
                 Spacer()
                 if clarification.allowFreeText {
-                    Button(L("Answer")) {
-                        let answer = clarificationAnswer
-                        clarificationAnswer = ""
-                        controller.resolveClarification(.answer(answer))
-                    }
-                    .disabled(clarificationAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(
-                        controller.isInteractionResolving
-                            || clarificationAnswer
-                                .trimmingCharacters(in: .whitespacesAndNewlines)
-                                .isEmpty
-                    )
+                    Button(L("Answer"), action: answer)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(controller.isInteractionResolving || isBlank())
                 }
             }
         }
@@ -1274,15 +1262,11 @@ struct AIPanelView: View {
                 // acceptHighlightedMention() first when either is showing,
                 // before this would ever reach the network.
                 //
-                // Only bound while no interaction card is showing. The report
-                // and clarification cards bind their primary action to
-                // `.keyboardShortcut(.defaultAction)` (the same physical
-                // Return key), and SwiftUI doesn't define which of two live
-                // shortcuts for the same key wins. An approval card takes
-                // Return while it has the keyboard, which a shortcut would
-                // take first. The TextField's .onSubmit above still covers
-                // Return in that state; only the extra shortcut fallback is
-                // withheld.
+                // Only bound while no card is showing. An approval card and the
+                // fields of the other cards take Return while they have the
+                // keyboard, and it must not send the draft as well. The
+                // TextField's .onSubmit above still covers Return in that
+                // state; only the extra shortcut fallback is withheld.
                 .keyboardShortcut(hasCompetingReturnShortcutCard ? nil : KeyboardShortcut(.return, modifiers: []))
                 .disabled(controller.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -2782,7 +2766,7 @@ struct ScrollViewTracker: NSViewRepresentable {
 
 /// Lets Return approve what a card asks for, only while the card itself has
 /// the keyboard. A default button would take the key from the whole window,
-/// so that a line break in the editor could approve a write.
+/// so that Return on Deny could approve a write.
 private struct ReturnInCard: ViewModifier {
     var isEnabled = true
     let action: () -> Void
@@ -2797,10 +2781,36 @@ private struct ReturnInCard: ViewModifier {
                     RoundedRectangle(cornerRadius: BerryTheme.Radius.bento).strokeBorder(BerryTheme.accent, lineWidth: 2)
                 }
             }
-            .focusable(interactions: .edit)
-            .focused($isFocused)
+            // Behind the content and not around it: around it, the key would
+            // come here first from every button and field of the card.
+            .background {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .focusable(interactions: .edit)
+                    .focused($isFocused)
+                    .onKeyPress(.return, phases: .down) { _ in
+                        guard isEnabled else { return .ignored }
+                        action()
+                        return .handled
+                    }
+            }
+    }
+}
+
+/// A button of an approval card. Return does what the button with the
+/// keyboard says, where macOS itself only takes Space.
+private struct CardButton: View {
+    let title: String
+    let action: () -> Void
+
+    init(_ title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    var body: some View {
+        Button(title, action: action)
             .onKeyPress(.return, phases: .down) { _ in
-                guard isEnabled else { return .ignored }
                 action()
                 return .handled
             }
