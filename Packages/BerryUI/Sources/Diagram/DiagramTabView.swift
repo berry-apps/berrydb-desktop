@@ -129,11 +129,19 @@ struct DiagramTabView: View {
 
     private var canReload: Bool { state.reading != nil && !isConnectionLost }
 
+    /// Without the labels where a narrow pane has no room for them.
     private var headerBar: some View {
+        ViewThatFits(in: .horizontal) {
+            if showButtonLabels { headerButtons(showsLabels: true) }
+            headerButtons(showsLabels: false)
+        }
+    }
+
+    private func headerButtons(showsLabels: Bool) -> some View {
         HStack(spacing: 4) {
             ReloadButton { state.load() }
-            .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
-            .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
+            .buttonStyle(IconButtonStyle(showsLabel: showsLabels))
+            .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabels))
             .disabled(!canReload)
             Menu {
                 ForEach(state.copyFormats, id: \.self) { format in
@@ -143,18 +151,18 @@ struct DiagramTabView: View {
                 Label(L("Copy"), systemImage: "doc.on.doc")
             }
             .menuStyle(.button)
-            .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
-            .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
+            .buttonStyle(IconButtonStyle(showsLabel: showsLabels))
+            .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabels))
             .fixedSize()
             .disabled(!state.canCopy)
             .help(Text(L("Copy as Picture")) + Text(verbatim: "  ⌘C"))
-            DiagramExportButton(showsLabel: showButtonLabels, onExport: { state.export() }, promise: { state.promise() })
+            DiagramExportButton(showsLabel: showsLabels, onExport: { state.export() }, promise: { state.promise() })
                 .disabled(!state.canExport)
-            DiagramPrintButton(showsLabel: showButtonLabels) { state.print() }
+            DiagramPrintButton(showsLabel: showsLabels) { state.print() }
                 .disabled(!state.canExport)
             Button { showsOutline ? state.finder.close() : state.finder.open() } label: { Label(L("Find"), systemImage: "list.bullet.indent") }
-                .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels, isActive: showsOutline))
-                .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
+                .buttonStyle(IconButtonStyle(showsLabel: showsLabels, isActive: showsOutline))
+                .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabels))
                 .disabled(state.reading == nil || state.hasGroups)
                 .help(Text(L("Find Tables and Columns")) + Text(verbatim: "  ⌘F"))
             Spacer()

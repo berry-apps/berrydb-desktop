@@ -372,7 +372,7 @@ extension DiagramText {
         guard !names.isEmpty else { return localized("The statement names no table.", bundle) }
         let list = names.joined(separator: ", ")
         return isOnly
-            ? localized("No diagram was opened. These names in the statement are no tables of this database: \(list).", bundle)
-            : localized("Not on the diagram, because they are no tables of this database: \(list).", bundle)
+            ? localized("No diagram was opened. These names in the statement are not tables of this database: \(list).", bundle)
+            : localized("Not on the diagram, because they are not tables of this database: \(list).", bundle)
     }
 }
