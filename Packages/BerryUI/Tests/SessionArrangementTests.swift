@@ -123,9 +123,11 @@ struct SessionArrangementTests {
     /// Typing in the search and clicking a column must not stall the app.
     /// The bound is far above what it takes, for a machine under load.
     @Test func fiveThousandSessionsAreArrangedQuickly() {
-        let entries = (0..<5000).map { number in
-            session(Int64(number), number % 3 == 0 ? .idle : .active, app: "app \(number % 40)",
-                    query: "UPDATE t SET v = \(number) WHERE id = \(number)", running: Double(number % 997))
+        // In steps with their types: Swift 6.1 gives up on it as one expression.
+        let entries = (0..<5000).map { (number: Int) -> SessionEntry in
+            let state: SessionActivityState = number % 3 == 0 ? .idle : .active
+            let query = "UPDATE t SET v = \(number) WHERE id = \(number)"
+            return session(Int64(number), state, app: "app \(number % 40)", query: query, running: Double(number % 997))
         }
         let clock = ContinuousClock()
         for column in [SessionColumn.statement, .running] {
