@@ -1239,18 +1239,18 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
             let values = count > 0 ? "(\(Array(repeating: "NULL", count: Int(count)).joined(separator: ", ")))" : ""
             try await streamRows(noted("EXPLAIN (VERBOSE, FORMAT JSON) EXECUTE \(name)\(values)"), into: continuation)
         } catch {
-            await deallocate(name)
+            try? await deallocate(name)
             throw error
         }
-        await deallocate(name)
+        try await deallocate(name)
     }
 
     /// Removes the prepared statement `name`, made after a savepoint of the
     /// same name. Within the transaction, as a pooler can give the next one
     /// another backend. A cancel meant for the statement can hit this in its
     /// place, once. The connection is closed when the statement cannot be
-    /// removed.
-    private func deallocate(_ name: String) async {
+    /// removed, and the error tells its pool not to hand it out again.
+    private func deallocate(_ name: String) async throws {
         for _ in 0..<2 {
             do {
                 // The server takes nothing else in a transaction that failed.
@@ -1263,6 +1263,7 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
             } catch {}
         }
         await close()
+        throw DriverError.connectionLost("PostgreSQL connection closed")
     }
 
     func holdAfterReadOnlyPreamble(_ hold: @escaping @Sendable () async -> Void) {
