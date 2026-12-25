@@ -202,6 +202,7 @@ struct MermaidViewTests {
         buttons().first?.onClick()
         // No second dialog, and nothing to drag, while the first is open.
         try await waitUntil { answer != nil && buttons().isEmpty }
+        #expect(buttons().isEmpty)
         answer?.resume(returning: file)
         try await waitUntil { !buttons().isEmpty }
         #expect(FileManager.default.fileExists(atPath: file.path))
