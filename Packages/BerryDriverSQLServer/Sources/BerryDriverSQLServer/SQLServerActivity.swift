@@ -84,6 +84,9 @@ extension SQLServerDialect {
                 privilege: "VIEW SERVER STATE", refusals: [297, 300]
             ),
             lockWaits: [.init([Self.lockWaits], privilege: "VIEW SERVER STATE", refusals: [297, 300])],
+            // The list joins several management views and reads the text of
+            // each session's statement, which costs more than on the others.
+            refreshFloor: .seconds(10),
             grant: { "GRANT \($0) TO \(SQLServerDialect().quoteIdentifier($1));" }
         )
     }

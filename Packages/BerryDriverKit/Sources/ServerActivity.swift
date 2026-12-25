@@ -150,12 +150,12 @@ public struct SessionSnapshot: Sendable, Equatable, Identifiable {
     public let state: SessionActivityState
     public let rawState: String
     /// The statement the session runs, or ran last when it is idle.
-    public let query: String
-    public let statementAge: Duration?
-    public let transactionAge: Duration?
+    public internal(set) var query: String
+    public internal(set) var statementAge: Duration?
+    public internal(set) var transactionAge: Duration?
     /// When the statement began, by the server's clock. Compared between
     /// two snapshots of one server and never with this machine's clock.
-    public let statementStartedAt: Date?
+    public internal(set) var statementStartedAt: Date?
     /// What the session waits for, in the server's words, such as
     /// "Lock: transactionid".
     public let wait: String?
@@ -229,6 +229,47 @@ public struct SessionSnapshot: Sendable, Equatable, Identifiable {
         default: return false
         }
     }
+
+    /// The session as it is `time` later when it goes on doing the same.
+    public func aged(by time: Duration) -> SessionSnapshot {
+        var later = self
+        later.statementAge = statementAge.map { $0 + time }
+        later.transactionAge = transactionAge.map { $0 + time }
+        return later
+    }
+
+    /// True when `other`, read `time` later, says nothing but that this
+    /// much time went by, as far as the servers' clocks and whole seconds
+    /// tell.
+    public func hasOnlyAged(by time: Duration, until other: SessionSnapshot) -> Bool {
+        func isNear(_ first: Double?, _ second: Double?) -> Bool {
+            guard let first, let second else { return first == nil && second == nil }
+            return abs(first - second) <= Self.statementStartTolerance
+        }
+        var later = aged(by: time)
+        guard isNear(later.statementAge?.seconds, other.statementAge?.seconds),
+              isNear(later.transactionAge?.seconds, other.transactionAge?.seconds),
+              isNear(later.statementStartedAt?.timeIntervalSince1970, other.statementStartedAt?.timeIntervalSince1970)
+        else { return false }
+        later.statementAge = other.statementAge
+        later.transactionAge = other.transactionAge
+        later.statementStartedAt = other.statementStartedAt
+        return later == other
+    }
+
+    /// The same with at most `limit` bytes of its statement.
+    public func withStatement(cutTo limit: Int) -> SessionSnapshot {
+        guard query.utf8.count > limit else { return self }
+        var short = self
+        short.query = String(decoding: query.utf8.prefix(limit), as: UTF8.self) + "…"
+        return short
+    }
+}
+
+extension Duration {
+    package var seconds: Double {
+        Double(components.seconds) + Double(components.attoseconds) / 1e18
+    }
 }
 
 /// Who the app is signed in as, and what that login may not see.
@@ -293,14 +334,18 @@ public struct ActivityContext: Sendable {
     public let ownSessions: [ServerSessionID: OwnSessionRole]
     /// Application names the app's other processes give the server.
     public let ownApplications: [String: OwnSessionRole]
+    /// What an earlier read over the same connection found out about the
+    /// login, which is then not asked for again.
+    public let knownAccess: ActivityAccess?
 
     public init(
         querying: any ActivityQuerying, ownSessions: [ServerSessionID: OwnSessionRole],
-        ownApplications: [String: OwnSessionRole] = [:]
+        ownApplications: [String: OwnSessionRole] = [:], knownAccess: ActivityAccess? = nil
     ) {
         self.querying = querying
         self.ownSessions = ownSessions
         self.ownApplications = ownApplications
+        self.knownAccess = knownAccess
     }
 }
 
@@ -345,12 +390,15 @@ public struct ActivitySQL: Sendable {
     /// The statement that gives a login a privilege. Nil when there is none
     /// to recommend.
     public let grant: @Sendable (_ privilege: String, _ login: String) -> String?
+    /// The least time between two reads of a list that refreshes by itself.
+    public let refreshFloor: Duration
 
     public init(
         access: String, limited: LimitedList? = nil, progress: [String] = [],
         lockWaits: [LockWaitSource] = [], cancel: (@Sendable (_ id: String) -> String?)? = nil,
-        grant: @escaping @Sendable (_ privilege: String, _ login: String) -> String?
+        refreshFloor: Duration = .zero, grant: @escaping @Sendable (_ privilege: String, _ login: String) -> String?
     ) {
+        self.refreshFloor = refreshFloor
         self.access = access
         self.limited = limited
         self.progress = progress
@@ -385,13 +433,18 @@ public struct DialectActivityProvider: ActivityProvider {
         }
         let activity = dialect.activity
         var access = ActivityAccess()
-        // A server that does not answer this still has a list to show.
-        if let sql = activity?.access, let answer = try? await context.querying.rows(sql).records.first {
+        if let known = context.knownAccess {
+            access = known
+            access.listFailure = nil
+        } else if let sql = activity?.access, let answer = try? await context.querying.rows(sql).records.first {
+            // A server that does not answer this still has a list to show.
             access = ActivityAccess(login: answer.text("login"), missingViewPrivilege: answer.text("view_needs"))
         }
         let result: ActivityRows
         do {
-            result = try await context.querying.rows(statement)
+            // A list that was refused would be refused again.
+            let short = access.leavesOutSessions ? activity?.limited?.sql : nil
+            result = try await context.querying.rows(short ?? statement)
         } catch let error as DriverError {
             guard case .queryFailed(let message, let code, _) = error, !error.isStopByServer, let limited = activity?.limited,
                   let rows = try? await context.querying.rows(limited.sql) else { throw error }

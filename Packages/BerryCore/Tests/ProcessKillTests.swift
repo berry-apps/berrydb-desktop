@@ -535,6 +535,32 @@ struct ProcessKillTests {
         #expect(Self.kills(sent).count == 1)
     }
 
+    /// A refresh every few seconds asks for the list and nothing that it was
+    /// told a moment ago: who the login is, and who waits for whom while the
+    /// same sessions wait.
+    @Test func aRefreshAsksForNoMoreThanTheList() async throws {
+        let blocked = Self.row(waits: true)
+        let jammed = await Self.fixture(lists: [[blocked], [blocked], [blocked, Self.row(pid: 4711, waits: true)]])
+        defer { Task { await jammed.pool.closeAll() } }
+        let progress = Set(PostgresDialect().activity?.progress ?? [])
+        func sent() async -> [String] { await jammed.script.executed.filter { !progress.contains($0) } }
+
+        let first = try await jammed.monitor.listing(for: jammed.session)
+        let before = await sent().count
+        let second = try await jammed.monitor.listing(for: jammed.session, following: first)
+        #expect(await sent().count == before + 1)
+        #expect(second.access == first.access)
+        #expect(second.lockWaits == first.lockWaits)
+
+        // Another session waits, so the server is asked who for.
+        let third = try await jammed.monitor.listing(for: jammed.session, following: second)
+        #expect(await sent().count == before + 3)
+        #expect(third.sessions.count == 2)
+        // Reload asks for everything again.
+        _ = try await jammed.monitor.listing(for: jammed.session)
+        #expect(await sent().count == before + 6)
+    }
+
     /// The list is shown without it, and says that it was not read.
     @Test func aServerThatTakesTooLongToSayWhoBlocksWhomIsNotWaitedFor() async throws {
         let jammed = await Self.fixture(lists: [[Self.row(waits: true)]])

@@ -12,7 +12,10 @@ struct SessionDetailView: View {
 
     private var session: SessionSnapshot { entry.session }
     private var isEnded: Bool { model.ended != nil }
-    private var status: SessionActionProgress? { isEnded ? .ended : model.progress[session.key] }
+    private var status: SessionActionProgress? {
+        if model.past != nil { return nil }
+        return isEnded ? .ended : model.progress[session.key]
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {

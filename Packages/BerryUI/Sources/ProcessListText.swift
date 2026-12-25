@@ -75,6 +75,12 @@ enum ProcessListText {
         date.formatted(date: .omitted, time: .standard)
     }
 
+    /// What a moment of the chart shows, for VoiceOver.
+    static func spoken(_ moment: SessionHistory.Moment) -> String {
+        let counts = moment.counts
+        return L("\(time(moment.readAt)): \(counts.active) running, \(counts.waiting) waiting, \(counts.idleInTransaction) idle in transaction")
+    }
+
     static func count(_ sessions: Int) -> String {
         sessions == 1 ? L("1 session") : L("\(sessions) sessions")
     }

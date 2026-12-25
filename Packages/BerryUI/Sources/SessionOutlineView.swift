@@ -81,12 +81,44 @@ final class SessionOutlineItem {
         case blocking(BlockingTree.Row, SessionEntry?)
     }
 
-    let content: Content
+    /// What a row stands for, from one list to the next. In the tree a
+    /// subject has one row below each of its blockers.
+    enum ID: Hashable {
+        case group(String)
+        case session(ServerSessionKey)
+        case blocking(BlockingTree.Subject, under: BlockingTree.Subject?)
+    }
+
+    let id: ID
+    private(set) var content: Content
     let children: [SessionOutlineItem]
 
-    init(_ content: Content, children: [SessionOutlineItem] = []) {
+    init(_ content: Content, under blocker: BlockingTree.Subject? = nil, children: [SessionOutlineItem] = []) {
         self.content = content
         self.children = children
+        id = switch content {
+        case .group(let title): .group(title)
+        case .session(let entry): .session(entry.session.key)
+        case .blocking(let row, _): .blocking(row.subject, under: blocker)
+        }
+    }
+
+    /// Takes over what a later list says when it has the same rows in the
+    /// same places. False, with nothing changed, when it has others. Not by
+    /// recursion, since a tree can be thousands of levels deep.
+    static func update(_ items: [SessionOutlineItem], from later: [SessionOutlineItem]) -> Bool {
+        var pairs: [(SessionOutlineItem, SessionOutlineItem)] = []
+        var levels = [(items, later)]
+        while let (old, new) = levels.popLast() {
+            guard old.count == new.count else { return false }
+            for (item, other) in zip(old, new) {
+                guard item.id == other.id else { return false }
+                pairs.append((item, other))
+                if !item.children.isEmpty || !other.children.isEmpty { levels.append((item.children, other.children)) }
+            }
+        }
+        for (item, other) in pairs { item.content = other.content }
+        return true
     }
 
     var entry: SessionEntry? {
@@ -110,7 +142,8 @@ final class SessionOutlineItem {
         for (index, row) in tree.rows.enumerated().reversed() {
             var entry: SessionEntry?
             if case .session(let id) = row.subject { entry = entries[id] }
-            let item = SessionOutlineItem(.blocking(row, entry), children: (below[index] ?? []).reversed())
+            let blocker = row.parent.map { tree.rows[$0].subject }
+            let item = SessionOutlineItem(.blocking(row, entry), under: blocker, children: (below[index] ?? []).reversed())
             if let parent = row.parent { below[parent, default: []].append(item) } else { roots.append(item) }
         }
         return roots.reversed()
@@ -220,7 +253,9 @@ struct SessionOutlineView: NSViewRepresentable {
     final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
         private var shown: SessionOutlineView
         private var items: [SessionOutlineItem] = []
-        private var closedGroups: Set<String> = []
+        /// What the person closed. It stays closed when the list is read
+        /// again.
+        private var closed: Set<SessionOutlineItem.ID> = []
         private weak var view: NSOutlineView?
         private var menuItems: [MenuItem] = []
         /// True while the view is filled, when a change of the selection is
@@ -239,14 +274,14 @@ struct SessionOutlineView: NSViewRepresentable {
             let descriptors = next.order.map { [NSSortDescriptor(key: $0.column.rawValue, ascending: $0.ascending)] } ?? []
             if view.sortDescriptors != descriptors { view.sortDescriptors = descriptors }
             if changed {
-                switch next.content {
-                case .list(let arrangement): items = SessionOutlineItem.items(of: arrangement)
-                case .blocking(let tree, let entries): items = SessionOutlineItem.items(of: tree, entries: entries)
+                let later = switch next.content {
+                case .list(let arrangement): SessionOutlineItem.items(of: arrangement)
+                case .blocking(let tree, let entries): SessionOutlineItem.items(of: tree, entries: entries)
                 }
-                view.reloadData()
-                for item in items where !item.children.isEmpty {
-                    if case .group(let title) = item.content, closedGroups.contains(title) { continue }
-                    view.expandItem(item, expandChildren: !item.isGroup)
+                if !items.isEmpty, SessionOutlineItem.update(items, from: later) {
+                    refreshRows(of: view)
+                } else {
+                    replaceRows(of: view, with: later)
                 }
             }
             // One session can have several rows, and the one that was clicked
@@ -258,6 +293,45 @@ struct SessionOutlineView: NSViewRepresentable {
             }
             let rows = row.map { IndexSet(integer: $0) } ?? []
             if view.selectedRowIndexes != rows { view.selectRowIndexes(rows, byExtendingSelection: false) }
+        }
+
+        /// The same rows with other words in them: only the cells that exist
+        /// are filled again, and everything else stays as it is.
+        private func refreshRows(of view: NSOutlineView) {
+            var rows = IndexSet()
+            view.enumerateAvailableRowViews { rowView, row in
+                rows.insert(row)
+                self.describe(rowView, row, in: view)
+            }
+            view.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(view.tableColumns.indices))
+        }
+
+        /// Other rows, or the same in another order. The selected row, or
+        /// else the list, stays where it is in sight.
+        private func replaceRows(of view: NSOutlineView, with later: [SessionOutlineItem]) {
+            let selected = item(atRow: view.selectedRow)?.id
+            let scroll = view.enclosingScrollView
+            let origin = scroll?.contentView.bounds.origin
+            let isSelectionInSight = view.rows(in: view.visibleRect).contains(view.selectedRow)
+            let place = isSelectionInSight ? view.rect(ofRow: view.selectedRow).minY : nil
+            items = later
+            view.reloadData()
+            for item in items where !item.children.isEmpty { view.expandItem(item, expandChildren: !item.isGroup) }
+            if !closed.isEmpty {
+                // From the last row up, since closing one takes away those
+                // below it.
+                for row in (0..<view.numberOfRows).reversed() {
+                    if let item = item(atRow: row), closed.contains(item.id) { view.collapseItem(item) }
+                }
+            }
+            let row = selected.flatMap { selected in (0..<view.numberOfRows).first { item(atRow: $0)?.id == selected } }
+            view.selectRowIndexes(row.map { IndexSet(integer: $0) } ?? [], byExtendingSelection: false)
+            guard let scroll, let origin else { return }
+            let moved = row.flatMap { row in place.map { view.rect(ofRow: row).minY - $0 } } ?? 0
+            let clip = scroll.contentView
+            let wanted = NSRect(origin: NSPoint(x: origin.x, y: origin.y + moved), size: clip.bounds.size)
+            clip.scroll(to: clip.constrainBoundsRect(wanted).origin)
+            scroll.reflectScrolledClipView(clip)
         }
 
         private func item(atRow row: Int) -> SessionOutlineItem? {
@@ -364,6 +438,10 @@ struct SessionOutlineView: NSViewRepresentable {
         }
 
         func outlineView(_ view: NSOutlineView, didAdd rowView: NSTableRowView, forRow row: Int) {
+            describe(rowView, row, in: view)
+        }
+
+        private func describe(_ rowView: NSTableRowView, _ row: Int, in view: NSOutlineView) {
             guard let item = view.item(atRow: row) as? SessionOutlineItem else { return }
             if case .blocking(let place, let entry) = item.content {
                 rowView.setAccessibilityLabel(ProcessListText.spoken(place, entry, level: view.level(forRow: row) + 1))
@@ -379,8 +457,8 @@ struct SessionOutlineView: NSViewRepresentable {
         func outlineViewItemDidExpand(_ notification: Notification) { remember(notification, isClosed: false) }
 
         private func remember(_ notification: Notification, isClosed: Bool) {
-            guard !isUpdating, case .group(let title)? = (notification.userInfo?["NSObject"] as? SessionOutlineItem)?.content else { return }
-            if isClosed { closedGroups.insert(title) } else { closedGroups.remove(title) }
+            guard !isUpdating, let id = (notification.userInfo?["NSObject"] as? SessionOutlineItem)?.id else { return }
+            if isClosed { closed.insert(id) } else { closed.remove(id) }
         }
 
         // MARK: What the person does

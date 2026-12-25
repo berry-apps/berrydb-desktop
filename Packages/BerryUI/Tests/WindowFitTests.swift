@@ -292,7 +292,7 @@ struct WindowFitTests {
         let listed = ProcessListStateTests.session(4242, query: Array(repeating: "SELECT pg_sleep(600)", count: 30).joined(separator: "\n"), progress: 40)
         let model = ProcessListModel(
             activity: PostgresDialect().activity,
-            load: { ServerActivityListing(sessions: [listed], access: ActivityAccess(login: "alice"), lockWaits: nil, connectionID: UUID()) },
+            load: { _ in ServerActivityListing(sessions: [listed], access: ActivityAccess(login: "alice"), lockWaits: nil, connectionID: UUID()) },
             send: { _, _, _ in .sent }, pause: { _ in try await Task.sleep(for: .seconds(3_600)) }
         )
         // The widest title of that menu.
@@ -300,7 +300,12 @@ struct WindowFitTests {
         model.appear()
         await model.waitForLoad()
         model.selection = listed.key
-        #expect(model.selected != nil)
+        // An earlier moment has a notice above the list as well.
+        model.reload()
+        await model.waitForLoad()
+        model.show(try #require(model.history.moments.first))
+        await model.waitForPast()
+        #expect(model.selected != nil && model.past != nil)
         vm.processes = model
 
         // Something waits for the connection, which a banner says.

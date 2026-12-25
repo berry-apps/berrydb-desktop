@@ -16,6 +16,10 @@ struct ProcessListView: View {
     /// Beside another tab or the assistant the choice of sessions gets a line
     /// of its own.
     @State private var isNarrow = false
+    /// Too low a pane for the chart above the list and the details below it.
+    @State private var isLow = false
+    /// Low enough that the details take their room from the list.
+    @State private var isTight = false
     private let onClose: () -> Void
 
     init(model: ProcessListModel, onClose: @escaping () -> Void) {
@@ -27,20 +31,33 @@ struct ProcessListView: View {
         VStack(spacing: 0) {
             header
             Divider()
+            // A low pane has room for one of the two bars that name the moment.
+            if !model.history.moments.isEmpty, !isLow || model.past == nil {
+                ActivityChart(model: model, isLow: isLow)
+                Divider()
+            }
             notices
             content.frame(maxWidth: .infinity, minHeight: 28, maxHeight: .infinity)
             if let entry = model.selected {
                 Divider()
-                // A bar of progress takes a line off the statement below it.
                 SessionDetailView(model: model, entry: entry)
-                    .frame(maxHeight: entry.session.progress == nil || model.ended != nil ? 210 : 250)
+                    .frame(maxHeight: detailHeight(of: entry))
                     .layoutPriority(1)
             }
             Divider()
             footer
         }
+        .onGeometryChange(for: Bool.self) { $0.size.height < 460 } action: { isLow = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.height < 620 } action: { isTight = $0 }
+        .background(WindowSightObserver { model.isAway = $0 })
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }
+    }
+
+    private func detailHeight(of entry: SessionEntry) -> CGFloat {
+        if isTight { return 150 }
+        // A bar of progress takes a line off the statement below it.
+        return entry.session.progress == nil || model.ended != nil ? 210 : 250
     }
 
     // MARK: Header
@@ -133,7 +150,21 @@ struct ProcessListView: View {
 
     @ViewBuilder
     private var notices: some View {
-        if case .failed(let message) = model.state, let listing = model.listing {
+        if let past = model.past {
+            notice(
+                L("This is the list of \(ProcessListText.time(past.moment.readAt)). Nothing can be done with it."),
+                symbol: "clock.arrow.circlepath", color: .accentColor
+            ) {
+                Button(L("Back to Now")) { model.showNow() }
+            }
+        } else if case .failed(let message) = model.state, model.hasStopped, let listing = model.listing {
+            notice(
+                L("Refreshing stopped after \(model.failures) failed reads. This list is from \(ProcessListText.time(listing.readAt)), so nothing can be done with it: \(message)"),
+                symbol: "wifi.exclamationmark", color: .red
+            ) {
+                Button(L("Resume")) { model.reloadOnRequest() }
+            }
+        } else if case .failed(let message) = model.state, let listing = model.listing {
             notice(
                 L("This list is from \(ProcessListText.time(listing.readAt)). It could not be read again, so nothing can be done with it: \(message)"),
                 symbol: "wifi.exclamationmark", color: .red
@@ -212,7 +243,12 @@ struct ProcessListView: View {
 
     @ViewBuilder
     private var content: some View {
-        if model.listing == nil {
+        if let past = model.past, past.reading == nil {
+            ContentUnavailableView(
+                L("Only the numbers of this moment are left"), systemImage: "clock.arrow.circlepath",
+                description: Text(L("The oldest lists are let go when they take too much memory."))
+            )
+        } else if model.listing == nil {
             if case .failed(let message) = model.state {
                 ContentUnavailableView {
                     Label(L("Could not load the server's sessions"), systemImage: "exclamationmark.triangle")
@@ -226,7 +262,7 @@ struct ProcessListView: View {
             }
         } else if model.options.scope == .blocking, model.blocking.blockedCount == 0 {
             let waiting = model.sessions.filter(\.waitsForLock).count
-            nothing(ProcessListText.nobodyBlocked(access: access, waiting: waiting, cleared: model.clearedAt))
+            nothing(ProcessListText.nobodyBlocked(access: access, waiting: waiting, cleared: model.past == nil ? model.clearedAt : nil))
         } else if model.options.scope == .blocking {
             outline(.blocking(model.blocking, model.entriesByID)).id(SessionScope.blocking)
         } else if !model.arrangement.groups.isEmpty {
@@ -251,7 +287,7 @@ struct ProcessListView: View {
 
     private func outline(_ content: SessionOutlineView.Content) -> some View {
         SessionOutlineView(
-            content: content, progress: model.progress, ended: model.ended?.session.key,
+            content: content, progress: model.past == nil ? model.progress : [:], ended: model.ended?.session.key,
             order: model.options.order, selection: model.selection,
             onSelect: { model.selection = $0 }, onSort: { model.options.order = $0 }, menu: menu
         )
