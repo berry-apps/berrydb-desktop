@@ -207,7 +207,7 @@ extension FailedStatementTests {
     }
 
     @Test func theWordIsUnderlinedBehindLettersOfEverySize() throws {
-        let host = try host("SELECT 1;\nSELECT 'Hà Nội 😀 e\u{301}', nmae\nFROM t;\n", statement: "SELECT 'Hà Nội 😀 e\u{301}', nmae\nFROM t", place: "nmae")
+        let host = try self.host("SELECT 1;\nSELECT 'Hà Nội 😀 e\u{301}', nmae\nFROM t;\n", statement: "SELECT 'Hà Nội 😀 e\u{301}', nmae\nFROM t", place: "nmae")
         let word = frame(of: "nmae", in: host)
         let line = try #require(host.textView.errorLines.first)
         #expect(host.textView.errorLines.count == 1)
@@ -220,7 +220,7 @@ extension FailedStatementTests {
 
     /// A word that is longer than a row has a line up to the end of each.
     @Test func aLongWordIsUnderlinedToTheEndOfItsRow() throws {
-        let word = String(repeating: "ừ😀", count: 60), host = try host("SELECT \(word)", statement: "SELECT \(word)", place: word)
+        let word = String(repeating: "ừ😀", count: 60), host = try self.host("SELECT \(word)", statement: "SELECT \(word)", place: word)
         let lines = host.textView.errorLines, row = try #require(lines.dropFirst().first)
         #expect(lines.count > 2)
         #expect(row.minX == host.textView.textContainerOrigin.x + 5 && row.width > 400, "\(lines)")
@@ -229,7 +229,7 @@ extension FailedStatementTests {
     /// Every row of a wrapped line has its own, and spaces have none.
     @Test func aWrappedStatementIsUnderlinedInEachRow() throws {
         let statement = "SELECT " + String(repeating: "word, ", count: 60) + "1\n\n     FROM t"
-        let host = try host(statement + "\n;b", statement: statement, place: statement)
+        let host = try self.host(statement + "\n;b", statement: statement, place: statement)
         let lines = host.textView.errorLines, rows = host.editor.visibleLines()
         #expect(host.numbers == [1, 2, 3, 4])
         #expect(lines.count > 4)
@@ -241,7 +241,7 @@ extension FailedStatementTests {
     /// is laid out.
     @Test func theMarkFollowsScrollingInFiftyThousandLines() throws {
         let statement = (1...50_000).map { "SELECT id, name FROM orders WHERE id = \($0)" }.joined(separator: "\n")
-        let host = try host(statement, statement: statement, place: statement)
+        let host = try self.host(statement, statement: statement, place: statement)
         for y in [400_000.0, 10, 799_000] {
             host.scroll(to: y)
             let lines = host.textView.errorLines, rows = host.editor.gutter.lines
@@ -277,7 +277,7 @@ extension FailedStatementTests {
     }
 
     @Test func voiceOverAndAPointerFindTheMessage() throws {
-        let host = try host("SELECT 1;\nSELECT nmae", statement: "SELECT nmae", place: "nmae")
+        let host = try self.host("SELECT 1;\nSELECT nmae", statement: "SELECT nmae", place: "nmae")
         func notes(_ range: NSRange) throws -> [String] {
             let text = try #require(host.textView.accessibilityAttributedString(for: range))
             var found: [String] = []

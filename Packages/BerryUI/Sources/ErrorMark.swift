@@ -22,11 +22,13 @@ struct ErrorMark: Equatable {
     init?(
         _ source: StatementSplitter.Statement, place: NSRange?, among all: [StatementSplitter.Statement], in text: String, driver: DriverID?
     ) {
-        // The comments above a statement belong to its text.
-        guard let first = SQLLexer.lex(source.sql, driver: driver).statements.first?.tokens.first?.range.lowerBound,
-              case let start = source.range.location + first.utf16Offset(in: source.sql), start < source.range.upperBound,
-              source.range.upperBound <= text.utf16.count
+        // The comments above a statement belong to its text, which need not
+        // be all that was sent.
+        let whole = text as NSString
+        guard source.range.upperBound <= whole.length, case let written = whole.substring(with: source.range),
+              let first = SQLLexer.lex(written, driver: driver).statements.first?.tokens.first?.range.lowerBound
         else { return nil }
+        let start = source.range.location + first.utf16Offset(in: written)
         statement = NSRange(location: start, length: source.range.upperBound - start)
         self.place = place ?? statement
         previousEnd = all.last { $0.range.upperBound <= start }?.range.upperBound
