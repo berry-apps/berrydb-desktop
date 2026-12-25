@@ -322,19 +322,19 @@ public struct DataGridView: NSViewRepresentable {
                 isUnset: isAppended && parent.unsetText?(row, column) != nil, takesNull: input.isNullable,
                 defaultName: isAppended ? parent.useDefault?.title : nil, typed: typed, problem: problem
             ) { answer in
-                staging.editError = nil
-                guard staging.isStill(stamp, row: row) else { return staging.editError }
-                switch answer {
-                case .text(let text): parent.onEdit?(row, column, text)
-                case .null: parent.onSetNull?(row, column)
-                case .useDefault: parent.useDefault?.action(row, column)
+                staging.problem(ofRow: row, stamp) {
+                    switch answer {
+                    case .text(let text): parent.onEdit?(row, column, text)
+                    case .null: parent.onSetNull?(row, column)
+                    case .useDefault: parent.useDefault?.action(row, column)
+                    }
                 }
-                return staging.editError
             }
             let popover = CellInputPopover(model) { [weak self, weak tableView] end in
                 guard let self, let tableView else { return }
                 reloadCell(row: row, column: column)
-                tableView.window?.makeFirstResponder(tableView)
+                // A click elsewhere has said where the keyboard goes.
+                if end != .left, let window = tableView.window, !(window.firstResponder is NSText) { window.makeFirstResponder(tableView) }
                 goOn(from: row, column, end)
             }
             popover.show(at: tableView.frameOfCell(atColumn: column, row: row), of: tableView)
@@ -457,8 +457,9 @@ public struct DataGridView: NSViewRepresentable {
                 let isStill = parent.staging?.isStill(stamp, row: row) != false
                 if isStill { parent.onEdit?(row, col, val) }
                 self?.reloadCell(row: row, column: col)
-                // What a number column refuses stays there to be corrected.
-                if isStill, !isLeaving, let problem = parent.staging?.editError, case .number? = self?.inputs[col]?.input {
+                // What a column of a known type refuses stays there to be
+                // corrected.
+                if isStill, !isLeaving, let problem = parent.staging?.editError, let input = self?.inputs[col]?.input, input != .text {
                     self?.openInput(row: row, column: col, typed: val, problem: problem)
                 } else {
                     self?.goOn(from: row, col, end)

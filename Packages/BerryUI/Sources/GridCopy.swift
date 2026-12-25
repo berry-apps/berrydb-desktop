@@ -99,6 +99,8 @@ struct CellTarget: Identifiable {
     let columnName: String
     /// Whether the column's type is JSON.
     var isJSON = false
+    /// Whether the server stores a JSON document in a form of its own.
+    var isJSONStoredAnew = false
     var stamp: GridEditStaging.RowStamp?
 
     /// Resolves the target from a buffer, honoring an optional overlay value.
@@ -120,12 +122,15 @@ struct CellTarget: Identifiable {
             value = .null
         }
         let meta = buffer.columns[column]
-        let type = staging?.typeName(of: meta) ?? meta.declaredType
         return CellTarget(
             row: row, column: column, value: value, columnName: meta.name,
-            isJSON: type.lowercased().hasPrefix("json"), stamp: staging?.stamp(ofRow: row)
+            isJSON: isJSON(staging?.typeName(of: meta) ?? meta.declaredType),
+            isJSONStoredAnew: staging?.input(of: meta)?.isJSONStoredAnew == true, stamp: staging?.stamp(ofRow: row)
         )
     }
+
+    /// Not for `jsonb[]`, whose text is that of an array.
+    static func isJSON(_ type: String) -> Bool { ["json", "jsonb"].contains(ReadValueExactness.typeName(type)) }
 }
 
 /// Runs when another format is chosen in the save panel.

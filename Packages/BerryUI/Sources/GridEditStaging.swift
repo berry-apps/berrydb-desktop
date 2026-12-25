@@ -46,14 +46,17 @@ extension EditableGrid {
 
     /// The viewer of a cell, which edits where the row takes edits.
     func viewer(of target: CellTarget) -> CellViewerSheet {
-        var save: ((String) -> Void)?
+        var save: ((String) -> String?)?
         if canInsert, !isApplying, staging.takesEdits(row: target.row) {
             save = { [weak self] text in
-                guard let self, staging.isStill(target.stamp, row: target.row) else { return }
-                stageEdit(row: target.row, column: target.column, text: text)
+                guard let self else { return nil }
+                return staging.problem(ofRow: target.row, target.stamp) { self.stageEdit(row: target.row, column: target.column, text: text) }
             }
         }
-        return CellViewerSheet(value: target.value, columnName: target.columnName, isJSONColumn: target.isJSON, onSave: save)
+        return CellViewerSheet(
+            value: target.value, columnName: target.columnName, isJSONColumn: target.isJSON,
+            isJSONStoredAnew: target.isJSONStoredAnew, onSave: save
+        )
     }
 
     func useDefault(row: Int, column: Int) {
@@ -192,6 +195,13 @@ final class GridEditStaging {
         return false
     }
 
+    /// Makes an edit of the row it began on, and returns why it was refused.
+    func problem(ofRow row: Int, _ stamp: RowStamp?, _ edit: () -> Void) -> String? {
+        editError = nil
+        if isStill(stamp, row: row) { edit() }
+        return editError
+    }
+
     /// Primary-key values of a row, read from the ORIGINAL buffer content —
     /// never from the overlay, so a staged edit cannot corrupt its own WHERE.
     /// Nil when they do not tell the row apart: without key columns the WHERE
@@ -259,11 +269,13 @@ final class GridEditStaging {
     /// part of them refuses the whole paste: its characters would be saved in
     /// place of the value. So does a quote that nothing closes, behind which
     /// all rows would be one value. A row with more values than the grid has
-    /// columns is pasted without them, which `editError` says.
+    /// columns is pasted without them, which `editError` says. Any other field
+    /// is read as if it was typed, and one that its column cannot take refuses
+    /// the paste as well.
     func pasteRows(_ text: String, removingFormulaProtection: Bool = false) {
         guard !isApplying, let buffer, !buffer.columns.isEmpty, !buffer.isAppending else { return }
         let delimiter: Character = text.contains("\t") ? "\t" : ","
-        let types = buffer.columns.map { ColumnText(catalogType: typeName(of: $0)) }
+        let types = buffer.columns.map { (text: ColumnText(catalogType: typeName(of: $0)), input: input(of: $0)) }
         var records: [CSVParser.Record] = []
         if let line = CSVParser.parse(text, delimiter: delimiter, { records.append($0) }) {
             editError = L("Nothing was pasted: a quote opens on line \(line) of the text and is never closed.")
@@ -274,7 +286,23 @@ final class GridEditStaging {
             var row = Array(repeating: NewCell.unset, count: types.count)
             for (column, field) in record.fields.prefix(types.count).enumerated() where !field.isEmpty {
                 let field = removingFormulaProtection ? CSVFormulaProtection.unprotect(field) : field
-                guard let value = types[column].imported(field) else {
+                let type = types[column]
+                var sent: String? = field
+                if let input = type.input {
+                    do {
+                        sent = try input.entered(field)
+                    } catch {
+                        let name = buffer.columns[column].name
+                        editError = L("Nothing was pasted. Line \(record.line), column “\(name)”: \(error.message(for: field))")
+                        return
+                    }
+                }
+                guard let sent else {
+                    row[column] = .explicitNull
+                    continue
+                }
+                // A number is checked already.
+                guard let value = type.input?.input.isNumber == true ? type.text.typed(sent) : type.text.imported(sent) else {
                     editError = L("Nothing was pasted: a value for the binary column “\(buffer.columns[column].name)” is not complete hexadecimal text such as 0x48656C6C6F.")
                     return
                 }
@@ -308,17 +336,28 @@ final class GridEditStaging {
     /// is shown shortened, and one of an undecoded type is only named. The text
     /// of the stored value takes a staged change back, for the same reason
     /// also where that text is not the value.
+    ///
+    /// A type that is known decides what the text stands for
+    /// (`ColumnInput.entered`), and an empty one can be NULL.
     func stageEdit(row: Int, column: Int, text: String) {
         guard !isApplying, let buffer, column < buffer.columns.count else { return }
         let stored = isInsertedRow(row) ? nil : buffer.rows[row][column]
         let shown = displayValue(row: row, column: column) ?? stored
         if let shownText = shown?.displayString, text == shownText { return }
         let catalogType = typeName(of: buffer.columns[column])
-        let entry = input(of: buffer.columns[column])?.input ?? .text
-        let text = entry.sent(text)
-        if case .number(let limit) = entry, let refusal = limit.refusal(of: text) {
-            editError = refusal.message(for: text)
-            return
+        let entry = input(of: buffer.columns[column])
+        let storedText = stored?.displayString
+        var isStored = text == storedText
+        var text = text
+        if let entry, !isStored {
+            do {
+                guard let sent = try entry.entered(text) else { return stageNull(row: row, column: column) }
+                text = sent
+            } catch {
+                editError = error.message(for: text)
+                return
+            }
+            if let storedText, let sent = try? entry.entered(storedText) { isStored = sent == text }
         }
         if isInsertedRow(row) {
             let insertIndex = row - buffer.rowCount
@@ -337,9 +376,12 @@ final class GridEditStaging {
         }
         guard !isRowDeleted(row), let pk = pkValues(forRow: row), row < buffer.rowCount else { return }
         let original = buffer.rows[row][column]
-        if text == original.displayString.map(entry.sent) { return takeBack(row: row, column: column, pk: pk, as: L("Edit Cell")) }
+        if isStored { return takeBack(row: row, column: column, pk: pk, as: L("Edit Cell")) }
         // Bytes staged over NULL are shown shortened like stored ones.
         var like = original
+        // `NaN` is no literal, and a value that is only named says nothing
+        // about the number that takes its place.
+        if entry?.input.isNumber == true, original.isShownShortened || !SQLNumericLiteral.isValid(text) { like = .null }
         if let shown, case .bytes = shown { like = shown }
         guard let newValue = Self.parse(text: text, like: like, catalogType: catalogType) else {
             editError = Self.rejectedEditMessage(text, like: like, catalogType: catalogType)
@@ -425,18 +467,20 @@ final class GridEditStaging {
 
     func stageDeleteRows(_ rows: [Int]) {
         guard !isApplying else { return }
-        step(rows.count == 1 ? L("Delete Row") : L("Delete \(rows.count) Rows")) {
+        let added = rows.filter(isInsertedRow)
+        let stored = rows.filter { !isInsertedRow($0) }.compactMap { row in pkValues(forRow: row).map { (row: row, key: $0) } }
+        let count = added.count + stored.count
+        step(count == 1 ? L("Delete Row") : L("Delete \(count) Rows")) {
             // Inserted rows are removed locally (descending order keeps indexes
             // stable); real rows stage a DELETE.
-            for row in rows.filter(isInsertedRow).sorted(by: >) {
+            for row in added.sorted(by: >) {
                 let insertIndex = row - bufferRowCount
                 if insertIndex < newRows.count {
                     newRows.remove(at: insertIndex)
                 }
             }
-            for row in rows where !isInsertedRow(row) {
-                guard let pk = pkValues(forRow: row) else { continue }
-                changeSet?.stageDelete(pk: pk)
+            for (row, key) in stored {
+                changeSet?.stageDelete(pk: key)
                 deletedRowIndexes.insert(row)
                 pendingDisplay[row] = nil
             }

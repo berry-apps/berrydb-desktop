@@ -24,14 +24,17 @@ enum StagedEdits {
         return positions.count == keyColumns.count ? positions : []
     }
 
-    /// The row of `buffer` each key of `changeSet`'s table names.
+    /// The row of `buffer` each changed or deleted row of `changeSet` is.
     @MainActor
     static func rowsByKey(of changeSet: ChangeSet, in buffer: ResultBuffer) -> [ChangeSet.RowKey: Int] {
         let keyColumns = changeSet.pkColumns.map { name in
             (name: name, index: buffer.columns.firstIndex { $0.name.caseInsensitiveCompare(name) == .orderedSame })
         }
         var rowOfKey: [ChangeSet.RowKey: Int] = [:]
-        for (row, values) in buffer.rows.enumerated() {
+        // Making the key of a row costs far more than looking at one value.
+        guard let first = keyColumns.first, let index = first.index else { return [:] }
+        let wanted = Set(changeSet.changes.compactMap { $0.key?[first.name] })
+        for (row, values) in buffer.rows.enumerated() where wanted.contains(values[index]) {
             var key: ChangeSet.RowKey = [:]
             for column in keyColumns { key[column.name] = column.index.map { values[$0] } }
             rowOfKey[key] = row

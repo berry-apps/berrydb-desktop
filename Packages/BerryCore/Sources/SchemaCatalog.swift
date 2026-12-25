@@ -149,8 +149,10 @@ public actor SchemaCatalog {
             }) ?? [:]
         }
         let inputs = detail.columns.map { column in
-            let input = CellInput(catalogType: column.declaredType, driver: driver, values: values[column.name])
-            return (column.name.lowercased(), ColumnInput(input: input, isNullable: column.isNullable))
+            let input = ColumnInput(
+                catalogType: column.declaredType, driver: driver, values: values[column.name], isNullable: column.isNullable
+            )
+            return (column.name.lowercased(), input)
         }
         return Dictionary(inputs) { first, _ in first }
     }

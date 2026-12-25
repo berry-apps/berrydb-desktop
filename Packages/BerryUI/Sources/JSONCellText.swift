@@ -21,6 +21,7 @@ final class JSONCellText {
     /// The value the text was made of, and that text.
     @ObservationIgnored private var source = ""
     @ObservationIgnored private var opened = ""
+    @ObservationIgnored private(set) var openings = 0
     @ObservationIgnored private var checking: Task<Void, Never>?
 
     var isValid: Bool { isOpen && isChecked && problem == nil }
@@ -33,7 +34,11 @@ final class JSONCellText {
     func open(_ source: String) async {
         guard !isOpen || source != value else { return }
         isOpen = false
+        openings += 1
+        let opening = openings
         let shown = await Task.detached { JSONText.laidOut(source, .indented) ?? source }.value
+        // A longer text that was opened before can take longer.
+        guard opening == openings else { return }
         self.source = source
         opened = shown
         text = shown
