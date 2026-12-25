@@ -156,17 +156,17 @@ actor MongoWireClient {
     /// and fails instead; `tunnelTargetIsNotPrimary` explains why.
     private func connectToPrimary() async throws -> MongoHelloResponse {
         var lastError: Error?
-        var requiredTLSIsMissing = false
+        var seedsWithoutTLS = 0
         for (index, seed) in seeds.enumerated() {
-            // Every seed is asked for TLS first, whatever the one before it
-            // answered.
+            // Every host is asked for TLS first, whatever the one before it
+            // answered: a replica set gets TLS member by member.
             useTLS = wantsTLS
             let candidate = index == 0 ? transport : try makeTransport(host: seed.host, port: seed.port)
             do {
                 transport = try await connected(candidate, host: seed.host, port: seed.port)
             } catch {
-                requiredTLSIsMissing = requiredTLSIsMissing || error is ServerWithoutTLS
-                lastError = error
+                if error is ServerWithoutTLS { seedsWithoutTLS += 1 }
+                lastError = Self.named(error, host: seed.host, port: seed.port)
                 continue
             }
 
@@ -205,12 +205,13 @@ actor MongoWireClient {
                 lastError = DataSourceError.connectionFailed("Malformed primary address \"\(primaryAddress)\" reported by \(seed.host):\(seed.port)")
                 continue
             }
+            useTLS = wantsTLS
             let primaryTransport = try makeTransport(host: primaryHost, port: primaryPort ?? 27017)
             do {
                 transport = try await connected(primaryTransport, host: primaryHost, port: primaryPort ?? 27017)
             } catch {
-                requiredTLSIsMissing = requiredTLSIsMissing || error is ServerWithoutTLS
-                lastError = error
+                if error is ServerWithoutTLS { seedsWithoutTLS += 1 }
+                lastError = Self.named(error, host: primaryHost, port: primaryPort ?? 27017)
                 continue
             }
 
@@ -232,8 +233,14 @@ actor MongoWireClient {
             }
             return primaryInfo
         }
-        if requiredTLSIsMissing {
-            throw DataSourceError.connectionFailed(TLSMode.serverWithoutTLSMessage)
+        // The sentence advises to change the TLS mode, so it stands only
+        // where nothing else failed: with one seed that failed another way,
+        // or with a tunnel that may not have reached the server, the advice
+        // would give up encryption for a host that is not reachable.
+        if seedsWithoutTLS == seeds.count {
+            throw DataSourceError.connectionFailed(
+                throughSSHTunnel ? TLSMode.closedHandshakeThroughTunnelMessage : TLSMode.serverWithoutTLSMessage
+            )
         }
         throw DataSourceError.connectionFailed(
             "Could not find a primary among seed hosts (\(seeds.map { "\($0.host):\($0.port)" }.joined(separator: ", "))): "
@@ -246,20 +253,36 @@ actor MongoWireClient {
     /// dial fails as soon as the server has closed the handshake, so the
     /// second follows without a wait. A certificate that is refused, a
     /// timeout and a failed login are other errors and never lead here.
+    ///
+    /// A transport whose connect failed is closed here: nothing else refers
+    /// to it afterwards, and an `NWConnection` that failed stays alive
+    /// until it is cancelled.
     private func connected(_ candidate: MongoTransport, host: String, port: Int) async throws -> MongoTransport {
         do {
             try await candidate.connect()
             return candidate
-        } catch is ServerWithoutTLS where useTLS && fallsBackToPlaintext {
+        } catch {
+            await candidate.close()
+            guard error is ServerWithoutTLS, useTLS, fallsBackToPlaintext else { throw error }
             useTLS = false
             let plain = try makeTransport(host: host, port: port)
             do {
                 try await plain.connect()
                 return plain
             } catch {
+                await plain.close()
                 throw Self.failureWithoutTLS(error)
             }
         }
+    }
+
+    /// `error` as the message names it when another seed failed in another
+    /// way: `ServerWithoutTLS` has no text of its own.
+    private static func named(_ error: Error, host: String, port: Int) -> Error {
+        guard error is ServerWithoutTLS else { return error }
+        return DataSourceError.connectionFailed(
+            "\(host):\(port) closed the TLS handshake the way a server without TLS does"
+        )
     }
 
     /// `error`, with the fallback named when it came from a server reached
