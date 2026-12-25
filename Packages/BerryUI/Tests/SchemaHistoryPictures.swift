@@ -139,22 +139,21 @@ struct SchemaCheckLinePictures {
     }
 }
 
-/// The question before a sample is reset, as its alert draws it.
+/// The question before a sample is reset, as its alert draws it. In the
+/// light look only: drawn outside a window on the screen, the alert has no
+/// background of its own, and its light text on none cannot be read.
 @MainActor
 @Suite("Sample reset pictures", .enabled(if: ViewSnapshot.folder != nil), .serialized)
 struct SampleResetPictures {
     @Test func theQuestion() throws {
         let folder = try #require(ViewSnapshot.folder)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for look in ViewSnapshot.Look.allCases {
-            let alert = UnsavedWorkAlert.make(for: UnsavedWork(step: .resettingSample(L("Sample Database")), items: []))
-            alert.window.appearance = look.appearance
-            alert.layout()
-            let view = try #require(alert.window.contentView)
-            let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-            view.cacheDisplay(in: view.bounds, to: bitmap)
-            let file = folder.appendingPathComponent("reset-alert.\(look.rawValue).png")
-            try #require(bitmap.representation(using: .png, properties: [:])).write(to: file)
-        }
+        let alert = UnsavedWorkAlert.make(for: UnsavedWork(step: .resettingSample(L("Sample Database")), items: []))
+        alert.window.appearance = ViewSnapshot.Look.light.appearance
+        alert.layout()
+        let view = try #require(alert.window.contentView)
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        try #require(bitmap.representation(using: .png, properties: [:])).write(to: folder.appendingPathComponent("reset-alert.light.png"))
     }
 }
