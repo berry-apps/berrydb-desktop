@@ -33,6 +33,8 @@ class CheckUITextsTests(unittest.TestCase):
             'Button(action: run) { Image(systemName: "trash") }.help(title).buttonStyle(.plain)',
             'Button(role: .destructive) {\n    run()\n} label: {\n    Image(systemName: isOn ? "a" : "b")\n}\n.font(.body)',
             'Menu { Button { run() } label: { Text(title) } } label: { Image(systemName: "chevron.down") }',
+            'Button { run() } label: { Image(systemName: "trash").accessibilityHidden(true) }',
+            'Row { Button { run() } label: { Image(systemName: "trash") } }.accessibilityElement(children: .ignore)',
             '// .iconName("said in a comment only")\nToggle(isOn: $on) { Image(systemName: "pin") }',
         ):
             with self.subTest(code):
@@ -48,6 +50,10 @@ class CheckUITextsTests(unittest.TestCase):
             'Button { run() } label: { HStack { Image(systemName: "trash").accessibilityHidden(true); Text(title) } }',
             'Button(title, systemImage: "trash") { run() }',
             'Button { run() } label: { Image(systemName: "trash") } // ui-texts: named by the row',
+            'Button { run() } label: { Image(systemName: "trash") }.buttonStyle(.plain).accessibilityHidden(true)',
+            'HStack { Button { run() } label: { Image(systemName: "trash") } }\n    .padding(4)\n'
+            '    .accessibilityElement(children: .ignore)\n    .accessibilityLabel(title)',
+            'HStack { Button { run() } label: { Image(systemName: "trash") } }.accessibilityRepresentation { Text(title) }',
         ):
             with self.subTest(code):
                 self.assertEqual(self.check(code), [])
@@ -69,6 +75,10 @@ class CheckUITextsTests(unittest.TestCase):
         self.assertEqual([finding.split(": ")[0] for finding in only_english][0], "vi.lproj")
         self.assertIn("string table of vi", only_english[1])
 
+    def test_a_key_is_in_a_table_once(self):
+        twice = self.check("", vietnamese='"Known %@" = "Quen %@";\n"Known %@" = "Biết %@";\n')
+        self.assertEqual(twice, ["vi.lproj: “Known %@” is there more than once"])
+
     def test_what_a_key_can_hold(self):
         code = 'L("\\(count) of \\(total(of: "all")) rows at 100%, \\"so far\\"")'
         self.assertEqual(self.check(code, *['"%1$lld of %2$@ rows at 100%%, \\"so far\\"" = "x";'] * 2), [])
@@ -78,7 +88,7 @@ class CheckUITextsTests(unittest.TestCase):
     def test_a_text_that_is_not_looked_up(self):
         self.assertIn("without being looked up", self.check('Text("Hello")')[0])
         self.assertIn("without being looked up", self.check('row.help("Drag \\(name) here")')[0])
-        for code in ('Text(verbatim: "Hello")', 'Text("\\(count)")', 'Text("·")', 'Button(L("Known \\(name)")) {}', 'print("Text(")'):
+        for code in ('Text(verbatim: "Hello")', 'Text("\\(count)")', 'Text("·")', 'Button("NULL") {}', 'Button(L("Known \\(name)")) {}', 'print("Text(")'):
             with self.subTest(code):
                 self.assertEqual(self.check(code), [])
 

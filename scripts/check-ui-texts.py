@@ -9,14 +9,23 @@ not have, which then shows in English in every language.
 
 Checked in the Swift sources of the app:
   1. a control that shows only an icon has `.iconName(…)` or
-     `.accessibilityLabel(…)`;
+     `.accessibilityLabel(…)`, also when the icon itself is hidden;
   2. any other symbol has such a name or `.accessibilityHidden(true)`;
   3. each text looked up with `L(…)` or `String(localized:)` is in the string
-     table of every language, and the tables have the same keys;
-  4. no view is given a text that is not looked up at all.
+     table of every language, and the tables have the same keys, each once;
+  4. no view is given a text that is not looked up at all, unless it is all
+     in capitals, as `NULL` is.
+What a view hides, or replaces by a name of its own, is left out of 1 and 2.
+`// ui-texts: <reason>` on the line of a finding accepts it.
 
-This reads calls and closures, not types: a label built elsewhere counts as a
-name. `// ui-texts: <reason>` on the line of a finding accepts it.
+This reads calls and closures, not types, so it does not see
+  - a label, a symbol or a text that another function or property makes;
+  - `Image(nsImage:)`, a picture of the app's own, and controls and texts made
+    with AppKit, such as `messageText`;
+  - whether a value fits its place in the key: an Int looks up `%lld`, and a
+    key with `%@` is then not found when the app runs;
+  - texts chosen inside a call, as in `L(isOn ? "…" : "…")`;
+  - an empty name, or a tooltip that says something else than the name.
 
 Run: python3 -I scripts/check-ui-texts.py [repository]
 """
@@ -146,12 +155,14 @@ class Source:
                 return end
             end = self._close(closure.end() - 1)
 
-    def _end_of_modifiers(self, end):
-        while True:
-            modifier = re.compile(r"\s*\.\w+").match(self.code, end)
-            if not modifier:
-                return end
+    def modifiers(self, end):
+        """What is applied to the call that ends there, one after the other."""
+        while modifier := re.compile(r"\s*(\.\w+)").match(self.code, end):
             end = self._end_of_call(modifier.end())
+            yield modifier.start(1), end
+
+    def _end_of_modifiers(self, end):
+        return max((last for _, last in self.modifiers(end)), default=end)
 
     def calls(self, names):
         for match in re.finditer(rf"(?<![\w.])({names})(?=\s*[({{])", self.code):
@@ -162,11 +173,34 @@ class Source:
         return self._space(self.code.index("(", start) + 1) if "(" in self.code[start:start + 60] else None
 
 
+def unheard(source):
+    """The views that VoiceOver skips, or reads by a name of their own."""
+    for start, end, last in source.calls(r"[A-Z]\w*"):
+        applied = [source.code[a:b] for a, b in source.modifiers(end)]
+        replaces = any(re.match(r"\.accessibilityElement\((children:\s*\.ignore)?\s*\)", each) for each in applied)
+        named = any(NAME.match(each) for each in applied)
+        if ".accessibilityHidden(true)" in applied or replaces and named \
+                or any(each.startswith(".accessibilityRepresentation") for each in applied):
+            yield start, end
+
+
+def is_all(source, symbols, end):
+    """Whether the closure that ends there holds these symbols and no more."""
+    start = next(index for index in range(symbols[0][0], 0, -1) if source.code[index] == "{" and source._close(index) == end)
+    rest = source.code[start:end]
+    for first, _, last in symbols:
+        rest = rest.replace(source.code[first:last], "")
+    return not re.search(r"\w", rest)
+
+
 def nameless(source):
     """Rules 1 and 2."""
-    icons = [icon for icon in source.calls("Image") if re.match(r"Image\(\s*systemName", source.code[icon[0]:])]
-    icons = [icon for icon in icons if ".accessibilityHidden(true)" not in source.code[icon[1]:icon[2]]]
-    controls = list(source.calls(CONTROLS))
+    skipped = list(unheard(source))
+    symbols = [icon for icon in source.calls("Image") if re.match(r"Image\(\s*systemName", source.code[icon[0]:])]
+    # Of a hidden symbol itself the control around it still has to know.
+    symbols = [icon for icon in symbols if not any(a < icon[0] < b for a, b in skipped)]
+    icons = [icon for icon in symbols if (icon[0], icon[1]) not in skipped]
+    controls = [control for control in source.calls(CONTROLS) if not any(a <= control[0] < b for a, b in skipped)]
     for start, end, last in controls:
         # `Button(title)`, and not `Button(action: …)` or `Button { … }`.
         has_title = re.match(r'\w+\(\s*(?!role:|action:|isOn:|selection:)[\w".#]', source.code[start:end])
@@ -174,6 +208,9 @@ def nameless(source):
         labels = [label.end() - 1 for label in re.finditer(r"\blabel:\s*\{", source.code[start:end])]
         label = next((start + index for index in labels if source._close(start + index) == end), start)
         inside = [icon for icon in icons if label < icon[0] < end]
+        hidden = [icon for icon in symbols if label < icon[0] < end and icon not in icons]
+        if hidden and not inside and is_all(source, hidden, end):
+            inside = hidden
         has_text = has_title or SHOWN_TEXT.search(source.code, label, end)
         if inside and not has_text and not NAME.search(source.code, label, last):
             yield source.line(start), "a control that shows only an icon has no name"
@@ -192,6 +229,12 @@ def plain(key):
     return FORMAT.sub(GAP, key).replace("%%", "%")
 
 
+def is_words(said):
+    """Not a sign, and not a word of SQL or a short form such as NULL or JSON."""
+    said = said.replace(GAP, "")
+    return re.search(r"[^\W\d_]{2}", said) and said != said.upper()
+
+
 def untranslated(source, tables):
     """Rules 3 and 4."""
     for start, said in source.literals.items():
@@ -200,22 +243,25 @@ def untranslated(source, tables):
             missing = [language for language, table in tables.items() if plain(said) not in table]
             if missing:
                 yield source.line(start), f"“{said}” is not in the string table of {', '.join(missing)}"
-        elif re.search(rf"(?<!\w)({TITLED})\(\s*$", before) and re.search(r"[^\W\d_]{2}", said.replace(GAP, "")):
+        elif re.search(rf"(?<!\w)({TITLED})\(\s*$", before) and is_words(said):
             yield source.line(start), f"“{said}” is shown without being looked up"
 
 
 def table(path):
+    """The keys of a string table, and those it has more than once."""
     entry = re.compile(r'^\s*"((?:[^"\\]|\\.)*)"\s*=\s*"(?:[^"\\]|\\.)*"\s*;', re.M)
     unescape = lambda key: re.sub(r"\\(.)", lambda match: ESCAPES.get(match.group(1), match.group(1)), key, flags=re.S)
-    return {plain(unescape(match.group(1))) for match in entry.finditer(path.read_text(encoding="utf-8"))}
+    keys = [unescape(match.group(1)) for match in entry.finditer(path.read_text(encoding="utf-8"))]
+    return {plain(key) for key in keys}, sorted({key for key in keys if keys.count(key) > 1})
 
 
 def main(root):
     resources = root / "Packages/BerryUI/Sources/Resources"
-    tables = {path.parent.stem: table(path) for path in sorted(resources.glob("*.lproj/Localizable.strings"))}
-    if len(tables) < 2:
+    read = {path.parent.stem: table(path) for path in sorted(resources.glob("*.lproj/Localizable.strings"))}
+    if len(read) < 2:
         sys.exit("error: no string tables found")
-    findings = []
+    tables = {language: keys for language, (keys, _) in read.items()}
+    findings = [f"{language}.lproj: “{key}” is there more than once" for language, (_, twice) in read.items() for key in twice]
     every_key = set().union(*tables.values())
     for language, keys in tables.items():
         findings += [f"{language}.lproj: “{key}” is only in the other table" for key in sorted(every_key - keys)]
