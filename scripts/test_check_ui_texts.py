@@ -76,7 +76,7 @@ class CheckUITextsTests(unittest.TestCase):
         self.assertIn("string table of vi", only_english[1])
 
     def test_a_key_is_in_a_table_once(self):
-        twice = self.check("", vietnamese='"Known %@" = "Quen %@";\n"Known %@" = "Biết %@";\n')
+        twice = self.check("", vietnamese='"Known %@" = "Quen %@";\n"Known %@" = "Nho %@";\n')
         self.assertEqual(twice, ["vi.lproj: “Known %@” is there more than once"])
 
     def test_what_a_key_can_hold(self):
