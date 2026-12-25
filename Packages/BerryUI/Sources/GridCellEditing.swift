@@ -26,6 +26,8 @@ extension GridEditStaging {
         return table
     }
 
+    static func cellInEditing(in window: NSWindow) -> EditableCellField? { editedCell(in: window)?.cell }
+
     private static func editedCell(in window: NSWindow) -> (cell: EditableCellField, text: String)? {
         guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
               // `NSTextField` is not declared as an `NSTextViewDelegate`, so the

@@ -18,6 +18,10 @@ public final class ResultBuffer {
 
     public private(set) var columns: [ColumnMeta] = []
     public private(set) var rows: [[BerryValue]] = []
+    /// Changes whenever a row can have another position than before, so that
+    /// an edit begun on a row is not taken for one of the row that has its
+    /// position by then.
+    @ObservationIgnored public private(set) var arrangement = 0
     public private(set) var stats: QueryStats?
     public private(set) var state: State = .running
     /// What is known of the stopped statement while `state` is `.cancelled`.
@@ -89,6 +93,7 @@ public final class ResultBuffer {
         self.rowLimit = rowLimit
         columns = []
         rows = []
+        arrangement += 1
         savedKeys = []
         stats = nil
         isCutShort = false
@@ -235,6 +240,7 @@ public final class ResultBuffer {
                 self.isCutShort = intake.isFull
                 if let newColumns { self.columns = newColumns }
                 self.rows = newRows
+                self.arrangement += 1
                 self.savedKeys = []
                 self.stats = newStats
                 self.failure = nil
@@ -273,6 +279,7 @@ public final class ResultBuffer {
             merged.append(changed[index] ?? row)
         }
         rows = merged + added
+        if !removed.isEmpty { arrangement += 1 }
         if canLoadMore, !key.isEmpty {
             keyPositions = key
             savedKeys.formUnion(added.map(comparableKey(of:)))

@@ -13,6 +13,9 @@ import SwiftUI
 public struct DataGridView: NSViewRepresentable {
     private let buffer: ResultBuffer
     var isEditable: Bool = false
+    /// The edits staged on the rows, for undoing them and for what a changed
+    /// cell held before; nil for a grid that takes none.
+    var staging: GridEditStaging?
     /// Staged-value display overlay: (row, columnIndex) → value.
     var overlay: ((Int, Int) -> BerryValue?)?
     var isRowDeleted: ((Int) -> Bool)?
@@ -58,6 +61,7 @@ public struct DataGridView: NSViewRepresentable {
     init(
         buffer: ResultBuffer,
         isEditable: Bool,
+        staging: GridEditStaging? = nil,
         overlay: ((Int, Int) -> BerryValue?)? = nil,
         isRowDeleted: ((Int) -> Bool)? = nil,
         onEdit: ((Int, Int, String) -> Void)? = nil,
@@ -77,6 +81,7 @@ public struct DataGridView: NSViewRepresentable {
     ) {
         self.buffer = buffer
         self.isEditable = isEditable
+        self.staging = staging
         self.overlay = overlay
         self.isRowDeleted = isRowDeleted
         self.onEdit = onEdit
@@ -96,7 +101,9 @@ public struct DataGridView: NSViewRepresentable {
     }
 
     func cellTarget(row: Int, column: Int) -> CellTarget? {
-        CellTarget.from(buffer: buffer, row: row, column: column, overlayValue: overlay?(row, column))
+        CellTarget.from(
+            buffer: buffer, row: row, column: column, overlayValue: overlay?(row, column), stamp: staging?.stamp(ofRow: row)
+        )
     }
 
     func inspectingRows(isOpen: Binding<Bool>) -> some View {
@@ -108,7 +115,7 @@ public struct DataGridView: NSViewRepresentable {
     }
 
     public func makeNSView(context: Context) -> NSScrollView {
-        let tableView = NSTableView()
+        let tableView = GridTableView()
         tableView.style = .plain
         tableView.usesAlternatingRowBackgroundColors = true
         tableView.allowsColumnReordering = false
@@ -167,6 +174,7 @@ public struct DataGridView: NSViewRepresentable {
         func sync(buffer: ResultBuffer, columns: [ColumnMeta], rowCount: Int) {
             self.buffer = buffer
             guard let tableView else { return }
+            (tableView as? GridTableView)?.staging = parent?.isEditable == true ? parent?.staging : nil
             if isReloading {
                 let shouldSchedule = pendingSync == nil
                 pendingSync = (buffer, columns, rowCount)
@@ -181,6 +189,7 @@ public struct DataGridView: NSViewRepresentable {
             }
             isReloading = true
             defer { isReloading = false }
+            endEditingOfMovedRow(in: tableView)
 
             let totalRows = rowCount + (parent?.appendedRowCount ?? 0)
             if columns.count != columnCount || columnsChanged(columns, in: tableView) {
@@ -202,6 +211,18 @@ public struct DataGridView: NSViewRepresentable {
                 }
             }
             showSort(in: tableView)
+            if let place = parent?.staging?.takeReveal() { (tableView as? GridTableView)?.show(place) }
+        }
+
+        /// Takes the text out of a cell whose row is not at its place any more,
+        /// before the cell is made again for another row: what was typed still
+        /// has the stamp of its own row now, and is not staged on the other.
+        private func endEditingOfMovedRow(in tableView: NSTableView) {
+            guard let staging = parent?.staging, let window = tableView.window,
+                  let cell = GridEditStaging.cellInEditing(in: window), cell.isDescendant(of: tableView),
+                  cell.stamp != staging.stamp(ofRow: cell.row)
+            else { return }
+            window.makeFirstResponder(tableView)
         }
 
         private func showSort(in tableView: NSTableView) {
@@ -289,7 +310,7 @@ public struct DataGridView: NSViewRepresentable {
             }
             cell.row = row
             cell.columnIndex = columnIndex
-            cell.isEditable = parent.isEditable
+            cell.stamp = parent.staging?.stamp(ofRow: row)
             cell.isBordered = false
             cell.drawsBackground = false
 
@@ -298,6 +319,11 @@ public struct DataGridView: NSViewRepresentable {
             let staged = parent.overlay?(row, columnIndex)
             let value = staged ?? (isAppended ? .null : buffer.rows[row][columnIndex])
             let deleted = parent.isRowDeleted?(row) ?? false
+            // An edit of a row that is to be deleted would be saved after it is
+            // gone.
+            cell.isEditable = parent.isEditable && !deleted
+            let original = staged == nil ? nil : parent.staging?.originalValue(row: row, column: columnIndex)
+            cell.toolTip = original.map { L("Original value: \(RowValuePreview($0, limit: 500).shown)") }
 
             if isAppended, let text = parent.unsetText?(row, columnIndex) {
                 cell.stringValue = text
@@ -318,18 +344,29 @@ public struct DataGridView: NSViewRepresentable {
         // MARK: NSTextFieldDelegate (inline edit → stage)
 
         public func controlTextDidEndEditing(_ notification: Notification) {
-            guard let field = notification.object as? EditableCellField,
-                  let parent, parent.isEditable else { return }
+            // A grid whose rows are being read again takes no edits, but the text
+            // typed before that has to be accounted for.
+            guard let field = notification.object as? EditableCellField, let parent else { return }
             let row = field.row
             let col = field.columnIndex
             let val = field.stringValue
+            let stamp = field.stamp
             // AppKit ends the editing of a cell that was only entered and
             // left as well. Its text is what the grid drew, such as `NULL`,
             // `DEFAULT` or the start of a binary value, and saving that would
             // change the value.
-            guard val != field.shownText else { return }
+            let isChanged = val != field.shownText
+            // AppKit leaves the text selected and in editing after Return, where
+            // Undo would go on being about the text.
+            let isReturn = notification.userInfo?["NSTextMovement"] as? Int == NSTextMovement.return.rawValue
+            guard isChanged || isReturn else { return }
             DispatchQueue.main.async { [weak self] in
-                parent.onEdit?(row, col, val)
+                if isReturn, field.currentEditor() != nil {
+                    field.abortEditing()
+                    field.window?.makeFirstResponder(self?.tableView)
+                }
+                guard isChanged else { return }
+                if parent.staging?.isStill(stamp, row: row) != false { parent.onEdit?(row, col, val) }
                 self?.reloadCell(row: row, column: col)
             }
         }
@@ -355,6 +392,7 @@ public struct DataGridView: NSViewRepresentable {
 final class EditableCellField: NSTextField {
     var row = 0
     var columnIndex = 0
+    var stamp: GridEditStaging.RowStamp?
     /// The text the grid last drew here; nil before it drew any.
     var shownText: String?
 }
@@ -411,18 +449,32 @@ extension DataGridView.Coordinator: NSMenuDelegate {
             menu.addItem(.separator())
         }
 
-        let setNull = NSMenuItem(
-            title: String(localized: "Set NULL", bundle: berryModuleBundle),
-            action: #selector(setNullAction), keyEquivalent: ""
-        )
-        setNull.target = self
-        menu.addItem(setNull)
+        if parent.isRowDeleted?(tableView.clickedRow) != true {
+            let setNull = NSMenuItem(
+                title: String(localized: "Set NULL", bundle: berryModuleBundle),
+                action: #selector(setNullAction), keyEquivalent: ""
+            )
+            setNull.target = self
+            menu.addItem(setNull)
+        }
 
         // Only a new row can leave a column to its default.
         if let useDefault = parent.useDefault, tableView.clickedRow >= parent.buffer.rowCount {
             let item = NSMenuItem(title: useDefault.title, action: #selector(useDefaultAction), keyEquivalent: "")
             item.target = self
             menu.addItem(item)
+        }
+
+        if let staging = parent.staging {
+            if tableView.clickedColumn >= 0,
+               staging.originalValue(row: tableView.clickedRow, column: tableView.clickedColumn) != nil {
+                menu.addItem(withTitle: L("Revert Cell"), action: #selector(revertCellAction), keyEquivalent: "").target = self
+            }
+            let rows = staging.revertible(targetRows()).count
+            if rows > 0 {
+                let title = rows == 1 ? L("Revert Row") : L("Revert \(rows) Rows")
+                menu.addItem(withTitle: title, action: #selector(revertRowsAction), keyEquivalent: "").target = self
+            }
         }
 
         let selectedCount = max(tableView.selectedRowIndexes.count, 1)
@@ -463,10 +515,23 @@ extension DataGridView.Coordinator: NSMenuDelegate {
         parent?.onViewRow?(tableView.clickedRow)
     }
 
+    /// Runs `action` once the text of a cell still being edited is staged: the
+    /// action may remove a new row, and the text would then be staged on the
+    /// one that takes its number.
+    private func afterEditing(_ action: @escaping @MainActor () -> Void) {
+        GridEditStaging.endAnyCellEditing(in: tableView?.window, then: action)
+    }
+
+    private func onClickedCell(_ action: @escaping @MainActor (DataGridView, Int, Int) -> Void) {
+        guard let parent, let tableView, tableView.clickedRow >= 0, tableView.clickedColumn >= 0 else { return }
+        let (row, column) = (tableView.clickedRow, tableView.clickedColumn)
+        afterEditing { action(parent, row, column) }
+    }
+
     @objc private func viewCellAction() {
-        guard let tableView, tableView.clickedRow >= 0, tableView.clickedColumn >= 0 else { return }
-        guard let target = parent?.cellTarget(row: tableView.clickedRow, column: tableView.clickedColumn) else { return }
-        parent?.onViewCell?(target)
+        onClickedCell { grid, row, column in
+            if let target = grid.cellTarget(row: row, column: column) { grid.onViewCell?(target) }
+        }
     }
 
     @objc private func jumpToReferenceAction() {
@@ -474,18 +539,20 @@ extension DataGridView.Coordinator: NSMenuDelegate {
         parent?.onJumpToReference?(tableView.clickedRow, tableView.clickedColumn)
     }
 
-    @objc private func setNullAction() {
-        guard let tableView, tableView.clickedRow >= 0, tableView.clickedColumn >= 0 else { return }
-        parent?.onSetNull?(tableView.clickedRow, tableView.clickedColumn)
-    }
+    @objc private func setNullAction() { onClickedCell { $0.onSetNull?($1, $2) } }
 
-    @objc private func useDefaultAction() {
-        guard let tableView, tableView.clickedRow >= 0, tableView.clickedColumn >= 0 else { return }
-        parent?.useDefault?.action(tableView.clickedRow, tableView.clickedColumn)
+    @objc private func useDefaultAction() { onClickedCell { $0.useDefault?.action($1, $2) } }
+
+    @objc private func revertCellAction() { onClickedCell { $0.staging?.revertCell(row: $1, column: $2) } }
+
+    @objc private func revertRowsAction() {
+        let rows = targetRows()
+        afterEditing { [parent] in parent?.staging?.revertRows(rows) }
     }
 
     @objc private func deleteRowsAction() {
-        parent?.onDeleteRows?(targetRows())
+        let rows = targetRows()
+        afterEditing { [parent] in parent?.onDeleteRows?(rows) }
     }
 
     @objc private func pasteRowsAction() {

@@ -76,7 +76,7 @@ struct GridCopyTests {
             pkColumns: ["id"], buffer: target
         )
         staging.pasteRows(text, removingFormulaProtection: true)
-        #expect(staging.insertedRows.last == [.value(.text("1")), .value(photo)])
+        #expect(staging.newRows.last?.cells == [.value(.text("1")), .value(photo)])
     }
 
     /// The clipboard says whether this app protected the text, so a paste
