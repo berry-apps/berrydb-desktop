@@ -128,7 +128,7 @@ struct KeyValueBrowserView: View {
             if capabilities.numberedDatabases {
                 Picker(L("Database"), selection: $currentDatabase) {
                     ForEach(0..<16) { index in
-                        Text("DB \(index)").tag(index)
+                        Text(verbatim: "DB \(index)").tag(index)
                     }
                 }
                 .labelsHidden()
