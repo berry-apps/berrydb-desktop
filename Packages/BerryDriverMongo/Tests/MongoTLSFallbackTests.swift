@@ -120,13 +120,15 @@ struct MongoTLSFallbackTests {
 
     // MARK: - What the socket reports
 
-    /// A listener that reads the first bytes and closes, as mongod does with
-    /// a TLS ClientHello when it runs without TLS.
-    private func closingListener() async throws -> (listener: NWListener, port: Int) {
+    /// A listener that reads at most `most` bytes and closes, as a server
+    /// without TLS does with a ClientHello. With the whole ClientHello read
+    /// the close arrives as an end of the stream; with a part of it left
+    /// unread, the kernel resets the connection instead.
+    private func closingListener(reading most: Int) async throws -> (listener: NWListener, port: Int) {
         let listener = try NWListener(using: .tcp, on: .any)
         listener.newConnectionHandler = { connection in
             connection.start(queue: .global())
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { _, _, _, _ in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: most) { _, _, _, _ in
                 connection.cancel()
             }
         }
@@ -144,14 +146,14 @@ struct MongoTLSFallbackTests {
         return (listener, Int(try #require(listener.port?.rawValue)))
     }
 
-    @Test("A server that closes on the ClientHello is one without TLS, known at once")
-    func closedHandshakeIsAServerWithoutTLS() async throws {
-        let (listener, port) = try await closingListener()
+    /// How a TLS connect to a listener that reads at most `most` bytes of
+    /// the ClientHello fails. The failure is the listener's answer and not
+    /// the connect timeout, which is another error.
+    private func handshakeFailure(reading most: Int) async throws -> (any Error)? {
+        let (listener, port) = try await closingListener(reading: most)
         defer { listener.cancel() }
         let transport = MongoSocketTransport(host: "127.0.0.1", port: port, useTLS: true)
-        let started = ContinuousClock.now
-
-        let failure: (any Error)? = try await within(.seconds(8)) {
+        let failure: (any Error)? = try await within {
             do {
                 try await transport.connect()
                 return nil
@@ -160,9 +162,24 @@ struct MongoTLSFallbackTests {
             }
         }
         await transport.close()
+        return failure
+    }
+
+    @Test("A server that closes on the ClientHello is one without TLS")
+    func closedHandshakeIsAServerWithoutTLS() async throws {
+        let failure = try await handshakeFailure(reading: 16_384)
 
         #expect(failure is ServerWithoutTLS, "\(String(describing: failure))")
-        #expect(ContinuousClock.now - started < .seconds(5))
+    }
+
+    /// A reset also comes from a firewall in front of a server that speaks
+    /// TLS, so it stays the error it is and "prefer" does not fall back.
+    @Test("A connection reset during the handshake is not a server without TLS")
+    func resetHandshakeIsNotAServerWithoutTLS() async throws {
+        let failure = try await handshakeFailure(reading: 16)
+
+        #expect(failure != nil)
+        #expect(!(failure is ServerWithoutTLS), "\(String(describing: failure))")
     }
 
     @Test("A certificate that is not trusted is not a server without TLS")
@@ -175,7 +192,7 @@ struct MongoTLSFallbackTests {
         // No CA file: the system roots do not know this authority.
         let transport = MongoSocketTransport(host: "127.0.0.1", port: server.port, useTLS: true)
 
-        let failure: (any Error)? = try await within(.seconds(8)) {
+        let failure: (any Error)? = try await within {
             do {
                 try await transport.connect()
                 return nil

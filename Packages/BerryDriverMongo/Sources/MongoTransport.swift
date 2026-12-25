@@ -103,17 +103,19 @@ final class MongoSocketTransport: MongoTransport, @unchecked Sendable {
         return NWParameters(tls: tls)
     }
 
-    /// What a failed connect is reported as. A server without TLS reads the
-    /// ClientHello as a malformed message and closes the socket, and
-    /// Network.framework reports the handshake as `errSSLClosedNoNotify`
-    /// (-9816): reported from use against such a MongoDB server, and
-    /// reproduced with a listener that reads the ClientHello and closes
-    /// (`MongoTLSFallbackTests`). A server that speaks TLS and cannot accept
-    /// the ClientHello answers with an alert
+    /// What a failed connect is reported as. A MongoDB server without TLS
+    /// ends a connection that opens with a ClientHello: it logs
+    /// "SSL handshake received but server is started without SSL support"
+    /// and closes the socket, and Network.framework reports the handshake as
+    /// `errSSLClosedNoNotify`, -9816 (verified against MongoDB 7.0.50 and
+    /// 9.0.9, and with the listener of `MongoTLSFallbackTests`).
+    ///
+    /// Nothing else counts as a server without TLS. A server that speaks TLS
+    /// and cannot accept the ClientHello answers with an alert
     /// (https://www.rfc-editor.org/rfc/rfc8446#section-6.2), and a
-    /// certificate is refused on this side: those stay the errors they are.
-    /// So does a connection reset during the handshake, which a firewall or
-    /// a proxy in front of a TLS server sends as well.
+    /// certificate is refused on this side. A connection reset during the
+    /// handshake is what a firewall in front of a TLS server sends too, and
+    /// neither of the two MongoDB versions was seen to send one.
     static func connectFailure(_ error: NWError, useTLS: Bool) -> any Error {
         guard useTLS, case .tls(let status) = error, status == errSSLClosedNoNotify else { return error }
         return ServerWithoutTLS()
