@@ -10,6 +10,17 @@ import Testing
 /// routines, named after a fresh UUID, and drops them.
 @Suite("MySQL read-only connection", .serialized, .enabled(if: TestServer.mysql != nil))
 struct MySQLReadOnlyTests {
+    /// The SLEEP, in seconds, of a statement that a test ends early, by a
+    /// cancel or by the server's bound, and the wait that still counts as
+    /// ended early. They are far apart on purpose: with a SLEEP of 10 and a
+    /// wait of 5 seconds, a machine too busy to answer within seconds
+    /// failed the test the same way a statement that ran to its end does.
+    private static let longSleep: Int64 = 60
+    private static let promptly = Duration.seconds(20)
+    /// The bound of a read that a test cancels. Above the SLEEP, so that
+    /// the server's bound does not end the read when the cancel is lost.
+    private static let aboveTheSleep = Duration.seconds(120)
+
     private struct Opened {
         let main: MySQLDriverConnection
         let readOnly: MySQLDriverConnection
@@ -227,9 +238,9 @@ struct MySQLReadOnlyTests {
         defer { Task { await close(opened) } }
 
         let started = ContinuousClock.now
-        _ = try? await readOnly("SELECT SLEEP(5)", on: opened, timeout: .milliseconds(300))
+        _ = try? await readOnly("SELECT SLEEP(\(Self.longSleep))", on: opened, timeout: .milliseconds(300))
 
-        #expect(ContinuousClock.now - started < .seconds(4))
+        #expect(ContinuousClock.now - started < Self.promptly)
         #expect(try await readOnly("SELECT 1", on: opened).first?.first?.displayString == "1")
     }
 
@@ -492,11 +503,11 @@ struct MySQLReadOnlyTests {
         var failure: DriverError?
         do {
             outcome = try await drain(opened.readOnly.executeReadOnly(
-                "SELECT SLEEP(?)", parameters: [.int(5)], timeout: .milliseconds(300)
+                "SELECT SLEEP(?)", parameters: [.int(Self.longSleep)], timeout: .milliseconds(300)
             ))
         } catch { failure = error as? DriverError }
 
-        #expect(ContinuousClock.now - started < .seconds(4))
+        #expect(ContinuousClock.now - started < Self.promptly)
         // Interrupted: 1 on MySQL; on MariaDB the driver reports the aborted
         // statement as cancelled (verified against MariaDB 11.8.9).
         var interrupted = outcome?.first?.first?.displayString == "1"
@@ -612,14 +623,14 @@ struct MySQLReadOnlyTests {
         let opened = try await open()
         defer { Task { await close(opened) } }
 
-        let read = Task { try await readOnly("SELECT SLEEP(10)", on: opened) }
+        let read = Task { try await readOnly("SELECT SLEEP(\(Self.longSleep))", on: opened, timeout: Self.aboveTheSleep) }
         try await Task.sleep(for: .milliseconds(500))
         read.cancel()
         _ = await read.result
 
         let started = ContinuousClock.now
         #expect(try await readOnly("SELECT 1", on: opened).first?.first?.displayString == "1")
-        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(ContinuousClock.now - started < Self.promptly)
     }
 
     /// A statement cancelled while it waits for the connection's turn never
@@ -633,7 +644,7 @@ struct MySQLReadOnlyTests {
 
         let running = Task { try await readOnly("SELECT SLEEP(2), 7", on: opened) }
         try await Task.sleep(for: .milliseconds(500))
-        let queued = Task { try await readOnly("SELECT SLEEP(10)", on: opened) }
+        let queued = Task { try await readOnly("SELECT SLEEP(\(Self.longSleep))", on: opened, timeout: Self.aboveTheSleep) }
         try await Task.sleep(for: .milliseconds(200))
         queued.cancel()
         _ = await queued.result
@@ -641,7 +652,7 @@ struct MySQLReadOnlyTests {
         #expect(try await running.value.first?.map(\.displayString) == ["0", "7"])
         let started = ContinuousClock.now
         #expect(try await readOnly("SELECT 1", on: opened).first?.first?.displayString == "1")
-        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(ContinuousClock.now - started < Self.promptly)
     }
 
     /// The same for plain statements: `execute(_:)` takes the connection's
@@ -653,7 +664,7 @@ struct MySQLReadOnlyTests {
 
         let running = Task { try await drain(opened.main.execute("SELECT SLEEP(3), 7")) }
         try await Task.sleep(for: .milliseconds(500))
-        let queued = Task { try await drain(opened.main.execute("SELECT SLEEP(10)")) }
+        let queued = Task { try await drain(opened.main.execute("SELECT SLEEP(\(Self.longSleep))")) }
         try await Task.sleep(for: .milliseconds(200))
         queued.cancel()
         _ = await queued.result
@@ -661,7 +672,7 @@ struct MySQLReadOnlyTests {
         #expect(try await running.value.first?.map(\.displayString) == ["0", "7"])
         let started = ContinuousClock.now
         #expect(try await drain(opened.main.execute("SELECT 1")).first?.first?.displayString == "1")
-        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(ContinuousClock.now - started < Self.promptly)
     }
 
     /// Cancelling a plain statement's stream sends KILL QUERY once the
@@ -671,14 +682,14 @@ struct MySQLReadOnlyTests {
         let opened = try await open()
         defer { Task { await close(opened) } }
 
-        let running = Task { try await drain(opened.main.execute("SELECT SLEEP(10)")) }
+        let running = Task { try await drain(opened.main.execute("SELECT SLEEP(\(Self.longSleep))")) }
         try await Task.sleep(for: .milliseconds(500))
         running.cancel()
         _ = await running.result
 
         let started = ContinuousClock.now
         #expect(try await drain(opened.main.execute("SELECT 1")).first?.first?.displayString == "1")
-        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(ContinuousClock.now - started < Self.promptly)
     }
 
     /// A read with parameters runs over the same prepared-statement path,
@@ -689,7 +700,7 @@ struct MySQLReadOnlyTests {
 
         let read = Task {
             try await drain(opened.readOnly.executeReadOnly(
-                "SELECT SLEEP(10), ?", parameters: [.int(7)], timeout: .seconds(30)
+                "SELECT SLEEP(\(Self.longSleep)), ?", parameters: [.int(7)], timeout: Self.aboveTheSleep
             ))
         }
         try await Task.sleep(for: .milliseconds(500))
@@ -698,7 +709,7 @@ struct MySQLReadOnlyTests {
 
         let started = ContinuousClock.now
         #expect(try await readOnly("SELECT 1", on: opened).first?.first?.displayString == "1")
-        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(ContinuousClock.now - started < Self.promptly)
     }
 
     /// While a procedure runs, the server lists the statement the procedure
@@ -709,7 +720,7 @@ struct MySQLReadOnlyTests {
     @Test func cancellingARunningProcedureEndsItOnTheServer() async throws {
         let opened = try await open()
         defer { Task { await close(opened) } }
-        try await drain(opened.main.execute("CREATE PROCEDURE \(opened.table)_proc() BEGIN DO SLEEP(10); END"))
+        try await drain(opened.main.execute("CREATE PROCEDURE \(opened.table)_proc() BEGIN DO SLEEP(\(Self.longSleep)); END"))
 
         let running = Task { try await drain(opened.main.execute("CALL \(opened.table)_proc()")) }
         try await Task.sleep(for: .milliseconds(500))
@@ -718,7 +729,7 @@ struct MySQLReadOnlyTests {
 
         let started = ContinuousClock.now
         #expect(try await drain(opened.main.execute("SELECT 1")).first?.first?.displayString == "1")
-        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(ContinuousClock.now - started < Self.promptly)
     }
 
     /// A cancel that lands between the preamble and the statement sends no
@@ -733,7 +744,7 @@ struct MySQLReadOnlyTests {
         let window = PreambleWindow()
         await opened.readOnly.holdAfterReadOnlyPreamble { await window.hold() }
 
-        let read = Task { try await readOnly("SELECT SLEEP(10)", on: opened) }
+        let read = Task { try await readOnly("SELECT SLEEP(\(Self.longSleep))", on: opened, timeout: Self.aboveTheSleep) }
         await window.waitUntilHeld()
         read.cancel()
         _ = await read.result
@@ -741,7 +752,7 @@ struct MySQLReadOnlyTests {
 
         let started = ContinuousClock.now
         #expect(try await readOnly("SELECT 1", on: opened).first?.first?.displayString == "1")
-        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(ContinuousClock.now - started < Self.promptly)
     }
 }
 

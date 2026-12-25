@@ -152,10 +152,14 @@ public final class MySQLStatementStubServer: Sendable {
         try await model.loop.submit { model.release(stage) }.get()
     }
 
-    /// Refuses the next `count` logins with error 1040.
-    public func refuseLogins(_ count: Int) async throws {
+    /// Refuses the next `count` logins with error `code`, by default 1040,
+    /// that of a server at its connection limit.
+    public func refuseLogins(_ count: Int, code: UInt16 = 1040) async throws {
         let model = model
-        try await model.loop.submit { model.loginsToRefuse = count }.get()
+        try await model.loop.submit {
+            model.loginsToRefuse = count
+            model.loginRefusal = code
+        }.get()
     }
 
     /// Ends every running statement as if it had finished by itself.
@@ -185,6 +189,7 @@ private final class StubModel: @unchecked Sendable {
     let version: String
     var observed = MySQLStatementStubServer.Observed()
     var loginsToRefuse = 0
+    var loginRefusal: UInt16 = 1040
     private var draining = false
     private var holding: [MySQLStatementStubServer.Stage: [() -> Void]] = [:]
     private var sessions: [Int: StubSession] = [:]
@@ -321,7 +326,7 @@ private final class StubSession: ChannelInboundHandler {
         model.observed.logins += 1
         guard model.loginsToRefuse == 0 else {
             model.loginsToRefuse -= 1
-            send([Self.error(1040, "Too many connections")], from: 2)
+            send([Self.error(model.loginRefusal, "Login refused")], from: 2)
             channel?.close(promise: nil)
             return
         }

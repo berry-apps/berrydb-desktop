@@ -100,4 +100,66 @@ struct SQLiteStopTests {
         sqlite3_finalize(writer)
         await connection.close()
     }
+
+    /// `sqlite3_interrupt` on a connection that is closed is a use of freed
+    /// memory (https://www.sqlite.org/c3ref/interrupt.html), which a test
+    /// cannot see. What it can see is that no interrupt is sent once the
+    /// handle has closed.
+    @Test func noInterruptIsSentAfterTheClose() async throws {
+        let connection = try SQLiteConnection(path: ":memory:", registrar: nil)
+        let handle = connection.handle
+        #expect(handle.interrupt())
+
+        await connection.close()
+
+        try #require(!handle.interrupt())
+        connection.cancelCurrentQuery()
+        await connection.close()
+    }
+
+    /// A close gets in between two batches of a read. The statement is not
+    /// finalized then, so SQLite keeps the connection until it is
+    /// (https://www.sqlite.org/c3ref/close.html), and no interrupt is sent
+    /// to a closed handle any more: the read has to end by itself there,
+    /// the way a read on SQL Server ends when its connection closes.
+    @Test(arguments: ["", "; SELECT 1"])
+    func aCloseBetweenTwoBatchesEndsTheRead(rest: String) async throws {
+        let connection = try SQLiteConnection(path: ":memory:", registrar: nil)
+        let total = 400 * SQLiteConnection.batchSize
+        let events = connection.execute(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < \(total)) SELECT x FROM c" + rest
+        )
+        let outcome: (rows: Int, failure: String) = try await within {
+            var rows = 0
+            do {
+                for try await event in events {
+                    guard case .rows(let batch) = event else { continue }
+                    if rows == 0 { await connection.close() }
+                    rows += batch.count
+                }
+                return (rows, "none")
+            } catch {
+                return (rows, "\(error)")
+            }
+        }
+
+        #expect(outcome.failure == "\(DriverError.notConnected)")
+        #expect(outcome.rows < total)
+    }
+
+    /// Stop comes from any thread while the connection closes on its actor.
+    /// The test passes without the lock as well: what the lock prevents is a
+    /// use of freed memory, which only a run under the address sanitizer
+    /// would show.
+    @Test func cancelsThatRaceTheCloseEndWithTheHandleClosed() async throws {
+        for _ in 0..<50 {
+            let connection = try SQLiteConnection(path: ":memory:", registrar: nil)
+            async let cancels: Void = withTaskGroup(of: Void.self) { group in
+                for _ in 0..<8 { group.addTask { connection.cancelCurrentQuery() } }
+            }
+            await connection.close()
+            await cancels
+            #expect(!connection.handle.interrupt())
+        }
+    }
 }

@@ -790,6 +790,7 @@
 
 /* TLS mode caption (security hardening) */
 "Encrypted, but the server's certificate isn't checked. Use “Verify certificate” for production." = "Đã mã hóa nhưng không kiểm tra chứng chỉ máy chủ. Dùng “Xác minh chứng chỉ” cho production.";
+"Encrypted only when the server offers TLS, and its certificate isn't checked. Use “Verify certificate” for production." = "Chỉ mã hoá khi máy chủ hỗ trợ TLS, và chứng chỉ của máy chủ không được kiểm tra. Dùng “Xác minh chứng chỉ” cho production.";
 
 /* Accessibility labels for icon-only controls (M7 a11y pass) */
 "Add" = "Thêm";
