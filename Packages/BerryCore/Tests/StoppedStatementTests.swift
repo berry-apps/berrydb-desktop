@@ -26,8 +26,13 @@ struct StopTarget: Sendable, CustomStringConvertible {
         slowRead: "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000000) SELECT count(*) FROM c",
         endless: "(WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c)"
     )
+    /// PostgreSQL's is not `pg_sleep`, which is listed with the functions that
+    /// act outside a statement, so that a stopped write that calls it "may
+    /// have been carried out".
     static let servers = TestServer.postgresFamily.map {
-        StopTarget(driver: .postgres, server: $0, slowRead: "SELECT pg_sleep(2)", endless: "(SELECT length(pg_sleep(100000)::text))")
+        StopTarget(driver: .postgres, server: $0, slowRead: "SELECT pg_sleep(2)", endless: """
+            (SELECT count(*) FROM pg_class a, pg_class b, pg_class c, pg_class d, pg_class e)
+            """)
     } + TestServer.mysqlFamily.map {
         StopTarget(driver: .mysql, server: $0, slowRead: "SELECT SLEEP(2)", endless: "SLEEP(100000)")
     } + TestServer.sqlServerFamily.map {
