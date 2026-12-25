@@ -39,6 +39,7 @@ public struct AlertWritePrompter: WritePrompter {
             lines.append(size.map { "\(name) (\($0))" } ?? name)
         }
         lines += WriteEstimateText.lines(for: prompt)
+        lines += parameterLines(prompt.parameters)
         guard let typed = ask(
             message: message,
             details: lines.joined(separator: "\n"),
@@ -140,6 +141,30 @@ public struct AlertWritePrompter: WritePrompter {
             let line = statement.split(whereSeparator: \.isNewline).joined(separator: " ")
             return line.count > 200 ? String(line.prefix(200)) + "…" : line
         }.joined(separator: "\n")
+    }
+
+    /// The values the statements run with. A long one is cut, and past
+    /// twelve only their number is told.
+    static func parameterLines(_ parameters: [TypedParameter]) -> [String] {
+        guard !parameters.isEmpty else { return [] }
+        let shown = 12
+        var lines = parameters.prefix(shown).map { "\($0.name) = \(text(of: $0.value))" }
+        if parameters.count > shown {
+            lines.append(String(localized: "…and \(parameters.count - shown) more", bundle: berryModuleBundle))
+        }
+        return [L("Parameter values:")] + lines
+    }
+
+    private static func text(of value: SQLParameter) -> String {
+        switch value {
+        case .null: return "NULL"
+        case .bool(let value): return String(value)
+        case .int(let value): return String(value)
+        case .double(let value): return String(value)
+        case .text(let value):
+            let line = value.split(whereSeparator: \.isNewline).joined(separator: " ")
+            return "“" + (line.count > 80 ? line.prefix(80) + "…" : line) + "”"
+        }
     }
 
     private static func location(of prompt: WritePrompt) -> String {

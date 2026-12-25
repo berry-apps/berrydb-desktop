@@ -41,5 +41,9 @@ static inline RETCODE cfreetds_dbsetlapp(LOGINREC *login, const char *value) {
 static inline RETCODE cfreetds_dbsetlcharset(LOGINREC *login, const char *value) {
     return dbsetlname(login, value, DBSETCHARSET);
 }
+// DBRPCRESET is a cast, which Swift does not import either.
+static inline RETCODE cfreetds_dbrpcreset(DBPROCESS *dbproc) {
+    return dbrpcinit(dbproc, "", DBRPCRESET);
+}
 
 #endif

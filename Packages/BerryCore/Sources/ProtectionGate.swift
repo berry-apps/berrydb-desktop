@@ -246,6 +246,14 @@ public struct WritePrompt: Sendable {
     public internal(set) var externalTool: ExternalToolRun?
     /// What reading ahead in the file found; nil when nothing was counted.
     public internal(set) var estimate: WriteEstimate?
+    /// The values the statements run with, which their text does not show.
+    public private(set) var parameters: [TypedParameter] = []
+
+    public func showing(_ parameters: [TypedParameter]) -> WritePrompt {
+        var prompt = self
+        prompt.parameters = parameters
+        return prompt
+    }
 
     /// The text a typed confirmation must match, when the level needs one.
     public var expectedTypedName: String? {

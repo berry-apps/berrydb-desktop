@@ -174,7 +174,7 @@ final class MySQLCancelBox: @unchecked Sendable {
 }
 
 public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionIdentifying, DatabaseSwitching,
-    CurrentDatabaseAnnouncing, TransactionStateProbing {
+    CurrentDatabaseAnnouncing, TransactionStateProbing, ParameterBinding {
     public nonisolated let id = UUID()
 
     private var connection: MySQLConnection
@@ -622,9 +622,19 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         stream(sql, in: database)
     }
 
-    private nonisolated func stream(_ sql: String, in database: String?) -> AsyncThrowingStream<ResultEvent, Error> {
+    public nonisolated func execute(
+        _ sql: String, binding: [TypedParameter], in database: String?
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        stream(sql, parameters: binding.map(\.value), in: database)
+    }
+
+    private nonisolated func stream(
+        _ sql: String, parameters: [SQLParameter] = [], in database: String?
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
         PacedStream.make(reading: Self.event(from:)) { writer in
-            self.start(writer) { await self.run(sql: sql, in: database, statementTurn: $0, writer: writer) }
+            self.start(writer) {
+                await self.run(sql: sql, parameters: parameters, in: database, statementTurn: $0, writer: writer)
+            }
         }
     }
 
@@ -695,7 +705,8 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     }
 
     private func run(
-        sql statement: String, in database: String?, statementTurn: StatementTurn, writer: PacedWriter<Written>
+        sql statement: String, parameters: [SQLParameter], in database: String?, statementTurn: StatementTurn,
+        writer: PacedWriter<Written>
     ) async {
         guard !isClosed else {
             writer.finish(throwing: DriverError.notConnected)
@@ -730,9 +741,10 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
                     throw error
                 }
             }
+            if !parameters.isEmpty { try await requirePlaceholders(in: statement, for: parameters.count) }
             if Self.mayChangeDatabase(statement) { current = .unknown }
             var stats = try await stream(
-                bounded(statement), owner: statementTurn, clock: clock, started: started, into: writer
+                bounded(statement), binds: Self.binds(for: parameters), owner: statementTurn, clock: clock, started: started, into: writer
             )
             await cancelBox.ended(by: statementTurn)
             let database = Self.reads.contains(lead) || lead == "USE" ? await databaseOfLastStatement() : nil
@@ -744,6 +756,17 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
             await cancelBox.ended(by: statementTurn)
             writer.finish(throwing: Self.mapError(error, isOwnStop: isOwnStop))
         }
+    }
+
+    /// Counted by the settings the session has now, since a `SET` before this
+    /// statement can have changed how it is read.
+    private func requirePlaceholders(in statement: String, for count: Int) async throws {
+        let settings = try await textQuery("SELECT @@SESSION.sql_mode, @@SESSION.character_set_client")
+        guard let row = settings.first, row.count == 2, let mode = Self.text(of: row[0]),
+              let characterSet = Self.text(of: row[1])
+        else { throw DriverError.unsupported("the session settings did not read back as text") }
+        let session = MySQLPlaceholders.Session(sqlMode: mode, characterSetClient: characterSet)
+        if let refusal = MySQLPlaceholders.refusal(of: statement, parameters: count, in: session) { throw refusal }
     }
 
     /// Throws when the statement of `owner` was cancelled. Called just before

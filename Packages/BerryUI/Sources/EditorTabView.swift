@@ -243,6 +243,7 @@ struct EditorTabView: View {
                 onDidFocus: { document.pendingFocus = false }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ParameterPanel(parameters: document.parameters, text: document.text, driver: session?.config.driver)
         }
     }
 

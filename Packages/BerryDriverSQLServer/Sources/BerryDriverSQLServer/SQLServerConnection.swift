@@ -96,7 +96,7 @@ private final class SQLServerSessionBox: @unchecked Sendable {
 }
 
 public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdentifying, DatabaseSwitching,
-    AffectedRowCounting, PlanCapturing, CurrentDatabaseAnnouncing {
+    AffectedRowCounting, PlanCapturing, CurrentDatabaseAnnouncing, ParameterBinding {
     public nonisolated let id = UUID()
     nonisolated let handle: SQLServerHandle
     private nonisolated let sessionBox = SQLServerSessionBox()
@@ -254,6 +254,12 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         stream(sql, in: database)
     }
 
+    public nonisolated func execute(
+        _ sql: String, binding: [TypedParameter], in database: String?
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        stream(sql, binding: binding, in: database)
+    }
+
     /// The count is read with `ROWCOUNT_BIG()` in the same batch, which gives
     /// the rows of the statement before it. The counts DB-Library reports are
     /// those the server announces, also for the statements of a trigger, and
@@ -268,11 +274,13 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     private static let countColumn = "berrydb_affected_rows"
 
     private nonisolated func stream(
-        _ sql: String, in database: String?, readsCount: Bool = false
+        _ sql: String, binding: [TypedParameter] = [], in database: String?, readsCount: Bool = false
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         // The thread that runs the statement asks its turn.
         StatementTurn.stream(stop: { _ in }) {
-            await self.run(sql: sql, in: database, readsCount: readsCount, statement: $0, continuation: $1)
+            await self.run(
+                sql: sql, binding: binding, in: database, readsCount: readsCount, statement: $0, continuation: $1
+            )
         }
     }
 
@@ -280,7 +288,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// on error and when the stream's consumer has gone away, so the next
     /// command never starts behind leftovers of this one.
     private func run(
-        sql: String, in database: String?, readsCount: Bool, statement: StatementTurn,
+        sql: String, binding: [TypedParameter], in database: String?, readsCount: Bool, statement: StatementTurn,
         continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async {
         await turn.take()
@@ -317,12 +325,11 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         if sql.names("xact_abort") { mayAbortTransaction = true }
 
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
-        dbcmd(dbproc, sql)
         // `dbsqlok` returns FAIL when the batch's first statement fails, and
         // leaves the later statements' results pending when the server marks
         // more to come (FreeTDS 1.6.5 `src/dblib/dblib.c`), so a failed
         // `dbsqlexec` is drained too.
-        var isStopped = dbsqlexec(dbproc) != SUCCEED
+        var isStopped = SQLServerCall.send(sql, binding: binding, on: dbproc) != SUCCEED
         guard !isStopped || stop.isDue else {
             continuation.finish(throwing: reported(Self.failure(dbproc)))
             return
@@ -1041,7 +1048,9 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         }
         return try steps.run(
             command: { batch in try noting { try switchOption(dbproc, batch) } },
-            query: { statement in try noting { try readPlan(dbproc, statement, format: steps.format) } }
+            query: { statement in
+                try noting { try readPlan(dbproc, statement, binding: steps.binding, format: steps.format) }
+            }
         )
     }
 
@@ -1060,9 +1069,9 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// The plan of `statement`, one cell of XML. Anything else is an error:
     /// rows of data would mean that the server ran the statement.
     private static func readPlan(
-        _ dbproc: OpaquePointer, _ statement: String, format: PlanFormat
+        _ dbproc: OpaquePointer, _ statement: String, binding: [TypedParameter], format: PlanFormat
     ) throws -> RawPlan {
-        let (columns, rows) = try readResult(dbproc, statement)
+        let (columns, rows) = try readResult(dbproc, statement, binding: binding)
         guard rows.count == 1, rows[0].count == 1, case .text(let xml) = rows[0][0], isWholePlan(xml) else {
             throw PlanIncomplete()
         }
@@ -1089,11 +1098,11 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
 
     /// The first result set of `sql`. The others are read past.
     private static func readResult(
-        _ dbproc: OpaquePointer, _ sql: String, textSize: SQLServerTextSize = .whole, cutsValues: Bool = false
+        _ dbproc: OpaquePointer, _ sql: String, binding: [TypedParameter] = [], textSize: SQLServerTextSize = .whole,
+        cutsValues: Bool = false
     ) throws -> (columns: [ColumnMeta], rows: [[BerryValue]]) {
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
-        dbcmd(dbproc, sql)
-        guard dbsqlexec(dbproc) == SUCCEED else { throw failure(dbproc) }
+        guard SQLServerCall.send(sql, binding: binding, on: dbproc) == SUCCEED else { throw failure(dbproc) }
         switch dbresults(dbproc) {
         case SUCCEED: break
         case NO_MORE_RESULTS: throw currentError(dbproc)

@@ -231,7 +231,7 @@ struct SQLiteReadOnlyTests {
                 let error = await #expect(throws: DriverError.self, "\(sql)") {
                     try await drain(readOnly.executeReadOnly(sql, parameters: [.int(1), .int(2)], timeout: .seconds(5)))
                 }
-                #expect(error?.detail == "The read-only connection binds only ? and ?NNN placeholders on SQLite.", "\(sql)")
+                #expect(error?.detail == "Values are bound only to ? and ?NNN placeholders on SQLite.", "\(sql)")
             }
         }
     }

@@ -315,8 +315,12 @@ public struct PlanRouter: Sendable {
             try Task.checkCancellation()
             let plan = try await QueryService.capturePlan(
                 steps, on: session,
-                via: { lease.connection.executeReadOnly($0, timeout: timeout) }, authorization: authorization,
-                isBackground: isBackground
+                via: {
+                    StatementParameters.stream($0, binding: steps.binding, driver: session.config.driver) {
+                        lease.connection.executeReadOnly($0, parameters: $1.map(\.value), timeout: timeout)
+                    }
+                },
+                authorization: authorization, isBackground: isBackground
             )
             await lease.finish(failed: false)
             return plan

@@ -162,7 +162,7 @@ struct UntypedText: PostgresDynamicTypeEncodable {
 }
 
 public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadScoping, ServerSessionIdentifying,
-    AffectedRowCounting {
+    AffectedRowCounting, ParameterBinding {
     public nonisolated let id = UUID()
 
     private var connection: PostgresConnection
@@ -345,6 +345,14 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         }
     }
 
+    public nonisolated func execute(
+        _ sql: String, binding: [TypedParameter], in database: String?
+    ) -> AsyncThrowingStream<ResultEvent, Error> {
+        StatementTurn.stream(stop: { self.cancel($0.id) }) { statement, continuation in
+            await self.run(sql: sql, parameters: binding.map(\.value), statement: statement, continuation: continuation)
+        }
+    }
+
     /// `database` is not compared: a PostgreSQL connection stays in the
     /// database it was opened on.
     public nonisolated func executeCountingRows(
@@ -375,7 +383,10 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         }
     }
 
-    private func run(sql: String, statement: StatementTurn, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation) async {
+    private func run(
+        sql: String, parameters: [SQLParameter] = [], statement: StatementTurn,
+        continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+    ) async {
         guard !isClosed else {
             continuation.finish(throwing: DriverError.notConnected)
             return
@@ -388,7 +399,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
                     if TransactionDialect.postgres.mayRollBackInsteadOfCommitting(sql) {
                         try await commit(sql)
                     } else {
-                        try await streamRows(sql, into: continuation)
+                        try await streamRows(sql, parameters: parameters, into: continuation)
                     }
                 }
             }

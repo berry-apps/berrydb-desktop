@@ -20,7 +20,8 @@ extension QueryService {
 
     /// Sends `steps` and returns what the server answered. Nothing of it
     /// enters the history. `runner` sends the plan request to another
-    /// connection of the session, as in `execute`.
+    /// connection of the session, as in `execute`, and sees to
+    /// `steps.binding` itself.
     ///
     /// `EXPLAIN` put before a text can make the server run a write that the
     /// text hides, so such a request passes the write gate like any other
@@ -55,10 +56,9 @@ extension QueryService {
             )
             guard let fallback = steps.fallback, MySQLPlanReader.holdsNoPlan(answer) else { return answer }
             // An approval covers one text, so the gate looks at this one anew.
-            return try await capturePlan(
-                PlanSteps(plan: fallback, format: steps.format, kind: steps.kind), on: session, via: runner,
-                isBackground: isBackground
-            )
+            var next = PlanSteps(plan: fallback, format: steps.format, kind: steps.kind)
+            next.binding = steps.binding
+            return try await capturePlan(next, on: session, via: runner, isBackground: isBackground)
         }
         guard runner == nil, let connection = session.connection as? any PlanCapturing else {
             throw PlanRequestRefused.unsupported(steps.kind)
@@ -67,7 +67,7 @@ extension QueryService {
         // between the look and the plan.
         return try await session.alone(for: .explain, quietly: isBackground) {
             try await refuseStateLostWithTheConnection(of: session)
-            return try await connection.capturePlan(steps, in: session.requiredDatabase)
+            return try await connection.capturePlan(steps.bound(for: session.config.driver), in: session.requiredDatabase)
         }
     }
 
@@ -88,8 +88,17 @@ extension QueryService {
         guard steps.switchesSession else {
             guard steps.kind == .estimated else { throw PlanRequestRefused.wouldRunTheStatement }
             return try await capturePlan(
-                steps, on: session, via: { connection.execute($0) }, authorization: authorization,
-                isBackground: isBackground
+                steps, on: session,
+                via: {
+                    StatementParameters.stream($0, binding: steps.binding, driver: session.config.driver) {
+                        guard !$1.isEmpty else { return connection.execute($0) }
+                        guard let binding = connection as? any ParameterBinding else {
+                            return AsyncThrowingStream { $0.finish(throwing: StatementParameters.Refusal.engine) }
+                        }
+                        return binding.execute($0, binding: $1, in: nil)
+                    }
+                },
+                authorization: authorization, isBackground: isBackground
             )
         }
         guard session.capabilities.explain, steps.kind == .estimated, let capturing = connection as? any PlanCapturing
@@ -103,7 +112,7 @@ extension QueryService {
             throw PlanConnectionUnavailable(reason: error)
         }
         do {
-            return try await capturing.capturePlan(steps, in: database)
+            return try await capturing.capturePlan(steps.bound(for: session.config.driver), in: database)
         } catch DriverError.databaseChanged(let expected, let current) {
             throw PlanConnectionUnavailable(reason: DriverError.databaseChanged(expected: expected, current: current))
         }
@@ -122,13 +131,15 @@ extension QueryService {
         let events: AsyncThrowingStream<ResultEvent, Error>
         var scope: Task<Void, Never>?
         if runner == nil, !isBackground {
-            let stream = TransactionScope.stream(steps.plan, on: session, authorization: approval)
+            let stream = TransactionScope.stream(
+                steps.plan, parameters: steps.binding, on: session, authorization: approval
+            )
             events = stream.events
             scope = stream.run
         } else {
             events = execute(
                 steps.plan, on: session, autoLimit: nil, recordHistory: false, authorization: approval,
-                isBackground: isBackground, via: runner
+                isBackground: isBackground, parameters: runner == nil ? steps.binding : [], via: runner
             )
         }
         var plan = RawPlan(format: steps.format, columns: [], rows: [])
@@ -165,6 +176,18 @@ extension QueryService {
         if state.hasOpenTransaction { throw PlanRefusedOnSessionState.openTransaction }
         if state.isAutocommitOff { throw PlanRefusedOnSessionState.implicitTransactions }
         if tracker.holdsMoreThanItsDatabase(sessionID: sessionID) { throw PlanRefusedOnSessionState.sessionLocalState }
+    }
+}
+
+private extension PlanSteps {
+    /// For a connection that is sent the request as it is.
+    func bound(for driver: DriverID) throws -> PlanSteps {
+        guard !binding.isEmpty else { return self }
+        let bound = try StatementParameters.bind(plan, to: binding, driver: driver)
+        var steps = self
+        steps.plan = bound.sql
+        steps.binding = bound.values
+        return steps
     }
 }
 

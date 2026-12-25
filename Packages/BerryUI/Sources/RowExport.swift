@@ -9,6 +9,8 @@ import Observation
 struct ExportQuery: Sendable {
     let sql: String
     let session: Session
+    /// The values the loaded rows were read with.
+    var parameters: [TypedParameter] = []
 
     /// DynamoDB bills what it reads, and a SELECT whose WHERE clause does not
     /// name a partition key reads the whole table
@@ -112,7 +114,7 @@ extension EditorResult {
             reason = L("This result did not come from the current connection, so only the loaded rows can be exported.")
         }
         let query = reason == nil ? session.map {
-            ExportQuery(sql: sql, session: $0.requiring(database: buffer.stats?.database))
+            ExportQuery(sql: sql, session: $0.requiring(database: buffer.stats?.database), parameters: parameters)
         } : nil
         return ExportSource(
             kind: .statement, buffer: buffer, query: query, loadedRowsOnlyReason: reason,
@@ -223,7 +225,9 @@ final class ExportRun {
         case .every(let query):
             if query.needsBilledReadConfirmation, await !confirmBilledRead(query) { throw CancellationError() }
             return try await ExportEngine.outcome(
-                ofExporting: QueryService.execute(query.sql, on: query.session, autoLimit: nil, recordHistory: false),
+                ofExporting: QueryService.execute(
+                    query.sql, on: query.session, autoLimit: nil, recordHistory: false, parameters: query.parameters
+                ),
                 to: destination.url, format: destination.format,
                 onProgress: { rowCount in
                     Task { @MainActor in self.report(rowCount) }

@@ -65,6 +65,10 @@ public enum QueryService {
     /// what became of it. It also takes that the caller keeps no more rows. A
     /// connection that can then ends the statement on the server, if it is a
     /// single query; any other one is read to its end.
+    ///
+    /// `parameters` has the values of the places `StatementParameters` finds
+    /// in `sql`. They go to the session's own connection apart from the text,
+    /// which is what is approved and recorded, and never into the history.
     public static func execute(
         _ sql: String,
         on session: Session,
@@ -74,15 +78,30 @@ public enum QueryService {
         isBackground: Bool = false,
         countingRows: Bool = false,
         run: StatementRun? = nil,
+        parameters: [TypedParameter] = [],
         via runner: StatementRunner? = nil
     ) -> AsyncThrowingStream<ResultEvent, Error> {
         let effectiveSQL = applyAutoLimitIfNeeded(
             sql, dialect: session.dialect, driver: session.config.driver, limit: autoLimit
         )
+        let bound: StatementParameters.Bound?
+        do {
+            bound = parameters.isEmpty
+                ? nil : try StatementParameters.bind(effectiveSQL, to: parameters, driver: session.config.driver)
+        } catch {
+            return AsyncThrowingStream { $0.finish(throwing: error) }
+        }
         return instrumented(
             sql: effectiveSQL, approvalSQL: sql, session: session, recordHistory: recordHistory,
-            authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil, run: run
+            authorization: authorization, isBackground: isBackground, tracksSessionState: runner == nil, run: run,
+            bound: bound
         ) {
+            if let bound {
+                guard let connection = session.connection as? any ParameterBinding else {
+                    return AsyncThrowingStream { $0.finish(throwing: StatementParameters.Refusal.engine) }
+                }
+                return connection.execute(bound.sql, binding: bound.values, in: session.requiredDatabase)
+            }
             if countingRows, let counting = session.connection as? any AffectedRowCounting {
                 return counting.executeCountingRows(effectiveSQL, in: session.requiredDatabase)
             }
@@ -293,6 +312,7 @@ public enum QueryService {
         isBackground: Bool = false,
         tracksSessionState: Bool = true,
         run: StatementRun? = nil,
+        bound: StatementParameters.Bound? = nil,
         check: (@Sendable () async throws -> Void)? = nil,
         makeInner: @escaping @Sendable () -> AsyncThrowingStream<ResultEvent, Error>
     ) -> AsyncThrowingStream<ResultEvent, Error> {
@@ -334,7 +354,10 @@ public enum QueryService {
                         duration: clock.now - began,
                         status: status,
                         rowCount: sawRows ? rowCount : nil,
-                        errorMessage: error.map { SQLSecretRedactor.redact(message: $0, of: [sql], driver: driver) }
+                        errorMessage: error.map {
+                            let message = SQLSecretRedactor.redact(message: $0, of: [sql], driver: driver)
+                            return bound?.masked(message) ?? message
+                        }
                     ))
                 }
 
@@ -447,7 +470,8 @@ public enum QueryService {
                         }
                     }
                     finish()
-                } catch let error as DriverError {
+                } catch let sent as DriverError {
+                    let error = bound?.translated(sent) ?? sent
                     if case .cancelled = error {
                         report(run.cancellation())
                     } else {
