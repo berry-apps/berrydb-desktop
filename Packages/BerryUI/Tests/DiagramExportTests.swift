@@ -203,6 +203,24 @@ struct DiagramExportTests {
 
     // MARK: The dialog
 
+    @Test func theNameEndsAsTheFormatDoes() {
+        #expect(DiagramExportPanel.name("orders", as: .mermaid) == "orders.mmd")
+        #expect(DiagramExportPanel.name("orders.mmd", as: .sql) == "orders.sql")
+        #expect(DiagramExportPanel.name("shop v1.2.PNG", as: .pdf) == "shop v1.2.pdf")
+        #expect(DiagramExportPanel.name("shop v1.2", as: .pdf) == "shop v1.2.pdf")
+    }
+
+    /// The panel shows the reason and stays open.
+    @Test func thePanelDoesNotTakeAPictureThatIsTooLarge() throws {
+        let options = self.options(CGSize(width: 6000, height: 5000), in: try Place())
+        let panel = DiagramExportPanel(options)
+        let url = URL(fileURLWithPath: "/large.png")
+        let error = #expect(throws: DiagramExportError.self) { try panel.panel(panel, validate: url) }
+        #expect(error?.localizedDescription == options.problem)
+        options.format = .pdf
+        #expect(throws: Never.self) { try panel.panel(panel, validate: url) }
+    }
+
     @Test func theLastChoiceIsThereAgain() async throws {
         let place = try Place()
         #expect(options(.zero, in: place).format == .png && options(.zero, in: place).scale == 2)

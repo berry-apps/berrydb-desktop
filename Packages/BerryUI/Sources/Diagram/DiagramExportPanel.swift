@@ -7,7 +7,7 @@ import SwiftUI
 final class DiagramExportPanel: NSObject, NSOpenSavePanelDelegate {
     private let options: DiagramExportOptions
 
-    private init(_ options: DiagramExportOptions) { self.options = options }
+    init(_ options: DiagramExportOptions) { self.options = options }
 
     /// - Returns: nil when the person cancels.
     static func choose(_ options: DiagramExportOptions, named name: String) async -> URL? {
@@ -16,11 +16,13 @@ final class DiagramExportPanel: NSObject, NSOpenSavePanelDelegate {
         panel.delegate = delegate
         panel.prompt = L("Export")
         // The name of a table comes from the server.
-        panel.nameFieldStringValue = "\(safeFileComponent(name)).\(options.format.fileExtension)"
+        panel.nameFieldStringValue = Self.name(safeFileComponent(name), as: options.format)
         panel.allowedContentTypes = [options.format.type]
         let accessory = NSHostingView(rootView: DiagramExportChoices(options: options) { [weak panel] in
-            // The panel changes the extension of the name with it.
-            panel?.allowedContentTypes = [$0.type]
+            // The panel does not change the name with the types.
+            guard let panel else { return }
+            panel.allowedContentTypes = [$0.type]
+            panel.nameFieldStringValue = Self.name(panel.nameFieldStringValue, as: $0)
         })
         accessory.frame.size = accessory.fittingSize
         panel.accessoryView = accessory
@@ -30,8 +32,14 @@ final class DiagramExportPanel: NSObject, NSOpenSavePanelDelegate {
 
     /// Keeps the panel open, and says why.
     func panel(_ sender: Any, validate url: URL) throws {
-        guard let problem = options.problem else { return }
-        throw NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError + 1, userInfo: [NSLocalizedDescriptionKey: problem])
+        if let problem = options.problem { throw DiagramExportError.refused(problem) }
+    }
+
+    /// The name with the extension of `format` in place of another one's.
+    static func name(_ typed: String, as format: DiagramFileFormat) -> String {
+        let name = typed as NSString
+        let hasExtension = DiagramFileFormat.allCases.contains { $0.fileExtension == name.pathExtension.lowercased() }
+        return "\(hasExtension ? name.deletingPathExtension : typed).\(format.fileExtension)"
     }
 }
 

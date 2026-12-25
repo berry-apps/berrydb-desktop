@@ -62,8 +62,15 @@ struct DiagramFileContent: Sendable {
 
 enum DiagramExportError: LocalizedError {
     case notDrawn
+    /// With what can be done instead.
+    case refused(String)
 
-    var errorDescription: String? { L("There was not enough memory to draw the diagram.") }
+    var errorDescription: String? {
+        switch self {
+        case .notDrawn: L("There was not enough memory to draw the diagram.")
+        case .refused(let problem): problem
+        }
+    }
 }
 
 extension DiagramPicture {
