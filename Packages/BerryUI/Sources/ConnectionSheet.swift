@@ -528,7 +528,9 @@ public struct ConnectionSheet: View {
                             // for "secure".
                             if tlsMode == .prefer || tlsMode == .require {
                                 Label(
-                                    L("Encrypted, but the server's certificate isn't checked. Use “Verify certificate” for production."),
+                                    tlsMode == .prefer
+                                        ? L("Encrypted only when the server offers TLS, and its certificate isn't checked. Use “Verify certificate” for production.")
+                                        : L("Encrypted, but the server's certificate isn't checked. Use “Verify certificate” for production."),
                                     systemImage: "exclamationmark.shield"
                                 )
                                 .font(.caption)

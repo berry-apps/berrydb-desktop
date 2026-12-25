@@ -702,6 +702,7 @@
 
 /* TLS mode caption (security hardening) */
 "Encrypted, but the server's certificate isn't checked. Use “Verify certificate” for production." = "Encrypted, but the server's certificate isn't checked. Use “Verify certificate” for production.";
+"Encrypted only when the server offers TLS, and its certificate isn't checked. Use “Verify certificate” for production." = "Encrypted only when the server offers TLS, and its certificate isn't checked. Use “Verify certificate” for production.";
 
 /* Accessibility labels for icon-only controls (M7 a11y pass) */
 "Add" = "Add";
