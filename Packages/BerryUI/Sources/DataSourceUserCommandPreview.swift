@@ -11,9 +11,11 @@ enum DataSourceUserCommandPreview {
     static let maskedPassword = "********"
 
     static func render(username: String, roles: [String], scope: DataSourceAccountScope? = nil) -> String {
-        let rolesText = roles.map { role in
-            scope.map { "{role: \"\(role)\", db: \"\($0.roles)\"}" } ?? "\"\(role)\""
-        }.joined(separator: ", ")
+        let texts = roles.map { role -> String in
+            guard let scope else { return "\"\(role)\"" }
+            return "{role: \"\(role)\", db: \"\(scope.roles)\"}"
+        }
+        let rolesText = texts.joined(separator: ", ")
         return "\(database(scope)).createUser({user: \"\(username)\", pwd: \"\(maskedPassword)\", roles: [\(rolesText)]})"
     }
 
