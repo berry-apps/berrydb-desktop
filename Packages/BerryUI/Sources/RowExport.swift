@@ -138,11 +138,11 @@ extension WorkbookExportError {
         case .tooManyColumns(let count):
             L("The result has \(count) columns, and a sheet holds 16,384. Nothing was written. Export as CSV or JSON instead.")
         case .tooManyRows:
-            L("The result has more rows than the 1,048,575 that fit on a sheet under the column names. No file was kept. Export as CSV or JSON instead.")
+            L("The result has more rows than the 1,048,575 that fit on a sheet under the column names. Nothing was written. Export as CSV or JSON instead.")
         case .cellTooLong(let column, let row, let length):
-            L("Row \(row) of “\(column)” holds \(length) characters, and a cell holds 32,767. No file was kept. Export as CSV or JSON instead.")
+            L("Row \(row) of “\(column)” holds \(length) characters, and a cell holds 32,767. Nothing was written. Export as CSV or JSON instead.")
         case .tooLarge:
-            L("The result is larger than the 4 GB a workbook can be. No file was kept. Export as CSV or JSON instead.")
+            L("The result is larger than the 4 GB a workbook can be. Nothing was written. Export as CSV or JSON instead.")
         }
     }
 }

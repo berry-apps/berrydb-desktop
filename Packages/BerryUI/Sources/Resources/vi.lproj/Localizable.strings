@@ -711,11 +711,11 @@
 
 /* Export as an Excel workbook */
 "Excel workbook (.xlsx)" = "Bảng tính Excel (.xlsx)";
-"Numbers and dates that a spreadsheet cannot hold exactly were written as text in: %@" = "Các số và ngày mà bảng tính không giữ chính xác được đã được ghi dạng văn bản ở: %@";
-"The result has %lld columns, and a sheet holds 16,384. Nothing was written. Export as CSV or JSON instead." = "Kết quả có %lld cột, một trang tính chứa được 16.384 cột. Chưa ghi gì. Hãy xuất dạng CSV hoặc JSON.";
-"The result has more rows than the 1,048,575 that fit on a sheet under the column names. No file was kept. Export as CSV or JSON instead." = "Kết quả có nhiều hơn 1.048.575 dòng, là số dòng một trang tính chứa được dưới dòng tên cột. Không giữ lại tệp nào. Hãy xuất dạng CSV hoặc JSON.";
-"Row %lld of “%@” holds %lld characters, and a cell holds 32,767. No file was kept. Export as CSV or JSON instead." = "Dòng %1$lld của “%2$@” có %3$lld ký tự, một ô chứa được 32.767 ký tự. Không giữ lại tệp nào. Hãy xuất dạng CSV hoặc JSON.";
-"The result is larger than the 4 GB a workbook can be. No file was kept. Export as CSV or JSON instead." = "Kết quả lớn hơn mức 4 GB của một bảng tính. Không giữ lại tệp nào. Hãy xuất dạng CSV hoặc JSON.";
+"Numbers and dates that a spreadsheet cannot hold exactly were written as text in: %@" = "Số và ngày mà bảng tính không lưu chính xác được ghi thành văn bản ở các cột: %@";
+"The result has %lld columns, and a sheet holds 16,384. Nothing was written. Export as CSV or JSON instead." = "Kết quả có %lld cột, nhưng một trang tính chỉ chứa được 16.384 cột. Chưa ghi gì. Hãy xuất dạng CSV hoặc JSON.";
+"The result has more rows than the 1,048,575 that fit on a sheet under the column names. Nothing was written. Export as CSV or JSON instead." = "Kết quả có nhiều hơn 1.048.575 dòng, là số dòng một trang tính chứa được dưới dòng tên cột. Chưa ghi gì. Hãy xuất dạng CSV hoặc JSON.";
+"Row %lld of “%@” holds %lld characters, and a cell holds 32,767. Nothing was written. Export as CSV or JSON instead." = "Dòng %1$lld của “%2$@” có %3$lld ký tự, nhưng một ô chỉ chứa được 32.767 ký tự. Chưa ghi gì. Hãy xuất dạng CSV hoặc JSON.";
+"The result is larger than the 4 GB a workbook can be. Nothing was written. Export as CSV or JSON instead." = "Kết quả lớn hơn mức 4 GB của một bảng tính. Chưa ghi gì. Hãy xuất dạng CSV hoặc JSON.";
 
 /* App menu — auto-update */
 "Check for Updates…" = "Kiểm tra cập nhật…";

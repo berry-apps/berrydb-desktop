@@ -388,9 +388,9 @@ struct ResultChartTests {
             "This result has no rows to draw.",
             "Excel workbook (.xlsx)", "Numbers and dates that a spreadsheet cannot hold exactly were written as text in: %@",
             "The result has %lld columns, and a sheet holds 16,384. Nothing was written. Export as CSV or JSON instead.",
-            "The result has more rows than the 1,048,575 that fit on a sheet under the column names. No file was kept. Export as CSV or JSON instead.",
-            "Row %lld of “%@” holds %lld characters, and a cell holds 32,767. No file was kept. Export as CSV or JSON instead.",
-            "The result is larger than the 4 GB a workbook can be. No file was kept. Export as CSV or JSON instead.",
+            "The result has more rows than the 1,048,575 that fit on a sheet under the column names. Nothing was written. Export as CSV or JSON instead.",
+            "Row %lld of “%@” holds %lld characters, and a cell holds 32,767. Nothing was written. Export as CSV or JSON instead.",
+            "The result is larger than the 4 GB a workbook can be. Nothing was written. Export as CSV or JSON instead.",
         ] {
             #expect(strings[key] != nil, "\(key)")
         }

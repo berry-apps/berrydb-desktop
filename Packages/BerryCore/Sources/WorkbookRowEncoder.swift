@@ -49,6 +49,7 @@ struct WorkbookRowEncoder: RowEncoder {
         case time = "2"
         case nameOfText = "3"
         case nameOfNumbers = "4"
+        case everyDigit = "5"
     }
 
     /// The widths of the columns stand before the rows in the part, and the
@@ -225,6 +226,17 @@ struct WorkbookRowEncoder: RowEncoder {
         return text + "</workbook>"
     }
 
+    /// Excel shows a number of twelve digits or more with an exponent,
+    /// 1.70411E+12, in a cell without a number format
+    /// (https://support.microsoft.com/en-us/office/display-numbers-in-scientific-exponential-notation-f85a96c0-18a1-4249-81c3-e934cd2aae25).
+    /// Order numbers and milliseconds since 1970 are such numbers, so whole
+    /// ones up to the size of a 64-bit integer get the format that shows
+    /// every digit.
+    private static func style(ofNumber value: Double?) -> Style? {
+        guard let value, abs(value) >= 1e11, abs(value) < 1e19, value == value.rounded() else { return nil }
+        return .everyDigit
+    }
+
     private static func wrap(_ body: () throws -> Void) throws {
         do { try body() } catch is ZipWriter.TooLarge { throw WorkbookExportError.tooLarge }
     }
@@ -240,19 +252,19 @@ struct WorkbookRowEncoder: RowEncoder {
         case .int(let number):
             let text = String(number)
             if Self.fitsDigits(of: text) {
-                appendCell(text, column: column, to: &xml)
+                appendCell(text, style: Self.style(ofNumber: Double(number)), column: column, to: &xml)
             } else {
                 try appendUnfitting(text, column: column, to: &xml)
             }
         case .double(let number):
             if Self.fitsRange(number) {
-                appendCell(String(number), column: column, to: &xml)
+                appendCell(String(number), style: Self.style(ofNumber: number), column: column, to: &xml)
             } else {
                 try appendUnfitting(String(number), column: column, to: &xml)
             }
         case .decimal(let text):
             if let number = Self.number(text) {
-                appendCell(number, column: column, to: &xml)
+                appendCell(number, style: Self.style(ofNumber: Double(number)), column: column, to: &xml)
             } else {
                 try appendUnfitting(text, column: column, to: &xml)
             }
@@ -494,13 +506,14 @@ struct WorkbookRowEncoder: RowEncoder {
                 #"<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>"#,
                 #"<border><left/><right/><top/><bottom style="thin"><color rgb="FF7F7F7F"/></bottom><diagonal/></border></borders>"#,
                 #"<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>"#,
-                #"<cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>"#,
+                #"<cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>"#,
                 #"<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>"#,
                 #"<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>"#,
                 #"<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">"#,
                 #"<alignment horizontal="left"/></xf>"#,
                 #"<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">"#,
-                #"<alignment horizontal="right"/></xf></cellXfs>"#,
+                #"<alignment horizontal="right"/></xf>"#,
+                #"<xf numFmtId="1" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>"#,
                 #"<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#,
             ].joined()
         ),

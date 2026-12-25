@@ -39,11 +39,11 @@ public enum ExportEngine {
     /// Export a live stream (no auto-LIMIT — the caller builds the stream).
     /// Returns the number of exported rows.
     ///
-    /// The file is created with the first bytes to write, so a query the
-    /// server refuses leaves an existing file at `url` as it was. An export
-    /// that fails or is cancelled after that removes the file: half a CSV
-    /// looks like a complete one. `onProgress` gets the rows written so far,
-    /// once per batch.
+    /// The rows go to a file of their own that takes the place of `url`
+    /// once it is complete. An export that fails or is cancelled leaves no
+    /// file, since half a CSV looks like a complete one, and leaves a file
+    /// that was at `url` before as it was. `onProgress` gets the rows
+    /// written so far, once per batch.
     @discardableResult
     public static func export(
         stream: AsyncThrowingStream<ResultEvent, Error>,
@@ -62,27 +62,35 @@ public enum ExportEngine {
         format: ExportFormat,
         onProgress: (@Sendable (Int) -> Void)? = nil
     ) async throws -> ExportOutcome {
-        var file: FileHandle?
-        func openFile() throws -> FileHandle {
-            if let file { return file }
-            FileManager.default.createFile(atPath: url.path, contents: nil)
-            let handle = try FileHandle(forWritingTo: url)
-            file = handle
-            return handle
+        // The folder the system makes for an item that is to replace
+        // another one, on the volume of `url`
+        // (https://developer.apple.com/documentation/foundation/filemanager/searchpathdirectory/itemreplacementdirectory).
+        // A sandboxed app has access to the file picked in the save panel
+        // but not to the folder it is in, so the part cannot stand beside
+        // it. Tried on macOS 27.3 under `sandbox-exec` with a profile that
+        // allows writing to that one file only: the part took the place of
+        // an existing file and of a missing one, and a file beside it was
+        // refused.
+        let files = FileManager.default
+        let folder = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
+        defer { try? files.removeItem(at: folder) }
+        let part = folder.appendingPathComponent(url.lastPathComponent)
+        // A result with nothing to write is still an exported file.
+        files.createFile(atPath: part.path, contents: nil)
+        let file = try FileHandle(forWritingTo: part)
+        defer { try? file.close() }
+        let outcome = try await encode(
+            stream, format: format, onProgress: onProgress,
+            write: { try file.write(contentsOf: $0) },
+            startOver: { try file.truncate(atOffset: 0) }
+        )
+        try file.close()
+        if files.fileExists(atPath: url.path) {
+            _ = try files.replaceItemAt(url, withItemAt: part)
+        } else {
+            try files.moveItem(at: part, to: url)
         }
-        do {
-            let outcome = try await encode(
-                stream, format: format, onProgress: onProgress,
-                write: { try openFile().write(contentsOf: $0) },
-                startOver: { try file?.truncate(atOffset: 0) }
-            )
-            // A result with nothing to write is still an exported file.
-            try openFile().close()
-            return outcome
-        } catch {
-            if let file { discardUnfinishedFile(file, at: url) }
-            throw error
-        }
+        return outcome
     }
 
     /// Append one exported stream to an already-open handle — lets a caller
@@ -169,15 +177,6 @@ public enum ExportEngine {
         return ExportOutcome(rowCount: rowCount, columnsWrittenAsText: encoder.columnsWrittenAsText)
     }
 
-    /// Empties the file before removing it. The sandbox grants access to the
-    /// file the user picked, not to its folder, so a refused removal still
-    /// leaves no rows behind.
-    private static func discardUnfinishedFile(_ file: FileHandle, at url: URL) {
-        try? file.truncate(atOffset: 0)
-        try? file.close()
-        try? FileManager.default.removeItem(at: url)
-    }
-
     /// Export rows already in RAM (a grid's ResultBuffer content).
     @discardableResult
     public static func export(
@@ -190,8 +189,8 @@ public enum ExportEngine {
     }
 
     /// `export(columns:rows:to:format:)`, with what the format had to change.
-    /// The rows are counted before anything is written, so a result too
-    /// large for a sheet leaves a file at `url` as it was.
+    /// The rows are counted first, so a result too large for a sheet is
+    /// refused before any of it is encoded.
     public static func outcome(
         ofExporting columns: [ColumnMeta],
         rows: [[BerryValue]],

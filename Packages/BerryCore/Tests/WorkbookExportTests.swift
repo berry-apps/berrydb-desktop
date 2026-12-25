@@ -199,8 +199,8 @@ struct WorkbookExportTests {
         )
 
         #expect(outcome.columnsWrittenAsText == ["id", "exact", "huge", "odd"])
-        #expect(workbook.cells["A2"] == .init(value: "999999999999999"))
-        #expect(workbook.cells["A3"] == .init(value: "1000000000000000"))
+        #expect(workbook.cells["A2"] == .init(style: "5", value: "999999999999999"))
+        #expect(workbook.cells["A3"] == .init(style: "5", value: "1000000000000000"))
         #expect(workbook.cells["A4"] == .init(value: "-0.5"))
         #expect(workbook.cells["B2"] == .init(type: "inlineStr", value: "1234567890123456"))
         #expect(workbook.cells["B3"] == .init(value: "7"))
@@ -250,7 +250,7 @@ struct WorkbookExportTests {
         #expect(workbook.cells["A3"]?.value == String(repeating: text, count: 3))
     }
 
-    @Test func aCellLongerThanASheetAllowsStopsTheExportAndLeavesNoFile() async throws {
+    @Test func aCellLongerThanASheetAllowsStopsTheExportAndKeepsTheFileThatWasThere() async throws {
         let url = temporaryFile()
         defer { try? FileManager.default.removeItem(at: url) }
         let longest = String(repeating: "é", count: 32_767)
@@ -263,7 +263,33 @@ struct WorkbookExportTests {
                 format: .xlsx(sheetName: "orders")
             )
         }
-        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(try WorkbookFile(url).cells["A2"]?.value == longest)
+
+        let other = temporaryFile()
+        await #expect(throws: WorkbookExportError.self) {
+            try await ExportEngine.export(columns: columns(["note"]), rows: [[.text(longest + "é")]], to: other, format: .xlsx(sheetName: "orders"))
+        }
+        #expect(!FileManager.default.fileExists(atPath: other.path))
+    }
+
+    /// Excel shows a number of twelve digits or more as 1.70411E+12 in a
+    /// cell without a number format
+    /// (https://support.microsoft.com/en-us/office/display-numbers-in-scientific-exponential-notation-f85a96c0-18a1-4249-81c3-e934cd2aae25).
+    /// Order numbers, phone numbers and milliseconds since 1970 are such
+    /// numbers, and whole ones are shown digit by digit.
+    @Test func longWholeNumbersAreShownDigitByDigit() async throws {
+        let (workbook, _) = try await exported(["n"], [
+            [.int(1_704_110_400_000)], [.int(-123_456_789_012_345)], [.int(99_999_999_999)], [.decimal("123456789012.00")],
+            [.decimal("123456789012.5")], [.double(1.5e12)], [.double(1e300)], [.int(100_000_000_000)],
+        ])
+
+        #expect((2 ... 9).map { workbook.cells["A\($0)"]?.style } == ["5", "5", nil, "5", nil, "5", nil, "5"])
+        #expect(workbook.cells["A2"]?.value == "1704110400000")
+        let styles = try part("xl/styles.xml", of: workbook)
+        let formats = try #require(styles.elements(forName: "cellXfs").first).elements(forName: "xf")
+        #expect(formats.count == 6)
+        #expect(formats.last?.attribute(forName: "numFmtId")?.stringValue == "1")
+        #expect(formats.last?.attribute(forName: "applyNumberFormat")?.stringValue == "1")
     }
 
     @Test func aResultTooLargeForOneSheetStopsBeforeWriting() async throws {
@@ -354,7 +380,7 @@ struct WorkbookExportTests {
         #expect(["A1", "B1", "C1", "D1", "E1"].map { workbook.cells[$0]?.style } == ["4", "3", "4", "3", "3"])
         let styles = try part("xl/styles.xml", of: workbook)
         let formats = try #require(styles.elements(forName: "cellXfs").first).elements(forName: "xf")
-        #expect(formats.count == 5)
+        #expect(formats.count == 6)
         for (index, side) in [(3, "left"), (4, "right")] {
             let format = attributes(formats[index])
             #expect(format["fontId"] == "1")
@@ -462,8 +488,13 @@ struct WorkbookExportTests {
         continuation.yield(.columns(columns(["id"])))
         continuation.yield(.rows([[.int(1)]]))
 
-        let export = Task { try await ExportEngine.export(stream: stream, to: url, format: .xlsx(sheetName: "orders")) }
-        while !FileManager.default.fileExists(atPath: url.path) { try await Task.sleep(nanoseconds: 1_000_000) }
+        let written = OSAllocatedUnfairLock(initialState: 0)
+        let export = Task {
+            try await ExportEngine.export(stream: stream, to: url, format: .xlsx(sheetName: "orders")) { rowCount in
+                written.withLock { $0 = rowCount }
+            }
+        }
+        while written.withLock({ $0 }) == 0 { try await Task.sleep(nanoseconds: 1_000_000) }
         export.cancel()
 
         await #expect(throws: CancellationError.self) { try await export.value }
@@ -473,39 +504,40 @@ struct WorkbookExportTests {
 
     /// One row more than a sheet has, read from a stream that makes each
     /// batch when it is asked for. The file grows while the rows arrive, so
-    /// they are not collected first, and it is gone once the row that does
-    /// not fit has come.
+    /// they are not collected first. Written through a handle, since an
+    /// export to a place writes its part where this test cannot see it.
     @Test(.timeLimit(.minutes(5)))
-    func aMillionRowsAreWrittenAsTheyArriveAndOneTooManyLeavesNoFile() async throws {
+    func aMillionRowsAreWrittenAsTheyArriveAndOneTooManyStopsTheExport() async throws {
         let url = temporaryFile()
         defer { try? FileManager.default.removeItem(at: url) }
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
         let batch = 4096
         let calls = OSAllocatedUnfairLock(initialState: 0)
         let header = columns(["id", "name", "amount"])
+        let sizes = OSAllocatedUnfairLock(initialState: [Int: Int]())
+        let start = WorkbookMemory.footprint()
+        let peak = OSAllocatedUnfairLock(initialState: start)
         let stream = AsyncThrowingStream<ResultEvent, Error>(unfolding: {
             let call = calls.withLock { value in
                 defer { value += 1 }
                 return value
             }
             if call == 0 { return .columns(header) }
+            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+            sizes.withLock { $0[call] = size }
+            peak.withLock { $0 = max($0, WorkbookMemory.footprint()) }
             guard call <= 256 else { return nil }
             return .rows(((call - 1) * batch + 1 ... call * batch).map { [.int(Int64($0)), .text("name \($0)"), .double(Double($0) / 4)] })
         })
-        let sizes = OSAllocatedUnfairLock(initialState: [Int: Int]())
-        let start = WorkbookMemory.footprint()
-        let peak = OSAllocatedUnfairLock(initialState: start)
 
         await #expect(throws: WorkbookExportError.tooManyRows) {
-            try await ExportEngine.export(stream: stream, to: url, format: .xlsx(sheetName: "orders")) { rowCount in
-                let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
-                sizes.withLock { $0[rowCount] = size }
-                peak.withLock { $0 = max($0, WorkbookMemory.footprint()) }
-            }
+            try await ExportEngine.export(stream: stream, to: handle, format: .xlsx(sheetName: "orders"))
         }
 
-        #expect(!FileManager.default.fileExists(atPath: url.path))
         let written = sizes.withLock { $0 }
-        let (quarter, half, last) = (written[batch * 64] ?? 0, written[batch * 128] ?? 0, written[batch * 255] ?? 0)
+        let (quarter, half, last) = (written[65] ?? 0, written[129] ?? 0, written[256] ?? 0)
         #expect(quarter > 500_000)
         #expect(half > quarter + 500_000)
         #expect(last > half + 500_000)
@@ -522,7 +554,7 @@ struct WorkbookExportTests {
         var rows: [[BerryValue]] = [
             [.int(1), .text("=1+1"), .decimal("12.50"), .bool(true), day(2024, 1, 1), .timestamp(seen, hasTimezone: true), .int(1_234_567_890_123_456_789)],
             [.int(2), .text("+84 28 1234"), .decimal("0.1234567890123456789"), .bool(false), day(1899, 12, 31), .null, .int(2)],
-            [.int(3), .text("line one\nline two\r\nthree"), .double(-0.5), .null, day(9999, 12, 31), .null, .null],
+            [.int(3), .text("line one\nline two\r\nthree"), .double(-0.5), .null, day(9999, 12, 31), .null, .int(1_704_110_400_000)],
             [.int(4), .text("ctl\u{1}and _x0041_ <&> 🫐 Tiếng Việt"), .double(.nan), .null, .null, .null, .null],
             [.int(5), .text("@SUM(A1:A4)"), .decimal("-7"), .null, .null, .null, .null],
             [.int(6), .text("-2+3"), .decimal("007"), .null, .null, .null, .null],
