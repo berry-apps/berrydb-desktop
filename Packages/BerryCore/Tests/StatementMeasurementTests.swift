@@ -272,6 +272,20 @@ struct StatementMeasurementTests {
         approval?.finish()
     }
 
+    /// The mode, or a stricter level, that comes after the approval.
+    @Test(arguments: [ConnectionProtection(isReadOnly: true), ConnectionProtection(confirmation: .everyWrite)])
+    func aStricterSettingStopsAnApprovedMeasurement(protection: ConnectionProtection) async throws {
+        let own = RecordedConnection(matching: .contains, replies: [Self.plan])
+        let session = session(own: own)
+        let measurement = try await StatementMeasurement.prepare(Self.write, on: session)
+        let approval = try #require(await measurement.authorize(on: session, presenter: Answers(isApproved: true)))
+        session.tightenProtection(by: protection)
+        await #expect(throws: DriverError.self) {
+            _ = try await measurement.run(on: session, authorization: approval, driverType: { _ in Driver.self })
+        }
+        #expect(!own.statements.contains { $0.contains(Self.write) })
+    }
+
     @Test func aWriteIsRolledBackOnItsOwnConnection() async throws {
         let own = RecordedConnection(matching: .contains, replies: [Self.plan])
         let main = RecordedConnection(matching: .contains)
