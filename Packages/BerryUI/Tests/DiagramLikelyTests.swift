@@ -8,6 +8,13 @@ import Testing
 @testable import BerryDiagram
 @testable import BerryUI
 
+private final class LockedCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func add() { lock.withLock { count += 1 } }
+}
+
 @MainActor
 @Suite("Likely relationships on a diagram tab")
 struct DiagramLikelyTests {
@@ -65,6 +72,29 @@ struct DiagramLikelyTests {
         #expect(server.calls == calls)
         try await switchLikely(state)
         #expect(state.reading?.model.lines.isEmpty == true && state.reading?.likely == nil)
+    }
+
+    /// Changes that are made while the history is read wait for one reading.
+    @Test func theHistoryIsReadOnceForChangesInARow() async throws {
+        let (reads, joins) = (LockedCount(), Self.joins)
+        let loader = DiagramLoader(
+            Self.schema, session: Server(tables: Server.shopTables, keys: []).session(), reader: DiagramReader(connections: Server.connections())
+        )
+        let state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName(), joinReader: {
+            {
+                reads.add()
+                return joins
+            }
+        })
+        state.load()
+        try await Server.wait { state.canChange }
+        try await switchLikely(state)
+        let (before, reading) = (reads.value, try #require(state.reading))
+        state.joins = nil
+        async let first = state.checked(reading)
+        async let second = state.checked(reading)
+        #expect(await [first, second].allSatisfy { $0?.model.guesses.count == 5 })
+        #expect(reads.value == before + 1)
     }
 
     @Test func aLineSaysWhyItIsLikely() async throws {

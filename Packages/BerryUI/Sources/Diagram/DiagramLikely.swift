@@ -24,7 +24,7 @@ extension DiagramJoin {
     static func counts(in statements: [String], among names: TableNames, driver: DriverID) -> [DiagramJoin: Int] {
         var counts: [DiagramJoin: Int] = [:]
         // Longer than anybody writes: a script with its rows.
-        for statement in Set(statements) where statement.utf8.count < 100_000 {
+        for statement in Set(statements) where statement.utf8.count < 100_000 && !Task.isCancelled {
             func side(_ side: StatementJoins.Side) -> Side { Side(table: side.table, column: side.column) }
             let joins = StatementJoins(in: statement, among: names, driver: driver).pairs.map { DiagramJoin(side($0.0), side($0.1)) }
             for join in Set(joins) { counts[join, default: 0] += 1 }
@@ -74,12 +74,11 @@ extension DiagramTabState {
     /// Nil when the task is cancelled.
     func checked(_ reading: DiagramReading) async -> DiagramReading? {
         guard reading.choice.likely.isShown, let read = joinReader() else { return await Self.checked(reading, nil) }
-        let found = if let joins { joins } else { await Self.run(read) }
-        joins = found
-        return await Self.checked(reading, found)
+        // One reading for all changes that are made before it ends.
+        let task = joins ?? Task.detached { read() }
+        joins = task
+        return await Self.checked(reading, await task.value)
     }
-
-    private nonisolated static func run(_ read: DiagramJoinReader) async -> [DiagramJoin: Int] { read() }
 
     private nonisolated static func checked(_ reading: DiagramReading, _ joins: [DiagramJoin: Int]?) async -> DiagramReading? {
         try? reading.checkingLikely(joins)

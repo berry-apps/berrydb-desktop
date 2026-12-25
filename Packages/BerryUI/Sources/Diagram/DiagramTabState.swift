@@ -53,10 +53,9 @@ public final class DiagramTabState {
     /// The outcome of the last copy or reload, for a moment.
     private(set) var message: String?
 
-    /// What a person scrolled or zoomed to. Nil before that.
-    @ObservationIgnored var viewport: DiagramViewport? {
-        didSet { if viewport != oldValue { writeSoon() } }
-    }
+    /// What a person scrolled or zoomed to. Nil before that. Of a kept
+    /// diagram it is written with the next change, or when the tab is closed.
+    @ObservationIgnored var viewport: DiagramViewport?
     var selection: DiagramTarget? {
         didSet { if selection != oldValue { finder.follow(selection) } }
     }
@@ -77,6 +76,15 @@ public final class DiagramTabState {
     @ObservationIgnored var known: [String: Set<String>] = [:]
     @ObservationIgnored var written: KeptDiagram?
     @ObservationIgnored var writing: Task<Void, Never>?
+    /// All that are open, in every window.
+    static let openTabs = NSHashTable<DiagramTabState>.weakObjects()
+    /// What another window changed while this one was still reading.
+    @ObservationIgnored var missed: DiagramShared?
+    /// Whether what is being laid out was written by another window.
+    @ObservationIgnored var isAdopting = false
+    /// Whether to say that only a kept diagram can be changed. Nil until a
+    /// person has tried, and said once.
+    var keepingHint: Bool?
     /// The steps to undo, and those that were undone.
     var done: [DiagramStepBack] = []
     var undone: [DiagramStepBack] = []
@@ -91,7 +99,7 @@ public final class DiagramTabState {
     /// Nil where no queries are logged.
     let joinReader: @MainActor () -> DiagramJoinReader?
     /// What it read, for as long as the diagram is not read again.
-    @ObservationIgnored var joins: [DiagramJoin: Int]?
+    @ObservationIgnored var joins: Task<[DiagramJoin: Int], Never>?
     private let picture: @Sendable (DiagramDrawing) -> Picture
     @ObservationIgnored private var waiting: Task<Void, Never>?
     @ObservationIgnored private var arranging: Task<Void, Never>?
@@ -123,7 +131,7 @@ public final class DiagramTabState {
 
     var subject: DiagramSubject { loader.subject }
     var isReading: Bool { loader.progress != nil }
-    var isComplete: Bool { reading != nil && reading?.interruption == nil }
+    var isComplete: Bool { reading != nil && reading?.interruption == nil && keeper?.otherDatabase == nil }
     /// Whether tables can be added and taken off. Not before the last change
     /// is on the screen, or one of the two would be lost.
     var canChange: Bool { isComplete && !isReading && unshown == nil && !hasGroups }
@@ -235,6 +243,7 @@ public final class DiagramTabState {
             if case .failed(let reason) = interruption {
                 reloadFailure = addition == nil ? DiagramText.notReloaded(reason) : DiagramText.notAdded(reason)
             }
+            adoptMissed()
             return
         }
         // Nothing is on both of a diagram of tables and one of groups.
@@ -320,7 +329,8 @@ public final class DiagramTabState {
             // Without its tables it has no lines to be kept.
             guard isComplete, let board = drawing.board else { return }
             self.board = board
-            writeSoon()
+            if isAdopting, written?.database == database { (isAdopting, written) = (false, kept()) } else { writeSoon() }
+            adoptMissed()
         }
     }
 
@@ -340,6 +350,8 @@ public final class DiagramTabState {
     /// Stops all work of a tab that is closed.
     func cancel() {
         write()
+        Self.openTabs.remove(self)
+        joins?.cancel()
         loader.cancel()
         waiting?.cancel()
         arranging?.cancel()

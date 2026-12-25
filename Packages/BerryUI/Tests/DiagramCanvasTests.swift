@@ -112,6 +112,28 @@ struct DiagramCanvasTests {
         #expect(canvas.scroll.canvas.frame.minX * zoom <= -47)
     }
 
+    /// A tab goes to what a search found before its canvas has a size.
+    @Test func aCanvasWithoutASizeGoesToATableLater() throws {
+        let drawing = try Self.star(of: 40)
+        let canvas = Canvas(size: .zero)
+        canvas.scroll.show(drawing, restoring: nil)
+        let last = try #require(drawing.cards.last)
+        canvas.scroll.go(to: .table(last.id))
+        canvas.scroll.setFrameSize(CGSize(width: 700, height: 460))
+        #expect(canvas.visible.contains(last.frame))
+        #expect(canvas.scroll.canvas.aids.selected == .table(last.id))
+    }
+
+    @Test func aNarrowCanvasHasNoRoomForAMap() throws {
+        let canvas = Canvas(size: CGSize(width: 480, height: 400)), controls = DiagramCanvasControls()
+        controls.view = canvas.scroll
+        controls.updateVisible()
+        #expect(controls.isNarrow)
+        canvas.scroll.setFrameSize(CGSize(width: 900, height: 400))
+        controls.updateVisible()
+        #expect(!controls.isNarrow)
+    }
+
     // MARK: Moving
 
     @Test func theDiagramFollowsTheWindowUntilAPersonZooms() throws {

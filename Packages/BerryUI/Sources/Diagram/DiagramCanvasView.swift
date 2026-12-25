@@ -12,6 +12,8 @@ struct DiagramCanvas: NSViewRepresentable {
     /// Nil while nothing can be read.
     let onReload: (() -> Void)?
     let onAdd: ((DiagramAddition) -> Void)?
+    /// Whether the diagram could be kept, which it has to be to be changed.
+    let canKeep: Bool
     let onTable: (DiagramTableAction, DiagramNodeID) -> Void
 
     func makeNSView(context: Context) -> DiagramScrollView {
@@ -38,6 +40,7 @@ struct DiagramCanvas: NSViewRepresentable {
         }
         view.canvas.onShowPath = state.canChange ? { state.finder.choosePathEnd(from: $0) } : nil
         view.canvas.editor = state.canEdit ? state : nil
+        view.canvas.onDragWithoutEditor = canKeep ? { if state.keepingHint == nil { state.keepingHint = true } } : {}
         view.canvas.onDraft = { [controls] in controls.draft = $0 }
         view.canvas.showsLikely = state.showsLikely
         view.canvas.onLikely = state.canChange ? { state.toggleLikely() } : nil
@@ -57,7 +60,7 @@ struct DiagramCanvas: NSViewRepresentable {
         }
         if let drawing = state.drawing { view.show(drawing, restoring: state.viewport, selecting: state.selection) }
         if let wanted = state.wanted {
-            view.canvas.go(to: wanted)
+            view.go(to: wanted)
             DispatchQueue.main.async { state.wanted = nil }
         }
         if state.wantsFocus {
@@ -75,12 +78,16 @@ final class DiagramCanvasControls {
     fileprivate(set) var note: PlacedDiagramNote?
     /// What a person writes in a sheet.
     var draft: DiagramDraft?
-    @ObservationIgnored fileprivate(set) weak var view: DiagramScrollView?
+    @ObservationIgnored weak var view: DiagramScrollView?
     /// The part of the scene that is shown.
     private(set) var visible = CGRect.zero
+    /// Whether a map would cover too much of the canvas.
+    private(set) var isNarrow = false
 
-    fileprivate func updateVisible() {
-        guard let view, view.contentView.bounds != visible else { return }
+    func updateVisible() {
+        guard let view else { return }
+        if isNarrow != (view.bounds.width < 500) { isNarrow.toggle() }
+        guard view.contentView.bounds != visible else { return }
         visible = view.contentView.bounds
     }
 
@@ -126,6 +133,8 @@ final class DiagramScrollView: NSScrollView {
     /// Where the diagram was when the pointer last left what it was over.
     private var pointedOrigin = CGPoint.zero
     private var isPlacing = false
+    /// What to go to once the view has a size, without which nothing fits.
+    private var wanted: DiagramTarget?
     private let clip = CenteringClipView()
 
     init() {
@@ -197,6 +206,12 @@ final class DiagramScrollView: NSScrollView {
         super.setFrameSize(newSize)
         isPlacing = false
         takeAim()
+        if let wanted { go(to: wanted) }
+    }
+
+    func go(to target: DiagramTarget) {
+        wanted = bounds.width > 0 && bounds.height > 0 ? nil : target
+        if wanted == nil { canvas.go(to: target) }
     }
 
     private func takeAim() {
@@ -447,6 +462,8 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     var onNote: (PlacedDiagramNote?) -> Void = { _ in }
     /// Set while the tables can be moved.
     var editor: DiagramTabState?
+    /// A person tried to move a table where none can be moved.
+    var onDragWithoutEditor: () -> Void = {}
     var onDraft: (DiagramDraft) -> Void = { _ in }
     var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// What is moved by the drag that is under way, and how far.
@@ -941,6 +958,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
             isDragging = true
             point(at: nil)
             NSCursor.closedHand.push()
+            if editor == nil, case .table? = drawing?.target(at: grabPlace, zoom: zoom) { onDragWithoutEditor() }
         }
         dragged = place
         if !grabbed.isEmpty {

@@ -13,14 +13,15 @@ extension WorkspaceViewModel {
     /// Whether a diagram can be kept: only a saved connection has a list.
     var canKeepDiagrams: Bool { store != nil && activeProfileID != nil && activeProfileID == session?.profileID }
 
-    /// Keeps what a tab shows under a name, and opens it in a tab of its own.
+    /// Keeps what a tab shows under a name, in a tab that takes its place.
     func keepDiagram(_ state: DiagramTabState, named name: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canKeepDiagrams, !name.isEmpty, var kept = state.kept() else { return }
         kept.known = [:]
-        if let current = session.flatMap({ activeDatabase(of: kept, in: $0) }) { kept.database = current }
+        if let current = activeDatabase(of: kept) { kept.database = current }
         guard let id = add(kept, named: name) else { return }
         openSavedDiagram(id)
+        if tab(for: WorkspaceTab.diagramID(ofSaved: id)) != nil { closeTab(id: WorkspaceTab.diagram(state).id) }
     }
 
     private func add(_ kept: KeptDiagram, named name: String) -> UUID? {
@@ -52,8 +53,9 @@ extension WorkspaceViewModel {
             activeTabID = tabID
             return
         }
+        for state in DiagramTabState.tabs(of: id) { state.write() }
         guard let diagram = changing({ try store.savedDiagram(id: id) }) ?? nil else { return }
-        guard let kept = try? JSONDecoder().decode(KeptDiagram.self, from: diagram.content) else {
+        guard let kept = try? JSONDecoder().decode(KeptDiagram.self, from: diagram.content), kept.format ?? 1 <= KeptDiagram.format else {
             quickActionError = DiagramText.unreadable(diagram.name)
             return
         }
@@ -67,7 +69,7 @@ extension WorkspaceViewModel {
         }
         // On MySQL the name of a table has its database, and on SQL Server the
         // diagram names the one that is read.
-        let current = activeDatabase(of: kept, in: session)
+        let current = activeDatabase(of: kept)
         keeper.otherDatabase = current == kept.database ? nil : current
         state.open(kept, keeper: keeper)
         openTab(.diagram(state))
@@ -77,20 +79,23 @@ extension WorkspaceViewModel {
     /// The database that the tables of a diagram would be read from, where
     /// neither they nor the diagram say it. Not the name of the connection,
     /// which can be changed. Nil when it is not known.
-    private func activeDatabase(of kept: KeptDiagram, in session: Session) -> String? {
-        guard kept.catalog == nil, session.config.driver != .mysql else { return nil }
-        return session.config.database ?? session.config.filePath.map { URL(fileURLWithPath: $0).lastPathComponent }
+    private func activeDatabase(of kept: KeptDiagram) -> String? {
+        kept.catalog == nil && session?.config.driver != .mysql ? sessionDatabase : nil
+    }
+
+    var sessionDatabase: String? {
+        session.flatMap { $0.config.database ?? $0.config.filePath.map { URL(fileURLWithPath: $0).lastPathComponent } }
     }
 
     func renameDiagram(_ id: UUID, to name: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, let store, changing({ try store.renameDiagram(id: id, to: name) }) != nil else { return }
-        savedTab(id)?.keeper?.name = name
+        for state in DiagramTabState.tabs(of: id) { state.keeper?.name = name }
     }
 
     func duplicateDiagram(_ item: SavedDiagramItem) {
         guard let store else { return }
-        savedTab(item.id)?.write()
+        for state in DiagramTabState.tabs(of: item.id) { state.write() }
         changing {
             guard var diagram = try store.savedDiagram(id: item.id) else { return }
             let names = Set(savedDiagrams.map(\.name))
@@ -103,13 +108,10 @@ extension WorkspaceViewModel {
 
     func deleteDiagram(_ id: UUID) {
         guard let store, changing({ try store.deleteDiagram(id: id) }) != nil else { return }
-        guard let state = savedTab(id) else { return }
+        let tabID = WorkspaceTab.diagramID(ofSaved: id)
+        guard case .diagram(let state)? = tab(for: tabID) else { return }
         state.keeper = nil
-        closeTab(id: WorkspaceTab.diagramID(ofSaved: id))
-    }
-
-    private func savedTab(_ id: UUID) -> DiagramTabState? {
-        if case .diagram(let state)? = tab(for: WorkspaceTab.diagramID(ofSaved: id)) { state } else { nil }
+        closeTab(id: tabID)
     }
 
     /// Before the tabs are dropped: a diagram is written a moment after its
@@ -123,6 +125,7 @@ extension DiagramTabState {
     /// Before the first reading.
     func open(_ kept: KeptDiagram, keeper: DiagramKeeper) {
         self.keeper = keeper
+        Self.openTabs.add(self)
         (board, known, expanded, written) = (kept.board, kept.known, kept.expanded, kept)
     }
 
@@ -131,6 +134,7 @@ extension DiagramTabState {
     func readFromOtherDatabase() {
         guard let other = keeper?.otherDatabase else { return }
         (database, known) = (other, [:])
+        missed?.database = other
         keeper?.otherDatabase = nil
         load()
     }

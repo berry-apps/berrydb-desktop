@@ -32,12 +32,13 @@ struct DiagramPictures {
 
     private func write(
         _ state: DiagramTabState, _ name: String, size: CGSize = narrow, objects: [SchemaObject] = [], isProduction: Bool = false,
-        isConnectionLost: Bool = false, looks: [ViewSnapshot.Look] = ViewSnapshot.Look.allCases, prepare: (NSView) async throws -> Void = { _ in }
+        isConnectionLost: Bool = false, looks: [ViewSnapshot.Look] = ViewSnapshot.Look.allCases, prepare: (NSView) async throws -> Void = { _ in },
+        onKeep: ((String) -> Void)? = nil
     ) async throws {
         try await ViewSnapshot.write(
             name, size: size, looks: looks, settle: .milliseconds(400), prepare: prepare,
             DiagramTabView(
-                state: state, objects: objects, isConnectionLost: isConnectionLost, onTable: { _, _ in }
+                state: state, objects: objects, isConnectionLost: isConnectionLost, onKeep: onKeep, onTable: { _, _ in }
             )
         )
     }
@@ -123,6 +124,7 @@ struct DiagramPictures {
             try await Server.wait { state.showsLikely && state.canChange }
             return state
         }
+        try await ViewSnapshot.write("legend", size: CGSize(width: 340, height: 330), DiagramLegend())
         let state = try await tab(Server.shopTables, Array(Server.shopKeys.prefix(2)))
         try await write(state, "likely", size: CGSize(width: 1000, height: 460))
         try await write(state, "likely-narrow", size: CGSize(width: 480, height: 420))
@@ -152,6 +154,10 @@ struct DiagramPictures {
         try await withSample { vm in
             let opened = try await diagram(of: "orders", in: vm)
             try await Server.wait { opened.canKeep }
+            try await write(opened, "keep", size: CGSize(width: 1000, height: 460), onKeep: { _ in })
+            opened.keepingHint = true
+            try await write(opened, "keep-hint", size: Self.narrow, onKeep: { _ in })
+            try await write(opened, "keep-hint-narrow", size: CGSize(width: 480, height: 420), onKeep: { _ in })
             vm.keepDiagram(opened, named: "Orders and shipping")
             guard case .diagram(let state)? = vm.activeTab else { throw DriverError.notConnected }
             try await Server.wait { state.canEdit }
@@ -369,7 +375,6 @@ struct DiagramPictures {
         try await finish(shop)
         try await write(shop, "point-line-postgres", prepare: point(at: "order_id", of: "order_items", on: shop))
         try await write(shop, "point-not-enforced", prepare: point(at: "customer_id", of: "addresses", on: shop))
-        try await ViewSnapshot.write("legend", size: CGSize(width: 340, height: 290), DiagramLegend())
     }
 
     /// A person opens a whole schema: the sample database, and larger ones.
@@ -518,7 +523,9 @@ struct DiagramPictures {
     }
 
     private static func scrollView(in view: NSView) -> DiagramScrollView? {
-        (view as? DiagramScrollView) ?? view.subviews.lazy.compactMap { scrollView(in: $0) }.first
+        if let scroll = view as? DiagramScrollView { return scroll }
+        for inner in view.subviews { if let scroll = scrollView(in: inner) { return scroll } }
+        return nil
     }
 
     @Test func unusualTables() async throws {
