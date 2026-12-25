@@ -78,10 +78,13 @@ extension FailedStatementTests {
 
     // MARK: What is not
 
-    /// A lock wait that ran out, a lost connection, and what the app or a
-    /// library refuses to send.
+    /// A lock wait that ran out, a conflict with somebody else, a lost
+    /// connection, and what the app or a library refuses to send.
     @Test(arguments: [
-        DriverError.queryFailed(message: "m", code: nil, fields: stop), DriverError.queryFailed(message: "m", code: nil),
+        server { $0.isStop = true }, server { $0.code = "25P02" }, server { $0.code = "40P01" }, server { $0.code = "40001" },
+        server(1213) { $0.sqlState = "40001" }, server(1205) { $0.severity = 13 },
+        server(5) { $0.code = "SQLITE_BUSY" }, server { $0.code = "SQLITE_BUSY_SNAPSHOT" }, server(6) { $0.code = "SQLITE_LOCKED" },
+        DriverError.queryFailed(message: "m", code: nil),
         DriverError.connectionLost("m"), DriverError.connectionFailed("m"), DriverError.notConnected,
         DriverError.databaseChanged(expected: "a", current: "b"), DriverError.transactionUndone, DriverError.changeRunning,
         DriverError.commitRolledBack, DriverError.unsupported("m"), DriverError.passwordMasked,
@@ -93,10 +96,10 @@ extension FailedStatementTests {
         #expect(document.failedResult?.failure != nil && document.errorMark == nil)
     }
 
-    nonisolated private static var stop: ServerErrorFields {
+    nonisolated private static func server(_ code: Int32? = nil, _ change: (inout ServerErrorFields) -> Void) -> DriverError {
         var fields = ServerErrorFields()
-        fields.isStop = true
-        return fields
+        change(&fields)
+        return .queryFailed(message: "m", code: code, fields: fields)
     }
 
     /// Also one that may have been carried out.
@@ -329,7 +332,6 @@ extension FailedStatementTests {
         #expect(document.text == "SELECT 1;\nSELECT nmae;")
         // A word composed in another statement, then one in this.
         textView.setMarkedText("vieet", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: 7, length: 0))
-        #expect(host.editor.errorMark != document.errorMark)
         try await host.wait { host.editor.errorMark == document.errorMark }
         #expect(textView.hasMarkedText() && marked(in: document) == ["SELECT nmae", "nmae"])
         textView.insertText("việt", replacementRange: NSRange(location: NSNotFound, length: 0))

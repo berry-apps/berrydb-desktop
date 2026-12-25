@@ -117,13 +117,14 @@ struct DynamoDBHTTPClient: Sendable {
     /// DynamoDB's JSON-protocol error shape (verified against dynamodb-local):
     /// `{"__type": "com.amazonaws.dynamodb.v20120810#ResourceNotFoundException", "Message": "..."}`
     /// — `Message` is capitalized (unlike Qdrant's lowercase `status.error`).
+    /// From 500 on the service failed, not the request, so there are no fields.
     private static func mapError(status: Int, json: [String: Any]?) -> DriverError {
         let exceptionType = (json?["__type"] as? String)?.split(separator: "#").last.map(String.init)
         let message = (json?["Message"] as? String) ?? (json?["message"] as? String) ?? "HTTP \(status)"
         let label = exceptionType ?? "HTTP \(status)"
         var fields = ServerErrorFields()
         fields.code = exceptionType
-        return .queryFailed(message: "\(label): \(message)", code: Int32(status), fields: fields)
+        return .queryFailed(message: "\(label): \(message)", code: Int32(status), fields: status < 500 ? fields : nil)
     }
 
  // MARK: - ExecuteStatement

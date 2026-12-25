@@ -388,6 +388,20 @@ extension DynamoDBConnectionTests {
         #expect(Self.targets(calls) == ["ExecuteStatement"])
     }
 
+    /// The write may have been carried out, so nothing says that the
+    /// statement was wrong.
+    @Test func anErrorOfTheServiceIsNoneOfTheStatement() async throws {
+        let (connection, _) = try await makeRecordingConnection { _, _ in
+            (500, ["__type": "com.amazonaws.dynamodb.v20120810#InternalServerError", "Message": "Internal error"])
+        }
+        do {
+            _ = try await drain(connection.execute("DELETE FROM \"Music\" WHERE \"Artist\" = 'a'"))
+            Issue.record("expected InternalServerError")
+        } catch DriverError.queryFailed(let message, let status, let fields) {
+            #expect(message == "InternalServerError: Internal error" && status == 500 && fields == nil)
+        }
+    }
+
     @Test func denialAfterRowsWereDeliveredSurfacesWithoutScanFallback() async throws {
         let (connection, calls) = try await makeRecordingConnection { target, body in
             guard target == "ExecuteStatement" else { return (500, [:]) }
