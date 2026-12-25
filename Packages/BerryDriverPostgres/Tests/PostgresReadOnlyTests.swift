@@ -72,7 +72,7 @@ struct PostgresReadOnlyStatementTests {
 /// Runs against a real PostgreSQL from `BERRYDB_TEST_POSTGRES`; skipped when
 /// the variable is unset. Each test makes its own table, sequence and
 /// function, named after a fresh UUID, and drops them.
-@Suite("Postgres read-only connection", .serialized, .enabled(if: TestServer.postgres != nil))
+@Suite("Postgres read-only connection", .serialized, .enabled(if: TestServer.postgres != nil), .timeLimit(.minutes(2)))
 struct PostgresReadOnlyLiveTests {
     private struct Opened {
         let main: PostgresDriverConnection

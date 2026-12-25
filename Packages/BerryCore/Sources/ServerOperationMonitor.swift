@@ -15,6 +15,8 @@ public actor ServerOperationMonitor {
     private let open: Open
     private let listBound: Duration
     private var opening: Task<any OperationMonitoring, any Error>?
+    /// The connection `opening` gave, once a caller got it.
+    private var connectionID: UUID?
     private var isClosed = false
 
     /// `sessionID` and `profileID` are those the person's own connection is
@@ -39,7 +41,7 @@ public actor ServerOperationMonitor {
         guard let listing = try await boundedResult(within: listBound, of: {
             try await self.read(from: connection, following: earlier)
         }) else {
-            await forget(connection)
+            forget(connection)
             // Closing can wait for what never comes as well.
             Task { await connection.close() }
             throw ServerActivityMonitor.noAnswer(within: listBound)
@@ -57,7 +59,7 @@ public actor ServerOperationMonitor {
             return ServerActivityListing(sessions: snapshot.sessions, access: snapshot.access, connectionID: connection.id)
         } catch {
             if await !connection.ping() {
-                await forget(connection)
+                forget(connection)
                 await connection.close()
             }
             throw error
@@ -101,26 +103,40 @@ public actor ServerOperationMonitor {
         if let connection = try? await last?.value { await connection.close() }
     }
 
+    /// Waits for the opening as long as for a list. One that takes longer is
+    /// given up, and its connection is closed if it still comes.
     private func connected() async throws -> any OperationMonitoring {
         guard !isClosed else { throw DriverError.notConnected }
-        if let opening { return try await opening.value }
-        let task = Task { [open, ownSessions, sessionID, profileID] in
-            let connection = try await open()
-            await ownSessions.register(connection, role: .monitor, sessionID: sessionID, profileID: profileID)
-            return connection
+        let task: Task<any OperationMonitoring, any Error>
+        if let opening {
+            task = opening
+        } else {
+            task = Task { [open, ownSessions, sessionID, profileID] in
+                let connection = try await open()
+                await ownSessions.register(connection, role: .monitor, sessionID: sessionID, profileID: profileID)
+                return connection
+            }
+            opening = task
+            connectionID = nil
         }
-        opening = task
         do {
-            return try await task.value
+            guard let connection = try await boundedResult(within: listBound, of: { try await task.value }) else {
+                // Whoever waited for it as well finds it given up already.
+                if opening == task { Task { if let late = try? await task.value { await late.close() } } }
+                throw ServerActivityMonitor.noAnswer(within: listBound)
+            }
+            if opening == task { connectionID = connection.id }
+            return connection
         } catch {
             if opening == task { opening = nil }
             throw error
         }
     }
 
-    /// The next list opens another connection.
-    private func forget(_ connection: any OperationMonitoring) async {
-        guard let opening, let current = try? await opening.value, current.id == connection.id else { return }
-        self.opening = nil
+    /// The next list opens another connection, unless it has one by now.
+    private func forget(_ connection: any OperationMonitoring) {
+        guard connectionID == connection.id else { return }
+        opening = nil
+        connectionID = nil
     }
 }
