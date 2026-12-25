@@ -85,7 +85,8 @@ struct ActivityChart: View {
         .help(L("How often the list is read again. A server that takes long to answer is asked less often."))
         .accessibilityLabel(L("Refresh"))
         .accessibilityValue(rhythm(isShort: false))
-        if model.interval != .off {
+        // Refreshing that stopped has Resume in the notice that says why.
+        if model.interval != .off, !model.hasStopped {
             let title = model.isPaused ? L("Go On Refreshing") : L("Pause Refreshing")
             Button {
                 model.pauseRefreshing(!model.isPaused)
@@ -101,6 +102,7 @@ struct ActivityChart: View {
     func rhythm(isShort: Bool) -> String {
         if model.interval == .off { return L("Refresh: off") }
         if model.isPaused { return L("Paused") }
+        if model.hasStopped { return L("Stopped") }
         if isShort { return L("\(model.slowedTo ?? model.interval.rawValue) s") }
         return model.slowedTo.map { L("Slowed to every \($0) seconds") } ?? model.interval.title
     }

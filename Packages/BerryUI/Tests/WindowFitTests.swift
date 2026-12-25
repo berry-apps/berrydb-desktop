@@ -50,6 +50,12 @@ struct WindowFitTests {
                 if !free.contains(frame) { found.append("a pane at \(text(frame)) in \(text(free))") }
                 panes.append(frame)
             }
+            if let list = view as? NSOutlineView, list.outlineTableColumn?.identifier == SessionColumn.state.identifier,
+               let clip = list.enclosingScrollView?.contentView {
+                let room = clip.bounds.height - clip.contentInsets.top
+                let rows = 2 * (list.rowHeight + list.intercellSpacing.height)
+                if room < rows { found.append("a list with room for \(room) of \(rows)") }
+            }
             for child in view.subviews { check(child, isInsideSplit: isInsideSplit || isSplit) }
         }
         check(root, isInsideSplit: false)

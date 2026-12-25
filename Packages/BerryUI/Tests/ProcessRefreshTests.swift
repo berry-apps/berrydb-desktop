@@ -392,6 +392,7 @@ struct ProcessRefreshTests {
         // A network that comes back after half a minute is waited for.
         #expect(server.waits.suffix(3) == [.seconds(5), .seconds(10), .seconds(40)])
         #expect(!model.isRefreshWaiting)
+        #expect(ActivityChart(model: model, isLow: false).rhythm(isShort: false) == L("Stopped"))
         #expect(!model.canSend(.endSession, to: model.sessions[0]))
 
         server.failure = nil

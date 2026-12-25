@@ -20,6 +20,8 @@ struct StatementLine: View {
 struct SessionDetailView: View {
     let model: ProcessListModel
     let entry: SessionEntry
+    /// Only the first lines, for a pane that has no room to scroll.
+    var isFolded = false
     /// Too low a pane for the bar of progress beside what scrolls.
     @State private var isLow = false
 
@@ -31,23 +33,26 @@ struct SessionDetailView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
-            header
+        VStack(alignment: .leading, spacing: isFolded ? BerryTheme.Space.xs : BerryTheme.Space.sm) {
+            header.controlSize(isFolded ? .small : .regular)
             // The buttons above must not act on something out of sight.
             if !entry.statement.isEmpty {
                 StatementLine(text: entry.statement)
             }
-            if !isLow { progress }
-            ScrollView {
-                VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
-                    if isLow { progress }
-                    facts
-                    statement
+            if !isFolded {
+                if !isLow { progress }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
+                        if isLow { progress }
+                        facts
+                        statement
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(BerryTheme.Space.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(isFolded ? BerryTheme.Space.sm : BerryTheme.Space.md)
         .background(BerryTheme.panel)
         .onGeometryChange(for: Bool.self) { $0.size.height < 205 } action: { isLow = $0 }
         .accessibilityElement(children: .contain)
