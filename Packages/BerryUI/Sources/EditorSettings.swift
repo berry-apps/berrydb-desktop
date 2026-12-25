@@ -20,6 +20,14 @@ struct EditorStyle: Equatable {
         return font?.familyName == family ? font : nil
     }
 
+    /// Larger or smaller in tenths, so that a few keys are enough for a
+    /// projector.
+    func zoomed(by steps: Int) -> EditorStyle {
+        var zoomed = self
+        if steps != 0 { zoomed.size = (size * pow(1.1, Double(steps))).rounded().clamped(to: Self.sizes) }
+        return zoomed
+    }
+
     @MainActor var isFontMissing: Bool { Self.font(family, size: size) == nil }
     @MainActor var font: NSFont { Self.font(family, size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular) }
 
@@ -41,8 +49,7 @@ struct EditorStyle: Equatable {
     }
 }
 
-/// The style of the query editors as it is kept, and how much larger or
-/// smaller the text of single tabs is shown until the app quits.
+/// The style of the query editors as it is kept.
 @MainActor
 @Observable
 final class EditorSettings {
@@ -55,7 +62,6 @@ final class EditorSettings {
     }
 
     private let defaults: UserDefaults
-    private var zooms: [UUID: Int] = [:]
 
     var style: EditorStyle {
         didSet {
@@ -76,32 +82,6 @@ final class EditorSettings {
         style.tabWidth = (defaults.object(forKey: Key.tabWidth) as? Int ?? style.tabWidth).clamped(to: EditorStyle.tabWidths)
         style.wrapsLines = defaults.object(forKey: Key.wrapsLines) as? Bool ?? style.wrapsLines
         self.style = style
-    }
-
-    /// The style in the tab `id`.
-    func style(in id: UUID) -> EditorStyle {
-        var shown = style
-        shown.size = size(steps: zooms[id] ?? 0)
-        return shown
-    }
-
-    func zoom(_ command: DiagramCanvasView.ZoomCommand, in id: UUID) {
-        let steps = zooms[id] ?? 0
-        let next = switch command {
-        case .zoomIn: steps + 1
-        case .zoomOut: steps - 1
-        case .actualSize, .fit: 0
-        }
-        // At the largest and the smallest size, further steps would have to
-        // be taken back one by one.
-        guard next == 0 || size(steps: next) != size(steps: steps) else { return }
-        zooms[id] = next == 0 ? nil : next
-        NotificationCenter.default.post(name: Self.didChange, object: self)
-    }
-
-    /// In tenths, so that a few keys are enough for a projector.
-    private func size(steps: Int) -> Double {
-        steps == 0 ? style.size : (style.size * pow(1.1, Double(steps))).rounded().clamped(to: EditorStyle.sizes)
     }
 }
 

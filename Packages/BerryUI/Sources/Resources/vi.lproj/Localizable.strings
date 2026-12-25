@@ -1927,6 +1927,8 @@
 "Only in the Selection" = "Chỉ trong phần đang chọn";
 "Close the Find Bar" = "Đóng thanh tìm kiếm";
 "Invalid expression" = "Biểu thức không hợp lệ";
+"Searching…" = "Đang tìm…";
+"Search took too long" = "Tìm quá lâu nên đã dừng";
 "1 match" = "1 kết quả";
 "%@ matches" = "%@ kết quả";
 "%@ of %@" = "%1$@ trên %2$@";
@@ -1943,7 +1945,8 @@
 "Tab Width" = "Độ rộng tab";
 "%lld characters" = "%lld ký tự";
 "Wrap Long Lines" = "Ngắt dòng dài";
-"Used by the query editors of all databases. ⌘+ and ⌘− change the size in one tab, and ⌘0 returns to this one." = "Dùng cho trình soạn truy vấn của mọi cơ sở dữ liệu. ⌘+ và ⌘− đổi cỡ chữ trong một tab, ⌘0 trở về cỡ này.";
+"Used by the query editors of all databases. ⌘+ and ⌘− change the size in one editor, and ⌘0 returns to this one." = "Dùng cho trình soạn truy vấn của mọi cơ sở dữ liệu. ⌘+ và ⌘− đổi cỡ chữ trong một trình soạn, ⌘0 trở về cỡ này.";
+"Font Size" = "Cỡ chữ";
 "Larger Editor Text" = "Chữ soạn thảo to hơn";
 "Smaller Editor Text" = "Chữ soạn thảo nhỏ hơn";
 "Editor Text Size from Settings" = "Cỡ chữ soạn thảo theo cài đặt";

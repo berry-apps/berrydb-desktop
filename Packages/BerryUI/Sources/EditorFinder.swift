@@ -15,11 +15,20 @@ final class EditorFinder {
     private(set) var scope: NSRange?
     /// What was selected last. Going to a match takes the selection away.
     private var selection: NSRange?
+    /// Whether closing puts `selection` back: nothing but showing the first
+    /// match has taken it away. Run sends a selection alone, and without it
+    /// would send the whole text where one statement was meant.
+    private var givesSelectionBack = false
     private var query: FindQuery
-    private var isInvalid = false
+    /// Why there are no matches, when it is not that there are none.
+    private var failure: String?
+    var limit = FindQuery.limit
     /// How many places Replace All changed, until the next step.
     private var replaced: Int?
     private var work: Task<Void, Never>?
+    /// Says that a search takes long, half a second after it began.
+    private var notice: Task<Void, Never>?
+    private var isSlow = false
     /// What to do once the text has been searched.
     private var next: Step?
     /// Whether what is shown is out of date.
@@ -49,6 +58,7 @@ final class EditorFinder {
 
     /// For something else or somewhere else, and shows the first match.
     private func searchAnew() {
+        bar.showToggles()
         replaced = nil
         current = nil
         next = query.text.isEmpty ? nil : .here
@@ -57,17 +67,19 @@ final class EditorFinder {
 
     /// Reads the text off the main thread, `delay` nanoseconds from now.
     private func search(delay: UInt64 = 0) {
-        let query = query, scope = scope
-        work?.cancel()
-        work = nil
+        let query = query, scope = scope, limit = limit
+        stop()
         guard !query.text.isEmpty else {
-            (matches, current, isInvalid) = ([], nil, false)
+            (matches, current, failure) = ([], nil, nil)
             return show()
         }
-        run(delay: delay, { text in Result { try query.matches(in: text, within: scope) } }) { finder, found in
+        run(delay: delay, { text in Result { try query.matches(in: text, within: scope, limit: limit) } }) { finder, found in
             let place = finder.current.map { finder.matches[$0] }
             finder.matches = (try? found.get()) ?? []
-            if case .failure = found { finder.isInvalid = true } else { finder.isInvalid = false }
+            finder.failure = switch found {
+            case .success: nil
+            case .failure(let error): error is FindQuery.TookTooLong ? L("Search took too long") : L("Invalid expression")
+            }
             finder.current = place.flatMap { place in
                 let index = finder.index(from: place.location)
                 return finder.matches.indices.contains(index) && finder.matches[index] == place ? index : nil
@@ -86,11 +98,24 @@ final class EditorFinder {
             if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
             guard !Task.isCancelled, let text = self?.editor?.textView.string else { return }
             let reading = Task.detached(priority: .userInitiated) { read(text) }
+            self?.notice = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled, let self else { return }
+                self.isSlow = true
+                self.show()
+            }
             let value = await withTaskCancellationHandler { await reading.value } onCancel: { reading.cancel() }
             guard !Task.isCancelled, let self else { return }
             work = nil
+            stop()
             finish(self, value)
         }
+    }
+
+    private func stop() {
+        work?.cancel()
+        notice?.cancel()
+        (work, notice, isSlow) = (nil, nil, false)
     }
 
     /// Takes over an edit as `NSTextStorage` reports it. A pause in the
@@ -120,19 +145,25 @@ final class EditorFinder {
         }
         scope = scope.map(moved)
         selection = selection.map(moved)
-        (next, replaced) = (nil, nil)
+        (next, replaced, givesSelectionBack) = (nil, nil, false)
         search(delay: 150_000_000)
     }
 
-    /// The editor shows the text of another tab.
+    /// The editor shows the text of another tab, where nothing is selected
+    /// that the search could be kept to.
     func startOver() {
         (matches, current, scope, selection, replaced, next) = ([], nil, nil, nil, nil, nil)
+        bar.inSelection.state = .off
+        bar.showToggles()
+        selectionChanged()
         search()
     }
 
+    /// Ends the search too: nobody is left to show its matches to.
     func close() {
-        work?.cancel()
+        stop()
         bar.removeFromSuperview()
+        if givesSelectionBack, let selection { editor?.textView.setSelectedRange(selection) }
     }
 
     // MARK: The part that is searched
@@ -140,13 +171,22 @@ final class EditorFinder {
     func selectionChanged() {
         guard let selected = editor?.textView.selectedRange() else { return }
         if selected.length > 0 { selection = selected }
+        givesSelectionBack = selected.length > 0
         bar.offersSelection = scope != nil || selection.map { $0.length > 0 } == true
+    }
+
+    /// For a caret that the finder puts, and not the user: what it takes
+    /// away stays the selection to give back.
+    private func keepingSelection(_ move: () -> Void) {
+        let givesBack = givesSelectionBack
+        move()
+        givesSelectionBack = givesBack
     }
 
     func searchSelection(_ isOn: Bool) {
         scope = isOn ? selection : nil
         // From here on the scope is marked, not selected.
-        if let scope { editor?.textView.setSelectedRange(NSRange(location: scope.location, length: 0)) }
+        if let scope { keepingSelection { editor?.textView.setSelectedRange(NSRange(location: scope.location, length: 0)) } }
         searchAnew()
     }
 
@@ -162,6 +202,7 @@ final class EditorFinder {
         guard !isSearching else { return next = step }
         next = nil
         replaced = nil
+        if step != .here { givesSelectionBack = false }
         guard let editor, !matches.isEmpty else { return show(announcing: true) }
         editor.textView.endComposition()
         let caret = editor.textView.selectedRange().location, here = index(from: caret)
@@ -171,9 +212,10 @@ final class EditorFinder {
         case .forward: isThere ? here + 1 : here
         case .back: here - 1
         }
-        current = (wanted + matches.count) % matches.count
+        let index = (wanted + matches.count) % matches.count
+        current = index
         // Not selected: Run sends only the selection when there is one.
-        editor.putCaret(at: matches[current!].location, showing: matches[current!].length)
+        keepingSelection { editor.putCaret(at: matches[index].location, showing: matches[index].length) }
         show(announcing: true)
     }
 
@@ -183,6 +225,10 @@ final class EditorFinder {
 
     /// Replaces the current match and goes to the next one.
     func replace() {
+        // An input method that still composes a word would go on with it at
+        // a place that has moved.
+        editor?.textView.endComposition()
+        givesSelectionBack = false
         guard let editor, let current else { return go(.here) }
         let place = matches[current]
         guard let new = try? query.replacement(at: place, in: editor.textView.string, with: bar.replacement) else {
@@ -205,11 +251,12 @@ final class EditorFinder {
     func replaceAll() {
         guard let editor, !query.text.isEmpty else { return }
         editor.textView.endComposition()
-        let query = query, scope = scope, replacement = bar.replacement, caret = editor.textView.selectedRange().location
-        work?.cancel()
-        run({ text in Result { try query.replacingAll(in: text, within: scope, with: replacement, caret: caret) } }) { finder, result in
+        let query = query, scope = scope, replacement = bar.replacement, limit = limit
+        stop()
+        givesSelectionBack = false
+        run({ text in Result { try query.replacingAll(in: text, within: scope, with: replacement, limit: limit) } }) { finder, result in
             guard case .success(let new?) = result else { return finder.search() }
-            finder.editor?.textView.replace(new.range, with: new.text, caret: new.caret)
+            finder.editor?.textView.replace(new.range, with: new.text, caret: new.range.location)
             finder.current = nil
             finder.replaced = new.count
             finder.show(announcing: true)
@@ -220,7 +267,8 @@ final class EditorFinder {
 
     private var status: String {
         if query.text.isEmpty { return "" }
-        if isInvalid { return L("Invalid expression") }
+        if isSlow { return L("Searching…") }
+        if let failure { return failure }
         if let replaced { return replaced == 1 ? L("1 replaced") : L("\(replaced) replaced") }
         if matches.isEmpty { return isSearching ? "" : L("No matches") }
         if let current { return L("\((current + 1).formatted()) of \(matches.count.formatted())") }
@@ -228,7 +276,7 @@ final class EditorFinder {
     }
 
     private func show(announcing: Bool = false) {
-        let isNews = bar.show(status, isInvalid: isInvalid, canStep: !matches.isEmpty)
+        let isNews = bar.show(status, isInvalid: failure != nil && !isSlow, canStep: !matches.isEmpty)
         editor?.updateLines()
         // The keyboard stays in the bar, so VoiceOver says nothing by itself.
         if announcing || isNews && matches.isEmpty, !status.isEmpty { NSAccessibility.announce(status) }

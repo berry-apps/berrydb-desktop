@@ -46,7 +46,9 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
 
     private let settings: EditorSettings
     /// The tab whose text size is shown. A text without a tab has its own.
-    private var tabID = UUID()
+    /// Steps of Command-plus and Command-minus. They are the view's, and so
+    /// the same for all tabs of its pane, until the view goes.
+    private var zoomSteps = 0
     private var style: EditorStyle?
 
     init(textView: RunnableTextView, gutter: EditorGutterView = EditorGutterView(), settings: EditorSettings = .shared) {
@@ -138,21 +140,28 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     // MARK: Font and layout
 
     @objc private func settingsChanged() {
-        guard settings.style(in: tabID) != style else { return }
+        guard settings.style.zoomed(by: zoomSteps) != style else { return }
         let place = placeOnScreen()
         applyStyle()
         layoutSubtreeIfNeeded()
         if let place { restore(place) }
     }
 
-    /// Takes the text size of a tab over.
-    func show(tabID: UUID?) {
-        self.tabID = tabID ?? UUID()
-        applyStyle()
+    private func zoom(_ command: DiagramCanvasView.ZoomCommand) {
+        let next = switch command {
+        case .zoomIn: zoomSteps + 1
+        case .zoomOut: zoomSteps - 1
+        case .actualSize, .fit: 0
+        }
+        // At the largest and the smallest size, further steps would have to
+        // be taken back one by one.
+        guard next == 0 || settings.style.zoomed(by: next) != style else { return }
+        zoomSteps = next
+        settingsChanged()
     }
 
     private func applyStyle() {
-        let new = settings.style(in: tabID)
+        let new = settings.style.zoomed(by: zoomSteps)
         guard new != style else { return }
         let wrapped = style?.wrapsLines ?? true
         style = new
@@ -178,7 +187,7 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard (window?.firstResponder as? NSView)?.isDescendant(of: self) == true, let command = DiagramCanvasView.zoomCommand(of: event), command != .fit,
               !ShortcutStore.shared.isTaken(StoredShortcut(event)) else { return super.performKeyEquivalent(with: event) }
-        settings.zoom(command, in: tabID)
+        zoom(command)
         return true
     }
 
@@ -192,8 +201,7 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     // MARK: Lines
 
     /// The text view holds the text of another tab from now on.
-    func startOver(tabID: UUID?) {
-        show(tabID: tabID)
+    func startOver() {
         gutter.fit(lineCount: lineStarts.lineCount, isAnotherText: true)
         finder?.startOver()
         needsLayout = true
@@ -391,9 +399,9 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
         switch command {
         case .find: showFind()
         case .replace: showFind(replacing: true)
-        case .larger: settings.zoom(.zoomIn, in: tabID)
-        case .smaller: settings.zoom(.zoomOut, in: tabID)
-        case .actualSize: settings.zoom(.actualSize, in: tabID)
+        case .larger: zoom(.zoomIn)
+        case .smaller: zoom(.zoomOut)
+        case .actualSize: zoom(.actualSize)
         case .next, .previous:
             // Without a bar, it opens with what was searched for last.
             if finder == nil { showFind(takingKeyboard: lastFind.query.text.isEmpty) }

@@ -41,7 +41,7 @@ public struct EditorSettingsView: View {
                     .foregroundStyle(.secondary)
                 }
                 Stepper(value: $settings.style.size, in: EditorStyle.sizes) {
-                    LabeledContent(L("Size"), value: L("\(Int(settings.style.size)) pt"))
+                    LabeledContent(L("Font Size"), value: L("\(Int(settings.style.size)) pt"))
                 }
                 Stepper(value: $settings.style.tabWidth, in: EditorStyle.tabWidths) {
                     LabeledContent(L("Tab Width"), value: L("\(settings.style.tabWidth) characters"))
@@ -49,7 +49,7 @@ public struct EditorSettingsView: View {
                 Toggle(L("Wrap Long Lines"), isOn: $settings.style.wrapsLines)
             }
             .formStyle(.grouped)
-            Text(L("Used by the query editors of all databases. ⌘+ and ⌘− change the size in one tab, and ⌘0 returns to this one."))
+            Text(L("Used by the query editors of all databases. ⌘+ and ⌘− change the size in one editor, and ⌘0 returns to this one."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

@@ -1927,6 +1927,8 @@
 "Only in the Selection" = "Only in the Selection";
 "Close the Find Bar" = "Close the Find Bar";
 "Invalid expression" = "Invalid expression";
+"Searching…" = "Searching…";
+"Search took too long" = "Search took too long";
 "1 match" = "1 match";
 "%@ matches" = "%@ matches";
 "%@ of %@" = "%@ of %@";
@@ -1943,7 +1945,8 @@
 "Tab Width" = "Tab Width";
 "%lld characters" = "%lld characters";
 "Wrap Long Lines" = "Wrap Long Lines";
-"Used by the query editors of all databases. ⌘+ and ⌘− change the size in one tab, and ⌘0 returns to this one." = "Used by the query editors of all databases. ⌘+ and ⌘− change the size in one tab, and ⌘0 returns to this one.";
+"Used by the query editors of all databases. ⌘+ and ⌘− change the size in one editor, and ⌘0 returns to this one." = "Used by the query editors of all databases. ⌘+ and ⌘− change the size in one editor, and ⌘0 returns to this one.";
+"Font Size" = "Font Size";
 "Larger Editor Text" = "Larger Editor Text";
 "Smaller Editor Text" = "Smaller Editor Text";
 "Editor Text Size from Settings" = "Editor Text Size from Settings";

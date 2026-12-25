@@ -64,16 +64,38 @@ struct FindQueryTests {
         #expect(try replaced(pair, "x=1, y=2", "$2=$1") == "1=x, 2=y")
         #expect(try replaced(pair, "x=1", "$1\\$2\\\\") == "x$2\\")
         #expect(try replaced(pair, "x=1", "[$7]") == "[]")
+        // In an expression a line break, a tab and a return can be written,
+        // and a second backslash keeps the letter.
+        #expect(try replaced(FindQuery(text: "(\\w+), ", isExpression: true), "a, b, c", "$1,\\n") == "a,\nb,\nc")
+        #expect(try replaced(pair, "x=1", "$1\\t\\r\\\\n\\$") == "x\t\r\\n$")
+        #expect(try pair.replacement(at: NSRange(location: 0, length: 3), in: "x=1", with: "$2\\n") == "1\n")
         #expect(try replaced(FindQuery(text: "^", isExpression: true), "a\nb", "-- ") == "-- a\n-- b")
         #expect(try replaced(FindQuery(text: "a"), "a a a a", "b", scope: NSRange(location: 2, length: 3)) == "a b b a")
         #expect(try FindQuery(text: "z").replacingAll(in: "a", with: "b") == nil)
     }
 
-    /// Inside a match it goes to the start of what was put there.
-    @Test(arguments: [(0, 0), (1, 0), (2, 3), (4, 5), (5, 6), (6, 6), (9, 11)])
-    func theCaretKeepsItsPlace(_ before: Int, _ after: Int) throws {
-        let result = try #require(try FindQuery(text: "aa").replacingAll(in: "aa b aa b", with: "ccc", caret: before))
-        #expect(result.caret == after)
+    /// Every way of dividing the letters is tried before the expression can
+    /// say that nothing matches, which takes years for forty of them.
+    @Test func anExpressionThatDoesNotEndIsGivenUp() async throws {
+        final class Outcome: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: Bool?
+            var isTimeout: Bool? {
+                get { lock.withLock { value } }
+                set { lock.withLock { value = newValue } }
+            }
+        }
+        let outcome = Outcome(), text = String(repeating: "a", count: 40) + "b"
+        Task.detached {
+            do {
+                _ = try FindQuery(text: "(a+)+$", isExpression: true).matches(in: text, limit: .milliseconds(300))
+                outcome.isTimeout = false
+            } catch {
+                outcome.isTimeout = !(error is CancellationError)
+            }
+        }
+        for _ in 0..<300 where outcome.isTimeout == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(outcome.isTimeout == true)
     }
 }
 
@@ -214,7 +236,6 @@ struct EditorFindTests {
 
     // MARK: Replacing
 
-
     @Test func replaceAllIsOneStepOfUndo() async throws {
         let host = EditorHost(String(repeating: "SELECT id, order_id; -- đơn\n", count: 300))
         host.select(0)
@@ -231,6 +252,8 @@ struct EditorFindTests {
         let after = before.replacingOccurrences(of: "id,", with: "mã_số,").replacingOccurrences(of: "id SEL", with: "mã_số SEL")
         #expect(host.text == after)
         #expect(finder.bar.status.stringValue == "301 replaced")
+        // The caret stands at the first place.
+        #expect(host.textView.selectedRange() == NSRange(location: 0, length: 0))
         host.layOut()
         host.expectNumbersBesideTheirLines()
         try await host.endUndoStep()
@@ -245,8 +268,6 @@ struct EditorFindTests {
         #expect(!host.coordinator.popup.isVisible)
     }
 
-    /// Run sends a selection in place of the whole text, and the undo of a
-    /// text view selects what it puts back: a statement without its WHERE.
     @Test func theTextBelowTheBarIsStillDrawn() async throws {
         let host = EditorHost("SELECT id FROM orders;\nSELECT id FROM items;")
         let finder = try await finder(host, "items")
@@ -266,8 +287,9 @@ struct EditorFindTests {
         #expect(finder.bar.frame.height > 0 && colors.count > 1)
     }
 
-    /// Also with TextKit 1, where the undo that the text view records
-    /// selects the text it puts back.
+    /// Run sends a selection in place of the whole text. With TextKit 1 the
+    /// undo that the text view records selects the text it puts back: a
+    /// statement without its WHERE.
     @Test(arguments: [false, true]) func runSendsTheWholeTextAfterReplacingAndItsUndo(_ hasLeftTextKit2: Bool) async throws {
         let script = "DELETE FROM orders WHERE id = 7;\nDELETE FROM items WHERE order_id = 7;"
         let host = EditorHost(script)
@@ -304,6 +326,162 @@ struct EditorFindTests {
             #expect(try host.run() == nil)
         }
         #expect(host.text == replaced && host.textView.undoManager?.canRedo == false)
+    }
+
+    /// The first match is shown with a caret, which takes a selection away
+    /// that was made to run one statement of several.
+    @Test func closingGivesBackTheSelectionThatFindingTookAway() async throws {
+        let chosen = NSRange(location: 0, length: 22)
+        func expect(
+            _ expected: NSRange?, after act: (EditorHost, EditorFinder) -> Void, _ location: SourceLocation = #_sourceLocation
+        ) async throws {
+            let host = EditorHost("SELECT id FROM orders;\nDELETE FROM orders;")
+            host.window.makeFirstResponder(host.textView)
+            host.select(chosen.location, chosen.length)
+            let finder = try await finder(host, "orders")
+            try type("items", into: finder.bar.replaceField)
+            #expect(host.textView.selectedRange() == NSRange(location: 15, length: 0), sourceLocation: location)
+            act(host, finder)
+            try await finish(finder)
+            host.editor.closeFind()
+            let ran = try host.run()
+            #expect(ran == expected, sourceLocation: location)
+        }
+        try await expect(chosen) { _, _ in }
+        try await expect(chosen) { _, finder in finder.bar.inSelection.performClick(nil) }
+        // Not after a step, a replacement, an edit or a caret put elsewhere.
+        try await expect(nil) { host, _ in host.editor.perform(.next) }
+        try await expect(nil) { _, finder in finder.bar.replaceOne.performClick(nil) }
+        try await expect(nil) { host, _ in host.type("x") }
+        try await expect(nil) { host, _ in host.select(3) }
+        // A selection made while the bar is open is the one to give back.
+        let later = NSRange(location: 23, length: 19)
+        try await expect(later) { host, finder in
+            host.select(later.location, later.length)
+            finder.bar.wholeWords.performClick(nil)
+        }
+    }
+
+    @Test func replaceEndsAWordThatIsStillBeingComposed() async throws {
+        let host = EditorHost("a a")
+        let finder = try await finder(host, "a")
+        try type("b", into: finder.bar.replaceField)
+        host.window.makeFirstResponder(host.textView)
+        host.textView.setMarkedText("vieet", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: 3, length: 0))
+        try #require(host.textView.hasMarkedText())
+        finder.bar.replaceOne.performClick(nil)
+        #expect(!host.textView.hasMarkedText())
+        #expect(host.text == "b avieet" && host.textView.string == host.text)
+    }
+
+    /// The step of Replace stands between two steps of the text view.
+    @Test(arguments: [false, true]) func typingAndReplacingAreUndoneInTurn(_ hasLeftTextKit2: Bool) async throws {
+        let host = EditorHost("DELETE FROM orders WHERE id = 7;")
+        if hasLeftTextKit2 { _ = host.textView.layoutManager }
+        host.window.makeFirstResponder(host.textView)
+        host.select(0)
+        host.type("-- x\n")
+        try await host.endUndoStep()
+        let finder = try await finder(host, "DELETE FROM")
+        try type("SELECT * FROM", into: finder.bar.replaceField)
+        finder.bar.replaceOne.performClick(nil)
+        try await finish(finder)
+        try await host.endUndoStep()
+        #expect(host.textView.undoManager?.undoActionName == "Replace")
+        host.editor.closeFind()
+        host.select(host.string.length)
+        host.type(" -- y")
+        try await host.endUndoStep()
+        #expect(host.text == "-- x\nSELECT * FROM orders WHERE id = 7; -- y")
+        for text in ["-- x\nSELECT * FROM orders WHERE id = 7;", "-- x\nDELETE FROM orders WHERE id = 7;", "DELETE FROM orders WHERE id = 7;"] {
+            #expect(host.textView.undoManager?.canUndo == true)
+            host.textView.undoManager?.undo()
+            #expect(host.text == text && host.textView.string == text)
+            #expect(try host.run() == nil)
+        }
+        #expect(host.textView.undoManager?.canUndo == false)
+    }
+
+    // MARK: The bar
+
+    /// Whether a control is drawn with a color, and not in grays alone. The
+    /// picture is asked, because this bezel takes no `contentTintColor`.
+    private func isColored(_ control: NSView) throws -> Bool {
+        let bitmap = try #require(control.bitmapImageRepForCachingDisplay(in: control.bounds))
+        control.cacheDisplay(in: control.bounds, to: bitmap)
+        for y in 0..<bitmap.pixelsHigh {
+            for x in 0..<bitmap.pixelsWide {
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                let parts = [color.redComponent, color.greenComponent, color.blueComponent]
+                if color.alphaComponent > 0.5, parts.max()! - parts.min()! > 0.15 { return true }
+            }
+        }
+        return false
+    }
+
+    @Test func aToggleThatIsOnLooksAndReadsDifferent() async throws {
+        let host = EditorHost("a a")
+        let finder = try await finder(host, "a")
+        let toggles = [finder.bar.matchCase, finder.bar.wholeWords, finder.bar.expression, finder.bar.inSelection]
+        // What VoiceOver reads is the cell: a toggle with its state.
+        func states() -> [Int?] { toggles.map { ($0.cell?.accessibilityValue() as? NSNumber)?.intValue } }
+        for toggle in toggles { #expect(toggle.cell?.accessibilitySubrole() == .toggle) }
+        #expect(states() == [0, 0, 0, 0])
+        let off = try toggles.map(isColored)
+        #expect(off == [false, false, false, false])
+        host.select(0, 3)
+        finder.bar.inSelection.performClick(nil)
+        finder.bar.wholeWords.performClick(nil)
+        let on = try toggles.map(isColored)
+        #expect(on == [false, true, false, true])
+        #expect(states() == [0, 1, 0, 1])
+        finder.bar.inSelection.performClick(nil)
+        let offAgain = try isColored(finder.bar.inSelection)
+        #expect(!offAgain)
+        // Also when it is set from what was searched for last.
+        host.editor.closeFind()
+        let reopened = try isColored(open(host).bar.wholeWords)
+        #expect(reopened)
+    }
+
+    /// As wide as a pane of a split window can get narrow.
+    @Test func aNarrowPaneKeepsTheOptionsAndTheSteps() async throws {
+        let host = EditorHost("a a", width: 340)
+        let finder = try await finder(host, "a"), bar = finder.bar
+        bar.isReplacing = true
+        host.layOut()
+        for control in [bar.field, bar.status, bar.matchCase, bar.wholeWords, bar.expression, bar.inSelection, bar.previous, bar.next] as [NSView] {
+            #expect(control.window != nil && bar.bounds.contains(control.convert(control.bounds, to: bar)))
+        }
+        #expect(bar.field.frame.width >= 80 && bar.status.stringValue == "1 of 2")
+        // A longer text is cut short and does not push the buttons out.
+        bar.expression.performClick(nil)
+        try type("(", into: bar.field)
+        try await finish(finder)
+        host.layOut()
+        for control in [bar.status, bar.inSelection, bar.previous, bar.next] as [NSView] {
+            #expect(control.window != nil && bar.bounds.contains(control.convert(control.bounds, to: bar)))
+        }
+        #expect(bar.status.stringValue == "Invalid expression" && bar.status.toolTip == "Invalid expression")
+        #expect(bar.status.frame.width < bar.status.intrinsicContentSize.width)
+    }
+
+    @Test func aLongSearchSaysSoAndEndsWithItsEditor() async throws {
+        let host = EditorHost(String(repeating: "a", count: 40) + "b")
+        let finder = try open(host)
+        finder.limit = .seconds(2)
+        finder.bar.expression.performClick(nil)
+        try type("(a+)+$", into: finder.bar.field)
+        for _ in 0..<300 where finder.bar.status.stringValue.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(finder.isSearching && finder.bar.status.stringValue == "Searching…")
+        for _ in 0..<500 where finder.isSearching { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(!finder.isSearching && finder.bar.status.stringValue == "Search took too long")
+        #expect(finder.matches.isEmpty && !finder.bar.replaceEvery.isEnabled)
+        // The tab or the window closes while the next search runs.
+        try type("(a+)+c", into: finder.bar.field)
+        #expect(finder.isSearching)
+        SQLEditorTextView.dismantleNSView(host.editor, coordinator: host.coordinator)
+        #expect(!finder.isSearching)
     }
 
     @Test func replaceGoesFromMatchToMatch() async throws {
@@ -430,6 +608,94 @@ struct EditorFindTests {
         #expect(two.selectedRange.length == 0)
     }
 
+    @Test func theSelectionOfOneTabIsNotTheScopeOfAnother() async throws {
+        let one = EditorDocument(title: "One", text: "a a\na a"), two = EditorDocument(title: "Two", text: "a a\na a")
+        let host = try PaneHost(one)
+        host.editor.lastFind = LastFind()
+        host.editor.textView.setSelectedRange(NSRange(location: 4, length: 3))
+        host.editor.perform(.replace)
+        let finder = try #require(host.editor.finder)
+        try type("a", into: finder.bar.field)
+        try await finish(finder)
+        finder.bar.inSelection.performClick(nil)
+        try await finish(finder)
+        #expect(finder.scope == NSRange(location: 4, length: 3) && finder.bar.inSelection.state == .on)
+        try await host.show(two)
+        try await host.wait { !finder.isSearching && finder.matches.count == 4 }
+        // The toggle says what Replace All is going to do.
+        #expect(finder.scope == nil && finder.bar.inSelection.state == .off && !finder.bar.inSelection.isEnabled)
+        try type("b", into: finder.bar.replaceField)
+        finder.bar.replaceEvery.performClick(nil)
+        try await host.wait { two.text == "b b\nb b" }
+        #expect(one.text == "a a\na a" && two.isDirty && !one.isDirty)
+    }
+
+    /// The menu and the toolbar run what the tab holds as selected, and so
+    /// does Command-R when the text view has only a caret.
+    @Test(arguments: [false, true]) func theTabHoldsNoSelectionAfterReplacing(_ hasLeftTextKit2: Bool) async throws {
+        let text = "DELETE FROM orders WHERE id = 7;\nDELETE FROM items;"
+        let document = EditorDocument(title: "One", text: text)
+        let host = try PaneHost(document), other = try PaneHost(document)
+        for editor in [host.editor, other.editor] where hasLeftTextKit2 { _ = editor.textView.layoutManager }
+        host.editor.lastFind = LastFind()
+        host.window.makeFirstResponder(host.editor.textView)
+        host.editor.perform(.replace)
+        let finder = try #require(host.editor.finder)
+        try type("orders", into: finder.bar.field)
+        try type("sales", into: finder.bar.replaceField)
+        try await finish(finder)
+        // Selected after the search, around its only match.
+        host.editor.textView.setSelectedRange(NSRange(location: 0, length: 18))
+        #expect(document.selectedRange == NSRange(location: 0, length: 18))
+        func expectCaret(_ expected: String, _ location: SourceLocation = #_sourceLocation) async throws {
+            try await host.wait { document.text == expected && other.editor.textView.string == expected }
+            #expect(document.selectedRange.length == 0, sourceLocation: location)
+            #expect(host.editor.textView.selectedRange().length == 0 && other.editor.textView.selectedRange().length == 0, sourceLocation: location)
+            // The other pane has the same tab and none of its steps.
+            #expect(other.editor.textView.undoManager?.canUndo == false, sourceLocation: location)
+        }
+        finder.bar.replaceOne.performClick(nil)
+        let once = text.replacingOccurrences(of: "orders", with: "sales")
+        try await expectCaret(once)
+        try type("DELETE FROM", into: finder.bar.field)
+        try type("SELECT * FROM", into: finder.bar.replaceField)
+        try await finish(finder)
+        host.editor.textView.setSelectedRange(NSRange(location: 0, length: 17))
+        finder.bar.replaceEvery.performClick(nil)
+        let twice = once.replacingOccurrences(of: "DELETE FROM", with: "SELECT * FROM")
+        try await expectCaret(twice)
+        for expected in [once, text] {
+            host.editor.textView.undoManager?.undo()
+            try await expectCaret(expected)
+        }
+        for expected in [once, twice] {
+            host.editor.textView.undoManager?.redo()
+            try await expectCaret(expected)
+        }
+    }
+
+    /// Replace All puts its text together on another thread. What it was
+    /// making for one tab must not arrive in the next.
+    @Test func aReplaceAllThatIsNotDoneStaysOutOfTheNextTab() async throws {
+        let long = String(repeating: "SELECT id FROM orders WHERE id = 1; -- đơn\n", count: 20_000)
+        let one = EditorDocument(title: "One", text: long), two = EditorDocument(title: "Two", text: "id id")
+        let host = try PaneHost(one)
+        host.editor.lastFind = LastFind()
+        host.editor.perform(.replace)
+        let finder = try #require(host.editor.finder)
+        try type("id", into: finder.bar.field)
+        try type("key", into: finder.bar.replaceField)
+        try await finish(finder)
+        finder.replaceAll()
+        #expect(finder.isSearching)
+        try await host.show(two)
+        try await host.wait { !finder.isSearching }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(two.text == "id id" && host.editor.textView.string == "id id")
+        #expect(one.text == long || one.text == long.replacingOccurrences(of: "id", with: "key"))
+        #expect(two.selectedRange.length == 0 && host.editor.textView.undoManager?.canUndo == false)
+    }
+
     // MARK: Which editor
 
     @Test func theBarOpensInTheHalfWithTheKeyboard() throws {
@@ -466,7 +732,7 @@ struct EditorFindTests {
         func texts(_ language: String) throws -> [String] {
             let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
             let bundle = try #require(Bundle(path: path))
-            return ["Find…", "No matches", "%@ of %@", "%lld replaced", "Only in the Selection", "Invalid expression"].map {
+            return ["Find…", "No matches", "%@ of %@", "%lld replaced", "Only in the Selection", "Invalid expression", "Searching…", "Search took too long", "Font Size"].map {
                 bundle.localizedString(forKey: $0, value: "missing", table: nil)
             }
         }

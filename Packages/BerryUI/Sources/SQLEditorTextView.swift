@@ -69,7 +69,6 @@ struct SQLEditorTextView: NSViewRepresentable {
         let editor = NumberedEditorView(textView: textView, settings: settings)
         editor.gutter.isHidden = !showsLineNumbers
         coordinator.editor = editor
-        editor.show(tabID: documentID)
         coordinator.takeOver(self)
         coordinator.lastTextLength = (text as NSString).length
         coordinator.highlight(textView)
@@ -112,7 +111,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         }
         if isAnotherDocument {
             coordinator.takeOver(self)
-            editor.startOver(tabID: documentID)
+            editor.startOver()
         }
         editor.errorMark = errorMark
         if coordinator.lastFormatID != formatRequestID {
@@ -138,6 +137,8 @@ struct SQLEditorTextView: NSViewRepresentable {
 
     static func dismantleNSView(_ editor: NumberedEditorView, coordinator: Coordinator) {
         coordinator.popup.hide()
+        // A search that still reads the text would go on for nobody.
+        editor.finder?.close()
     }
 
     /// Point the text view's run callbacks at the CURRENT representable, so
@@ -609,6 +610,7 @@ final class RunnableTextView: NSTextView {
         undoManager?.registerUndo(withTarget: self) { view in
             MainActor.assumeIsolated { view.replace(put, with: old, caret: before) }
         }
+        undoManager?.setActionName(L("Replace"))
         // Nobody typed, so no suggestions.
         didAcceptCompletion = true
         replaceCharacters(in: range, with: new)

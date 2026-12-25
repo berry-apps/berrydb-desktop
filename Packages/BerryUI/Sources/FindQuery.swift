@@ -15,6 +15,11 @@ struct FindQuery: Equatable, Sendable {
     var wholeWords = false
     var isExpression = false
 
+    /// A search is given up after this long: an expression can need more
+    /// steps than there is time for, on a line of forty letters.
+    static let limit = Duration.seconds(5)
+    struct TookTooLong: Error {}
+
     func compiled() throws -> NSRegularExpression {
         var pattern = text
         var options: NSRegularExpression.Options = matchesCase ? [] : .caseInsensitive
@@ -40,8 +45,10 @@ struct FindQuery: Equatable, Sendable {
     /// main one: it takes as long as the text is, and stops when its task is
     /// cancelled.
     private func forEachMatch(
-        of expression: NSRegularExpression, in text: String, within scope: NSRange?, _ body: (NSTextCheckingResult) -> Void
+        of expression: NSRegularExpression, in text: String, within scope: NSRange?, limit: Duration, _ body: (NSTextCheckingResult) -> Void
     ) throws {
+        let end = ContinuousClock.now + limit
+        var isLate = false
         // What stands around the scope decides whether a word or a line
         // starts there. The progress reports are there for an expression
         // that takes long without finding anything.
@@ -50,14 +57,16 @@ struct FindQuery: Equatable, Sendable {
             range: scope ?? NSRange(location: 0, length: text.utf16.count)
         ) { match, _, stop in
             if let match { body(match) }
-            if Task.isCancelled { stop.pointee = true }
+            isLate = ContinuousClock.now > end
+            if isLate || Task.isCancelled { stop.pointee = true }
         }
         try Task.checkCancellation()
+        if isLate { throw TookTooLong() }
     }
 
-    func matches(in text: String, within scope: NSRange? = nil) throws -> [NSRange] {
+    func matches(in text: String, within scope: NSRange? = nil, limit: Duration = FindQuery.limit) throws -> [NSRange] {
         var found: [NSRange] = []
-        try forEachMatch(of: compiled(), in: text, within: scope) { found.append($0.range) }
+        try forEachMatch(of: compiled(), in: text, within: scope, limit: limit) { found.append($0.range) }
         return found
     }
 
@@ -66,20 +75,19 @@ struct FindQuery: Equatable, Sendable {
         let expression = try compiled()
         let match = expression.firstMatch(in: text, options: [.withTransparentBounds, .withoutAnchoringBounds, .anchored], range: range)
         guard let match, match.range == range else { return nil }
-        return self.text(for: match, of: expression, in: text, with: replacement)
+        return self.text(for: match, of: expression, in: text, with: template(replacement))
     }
 
     /// The matches put together again with `replacement` in their place:
-    /// the text from the start of the first match to the end of the last, and
-    /// where `caret` belongs so that it keeps its place. Nil when nothing
-    /// matches.
+    /// the text from the start of the first match to the end of the last.
+    /// Nil when nothing matches.
     func replacingAll(
-        in text: String, within scope: NSRange? = nil, with replacement: String, caret: Int = 0
-    ) throws -> (range: NSRange, text: String, count: Int, caret: Int)? {
-        let expression = try compiled(), whole = text as NSString, result = NSMutableString()
-        var start: Int?, end = 0, count = 0, newCaret = caret
-        try forEachMatch(of: expression, in: text, within: scope) { match in
-            let new = self.text(for: match, of: expression, in: text, with: replacement)
+        in text: String, within scope: NSRange? = nil, with replacement: String, limit: Duration = FindQuery.limit
+    ) throws -> (range: NSRange, text: String, count: Int)? {
+        let expression = try compiled(), whole = text as NSString, result = NSMutableString(), put = template(replacement)
+        var start: Int?, end = 0, count = 0
+        try forEachMatch(of: expression, in: text, within: scope, limit: limit) { match in
+            let new = self.text(for: match, of: expression, in: text, with: put)
             if start == nil {
                 start = match.range.location
             } else {
@@ -88,13 +96,28 @@ struct FindQuery: Equatable, Sendable {
             result.append(new)
             end = match.range.upperBound
             count += 1
-            if end <= caret {
-                newCaret += (new as NSString).length - match.range.length
-            } else if match.range.location < caret {
-                newCaret -= caret - match.range.location
-            }
         }
-        return start.map { (NSRange(location: $0, length: end - $0), result as String, count, newCaret) }
+        return start.map { (NSRange(location: $0, length: end - $0), result as String, count) }
+    }
+
+    /// The replacement as `NSRegularExpression` is to get it. In an
+    /// expression `\n`, `\t` and `\r` are a line break, a tab and a
+    /// return, as in other editors: by itself it puts the letters n, t and r
+    /// (seen on macOS 27.3). Every other pair, such as `\\` and `\$`, is
+    /// left for it.
+    private func template(_ replacement: String) -> String {
+        guard isExpression else { return replacement }
+        let breaks: [Character: String] = ["n": "\n", "t": "\t", "r": "\r"]
+        var result = "", isEscaped = false
+        for character in replacement {
+            if isEscaped {
+                result += breaks[character] ?? "\\\(character)"
+            } else if character != "\\" {
+                result.append(character)
+            }
+            isEscaped = !isEscaped && character == "\\"
+        }
+        return isEscaped ? result + "\\" : result
     }
 
     private func text(for match: NSTextCheckingResult, of expression: NSRegularExpression, in text: String, with template: String) -> String {

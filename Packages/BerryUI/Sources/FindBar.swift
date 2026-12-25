@@ -13,24 +13,26 @@ final class FindBar: NSView, NSTextFieldDelegate {
     private(set) lazy var matchCase = toggle("Aa", L("Match Case"))
     private(set) lazy var wholeWords = toggle("W", L("Whole Words"))
     private(set) lazy var expression = toggle(".*", L("Regular Expression"))
-    private(set) lazy var inSelection = toggle("", L("Only in the Selection"), symbol: "text.viewfinder", #selector(selectionToggled))
+    private static let selectionSymbol = "text.viewfinder"
+    private(set) lazy var inSelection = toggle("", L("Only in the Selection"), symbol: Self.selectionSymbol, #selector(selectionToggled))
     private(set) lazy var previous = button("", L("Find Previous"), symbol: "chevron.left", #selector(goBack))
     private(set) lazy var next = button("", L("Find Next"), symbol: "chevron.right", #selector(goForward))
-    private lazy var done = button(L("Done"), L("Close the Find Bar"), #selector(close))
+    private lazy var done = button("", L("Close the Find Bar"), symbol: "xmark", #selector(close))
     private(set) lazy var replaceOne = button(L("Replace"), L("Replace and Find Next"), #selector(replaceCurrent))
     private(set) lazy var replaceEvery = button(L("Replace All"), L("Replace All"), #selector(replaceAll))
     private lazy var grid: NSGridView = {
         let first = NSStackView(views: [status, matchCase, wholeWords, expression, inSelection, previous, next, done])
         let second = NSStackView(views: [replaceOne, replaceEvery])
         for stack in [first, second] {
-            stack.spacing = 4
+            stack.spacing = 2
             stack.setClippingResistancePriority(.defaultLow, for: .horizontal)
             stack.setHuggingPriority(.defaultHigh, for: .horizontal)
         }
-        // In a narrow pane these go first: Escape and Return do the same.
-        for (view, priority) in [(done, 100), (previous, 200), (next, 200)] {
-            first.setVisibilityPriority(.init(Float(priority)), for: view)
-        }
+        // In a narrow pane it goes first: Escape does the same.
+        first.setVisibilityPriority(.detachOnlyIfNecessary, for: done)
+        // One width for all, so that the row fits a pane of 340 points
+        // whatever the letters on them are.
+        for view in first.views.dropFirst() { view.widthAnchor.constraint(equalToConstant: 26).isActive = true }
         return NSGridView(views: [[disclosure, field, first], [NSGridCell.emptyContentView, replaceField, second]])
     }()
 
@@ -44,9 +46,11 @@ final class FindBar: NSView, NSTextFieldDelegate {
             field.placeholderString = name
             field.setAccessibilityLabel(name)
             field.delegate = self
-            field.widthAnchor.constraint(greaterThanOrEqualToConstant: 90).isActive = true
+            field.widthAnchor.constraint(greaterThanOrEqualToConstant: 86).isActive = true
+            field.controlSize = .small
+            field.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
             field.setContentHuggingPriority(.init(1), for: .horizontal)
-            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            field.setContentCompressionResistancePriority(.init(100), for: .horizontal)
         }
         // The button that empties the field tells the delegate nothing.
         field.target = self
@@ -55,10 +59,13 @@ final class FindBar: NSView, NSTextFieldDelegate {
         status.lineBreakMode = .byTruncatingTail
         status.alignment = .right
         // Keeps the buttons in place while the numbers change.
-        status.widthAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
+        status.widthAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+        // In a narrow pane the fields give way first, then this text, then
+        // the button that closes the bar.
+        status.setContentCompressionResistancePriority(.init(200), for: .horizontal)
 
         grid.rowSpacing = 6
-        grid.columnSpacing = 6
+        grid.columnSpacing = 4
         grid.rowAlignment = .none
         for row in 0..<2 { grid.row(at: row).yPlacement = .center }
         grid.column(at: 2).xPlacement = .leading
@@ -97,6 +104,8 @@ final class FindBar: NSView, NSTextFieldDelegate {
     private func button(_ title: String, _ help: String, symbol: String? = nil, _ action: Selector) -> NSButton {
         let button = NSButton(title: title, target: self, action: action)
         button.bezelStyle = .accessoryBarAction
+        button.controlSize = .small
+        button.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         if let symbol {
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             button.imagePosition = .imageOnly
@@ -110,6 +119,24 @@ final class FindBar: NSView, NSTextFieldDelegate {
         let button = self.button(title, help, symbol: symbol, action)
         button.setButtonType(.pushOnPushOff)
         return button
+    }
+
+    /// A toggle that is on is drawn in the accent color: its darker bezel
+    /// alone is hard to tell from one that is off. The color is put into the
+    /// title and the symbol, because this bezel draws no `contentTintColor`
+    /// (seen on macOS 27.3).
+    func showToggles() {
+        let centered = NSMutableParagraphStyle()
+        centered.alignment = .center
+        for toggle in [matchCase, wholeWords, expression] {
+            let color: NSColor = toggle.state == .on ? .controlAccentColor : .controlTextColor
+            toggle.attributedTitle = NSAttributedString(
+                string: toggle.title, attributes: [.foregroundColor: color, .font: toggle.font as Any, .paragraphStyle: centered]
+            )
+        }
+        // Off, the symbol is a template again, which is dimmed with its button.
+        let symbol = NSImage(systemSymbolName: Self.selectionSymbol, accessibilityDescription: nil)
+        inSelection.image = inSelection.state == .on ? symbol?.withSymbolConfiguration(.init(paletteColors: [.controlAccentColor])) : symbol
     }
 
     // MARK: What the finder reads and sets
@@ -127,6 +154,7 @@ final class FindBar: NSView, NSTextFieldDelegate {
         wholeWords.state = query.wholeWords ? .on : .off
         expression.state = query.isExpression ? .on : .off
         replaceField.stringValue = replacement
+        showToggles()
     }
 
     /// Searches for exactly this text.

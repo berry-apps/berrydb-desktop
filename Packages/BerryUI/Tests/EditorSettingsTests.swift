@@ -157,16 +157,13 @@ struct EditorSettingsTests {
         #expect(one.textView.undoManager?.canUndo == false && one.text == "SELECT 1")
     }
 
-    /// The tabs of a pane share one view.
-    @Test func theSizeStaysWithItsTab() async throws {
+    /// The tabs of a pane share one view, and the size is the view's.
+    @Test func theSizeStaysWithItsEditor() async throws {
         let one = EditorDocument(title: "One", text: "a"), two = EditorDocument(title: "Two", text: "b")
-        let host = try PaneHost(one)
+        let host = try PaneHost(one), other = try PaneHost(one)
         host.editor.perform(.larger)
-        #expect(host.editor.textView.font?.pointSize == 14)
         try await host.show(two)
-        #expect(host.editor.textView.font?.pointSize == 13)
-        try await host.show(one)
-        #expect(host.editor.textView.font?.pointSize == 14)
+        #expect(host.editor.textView.font?.pointSize == 14 && other.editor.textView.font?.pointSize == 13)
         #expect(one.text == "a" && two.text == "b")
     }
 
