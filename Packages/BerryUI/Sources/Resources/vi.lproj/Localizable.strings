@@ -2247,7 +2247,7 @@
 "The last ones were free again when the list was read at %@." = "Khi danh sách được đọc lúc %@, các phiên bị chặn gần nhất đã hết bị chặn.";
 "Sessions that wait for a lock appear here, below the one they wait for." = "Phiên đang chờ khóa hiện ở đây, bên dưới phiên mà phiên đó chờ.";
 "This stops an operation of another client." = "Lệnh này dừng một thao tác của client khác.";
-"This is a write on a sharded cluster. It stops at the router the app is connected to; the shards may go on with it." = "Đây là một lệnh ghi trên cụm phân mảnh (sharded cluster). Lệnh dừng tại router mà ứng dụng đang kết nối; các shard có thể vẫn ghi tiếp.";
+"This may be a write on a sharded cluster. It stops at the router the app is connected to; the shards may go on with it." = "Đây có thể là một lệnh ghi trên cụm phân mảnh (sharded cluster). Lệnh dừng tại router mà ứng dụng đang kết nối; các shard có thể vẫn chạy tiếp.";
 "An index build cannot be stopped here. Dropping the index ends its build." = "Không thể dừng việc tạo index tại đây. Xoá index thì việc tạo index cũng dừng.";
 "The operation is no longer running, so nothing was sent. The list was reloaded." = "Thao tác không còn chạy nên không có lệnh nào được gửi. Danh sách đã được tải lại.";
 "Stop Operation" = "Dừng thao tác";

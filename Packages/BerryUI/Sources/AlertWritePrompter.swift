@@ -52,7 +52,7 @@ public struct AlertWritePrompter: WritePrompter {
     static func lines(about session: SessionSnapshot, _ action: SessionAction?) -> [String] {
         var lines = ProcessListText.details(of: session)
         if session.operation?.mayGoOnOnShards == true {
-            lines.append(L("This is a write on a sharded cluster. It stops at the router the app is connected to; the shards may go on with it."))
+            lines.append(L("This may be a write on a sharded cluster. It stops at the router the app is connected to; the shards may go on with it."))
         }
         if action == .endSession, session.transactionAge != nil {
             lines.append(L("Its open transaction will be undone. That can take a while, and its locks stay until it is done."))

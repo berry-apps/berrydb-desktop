@@ -2247,7 +2247,7 @@
 "The last ones were free again when the list was read at %@." = "The last ones were free again when the list was read at %@.";
 "Sessions that wait for a lock appear here, below the one they wait for." = "Sessions that wait for a lock appear here, below the one they wait for.";
 "This stops an operation of another client." = "This stops an operation of another client.";
-"This is a write on a sharded cluster. It stops at the router the app is connected to; the shards may go on with it." = "This is a write on a sharded cluster. It stops at the router the app is connected to; the shards may go on with it.";
+"This may be a write on a sharded cluster. It stops at the router the app is connected to; the shards may go on with it." = "This may be a write on a sharded cluster. It stops at the router the app is connected to; the shards may go on with it.";
 "An index build cannot be stopped here. Dropping the index ends its build." = "An index build cannot be stopped here. Dropping the index ends its build.";
 "The operation is no longer running, so nothing was sent. The list was reloaded." = "The operation is no longer running, so nothing was sent. The list was reloaded.";
 "Stop Operation" = "Stop Operation";

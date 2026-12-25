@@ -337,8 +337,9 @@ public struct OperationDetail: Sendable, Equatable {
     /// fields.
     public let planSummary: String?
     public let isIndexBuild: Bool
-    /// True for a write sent through the router of a sharded cluster, whose
-    /// shards may go on with their part when the router's is stopped.
+    /// True for what is not known to be a read, sent through the router of a
+    /// sharded cluster. The shards may go on with their part of a write when
+    /// the router's is stopped.
     public let mayGoOnOnShards: Bool
 
     public init(
