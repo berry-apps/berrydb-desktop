@@ -82,6 +82,8 @@ struct DiagramExportChoices: View {
 
     private var note: some View {
         // The panel keeps its size, so a long list of what is left out scrolls.
+        // Four lines are whole at 68 points; at 64 the tails of the letters
+        // of the fourth were cut off.
         ScrollView {
             Group {
                 if let problem = options.problem {
@@ -94,7 +96,7 @@ struct DiagramExportChoices: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(height: 64)
+        .frame(height: 68)
         .padding(.horizontal, 20)
         .padding(.bottom, 6)
     }
