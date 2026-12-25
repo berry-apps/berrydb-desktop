@@ -13,15 +13,17 @@ SCRIPT = pathlib.Path(__file__).resolve().parent / "check-ui-texts.py"
 
 
 class CheckUITextsTests(unittest.TestCase):
-    def check(self, code):
+    def check(self, code, english='"Known %@" = "Known %@";\n', vietnamese='"Known %@" = "Quen %@";\n'):
         """The lines of the findings, and what they say."""
         with tempfile.TemporaryDirectory() as folder:
             sources = pathlib.Path(folder) / "Packages/BerryUI/Sources"
-            sources.mkdir(parents=True)
+            for language, table in (("en", english), ("vi", vietnamese)):
+                (sources / f"Resources/{language}.lproj").mkdir(parents=True)
+                (sources / f"Resources/{language}.lproj/Localizable.strings").write_text(table, encoding="utf-8")
             (sources / "View.swift").write_text(code, encoding="utf-8")
             run = subprocess.run([sys.executable, "-I", SCRIPT, folder], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(run.stderr, "")
-        findings = [line for line in run.stdout.splitlines() if "View.swift" in line]
+        findings = [line for line in run.stdout.splitlines() if "View.swift" in line or ".lproj" in line]
         self.assertEqual(run.returncode, 1 if findings else 0)
         return findings
 
@@ -57,6 +59,28 @@ class CheckUITextsTests(unittest.TestCase):
         self.assertEqual(self.check('Image(systemName: "bolt").font(.body).accessibilityHidden(true)'), [])
         self.assertEqual(self.check('Image(systemName: "bolt").accessibilityLabel(title)'), [])
         self.assertEqual(self.check('Label { Text(title) } icon: { Image(systemName: "bolt").font(.body) }'), [])
+
+    # texts
+
+    def test_a_text_is_in_every_table(self):
+        self.assertEqual(self.check('Text(L("Known \\(name)"))'), [])
+        self.assertIn("string table of en, vi", self.check('Text(L("New"))')[0])
+        only_english = self.check('Text(L("New"))', english='"New" = "New";\n', vietnamese="")
+        self.assertEqual([finding.split(": ")[0] for finding in only_english][0], "vi.lproj")
+        self.assertIn("string table of vi", only_english[1])
+
+    def test_what_a_key_can_hold(self):
+        code = 'L("\\(count) of \\(total(of: "all")) rows at 100%, \\"so far\\"")'
+        self.assertEqual(self.check(code, *['"%1$lld of %2$@ rows at 100%%, \\"so far\\"" = "x";'] * 2), [])
+        lines = 'String(localized: """\n    One \\\n    two.\n\n    Three\n    """)'
+        self.assertEqual(self.check(lines, *['"One two.\\n\\nThree" = "x";'] * 2), [])
+
+    def test_a_text_that_is_not_looked_up(self):
+        self.assertIn("without being looked up", self.check('Text("Hello")')[0])
+        self.assertIn("without being looked up", self.check('row.help("Drag \\(name) here")')[0])
+        for code in ('Text(verbatim: "Hello")', 'Text("\\(count)")', 'Text("·")', 'Button(L("Known \\(name)")) {}', 'print("Text(")'):
+            with self.subTest(code):
+                self.assertEqual(self.check(code), [])
 
 
 if __name__ == "__main__":

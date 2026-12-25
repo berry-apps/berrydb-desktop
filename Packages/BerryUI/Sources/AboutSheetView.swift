@@ -40,7 +40,7 @@ public struct AboutSheetView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("BerryDB")
+                    Text(verbatim: "BerryDB")
                         .font(.system(size: 22, weight: .bold))
                     Text(L("Fast, Native Database Client for macOS"))
                         .font(.system(size: 12))
@@ -113,7 +113,7 @@ public struct AboutSheetView: View {
                                     NSWorkspace.shared.open(url)
                                 }
                             } label: {
-                                Text("https://db.berryhub.app")
+                                Text(verbatim: "https://db.berryhub.app")
                                     .foregroundStyle(BerryTheme.accent)
                             }
                             .buttonStyle(.plain)
@@ -160,7 +160,7 @@ public struct AboutSheetView: View {
                                     NSWorkspace.shared.open(url)
                                 }
                             } label: {
-                                Text("info@berryhub.app")
+                                Text(verbatim: "info@berryhub.app")
                                     .foregroundStyle(BerryTheme.accent)
                             }
                             .buttonStyle(.plain)
@@ -177,7 +177,7 @@ public struct AboutSheetView: View {
                                     NSWorkspace.shared.open(url)
                                 }
                             } label: {
-                                Text("t.me/berryecosystem")
+                                Text(verbatim: "t.me/berryecosystem")
                                     .foregroundStyle(BerryTheme.accent)
                             }
                             .buttonStyle(.plain)
@@ -192,7 +192,7 @@ public struct AboutSheetView: View {
             Divider()
 
             HStack {
-                Text("Copyright © 2026 BerryHub. All rights reserved.")
+                Text(verbatim: "Copyright © 2026 BerryHub. All rights reserved.")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                 Spacer()

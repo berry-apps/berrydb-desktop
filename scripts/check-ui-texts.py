@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Finds controls without a name.
+"""Finds controls without a name and texts without a translation.
 
 VoiceOver reads the name of a control and Voice Control listens for it. A
 button that shows only an icon has none unless the code gives it one: its
-tooltip is no name, and what is read instead is the name of the symbol.
+tooltip is no name, and what is read instead is the name of the symbol. In
+the same way the compiler says nothing about a text that the string tables do
+not have, which then shows in English in every language.
 
 Checked in the Swift sources of the app:
   1. a control that shows only an icon has `.iconName(…)` or
      `.accessibilityLabel(…)`;
-  2. any other symbol has such a name or `.accessibilityHidden(true)`.
+  2. any other symbol has such a name or `.accessibilityHidden(true)`;
+  3. each text looked up with `L(…)` or `String(localized:)` is in the string
+     table of every language, and the tables have the same keys;
+  4. no view is given a text that is not looked up at all.
 
 This reads calls and closures, not types: a label built elsewhere counts as a
 name. `// ui-texts: <reason>` on the line of a finding accepts it.
@@ -20,8 +25,14 @@ import re
 import sys
 
 CONTROLS = r"Button|Menu|Toggle|Picker|Link|NavigationLink|ShareLink"
+TITLED = (
+    r"Text|Button|Label|Toggle|Picker|Menu|Section|TextField|SecureField|LabeledContent|ProgressView|Stepper|GroupBox|Link"
+    r"|DisclosureGroup|ContentUnavailableView|help|navigationTitle|accessibilityLabel|accessibilityHint|accessibilityValue|alert"
+    r"|confirmationDialog"
+)
 NAME = re.compile(r"\.(accessibilityLabel|iconName)\(")
 SHOWN_TEXT = re.compile(r"(?<!\w)(Text|Label|TextField)\(")
+FORMAT = re.compile(r"%(?:\d+\$)?(?:@|\.\d+f|l{0,2}[dfux])")
 ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", '"': '"', "'": "'", "\\": "\\"}
 GAP = "\N{REPLACEMENT CHARACTER}"  # Stands for a value put into a text.
 
@@ -177,15 +188,44 @@ def nameless(source):
             yield source.line(start), "a symbol is neither named nor hidden from VoiceOver"
 
 
+def plain(key):
+    return FORMAT.sub(GAP, key).replace("%%", "%")
+
+
+def untranslated(source, tables):
+    """Rules 3 and 4."""
+    for start, said in source.literals.items():
+        before = source.code[max(0, start - 60):start]
+        if re.search(r"(?<!\w)(L\(|localized:)\s*$", before):
+            missing = [language for language, table in tables.items() if plain(said) not in table]
+            if missing:
+                yield source.line(start), f"“{said}” is not in the string table of {', '.join(missing)}"
+        elif re.search(rf"(?<!\w)({TITLED})\(\s*$", before) and re.search(r"[^\W\d_]{2}", said.replace(GAP, "")):
+            yield source.line(start), f"“{said}” is shown without being looked up"
+
+
+def table(path):
+    entry = re.compile(r'^\s*"((?:[^"\\]|\\.)*)"\s*=\s*"(?:[^"\\]|\\.)*"\s*;', re.M)
+    unescape = lambda key: re.sub(r"\\(.)", lambda match: ESCAPES.get(match.group(1), match.group(1)), key, flags=re.S)
+    return {plain(unescape(match.group(1))) for match in entry.finditer(path.read_text(encoding="utf-8"))}
+
+
 def main(root):
+    resources = root / "Packages/BerryUI/Sources/Resources"
+    tables = {path.parent.stem: table(path) for path in sorted(resources.glob("*.lproj/Localizable.strings"))}
+    if len(tables) < 2:
+        sys.exit("error: no string tables found")
     findings = []
+    every_key = set().union(*tables.values())
+    for language, keys in tables.items():
+        findings += [f"{language}.lproj: “{key}” is only in the other table" for key in sorted(every_key - keys)]
     for folder in ("Packages/BerryUI/Sources", "App/Sources"):
         for path in sorted((root / folder).rglob("*.swift")):
             source = Source(path.read_text(encoding="utf-8"))
-            for line, problem in nameless(source):
+            for line, problem in sorted([*nameless(source), *untranslated(source, tables)]):
                 if line not in source.accepted:
                     findings.append(f"{path.relative_to(root)}:{line}: {problem}")
-    print("\n".join(findings) or "Every control has a name.")
+    print("\n".join(findings) or "Every control has a name and every text its translations.")
     return 1 if findings else 0
 
 
