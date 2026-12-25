@@ -64,7 +64,7 @@ public enum ObjectTemplate {
             DELIMITER //
             CREATE PROCEDURE new_procedure()
             BEGIN
-                SELECT 1;
+                SET @last_run = NOW();
             END //
             DELIMITER ;
             """
