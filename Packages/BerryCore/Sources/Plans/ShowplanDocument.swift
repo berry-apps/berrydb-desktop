@@ -40,6 +40,8 @@ struct ShowplanDocument {
         var sections: [PlanAttribute] = []
         var output: [String] = []
         var warnings: [String] = []
+        /// What each thread of a statement that ran counted.
+        var counters: [[String: String]] = []
 
         subscript(name: String) -> String? { attributes[name] ?? details[name] }
 
@@ -166,7 +168,7 @@ private final class ShowplanParser: NSObject, XMLParserDelegate {
                 isNested: openStatements.count > 1
             ))
         } else if let statement = openStatements.last?.id {
-            if name == "QueryPlan" { statements[statement].attributes += ShowplanDocument.attributes(attributes) }
+            if ["QueryPlan", "QueryTimeStats"].contains(name) { statements[statement].attributes += ShowplanDocument.attributes(attributes) }
             startInSuggestion(name, attributes, statement)
             if name == "Warnings" { warnings = depth }
             if name == "Warnings" || warnings == depth - 1 {
@@ -208,6 +210,7 @@ private final class ShowplanParser: NSObject, XMLParserDelegate {
             operators[id].output.append(ShowplanSection.column(attributes))
         case 2 where element == "Warnings":
             operators[id].warnings += Self.warnings(name, attributes)
+        case 2 where name == "RunTimeCountersPerThread": operators[id].counters.append(attributes)
         case 2 where Self.common.contains(element) || name == "DefinedValues": break
         case 2 where name == "Object": operators[id].objects.append(attributes.mapValues(ShowplanDocument.unquoted))
         case 2: openOperators[top].section = ShowplanSection(name)

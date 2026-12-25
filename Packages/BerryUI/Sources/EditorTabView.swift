@@ -157,6 +157,7 @@ struct EditorTabView: View {
                         .keyboardShortcut("e", modifiers: .command)
                         .disabled(document.isRunning)
                         .help(Text(L("Explain")) + Text(verbatim: "  ⌘E"))
+                        if let session, PlanReader.format(of: session.config.driver) != nil { measureButton(session) }
                     }
                     Button {
                         document.formatRequestID += 1
@@ -243,6 +244,27 @@ struct EditorTabView: View {
                 onDidFocus: { document.pendingFocus = false }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func measureButton(_ session: Session) -> some View {
+        let isAvailable = StatementMeasurement.isAvailable(on: session.config.driver)
+        return Button {
+            confirmReread { document.measure(on: session, objects: objects) }
+        } label: {
+            Label(L("Run and Measure"), systemImage: "stopwatch")
+        }
+        .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
+        .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
+        .keyboardShortcut("e", modifiers: [.command, .option])
+        .disabled(document.isRunning || !isAvailable)
+        .help(isAvailable
+            ? Text(L("Run the statement at the cursor, measure each step, and roll it back")) + Text(verbatim: "  ⌥⌘E")
+            : Text(L("\(session.driverDisplayName) only estimates. It cannot measure a statement.")))
+        .sheet(item: $document.measurementToReview) { review in
+            MeasurementSheet(measurement: review.measurement, session: session) { limit in
+                document.measure(review, within: limit, on: session, objects: objects)
+            }
         }
     }
 
@@ -564,7 +586,7 @@ struct EditorTabView: View {
             PlanResultView(
                 plan: plan, buffer: result.buffer, failurePlace: document.failurePlace, goToFailure: goToError,
                 failureNotes: document.failureNotes(driver: session?.config.driver), showsOriginal: document.pane.showsPlanGrid,
-                onStop: { document.stop() }
+                onStop: { document.stop() }, onChangeLimit: { document.reviewMeasurementAgain() }
             )
         } else if document.pane.subTab == .info {
             resultInfoView(result)
