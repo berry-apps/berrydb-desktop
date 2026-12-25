@@ -63,7 +63,8 @@ struct ElasticsearchQueryTabView: View {
             onRun: run,
             completionItems: { _, _ in [] },
             pendingFocus: state.pendingFocus,
-            onDidFocus: { state.pendingFocus = false }
+            onDidFocus: { state.pendingFocus = false },
+            pendingEdit: $state.pendingEdit
         )
     }
 
@@ -71,10 +72,11 @@ struct ElasticsearchQueryTabView: View {
 
     @ViewBuilder
     private var resultsPane: some View {
-        if let error = state.lastError {
-            QueryErrorView(message: error)
-        } else if case .failed(let message) = state.buffer.state {
-            QueryErrorView(message: message)
+        if let failure = state.failure {
+            QueryErrorView(failure: failure, query: session?.failedQuery(
+                id: [state.ranText, failure.message], in: state, statement: state.ranText, failure: failure,
+                collections: collections
+            ))
         } else {
             VStack(spacing: 0) {
                 DocumentGridView(buffer: state.buffer)

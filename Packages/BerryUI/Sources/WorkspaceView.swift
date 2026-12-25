@@ -207,6 +207,7 @@ public struct WorkspaceView: View {
         // NSWindow.title is the only source that UI reads. An empty title
         // here previously left native tabs blank.
         .navigationTitle(viewModel.connectionTitle)
+        .environment(viewModel)
         // Each window owns its workspace; when the window closes, its AI turn,
         // schema passes, drains and catalog connections stop with it.
         .background(WindowCloseObserver(
@@ -216,7 +217,8 @@ public struct WorkspaceView: View {
             onClose: {
                 aiController.workspaceClosed()
                 viewModel.closeWorkspace()
-            }
+            },
+            onOpen: { viewModel.window = $0 }
         ))
         .toolbar { toolbarContent }
         .focusedSceneValue(\.workspaceMenu, menuActions)
@@ -486,6 +488,10 @@ public struct WorkspaceView: View {
                 case nil: viewModel.newEditorTab(text: sql, title: title)
                 }
             }
+            aiController.useFix = { [weak viewModel] in viewModel?.use($0) }
+            viewModel.assistant = aiController
+            viewModel.showAssistant = { showAIPanel = true }
+            viewModel.showDetachedTab = { openWindow(id: "detached-tab", value: $0) }
             aiController.onRefreshSchema = { viewModel.refreshSchema(harvestReason: .ownDDL) }
             aiController.readActiveTab = { viewModel.activeTabSnapshot() }
             aiController.readOpenTabs = { viewModel.openTabsSnapshot() }

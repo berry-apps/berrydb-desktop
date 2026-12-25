@@ -29,7 +29,8 @@ struct MongoShellTabView: View {
                         MongoShellCompletionProvider.suggestions(script: script, utf16Cursor: cursor, collections: collections)
                     },
                     pendingFocus: state.pendingFocus,
-                    onDidFocus: { state.pendingFocus = false }
+                    onDidFocus: { state.pendingFocus = false },
+                    pendingEdit: $state.pendingEdit
                 )
                 .frame(minHeight: 80, maxHeight: .infinity)
                 resultsPane
@@ -94,8 +95,10 @@ struct MongoShellTabView: View {
     @ViewBuilder
     private var resultContent: some View {
         if let result = effectiveResult {
-            if case .failed(let message) = result.buffer.state {
-                QueryErrorView(message: message)
+            if let failure = result.buffer.failure {
+                QueryErrorView(failure: failure, query: session?.failedQuery(
+                    id: result.id, in: state, statement: result.script, failure: failure, collections: collections
+                ))
             } else {
                 VStack(spacing: 0) {
                     DocumentGridView(buffer: result.buffer)

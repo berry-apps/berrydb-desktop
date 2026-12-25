@@ -41,6 +41,8 @@ struct SQLEditorTextView: NSViewRepresentable {
     /// query snippet's placeholder instead of just placing the caret.
     var pendingSelection: NSRange?
     var onDidFocus: (() -> Void)?
+    /// One-shot: an edit made for the user, which one Undo takes back.
+    var pendingEdit: Binding<PendingEdit?>?
     var highlight: @MainActor (NSTextStorage) -> Void = { SQLSyntaxHighlighter.highlight($0) }
     var showsLineNumbers = true
     var settings = EditorSettings.shared
@@ -139,6 +141,23 @@ struct SQLEditorTextView: NSViewRepresentable {
             DispatchQueue.main.async { [weak editor] in editor?.goToError() }
         }
         grabFocusIfNeeded(textView)
+        makePendingEdit(textView, coordinator)
+    }
+
+    /// Deferred, since it changes the text SwiftUI is showing right now.
+    private func makePendingEdit(_ textView: RunnableTextView, _ coordinator: Coordinator) {
+        guard let pendingEdit, pendingEdit.wrappedValue != nil else { return }
+        DispatchQueue.main.async { [weak textView, weak coordinator] in
+            // Another tab may be shown by now, and an update in between has
+            // asked for the same edit.
+            guard let textView, coordinator?.documentID == documentID, let edit = pendingEdit.wrappedValue else { return }
+            pendingEdit.wrappedValue = nil
+            textView.endComposition()
+            let text = textView.string as NSString
+            guard edit.range.upperBound <= text.length, text.substring(with: edit.range) == edit.old else { return }
+            textView.replace(edit.range, with: edit.new, caret: edit.range.location + (edit.new as NSString).length)
+            textView.scrollRangeToVisible(textView.selectedRange())
+        }
     }
 
     static func dismantleNSView(_ editor: NumberedEditorView, coordinator: Coordinator) {

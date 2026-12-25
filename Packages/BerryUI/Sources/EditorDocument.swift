@@ -31,6 +31,8 @@ public struct EditorResult: Identifiable {
     let sessionID: UUID?
     /// The automatic row limit the statement was sent with, nil when it had none.
     let rowLimit: Int?
+    /// Nothing was sent: the text could not be read as statements.
+    var isRefused = false
     /// The plan this result is, on an engine whose plans BerryDB reads. Nil
     /// for rows, and for the plan of any other engine, which is shown as the
     /// rows it came in.
@@ -158,6 +160,8 @@ public final class EditorDocument: Identifiable {
     /// this range instead of just placing the caret — used to pre-select a
     /// saved-query snippet's placeholder so typing replaces it immediately.
     public var pendingSelection: NSRange?
+    /// One-shot, as `pendingFocus`.
+    var pendingEdit: PendingEdit?
  /// The saved query this editor is a view of: opening a saved
     /// query links the tab, ⌘S then updates that same record, and re-opening
     /// focuses this tab instead of spawning a copy.
@@ -395,7 +399,7 @@ public final class EditorDocument: Identifiable {
         startRun()
         let buffer = ResultBuffer()
         let result = EditorResult(
-            sql: refusedLine(of: refusal), buffer: buffer, origin: origin, sessionID: session.id, rowLimit: nil
+            sql: refusedLine(of: refusal), buffer: buffer, origin: origin, sessionID: session.id, rowLimit: nil, isRefused: true
         )
         results.append(result)
         buffer.consume(AsyncThrowingStream { $0.finish(throwing: refusal) })

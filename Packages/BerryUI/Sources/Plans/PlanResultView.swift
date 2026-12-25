@@ -10,6 +10,7 @@ struct PlanResultView: View {
     private let failurePlace: ErrorExcerpt?
     private let goToFailure: (() -> Void)?
     private let failureNotes: [String]
+    private let failedQuery: FailedQuery?
     /// Shows the rows as the server sent them instead of the steps.
     let showsOriginal: Bool
     let onStop: () -> Void
@@ -19,13 +20,14 @@ struct PlanResultView: View {
 
     init(
         plan: PlanResult, buffer: ResultBuffer, failurePlace: ErrorExcerpt? = nil, goToFailure: (() -> Void)? = nil,
-        failureNotes: [String] = [], showsOriginal: Bool, showsDetails: Bool? = nil, onStop: @escaping () -> Void = {}
+        failureNotes: [String] = [], failedQuery: FailedQuery? = nil, showsOriginal: Bool, showsDetails: Bool? = nil, onStop: @escaping () -> Void = {}
     ) {
         self.plan = plan
         self.buffer = buffer
         self.failurePlace = failurePlace
         self.goToFailure = goToFailure
         self.failureNotes = failureNotes
+        self.failedQuery = failedQuery
         self.showsOriginal = showsOriginal
         self.onStop = onStop
         _showsDetails = State(initialValue: showsDetails)
@@ -38,7 +40,7 @@ struct PlanResultView: View {
         case .failed(let message):
             QueryErrorView(
                 failure: buffer.failure ?? QueryFailure(message: message), place: failurePlace, goToPlace: goToFailure,
-                title: plan.failureTitle(for: message), notes: failureNotes
+                title: plan.failureTitle(for: message), notes: failureNotes, query: failedQuery
             )
         case .complete:
             switch plan.reading {

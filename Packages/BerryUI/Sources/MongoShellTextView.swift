@@ -19,12 +19,14 @@ struct MongoShellTextView: View {
     /// See `SQLEditorTextView.pendingFocus`.
     var pendingFocus = false
     var onDidFocus: (() -> Void)?
+    /// See `SQLEditorTextView.pendingEdit`.
+    var pendingEdit: Binding<PendingEdit?>?
 
     var body: some View {
         SQLEditorTextView(
             text: $text, documentID: documentID, onCursorMove: onCursorMove,
             onRunCurrent: { _ in onRun() }, onRunAll: onRun, completionItems: completionItems,
-            pendingFocus: pendingFocus, onDidFocus: onDidFocus,
+            pendingFocus: pendingFocus, onDidFocus: onDidFocus, pendingEdit: pendingEdit,
             highlight: Self.highlight, showsLineNumbers: false
         )
     }

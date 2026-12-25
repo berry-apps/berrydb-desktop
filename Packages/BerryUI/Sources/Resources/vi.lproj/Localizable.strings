@@ -2206,6 +2206,19 @@
 "The server did not answer the full list, so open transactions and waits for a row are not known: %@" = "Server không trả về danh sách đầy đủ, nên không biết transaction nào đang mở và phiên nào chờ khóa dòng: %@";
 "The last ones were free again when the list was read at %@." = "Khi danh sách được đọc lúc %@, các phiên bị chặn gần nhất đã hết bị chặn.";
 "Sessions that wait for a lock appear here, below the one they wait for." = "Phiên đang chờ khóa hiện ở đây, bên dưới phiên mà phiên đó chờ.";
+"Explain Error" = "Giải thích lỗi";
+"Suggest a Fix" = "Đề xuất cách sửa";
+"What Is Sent" = "Nội dung được gửi";
+"This statement is too long to send." = "Câu lệnh này quá dài để gửi.";
+"The assistant is still answering." = "Trợ lý đang trả lời.";
+"Question" = "Câu hỏi";
+"Include the values for this question" = "Gửi kèm giá trị cho câu hỏi này";
+"Without them, every value is replaced by a word such as VALUE_1. Passwords are always left out." = "Nếu không gửi kèm, mỗi giá trị được thay bằng một từ như VALUE_1. Mật khẩu luôn được bỏ ra.";
+"Corrected statement" = "Câu lệnh đã sửa";
+"It has not been run." = "Câu lệnh này chưa được chạy.";
+"Use in Editor" = "Dùng trong trình soạn thảo";
+"Removed: %@" = "Bỏ: %@";
+"Added: %@" = "Thêm: %@";
 
 /* Undoing staged changes */
 "Undo" = "Hoàn tác";
