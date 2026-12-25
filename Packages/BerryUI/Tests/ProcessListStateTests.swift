@@ -169,21 +169,21 @@ struct ProcessListStateTests {
         #expect(model.actionError == nil)
     }
 
-    /// For a moment after a session was ended, MySQL's `INNODB_TRX` still
-    /// has its transaction as running, while the process list has dropped
-    /// the session. A list read at once has it in neither place and would
-    /// say that it ended; 0.17 s after the KILL it was seen as undoing.
-    @Test func theListIsNotReadAgainRightAfterAnActionWasSent() async {
+    /// Right after a session was ended, MySQL's `INNODB_TRX` still has its
+    /// transaction as running, while the process list has dropped the
+    /// session: a list read at once has it in neither place and would say
+    /// that it ended. Reads less than 0.15 s apart get that answer again.
+    @Test func noLookAtTheListFollowsAnotherAtOnce() async {
         let server = Server()
         let model = await server.loadedModel()
         let target = model.sessions[0]
-        server.next = [[]]
+        server.next = [[target], [target], []]
 
         await model.send(.endSession, to: target)
 
-        let waited = server.waitsBeforeReads[2] ?? .zero
-        #expect(server.loads == 2)
-        #expect(waited >= .milliseconds(200))
+        #expect(server.loads == 4)
+        #expect(server.waitsBeforeReads.count == 3)
+        #expect(server.waitsBeforeReads.values.allSatisfy { $0 >= .milliseconds(200) })
     }
 
     @Test func eachListSaysHowFarTheActionIs() {

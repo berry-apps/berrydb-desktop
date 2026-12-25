@@ -15,12 +15,14 @@ extension MySQLDialect {
     /// list at once, while its locks stay until the end. MariaDB 11.8 keeps
     /// it on the list with the state "Rollback", which counts as well.
     ///
-    /// `INNODB_TRX` can be a moment behind. Observed on MySQL 8.4.13 and
-    /// MariaDB 11.8.10: read 23 ms and 28 ms after a KILL, shortly after
-    /// another read, it still had the transaction as RUNNING, and 0.15 s
-    /// later as ROLLING BACK. On MySQL the list has the session in neither
-    /// half for that moment, so a caller that follows a session it ended
-    /// waits before it reads the list again.
+    /// A read of `INNODB_TRX` that closely follows another gets the same
+    /// answer again. Observed on MySQL 8.4.13 and MariaDB 11.8.10: read 23 ms
+    /// and 28 ms after a KILL the transaction was still RUNNING, 0.15 s
+    /// later ROLLING BACK; read every 25 ms, a transaction that was being
+    /// undone kept its state and its count of rows for 0.8 s, while read
+    /// every 0.15 s one of as many rows was gone after 0.3 s. Right after a KILL
+    /// MySQL therefore has the session in neither half, and a caller that
+    /// follows a session leaves more than 0.15 s between two reads.
     ///
     /// `end_needs` is left empty for a login with a role, whose privileges
     /// `USER_PRIVILEGES` does not have; the server then decides.

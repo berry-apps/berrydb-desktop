@@ -209,9 +209,11 @@ final class ProcessListModel {
     }
 
     /// The waits between two looks at the list: a few seconds closely, then
-    /// up to ten minutes, since a large transaction takes long to undo. The
-    /// first look is not at once, because MySQL lists a session nowhere for
-    /// a moment after it was ended, see `MySQLDialect.processListSQL()`.
+    /// up to ten minutes, since a large transaction takes long to undo. No
+    /// look follows the one before or the action at once: MySQL answers
+    /// reads that follow each other closely with the same list, in which a
+    /// session that was just ended is missing, see
+    /// `MySQLDialect.processListSQL()`.
     private static let pauses: [Duration] = [.milliseconds(500), .seconds(1), .seconds(1), .seconds(2)]
         + Array(repeating: .seconds(5), count: 120)
     private static let shortWait: Duration = .seconds(4)
