@@ -207,7 +207,8 @@ struct TableTabView: View {
                     buffer: state.buffer,
                     rowIndexes: rows,
                     tableRef: state.object.ref,
-                    dialect: session?.dialect
+                    dialect: session?.dialect,
+                    in: state.staging
                 )
             },
             appendedRowCount: state.staging.newRows.count,

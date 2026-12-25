@@ -141,15 +141,25 @@ public actor SchemaCatalog {
 
     /// How the values of each column are entered, by the column's name in
     /// lower case. Where the types behind the names cannot be read, a column
-    /// follows the name of its type.
-    public func columnInputs(of detail: TableDetail) async -> [String: ColumnInput] {
+    /// follows the name of its type, and `isComplete` is false.
+    public func columnInputs(of detail: TableDetail) async throws -> (byName: [String: ColumnInput], isComplete: Bool) {
         let driver = driver
         var types: [String: ColumnValueType] = [:]
+        var isComplete = true
         // SQL Server's catalog names no type with its precision.
         if driver == .sqlserver || (driver == .postgres && detail.columns.contains { CellInput.needsValueType($0.declaredType) }) {
-            types = (try? await read(detail.ref.catalog) {
-                try await ($0 as? any ValueTypeReading)?.valueTypes(in: detail.ref) ?? [:]
-            }) ?? [:]
+            do {
+                types = try await read(detail.ref.catalog) {
+                    try await ($0 as? any ValueTypeReading)?.valueTypes(in: detail.ref) ?? [:]
+                }
+            } catch {
+                // These two say nothing about the types: the caller reads
+                // the table again.
+                switch error as? DriverError {
+                case .databaseChanged, .cancelled: throw error
+                default: isComplete = false
+                }
+            }
         }
         let inputs = detail.columns.map { column in
             let type = types[column.name]
@@ -158,7 +168,7 @@ public actor SchemaCatalog {
             )
             return (column.name.lowercased(), input)
         }
-        return Dictionary(inputs) { first, _ in first }
+        return (Dictionary(inputs) { first, _ in first }, isComplete)
     }
 
     private func read<Value: Sendable>(

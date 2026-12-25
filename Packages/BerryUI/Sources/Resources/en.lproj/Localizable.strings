@@ -2621,6 +2621,9 @@
 "Year, month and day, such as 2025-01-31" = "Year, month and day, such as 2025-01-31";
 "“%@” is not a whole number, which this column needs" = "“%@” is not a whole number, which this column needs";
 "“%@” is too large for this column" = "“%@” is too large for this column";
+"“%@” is too close to 0 for this column" = "“%@” is too close to 0 for this column";
+"“%@” is not a multiple of %@. This column keeps no smaller digits." = "“%@” is not a multiple of %@. This column keeps no smaller digits.";
+"The types of the columns could not be read in full. Until the table is opened again, a value with more digits than its column keeps is rounded by the server." = "The types of the columns could not be read in full. Until the table is opened again, a value with more digits than its column keeps is rounded by the server.";
 "“%@” is outside the range of this column, %@ to %@" = "“%@” is outside the range of this column, %@ to %@";
 "%@, current value" = "%@, current value";
 "The calendar cannot show this value. It can be edited as text." = "The calendar cannot show this value. It can be edited as text.";

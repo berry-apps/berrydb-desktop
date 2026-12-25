@@ -2621,6 +2621,9 @@
 "Year, month and day, such as 2025-01-31" = "Năm, tháng và ngày, ví dụ 2025-01-31";
 "“%@” is not a whole number, which this column needs" = "“%@” không phải số nguyên, trong khi cột này cần số nguyên";
 "“%@” is too large for this column" = "“%@” quá lớn đối với cột này";
+"“%@” is too close to 0 for this column" = "“%@” quá gần 0 đối với cột này";
+"“%@” is not a multiple of %@. This column keeps no smaller digits." = "“%@” không phải là bội số của %@. Cột này không giữ các chữ số nhỏ hơn.";
+"The types of the columns could not be read in full. Until the table is opened again, a value with more digits than its column keeps is rounded by the server." = "Không đọc được đầy đủ kiểu của các cột. Cho đến khi bảng được mở lại, giá trị có nhiều chữ số hơn mức cột giữ được sẽ bị máy chủ làm tròn.";
 "“%@” is outside the range of this column, %@ to %@" = "“%@” nằm ngoài phạm vi của cột này, từ %@ đến %@";
 "%@, current value" = "%@, giá trị hiện tại";
 "The calendar cannot show this value. It can be edited as text." = "Lịch không hiển thị được giá trị này. Có thể sửa dưới dạng văn bản.";

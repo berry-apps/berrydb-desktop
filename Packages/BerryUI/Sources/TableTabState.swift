@@ -72,10 +72,11 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
             await self.buffer.waitUntilFinished()
             let ref = object.ref
             let read: Result<TableDetail, any Error>
-            var inputs: [String: ColumnInput] = [:]
+            var inputs: (byName: [String: ColumnInput], isComplete: Bool) = ([:], true)
             do {
-                read = .success(try await catalog.tableDetail(ref))
-                if case .success(let detail) = read { inputs = await catalog.columnInputs(of: detail) }
+                let detail = try await catalog.tableDetail(ref)
+                inputs = try await catalog.columnInputs(of: detail)
+                read = .success(detail)
             } catch DriverError.databaseChanged {
                 // The next reload may find the connection back in the
                 // table's database, and then reads the columns too.
@@ -93,7 +94,8 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
                 self.foreignKeys = detail.foreignKeys
                 self.detail = detail
                 let changeSet = ChangeSet(table: ref, columns: detail.columns)
-                self.staging.open(changeSet, pkColumns: changeSet.pkColumns, inputs: inputs, buffer: self.buffer)
+                self.staging.open(changeSet, pkColumns: changeSet.pkColumns, inputs: inputs.byName, buffer: self.buffer)
+                if !inputs.isComplete { self.staging.editError = GridEditStaging.unreadTypes }
                 self.detailLoaded = true
             } else {
                 self.detailLoaded = true   // stays read-only (pkColumns empty)

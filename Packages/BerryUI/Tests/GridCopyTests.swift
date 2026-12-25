@@ -91,6 +91,46 @@ struct GridCopyTests {
         #expect(problem.contains("id"))
     }
 
+    /// Into a table whose columns have other names, and with a NULL and an
+    /// empty text that are no default there. 1.23 of a `FLOAT(5,2)` is read as
+    /// another `Double`.
+    @Test func aCopiedRowKeepsItsValuesInAnotherTable() async throws {
+        func staging(_ names: [String], isNullable: Bool, rows: [[BerryValue]]) async -> (GridEditStaging, ResultBuffer) {
+            let buffer = ResultBuffer(), staging = GridEditStaging()
+            buffer.consume(AsyncThrowingStream { continuation in
+                continuation.yield(.columns(names.map { ColumnMeta(name: $0, declaredType: "") }))
+                continuation.yield(.rows(rows))
+                continuation.finish()
+            })
+            await buffer.waitUntilFinished()
+            var inputs: [String: ColumnInput] = [:]
+            for (name, type) in zip(names, ["int", "datetime(3)", "text", "text", "float(5,2)", "real"]) {
+                inputs[name] = ColumnInput(catalogType: type, driver: name == "ratio" ? .sqlserver : .mysql, isNullable: isNullable)
+            }
+            let key = [names[0]]
+            staging.open(ChangeSet(table: TableRef(name: "t"), pkColumns: key), pkColumns: key, inputs: inputs, buffer: buffer)
+            return (staging, buffer)
+        }
+        let time = Date(timeIntervalSince1970: 1_704_164_645.125)
+        let number = BerryValue.double(Double(Float(1.23)))
+        let (source, buffer) = await staging(["user_id", "at", "status", "note", "price", "ratio"], isNullable: true, rows: [[
+            .int(1), .timestamp(time, hasTimezone: false), .null, .text(""), number, number,
+        ]])
+        let text = try #require(GridCopy.text(format: .csv, buffer: buffer, rowIndexes: [0], tableRef: nil, dialect: nil, in: source))
+        #expect(text == "user_id,at,status,note,price,ratio\n1,2024-01-02T03:04:05.125Z,,\"\",1.23,1.23\n")
+
+        let names = ["id", "t", "s", "n", "p", "ratio"]
+        for isNullable in [true, false] {
+            let (target, shown) = await staging(names, isNullable: isNullable, rows: [])
+            withExtendedLifetime(shown) { target.pasteRows(text, removingFormulaProtection: true) }
+            #expect(target.editError == nil)
+            #expect(target.newRows.map(\.cells) == [[
+                .value(.int(1)), .value(.text("2024-01-02T03:04:05.125")), isNullable ? .explicitNull : .unset, .value(.text("")),
+                .value(.decimal("1.23")), .value(.decimal("1.23")),
+            ]])
+        }
+    }
+
     /// The viewer shows a time as the input does, without the `Z` of the grid.
     @Test func theViewerShowsATimeThatCanBeEdited() async throws {
         let source = ResultBuffer()

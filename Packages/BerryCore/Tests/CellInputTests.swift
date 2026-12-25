@@ -136,6 +136,29 @@ struct CellInputTests {
         #expect(!isStoredAnew("json", .postgres) && !isStoredAnew("text", .postgres) && !isStoredAnew("json", .sqlite))
     }
 
+    /// Without the types behind the names the rest of what is known is used,
+    /// and the caller is told. A read that was given up is done again.
+    @Test func aFailureToReadTheTypesIsNotLost() async throws {
+        let detail = TableDetail(
+            ref: TableRef(name: "t"),
+            columns: [ColumnInfo(name: "At", declaredType: "datetime2", isNullable: true, defaultValue: nil, isPrimaryKey: false)],
+            indexes: [], foreignKeys: []
+        )
+        func inputs(_ result: Result<[String: ColumnValueType], DriverError>) async throws -> (byName: [String: ColumnInput], isComplete: Bool) {
+            let session = Session(
+                id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlserver, name: "types"),
+                connection: TypesConnection(types: result), capabilities: Capabilities(), dialect: TestSQLDialect(),
+                driverDisplayName: "Test", tunnel: nil, recordHistory: false
+            )
+            return try await SchemaCatalog(session: session).columnInputs(of: detail)
+        }
+        let whole = try await inputs(.success(["At": ColumnValueType(name: "datetime2(0)")]))
+        #expect(whole.isComplete && whole.byName["at"]?.type == "datetime2(0)")
+        let partial = try await inputs(.failure(.queryFailed(message: "denied", code: 229)))
+        #expect(!partial.isComplete && partial.byName["at"]?.type == "datetime2")
+        await #expect(throws: DriverError.self) { _ = try await inputs(.failure(.cancelled)) }
+    }
+
     // MARK: Numbers
 
     @Test(arguments: [
@@ -145,12 +168,20 @@ struct CellInputTests {
         ("bigint(20) unsigned", .mysql, ["18446744073709551615", "0"], ["18446744073709551616", "-1"]),
         ("tinyint(1)", .mysql, ["-128", "5"], ["128"]), ("tinyint", .sqlserver, ["255"], ["-1", "256"]),
         ("mediumint", .mysql, ["8388607"], ["8388608"]), ("int(10) unsigned zerofill", .mysql, ["4294967295"], ["-1"]),
-        ("numeric(5,2)", .postgres, ["999.99", "-999.990", "NaN", "1e2", "0e-300", "1200e-2"], ["999.994", "1e-300", "1e400", "1000", "1--", "abc"]),
+        ("numeric(5,2)", .postgres, ["999.99", "-999.990", "NaN", "1e2", "0e-300", "1200e-2"], [
+            "999.994", "1e-300", "1e400", "1000", "1--", "abc", "1e-9223372036854775808", "0.1e-9223372036854775807", "1e9223372036854775807",
+            "1e-99999999999999999999999", "1e99999999999999999999999", "0.1e1000", ".",
+        ]),
+        ("numeric(2,5)", .postgres, ["0.00099", "-9.9e-4"], ["0.001", "0.000991"]),
+        ("decimal(65,30)", .mysql, [String(repeating: "9", count: 35) + ".5"], ["1" + String(repeating: "0", count: 35), "1e36"]),
+        ("numeric(50,0)", .postgres, ["-" + String(repeating: "9", count: 50), "1e49"], ["1e50"]),
         ("decimal(5,2) unsigned", .mysql, ["0", "1.23"], ["-1", "1.239", "NaN"]), ("numeric(3,-2)", .postgres, ["1200"], ["1250", "100000"]),
-        ("numeric", .postgres, ["1e400", "Infinity", String(repeating: "9", count: 60)], ["x"]),
-        ("real", .postgres, ["1e38", "-Infinity"], ["1e39"]), ("double precision", .postgres, ["1e308"], ["1e309"]),
+        ("numeric", .postgres, ["1e400", "Infinity", String(repeating: "9", count: 60), "1e-16383"], ["x", "1e-16384", "1e131072", "1e-9223372036854775808"]),
+        ("real", .postgres, ["1e38", "-Infinity"], ["1e39", "1e-50"]), ("double precision", .postgres, ["1e308", "0.0"], ["1e309", "1e-400"]),
         ("float", .mysql, ["1e38"], ["1e39"]), ("float", .sqlserver, ["1e308"], ["1e309", "NaN"]),
-        ("double unsigned", .mysql, ["0", "-0", "1.5"], ["-1.5"]), ("float(5,2)", .mysql, ["999.99"], ["1000"]),
+        ("double unsigned", .mysql, ["0", "-0", "1.5"], ["-1.5"]), 
+        // The second one is 1.23 as the driver reads it.
+        ("float(5,2)", .mysql, ["999.99", "1.2300000190734863"], ["1000", "1.231", "999.995"]), ("double(5,2)", .mysql, ["1.23"], ["1.231"]),
         ("smallmoney", .sqlserver, ["214748.3647", "-214748.3648"], ["214748.3648"]), ("year", .mysql, ["1901", "2155"], ["24", "0", "2156"]),
     ] as [(String, DriverID, [String], [String])])
     func numbersAreCheckedAgainstTheType(type: String, driver: DriverID, good: [String], bad: [String]) throws {
@@ -163,7 +194,11 @@ struct CellInputTests {
         let limit = NumberLimit(catalogType: "smallint", driver: .postgres)
         #expect(limit?.refusal(of: "40000") == .outOfRange("-32768", "32767"))
         #expect(limit?.refusal(of: "4.5") == .notWhole)
-        #expect(NumberLimit(catalogType: "numeric(5,2)", driver: .postgres)?.refusal(of: "1000") == .outOfRange("-999.99", "999.99"))
+        let ranges: [(String, CellInput.Refusal)] = [
+            ("numeric(5,2)", .outOfRange("-999.99", "999.99")), ("numeric(3,-2)", .outOfRange("-99900", "99900")),
+            ("numeric(2,3)", .outOfRange("-0.099", "0.099")), ("numeric(2,0)", .outOfRange("-99", "99")), ("numeric(60,2)", .tooLarge),
+        ]
+        for (type, refusal) in ranges { #expect(NumberLimit(catalogType: type, driver: .postgres)?.refusal(of: "1e60") == refusal) }
     }
 
     // MARK: Dates
@@ -178,6 +213,7 @@ struct CellInputTests {
         // No day can be read in these.
         #expect(set("2024-01-0T10:00:00.123") == "2025-01-09T10:00:00.123")
         #expect(set("T10:00") == "2025-01-09T10:00")
+        #expect(set("2024-01-0 10") == "2025-01-09 10" && set("2024-01-0T1") == "2025-01-09T1")
         for text in ["2024-02-30 10:00", "10:00"] { #expect(set(text) == "2025-01-09 10:00") }
         #expect(set("0044-03-15 10:00:00 BC") == "2025-01-09 10:00:00")
         for text in ["2024-01-0210:00", "Jan 5 2025 10:00"] { #expect(set(text) == nil) }
@@ -200,4 +236,28 @@ struct CellInputTests {
         }
         #expect(CellInput(catalogType: "datetimeoffset", driver: .sqlserver).edited(shown) == shown && CellInput.text.edited(shown) == shown)
     }
+}
+
+private actor TypesConnection: DriverConnection {
+    struct Types: ValueTypeReading {
+        let types: Result<[String: ColumnValueType], DriverError>
+
+        func valueTypes(in table: TableRef) async throws -> [String: ColumnValueType] { try types.get() }
+        func databases() async throws -> [DatabaseInfo] { [] }
+        func objects(in database: String?) async throws -> [SchemaObject] { [] }
+        func tableDetail(_ ref: TableRef) async throws -> TableDetail { throw DriverError.unsupported("not scripted") }
+        func tableStats(_ ref: TableRef) async throws -> TableStats { throw DriverError.unsupported("not scripted") }
+        func ddl(of object: SchemaObject) async throws -> String { "" }
+    }
+
+    nonisolated let id = UUID()
+    nonisolated let introspector: any Introspector
+
+    init(types: Result<[String: ColumnValueType], DriverError>) { introspector = Types(types: types) }
+
+    nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, any Error> { AsyncThrowingStream { $0.finish() } }
+    nonisolated func cancelCurrentQuery() {}
+    func setDatabase(_ name: String) {}
+    func ping() -> Bool { true }
+    func close() {}
 }
