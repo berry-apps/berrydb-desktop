@@ -703,6 +703,14 @@
 "the database did not answer a read of its schema" = "the database did not answer a read of its schema";
 "the last check did not finish" = "the last check did not finish";
 "Show these changes in Time Machine" = "Show these changes in Time Machine";
+"All Tables and Views" = "All Tables and Views";
+"Show the changes of one table or view" = "Show the changes of one table or view";
+"Show All Changes" = "Show All Changes";
+"Name of a table or view" = "Name of a table or view";
+"Show only the changes of %@" = "Show only the changes of %@";
+"No recorded changes of %@" = "No recorded changes of %@";
+"The history of this connection starts on %@." = "The history of this connection starts on %@.";
+"Show Changes in Time Machine" = "Show Changes in Time Machine";
 "1 schema change since %@" = "1 schema change since %@";
 "First recorded check: %lld objects" = "First recorded check: %lld objects";
 "Nothing earlier to compare against." = "Nothing earlier to compare against.";

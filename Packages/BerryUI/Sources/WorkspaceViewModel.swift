@@ -488,6 +488,9 @@ public final class WorkspaceViewModel {
     /// every request, so asking for the same change twice opens it twice.
     public private(set) var timelineStart: TimelineStart?
     @ObservationIgnored private var timelineStartSerial = 0
+    /// The one table or view whose changes the schema history shows, or nil
+    /// for all. Kept here, so it is still there when its tab is shown again.
+    var timelineObject: SchemaObjectKey?
 
     public struct TimelineStart: Equatable, Sendable {
         public let changeID: Int64
@@ -2249,8 +2252,15 @@ public final class WorkspaceViewModel {
     /// Opens the schema history at one recorded change.
     public func openSchemaHistory(at changeID: Int64) {
         openTool(.timeline)
+        timelineObject = nil
         timelineStartSerial += 1
         timelineStart = TimelineStart(changeID: changeID, serial: timelineStartSerial)
+    }
+
+    /// Opens the schema history of one table or view.
+    func openSchemaHistory(of object: SchemaObject) {
+        openTool(.timeline)
+        timelineObject = SchemaObjectKey(object)
     }
 
     /// Reads the profile's change time and hint off the main actor and
@@ -2396,6 +2406,7 @@ public final class WorkspaceViewModel {
         schemaCheck = nil
         schemaBaseline = nil
         timelineStart = nil
+        timelineObject = nil
         if let profileID { embeddingDrains.cancel(profileID: profileID, ownedBy: workspaceID) }
         let coordinator = harvestCoordinator
         let connections = metadataConnections
@@ -2737,11 +2748,20 @@ public final class WorkspaceViewModel {
     /// The schema history's marks: the passes that changed the stored schema,
     /// newest first, each with what it added, changed and removed. A failed
     /// read is thrown, so the screen can say so instead of showing a history
-    /// without changes.
-    public func timelineSnapshots() async throws -> [SchemaChangeRecord] {
+    /// without changes. Of one `object`, only those that touched it.
+    public func timelineSnapshots(of object: SchemaObjectKey? = nil) async throws -> [SchemaChangeRecord] {
         guard let profileID = activeProfileID, let store else { return [] }
         return try await Task.detached(priority: .userInitiated) {
-            try GraphReader(store: store).changeMarks(profileID: profileID)
+            try GraphReader(store: store).changeMarks(profileID: profileID, of: object)
+        }.value
+    }
+
+    /// The tables and views to choose from for the history of one, also those
+    /// that were removed.
+    func recordedObjects() async throws -> [SchemaObjectKey] {
+        guard let profileID = activeProfileID, let store else { return [] }
+        return try await Task.detached(priority: .userInitiated) {
+            try GraphReader(store: store).recordedObjects(profileID: profileID)
         }.value
     }
 
@@ -2750,12 +2770,12 @@ public final class WorkspaceViewModel {
     /// before, which is nil after the last one. Definitions are read, and
     /// compared, only for the entries of the page.
     public func timelineEntries(
-        of changeID: Int64, from cursor: String?
+        of changeID: Int64, only object: SchemaObjectKey? = nil, from cursor: String?
     ) async throws -> (entries: [GraphReader.ChangeEntry], next: String?) {
         guard let profileID = activeProfileID, let store else { return ([], nil) }
         return try await Task.detached(priority: .userInitiated) {
             let page = try GraphReader(store: store).changes(
-                profileID: profileID, of: changeID, from: cursor, limit: GraphReader.maximumPageSize
+                profileID: profileID, of: changeID, only: object, from: cursor, limit: GraphReader.maximumPageSize
             )
             return (page.entries, page.nextSince)
         }.value
@@ -2763,8 +2783,8 @@ public final class WorkspaceViewModel {
 
     /// The object of the sidebar that a schema change is about, or nil when
     /// the database no longer lists it.
-    func listedObject(_ changed: SchemaChangeGroup.ID) -> SchemaObject? {
-        objects.first(where: changed.names)
+    func listedObject(_ changed: SchemaObjectKey) -> SchemaObject? {
+        objects.first { SchemaObjectKey($0) == changed }
     }
 
     // MARK: - Tabs
@@ -3509,6 +3529,7 @@ public final class WorkspaceViewModel {
         // change, not where the line above the object list last sent it.
         if kind == .timeline { timelineStart = nil }
         if !tabs.contains(where: { $0.id == tabID }) {
+            if kind == .timeline { timelineObject = nil }
             if kind == .newTable { newTableDraft = TableDesignDraft(startOfNewTable, createsTable: true) }
             if kind == .importCSV { csvImport = ImportCSVModel(driver: session?.config.driver) }
             if kind == .processes { processes = makeProcessList() }

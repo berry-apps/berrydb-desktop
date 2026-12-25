@@ -1838,6 +1838,10 @@ public struct WorkspaceView: View {
             Button(L("Show DDL")) { ddlObject = object }
             if object.kind.isRelational {
                 Button(L("Quick Info…")) { statsObject = object }
+                // Only what is recorded has a history.
+                if viewModel.intelligenceEntitled, viewModel.session?.profileID != nil {
+                    Button(L("Show Changes in Time Machine")) { viewModel.openSchemaHistory(of: object) }
+                }
             }
             Divider()
             if object.kind == .table {
@@ -2829,10 +2833,12 @@ public struct WorkspaceView: View {
             TimeMachineView(
                 graphChangedAt: viewModel.graphChangedAt,
                 start: viewModel.timelineStart,
+                object: Binding(get: { viewModel.timelineObject }, set: { viewModel.timelineObject = $0 }),
                 emptyText: viewModel.timelineEmptyText,
-                marks: { try await viewModel.timelineSnapshots() },
-                entries: { try await viewModel.timelineEntries(of: $0, from: $1) },
+                marks: { try await viewModel.timelineSnapshots(of: $0) },
+                entries: { try await viewModel.timelineEntries(of: $0, only: $1, from: $2) },
                 reveal: { changed in viewModel.listedObject(changed).map { object in { viewModel.select(object) } } },
+                recorded: { try await viewModel.recordedObjects() },
                 onClose: close
             )
         }

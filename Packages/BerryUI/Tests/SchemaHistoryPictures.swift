@@ -68,12 +68,13 @@ struct SchemaHistoryPictures {
     }
 
     private func write(
-        _ name: String, size: CGSize = wide, marks: [SchemaChangeRecord], openAt: Int64? = nil,
+        _ name: String, size: CGSize = wide, marks: [SchemaChangeRecord], openAt: Int64? = nil, only object: SchemaObjectKey? = nil,
+        touching: [SchemaChangeRecord] = [],
         entries: @escaping @MainActor (Int64, String?) async throws -> SchemaHistoryModel.Page
     ) async throws {
         try await ViewSnapshot.write(name, size: size, settle: .milliseconds(400), TimeMachineView(
-            graphChangedAt: nil, start: openAt.map { .init(changeID: $0, serial: 1) },
-            marks: { marks }, entries: entries,
+            graphChangedAt: nil, start: openAt.map { .init(changeID: $0, serial: 1) }, object: .constant(object),
+            marks: { $0 == nil ? marks : touching }, entries: { id, _, cursor in try await entries(id, cursor) },
             reveal: { changed in changed.name == "import_log" ? nil : {} }, onClose: {}
         ))
     }
@@ -105,6 +106,20 @@ struct SchemaHistoryPictures {
         try await write("history-change-failed", marks: marks) { _, _ in throw Unreadable() }
         try await write("history-change-not-kept", marks: marks) { _, _ in ([], nil) }
 
+        // One table: what each check did to it.
+        let customer = SchemaObjectKey(database: "shop", name: "customer", kind: "table")
+        let touching = [mark(3, changed: 1, keys: 1), mark(2, changed: 1)]
+        try await write("history-one-table", marks: marks, only: customer, touching: touching) { _, _ in (Array(all.prefix(1)), nil) }
+        let long = SchemaObjectKey(database: "warehouse_reporting", name: "customer_addresses_with_history_of_every_change", kind: "table")
+        try await write("history-one-table-narrow", size: Self.narrow, marks: marks, only: long, touching: touching) { _, _ in (Array(all.prefix(1)), nil) }
+        for (name, size) in [("history-one-table-unchanged", Self.wide), ("history-one-table-unchanged-narrow", Self.narrow)] {
+            try await write(name, size: size, marks: marks, only: long) { _, _ in ([], nil) }
+        }
+        let choices = [("archive", "customer", "table"), ("shop", "customer", "table"), ("shop", "open_orders", "view"), ("shop", "orders", "table")]
+        try await ViewSnapshot.write("history-picker", size: CGSize(width: 320, height: 200), settle: .milliseconds(300), SchemaObjectPicker(load: {
+            choices.map { SchemaObjectKey(database: $0.0, name: $0.1, kind: $0.2) }
+        }, onChoose: { _ in }))
+
         let many = (0..<3_000).map { entry(.added, String(format: "table_%04d", $0)) }
         try await write("history-large", marks: [mark(2, added: 3_000), mark(1, added: 2)]) { _, cursor in
             let start = cursor.flatMap(Int.init) ?? 0
@@ -113,13 +128,13 @@ struct SchemaHistoryPictures {
         }
 
         try await ViewSnapshot.write("history-loading", size: Self.narrow, settle: .milliseconds(300), TimeMachineView(
-            graphChangedAt: nil, marks: {
+            graphChangedAt: nil, marks: { _ in
                 try await Task.sleep(for: .seconds(30))
                 return []
-            }, entries: { _, _ in ([], nil) }, reveal: { _ in nil }, onClose: {}
+            }, entries: { _, _, _ in ([], nil) }, reveal: { _ in nil }, onClose: {}
         ))
         try await ViewSnapshot.write("history-failed", size: Self.narrow, settle: .milliseconds(300), TimeMachineView(
-            graphChangedAt: nil, marks: { throw Unreadable() }, entries: { _, _ in ([], nil) }, reveal: { _ in nil }, onClose: {}
+            graphChangedAt: nil, marks: { _ in throw Unreadable() }, entries: { _, _, _ in ([], nil) }, reveal: { _ in nil }, onClose: {}
         ))
     }
 }
