@@ -470,26 +470,26 @@ struct PostgresDumpBuilder {
     /// (https://www.postgresql.org/docs/current/runtime-config-custom.html),
     /// since RESET goes back to the default of the user or the database.
     ///
-    /// Without `all`, only those that the definitions need. They leave out the
-    /// schema of a name on the reader's path, and a new session looks in
-    /// `public` by itself
+    /// Without `all`, only those that the definitions need. The path is
+    /// always one of them: a key and a default name their table and sequence
+    /// without the schema when it is on the reader's path, and the first
+    /// match on the path of the session that runs the file is taken
     /// (https://www.postgresql.org/docs/current/ddl-schemas.html#DDL-SCHEMAS-PATH).
+    /// On PostgreSQL 16 a session with the path `tenant_a, public` attached
+    /// `REFERENCES customers (id)` to `tenant_a.customers`, with no error.
     /// An ISO date and an interval in the style `postgres` are read alike
     /// under every setting
     /// (https://www.postgresql.org/docs/current/datatype-datetime.html#DATATYPE-DATETIME-INPUT).
     private mutating func writeSettings(all: Bool, hasRoutines: Bool) {
         let dialect = PostgresDialect()
         let path = catalog.searchPath.isEmpty ? "\"\"" : catalog.searchPath.map(dialect.quoteIdentifier).joined(separator: ", ")
-        let looksElsewhere = !catalog.searchPath.isEmpty && catalog.searchPath != ["public"]
         let each: [(isNeeded: Bool, sql: String)] = [
-            (looksElsewhere, "SELECT pg_catalog.set_config('search_path', \(dialect.stringLiteral(path)), false)"),
+            (true, "SELECT pg_catalog.set_config('search_path', \(dialect.stringLiteral(path)), false)"),
             (hasRoutines, "SET check_function_bodies = off"),
             (!catalog.dateStyle.hasPrefix("ISO"), "SET datestyle = \(dialect.stringLiteral(catalog.dateStyle))"),
             (catalog.intervalStyle != "postgres", "SET intervalstyle = \(dialect.stringLiteral(catalog.intervalStyle))"),
         ]
-        let settings = each.filter { all || $0.isNeeded }.map(\.sql)
-        guard !settings.isEmpty else { return }
-        dump.opening = [Self.settings.saving] + settings
+        dump.opening = [Self.settings.saving] + each.filter { all || $0.isNeeded }.map(\.sql)
         dump.closing = Self.settings.puttingBack
     }
 

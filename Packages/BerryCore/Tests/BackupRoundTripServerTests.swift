@@ -183,9 +183,55 @@ struct BackupRoundTripServerTests {
                 return whole.sql
             }
         ) { trip in
-            #expect(!trip.text.contains("SET ") && !trip.text.contains("set_config"))
+            #expect(!trip.text.contains("SET "))
+            // PostgreSQL always says where its unqualified names are looked up.
+            #expect(trip.text.contains("set_config('search_path'") == (target.driver == .postgres))
+            #expect(!trip.text.contains("check_function_bodies =") && !trip.text.contains("datestyle ="))
             let orders = try await trip.target("SELECT * FROM a_orders")
             #expect(orders == [])
+        }
+    }
+
+    /// The server prints a key as `REFERENCES customers (id)` and a default as
+    /// `nextval('customers_id_seq')`, without the schema. A session that looks
+    /// into a schema of its own first would attach both to a table of the
+    /// same name there, with no error.
+    @Test(arguments: TestServer.postgresFamily)
+    func postgresStructureFindsItsOwnTablesOnAnotherPath(server: TestServer) async throws {
+        try await BackupRoundTrip.run(
+            .postgres, server, setup: [
+                "CREATE TABLE customers (id serial PRIMARY KEY)",
+                "CREATE TABLE a_orders (id int PRIMARY KEY, customer int, CONSTRAINT of_customer FOREIGN KEY (customer) REFERENCES customers (id))",
+            ],
+            copy: { source, empty in
+                let tables = ["a_orders", "customers"].map { SchemaObject(kind: .table, name: $0, database: "public") }
+                let made = try await BackupService.structure(of: tables, in: source).sql
+                let other = [
+                    "CREATE SCHEMA tenant_a", "CREATE TABLE tenant_a.customers (id int PRIMARY KEY)",
+                    "CREATE SEQUENCE tenant_a.customers_id_seq", "SET search_path = tenant_a, public",
+                ]
+                for sql in other { _ = try await BackupRoundTrip.rows(sql, on: empty) }
+                for statement in try StatementSplitter.split(made, driver: .postgres) {
+                    _ = try await BackupRoundTrip.rows(statement.sql, on: empty)
+                }
+                return made
+            }
+        ) { trip in
+            // By the catalog, since a name is printed as the asking session sees it.
+            let parent = try await trip.target("""
+                SELECT n.nspname::text FROM pg_constraint c JOIN pg_class r ON r.oid = c.confrelid
+                JOIN pg_namespace n ON n.oid = r.relnamespace WHERE c.conname = 'of_customer'
+                """)
+            #expect(parent.map { $0.map(\.displayString) } == [["public"]])
+            let counter = try await trip.target("""
+                SELECT n.nspname::text FROM pg_depend d JOIN pg_attrdef a ON a.oid = d.objid
+                JOIN pg_class s ON s.oid = d.refobjid AND s.relkind = 'S' JOIN pg_namespace n ON n.oid = s.relnamespace
+                WHERE d.classid = 'pg_attrdef'::regclass AND a.adrelid = 'public.customers'::regclass
+                """)
+            #expect(counter.map { $0.map(\.displayString) } == [["public"]])
+            // The session has its own path again.
+            let path = try await trip.target("SHOW search_path")
+            #expect(path.map { $0.map(\.displayString) } == [["tenant_a, public"]])
         }
     }
 
