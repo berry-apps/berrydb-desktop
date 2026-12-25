@@ -266,9 +266,13 @@ struct EditorFindTests {
         #expect(finder.bar.frame.height > 0 && colors.count > 1)
     }
 
-    @Test func runSendsTheWholeTextAfterReplacingAndItsUndo() async throws {
+    /// Also with TextKit 1, where the undo that the text view records
+    /// selects the text it puts back.
+    @Test(arguments: [false, true]) func runSendsTheWholeTextAfterReplacingAndItsUndo(_ hasLeftTextKit2: Bool) async throws {
         let script = "DELETE FROM orders WHERE id = 7;\nDELETE FROM items WHERE order_id = 7;"
         let host = EditorHost(script)
+        if hasLeftTextKit2 { _ = host.textView.layoutManager }
+        #expect(host.fallbacks == (hasLeftTextKit2 ? 1 : 0))
         host.select(0, 18)
         #expect(try host.run() == NSRange(location: 0, length: 18))
         let finder = try await finder(host, "DELETE FROM")

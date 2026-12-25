@@ -596,9 +596,11 @@ final class RunnableTextView: NSTextView {
 
     /// Replaces a part of the text as one step of undo and leaves a caret,
     /// also after undo and redo. The step is not the one `shouldChangeText`
-    /// records: its undo selects what it puts back, and Run sends a selection
-    /// in place of the whole text. After `DELETE FROM t` was replaced, that
-    /// would be the statement without the `WHERE` behind it.
+    /// records: once the text view has fallen back to TextKit 1, the undo of
+    /// that step selects what it puts back (seen on macOS 27.3, where with
+    /// TextKit 2 it leaves a caret behind that text). Run sends a selection
+    /// in place of the whole text, and after `DELETE FROM t` was replaced
+    /// that would be the statement without the `WHERE` behind it.
     func replace(_ range: NSRange, with new: String, caret: Int) {
         guard isEditable else { return }
         breakUndoCoalescing()
