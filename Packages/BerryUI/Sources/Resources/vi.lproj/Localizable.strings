@@ -2281,3 +2281,28 @@
 "a closing } is missing" = "thiếu dấu } đóng";
 "the document has ended before this" = "tài liệu đã kết thúc trước chỗ này";
 "seconds" = "giây";
+
+/* The tree of keys and the scan */
+"Tree" = "Cây";
+"List" = "Danh sách";
+"Separator" = "Dấu phân tách";
+"What stands between the levels of a key name" = "Ký tự ngăn cách các cấp trong tên khóa";
+"%@ keys scanned, more on the server" = "Đã quét %@ khóa, trên máy chủ còn nữa";
+"%@ keys" = "%@ khóa";
+"Scan All" = "Quét hết";
+"Scan This Folder" = "Quét thư mục này";
+"None of the keys looked at so far match. There are more on the server." = "Chưa có khóa nào trong số đã xem khớp mẫu. Trên máy chủ còn nữa.";
+"Show more of the %@ hidden rows" = "Hiện thêm trong số %@ dòng đang ẩn";
+"All keys of this folder were found" = "Đã tìm thấy mọi khóa của thư mục này";
+"More keys of this folder can be on the server" = "Trên máy chủ có thể còn khóa của thư mục này";
+"Folder %@, level %lld, %@ keys" = "Thư mục %@, cấp %lld, %@ khóa";
+"Folder %@, level %lld, at least %@ keys" = "Thư mục %@, cấp %lld, ít nhất %@ khóa";
+"Key %@, level %lld" = "Khóa %@, cấp %lld";
+"open" = "đang mở";
+"closed" = "đang đóng";
+"Measure Memory" = "Đo bộ nhớ";
+"Asks the server how much memory each of the scanned keys takes" = "Hỏi máy chủ mỗi khóa đã quét chiếm bao nhiêu bộ nhớ";
+"%@ in %@ keys" = "%@ trong %@ khóa";
+"%@ in %@ of %@ keys" = "%@ trong %@ trên %@ khóa";
+"MEMORY USAGE did not work: %@" = "Không chạy được MEMORY USAGE: %@";
+"Open the folder to see its keys" = "Mở thư mục để xem các khóa";

@@ -8,6 +8,8 @@ struct KeyValueAccess {
     var scan: @MainActor (_ pattern: String, _ cursor: String?) async throws -> KeyValueScanPage
     var page: @MainActor (_ key: KeyValueBytes, _ next: String?) async throws -> KeyValuePage
     var ttl: @MainActor (_ key: KeyValueBytes) async throws -> TimeInterval?
+    /// The bytes each key takes, as far as the server says.
+    var memory: @MainActor (_ keys: [KeyValueBytes]) async throws -> [Int?]
     var write: @MainActor (KeyValueChangeSet) async throws -> Void
     /// Switches the numbered database without reconnecting; the reason when
     /// that failed.

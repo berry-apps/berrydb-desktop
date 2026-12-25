@@ -457,6 +457,7 @@ actor StubKeyConnection: KeyValueConnection {
     }
     func page(_ key: KeyValueBytes, after next: String?) async throws -> KeyValuePage { KeyValuePage(value: .string("value")) }
     func ttl(_ key: KeyValueBytes) async throws -> TimeInterval? { nil }
+    func memoryUsage(of keys: [KeyValueBytes]) async throws -> [Int?] { keys.map { _ in nil } }
     func write(_ change: KeyValueChangeSet) async throws {}
     nonisolated func cancelCurrentQuery() {}
     func ping() async -> Bool { true }

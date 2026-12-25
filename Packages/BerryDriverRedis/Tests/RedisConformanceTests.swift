@@ -630,6 +630,22 @@ struct RedisConformanceTests {
         await conn.close()
     }
 
+    @Test func memoryIsWhatTheServerSays() async throws {
+        guard #available(macOS 15, *) else { return }
+        let conn = try await makeConnection()
+        let suffix = UUID().uuidString
+        let short: KeyValueBytes = "berry:conformance:memory:short:\(suffix)", long: KeyValueBytes = "berry:conformance:memory:long:\(suffix)"
+        try await conn.write(.create(key: short, value: "v", ttl: nil))
+        try await conn.write(.create(key: long, value: KeyValueBytes(String(repeating: "v", count: 100_000)), ttl: nil))
+        let sizes = try await conn.memoryUsage(of: [short, "berry:conformance:memory:none:\(suffix)", long])
+        #expect(sizes.count == 3)
+        #expect(try #require(sizes[0]) < 1000)
+        #expect(sizes[1] == nil)
+        #expect(try #require(sizes[2]) >= 100_000)
+        for key in [short, long] { try await conn.write(.delete(key: key)) }
+        await conn.close()
+    }
+
     @Test func aRepeatedStreamFieldKeepsBothValues() async throws {
         guard #available(macOS 15, *) else { return }
         let conn = try await makeConnection()

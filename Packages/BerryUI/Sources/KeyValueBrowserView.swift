@@ -14,7 +14,7 @@ struct KeyValueBrowserView: View {
             header
             Divider()
             HSplitView {
-                keyList
+                KeyListView(model: model)
                     .frame(minWidth: 260, idealWidth: 360, maxHeight: .infinity)
                 valueDetail
                     .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
@@ -23,7 +23,7 @@ struct KeyValueBrowserView: View {
             .disabled(model.isSwitchingDatabase)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .task { if model.entries.isEmpty { await model.scan(reset: true) } }
+        .task { await model.scanIfNew() }
         .sheet(isPresented: $showNewKeySheet) {
             NewKeyValueSheet(
                 onCreate: { await model.create($0) },
@@ -57,8 +57,7 @@ struct KeyValueBrowserView: View {
                 .labelsHidden()
                 .accessibilityLabel(L("Database"))
                 .frame(width: 100)
-                // A reload that was running when the switch began ends first.
-                .disabled(model.isLoading || model.isSwitchingDatabase)
+                .disabled(model.isSwitchingDatabase)
             }
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -69,9 +68,9 @@ struct KeyValueBrowserView: View {
             TextField(L("Pattern (e.g. user:*)"), text: Bindable(model).pattern)
                 .textFieldStyle(.roundedBorder)
                 .frame(minWidth: 120, idealWidth: 220, maxWidth: 220)
-                .onSubmit { Task { await model.scan(reset: true) } }
+                .onSubmit { Task { await model.startScan() } }
             Button {
-                Task { await model.scan(reset: true) }
+                Task { await model.startScan() }
             } label: {
                 Label(L("Scan"), systemImage: "arrow.clockwise")
             }
@@ -89,65 +88,14 @@ struct KeyValueBrowserView: View {
         }
     }
 
-    private var keyList: some View {
-        VStack(spacing: 0) {
-            // With keys in the list, a refused delete or switch would
-            // otherwise look like nothing happened.
-            if let message = model.message, !model.entries.isEmpty {
-                Text(message)
-                    .font(.caption).foregroundStyle(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-                Divider()
-            }
-            keys
-        }
-    }
-
-    @ViewBuilder
-    private var keys: some View {
-        if model.isLoading && model.entries.isEmpty {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let message = model.message, model.entries.isEmpty {
-            ContentUnavailableView(L("Scan failed"), systemImage: "xmark.octagon", description: Text(message))
-        } else if model.entries.isEmpty {
-            ContentUnavailableView(L("No keys"), systemImage: "memorychip", description: Text(L("Matching keys appear here")))
-        } else {
-            List(selection: Binding(get: { model.selected?.key }, set: { model.select($0) })) {
-                ForEach(model.entries, id: \.key) { entry in
-                    HStack {
-                        Text(entry.key.rowText).lineLimit(1).truncationMode(.middle)
-                            .help(entry.key.rowText)
-                        Spacer()
-                        KeyValueTypeBadge(type: entry.type)
-                        if model.capabilities.write {
-                            KeyValueWriteButton(role: .destructive) {
-                                await model.delete(entry.key)
-                            } label: {
-                                Image(systemName: "trash")
-                            }
-                            .buttonStyle(.borderless)
-                            .help(L("Delete"))
-                            .accessibilityLabel(L("Delete"))
-                            .disabled(model.isDeleting)
-                        }
-                    }
-                    .tag(entry.key)
-                }
-                if model.hasMore {
-                    Button(model.isLoading ? L("Loading…") : L("Load More")) {
-                        Task { await model.scan(reset: false) }
-                    }
-                    .disabled(model.isLoading)
-                }
-            }
-        }
-    }
-
     @ViewBuilder
     private var valueDetail: some View {
         if let selected = model.selected {
             KeyValueDetailView(model: selected, canWrite: model.capabilities.write).id(selected.id)
+        } else if case .folder(let folder) = model.selection {
+            ContentUnavailableView(
+                folder.rowText, systemImage: "folder", description: Text(L("Open the folder to see its keys"))
+            )
         } else {
             ContentUnavailableView(
                 L("Select a key"),

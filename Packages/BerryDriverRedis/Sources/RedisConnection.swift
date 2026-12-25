@@ -178,7 +178,7 @@ public actor RedisConnection: KeyValueConnection {
         // One client for the whole page: `selectDatabase` can put another in
         // its place meanwhile.
         let client = self.client
-        var command: [KeyValueBytes] = ["SCAN", KeyValueBytes(cursor ?? "0"), "COUNT", "200"]
+        var command: [KeyValueBytes] = ["SCAN", KeyValueBytes(cursor ?? "0"), "COUNT", "1000"]
         if !pattern.isEmpty { command += ["MATCH", KeyValueBytes(pattern)] }
         let reply = try await Self.send(command, on: client).items
         let keys = reply.last?.items.compactMap(\.bytes) ?? []
@@ -280,6 +280,10 @@ public actor RedisConnection: KeyValueConnection {
         // that a key is gone is what `page` says.
         guard let left = try await Self.send(["PTTL", key], on: client).integer, left >= 0 else { return nil }
         return Double(left) / 1000
+    }
+
+    public func memoryUsage(of keys: [KeyValueBytes]) async throws -> [Int?] {
+        try await Self.send(keys.map { ["MEMORY", "USAGE", $0] }, on: client).map(\.integer)
     }
 
     public func write(_ change: KeyValueChangeSet) async throws {

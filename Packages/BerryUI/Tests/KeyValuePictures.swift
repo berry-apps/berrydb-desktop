@@ -82,4 +82,28 @@ struct KeyValuePictures {
         let model = await store.open("k")
         try await ViewSnapshot.write("redis-expiry", size: CGSize(width: 320, height: 220), KeyValueExpiryEditor(model: model) {})
     }
+
+    @Test func tree() async throws {
+        let keys = (0..<40).flatMap { ["user:\($0)", "user:\($0):cart", "session:\($0 * 37)"] } + ["plain", "a::b"]
+        store.scans = [KeyValueScanPage(
+            entries: keys.map { KeyValueEntry(key: KeyValueBytes($0), type: $0.hasSuffix("cart") ? .hash : .string) }
+                + (0..<400).map { KeyValueEntry(key: "z:\($0)", type: .set) },
+            nextCursor: "1"
+        )]
+        store.pages["user:1"] = [string("ann")]
+        let model = KeyBrowserModel(
+            capabilities: .init(write: true, numberedDatabases: true), database: 0,
+            settings: .init(profileID: nil, defaults: .standard), access: store.access
+        )
+        await model.startScan()
+        for folder in ["user:", "user:1:", "a:"] as [KeyValueBytes] { await model.setOpen(folder, true) }
+        model.select(.folder("user:"))
+        await model.measure(.folder("user:"))
+        for (suffix, size) in [("wide", Self.wide), ("narrow", CGSize(width: 480, height: 480))] {
+            try await ViewSnapshot.write("redis-tree-\(suffix)", size: size, KeyValueBrowserView(model: model))
+        }
+        await model.setTree(false)
+        model.select(.key("user:1"))
+        try await ViewSnapshot.write("redis-list", size: Self.wide, KeyValueBrowserView(model: model))
+    }
 }

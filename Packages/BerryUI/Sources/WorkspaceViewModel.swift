@@ -4892,7 +4892,8 @@ public final class WorkspaceViewModel {
     }
 
     private func makeKeyBrowser(for session: KeyValueSession) -> KeyBrowserModel {
-        KeyBrowserModel(capabilities: session.capabilities, database: session.database, access: KeyValueAccess(
+        let settings = KeyBrowserSettings(profileID: session.profileID, defaults: .standard)
+        return KeyBrowserModel(capabilities: session.capabilities, database: session.database, settings: settings, access: KeyValueAccess(
             scan: { [weak self] pattern, cursor in
                 guard let self else { throw KeyValueViewModelError.noConnection }
                 return try await scanKeys(pattern: pattern, cursor: cursor)
@@ -4902,6 +4903,7 @@ public final class WorkspaceViewModel {
                 return try await keyValuePage(key, after: next)
             },
             ttl: { key in try await session.connection.ttl(key) },
+            memory: { keys in try await session.connection.memoryUsage(of: keys) },
             write: { [weak self] change in
                 guard let self else { throw KeyValueViewModelError.noConnection }
                 try await runKeyValueWrite(change, presenter: QueryService.writePrompter)

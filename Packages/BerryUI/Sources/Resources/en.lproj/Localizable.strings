@@ -2281,3 +2281,28 @@
 "a closing } is missing" = "a closing } is missing";
 "the document has ended before this" = "the document has ended before this";
 "seconds" = "seconds";
+
+/* The tree of keys and the scan */
+"Tree" = "Tree";
+"List" = "List";
+"Separator" = "Separator";
+"What stands between the levels of a key name" = "What stands between the levels of a key name";
+"%@ keys scanned, more on the server" = "%@ keys scanned, more on the server";
+"%@ keys" = "%@ keys";
+"Scan All" = "Scan All";
+"Scan This Folder" = "Scan This Folder";
+"None of the keys looked at so far match. There are more on the server." = "None of the keys looked at so far match. There are more on the server.";
+"Show more of the %@ hidden rows" = "Show more of the %@ hidden rows";
+"All keys of this folder were found" = "All keys of this folder were found";
+"More keys of this folder can be on the server" = "More keys of this folder can be on the server";
+"Folder %@, level %lld, %@ keys" = "Folder %@, level %lld, %@ keys";
+"Folder %@, level %lld, at least %@ keys" = "Folder %@, level %lld, at least %@ keys";
+"Key %@, level %lld" = "Key %@, level %lld";
+"open" = "open";
+"closed" = "closed";
+"Measure Memory" = "Measure Memory";
+"Asks the server how much memory each of the scanned keys takes" = "Asks the server how much memory each of the scanned keys takes";
+"%@ in %@ keys" = "%@ in %@ keys";
+"%@ in %@ of %@ keys" = "%@ in %@ of %@ keys";
+"MEMORY USAGE did not work: %@" = "MEMORY USAGE did not work: %@";
+"Open the folder to see its keys" = "Open the folder to see its keys";

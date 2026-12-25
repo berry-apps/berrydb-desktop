@@ -19,18 +19,20 @@ struct KeyValueDetailView: View {
     }
 
     private var header: some View {
-        HStack(spacing: BerryTheme.Space.sm) {
-            Text(model.key.rowText)
-                .font(.system(.body, design: .monospaced)).lineLimit(1).truncationMode(.middle)
-                .textSelection(.enabled).help(model.key.rowText)
-            if model.type != .none { KeyValueTypeBadge(type: model.type) }
-            Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
+            HStack(spacing: BerryTheme.Space.sm) {
+                Text(model.key.rowText)
+                    .font(.system(.body, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                    .textSelection(.enabled).help(model.key.rowText)
+                if model.type != .none { KeyValueTypeBadge(type: model.type) }
+                Spacer(minLength: 0)
+                Button { Task { await model.load() } } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.borderless)
+                    .help(L("Read the value again"))
+                    .accessibilityLabel(L("Read the value again"))
+                    .disabled(model.isBusy || model.isDirty)
+            }
             if model.state == .shown { KeyValueExpiryButton(model: model, canWrite: canWrite) }
-            Button { Task { await model.load() } } label: { Image(systemName: "arrow.clockwise") }
-                .buttonStyle(.borderless)
-                .help(L("Read the value again"))
-                .accessibilityLabel(L("Read the value again"))
-                .disabled(model.isBusy || model.isDirty)
         }
         .padding(10)
     }
@@ -60,13 +62,15 @@ struct KeyValueDetailView: View {
             Divider()
         }
         if let typed = model.orphanedText {
-            HStack {
+            VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
                 Text(L("What you typed is not saved.")).font(.caption)
-                Button(L("Copy")) {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(typed, forType: .string)
+                HStack {
+                    Button(L("Copy")) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(typed, forType: .string)
+                    }
+                    Button(L("Discard")) { Task { await model.discardTyped() } }
                 }
-                Button(L("Discard")) { Task { await model.discardTyped() } }
             }
             .buttonStyle(.compact)
             .padding(10)

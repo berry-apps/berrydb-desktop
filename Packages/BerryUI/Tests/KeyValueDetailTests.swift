@@ -17,10 +17,18 @@ final class FakeKeyValueStore {
     var duringWrite: @MainActor () async -> Void = {}
     private(set) var writes: [KeyValueChangeSet] = []
     private(set) var reads = 0
+    /// Runs before a scan answers, and before a measurement does.
+    var duringScan: @MainActor () async -> Void = {}
+    var duringMemory: @MainActor () -> Void = {}
+    private(set) var scanned: [(pattern: String, cursor: String?)] = []
+    private(set) var measured: [Int] = []
 
     var access: KeyValueAccess {
         KeyValueAccess(
-            scan: { [self] _, cursor in
+            scan: { [self] pattern, cursor in
+                scanned.append((pattern, cursor))
+                let scans = scans
+                await duringScan()
                 let index = cursor.flatMap(Int.init) ?? 0
                 return scans.indices.contains(index) ? scans[index] : KeyValueScanPage(entries: [], nextCursor: nil)
             },
@@ -31,6 +39,12 @@ final class FakeKeyValueStore {
                 return parts.indices.contains(index) ? parts[index] : KeyValuePage(value: .none)
             },
             ttl: { [self] _ in timeLeft },
+            memory: { [self] keys in
+                duringMemory()
+                if let refusal { throw refusal }
+                measured.append(keys.count)
+                return keys.map { _ in 10 }
+            },
             write: { [self] change in
                 await duringWrite()
                 if let refusal { throw refusal }
@@ -351,19 +365,19 @@ struct KeyValueDetailTests {
 
     @Test func anUnsavedTextOutlivesTheSelectionAndTheDatabase() async {
         store.pages = ["a": [string("1")], "b": [string("2")]]
-        let browser = KeyBrowserModel(capabilities: .init(write: true), database: 0, access: store.access)
-        browser.select("a")
+        let browser = KeyBrowserModel(capabilities: .init(write: true), database: 0, settings: .init(profileID: nil, defaults: .standard), access: store.access)
+        browser.select(.key("a"))
         await browser.selected?.load()
         browser.selected?.text = "typed"
-        browser.select("b")
+        browser.select(.key("b"))
         #expect(browser.unsavedKeys == ["a"])
         await browser.switchDatabase(to: 1)
         #expect(browser.selected == nil)
-        browser.select("a")
+        browser.select(.key("a"))
         await browser.selected?.load()
         #expect(browser.selected?.text == "1", "a key of another database")
         await browser.switchDatabase(to: 0)
-        browser.select("a")
+        browser.select(.key("a"))
         #expect(browser.selected?.text == "typed")
         await browser.delete("a")
         #expect(browser.unsavedKeys.isEmpty)
@@ -375,7 +389,7 @@ struct KeyValueDetailTests {
         await vm.connectKeyValue(profile: ConnectionProfile(driverID: StubKeys.id.rawValue, name: "cache"))
         defer { vm.disconnect() }
         let browser = try #require(vm.keyBrowser)
-        browser.select("session:1")
+        browser.select(.key("session:1"))
         await browser.selected?.load()
         #expect(vm.unsavedWork(before: .disconnecting).items.isEmpty)
         browser.selected?.text = "typed"

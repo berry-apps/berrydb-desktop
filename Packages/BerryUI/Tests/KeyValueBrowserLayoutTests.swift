@@ -10,7 +10,8 @@ import Testing
 struct KeyValueBrowserLayoutTests {
     @Test func wrappingTheToolbarPreservesThePatternFieldAndFocus() throws {
         let view = KeyValueBrowserView(model: KeyBrowserModel(
-            capabilities: .init(numberedDatabases: true), database: 0, access: FakeKeyValueStore().access
+            capabilities: .init(numberedDatabases: true), database: 0,
+            settings: KeyBrowserSettings(profileID: nil, defaults: .standard), access: FakeKeyValueStore().access
         ))
         let host = NSHostingView(rootView: view)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),

@@ -128,6 +128,7 @@ actor GateTestKeyValueConnection: KeyValueConnection {
     }
 
     func ttl(_ key: KeyValueBytes) async throws -> TimeInterval? { nil }
+    func memoryUsage(of keys: [KeyValueBytes]) async throws -> [Int?] { keys.map { _ in nil } }
 
     func write(_ change: KeyValueChangeSet) async throws {
         if let failure { throw failure }
