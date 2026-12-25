@@ -258,7 +258,7 @@ struct ReadOnlyModeTests {
     @Test func aStricterLevelCountsForAStatementThatWaits() async throws {
         let connection = RecordedConnection(matching: .contains)
         let session = session(connection, protection: ConnectionProtection(confirmation: .never))
-        let before = try await session.gate.enter(.statement, alone: false)
+        let before = try await session.gate.enter(.edits, alone: true)
         let waiting = Task {
             for try await _ in QueryService.execute("DELETE FROM t WHERE id = 1", on: session) {}
         }
