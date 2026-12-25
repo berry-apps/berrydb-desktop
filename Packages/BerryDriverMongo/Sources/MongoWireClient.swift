@@ -82,7 +82,8 @@ actor MongoWireClient {
         self.throughSSHTunnel = config.throughSSHTunnel
         self.tlsConfig = config
         self.transportFactory = transportFactory
-        let authDatabase = [config.mongoAuthDatabase, config.database].compactMap(\.self).first { !$0.isEmpty } ?? "admin"
+        let named: [String?] = [config.mongoAuthDatabase, config.database]
+        let authDatabase = named.compactMap { $0 }.first { !$0.isEmpty } ?? "admin"
         self.authDatabase = authDatabase
         self.credentials = try Self.credentials(config: config, authDatabase: authDatabase)
         self.password = config.password ?? ""

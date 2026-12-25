@@ -38,8 +38,10 @@ public actor MongoConnection: DataSourceConnection {
         self.client = try MongoWireClient(config: config, transport: transport)
         let database = (config.database?.isEmpty == false) ? config.database! : "test"
         self.database = database
-        self.accountScope = config.mongoAuthDatabase.flatMap { accounts in
-            accounts.isEmpty || accounts == database ? nil : DataSourceAccountScope(accounts: accounts, roles: database)
+        if let accounts = config.mongoAuthDatabase, !accounts.isEmpty, accounts != database {
+            self.accountScope = DataSourceAccountScope(accounts: accounts, roles: database)
+        } else {
+            self.accountScope = nil
         }
     }
 
