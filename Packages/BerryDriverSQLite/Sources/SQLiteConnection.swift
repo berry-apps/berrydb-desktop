@@ -1,13 +1,55 @@
 import BerryDriverKit
 import Foundation
 import SQLite3
+import Synchronization
 
-/// The db pointer is wrapped separately so `cancelCurrentQuery()` (nonisolated)
-/// can call `sqlite3_interrupt` while the actor is busy stepping a query —
-/// sqlite3_interrupt is thread-safe by SQLite's design.
+/// What a statement is ended through, from any thread, while the actor is
+/// busy stepping it.
 final class SQLiteHandle: @unchecked Sendable {
     let db: OpaquePointer
+    /// The statement that is stepped, while no other one is half read.
+    private let alone = Mutex<StatementTurn?>(nil)
+
     init(db: OpaquePointer) { self.db = db }
+
+    /// Lets a cancel of `statement` end it until `release()`. False when it
+    /// was cancelled before its first step, and is not to be stepped.
+    /// `sqlite3_interrupt` also ends statements that are half read, and those
+    /// that start before these are over
+    /// (https://www.sqlite.org/c3ref/interrupt.html), so it is for one that is
+    /// alone. The progress handler ends any, but SQLite does not ask it
+    /// within one long step, such as the count of a table's rows (verified
+    /// against the system SQLite 3.54.0). A cancel between the check here
+    /// and the first step is lost to the interrupt, which SQLite clears when
+    /// nothing runs, and is left to the handler.
+    ///
+    /// A statement that was cancelled between two of its steps is ended the
+    /// same way and stepped once more. Left as it is, a write would stay:
+    /// one with RETURNING has changed every row by its first step
+    /// (https://www.sqlite.org/lang_returning.html), and SQLite undoes it
+    /// only when it ends the statement itself.
+    func hold(_ statement: StatementTurn, stepping stmt: OpaquePointer) -> Bool {
+        var other = sqlite3_next_stmt(db, nil)
+        while let next = other, next == stmt || sqlite3_stmt_busy(next) == 0 { other = sqlite3_next_stmt(db, next) }
+        if other == nil { alone.withLock { $0 = statement } }
+        sqlite3_progress_handler(db, 1000, { context in
+            guard let context else { return 0 }
+            return Unmanaged<StatementTurn>.fromOpaque(context).takeUnretainedValue().isCancelled ? 1 : 0
+        }, Unmanaged.passUnretained(statement).toOpaque())
+        guard statement.isCancelled else { return true }
+        guard sqlite3_stmt_busy(stmt) != 0 else { return false }
+        if other == nil { sqlite3_interrupt(db) }
+        return true
+    }
+
+    func release() {
+        alone.withLock { $0 = nil }
+        sqlite3_progress_handler(db, 0, nil, nil)
+    }
+
+    func interrupt(_ statement: StatementTurn) {
+        alone.withLock { if $0 === statement { sqlite3_interrupt(db) } }
+    }
 }
 
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -60,20 +102,14 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
  // MARK: - Execute
 
     public nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                await self.run(sql: sql, continuation: continuation)
-            }
-            continuation.onTermination = { termination in
-                if case .cancelled = termination {
-                    task.cancel()
-                    self.cancelCurrentQuery()
-                }
-            }
+        StatementTurn.stream(stop: { self.handle.interrupt($0) }) { statement, continuation in
+            await self.run(sql: sql, statement: statement, continuation: continuation)
         }
     }
 
-    private func run(sql: String, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation) async {
+    private func run(
+        sql: String, statement: StatementTurn, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+    ) async {
         guard !isClosed else {
             continuation.finish(throwing: DriverError.notConnected)
             return
@@ -85,7 +121,12 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
         let text = (sql as NSString).utf8String
         var remaining = text
         // Run each statement in the SQL string in turn (split via the tail pointer).
+        defer { statement.end() }
         while let cursor = remaining, cursor.pointee != 0 {
+            guard statement.begin() else {
+                continuation.finish(throwing: DriverError.cancelled)
+                return
+            }
             var stmt: OpaquePointer?
             var tail: UnsafePointer<CChar>?
             let rc = sqlite3_prepare_v2(db, cursor, -1, &stmt, &tail)
@@ -97,7 +138,9 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
             }
             guard let stmt else { continue }   // whitespace/comment
             defer { sqlite3_finalize(stmt) }
-            guard await step(stmt, db: db, clock: clock, started: started, continuation: continuation) else { return }
+            guard await step(
+                stmt, of: statement, db: db, clock: clock, started: started, continuation: continuation
+            ) else { return }
         }
         continuation.finish()
     }
@@ -107,6 +150,7 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
     /// `continuation` with the statement's error.
     private func step(
         _ stmt: OpaquePointer,
+        of statement: StatementTurn,
         db: OpaquePointer,
         clock: ContinuousClock,
         started: ContinuousClock.Instant,
@@ -126,6 +170,11 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
 
         var batch: [[BerryValue]] = []
         batch.reserveCapacity(Self.batchSize)
+        defer { handle.release() }
+        guard handle.hold(statement, stepping: stmt) else {
+            continuation.finish(throwing: DriverError.cancelled)
+            return false
+        }
         stepLoop: while true {
             switch sqlite3_step(stmt) {
             case SQLITE_ROW:
@@ -133,8 +182,12 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
                 if batch.count >= Self.batchSize {
                     continuation.yield(.rows(batch))
                     batch.removeAll(keepingCapacity: true)
-                    // Yield the actor so cancel/close can slip in between batches.
-                    await Task.yield()
+                    // Yield the actor so close or another statement can slip
+                    // in between batches, but not behind an interrupt, which
+                    // would end that one too.
+                    handle.release()
+                    if !statement.isCancelled { await Task.yield() }
+                    _ = handle.hold(statement, stepping: stmt)
                 }
             case SQLITE_DONE:
                 break stepLoop
@@ -278,7 +331,7 @@ extension SQLiteConnection: ReadOnlyExecuting {
     }
 
     /// SQLite has no per-statement time limit; `timeout` is left to the
-    /// caller, whose cancel interrupts this connection's own handle.
+    /// caller, who cancels.
     public nonisolated func executeReadOnly(_ sql: String, timeout: Duration) -> AsyncThrowingStream<ResultEvent, Error> {
         executeReadOnly(sql, parameters: [], timeout: timeout)
     }
@@ -288,23 +341,20 @@ extension SQLiteConnection: ReadOnlyExecuting {
         parameters: [SQLParameter],
         timeout: Duration
     ) -> AsyncThrowingStream<ResultEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                await self.runReadOnly(sql: sql, parameters: parameters, continuation: continuation)
-            }
-            continuation.onTermination = { termination in
-                if case .cancelled = termination {
-                    task.cancel()
-                    self.cancelCurrentQuery()
-                }
-            }
+        StatementTurn.stream(stop: { self.handle.interrupt($0) }) { statement, continuation in
+            guard statement.begin() else { return continuation.finish(throwing: DriverError.cancelled) }
+            defer { statement.end() }
+            await self.runReadOnly(sql: sql, parameters: parameters, statement: statement, continuation: continuation)
         }
     }
 
     /// A text the allowlist refuses (`ReadOnlyAllowlist.sqlite`) never
     /// reaches the database: `PRAGMA query_only = OFF` would turn the mode
     /// off, and ATTACH runs while the mode is on.
-    private func runReadOnly(sql: String, parameters: [SQLParameter], continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation) async {
+    private func runReadOnly(
+        sql: String, parameters: [SQLParameter], statement: StatementTurn,
+        continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+    ) async {
         if let refusal = ReadOnlyAllowlist.sqlite.refusal(of: sql) {
             continuation.finish(throwing: refusal)
             return
@@ -372,7 +422,9 @@ extension SQLiteConnection: ReadOnlyExecuting {
                 return
             }
         }
-        guard await step(stmt, db: db, clock: clock, started: started, continuation: continuation) else { return }
+        guard await step(
+            stmt, of: statement, db: db, clock: clock, started: started, continuation: continuation
+        ) else { return }
         continuation.finish()
     }
 

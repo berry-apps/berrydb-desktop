@@ -127,6 +127,17 @@ struct PostgresServerErrorTests {
         #expect(await !box.ended(next))
     }
 
+    /// The other one is another stream's.
+    @Test func aStopNamesItsStatement() async throws {
+        let box = makeBox()
+        let other = await box.started("SELECT 1"), stopped = await box.started("SELECT 1")
+        #expect(box.startCancel(of: UUID()) == nil)
+        #expect(box.startCancel(of: stopped)?.statements == [stopped])
+        #expect(await !box.ended(other))
+        box.cancelFinished(for: [stopped])
+        #expect(await box.ended(stopped))
+    }
+
     /// Two runs of one text, the first of them stopped.
     @Test func theNextStatementWaitsForTheCancelOfTheLastOne() async throws {
         let box = makeBox(), order = Order()

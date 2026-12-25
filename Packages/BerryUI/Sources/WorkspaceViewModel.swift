@@ -4398,29 +4398,6 @@ public final class WorkspaceViewModel {
         )
     }
 
-    /// Gives up what waits for the connection, or else stops what runs on it:
-    /// that can be another tab's import, which a user looking at a grid that
-    /// waits for it does not mean.
-    public func cancelCurrentQuery() {
-        // A plan ends with its result, and what runs on the session's
-        // connection meanwhile is another tab's.
-        var isExplaining = false
-        if case .editor(let document) = activeTab { isExplaining = document.isExplaining }
-        if let session, !isExplaining {
-            if session.gate.waiting != nil {
-                session.gate.stopWaiting()
-            } else {
-                session.connection.cancelCurrentQuery()
-            }
-        }
-        if case .table(let state) = activeTab {
-            state.buffer.cancel()
-        }
-        if case .editor(let document) = activeTab {
-            document.cancel()
-        }
-    }
-
     // MARK: - NoSQL/vector: connect
 
     /// Connect to a Mongo/Qdrant profile — the `DataSourceDriver` sibling of

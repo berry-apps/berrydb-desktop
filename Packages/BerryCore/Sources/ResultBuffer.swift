@@ -1,6 +1,7 @@
 import BerryDriverKit
 import Foundation
 import Observation
+import Synchronization
 
 /// Result buffer for the grid — receives batches from the stream, the UI reads
 /// by row. M0: kept in RAM (by default the grid loads
@@ -22,6 +23,10 @@ public final class ResultBuffer {
     /// What is known of the stopped statement while `state` is `.cancelled`.
     public private(set) var cancellation = ExecutedStatement.Status.cancelled
     @ObservationIgnored private var run: StatementRun?
+    public var hasUndoneTransaction: Bool { run?.hasUndoneTransaction.load(ordering: .relaxed) == true }
+    /// True once `stop` waits for the server. A statement that is `.complete`
+    /// all the same had ended before the stop reached it.
+    public private(set) var isStopping = false
     /// The parts of the error while `state` is `.failed`.
     public package(set) var failure: QueryFailure?
 
@@ -73,13 +78,11 @@ public final class ResultBuffer {
     /// Consume the result stream. The driver already groups batches of 500–1000
  /// rows; one MainActor hop per batch — keeps 60fps.
     /// Keeps the first `rowLimit` rows, for a query that the server was not
-    /// told to limit. Once no more rows are kept, `enough` is made, so that
-    /// the server need not send them (`QueryService.execute`), which also
-    /// takes the same `run`. Without one, a stopped statement counts as a
-    /// read.
+    /// told to limit. `run` is the one `QueryService.execute` has, which hears
+    /// of it once no more rows are kept, so that the server need not send
+    /// them. Without one, a stopped statement counts as a read.
     public func consume(
-        _ stream: AsyncThrowingStream<ResultEvent, Error>, rowLimit: Int? = nil, until enough: StopRequest? = nil,
-        run: StatementRun? = nil
+        _ stream: AsyncThrowingStream<ResultEvent, Error>, rowLimit: Int? = nil, run: StatementRun? = nil
     ) {
         task?.cancel()
         self.run = run
@@ -92,6 +95,7 @@ public final class ResultBuffer {
         isAppending = false
         appendError = nil
         failure = nil
+        isStopping = false
         state = .running
 
         task = Task { [weak self, byteLimit] in
@@ -120,7 +124,7 @@ public final class ResultBuffer {
                     case .rows(let batch):
                         self.rows.append(contentsOf: intake.take(batch))
                         self.isCutShort = intake.isFull
-                        if intake.isFull { enough?.make() }
+                        if intake.isFull { run?.fill() }
                     case .complete(let stats):
                         self.stats = intake.isFull ? stats.withoutResume() : stats
                     }
@@ -197,9 +201,9 @@ public final class ResultBuffer {
     /// fails or is cancelled, the rows stay as they are, and so do edits
     /// staged on them. `onReplaced` runs in the same step as the
     /// replacement, so nothing is drawn with the new rows and state that
-    /// still counts the old ones. `enough` is as for `consume`.
+    /// still counts the old ones. `run` is as for `consume`.
     public func refresh(
-        _ stream: AsyncThrowingStream<ResultEvent, Error>, until enough: StopRequest? = nil,
+        _ stream: AsyncThrowingStream<ResultEvent, Error>, run: StatementRun? = nil,
         onReplaced: @escaping @MainActor () -> Void
     ) {
         guard state != .running, !isAppending else { return }
@@ -223,7 +227,7 @@ public final class ResultBuffer {
                         newColumns = metas
                     case .rows(let batch):
                         newRows.append(contentsOf: intake.take(batch))
-                        if intake.isFull { enough?.make() }
+                        if intake.isFull { run?.fill() }
                     case .complete(let stats): newStats = intake.isFull ? stats.withoutResume() : stats
                     }
                 }
@@ -234,6 +238,7 @@ public final class ResultBuffer {
                 self.savedKeys = []
                 self.stats = newStats
                 self.failure = nil
+                self.isStopping = false
                 self.state = .complete
                 self.isAppending = false
                 onReplaced()
@@ -307,19 +312,39 @@ public final class ResultBuffer {
         )
     }
 
-    /// Stops the read in progress. Rows received by `consume` stay; an
+    /// Stops the statement and waits for the server to say how it ended, at
+    /// most `limit`. Leaves at once where the answer changes nothing: for a
+    /// read, for a statement that was not sent, and when called again.
+    public func stop(within limit: Duration = .seconds(3)) {
+        guard state == .running, stats == nil, !isStopping, let run, run.stop() else { return cancel() }
+        isStopping = true
+        Task { [weak self] in
+            try? await Task.sleep(for: limit)
+            if let self, self.run === run, self.state == .running { self.cancel() }
+        }
+    }
+
+    /// Stops the read in progress and leaves. Rows received by `consume` stay; an
     /// `append` or a `refresh` leaves the result as it was before it.
     public func cancel() {
         // The statistics are the last thing a statement sends. Once they are
         // here it has ended, even if its stream has not.
-        if state == .running, stats != nil { state = .complete }
-        if state == .running { markCancelled() }
+        if state == .running, stats != nil {
+            run?.succeed()
+            state = .complete
+        }
+        if state == .running {
+            run?.leave()
+            // Carried out before that, with its last rows still to be read.
+            if run?.cancellation() == .success { return }
+            markCancelled()
+        }
         task?.cancel()
         isAppending = false
     }
 
     private func markCancelled() {
-        cancellation = run?.stop() ?? .cancelled
+        cancellation = run?.cancellation() ?? .cancelled
         state = .cancelled
     }
 
@@ -335,7 +360,7 @@ public final class ResultBuffer {
 /// of any size can be opened. The stream is read on to its end without
 /// keeping the rest: a reader that leaves cancels the statement on the
 /// server, which on PostgreSQL aborts the user's open transaction. A server
-/// that can end the query without that is told to (`EarlyEnding`).
+/// that can end the query without that is told to (`StatementRun.fill`).
 private struct RowIntake {
     let byteLimit: Int
     let rowLimit: Int?

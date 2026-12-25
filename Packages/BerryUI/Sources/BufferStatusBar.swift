@@ -43,8 +43,9 @@ struct BufferStatusBar: View {
                 switch buffer.state {
                 case .running:
                     ProgressView().controlSize(.small)
-                    Text(L("Loading…"))
+                    Text(stopText(of: buffer) ?? L("Loading…"))
                 case .complete:
+                    if let note = stopText(of: buffer) { Label(note, systemImage: "info.circle").lineLimit(1).help(note) }
                     Text(L("\(buffer.rowCount) rows"))
                     if buffer.isCutShort {
                         Label(L("More rows left out"), systemImage: "exclamationmark.triangle")
@@ -66,7 +67,7 @@ struct BufferStatusBar: View {
                     }
                     loadMoreControl
                 case .cancelled:
-                    Text(cancelledText(of: buffer)).lineLimit(1).help(cancelledText(of: buffer))
+                    Text(stopText(of: buffer) ?? "").lineLimit(1).help(stopText(of: buffer) ?? "")
                 case .failed(let message):
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.red)
@@ -251,10 +252,22 @@ struct ProductionBadge: View {
     }
 }
 
-/// What the tab says of a stopped statement.
+/// What the tab says of a statement the user stopped, nil for any other.
 @MainActor
-func cancelledText(of buffer: ResultBuffer) -> String {
-    stopNote(buffer.cancellation) ?? L("Cancelled — kept \(buffer.rowCount) received rows")
+func stopText(of buffer: ResultBuffer) -> String? {
+    let showsRows = buffer.rowCount > 0 && buffer.cancellation != .notCarriedOut
+    switch buffer.state {
+    case .running where buffer.isStopping: return L("Stopping… Press Stop again to leave without waiting for the server.")
+    case .complete where buffer.isStopping: return L("The statement was carried out before it could be stopped.")
+    case .cancelled:
+        let parts: [String?] = [
+            stopNote(buffer.cancellation) ?? L("Stopped."),
+            showsRows ? L("Kept \(buffer.rowCount) received rows.") : nil,
+            buffer.hasUndoneTransaction ? L("The transaction that was open has ended, so its changes in tables that support transactions were undone.") : nil,
+        ]
+        return parts.compactMap(\.self).joined(separator: " ")
+    default: return nil
+    }
 }
 
 /// What a stop can have left behind, for the tab and the history. Nil where
@@ -262,8 +275,8 @@ func cancelledText(of buffer: ResultBuffer) -> String {
 func stopNote(_ status: ExecutedStatement.Status, bundle: Bundle = berryModuleBundle) -> String? {
     switch status {
     case .success, .failed, .cancelled: nil
-    case .notSent: String(localized: "Cancelled. The statement was not carried out.", bundle: bundle)
+    case .notCarriedOut: String(localized: "Stopped. The statement was not carried out.", bundle: bundle)
     case .unconfirmed:
-        String(localized: "The statement may have been carried out. Check the data before running it again.", bundle: bundle)
+        String(localized: "Stopped. Check the data before running it again: the statement may have been carried out.", bundle: bundle)
     }
 }

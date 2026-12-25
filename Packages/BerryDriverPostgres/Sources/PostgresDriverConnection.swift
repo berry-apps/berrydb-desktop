@@ -53,12 +53,12 @@ final class PostgresCancelBox: @unchecked Sendable {
         set { lock.withLock { _transactionPID = newValue } }
     }
 
-    /// Records `sql` as running until `ended(_:)` is called with the result.
+    /// Records `sql` as running until `ended(_:)` is called with its `id`.
     /// Waits for a statement that is being cancelled to end: the server knows
     /// a statement only by its text, so the cancel would also end one with
     /// the same text that starts before it arrives.
-    func started(_ sql: String) async -> UUID {
-        let id = UUID()
+    @discardableResult
+    func started(_ sql: String, as id: UUID = UUID()) async -> UUID {
         while !update({
             guard mayStart else { return false }
             running[id] = sql
@@ -80,12 +80,13 @@ final class PostgresCancelBox: @unchecked Sendable {
     }
 
     /// The backend to send a cancel to and the statements it is for, which
-    /// count as asked to stop from here on; nil when nothing runs, no backend
-    /// is known or a cancel is already being sent for all of them. The caller
-    /// calls `cancelFinished(for:)` once it stops sending.
-    func startCancel() -> (pid: Int32, statements: Set<UUID>)? {
+    /// count as asked to stop from here on: all that run, or only the one
+    /// with `id`. Nil when none of them runs, no backend is known or a cancel
+    /// is already being sent for them. The caller calls `cancelFinished(for:)`
+    /// once it stops sending.
+    func startCancel(of id: UUID? = nil) -> (pid: Int32, statements: Set<UUID>)? {
         update {
-            let statements = Set(running.keys)
+            let statements = Set(running.keys.filter { id == nil || $0 == id })
             guard !statements.isSubset(of: cancelling), let pid = _transactionPID ?? _backendPID else { return nil }
             cancelAsked.formUnion(statements)
             cancelling.formUnion(statements)
@@ -172,8 +173,8 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     private var statementTimeout: Duration?
     /// The catalog read scope whose transaction is open.
     private var openScope: CatalogReadScope?
-    /// On a bounded connection a scope, or a statement made outside every
-    /// scope, holds the connection's turn until it ends: a statement sent
+    /// A scope, or a statement made outside every scope, holds the
+    /// connection's turn until it ends: a statement sent
     /// while another scope's transaction is open would run inside it, and a
     /// scope opened inside another would be ended by its COMMIT.
     private let turn = ConnectionTurn()
@@ -339,16 +340,8 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
  // MARK: - Execute
 
     public nonisolated func execute(_ sql: String) -> AsyncThrowingStream<ResultEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                await self.run(sql: sql, continuation: continuation)
-            }
-            continuation.onTermination = { termination in
-                if case .cancelled = termination {
-                    task.cancel()
-                    self.cancelCurrentQuery()
-                }
-            }
+        StatementTurn.stream(stop: { self.cancel($0.id) }) { statement, continuation in
+            await self.run(sql: sql, statement: statement, continuation: continuation)
         }
     }
 
@@ -357,19 +350,13 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     public nonisolated func executeCountingRows(
         _ sql: String, in database: String?
     ) -> AsyncThrowingStream<ResultEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task { await self.runCounting(sql, continuation: continuation) }
-            continuation.onTermination = { termination in
-                if case .cancelled = termination {
-                    task.cancel()
-                    self.cancelCurrentQuery()
-                }
-            }
+        StatementTurn.stream(stop: { self.cancel($0.id) }) { statement, continuation in
+            await self.runCounting(sql, statement: statement, continuation: continuation)
         }
     }
 
     private func runCounting(
-        _ sql: String, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+        _ sql: String, statement: StatementTurn, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async {
         guard !isClosed else {
             continuation.finish(throwing: DriverError.notConnected)
@@ -378,7 +365,9 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let clock = ContinuousClock()
         let started = clock.now
         do {
-            let affected = try await inTurn { try await recorded(sql) { try await rowsAffected(by: sql) } }
+            let affected = try await inTurn {
+                try await recorded(sql, of: statement) { try await rowsAffected(by: sql) }
+            }
             continuation.yield(.complete(QueryStats(rowsAffected: affected, duration: clock.now - started)))
             continuation.finish()
         } catch {
@@ -386,7 +375,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         }
     }
 
-    private func run(sql: String, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation) async {
+    private func run(sql: String, statement: StatementTurn, continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation) async {
         guard !isClosed else {
             continuation.finish(throwing: DriverError.notConnected)
             return
@@ -395,7 +384,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let started = clock.now
         do {
             try await inTurn {
-                try await recorded(sql) {
+                try await recorded(sql, of: statement) {
                     if TransactionDialect.postgres.mayRollBackInsteadOfCommitting(sql) {
                         try await commit(sql)
                     } else {
@@ -416,14 +405,18 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     /// so that a cancel finds it. The server ends a statement with the same
     /// SQLSTATE for a cancel, for its own `statement_timeout` and for a
     /// cancel by somebody else; only here is it known which one it was.
+    /// `statement` is the user's, which one stream can stop.
     /// `limit` is the time the app itself gave the statement. A catalog read
     /// scope has one as well.
     private func recorded<T: Sendable>(
-        _ sql: String, limit: Duration? = nil, _ body: () async throws -> T
+        _ sql: String, of statement: StatementTurn = StatementTurn(), limit: Duration? = nil,
+        _ body: () async throws -> T
     ) async throws -> T {
-        let running = await cancelBox.started(sql)
+        guard statement.begin() else { throw DriverError.cancelled }
+        defer { statement.end() }
+        let running = await cancelBox.started(sql, as: statement.id)
         // Stop, pressed while this waited to start, found nothing to end.
-        guard !Task.isCancelled else {
+        guard !Task.isCancelled, !statement.isCancelled else {
             await cancelBox.ended(running)
             throw DriverError.cancelled
         }
@@ -806,8 +799,11 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     /// Cancels through a second connection, and only a backend that is
     /// running one of this connection's statements
     /// (`cancelStatement(pid:statements:)`).
-    public nonisolated func cancelCurrentQuery() {
-        guard let target = cancelBox.startCancel() else { return }
+    public nonisolated func cancelCurrentQuery() { cancel(nil) }
+
+    /// Cancels the statement with `id`, or whatever runs.
+    private nonisolated func cancel(_ id: UUID?) {
+        guard let target = cancelBox.startCancel(of: id) else { return }
         let cancelBox = cancelBox
         Task {
             guard let companion = try? await Self.makeRawConnection(cancelBox.config) else {
@@ -1001,10 +997,10 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         try? await command(commit ? "COMMIT" : "ROLLBACK")
     }
 
-    /// `body` at once on an unbounded connection or for a read of the open
-    /// scope, and otherwise once the connection's turn is free.
+    /// `body` at once for a read of the open scope, and otherwise once the
+    /// connection's turn is free. PostgresNIO would queue a statement as well,
+    /// but one that waits there cannot be taken back.
     private func inTurn<T: Sendable>(_ body: () async throws -> T) async throws -> T {
-        guard statementTimeout != nil else { return try await body() }
         if let openScope, CatalogReadScope.current == openScope { return try await body() }
         await turn.take()
         defer { turn.give() }
@@ -1099,16 +1095,8 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
     public nonisolated func executeReadOnly(
         _ sql: String, parameters: [SQLParameter], timeout: Duration
     ) -> AsyncThrowingStream<ResultEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let readOnlyTurn = ReadOnlyTurn()
-            let task = Task {
-                await self.runReadOnly(sql, parameters: parameters, timeout: timeout, readOnlyTurn: readOnlyTurn, continuation: continuation)
-            }
-            continuation.onTermination = { termination in
-                guard case .cancelled = termination else { return }
-                task.cancel()
-                if readOnlyTurn.cancel() { self.cancelCurrentQuery() }
-            }
+        StatementTurn.stream(stop: { self.cancel($0.id) }) {
+            await self.runReadOnly(sql, parameters: parameters, timeout: timeout, statement: $0, continuation: $1)
         }
     }
 
@@ -1151,7 +1139,7 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
     /// BEGIN or SET LOCAL, or a cancel during them, ends the call before the
     /// statement runs.
     private func runReadOnly(
-        _ sql: String, parameters: [SQLParameter], timeout: Duration, readOnlyTurn: ReadOnlyTurn,
+        _ sql: String, parameters: [SQLParameter], timeout: Duration, statement: StatementTurn,
         continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async {
         if let refusal = ReadOnlyAllowlist.postgres.refusal(of: sql) {
@@ -1166,11 +1154,11 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
         let started = clock.now
         await turn.take()
         defer { turn.give() }
-        guard readOnlyTurn.begin() else {
+        guard statement.begin() else {
             continuation.finish(throwing: DriverError.cancelled)
             return
         }
-        defer { readOnlyTurn.end() }
+        defer { statement.end() }
         defer { cancelBox.transactionPID = nil }
         do {
             let preamble = Self.readOnlyPreamble(timeout: timeout)
@@ -1185,14 +1173,14 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
         // A cancel sent while the preamble ran can land between two of its
         // commands, on a backend with nothing running, and is lost there;
         // the statement then ran to its end (verified against PostgreSQL
-        // 16.15). The stream's cancellation is all that is left of it.
-        guard !Task.isCancelled else {
+        // 16.15). The statement's turn still knows of it.
+        guard !statement.isCancelled else {
             await finishTransaction(commit: false)
             continuation.finish(throwing: DriverError.cancelled)
             return
         }
         do {
-            try await recorded(sql, limit: timeout) {
+            try await recorded(sql, of: statement, limit: timeout) {
                 try await streamRows(sql, parameters: parameters, into: continuation)
             }
             await finishTransaction(commit: true)

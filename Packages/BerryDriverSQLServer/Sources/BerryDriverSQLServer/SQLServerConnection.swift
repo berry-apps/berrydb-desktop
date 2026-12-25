@@ -52,7 +52,7 @@ final class SQLServerHandle: @unchecked Sendable {
     func end() { lock.withLock { running = nil } }
 
     /// Asks the statement that runs now to end, from any thread.
-    func askToStop() { lock.withLock { running }?.asked.make() }
+    func askToStop() { lock.withLock { running }?.turn.cancel() }
 
     private var isInterruptDue: Bool { !hasInterrupted && lock.withLock { running }?.isDue == true }
 
@@ -68,12 +68,12 @@ final class SQLServerHandle: @unchecked Sendable {
 
 /// Why one statement is to end before the server is done with it.
 struct SQLServerStop: Sendable {
-    /// By the user, or because its reader has gone.
-    let asked = StopRequest()
-    /// Its reader keeps no more rows.
-    var enough: StopRequest?
+    /// Cancelled by the user, or because its reader has gone, or full.
+    let turn: StatementTurn
+    /// Whether it may end because its reader keeps no more rows.
+    let endsWhenFull: Bool
 
-    var isDue: Bool { asked.isMade || enough?.isMade == true }
+    var isDue: Bool { turn.isCancelled || endsWhenFull && turn.isFull }
 }
 
 /// What the server said of a connection, readable from outside the actor
@@ -96,7 +96,7 @@ private final class SQLServerSessionBox: @unchecked Sendable {
 }
 
 public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdentifying, DatabaseSwitching,
-    AffectedRowCounting, PlanCapturing, CurrentDatabaseAnnouncing, EarlyEnding {
+    AffectedRowCounting, PlanCapturing, CurrentDatabaseAnnouncing {
     public nonisolated let id = UUID()
     nonisolated let handle: SQLServerHandle
     private nonisolated let sessionBox = SQLServerSessionBox()
@@ -267,25 +267,12 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
 
     private static let countColumn = "berrydb_affected_rows"
 
-    public nonisolated func execute(
-        _ sql: String, in database: String?, until enough: StopRequest
-    ) -> AsyncThrowingStream<ResultEvent, Error> {
-        stream(sql, in: database, until: enough)
-    }
-
     private nonisolated func stream(
-        _ sql: String, in database: String?, readsCount: Bool = false, until enough: StopRequest? = nil
+        _ sql: String, in database: String?, readsCount: Bool = false
     ) -> AsyncThrowingStream<ResultEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let stop = SQLServerStop(enough: enough)
-            // By then another statement may be the one that runs, so this
-            // asks its own to stop and not the connection.
-            continuation.onTermination = { termination in
-                if case .cancelled = termination { stop.asked.make() }
-            }
-            Task {
-                await self.run(sql: sql, in: database, readsCount: readsCount, stop: stop, continuation: continuation)
-            }
+        // The thread that runs the statement asks its turn.
+        StatementTurn.stream(stop: { _ in }) {
+            await self.run(sql: sql, in: database, readsCount: readsCount, statement: $0, continuation: $1)
         }
     }
 
@@ -293,7 +280,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     /// on error and when the stream's consumer has gone away, so the next
     /// command never starts behind leftovers of this one.
     private func run(
-        sql: String, in database: String?, readsCount: Bool, stop: SQLServerStop,
+        sql: String, in database: String?, readsCount: Bool, statement: StatementTurn,
         continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async {
         await turn.take()
@@ -305,7 +292,6 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         let clock = ContinuousClock()
         let started = clock.now
         let dbproc = handle.dbproc
-        var stop = stop
         do {
             try restoreTextSize(dbproc)
             try Self.requireDatabase(database, dbproc)
@@ -313,11 +299,12 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
             continuation.finish(throwing: reported(error))
             return
         }
-        if mayAbortTransaction { stop.enough = nil }
+        let stop = SQLServerStop(turn: statement, endsWhenFull: !mayAbortTransaction)
         handle.begin(stop)
         defer { handle.end() }
+        defer { statement.end() }
         // Asked while it waited for its turn.
-        guard !stop.asked.isMade else {
+        guard statement.begin() else {
             continuation.finish(throwing: DriverError.cancelled)
             return
         }
@@ -441,7 +428,8 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         do {
             if isStopped {
                 handle.end()
-                totalAffected = try Self.end(dbproc, for: stop, of: sql, readsCount: readsCount)
+                try Self.end(dbproc, for: stop)
+                totalAffected = nil
             }
             if let error = Self.lateFailure(dbproc) { throw error }
         } catch {
@@ -733,33 +721,20 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
 
     /// Ends the command on the server, unless the interrupt handler has done
     /// that. `dbcancel` returns once the server has answered, and does nothing
-    /// when the command was over. Throws when it was asked to stop, and only
-    /// returns when its reader has enough or when the server carried the
-    /// write out all the same, with its count where that is known. An error
-    /// the server sent before is thrown in any case, since it can have undone
-    /// the transaction.
+    /// when the command was over. Returns when its reader has enough, and
+    /// throws when it was asked to stop. An error the server sent before is
+    /// thrown in any case, since it can have undone the transaction.
     ///
-    /// The end of a write and the attention can cross on the network. The
-    /// server confirms both, and DB-Library hands on neither, so the server is
-    /// asked: a statement that was ended leaves a count of 0, also behind
-    /// others in its batch that changed rows (observed on SQL Server 2022).
-    /// A finished one that changed no row looks the same, and counts as
-    /// stopped. A query has a count too, but its rows are gone. So are those
-    /// of a write that returns rows, which is over all the same.
-    private static func end(
-        _ dbproc: OpaquePointer, for stop: SQLServerStop, of sql: String, readsCount: Bool
-    ) throws -> Int64? {
+    /// A write can be finished by then, or never have begun. The server says
+    /// which, but DB-Library does not hand that on, and `ROWCOUNT_BIG()` does
+    /// not tell: it is 0 behind some writes that were carried out, and the
+    /// count of the statement before when the server had not begun this one
+    /// (observed on SQL Server 2022).
+    private static func end(_ dbproc: OpaquePointer, for stop: SQLServerStop) throws {
         dbcancel(dbproc)
         guard !isLost(dbproc) else { throw unreadResults(dbproc) }
         if let refusal = SQLServerErrorBox.shared.takeServerError(dbproc: dbproc) { throw refusal.error }
-        guard stop.asked.isMade else { return nil }
-        let returnsRows = dbnumcols(dbproc) > 0
-        guard !returnsRows || readsCount || sql.contains(#/(?i)\b(?:insert|update|delete|merge|exec|execute)\b/#),
-              let count = try queryAll(dbproc, "SELECT ROWCOUNT_BIG()").first?.first,
-              case .int(let changed) = count, changed > 0
-        else { throw DriverError.cancelled }
-        // Behind a query, such as the one for the count, it is that of its rows.
-        return returnsRows ? nil : changed
+        if stop.turn.isCancelled { throw DriverError.cancelled }
     }
 
     /// Reads past the rest of the current result set and of the batch, for a
