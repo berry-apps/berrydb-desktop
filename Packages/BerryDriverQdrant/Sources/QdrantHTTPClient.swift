@@ -284,6 +284,11 @@ struct QdrantHTTPClient: Sendable {
         return (try? await send(req, .reads)) != nil
     }
 
+    /// The root answers with the title and the version of the server.
+    func serverVersion() async throws -> String? {
+        try await send(request(method: "GET", path: ""), .reads)["version"] as? String
+    }
+
     // MARK: Page token encoding
 
     /// `next_page_offset` is a number or a string ID depending on the

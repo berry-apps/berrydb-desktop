@@ -20,13 +20,17 @@ final class BackupProgress {
     }
 }
 
-/// One backup on disk — a `.sql` dump (SQL connections) or a bundle directory
-/// with a `manifest.json` (Mongo/Qdrant). Listed by the Backup manager tab.
+/// One backup on disk — a `.sql` or `.sql.gz` dump (SQL connections) or a
+/// bundle directory with a `manifest.json` (Mongo/Qdrant/Elasticsearch).
+/// Listed by the Backup manager tab.
 public struct BackupFile: Identifiable, Hashable, Sendable {
     public let url: URL
     public let modified: Date
     /// A bundle directory (Mongo/Qdrant) rather than a single `.sql` file.
     public let isBundle: Bool
+    /// In bytes, with all files of a bundle.
+    var size: Int64 = 0
+    var details = BackupDetails()
     public var id: String { url.path }
     public var name: String { url.lastPathComponent }
 }
@@ -43,9 +47,21 @@ enum BackupsFolder {
 
     /// Where a backup called `name` goes. The name is free text, so a `/` or a
     /// `..` in it would otherwise point outside the backups folder.
-    static func url(for name: String, isBundle: Bool, in directory: URL) -> URL {
+    static func url(for name: String, isBundle: Bool, isCompressed: Bool = false, in directory: URL) -> URL {
         let file = safeFileComponent(name.trimmingCharacters(in: .whitespaces))
-        return directory.appendingPathComponent(isBundle ? file : "\(file).sql", isDirectory: isBundle)
+        let type = isBundle ? "" : isCompressed ? ".sql.gz" : ".sql"
+        return directory.appendingPathComponent(file + type, isDirectory: isBundle)
+    }
+
+    /// The database, or the connection where there is none, with the day and
+    /// the time: "shop 2026-12-26 18.05".
+    static func proposedName(_ database: String?, connection: String, at date: Date = Date(), timeZone: TimeZone = .current) -> String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = timeZone
+        // A Mac shows a `:` in a name as a `/`.
+        format.dateFormat = "yyyy-MM-dd HH.mm"
+        return "\(database ?? connection) \(format.string(from: date))"
     }
 
     /// `name`, or when a backup has it already, `name` with the first number
@@ -53,7 +69,8 @@ enum BackupsFolder {
     static func freeName(_ name: String, isBundle: Bool, in directory: URL) -> String {
         var free = name
         var number = 2
-        while isTaken(url(for: free, isBundle: isBundle, in: directory)) {
+        while isTaken(url(for: free, isBundle: isBundle, in: directory))
+            || isTaken(url(for: free, isBundle: isBundle, isCompressed: true, in: directory)) {
             free = "\(name) \(number)"
             number += 1
         }
@@ -65,20 +82,33 @@ enum BackupsFolder {
     }
 
     /// Backups in `directory`, newest first. A directory counts only when it
-    /// holds a `manifest.json` (our bundle marker); files only when `.sql`.
-    static func list(in directory: URL) -> [BackupFile] {
+    /// holds a `manifest.json` (our bundle marker); files only when `.sql` or
+    /// `.sql.gz`. A folder that a person chose can hold other scripts, so with
+    /// `onlyRecognized` a file has to say that it is a backup of this app.
+    static func list(in directory: URL, onlyRecognized: Bool = false) -> [BackupFile] {
         let fm = FileManager.default
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .isDirectoryKey]
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .isDirectoryKey, .fileSizeKey]
         let items = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
         return items.compactMap { url -> BackupFile? in
             let values = try? url.resourceValues(forKeys: Set(keys))
             let isDir = values?.isDirectory ?? false
+            var file = BackupFile(url: url, modified: values?.contentModificationDate ?? .distantPast, isBundle: isDir)
             if isDir {
                 guard fm.fileExists(atPath: url.appendingPathComponent("manifest.json").path) else { return nil }
+                let details = DataSourceBackupService.details(of: url)
+                if onlyRecognized, details == nil { return nil }
+                file.details = details ?? BackupDetails()
+                let parts = (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+                for part in parts { file.size += Int64((try? part.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
             } else {
-                guard url.pathExtension.lowercased() == "sql" else { return nil }
+                let name = url.lastPathComponent.lowercased()
+                guard name.hasSuffix(".sql") || name.hasSuffix(".sql.gz") else { return nil }
+                let info = BackupFileInfo(of: url)
+                if onlyRecognized, info?.header == nil { return nil }
+                file.details = info.map(BackupDetails.init) ?? BackupDetails()
+                file.size = Int64(values?.fileSize ?? 0)
             }
-            return BackupFile(url: url, modified: values?.contentModificationDate ?? .distantPast, isBundle: isDir)
+            return file
         }
         .sorted { $0.modified > $1.modified }
     }

@@ -16,6 +16,11 @@ enum DataSourceBackupService {
     /// collections under another key: that app then fails to read the
     /// manifest and restores nothing. Qdrant and Elasticsearch hold plain
     /// JSON, and their bundles stay in the format every version reads.
+    ///
+    /// Format 3 is for compressed files, of any kind, and again has a key of
+    /// its own. The other fields are extra, and earlier versions pass over
+    /// them. With `hasChecksums`, the file `checksumFile` lists the SHA-256 of
+    /// each file, as `shasum -a 256 -c` reads it.
     struct Manifest: Codable {
         var formatVersion: Int?     // absent in the first format
         var kind: String            // "document" | "vector" | "search"
@@ -23,14 +28,37 @@ enum DataSourceBackupService {
         var createdAt: String
         var collections: [Entry]?
         var extendedJSONCollections: [Entry]?
+        var compressedCollections: [Entry]?
+        var database: String?
+        /// The version of the server.
+        var server: String?
+        var hasChecksums: Bool?
+
+        var entries: [Entry]? {
+            switch formatVersion ?? 1 {
+            case compressedFormat: compressedCollections
+            case extendedJSONFormat: extendedJSONCollections
+            default: collections
+            }
+        }
+
+        var isExtendedJSON: Bool { formatVersion != nil && kind == DataSourceKind.document.rawValue }
+        var isCompressed: Bool { formatVersion == compressedFormat }
+
+        func file(of entry: Entry) -> String {
+            safeFileComponent(entry.file ?? entry.name) + (isCompressed ? ".ndjson.gz" : ".ndjson")
+        }
     }
 
     static let extendedJSONFormat = 2
+    static let compressedFormat = 3
+    static let checksumFile = "SHA256SUMS"
 
     enum BundleError: LocalizedError, Equatable {
         case newerFormat
         case noCollectionList
         case otherEngine(backup: String, connection: String)
+        case damaged
 
         var errorDescription: String? {
             switch self {
@@ -40,6 +68,8 @@ enum DataSourceBackupService {
                 return L("This backup cannot be restored: its manifest does not list the collections.")
             case .otherEngine(let backup, let connection):
                 return L("This backup was made from \(backup) and cannot be restored into \(connection).")
+            case .damaged:
+                return L("This backup is damaged: a file is missing or not as it was written. Nothing was restored.")
             }
         }
     }
@@ -53,6 +83,7 @@ enum DataSourceBackupService {
         /// The name of the collection's file, without its extension, where
         /// it is not `safeFileComponent(name)`.
         var file: String?
+        var documents: Int?
     }
 
     struct RestoreResult: Sendable, Equatable {
@@ -91,6 +122,7 @@ enum DataSourceBackupService {
         collections: [String]? = nil,
         to bundleURL: URL,
         createdAt: String,
+        isCompressed: Bool = false,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
     ) async throws -> Int {
         // Writing into an existing bundle of the same name would, when it
@@ -98,19 +130,27 @@ enum DataSourceBackupService {
         try await PartialFile.write(to: bundleURL) { folder in
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             return try await writeBundle(
-                session: session, collections: collections, in: folder, createdAt: createdAt, progress: progress
+                session: session, collections: collections, in: folder, createdAt: createdAt, isCompressed: isCompressed,
+                progress: progress
             )
         }
     }
 
     private static func writeBundle(
-        session: DataSourceSession, collections: [String]?, in bundleURL: URL, createdAt: String,
+        session: DataSourceSession, collections: [String]?, in bundleURL: URL, createdAt: String, isCompressed: Bool,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)?
     ) async throws -> Int {
         var refs = try await session.connection.listCollections()
         if let collections { let keep = Set(collections); refs = refs.filter { keep.contains($0.name) } }
         let total = refs.count
+        let isDocument = session.kind == .document
+        var manifest = Manifest(
+            formatVersion: isCompressed ? compressedFormat : isDocument ? extendedJSONFormat : nil,
+            kind: session.kind.rawValue, driver: session.driverDisplayName, createdAt: createdAt,
+            database: refs.first?.database, server: try? await session.connection.serverVersion(), hasChecksums: true
+        )
 
+        var checksums = ""
         var entries: [Entry] = []
         var usedFiles: Set<String> = []
         for ref in refs {
@@ -119,36 +159,89 @@ enum DataSourceBackupService {
             // the file; the manifest keeps the real name for restore's
             // database calls.
             let file = unusedFile(for: ref.name, among: &usedFiles)
-            let fileURL = bundleURL.appendingPathComponent("\(file).ndjson")
-            FileManager.default.createFile(atPath: fileURL.path, contents: nil)
-            let handle = try FileHandle(forWritingTo: fileURL)
-            defer { try? handle.close() }
+            var entry = Entry(name: ref.name, file: file == safeFileComponent(ref.name) ? nil : file)
+            let fileName = manifest.file(of: entry)
+            let writer = try CheckedFileWriter(bundleURL.appendingPathComponent(fileName), isCompressed: isCompressed)
 
             var vectorSize: Int?
+            var documents = 0
             try await forEachDocument(session: session, collection: ref.name) { doc in
                 if session.kind == .vector, vectorSize == nil { vectorSize = vectorLength(doc) }
-                try handle.write(contentsOf: Data(line(doc, kind: session.kind).utf8))
+                documents += 1
+                try writer.write(Data(line(doc, kind: session.kind).utf8))
             }
-            entries.append(Entry(
-                name: ref.name, vectorSize: vectorSize,
-                distance: session.kind == .vector ? try await distance(of: ref, on: session) : nil,
-                file: file == safeFileComponent(ref.name) ? nil : file
-            ))
+            // The stream of a cancelled task ends early without an error.
+            try Task.checkCancellation()
+            checksums += checksumLine(try writer.finish(), fileName)
+            entry.vectorSize = vectorSize
+            entry.distance = session.kind == .vector ? try await distance(of: ref, on: session) : nil
+            entry.documents = documents
+            entries.append(entry)
         }
 
-        let isExtendedJSON = session.kind == .document
-        let manifest = Manifest(
-            formatVersion: isExtendedJSON ? extendedJSONFormat : nil,
-            kind: session.kind.rawValue,
-            driver: session.driverDisplayName,
-            createdAt: createdAt,
-            collections: isExtendedJSON ? nil : entries,
-            extendedJSONCollections: isExtendedJSON ? entries : nil
-        )
+        if isCompressed {
+            manifest.compressedCollections = entries
+        } else if isDocument {
+            manifest.extendedJSONCollections = entries
+        } else {
+            manifest.collections = entries
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(manifest).write(to: bundleURL.appendingPathComponent("manifest.json"))
+        let manifestFile = bundleURL.appendingPathComponent("manifest.json")
+        try encoder.encode(manifest).write(to: manifestFile)
+        checksums += checksumLine(try CheckedFileWriter.checksum(of: manifestFile), "manifest.json")
+        try Data(checksums.utf8).write(to: bundleURL.appendingPathComponent(checksumFile))
         return entries.count
+    }
+
+    private static func checksumLine(_ checksum: String, _ file: String) -> String { "\(checksum)  \(file)\n" }
+
+    // MARK: - What a bundle says
+
+    private static func manifest(of bundleURL: URL) throws -> Manifest {
+        let data = try Data(contentsOf: bundleURL.appendingPathComponent("manifest.json"))
+        let version = try JSONDecoder().decode(FormatVersion.self, from: data).formatVersion ?? 1
+        guard version <= compressedFormat else { throw BundleError.newerFormat }
+        return try JSONDecoder().decode(Manifest.self, from: data)
+    }
+
+    /// Nil for a folder that is not a bundle this version reads.
+    static func details(of bundleURL: URL) -> BackupDetails? {
+        guard let manifest = try? Self.manifest(of: bundleURL), let entries = manifest.entries else { return nil }
+        var details = BackupDetails()
+        details.server = [manifest.driver, manifest.server].compactMap(\.self).joined(separator: " ")
+        details.database = manifest.database
+        details.hasData = true
+        details.objects = entries.count
+        let isThere = entries.allSatisfy {
+            FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent(manifest.file(of: $0)).path)
+        }
+        details.state = !isThere ? .cutOff : manifest.hasChecksums == true ? .complete : .unknown
+        return details
+    }
+
+    /// Reads every file of the bundle from start to end, a chunk at a time,
+    /// and compares it with its checksum. Ends with an error when its task is
+    /// cancelled. `progress` gets the part that was read, from 0 to 1.
+    static func check(_ bundleURL: URL, progress: @Sendable (Double) -> Void = { _ in }) async throws -> BackupCheck.Finding {
+        let manifest: Manifest
+        do { manifest = try self.manifest(of: bundleURL) } catch is DecodingError { return .damaged }
+        let files = (manifest.entries ?? []).map(manifest.file(of:)) + ["manifest.json"]
+        let sizes = files.map { try? bundleURL.appendingPathComponent($0).resourceValues(forKeys: [.fileSizeKey]).fileSize }
+        guard !sizes.contains(nil) else { return .damaged }
+        guard manifest.hasChecksums == true else { return .notRecorded }
+        let list = (try? String(contentsOf: bundleURL.appendingPathComponent(checksumFile), encoding: .utf8)) ?? ""
+        let total = max(1, sizes.reduce(0) { $0 + ($1 ?? 0) })
+        var done = 0
+        for file in files {
+            let found = try CheckedFileWriter.checksum(of: bundleURL.appendingPathComponent(file)) {
+                done += $0
+                progress(Double(done) / Double(total))
+            }
+            guard list.contains(checksumLine(found, file)) else { return .damaged }
+        }
+        return .whole
     }
 
     // MARK: - Restore
@@ -166,19 +259,14 @@ enum DataSourceBackupService {
         presenter: (any WritePrompter)? = QueryService.writePrompter,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
     ) async throws -> RestoreResult {
-        let manifestData = try Data(contentsOf: bundleURL.appendingPathComponent("manifest.json"))
-        let version = try JSONDecoder().decode(FormatVersion.self, from: manifestData).formatVersion ?? 1
-        guard version <= extendedJSONFormat else { throw BundleError.newerFormat }
-        let isExtendedJSON = version == extendedJSONFormat
-        let manifest = try JSONDecoder().decode(Manifest.self, from: manifestData)
-        guard let entries = isExtendedJSON ? manifest.extendedJSONCollections : manifest.collections else {
-            throw BundleError.noCollectionList
-        }
+        let manifest = try Self.manifest(of: bundleURL)
+        guard let entries = manifest.entries else { throw BundleError.noCollectionList }
         // A kind stands for one engine. Its documents mean something else in
         // another one: points without a vector, an `_id` that is not allowed.
         guard manifest.kind == session.kind.rawValue else {
             throw BundleError.otherEngine(backup: manifest.driver, connection: session.driverDisplayName)
         }
+        if manifest.hasChecksums == true, try await check(bundleURL) == .damaged { throw BundleError.damaged }
         let total = entries.count
 
         guard let authorization = await DataSourceWriteGate.authorizeBundle(
@@ -208,19 +296,21 @@ enum DataSourceBackupService {
 
             // Stream the NDJSON line by line so a large collection never loads
             // wholesale into RAM (the backup side already writes incrementally).
-            let fileURL = bundleURL.appendingPathComponent("\(safeFileComponent(entry.file ?? entry.name)).ndjson")
+            let fileURL = bundleURL.appendingPathComponent(manifest.file(of: entry))
             guard FileManager.default.fileExists(atPath: fileURL.path) else {
                 result.recordMissingFile(collection: entry.name)
                 continue
             }
             var lineNumber = 0
-            for try await line in fileURL.lines {
+            let file = try ScriptFile(fileURL)
+            while let data = try file.nextLine() {
                 lineNumber += 1
                 try Task.checkCancellation()
+                let line = String(decoding: data, as: UTF8.self)
                 if line.allSatisfy(\.isWhitespace) { continue }
                 do {
                     try await DataSourceWriteGate.insertBundleDocument(
-                        try document(line, isExtendedJSON: isExtendedJSON), into: entry.name,
+                        try document(line, isExtendedJSON: manifest.isExtendedJSON), into: entry.name,
                         on: session, authorization: authorization
                     )
                     result.documents += 1
@@ -311,8 +401,9 @@ enum DataSourceBackupService {
         return escapingLineSeparators(String(decoding: data, as: UTF8.self)) + "\n"
     }
 
-    /// `URL.lines`, which a restore reads with, also ends a line at these
-    /// three characters, and JSON allows them unescaped inside a string.
+    /// The versions up to 1.2.2 read a bundle with `URL.lines`, which also
+    /// ends a line at these three characters, and JSON allows them unescaped
+    /// inside a string.
     private static func escapingLineSeparators(_ json: String) -> String {
         guard json.unicodeScalars.contains(where: { "\u{85}\u{2028}\u{2029}".unicodeScalars.contains($0) }) else {
             return json

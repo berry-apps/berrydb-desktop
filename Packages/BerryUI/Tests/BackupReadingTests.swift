@@ -87,11 +87,12 @@ struct BackupPictures {
                 let model = BackupReadingModel()
                 (model.state, model.hasOpenTransaction) = (state, openTransaction)
                 return BackupSheet(
-                    session: session, objects: workspace.objects, directory: fixture.folder, running: workspace.runningWork,
+                    session: session, objects: workspace.objects, location: BackupLocation(url: fixture.folder),
+                    locations: BackupLocations(key: "pictures"), running: workspace.runningWork,
                     reading: model, onCreated: {}, onCancel: {}
                 )
             }
-            let size = CGSize(width: 500, height: 540)
+            let size = CGSize(width: 500, height: 600)
             try await ViewSnapshot.write("new-backup", size: size, sheet(.known(BackupReading())))
             try await ViewSnapshot.write(
                 "new-backup-notes", size: size,

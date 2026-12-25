@@ -8,7 +8,8 @@ import SwiftUI
 struct DataSourceBackupSheet: View {
     let session: DataSourceSession
     let collections: [String]
-    let directory: URL
+    /// Nil when the folder is fixed.
+    let locations: BackupLocations?
     let running: RunningWorkList
     var onCreated: () -> Void
     var onCancel: () -> Void
@@ -20,14 +21,24 @@ struct DataSourceBackupSheet: View {
     @State private var status: String?
     @State private var progress = BackupProgress()
 
-    init(session: DataSourceSession, collections: [String], directory: URL, running: RunningWorkList, onCreated: @escaping () -> Void, onCancel: @escaping () -> Void) {
+    @State private var isCompressed = false
+    @State private var location: BackupLocation
+
+    init(
+        session: DataSourceSession, database: String? = nil, collections: [String], location: BackupLocation,
+        locations: BackupLocations? = nil, running: RunningWorkList,
+        onCreated: @escaping () -> Void, onCancel: @escaping () -> Void
+    ) {
         self.session = session
         self.collections = collections
-        self.directory = directory
+        self.locations = locations
+        _location = State(initialValue: location)
         self.running = running
         self.onCreated = onCreated
         self.onCancel = onCancel
-        _name = State(initialValue: BackupsFolder.freeName(session.displayName, isBundle: true, in: directory))
+        _name = State(initialValue: BackupsFolder.freeName(
+            BackupsFolder.proposedName(database, connection: session.displayName), isBundle: true, in: location.url
+        ))
         _selected = State(initialValue: Set(collections))
     }
 
@@ -40,7 +51,8 @@ struct DataSourceBackupSheet: View {
             .padding(12)
             Divider()
 
-            Form { TextField(L("Name"), text: $name) }
+            Form { BackupDestinationFields(name: $name, isCompressed: $isCompressed, location: $location, locations: locations) }
+                .disabled(isRunning)
                 .padding(.horizontal, 12).padding(.top, 8)
 
             HStack {
@@ -91,7 +103,7 @@ struct DataSourceBackupSheet: View {
             .padding(12)
         }
         .quittingAsks(while: isRunning)
-        .frame(width: 500, height: 460)
+        .frame(width: 500, height: 500)
     }
 
     private func binding(for name: String) -> Binding<Bool> {
@@ -103,17 +115,20 @@ struct DataSourceBackupSheet: View {
 
     func create() {
         let chosen = collections.filter { selected.contains($0) }
-        let url = BackupsFolder.url(for: name, isBundle: true, in: directory)
+        let url = BackupsFolder.url(for: name, isBundle: true, in: location.url)
+        let location = location, isCompressed = isCompressed
         let stamp = ISO8601DateFormatter().string(from: Date())
         isRunning = true
         status = nil
         progress.reset()
         let progress = progress
         work = running.start(.runningBackup(of: url.lastPathComponent)) { _ in
+            // Keeps the folder open for the app.
+            defer { withExtendedLifetime(location) {} }
             guard await ReplaceBackupAlert.mayWrite(to: url) else { return isRunning = false }
             do {
                 try await DataSourceBackupService.backup(
-                    session: session, collections: chosen, to: url, createdAt: stamp,
+                    session: session, collections: chosen, to: url, createdAt: stamp, isCompressed: isCompressed,
                     progress: { done, total, label in
                         Task { @MainActor in progress.update(done: done, total: total, label: label) }
                     }

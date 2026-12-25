@@ -63,6 +63,8 @@ public protocol DataSourceConnection: Actor {
 
     nonisolated var introspector: any DataSourceIntrospector { get }
     func ping() async -> Bool
+    /// As the server names its version, e.g. "8.0.12"; nil when it does not.
+    func serverVersion() async throws -> String?
     func close() async
 
     // MARK: User management
@@ -87,6 +89,8 @@ public protocol DataSourceConnection: Actor {
 }
 
 extension DataSourceConnection {
+    public func serverVersion() async throws -> String? { nil }
+
     public func listUsers() async throws -> [DataSourceUserInfo] {
         throw DataSourceError.unsupported("User management")
     }

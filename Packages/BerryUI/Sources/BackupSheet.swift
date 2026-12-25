@@ -8,7 +8,8 @@ import SwiftUI
 struct BackupSheet: View {
     let session: Session
     let objects: [SchemaObject]
-    let directory: URL
+    /// Nil when the folder is fixed.
+    let locations: BackupLocations?
     let running: RunningWorkList
     var onCreated: () -> Void
     var onCancel: () -> Void
@@ -24,15 +25,24 @@ struct BackupSheet: View {
     /// What the finished backup does not hold; empty until there is one.
     @State private var leftOut: [SchemaDump.LeftOut] = []
     @State private var reading: BackupReadingModel
+    @State private var isCompressed = false
+    @State private var location: BackupLocation
 
-    init(session: Session, objects: [SchemaObject], directory: URL, running: RunningWorkList, reading: BackupReadingModel = BackupReadingModel(), onCreated: @escaping () -> Void, onCancel: @escaping () -> Void) {
+    init(
+        session: Session, objects: [SchemaObject], location: BackupLocation, locations: BackupLocations? = nil,
+        running: RunningWorkList, reading: BackupReadingModel = BackupReadingModel(),
+        onCreated: @escaping () -> Void, onCancel: @escaping () -> Void
+    ) {
         self.session = session
         self.objects = objects
-        self.directory = directory
+        self.locations = locations
+        _location = State(initialValue: location)
         self.running = running
         self.onCreated = onCreated
         self.onCancel = onCancel
-        _name = State(initialValue: BackupsFolder.freeName(session.displayName, isBundle: false, in: directory))
+        _name = State(initialValue: BackupsFolder.freeName(
+            BackupsFolder.proposedName(session.databaseTitle(), connection: session.displayName), isBundle: false, in: location.url
+        ))
         _selected = State(initialValue: Set(objects.map(\.id)))
         _reading = State(initialValue: reading)
     }
@@ -53,7 +63,7 @@ struct BackupSheet: View {
             List(leftOut, id: \.self) { item in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: "\(item.kind) \(item.name)").textSelection(.enabled)
-                    Text(Self.reason(item)).font(.caption).foregroundStyle(.secondary)
+                    Text(leftOutReason(item)).font(.caption).foregroundStyle(.secondary)
                 }
             }
             .frame(maxHeight: .infinity)
@@ -70,18 +80,6 @@ struct BackupSheet: View {
         .frame(width: 500, height: 480)
     }
 
-    static func reason(_ item: SchemaDump.LeftOut) -> String {
-        switch item.reason {
-        case .notSupported: L("This app cannot write it.")
-        case .otherDatabase: L("It is in another database, and the file is for one.")
-        case .mayHoldSecret: L("Its definition can hold a password or a key.")
-        case .notFound: L("It was not found, or its definition cannot be read.")
-        case .needs(let object): L("It was not chosen, and \(object) needs it.")
-        case .hiddenRows: L("A row security policy may hide rows of it from this user.")
-        case .unknownPosition: L("This user may not read it, so the sequence starts again after a restore.")
-        }
-    }
-
     private var form: some View {
         VStack(spacing: 0) {
             HStack {
@@ -92,12 +90,13 @@ struct BackupSheet: View {
             Divider()
 
             Form {
-                TextField(L("Name"), text: $name)
+                BackupDestinationFields(name: $name, isCompressed: $isCompressed, location: $location, locations: locations)
                 HStack(spacing: 16) {
                     Toggle(L("Structure"), isOn: $includeStructure)
                     Toggle(L("Data"), isOn: $includeData)
                 }
             }
+            .disabled(isRunning)
             .padding(.horizontal, 12).padding(.top, 8)
 
             BackupReadingView(model: reading)
@@ -147,7 +146,7 @@ struct BackupSheet: View {
         }
         .connectionWaitBanner(session)
         .quittingAsks(while: isRunning)
-        .frame(width: 500, height: 540)
+        .frame(width: 500, height: 600)
         .task { if reading.state == .checking { await reading.check(session) } }
     }
 
@@ -184,19 +183,22 @@ struct BackupSheet: View {
         // All of them stand for the whole database, with what the list does
         // not show, such as types and other schemas.
         let chosen = objects.allSatisfy { selected.contains($0.id) } ? nil : objects.filter { selected.contains($0.id) }
-        let url = BackupsFolder.url(for: name, isBundle: false, in: directory)
+        let url = BackupsFolder.url(for: name, isBundle: false, isCompressed: isCompressed, in: location.url)
+        let location = location
         let way = reading.way ?? .ownConnection(promised: nil)
         isRunning = true
         status = nil
         progress.reset()
         let progress = progress
         work = running.start(.runningBackup(of: url.lastPathComponent)) { _ in
+            // Keeps the folder open for the app.
+            defer { withExtendedLifetime(location) {} }
             guard await ReplaceBackupAlert.mayWrite(to: url) else { return isRunning = false }
             do {
                 let result = try await BackupService.backUp(
                     session,
                     objects: chosen,
-                    options: .init(includeStructure: includeStructure, includeData: includeData),
+                    options: .init(includeStructure: includeStructure, includeData: includeData, isCompressed: isCompressed),
                     way: way,
                     to: url,
                     progress: { done, total, label in

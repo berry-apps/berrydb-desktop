@@ -65,8 +65,9 @@ public enum SQLScriptRunner {
         /// How many of those that succeeded are still applied; nil when that
         /// cannot be told, as after a lost connection.
         public var kept: Int? = 0
-        /// How much of the file has been run.
+        /// How much of the text has been run, and its length.
         public var bytesRun = 0
+        public var byteCount = 0
 
         public var isComplete: Bool {
             failed == 0 && reachedEnd
@@ -85,21 +86,25 @@ public enum SQLScriptRunner {
     /// statements, after each failure, when `isAtomic` changes, and once the
     /// file has run, before the transaction ends.
     ///
+    /// A file that can say whether it is whole is read to its end first, and
+    /// `onCheck` gets how much of that is done, from 0 to 1.
+    ///
     /// Throws when nothing was run: `BackupFileError` for a backup that is not
-    /// complete or not for this engine, `OpenTransactionRefusal`, and
+    /// complete, damaged or not for this engine, `OpenTransactionRefusal`, and
     /// `DriverError.cancelled` when the user did not approve the run, which
     /// they are asked once for the whole file.
     public static func run(
         _ url: URL, on session: Session, options: Options,
         presenter: (any WritePrompter)? = QueryService.writePrompter,
         isolation: isolated (any Actor)? = #isolation,
-        onProgress: (Report) -> Void = { _ in }
+        onProgress: (Report) -> Void = { _ in },
+        onCheck: @Sendable (Double) -> Void = { _ in }
     ) async throws -> Report {
         try BackupFileHeader.check(url, for: session.config.driver)
         if options.refusesOpenTransaction, await session.hasOpenTransaction() { throw OpenTransactionRefusal.openedElsewhere }
-        let byteCount = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+        let byteCount = try await BackupCheck.beforeRestore(url, progress: onCheck)
         guard let authorization = await QueryService.authorizeScript(
-            named: url.lastPathComponent, byteCount: byteCount, file: url, on: session, presenter: presenter
+            named: url.lastPathComponent, byteCount: Int64(byteCount), file: url, on: session, presenter: presenter
         ) else { throw DriverError.cancelled }
         defer { authorization.finish() }
         // The question can have been open for long.
@@ -111,6 +116,7 @@ public enum SQLScriptRunner {
             recordHistory: false, authorization: authorization, work: .script
         )
         var report = Report()
+        report.byteCount = byteCount
         var settings = RestoredSettings(for: session)
         // Whether the file ran to its end with everything still in the
         // scope's transaction. A scope that throws after that has rolled the
@@ -173,10 +179,8 @@ public enum SQLScriptRunner {
     /// script cannot run inside another transaction.
     public static func opensTransaction(_ url: URL, on session: Session) -> Bool {
         let headLength = 65536
-        guard let file = try? FileHandle(forReadingFrom: url) else { return false }
-        defer { try? file.close() }
+        guard let file = try? ScriptFile(url), let head = try? file.peek(headLength) else { return false }
         let header = try? BackupFileHeader.read(from: file)
-        guard let head = try? file.read(upToCount: headLength) else { return false }
         var splitter = SQLScriptSplitter(
             syntax: .init(driver: session.config.driver), skipsClientInput: true, isFormat1Backup: header == .format1
         )

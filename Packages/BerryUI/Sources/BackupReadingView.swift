@@ -88,13 +88,14 @@ enum BackupReadingText {
     /// What else to know before the backup starts.
     static func notes(_ reading: BackupReading) -> [String] {
         var notes: [String] = []
-        let names = reading.withoutTransactions
-        if !names.isEmpty {
-            let shown = names.prefix(5).joined(separator: ", ") + (names.count > 5 ? ", …" : "")
-            notes.append(L("Except \(names.count) table(s) whose storage engine has no transactions: \(shown)"))
-        }
+        if !reading.withoutTransactions.isEmpty { notes.append(exceptions(reading.withoutTransactions)) }
         if reading.blocksWriters { notes.append(L("Nothing can write to this file until the backup is done, neither other programs nor the editor.")) }
         return notes
+    }
+
+    static func exceptions(_ tables: [String]) -> String {
+        let shown = tables.prefix(5).joined(separator: ", ") + (tables.count > 5 ? ", …" : "")
+        return L("Except \(tables.count) table(s) whose storage engine has no transactions: \(shown)")
     }
 
     /// A reader of SQL Server without a snapshot waits for a row that a

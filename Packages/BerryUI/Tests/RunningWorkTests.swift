@@ -211,6 +211,16 @@ struct RunningWorkTests {
         }
     }
 
+    /// The name of the only work in the question, which must be a backup.
+    private func backupInQuestion(_ workspace: WorkspaceViewModel) -> String {
+        let items = question(workspace)?.items ?? []
+        guard items.count == 1, case .runningBackup(let name) = items[0] else {
+            Issue.record("\(items)")
+            return ""
+        }
+        return name
+    }
+
     /// The Cancel button of the sheet and the end of the app both stop it.
     @Test func aStoppedBackupLeavesNoFile() async throws {
         try await UnsavedWorkFixture.with { fixture in
@@ -225,10 +235,10 @@ struct RunningWorkTests {
             let backups = fixture.folder.appendingPathComponent("backups")
             try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
             BackupSheet(
-                session: session, objects: workspace.objects, directory: backups, running: workspace.runningWork,
+                session: session, objects: workspace.objects, location: BackupLocation(url: backups), running: workspace.runningWork,
                 onCreated: {}, onCancel: {}
             ).create()
-            #expect(question(workspace)?.items == [.runningBackup(of: "shop.sql")])
+            #expect(backupInQuestion(workspace).wholeMatch(of: /shop [-0-9]+ [.0-9]+\.sql/) != nil)
             try await until { (try? FileManager.default.contentsOfDirectory(atPath: backups.path))?.isEmpty == false }
             await workspace.runningWork.stopAndWait(atMost: hangLimit)
             #expect(try FileManager.default.contentsOfDirectory(atPath: backups.path).isEmpty)
@@ -245,9 +255,9 @@ struct RunningWorkTests {
             try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
             DataSourceBackupSheet(
                 session: GateTestSessions.dataSource(SlowDataSourceConnection(), isProduction: false),
-                collections: ["users"], directory: backups, running: workspace.runningWork, onCreated: {}, onCancel: {}
+                collections: ["users"], location: BackupLocation(url: backups), running: workspace.runningWork, onCreated: {}, onCancel: {}
             ).create()
-            #expect(question(workspace)?.items == [.runningBackup(of: GateTestSessions.connectionName)])
+            #expect(backupInQuestion(workspace).hasPrefix(GateTestSessions.connectionName + " "))
             try await until { (try? FileManager.default.contentsOfDirectory(atPath: backups.path))?.isEmpty == false }
             await workspace.runningWork.stopAndWait(atMost: hangLimit)
             #expect(try FileManager.default.contentsOfDirectory(atPath: backups.path).isEmpty)

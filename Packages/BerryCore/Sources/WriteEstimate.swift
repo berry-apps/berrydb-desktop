@@ -132,9 +132,8 @@ public enum SQLScriptPrescan {
         of fileURL: URL, driver: DriverID, byteLimit: Int = defaultByteLimit, chunkSize: Int = 65536
     ) async -> ScriptEstimate {
         var estimate = ScriptEstimate()
-        guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return estimate }
-        defer { try? handle.close() }
-        let header = try? BackupFileHeader.read(from: handle)
+        guard let file = try? ScriptFile(fileURL) else { return estimate }
+        let header = try? BackupFileHeader.read(from: file)
         var splitter = SQLScriptSplitter(
             syntax: .init(driver: driver), skipsClientInput: true, isFormat1Backup: header == .format1
         )
@@ -146,10 +145,10 @@ public enum SQLScriptPrescan {
                     // One more byte tells a file that ends at the limit from
                     // one that goes on. The statement cut off there is not
                     // counted.
-                    guard (try handle.read(upToCount: 1) ?? Data()).isEmpty else { return estimate }
+                    guard try file.read(upToCount: 1).isEmpty else { return estimate }
                     break
                 }
-                let chunk = try handle.read(upToCount: min(max(1, chunkSize), remaining)) ?? Data()
+                let chunk = try file.read(upToCount: min(max(1, chunkSize), remaining))
                 if chunk.isEmpty { break }
                 estimate.scannedBytes += Int64(chunk.count)
                 try splitter.feed(chunk, into: &statements)

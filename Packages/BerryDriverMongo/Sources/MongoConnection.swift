@@ -284,6 +284,14 @@ public actor MongoConnection: DataSourceConnection {
         return await client.ping()
     }
 
+    public func serverVersion() async throws -> String? {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        // https://www.mongodb.com/docs/manual/reference/command/buildInfo/
+        guard case .string(let version)? = try await client.runCommand(.object([("buildInfo", .int(1))]), database: "admin")["version"]
+        else { return nil }
+        return version
+    }
+
     public func close() async {
         isClosed = true
         await client.close()

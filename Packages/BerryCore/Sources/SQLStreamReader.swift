@@ -191,7 +191,7 @@ actor SQLFileStatementReader {
     private let chunkSize: Int
     private let syntax: SQLStreamReader.Syntax
     private var splitter: SQLScriptSplitter
-    private var handle: FileHandle?
+    private var file: ScriptFile?
     private var ready: [SQLStreamStatement] = []
     private var readyIndex = 0
     private var reachedEnd = false
@@ -205,10 +205,6 @@ actor SQLFileStatementReader {
         self.splitter = SQLScriptSplitter(syntax: syntax)
     }
 
-    deinit {
-        try? handle?.close()
-    }
-
     func next() throws -> SQLStreamStatement? {
         while readyIndex == ready.count {
             if let failure {
@@ -220,18 +216,17 @@ actor SQLFileStatementReader {
             ready.removeAll(keepingCapacity: true)
             readyIndex = 0
             do {
-                if handle == nil {
-                    let file = try FileHandle(forReadingFrom: fileURL)
-                    handle = file
+                if file == nil {
+                    let file = try ScriptFile(fileURL)
+                    self.file = file
                     if try BackupFileHeader.read(from: file) == .format1 {
                         splitter = SQLScriptSplitter(syntax: syntax, isFormat1Backup: true)
                     }
                 }
-                let chunk = try handle?.read(upToCount: chunkSize) ?? Data()
+                let chunk = try file?.read(upToCount: chunkSize) ?? Data()
                 if chunk.isEmpty {
                     reachedEnd = true
-                    try? handle?.close()
-                    handle = nil
+                    file = nil
                     try splitter.finish(into: &ready)
                 } else {
                     try splitter.feed(chunk, into: &ready)

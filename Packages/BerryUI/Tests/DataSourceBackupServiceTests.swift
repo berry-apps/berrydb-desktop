@@ -199,7 +199,7 @@ struct DataSourceBackupServiceTests {
     }
 
     @Test(arguments: [
-        (#"{"formatVersion": 3, "somethingElse": []}"#, DataSourceBackupService.BundleError.newerFormat),
+        (#"{"formatVersion": 4, "somethingElse": []}"#, DataSourceBackupService.BundleError.newerFormat),
         (#"{"formatVersion": 2, "kind": "document", "driver": "MongoDB", "createdAt": "", "collections": []}"#,
          .noCollectionList),
     ]) func aBundleThisVersionCannotReadIsRefused(
@@ -307,7 +307,7 @@ struct DataSourceBackupServiceTests {
 
         let source = BundleTestConnection(documents: [.object([("a", .int(1))])])
         try await DataSourceBackupService.backup(session: source.session(kind: .document), to: bundle, createdAt: "")
-        #expect(try FileManager.default.contentsOfDirectory(atPath: bundle.path).sorted() == ["manifest.json", "things.ndjson"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: bundle.path).sorted() == ["SHA256SUMS", "manifest.json", "things.ndjson"])
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["shop"])
     }
 
@@ -351,7 +351,7 @@ struct DataSourceBackupServiceTests {
 /// A store that hands out `documents` from one collection, `things`, or from
 /// each collection of `names` one document that says where it is from. It
 /// keeps what a restore writes.
-private actor BundleTestConnection: DataSourceConnection {
+actor BundleTestConnection: DataSourceConnection {
     struct Introspector: DataSourceIntrospector {
         let schema: [String: String]
         func collections() async throws -> [CollectionRef] { [] }

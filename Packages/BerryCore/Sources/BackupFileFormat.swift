@@ -4,11 +4,12 @@ import Foundation
 /// The first line of a `.sql` backup of this app, which says how the file is
 /// to be read.
 ///
-///     -- BerryDB backup; format=2; engine=mysql; server=8.4.13; consistency=snapshot
+///     -- BerryDB backup; format=2; engine=mysql; server=8.4.13; consistency=snapshot; checksum=sha256
 ///
 /// Format 2 marks where each statement ends the way the engine's own client
 /// reads it: `DELIMITER` for MySQL and MariaDB, `GO` for SQL Server, and
-/// `END;` for a SQLite trigger. Its last line is `endLine`.
+/// `END;` for a SQLite trigger. Its last line is `endLine`. With `checksum`,
+/// `BackupContents` describes the lines before that one.
 ///
 /// Format 1, written up to version 1.2.2, starts with `-- BerryDB backup — `
 /// and the name of the connection. It puts each routine under a heading and
@@ -70,48 +71,55 @@ public enum BackupFileHeader: Equatable, Sendable {
         ))
     }
 
-    /// Reads the start of `file` and goes back to it.
-    static func read(from file: FileHandle) throws -> BackupFileHeader? {
-        let head = try file.read(upToCount: headLength) ?? Data()
-        try file.seek(toOffset: 0)
+    /// Reads the first line of `file`, which stays to be read.
+    static func read(from file: ScriptFile) throws -> BackupFileHeader? {
+        BackupFileHeader(firstLine: try firstLine(of: file))
+    }
+
+    /// Whether the end of `file` says what the checksum of its text is.
+    static func recordsChecksum(_ file: ScriptFile) throws -> Bool {
+        let line = try firstLine(of: file)
+        return line.hasPrefix(start + ";") && line.contains(checksumField)
+    }
+
+    fileprivate static let checksumField = "; checksum=sha256"
+
+    private static func firstLine(of file: ScriptFile) throws -> Substring {
+        let head = try file.peek(headLength)
         let line = head.prefix { $0 != UInt8(ascii: "\n") }
         var text = Substring(decoding: line, as: UTF8.self)
         if text.first == "\u{FEFF}" { text = text.dropFirst() }
-        return BackupFileHeader(firstLine: text)
+        return text
     }
 
     /// Nil for a file that is not a backup of this app, or cannot be read.
     public static func of(_ url: URL) -> BackupFileHeader? {
-        guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? file.close() }
+        guard let file = try? ScriptFile(url) else { return nil }
         return try? read(from: file)
     }
 
     /// Throws when the file at `url` says that it cannot be restored on
-    /// `driver`. Reads only its start and its end. A file of another origin
-    /// says nothing about itself and passes.
+    /// `driver`. Reads only its start and its end, see `BackupCheck` for the
+    /// rest. A file of another origin says nothing about itself and passes.
     public static func check(_ url: URL, for driver: DriverID) throws {
-        let file = try FileHandle(forReadingFrom: url)
-        defer { try? file.close() }
+        let file = try ScriptFile(url)
         switch try read(from: file) {
         case nil, .format1: return
         case .unknownFormat: throw BackupFileError.unknownFormat
         case .format2(let header):
             guard family(header.engine) == family(driver) else { throw BackupFileError.otherEngine(header.engine) }
-            let length = try file.seekToEnd()
-            try file.seek(toOffset: length - min(length, 256))
-            let tail = String(decoding: try file.readToEnd() ?? Data(), as: UTF8.self)
-            guard tail.split(whereSeparator: \.isNewline).last?.trimmingCharacters(in: .whitespaces) == endLine else {
-                throw BackupFileError.incomplete
-            }
+            // The end of a file that another program compressed cannot be
+            // read without the rest.
+            guard try file.isCompressed || BackupFileEnd(of: url).isComplete else { throw BackupFileError.incomplete }
         }
     }
 
     /// Whether a client of `driver` would cut the file at `url` in a way this
-    /// app does not: a backup in format 1 marks no end of a body, and the
-    /// mysql client ends a statement at the first `;` in it.
+    /// app does not, or not read it: a backup in format 1 marks no end of a
+    /// body, and the mysql client ends a statement at the first `;` in it.
+    /// None of the clients reads a compressed file.
     public static func isUnsafeForClient(_ url: URL, of driver: DriverID) -> Bool {
-        driver == .mysql && of(url) == .format1
+        ScriptFile.isCompressed(url) || (driver == .mysql && of(url) == .format1)
     }
 
     /// Engines that read each other's files.
@@ -129,7 +137,7 @@ public enum BackupFileHeader: Equatable, Sendable {
 extension BackupFileHeader.Format2 {
     var line: String {
         "-- BerryDB backup; format=2; engine=\(engine.rawValue); server=\(BackupFileHeader.fieldText(server)); "
-            + "consistency=\(consistency.rawValue)\n"
+            + "consistency=\(consistency.rawValue)\(BackupFileHeader.checksumField)\n"
     }
 }
 
@@ -139,6 +147,8 @@ public enum BackupFileError: Error, Equatable, Sendable {
     case otherEngine(DriverID)
     /// The last line is missing.
     case incomplete
+    /// The file does not match its checksum, or a compressed one is cut off.
+    case damaged
 }
 
 /// The views, routines and triggers of a backup in format 1, for MySQL,

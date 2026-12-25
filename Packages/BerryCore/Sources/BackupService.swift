@@ -3,17 +3,20 @@ import Foundation
 
 /// Writes a `.sql` backup of a SQL connection from the introspector's
 /// `SchemaDump` and the rows, which are streamed. `SQLScriptRunner` restores
-/// it, and `BackupFileHeader` describes the file.
+/// it, and `BackupFileHeader` and `BackupContents` describe the file.
 public enum BackupService {
     public struct SQLBackupOptions: Sendable {
         public var includeStructure: Bool
         public var includeData: Bool
         public var batchSize: Int
+        /// Whether the file is compressed with gzip.
+        public var isCompressed: Bool
 
-        public init(includeStructure: Bool = true, includeData: Bool = true, batchSize: Int = 100) {
+        public init(includeStructure: Bool = true, includeData: Bool = true, batchSize: Int = 100, isCompressed: Bool = false) {
             self.includeStructure = includeStructure
             self.includeData = includeData
             self.batchSize = batchSize
+            self.isCompressed = isCompressed
         }
     }
 
@@ -116,18 +119,26 @@ public enum BackupService {
             }
 
             progress?(0, all.count, "")
-            guard let dump = try await catalog.schemaDump(of: all, wholeDatabase: objects == nil, forBackup: true, in: database) else {
-                let leftOut = try await writeEach(
+            let leftOut: [SchemaDump.LeftOut]
+            if let dump = try await catalog.schemaDump(of: all, wholeDatabase: objects == nil, forBackup: true, in: database) {
+                leftOut = try await write(
+                    dump, of: session.requiring(database: database), options: options, to: handle, progress: progress,
+                    afterTable: checkTransaction
+                ) { try await catalog.positions(of: dump, emptyTables: $0, in: database) }
+            } else {
+                leftOut = try await writeEach(
                     all, of: session, catalog: catalog, options: options, to: handle, progress: progress, afterTable: checkTransaction
                 )
-                try write(handle, BackupFileHeader.endLine + "\n")
-                return BackupResult(objectCount: all.count, leftOut: leftOut)
             }
-            let leftOut = try await write(
-                dump, of: session.requiring(database: database), options: options, to: handle, progress: progress,
-                afterTable: checkTransaction
-            ) { try await catalog.positions(of: dump, emptyTables: $0, in: database) }
-            try write(handle, BackupFileHeader.endLine + "\n")
+            try handle.close()
+            // A stream that is read in a cancelled task ends early without an
+            // error.
+            try Task.checkCancellation()
+            let contents = BackupContents(
+                database: session.databaseTitle(listed: database), hasStructure: options.includeStructure, hasData: options.includeData,
+                objects: all.count, leftOut: leftOut, withoutTransactions: reading.withoutTransactions
+            )
+            try BackupFileEnd.write(contents, to: partial, isCompressed: options.isCompressed)
             return BackupResult(objectCount: all.count, leftOut: leftOut)
         }
     }
@@ -330,5 +341,14 @@ public enum BackupService {
 
     private static func write(_ handle: FileHandle, _ text: String) throws {
         try handle.write(contentsOf: Data(text.utf8))
+    }
+}
+
+extension Session {
+    /// The database a backup is of, as a person knows it; for a file, its
+    /// name. `listed` is the one whose objects are listed.
+    public func databaseTitle(listed: String? = nil) -> String? {
+        if let path = config.filePath, config.driver == .sqlite { return URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent }
+        return [listed, requiredDatabase, config.database].compactMap(\.self).first { !$0.isEmpty }
     }
 }

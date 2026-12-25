@@ -319,4 +319,10 @@ struct ElasticsearchHTTPClient: Sendable {
         guard let req = try? request(method: "GET", path: "_cluster/health") else { return false }
         return (try? await send(req, .reads)) != nil
     }
+
+    /// https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-info
+    func serverVersion() async throws -> String? {
+        let version = try await send(request(method: "GET", path: ""), .reads)["version"] as? [String: Any]
+        return version?["number"] as? String
+    }
 }

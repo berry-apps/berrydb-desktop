@@ -217,6 +217,11 @@ public actor ElasticsearchConnection: DataSourceConnection {
         return await client.ping()
     }
 
+    public func serverVersion() async throws -> String? {
+        guard !isClosed else { throw DataSourceError.notConnected }
+        return try await client.serverVersion()
+    }
+
     public func close() async {
         isClosed = true
     }

@@ -21,6 +21,20 @@ struct BackupManagerView: View {
     /// for good only from the question that names it.
     @State private var refused: (file: BackupFile, reason: String)?
     @State private var progress = BackupProgress()
+    /// The backup that Delete asks about.
+    @State private var deletion: BackupFile?
+    @State private var check: Task<Void, Never>?
+    @State private var findings: [BackupFile.ID: BackupCheck.Finding] = [:]
+
+    /// Off for a view that shows the files it finds in the model.
+    private let refreshes: Bool
+
+    init(viewModel: WorkspaceViewModel, onClose: @escaping () -> Void, selection: BackupFile.ID? = nil, refreshes: Bool = true) {
+        self.viewModel = viewModel
+        self.onClose = onClose
+        self.refreshes = refreshes
+        _selection = State(initialValue: selection)
+    }
 
     /// The restore sheet with the file it opens with; nil lets the user pick
     /// one.
@@ -38,17 +52,18 @@ struct BackupManagerView: View {
             toolbar
             Divider()
             content
-            if isRestoring || status != nil {
+            if isRestoring || check != nil || status != nil {
                 Divider()
                 HStack(spacing: 8) {
-                    if isRestoring {
+                    if isRestoring || check != nil {
                         if let fraction = progress.fraction {
                             ProgressView(value: fraction).frame(width: 120)
                         } else {
                             ProgressView().controlSize(.small)
                         }
-                        Text(progress.label.map { L("Restoring \($0)…") } ?? L("Restoring…"))
+                        Text(check != nil ? L("Checking \(progress.label ?? "")…") : progress.label.map { L("Restoring \($0)…") } ?? L("Restoring…"))
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if check != nil { Button(L("Stop")) { check?.cancel() }.controlSize(.small) }
                     } else if let status {
                         // Room for a restore's two headline lines and its first
                         // failures; the tooltip has the rest.
@@ -60,7 +75,8 @@ struct BackupManagerView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task { viewModel.refreshBackups() }
+        .task { if refreshes { viewModel.refreshBackups() } }
+        .onDisappear { check?.cancel() }
         .sheet(isPresented: $showNewBackup) { newBackupSheet }
         .sheet(item: $restoreRequest) { request in
             RestoreDumpSheet(
@@ -75,6 +91,13 @@ struct BackupManagerView: View {
             isPresented: $confirmRestore, titleVisibility: .visible
         ) {
             Button(L("Restore"), role: .destructive) { if let file = selectedFile { restore(file, to: viewModel.dataSourceSession) } }
+            Button(L("Cancel"), role: .cancel) {}
+        }
+        .confirmationDialog(
+            L("Move “\(deletion?.name ?? "")” to the Trash?"),
+            isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }), titleVisibility: .visible, presenting: deletion
+        ) { file in
+            Button(L("Move to Trash"), role: .destructive) { delete(file, isConfirmed: false) }
             Button(L("Cancel"), role: .cancel) {}
         }
         .confirmationDialog(
@@ -105,14 +128,15 @@ struct BackupManagerView: View {
             toolButton(L("Restore from File…"), "arrow.counterclockwise.circle", enabled: !isRestoring && (viewModel.session != nil || viewModel.dataSourceSession != nil)) {
                 restoreRequest = RestoreRequest(file: nil)
             }
+            toolButton(L("Check"), "checkmark.shield", enabled: selectedFile != nil && !isRestoring && check == nil) {
+                if let file = selectedFile { startCheck(of: file) }
+            }
             // Not under a restore, which reads the file, and whose progress
             // is where a failure of Delete would be shown. The list of work
             // is asked too: it still knows of the restore when this view was
             // made anew.
             let isRead = selectedFile.map { viewModel.runningWork.isRestoring($0.name) } ?? true
-            toolButton(L("Move to Trash"), "trash", enabled: !isRestoring && !isRead) {
-                if let file = selectedFile { delete(file, isConfirmed: false) }
-            }
+            toolButton(L("Move to Trash"), "trash", enabled: !isRestoring && !isRead && check == nil) { deletion = selectedFile }
             toolButton(L("Show in Finder"), "folder", enabled: selectedFile != nil) {
                 if let file = selectedFile { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
             }
@@ -145,25 +169,48 @@ struct BackupManagerView: View {
             )
             .frame(maxHeight: .infinity)
         } else {
-            List(selection: $selection) {
-                ForEach(viewModel.backupFiles) { file in
-                    HStack(spacing: 8) {
-                        Image(systemName: file.isBundle ? "shippingbox" : "doc.text")
-                            .foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(file.name).font(.callout)
-                            Text(file.modified, format: .dateTime.day().month().year().hour().minute())
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text(file.isBundle ? L("Bundle") : L("SQL"))
-                            .font(.caption2).foregroundStyle(.secondary)
-                    }
-                    .tag(file.id)
-                    .padding(.vertical, 2)
+            Table(viewModel.backupFiles, selection: $selection) {
+                TableColumn(L("Name")) { file in
+                    Label(file.name, systemImage: file.isBundle ? "shippingbox" : "doc.text").help(file.name)
                 }
+                .width(min: 120, ideal: 200)
+                TableColumn(L("State")) { file in stateCell(file) }
+                    .width(min: 70, ideal: 100)
+                TableColumn(L("Date")) { file in
+                    Text(file.modified, format: .dateTime.year().month(.twoDigits).day(.twoDigits).hour().minute())
+                }
+                .width(min: 90, ideal: 125)
+                TableColumn(L("Size")) { file in Text(file.size, format: .byteCount(style: .file)) }
+                    .width(min: 50, ideal: 70)
+                TableColumn(L("Server")) { file in cell(file.details.server) }
+                    .width(min: 70, ideal: 115)
+                TableColumn(L("Database")) { file in cell(file.details.database) }
+                    .width(min: 60, ideal: 80)
+                TableColumn(L("Contents")) { file in cell(file.details.contentsText) }
+                    .width(min: 60, ideal: 125)
+                TableColumn(L("Objects")) { file in cell(file.details.objects.map { $0.formatted() }) }
+                    .width(min: 40, ideal: 50)
             }
-            .listStyle(.inset)
+            if let selectedFile {
+                Divider()
+                BackupDetailsView(file: selectedFile, finding: findings[selectedFile.id])
+            }
+        }
+    }
+
+    private func cell(_ text: String?) -> some View {
+        Text(text ?? L("unknown")).foregroundStyle(text == nil ? .tertiary : .primary).help(text ?? "")
+    }
+
+    private func stateCell(_ file: BackupFile) -> some View {
+        let isDamaged = file.details.state == .cutOff || findings[file.id] == .damaged
+        return HStack(spacing: 4) {
+            if isDamaged {
+                Image(systemName: "xmark.octagon").foregroundStyle(.red)
+            } else if file.details.state == .incomplete {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            Text(isDamaged ? L("Damaged") : file.details.stateText)
         }
     }
 
@@ -177,7 +224,8 @@ struct BackupManagerView: View {
                 // connection while the sheet is open.
                 session: session.requiring(database: viewModel.listedDatabase),
                 objects: viewModel.objects,
-                directory: viewModel.backupDirectory,
+                location: viewModel.backupLocations.current,
+                locations: viewModel.backupLocations,
                 running: viewModel.runningWork,
                 onCreated: { showNewBackup = false; viewModel.refreshBackups() },
                 onCancel: { showNewBackup = false }
@@ -185,14 +233,45 @@ struct BackupManagerView: View {
         } else if let ds = viewModel.dataSourceSession {
             DataSourceBackupSheet(
                 session: ds,
+                database: viewModel.collections.first?.database,
                 collections: viewModel.collections.map(\.name),
-                directory: viewModel.backupDirectory,
+                location: viewModel.backupLocations.current,
+                locations: viewModel.backupLocations,
                 running: viewModel.runningWork,
                 onCreated: { showNewBackup = false; viewModel.refreshBackups() },
                 onCancel: { showNewBackup = false }
             )
         } else {
             Text(L("No connection")).padding()
+        }
+    }
+
+    // MARK: Check
+
+    /// Reads the backup from its start to its end. No connection is needed.
+    private func startCheck(of file: BackupFile) {
+        status = nil
+        findings[file.id] = nil
+        progress.reset()
+        progress.label = file.name
+        let progress = progress, name = file.name
+        let onProgress: @Sendable (Double) -> Void = { fraction in
+            Task { @MainActor in progress.update(done: Int(fraction * 1000), total: 1000, label: name) }
+        }
+        check = Task {
+            do {
+                let finding = if file.isBundle {
+                    try await DataSourceBackupService.check(file.url, progress: onProgress)
+                } else {
+                    try await BackupCheck.run(file.url, progress: onProgress).finding
+                }
+                findings[file.id] = finding
+                status = checkText(finding)
+            } catch is CancellationError {
+                status = L("The check was stopped.")
+            } catch { status = error.localizedDescription }
+            check = nil
+            if let status { NSAccessibility.announce(status) }
         }
     }
 

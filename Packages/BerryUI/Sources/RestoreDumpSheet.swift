@@ -177,8 +177,8 @@ public struct RestoreDumpSheet: View {
     /// The file is a SQL script, which `SQLScriptRunner` reads.
     private var runsScript: Bool {
         switch state.inspectionResult?.format {
-        case .postgresPlainSQL, .mysqlPlainSQL, .genericSQL, .unknown: true
-        case .postgresCustomDump, .sqliteBinary, .gzippedSQL, .berryBundle, nil: false
+        case .postgresPlainSQL, .mysqlPlainSQL, .genericSQL, .gzippedSQL, .unknown: true
+        case .postgresCustomDump, .sqliteBinary, .berryBundle, nil: false
         }
     }
 
@@ -313,14 +313,6 @@ public struct RestoreDumpSheet: View {
         let isUndone = session?.undoesAll == true && scriptOptions.wrapInTransaction
         running.start(.runningRestore(of: url.lastPathComponent, isUndone: isUndone)) { work in
             do {
-                if let inspection = try? DumpInspector.inspect(url: url), inspection.format == .gzippedSQL {
-                    throw NSError(
-                        domain: "RestoreDumpSheet",
-                        code: 5,
-                        userInfo: [NSLocalizedDescriptionKey: L("Gzip-compressed SQL files (.sql.gz) must be decompressed before restoring.")]
-                    )
-                }
-
                 if let session = session {
                     if state.inspectionResult?.format == .berryBundle {
                         throw NSError(
@@ -373,12 +365,17 @@ public struct RestoreDumpSheet: View {
                             )
                         }
                     } else {
-                        let byteCount = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                        let report = try await SQLScriptRunner.run(url, on: session, options: scriptOptions) { report in
+                        let report = try await SQLScriptRunner.run(url, on: session, options: scriptOptions, onProgress: { report in
                             work.item = .runningRestore(of: url.lastPathComponent, isUndone: report.isAtomic && session.undoesAll)
                             statusMessage = L("Restoring… \(report.succeeded) statement(s) run")
-                            if byteCount > 0 { fraction = min(1, Double(report.bytesRun) / Double(byteCount)) }
-                        }
+                            if report.byteCount > 0 { fraction = min(1, Double(report.bytesRun) / Double(report.byteCount)) }
+                        }, onCheck: { read in
+                            Task { @MainActor in
+                                guard isRestoring else { return }
+                                statusMessage = L("Checking the file…")
+                                fraction = read
+                            }
+                        })
                         statusMessage = Self.headline(of: report)
                         restoreLog = Self.log(of: report)
                         isRestoring = false
