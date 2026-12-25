@@ -18,11 +18,11 @@ import Testing
 struct MongoConformanceTests {
     private var server: TestServer { TestServer.mongo! }
 
-    private func makeConfig(database: String? = nil) -> ConnectionConfig {
+    private func makeConfig(database: String? = nil, tlsMode: TLSMode = .disable) -> ConnectionConfig {
         ConnectionConfig(
             driver: .mongodb, name: "test", host: server.host, port: server.port,
             username: server.username, password: server.password,
-            database: database ?? server.database, tlsMode: .disable
+            database: database ?? server.database, tlsMode: tlsMode
         )
     }
 
@@ -376,6 +376,32 @@ struct MongoConformanceTests {
         await #expect(throws: (any Error).self) {
             _ = try await driver.connect(badConfig)
         }
+    }
+
+    /// The server of these tests runs without TLS. The time limits tell a
+    /// fallback that follows the refused handshake from one that waits for
+    /// the connect timeout of 10 seconds.
+    @Test func preferConnectsToAServerWithoutTLS() async throws {
+        let connection = try MongoConnection(config: makeConfig(tlsMode: .prefer))
+        let started = ContinuousClock.now
+        try await connection.open()
+        #expect(ContinuousClock.now - started < .seconds(8))
+        #expect(await connection.ping())
+        await connection.close()
+    }
+
+    @Test(arguments: [TLSMode.require, .verifyCA, .verifyFull])
+    func aModeThatRequiresTLSSaysTheServerHasNone(mode: TLSMode) async throws {
+        let connection = try MongoConnection(config: makeConfig(tlsMode: mode))
+        let started = ContinuousClock.now
+        do {
+            try await connection.open()
+            Issue.record("connected without TLS under \(mode.rawValue)")
+        } catch {
+            #expect(error.localizedDescription.contains("does not offer TLS"), "\(error.localizedDescription)")
+        }
+        #expect(ContinuousClock.now - started < .seconds(8))
+        await connection.close()
     }
 
     /// Real SCRAM-SHA-256 rejection from genuine `mongod` — not just our own
