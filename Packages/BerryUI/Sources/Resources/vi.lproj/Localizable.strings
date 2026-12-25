@@ -604,7 +604,6 @@
 "Database Insights" = "Phân tích cơ sở dữ liệu";
 "Refresh" = "Làm mới";
 "No insights" = "Chưa có phân tích";
-"Connect and refresh the schema to analyze it." = "Kết nối và làm mới schema để phân tích.";
 "Reveal" = "Hiện trong danh sách";
 "Open Fix in Editor" = "Mở cách sửa trong trình soạn";
 "Critical" = "Nghiêm trọng";
@@ -622,10 +621,37 @@
 "a transaction or session setting is open on the connection" = "kết nối đang có transaction hoặc thiết lập phiên chưa đóng";
 "no separate connection is available for query plans" = "không có kết nối riêng để lấy kế hoạch truy vấn";
 
+/* The stored schema */
+"Last read on %@." = "Đọc lần cuối lúc %@.";
+"Last checked on %@" = "Kiểm tra lần cuối lúc %@";
+"Reading the schema…" = "Đang đọc schema…";
+"The last attempt failed: %@." = "Lần đọc sau đó không thành công: %@.";
+"The schema was read only in part: %@." = "Schema mới đọc được một phần: %@.";
+"The schema has not been read yet" = "Schema chưa được đọc";
+"No tables" = "Không có bảng";
+"The schema could not be read" = "Không đọc được schema";
+"Too many tables" = "Quá nhiều bảng";
+"Production connection" = "Kết nối production";
+"This connection is not saved" = "Kết nối này chưa được lưu";
+"Not available for this database" = "Không dùng được với cơ sở dữ liệu này";
+"This screen works from a copy of the schema that BerryDB keeps on this Mac." = "Màn hình này dùng bản sao schema mà BerryDB lưu trên máy Mac này.";
+"A large database can take a while." = "Cơ sở dữ liệu lớn có thể mất một lúc.";
+"The last check found no table or view that this account can see." = "Lần kiểm tra cuối không thấy bảng hay view nào mà tài khoản này xem được.";
+"The reason: %@." = "Lý do: %@.";
+"This database has more than 20,000 tables. Choose which schemas to read." = "Cơ sở dữ liệu này có hơn 20.000 bảng. Hãy chọn schema cần đọc.";
+"BerryDB does not read or update the stored schema of a production connection." = "BerryDB không đọc hay cập nhật schema đã lưu của kết nối production.";
+"Save the connection to use this screen." = "Lưu kết nối để dùng màn hình này.";
+"This screen does not support this kind of database." = "Màn hình này không hỗ trợ loại cơ sở dữ liệu này.";
+"Delete the stored schema of this connection?" = "Xoá schema đã lưu của kết nối này?";
+"The recorded schema changes are deleted with it. Nothing changes in the database." = "Các thay đổi schema đã ghi cũng bị xoá theo. Cơ sở dữ liệu không thay đổi.";
+"Read the Schema" = "Đọc schema";
+"Delete the Copy…" = "Xoá bản sao…";
+"Nothing in the schema or in recent queries needs attention." = "Không có gì cần chú ý trong schema hay các truy vấn gần đây.";
+"the connection to the database was lost or could not be opened" = "kết nối tới cơ sở dữ liệu bị mất hoặc không mở được";
+"this account may not read the schema of the database" = "tài khoản này không có quyền đọc schema của cơ sở dữ liệu";
+
 /* Graph Explorer */
 "Graph Explorer" = "Bản đồ quan hệ";
-"No graph yet" = "Chưa có đồ thị";
-"Connect and refresh the schema to build the dependency graph." = "Kết nối và làm mới schema để dựng đồ thị phụ thuộc.";
 "Select a table" = "Chọn một bảng";
 "Pick a table to see its dependencies." = "Chọn một bảng để xem quan hệ phụ thuộc.";
 "Depends on" = "Phụ thuộc vào";
@@ -702,7 +728,6 @@
 "Schema recorded for the first time" = "Schema được ghi lại lần đầu";
 "Schema changes not checked: %@" = "Chưa kiểm tra thay đổi schema: %@";
 "a production connection is not read in the background" = "kết nối production không được đọc ngầm";
-"the connection for reading the schema could not be opened" = "không mở được kết nối để đọc schema";
 "reading the schema took too long" = "đọc schema mất quá nhiều thời gian";
 "the check was stopped" = "lần kiểm tra đã bị dừng";
 "the result could not be saved" = "không lưu được kết quả";
@@ -723,8 +748,6 @@
 "1 schema change since %@" = "1 thay đổi schema kể từ %@";
 "First recorded check: %lld objects" = "Lần kiểm tra đầu tiên được ghi: %lld đối tượng";
 "Nothing earlier to compare against." = "Không có gì trước đó để so sánh.";
-"A production connection is not read in the background, so no schema changes are recorded for it." = "Kết nối production không được đọc ngầm, nên không có thay đổi schema nào được ghi cho nó.";
-"Schema changes are recorded for saved connections only." = "Thay đổi schema chỉ được ghi cho các kết nối đã lưu.";
 "Another window is connected to this sample as “%@”. Disconnect it there, then reset the sample." = "Một cửa sổ khác đang kết nối tới cơ sở dữ liệu mẫu này với tên “%@”. Hãy ngắt kết nối ở đó rồi đặt lại mẫu.";
 
 /* Visualize Result (AI SQL Copilot) */

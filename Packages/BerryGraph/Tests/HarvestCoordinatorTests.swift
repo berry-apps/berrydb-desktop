@@ -837,6 +837,16 @@ struct HarvestCoordinatorTests {
             #expect(try await code(introspector: { _ in answered }) == .failed(expected))
         }
 
+        let refused = ScriptedIntrospector(), lost = ScriptedIntrospector()
+        var refusal = ServerErrorFields()
+        refusal.isRefusal = true
+        let denied = DriverError.queryFailed(message: "permission denied", code: nil, fields: refusal)
+        refused.tokenError = denied
+        lost.tokenError = DriverError.connectionLost("the server closed the connection")
+        #expect(try await code(introspector: { _ in refused }) == .failed(.permissionDenied))
+        #expect(try await code(introspector: { _ in throw denied }) == .failed(.permissionDenied))
+        #expect(try await code(introspector: { _ in lost }) == .failed(.connectionFailed))
+
         let httpTimeout = ScriptedIntrospector()
         httpTimeout.tokenError = URLError(.timedOut)
         #expect(try await code(introspector: { _ in httpTimeout }) == .failed(.timeout))

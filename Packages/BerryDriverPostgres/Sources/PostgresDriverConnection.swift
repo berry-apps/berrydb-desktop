@@ -726,6 +726,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         var fields = ServerErrorFields()
         fields.code = state
         fields.isStop = state == "57014" || state == "55P03"   // lock_not_available
+        fields.isRefusal = state == "42501"   // insufficient_privilege
         fields.needsTextCast = state == "42883" && textOnlyRoutines.contains(value(.routine) ?? "")
         // In characters from 1. An error in a statement the server made
         // itself has `internalPosition` instead.

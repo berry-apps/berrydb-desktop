@@ -7,6 +7,8 @@ import SwiftUI
 /// editor tab, where it still goes through preview + DangerGuard. Nothing
 /// runs automatically.
 struct InsightPanelView: View {
+    /// The stored schema; the findings load again when its revision moves.
+    let schema: StoredSchemaPanel
     let load: () async -> InsightsReport
  /// Yesterday's-to-today digest — a stale snapshot (up to
     /// ~20h old) computed once per day from the same analyzers as `load`,
@@ -53,9 +55,9 @@ struct InsightPanelView: View {
                     .padding(.vertical, 8)
             }
             Divider()
-            content
+            StoredSchemaFrame(panel: schema, isEmpty: insights.isEmpty && !isLoading) { content }
         }
-        .task { await refresh() }
+        .task(id: schema.status.revision) { await refresh() }
     }
 
  /// Database Architecture Score — computed live from
@@ -139,7 +141,7 @@ struct InsightPanelView: View {
                 systemImage: isLoading ? "hourglass" : "checkmark.seal",
                 description: Text(isLoading
                     ? L("Analyzing schema and recent queries…")
-                    : L("Connect and refresh the schema to analyze it."))
+                    : L("Nothing in the schema or in recent queries needs attention."))
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {

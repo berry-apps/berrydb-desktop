@@ -232,7 +232,7 @@ public enum MCPToolCatalog {
 
     private static let staleReason: Value = [
         "type": ["string", "null"],
-        "enum": ["connection_failed", "timeout", "cancelled", "store_write_failed", "introspection_failed", .null],
+        "enum": ["connection_failed", "permission_denied", "timeout", "cancelled", "store_write_failed", "introspection_failed", .null],
     ]
 
     private static let connectionFreshness: Value = object(

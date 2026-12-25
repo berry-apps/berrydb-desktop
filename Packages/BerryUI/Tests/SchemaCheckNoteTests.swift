@@ -130,7 +130,7 @@ struct SchemaCheckNoteTests {
         await vm.harvestGraphNow()
 
         #expect(vm.schemaCheck == .notChecked(.production))
-        #expect(vm.timelineEmptyText == "A production connection is not read in the background, so no schema changes are recorded for it.")
+        #expect(vm.schemaStatus.situation == .production)
         vm.disconnect()
     }
 
@@ -142,11 +142,10 @@ struct SchemaCheckNoteTests {
         let bundle = try #require(Bundle(path: path))
         for key in [
             "%lld schema changes since %@", "1 schema change since %@", "No schema changes since the last check on %@",
-            "A production connection is not read in the background, so no schema changes are recorded for it.",
-            "Schema changes are recorded for saved connections only.",
             "Schema recorded for the first time", "Schema changes not checked: %@",
             "a production connection is not read in the background",
-            "the connection for reading the schema could not be opened", "reading the schema took too long",
+            "the connection to the database was lost or could not be opened", "this account may not read the schema of the database",
+            "reading the schema took too long",
             "the check was stopped", "the result could not be saved", "the database did not answer a read of its schema",
             "the last check did not finish", "Show these changes in Time Machine",
         ] {

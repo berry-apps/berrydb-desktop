@@ -14,7 +14,9 @@ public enum HarvestReason: Int, Sendable, Comparable {
 /// Why a pass did not complete; the raw value is what the harvest state
 /// stores as its last error.
 public enum HarvestErrorCode: String, Sendable, Equatable {
+    /// No connection could be opened, or it was lost during the pass.
     case connectionFailed = "connection_failed"
+    case permissionDenied = "permission_denied"
     case timeout
     case cancelled
     case storeWriteFailed = "store_write_failed"
@@ -806,6 +808,8 @@ struct HarvestPass: Sendable {
     static func code(for error: any Error) -> HarvestErrorCode {
         if error is CancellationError || Task.isCancelled { return .cancelled }
         if (error as? StoreFailure)?.underlying is ScopeChanged { return .cancelled }
+        let cause = (error as? ProviderFailure)?.underlying ?? error
+        if (cause as? DriverError)?.isRefusal == true { return .permissionDenied }
         switch error {
         case is ProviderFailure:
             return .connectionFailed
@@ -819,7 +823,11 @@ struct HarvestPass: Sendable {
             return .introspectionFailed
         case is DriverError:
             let text = String(describing: error).lowercased()
-            return text.contains("timeout") || text.contains("timed out") ? .timeout : .introspectionFailed
+            if text.contains("timeout") || text.contains("timed out") { return .timeout }
+            switch error {
+            case DriverError.connectionLost, DriverError.connectionFailed, DriverError.notConnected: return .connectionFailed
+            default: return .introspectionFailed
+            }
         default:
             return .introspectionFailed
         }

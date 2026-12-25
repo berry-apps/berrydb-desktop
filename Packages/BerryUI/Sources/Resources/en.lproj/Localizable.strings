@@ -604,7 +604,6 @@
 "Database Insights" = "Database Insights";
 "Refresh" = "Refresh";
 "No insights" = "No insights";
-"Connect and refresh the schema to analyze it." = "Connect and refresh the schema to analyze it.";
 "Reveal" = "Reveal";
 "Open Fix in Editor" = "Open Fix in Editor";
 "Critical" = "Critical";
@@ -622,10 +621,37 @@
 "a transaction or session setting is open on the connection" = "a transaction or session setting is open on the connection";
 "no separate connection is available for query plans" = "no separate connection is available for query plans";
 
+/* The stored schema */
+"Last read on %@." = "Last read on %@.";
+"Last checked on %@" = "Last checked on %@";
+"Reading the schema…" = "Reading the schema…";
+"The last attempt failed: %@." = "The last attempt failed: %@.";
+"The schema was read only in part: %@." = "The schema was read only in part: %@.";
+"The schema has not been read yet" = "The schema has not been read yet";
+"No tables" = "No tables";
+"The schema could not be read" = "The schema could not be read";
+"Too many tables" = "Too many tables";
+"Production connection" = "Production connection";
+"This connection is not saved" = "This connection is not saved";
+"Not available for this database" = "Not available for this database";
+"This screen works from a copy of the schema that BerryDB keeps on this Mac." = "This screen works from a copy of the schema that BerryDB keeps on this Mac.";
+"A large database can take a while." = "A large database can take a while.";
+"The last check found no table or view that this account can see." = "The last check found no table or view that this account can see.";
+"The reason: %@." = "The reason: %@.";
+"This database has more than 20,000 tables. Choose which schemas to read." = "This database has more than 20,000 tables. Choose which schemas to read.";
+"BerryDB does not read or update the stored schema of a production connection." = "BerryDB does not read or update the stored schema of a production connection.";
+"Save the connection to use this screen." = "Save the connection to use this screen.";
+"This screen does not support this kind of database." = "This screen does not support this kind of database.";
+"Delete the stored schema of this connection?" = "Delete the stored schema of this connection?";
+"The recorded schema changes are deleted with it. Nothing changes in the database." = "The recorded schema changes are deleted with it. Nothing changes in the database.";
+"Read the Schema" = "Read the Schema";
+"Delete the Copy…" = "Delete the Copy…";
+"Nothing in the schema or in recent queries needs attention." = "Nothing in the schema or in recent queries needs attention.";
+"the connection to the database was lost or could not be opened" = "the connection to the database was lost or could not be opened";
+"this account may not read the schema of the database" = "this account may not read the schema of the database";
+
 /* Graph Explorer */
 "Graph Explorer" = "Graph Explorer";
-"No graph yet" = "No graph yet";
-"Connect and refresh the schema to build the dependency graph." = "Connect and refresh the schema to build the dependency graph.";
 "Select a table" = "Select a table";
 "Pick a table to see its dependencies." = "Pick a table to see its dependencies.";
 "Depends on" = "Depends on";
@@ -702,7 +728,6 @@
 "Schema recorded for the first time" = "Schema recorded for the first time";
 "Schema changes not checked: %@" = "Schema changes not checked: %@";
 "a production connection is not read in the background" = "a production connection is not read in the background";
-"the connection for reading the schema could not be opened" = "the connection for reading the schema could not be opened";
 "reading the schema took too long" = "reading the schema took too long";
 "the check was stopped" = "the check was stopped";
 "the result could not be saved" = "the result could not be saved";
@@ -723,8 +748,6 @@
 "1 schema change since %@" = "1 schema change since %@";
 "First recorded check: %lld objects" = "First recorded check: %lld objects";
 "Nothing earlier to compare against." = "Nothing earlier to compare against.";
-"A production connection is not read in the background, so no schema changes are recorded for it." = "A production connection is not read in the background, so no schema changes are recorded for it.";
-"Schema changes are recorded for saved connections only." = "Schema changes are recorded for saved connections only.";
 "Another window is connected to this sample as “%@”. Disconnect it there, then reset the sample." = "Another window is connected to this sample as “%@”. Disconnect it there, then reset the sample.";
 
 /* Visualize Result (AI SQL Copilot) */

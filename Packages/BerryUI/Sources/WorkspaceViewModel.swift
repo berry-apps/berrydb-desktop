@@ -471,6 +471,10 @@ public final class WorkspaceViewModel {
     /// object list. Nil while the first pass runs, and on a connection whose
     /// schema is not recorded.
     public internal(set) var schemaCheck: SchemaCheckNote?
+    /// The stored schema of the active profile, as of the last pass.
+    private var storedSchema: GraphReader.State?
+    /// Passes this workspace waits for, by session.
+    private var schemaReads: [UUID: Int] = [:]
     /// The session the line is about and the last check before it began,
     /// which is nil on a connection never checked before.
     @ObservationIgnored private var schemaBaseline: (sessionID: UUID, checkedAt: Date?)?
@@ -1629,16 +1633,6 @@ public final class WorkspaceViewModel {
     /// session or has failed.
     @ObservationIgnored private var connectingProfile: ConnectionProfile?
 
-    /// What Time Machine says while it holds no change: why, for a
-    /// connection whose schema is never recorded.
-    public var timelineEmptyText: String {
-        guard let session else { return SchemaChangeText.emptyHistory }
-        if session.isProduction {
-            return L("A production connection is not read in the background, so no schema changes are recorded for it.")
-        }
-        return session.profileID == nil ? L("Schema changes are recorded for saved connections only.") : SchemaChangeText.emptyHistory
-    }
-
     private func open(
         config: ConnectionConfig,
         profileID: UUID?,
@@ -2161,6 +2155,41 @@ public final class WorkspaceViewModel {
         }
     }
 
+    /// Nothing is read on a production connection, also when the open one was
+    /// marked as production just now.
+    private var isSchemaReadOff: Bool { session?.isProduction == true || isProductionSession }
+
+    /// What the screens that work from the stored schema say about it.
+    var schemaStatus: StoredSchemaStatus {
+        guard let session else { return StoredSchemaStatus(connection: .notCovered, state: nil) }
+        guard session.profileID != nil else { return StoredSchemaStatus(connection: .unsaved, state: nil) }
+        return StoredSchemaStatus(
+            connection: isSchemaReadOff ? .production : .saved(hasSchemas: !availableSchemas.isEmpty),
+            state: storedSchema, isReading: schemaReads[session.id, default: 0] > 0
+        )
+    }
+
+    /// Reads what is stored again, for a screen that opens: another window
+    /// can have read the schema since.
+    func reloadSchemaStatus() async {
+        guard let profileID = activeProfileID else { return }
+        let state = await storedGraphState(profileID: profileID)
+        if activeProfileID == profileID { storedSchema = state }
+    }
+
+    /// Deletes the stored schema of a connection that is no longer read, with
+    /// its history.
+    func deleteStoredSchema() async {
+        guard isSchemaReadOff, let profileID = activeProfileID, let store else { return }
+        await harvestCoordinator?.cancel(profileID: profileID)
+        do {
+            try await Task.detached(priority: .userInitiated) { try store.deleteSchemaGraph(profileID: profileID) }.value
+        } catch {
+            quickActionError = error.localizedDescription
+        }
+        await publishGraphChange(profileID: profileID)
+    }
+
     /// Brings the active saved profile's stored schema up to date through the
     /// harvest coordinator, which reads the catalog off the main actor on the
     /// session's metadata connection. Metadata only. A no-op without the
@@ -2172,9 +2201,12 @@ public final class WorkspaceViewModel {
     /// cut short by a closed connection or by quitting resumes only here, and,
     /// after a user action, a statistics refresh.
     public func harvestGraphNow(reason: HarvestReason = .userAction) async {
-        guard intelligenceEntitled, !isClosed, let session, !session.isProduction, let profileID = activeProfileID,
+        guard intelligenceEntitled, !isClosed, let session, !isSchemaReadOff, let profileID = activeProfileID,
               let harvestCoordinator else { return }
+        schemaReads[session.id, default: 0] += 1
         let outcome = await harvestCoordinator.request(reason, for: profileID)
+        await reloadSchemaStatus()
+        schemaReads[session.id] = schemaReads[session.id].flatMap { $0 > 1 ? $0 - 1 : nil }
         // The session or the window may have closed while the pass ran; its
         // work stopped then.
         guard !isClosed, self.session?.id == session.id else { return }
@@ -2207,11 +2239,12 @@ public final class WorkspaceViewModel {
         schemaCheck = nil
         schemaBaseline = nil
         guard intelligenceEntitled, let profileID = session.profileID, store != nil, harvestCoordinator != nil else { return }
+        await reloadSchemaStatus()
         if session.isProduction {
             schemaCheck = .notChecked(.production)
             return
         }
-        schemaBaseline = (session.id, await storedGraphState(profileID: profileID)?.checkedAt)
+        schemaBaseline = (session.id, storedSchema?.checkedAt)
     }
 
     /// Says what a pass of this session found. A pass that did not complete
@@ -2279,6 +2312,7 @@ public final class WorkspaceViewModel {
         let state = await storedGraphState(profileID: profileID)
         guard activeProfileID == profileID else { return }
         loadedGraphs = [:]
+        storedSchema = state
         graphChangedAt = state?.changedAt
         if let state { noteSchemaScopeHint(state, profileID: profileID) }
     }
@@ -2413,6 +2447,7 @@ public final class WorkspaceViewModel {
         statisticsRefresh = nil
         loadedGraphs = [:]
         graphChangedAt = nil
+        storedSchema = nil
         schemaCheck = nil
         schemaBaseline = nil
         timelineStart = nil

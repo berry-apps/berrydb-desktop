@@ -420,6 +420,9 @@ struct MySQLForeignKeyConstraintTests {
             } catch {
                 hidden = .failure(error)
             }
+            await #expect { _ = try await reader.queryAll("SELECT * FROM \(Self.sales).orders") } throws: {
+                ($0 as? DriverError)?.isRefusal == true
+            }
             await reader.close()
             #expect(try hidden.get().isEmpty)
         }

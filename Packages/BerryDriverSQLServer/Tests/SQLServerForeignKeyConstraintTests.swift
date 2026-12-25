@@ -211,9 +211,17 @@ struct SQLServerForeignKeyConstraintTests {
             // Without `VIEW DEFINITION` the names are missing, and a view
             // must not read as one that uses no table.
             for try await _ in connection.execute("EXECUTE AS USER = 'child_reader'") {}
-            let hidden = (try? await introspector.viewSources(scope: .allUserSchemas)) ?? []
+            let hidden: Result<[ViewSources], any Error>
+            do {
+                hidden = .success(try await introspector.viewSources(scope: .allUserSchemas))
+            } catch {
+                hidden = .failure(error)
+            }
+            await #expect { for try await _ in connection.execute("DELETE FROM sales.orders") {} } throws: {
+                ($0 as? DriverError)?.isRefusal == true
+            }
             for try await _ in connection.execute("REVERT") {}
-            #expect(hidden.isEmpty)
+            #expect(try hidden.get().isEmpty)
         }
     }
 }

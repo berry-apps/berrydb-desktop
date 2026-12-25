@@ -301,6 +301,9 @@ struct PostgresForeignKeyConstraintTests {
             } catch {
                 read = .failure(error)
             }
+            await #expect { _ = try await reader.queryAll("SELECT * FROM \(Self.shop).orders") } throws: {
+                ($0 as? DriverError)?.isRefusal == true
+            }
             await reader.close()
             _ = try await owner.queryAll("DROP ROLE \(Self.role)")
             let views = try read.get().map { ($0.view, Set($0.sources)) }

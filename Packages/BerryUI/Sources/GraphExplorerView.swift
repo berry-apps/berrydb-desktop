@@ -7,8 +7,8 @@ import SwiftUI
 /// loaded in tasks into state, never computed in `body`: every read walks the
 /// whole graph, and `body` runs on the main actor on every redraw.
 struct GraphExplorerView: View {
-    /// When the stored schema last changed; a new value reloads the view.
-    let graphChangedAt: Date?
+    /// The stored schema; the view loads again when its revision moves.
+    let schema: StoredSchemaPanel
     let objects: () async -> [GraphObject]
     /// By node id; nil when the stored schema no longer has the object.
     let overview: (String) async -> TableGraphOverview?
@@ -27,7 +27,7 @@ struct GraphExplorerView: View {
 
     private struct DetailKey: Equatable {
         let id: String?
-        let changedAt: Date?
+        let revision: Int?
     }
 
     @State private var listed: [GraphObject] = []
@@ -36,12 +36,12 @@ struct GraphExplorerView: View {
     @State private var detailShown: Detail?
 
     init(
-        graphChangedAt: Date?, selected: String? = nil, objects: @escaping () async -> [GraphObject],
+        schema: StoredSchemaPanel, selected: String? = nil, objects: @escaping () async -> [GraphObject],
         overview: @escaping (String) async -> TableGraphOverview?,
         simulateImpact: @escaping (String) async -> ImpactSimulator.Report?,
         onReveal: @escaping (GraphObject) -> Void, onClose: @escaping () -> Void
     ) {
-        self.graphChangedAt = graphChangedAt
+        self.schema = schema
         self.objects = objects
         self.overview = overview
         self.simulateImpact = simulateImpact
@@ -62,28 +62,23 @@ struct GraphExplorerView: View {
             if !isLoaded {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if listed.isEmpty {
-                ContentUnavailableView(
-                    L("No graph yet"),
-                    systemImage: "point.3.connected.trianglepath.dotted",
-                    description: Text(L("Connect and refresh the schema to build the dependency graph."))
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                HStack(spacing: 0) {
-                    picker
-                    Divider()
-                    detail
+                StoredSchemaFrame(panel: schema, isEmpty: listed.isEmpty) {
+                    HStack(spacing: 0) {
+                        picker
+                        Divider()
+                        detail
+                    }
                 }
             }
         }
-        .task(id: graphChangedAt) {
+        .task(id: schema.status.revision) {
             let loaded = await objects()
             guard !Task.isCancelled else { return }
             listed = loaded
             isLoaded = true
         }
-        .task(id: DetailKey(id: selected, changedAt: graphChangedAt)) {
+        .task(id: DetailKey(id: selected, revision: schema.status.revision)) {
             guard let selected else {
                 detailShown = nil
                 return

@@ -9,14 +9,12 @@ import SwiftUI
 /// `SchemaHistoryModel` reads through the view model, in tasks, a page at a
 /// time, never in `body`.
 struct TimeMachineView: View {
-    /// When the stored schema last changed; a new value reloads the marks.
-    let graphChangedAt: Date?
+    /// The stored schema; the marks load again when its revision moves.
+    let schema: StoredSchemaPanel
     /// The change to open at, when the history was opened for one.
     let start: WorkspaceViewModel.TimelineStart?
     /// The one table or view whose changes are shown, or nil for all.
     @Binding var object: SchemaObjectKey?
-    /// What is said while no change is recorded.
-    let emptyText: String
     /// The action that opens an object in the sidebar, or nil when the
     /// object list of the connection does not hold it.
     let reveal: (SchemaObjectKey) -> (() -> Void)?
@@ -28,18 +26,16 @@ struct TimeMachineView: View {
     @State private var isChoosing = false
 
     init(
-        graphChangedAt: Date?, start: WorkspaceViewModel.TimelineStart? = nil, object: Binding<SchemaObjectKey?> = .constant(nil),
-        emptyText: String = SchemaChangeText.emptyHistory,
+        schema: StoredSchemaPanel, start: WorkspaceViewModel.TimelineStart? = nil, object: Binding<SchemaObjectKey?> = .constant(nil),
         marks: @escaping SchemaHistoryModel.ReadMarks,
         entries: @escaping SchemaHistoryModel.ReadEntries,
         reveal: @escaping (SchemaObjectKey) -> (() -> Void)?,
         recorded: @escaping SchemaHistoryModel.ReadRecorded = { [] },
         onClose: @escaping () -> Void
     ) {
-        self.graphChangedAt = graphChangedAt
+        self.schema = schema
         self.start = start
         _object = object
-        self.emptyText = emptyText
         self.reveal = reveal
         self.recorded = recorded
         self.onClose = onClose
@@ -58,9 +54,13 @@ struct TimeMachineView: View {
             }
             .padding()
             Divider()
-            content
+            if case .loaded(let marks) = model.marks {
+                StoredSchemaFrame(panel: schema, isEmpty: marks.isEmpty) { content }
+            } else {
+                content
+            }
         }
-        .task(id: graphChangedAt) { await model.loadMarks() }
+        .task(id: schema.status.revision) { await model.loadMarks() }
         .onChange(of: start) { _, start in model.open(at: start?.changeID) }
         .onChange(of: object) { _, object in model.show(only: object) }
     }
@@ -110,7 +110,7 @@ struct TimeMachineView: View {
             ContentUnavailableView(
                 L("No recorded changes yet"),
                 systemImage: "clock.arrow.circlepath",
-                description: Text(emptyText)
+                description: Text(SchemaChangeText.emptyHistory)
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case let .loaded(marks) where model.shown.marks.isEmpty:
