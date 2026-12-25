@@ -7,8 +7,10 @@ enum SessionColumn: String, CaseIterable, Sendable {
     case state, session, user, application, database, behind, wait, running, transaction, statement
 
     static let ofList = allCases.filter { $0 != .behind }
-    /// Who waits, for whom and for what comes before what a session is.
-    static let ofBlocking: [SessionColumn] = [.state, .session, .behind, .wait, .user, .application, .transaction, .statement]
+    /// Who waits, for whom and for what comes first, then the statement:
+    /// in that column a row that is no session says what it is, and such a
+    /// row has no details to open.
+    static let ofBlocking: [SessionColumn] = [.state, .session, .behind, .wait, .statement, .transaction, .user, .application]
 
     var identifier: NSUserInterfaceItemIdentifier { .init(rawValue) }
 
@@ -148,6 +150,7 @@ struct SessionOutlineView: NSViewRepresentable {
             case .state: 190
             case .behind: 165
             case .wait: 195
+            case .statement: 280
             default: column.width
             }
         }
