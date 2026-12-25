@@ -794,7 +794,7 @@ struct WorkspaceGraphTests {
 
         #expect(await vm.harvestedTableNames() == ["customers", "orders"])
         #expect(await vm.graphOverview("orders").dependsOn == ["customers"])
-        #expect(await vm.timelineSnapshots().count == 1)
+        #expect(try await vm.timelineSnapshots().count == 1)
         #expect(vm.graphChangedAt != nil)
         let executor = try #require(vm.graphExecutor(profileID: profile.id))
         let outcome = await executor.execute(AIToolCall(
@@ -808,12 +808,11 @@ struct WorkspaceGraphTests {
         await vm.harvestGraphNow()
 
         #expect(vm.graphChangedAt != firstChange)
-        let marks = await vm.timelineSnapshots()
+        let marks = try await vm.timelineSnapshots()
         try #require(marks.count == 2)
-        let changes = await vm.timelineChanges(from: marks[1].at, to: marks[0].at)
-        #expect(changes.map(\.name) == ["email"])
-        #expect(changes.first?.tableName == "customers")
-        #expect(changes.first?.isAdded == true)
+        let changes = try await vm.timelineEntries(of: try #require(marks[0].id), from: nil).entries
+        #expect(changes.map(\.name) == ["customers"])
+        #expect(changes.first?.diff?.columnsAdded == ["email"])
 
         vm.disconnect()
     }
@@ -1137,7 +1136,7 @@ struct WorkspaceGraphTests {
         #expect(await model.save())
 
         #expect(vm.graphChangedAt != before)
-        #expect(await vm.timelineSnapshots().count == 2)
+        #expect(try await vm.timelineSnapshots().count == 2)
         vm.disconnect()
     }
 

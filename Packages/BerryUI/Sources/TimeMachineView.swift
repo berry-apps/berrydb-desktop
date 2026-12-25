@@ -2,29 +2,40 @@ import BerryGraph
 import BerryStore
 import SwiftUI
 
-/// Time Machine Timeline: pick a recorded change of the schema and see what
-/// changed since the one before it. Existence-only (added/removed tables,
-/// columns, indexes) — see `TimelineChange`'s doc comment for why
-/// attribute-level changes (e.g. a column's type) aren't tracked. Reads
-/// through the viewModel — presentation only. The marks and the changes are
-/// loaded in tasks into state, never computed in `body`: a comparison loads
-/// two whole graphs, and `body` runs on the main actor on every redraw.
+/// Time Machine, the schema history: the recorded changes of the stored schema on the left,
+/// and what the selected one did on the right, grouped by table or view, with
+/// the old and the new value of everything that changed. Presentation only:
+/// `SchemaHistoryModel` reads through the view model, in tasks, a page at a
+/// time, never in `body`.
 struct TimeMachineView: View {
     /// When the stored schema last changed; a new value reloads the marks.
     let graphChangedAt: Date?
-    let marks: () async -> [SchemaChangeRecord]
-    let changes: (Date, Date) async -> [TimelineChange]
-    let onReveal: (String) -> Void
+    /// The change to open at, when the history was opened for one.
+    let start: WorkspaceViewModel.TimelineStart?
+    /// What is said while no change is recorded.
+    let emptyText: String
+    /// The action that opens an object in the sidebar, or nil when the
+    /// object list of the connection does not hold it.
+    let reveal: (SchemaChangeGroup.ID) -> (() -> Void)?
     let onClose: () -> Void
 
-    private struct Shown {
-        let markID: SchemaChangeRecord.ID
-        let changes: [TimelineChange]
-    }
+    @State private var model: SchemaHistoryModel
 
-    @State private var allMarks: [SchemaChangeRecord] = []
-    @State private var selectedID: SchemaChangeRecord.ID?
-    @State private var shown: Shown?
+    init(
+        graphChangedAt: Date?, start: WorkspaceViewModel.TimelineStart? = nil,
+        emptyText: String = SchemaChangeText.emptyHistory,
+        marks: @escaping @MainActor () async throws -> [SchemaChangeRecord],
+        entries: @escaping @MainActor (Int64, String?) async throws -> SchemaHistoryModel.Page,
+        reveal: @escaping (SchemaChangeGroup.ID) -> (() -> Void)?,
+        onClose: @escaping () -> Void
+    ) {
+        self.graphChangedAt = graphChangedAt
+        self.start = start
+        self.emptyText = emptyText
+        self.reveal = reveal
+        self.onClose = onClose
+        _model = State(initialValue: SchemaHistoryModel(startID: start?.changeID, marks: marks, entries: entries))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -35,71 +46,113 @@ struct TimeMachineView: View {
             }
             .padding()
             Divider()
-            if allMarks.count < 2 {
-                ContentUnavailableView(
-                    L("Not enough history yet"),
-                    systemImage: "clock.arrow.circlepath",
-                    description: Text(L("Time Machine needs at least two recorded schema snapshots — keep refreshing the schema as it evolves."))
-                )
+            content
+        }
+        .task(id: graphChangedAt) { await model.loadMarks() }
+        .onChange(of: start) { _, start in model.open(at: start?.changeID) }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch model.marks {
+        case .loading:
+            ProgressView(L("Reading the recorded changes…"))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                HStack(spacing: 0) {
-                    markPicker
-                    Divider()
-                    detail
+        case let .failed(reason):
+            ContentUnavailableView {
+                Label(L("The recorded changes could not be read"), systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(reason)
+            } actions: {
+                Button(L("Try Again")) { Task { await model.loadMarks() } }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case let .loaded(marks) where marks.isEmpty:
+            ContentUnavailableView(
+                L("No recorded changes yet"),
+                systemImage: "clock.arrow.circlepath",
+                description: Text(emptyText)
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case let .loaded(marks):
+            HStack(spacing: 0) {
+                markPicker(marks)
+                Divider()
+                detail(marks)
+            }
+        }
+    }
+
+    /// Whether `mark` came with the sample database.
+    private func isSample(_ mark: SchemaChangeRecord, among marks: [SchemaChangeRecord]) -> Bool {
+        SampleDatabase.seededHistoryEnd(of: marks).map { mark.at < $0 } ?? false
+    }
+
+    private func markPicker(_ marks: [SchemaChangeRecord]) -> some View {
+        List(selection: $model.selectedID) {
+            ForEach(marks, id: \.id) { mark in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: BerryTheme.Space.xs) {
+                        Text(mark.at, format: .dateTime.year().month().day().hour().minute())
+                            .font(.callout)
+                        if isSample(mark, among: marks) {
+                            Text(L("Sample"))
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(.quaternary, in: Capsule())
+                        }
+                    }
+                    Text(SchemaChangeText.summary(of: mark, isFirstRecord: mark.id == marks.last?.id && mark.addsOnly))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                .accessibilityElement(children: .combine)
+                .tag(mark.id ?? 0)
             }
         }
-        .task(id: graphChangedAt) {
-            let loaded = await marks()
-            guard !Task.isCancelled else { return }
-            allMarks = loaded
-            if !loaded.contains(where: { $0.id == selectedID }) { selectedID = loaded.first?.id }
-        }
-        // A mark's changes do not move once it is listed, so only a new
-        // selection loads them again.
-        .task(id: selectedID) {
-            guard let selectedID, let index = allMarks.firstIndex(where: { $0.id == selectedID }),
-                  index + 1 < allMarks.count
-            else { return }
-            // Newest first: the mark right after this one is the baseline.
-            let loaded = await changes(allMarks[index + 1].at, allMarks[index].at)
-            guard !Task.isCancelled else { return }
-            shown = Shown(markID: selectedID, changes: loaded)
-        }
+        .accessibilityLabel(L("Recorded schema changes"))
+        .frame(minWidth: 200, idealWidth: 240, maxWidth: 280)
     }
 
-    private var markPicker: some View {
-        List(allMarks, selection: $selectedID) { mark in
-            VStack(alignment: .leading, spacing: 2) {
-                Text(mark.at, format: .dateTime.year().month().day().hour().minute())
-                    .font(.callout)
-                Text(L("\(mark.added) added · \(mark.changed) changed · \(mark.removed) removed"))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .tag(mark.id)
-        }
-        .frame(width: 220)
-    }
-
-    @ViewBuilder private var detail: some View {
-        if let selectedID, let index = allMarks.firstIndex(where: { $0.id == selectedID }) {
-            if index + 1 >= allMarks.count {
-                ContentUnavailableView(
-                    L("First recorded snapshot"),
-                    systemImage: "flag.checkered",
-                    description: Text(L("Nothing earlier to compare against."))
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let shown, shown.markID == selectedID {
-                changeList(shown.changes)
-            } else {
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    @ViewBuilder private func detail(_ marks: [SchemaChangeRecord]) -> some View {
+        if let detail = model.detail, let mark = marks.first(where: { $0.id == detail.markID }) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: BerryTheme.Space.lg) {
+                    if isSample(mark, among: marks) {
+                        note(L("Sample data: this change came with the sample database, to show what Time Machine records. Its details age out like those of any change; Reset Sample… records them again."))
+                    }
+                    if detail.isFirstRecord {
+                        // What the first check found was there before it,
+                        // so it is not listed as added.
+                        note(SchemaChangeText.summary(of: mark, isFirstRecord: true))
+                        note(L("Nothing earlier to compare against."))
+                    }
+                    ForEach(detail.groups.groups) { group in
+                        changeGroup(group)
+                    }
+                    if detail.isLoading {
+                        HStack(spacing: BerryTheme.Space.sm) {
+                            ProgressView().controlSize(.small)
+                            note(detail.groups.isEmpty ? L("Reading the changes…") : L("Reading more changes…"))
+                        }
+                        .accessibilityElement(children: .combine)
+                    } else if let failure = detail.failure {
+                        VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
+                            note(L("The changes could not be read: \(failure)"))
+                            Button(L("Try Again")) { model.loadDetail() }
+                        }
+                    } else if detail.groups.isEmpty, !detail.isFirstRecord {
+                        // The mark counted something, so it never reads as a
+                        // change of nothing: its versions are gone.
+                        note(L("The details of this change are no longer kept."))
+                    }
+                }
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         } else {
             ContentUnavailableView(
-                L("Select a snapshot"),
+                L("Select a change"),
                 systemImage: "sidebar.left",
                 description: Text(L("Pick a date to see what changed."))
             )
@@ -107,53 +160,84 @@ struct TimeMachineView: View {
         }
     }
 
-    private func changeList(_ changes: [TimelineChange]) -> some View {
-        let grouped = Dictionary(grouping: changes) { $0.tableName ?? $0.name }
-        return ScrollView {
-            VStack(alignment: .leading, spacing: BerryTheme.Space.lg) {
-                if grouped.isEmpty {
-                    Text(L("No structural changes since the previous snapshot."))
-                        .font(.callout).foregroundStyle(.secondary)
-                } else {
-                    ForEach(grouped.keys.sorted(), id: \.self) { table in
-                        changeGroup(table, grouped[table] ?? [])
-                    }
-                }
-            }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.callout).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func tint(_ kind: SchemaChangeKind?) -> Color {
+        switch kind {
+        case .added: .green
+        case .removed: .red
+        case .changed: .orange
+        case nil: .secondary
         }
     }
 
-    private func changeGroup(_ table: String, _ items: [TimelineChange]) -> some View {
-        VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
-            HStack {
-                Text(table).font(.subheadline.weight(.semibold))
+    private func changeGroup(_ group: SchemaChangeGroup) -> some View {
+        let open = reveal(group.id)
+        return VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
+            HStack(alignment: .firstTextBaseline) {
+                Label {
+                    Text(group.id.qualifiedName).font(.subheadline.weight(.semibold)).textSelection(.enabled)
+                    Text(SchemaChangeText.caption(of: group)).font(.caption).foregroundStyle(.secondary)
+                } icon: {
+                    Image(systemName: SchemaChangeText.symbol(group.change)).foregroundStyle(tint(group.change))
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button {
-                    onReveal(table)
+                    open?()
                 } label: {
                     Label(L("Reveal"), systemImage: "arrow.right.circle")
                 }
                 .buttonStyle(.borderless)
                 .font(.callout)
+                .disabled(open == nil)
+                .help(open == nil ? L("Not in the object list of this connection.") : L("Show in the sidebar"))
+                .accessibilityLabel(L("Reveal \(group.id.qualifiedName)"))
             }
-            ForEach(items) { change in
-                Label(changeDescription(change), systemImage: change.isAdded ? "plus.circle" : "minus.circle")
-                    .foregroundStyle(change.isAdded ? .green : .red)
-                    .font(.callout)
+            ForEach(group.rows) { row in
+                changeRow(row)
             }
         }
         .bentoCard()
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func changeDescription(_ change: TimelineChange) -> String {
-        let kind = switch change.kind {
-        case .table: L("table")
-        case .index: L("index")
-        default: L("column")
+    private func changeRow(_ row: SchemaChangeRow) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                if let name = SchemaChangeText.name(of: row) {
+                    HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.sm) {
+                        Text(name).font(.callout.monospaced()).textSelection(.enabled)
+                        Text(SchemaChangeText.caption(of: row)).font(.caption).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(SchemaChangeText.caption(of: row)).font(.callout)
+                }
+                if !row.attributes.isEmpty {
+                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: BerryTheme.Space.sm, verticalSpacing: 2) {
+                        ForEach(Array(row.attributes.enumerated()), id: \.offset) { _, attribute in
+                            GridRow {
+                                Text(SchemaChangeText.name(of: attribute.name)).foregroundStyle(.secondary)
+                                Text(SchemaChangeText.value(attribute.before)).strikethrough().monospaced().textSelection(.enabled)
+                                Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                                Text(SchemaChangeText.value(attribute.after)).monospaced().textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .font(.callout)
+                    .padding(.top, 2)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: SchemaChangeText.symbol(row.kind)).foregroundStyle(tint(row.kind))
         }
-        return "\(change.name) (\(kind))"
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(SchemaChangeText.spoken(row))
     }
 }

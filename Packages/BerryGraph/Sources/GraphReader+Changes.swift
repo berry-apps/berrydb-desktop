@@ -105,6 +105,34 @@ extension GraphReader {
         return ChangePage(entries: try entries(for: slots.prefix(pageSize)), nextSince: nextSince, checkedAt: checkedAt)
     }
 
+    /// One page of the entries of change `changeID` alone, in the order
+    /// `changes` lists them. `cursor` is nil for the start of the change, or
+    /// the `nextSince` of an earlier page of the same change. `nextSince` is
+    /// nil once this change has no further entry, whatever later changes
+    /// hold, so a reader that shows one change never reads into the next. A
+    /// change the gate of `changes` hides, or one that does not exist, has no
+    /// entries.
+    public func changes(profileID: UUID, of changeID: Int64, from cursor: String?, limit: Int) throws -> ChangePage {
+        var place: ChangeCursor.Place?
+        if let cursor {
+            guard case let .position(position) = try ChangeCursor(parsing: cursor), position.changeID == changeID else {
+                throw InvalidChangeCursor(text: cursor)
+            }
+            place = position.place
+        }
+        let pageSize = Self.clampedLimit(limit)
+        guard let checkedAt = try state(profileID: profileID).checkedAt else {
+            return ChangePage(entries: [], nextSince: nil, checkedAt: nil)
+        }
+        let change = try store.schemaChanges(
+            profileID: profileID, afterID: changeID - 1, since: nil, through: checkedAt, limit: 1
+        ).first
+        guard let change, change.id == changeID else { return ChangePage(entries: [], nextSince: nil, checkedAt: checkedAt) }
+        let found = try slots(of: change, id: changeID, profileID: profileID, from: place, limit: pageSize + 1)
+        let nextSince = found.count > pageSize ? ChangeCursor.text(of: found[pageSize].position) : nil
+        return ChangePage(entries: try entries(for: found.prefix(pageSize)), nextSince: nextSince, checkedAt: checkedAt)
+    }
+
     /// The change rows of the profile, newest first, under the same gate as
     /// `changes`: only those written at or before the last check, so a pass
     /// still running, whose change can still grow, is not listed yet.

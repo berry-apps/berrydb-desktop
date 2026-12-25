@@ -675,8 +675,12 @@ struct UnsavedWorkQuestionTests {
             fixture.workspace.beforeClosingConnections = {
                 #expect(await transaction.begin(session: session))
                 let insert = session.connection.execute("INSERT INTO t (name) VALUES ('a')")
-                // The connection can be closed as soon as the BEGIN is seen.
-                do { for try await _ in insert {} } catch DriverError.notConnected {} catch { Issue.record(error) }
+                // As soon as the BEGIN is seen, what runs on the connection
+                // is stopped and the connection is closed. The INSERT is
+                // over before that, or is stopped, or finds it closed.
+                do { for try await _ in insert {} } catch DriverError.notConnected {} catch DriverError.cancelled {} catch {
+                    Issue.record(error)
+                }
             }
             fixture.workspace.closeWorkspace()
             await fixture.workspace.closingGraphWork?.value
@@ -977,7 +981,7 @@ struct UnsavedWorkQuestionTests {
         }
         let steps: [UnsavedWork.Step] = [
             .closingTabs, .closingWindow, .disconnecting, .connecting, .reconnecting, .rereading, .replacingResults,
-            .deletingConnection("x"), .quitting, .resetting,
+            .deletingConnection("x"), .resettingSample("x"), .quitting, .resetting,
         ]
         for step in steps {
             let titles = bundles.map { UnsavedWorkAlert.make(for: UnsavedWork(step: step, items: [.newTable]), bundle: $0).messageText }

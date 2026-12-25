@@ -1124,6 +1124,9 @@ public struct WorkspaceView: View {
             } else {
                 VStack(spacing: 0) {
                     if viewModel.session != nil {
+                        if let note = viewModel.schemaCheck {
+                            SchemaCheckLine(note: note) { viewModel.openSchemaHistory(at: $0) }
+                        }
                         objectTypeFilterBar
                         if !viewModel.objects.isEmpty {
                             objectFilterField
@@ -1728,6 +1731,12 @@ public struct WorkspaceView: View {
                 .accessibilityLabel(L("Move Down"))
             }
             Divider()
+            if SampleDatabase.edition(of: profile) != nil {
+                Button(L("Reset Sample…")) {
+                    viewModel.confirmingSampleReset(of: profile)
+                }
+                .disabled(viewModel.isConnecting || viewModel.isResettingSample)
+            }
             Button(L("Delete…"), role: .destructive) {
                 viewModel.confirmingDeletion(of: profile)
             }
@@ -2803,9 +2812,11 @@ public struct WorkspaceView: View {
         case .timeline:
             TimeMachineView(
                 graphChangedAt: viewModel.graphChangedAt,
-                marks: { await viewModel.timelineSnapshots() },
-                changes: { await viewModel.timelineChanges(from: $0, to: $1) },
-                onReveal: { viewModel.revealObject(named: $0) },
+                start: viewModel.timelineStart,
+                emptyText: viewModel.timelineEmptyText,
+                marks: { try await viewModel.timelineSnapshots() },
+                entries: { try await viewModel.timelineEntries(of: $0, from: $1) },
+                reveal: { changed in viewModel.listedObject(changed).map { object in { viewModel.select(object) } } },
                 onClose: close
             )
         }
