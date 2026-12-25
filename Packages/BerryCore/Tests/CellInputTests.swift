@@ -139,7 +139,7 @@ struct CellInputTests {
         ("timestamp with time zone", .postgres, [
             "Jan 5 2025 10:00", "2025-01-05 10:00 EST", "2025-01-05 10:00 UTC+7", "5/1/2025 10:00", "tomorrow", "2025-01-05-07",
         ]),
-        ("datetime", .mysql, ["2024-03-04 10:00+07:00", "now", "20240304100000"]),
+        ("datetime", .mysql, ["2024-03-04 10:00+07:00", "now", "20240304100000", "0000-00-00 10:00:00"]),
         ("datetime", .sqlserver, ["4 March 2024", "03/04/2024", "2024-03-04 10:00+07:00", "10:00"]),
         ("smalldatetime", .sqlserver, ["2024-03-04 10:00:45"]),
         ("datetimeoffset(0)", .sqlserver, ["2024-03-04 10:00 Asia/Bangkok", "2024-03-04 10:00+07:06:40"]),

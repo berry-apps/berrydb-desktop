@@ -94,7 +94,8 @@ public enum CellInput: Equatable, Sendable {
     /// The values of MySQL's `enum('a','it''s')`; nil when the text is not
     /// written like that. A quote is doubled, and MySQL writes a backslash, a
     /// line break, a carriage return and a NUL as an escape
-    /// (`append_unescaped` in `sql/table.cc` of MySQL 8.4).
+    /// (`append_unescaped` in `sql/table.cc` of MySQL 8.4). Checked on MySQL
+    /// 8.4.13 and MariaDB 11.8.10, also with `NO_BACKSLASH_ESCAPES`.
     static func enumValues(_ type: String) -> [String]? {
         guard let open = type.firstIndex(of: "("), type.hasSuffix(")") else { return nil }
         let escapes: [Unicode.Scalar: Unicode.Scalar] = ["n": "\n", "r": "\r", "0": "\0"]

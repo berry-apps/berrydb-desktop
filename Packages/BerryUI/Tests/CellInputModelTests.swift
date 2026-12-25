@@ -128,7 +128,7 @@ struct CellInputModelTests {
         #expect(model.shownDay == CellInputModel.calendar.date(byAdding: .day, value: 1, to: shown))
         let endless = answers.model(Self.input("date"), "infinity")
         endless.text = "infinit"
-        #expect(!endless.isOnCalendar)
+        #expect(!endless.isOnCalendar && endless.keys?.contains("↑↓") == false)
         endless.text = ""
         #expect(endless.isOnCalendar)
     }
