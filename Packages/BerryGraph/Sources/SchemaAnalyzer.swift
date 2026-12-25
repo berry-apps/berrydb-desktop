@@ -49,8 +49,10 @@ public enum SchemaAnalyzer {
     /// a foreign key, by the rule that a diagram draws its dashed lines with.
     private static func hiddenForeignKeys(_ graph: SchemaGraph) -> [Insight] {
         func ref(_ table: GraphNode) -> TableRef { TableRef(database: table.database, name: table.name) }
-        let tables = tables(graph).map { table in
-            let columns = columns(of: table, in: graph).map {
+        let nodes = Self.tables(graph)
+        let ids = Dictionary(nodes.map { (ref($0), $0.id) }, uniquingKeysWith: { first, _ in first })
+        let tables = nodes.map { table in
+            let columns = Self.columns(of: table, in: graph).map {
                 DiagramColumn(
                     name: $0.name, type: $0.attrs["type"] ?? "", isNullable: true, isPrimaryKey: $0.attrs["primaryKey"] == "true", isForeignKey: false
                 )
@@ -72,7 +74,7 @@ public enum SchemaAnalyzer {
                 title: "Possible missing foreign key: \(table.name).\(column)",
                 detail: "\(column) looks like it references \(key.target.name), but no foreign key "
                     + "enforces it. An unconstrained relationship allows orphaned rows.",
-                targetNode: GraphID.node(.table, database: table.database, name: table.name), targetName: table.name
+                targetNode: ids[table], targetName: table.name
             )
         }
     }

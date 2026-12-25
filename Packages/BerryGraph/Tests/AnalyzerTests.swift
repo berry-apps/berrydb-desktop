@@ -81,8 +81,9 @@ struct SchemaAnalyzerTests {
             column("products", "id", pk: true), column("products", "category_id"), column("products", "billing_address_id"),
             text("products", "address_id"),
         ], into: &g)
-        let found: Set<String> = ids(SchemaAnalyzer.analyze(g)).filter { $0.contains("hidden_fk") }
-        #expect(found == ["schema.hidden_fk.products.category_id", "schema.hidden_fk.products.billing_address_id"])
+        let found = SchemaAnalyzer.analyze(g).filter { $0.id.contains("hidden_fk") }
+        #expect(found.allSatisfy { $0.targetNode == "tbl:products" })
+        #expect(found.count == 2 && ids(found) == ["schema.hidden_fk.products.category_id", "schema.hidden_fk.products.billing_address_id"])
     }
 
     /// `hiddenForeignKeys` once checked "already constrained?" with a scan of
