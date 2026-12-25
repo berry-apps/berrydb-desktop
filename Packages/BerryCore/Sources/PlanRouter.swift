@@ -201,9 +201,9 @@ public struct PlanRouter: Sendable {
     /// Measuring runs the statement again. It is done only for a text proven
     /// to be a read, on the connection the server itself keeps read-only,
     /// since a function the text calls can still write; off production; and
-    /// when `mayMeasure` says the run may be repeated. A failed measurement,
-    /// as on MariaDB, which has no `EXPLAIN ANALYZE`, is followed by one
-    /// request for the forecast.
+    /// when `mayMeasure` says the run may be repeated. A failed measurement is
+    /// followed by one request for the forecast. MySQL measures in this way
+    /// only as text, which cannot be compared, so its plan is a forecast.
     ///
     /// MySQL and MariaDB plan a write only on a connection that can write,
     /// and MySQL can call a stored function while it plans
@@ -219,7 +219,7 @@ public struct PlanRouter: Sendable {
         let text = QueryService.applyAutoLimitIfNeeded(
             statement, dialect: session.dialect, driver: session.config.driver, limit: rowLimit
         )
-        let estimate = try QueryService.planSteps(for: text, on: session)
+        let estimate = try QueryService.planSteps(for: text, detail: .structured, on: session)
         do {
             let place = try sidePlace(for: estimate, on: session, mindingSettings: true)
             if session.config.driver == .mysql, place != .readOnly { throw SidePlanRefused.statement }
@@ -242,7 +242,9 @@ public struct PlanRouter: Sendable {
         guard !session.isProduction, session.dialect.planSupport.actualForReads else { return nil }
         let driver = session.config.driver
         guard SQLReadProof.isPortablyReadOnly(text, driver: driver) else { return nil }
-        guard let steps = try? QueryService.planSteps(for: text, kind: .actual, on: session) else { return nil }
+        guard let steps = try? QueryService.planSteps(for: text, kind: .actual, detail: .structured, on: session),
+              steps.format == PlanReader.format(of: driver)
+        else { return nil }
         guard DangerGuard.classify(steps.plan, driver: driver).allSatisfy({ $0.effect == .read }) else { return nil }
         return steps
     }

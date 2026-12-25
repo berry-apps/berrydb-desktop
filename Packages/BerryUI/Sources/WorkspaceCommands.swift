@@ -354,6 +354,8 @@ public struct WorkspaceCommands: Commands {
             Button(L("Saved Queries")) { actions?.showSavedQueries() }
                 .keyboardShortcut(combo(.savedQueries))
                 .disabled(actions?.hasAnySession != true)
+            // Not one of `actions`: it needs no connection and no workspace.
+            Button(L("Saved Plans")) { openWindow(id: SavedPlansView.windowID) }
         }
 
         CommandMenu(L("Database")) {

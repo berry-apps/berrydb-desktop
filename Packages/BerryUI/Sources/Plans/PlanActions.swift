@@ -9,9 +9,19 @@ struct PlanActions: View {
     let plan: PlanResult
     let buffer: ResultBuffer
     @Binding var showsOriginal: Bool
+    /// Where the plan can be saved and compared; nil for one that was saved.
+    var library: PlanLibrary?
+    var resultID: EditorResult.ID?
 
     var body: some View {
         if case .plan(let summary, let outline) = plan.reading {
+            if let library, let kept = plan.kept {
+                PlanCompareMenu(shown: ComparedPlan(plan: kept, place: .shown), library: library, shownID: resultID)
+                ReplaySaveButton(help: L("Save this plan for later comparison")) { note in
+                    library.save(kept, isMeasured: outline.isMeasured, milliseconds: outline.executionTime, note: note)
+                }
+                .id(resultID)
+            }
             Picker(L("Show the plan as"), selection: $showsOriginal) {
                 Text(L("Steps")).tag(false)
                 Text(L("Original")).tag(true)
@@ -59,8 +69,9 @@ extension ResultBuffer {
         guard columns.count == 1 else { return nil }
         switch rows.first?.first {
         case .json(let text): return text
-        // MySQL and MariaDB send it as text, SQL Server as XML.
-        case .text(let text) where text.first == "{" || text.hasPrefix("<ShowPlanXML"): return text
+        // MySQL and MariaDB send it as text, SQL Server as XML, and a saved
+        // plan of PostgreSQL is text as well.
+        case .text(let text) where ["{", "["].contains(text.first) || text.hasPrefix("<ShowPlanXML"): return text
         default: return nil
         }
     }

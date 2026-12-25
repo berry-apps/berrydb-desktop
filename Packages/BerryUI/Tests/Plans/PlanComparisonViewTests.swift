@@ -1,0 +1,281 @@
+import BerryDriverKit
+import BerryDriverTestKit
+import BerryStore
+import Foundation
+import SwiftUI
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// Plans that are saved, opened again and compared, without a server.
+@MainActor
+@Suite("Comparing plans in the app")
+struct PlanComparisonViewTests {
+    private static let sql = "SELECT s.name, o.total FROM orders o CROSS JOIN small_table s WHERE o.customer_id = 5 ORDER BY o.total"
+
+    /// The join of a small table with the orders of one customer, whose rows
+    /// are found by `scan`.
+    private func document(_ scan: String, cost: Double, milliseconds: Double? = nil) -> String {
+        func step(_ type: String, _ rest: String, cost: Double, rows: Int, below: [String] = []) -> String {
+            let measured = milliseconds.map {
+                ", \"Actual Startup Time\": 0.01, \"Actual Total Time\": \($0 * cost / 3_000), \"Actual Rows\": \(rows), \"Actual Loops\": 1"
+            } ?? ""
+            let plans = below.isEmpty ? "" : ", \"Plans\": [\(below.joined(separator: ", "))]"
+            return """
+                {"Node Type": "\(type)", "Startup Cost": 0.00, "Total Cost": \(cost), "Plan Rows": \(rows), "Plan Width": 40\(rest)\(measured)\(plans)}
+                """
+        }
+        let index = scan == "Index Scan" ? ", \"Index Name\": \"orders_customer_id\", \"Index Cond\": \"(customer_id = 5)\"" : ", \"Filter\": \"(customer_id = 5)\""
+        let orders = step(
+            scan, ", \"Parent Relationship\": \"Outer\", \"Relation Name\": \"orders\", \"Schema\": \"shop\", \"Alias\": \"o\"" + index,
+            cost: cost, rows: 50
+        )
+        let small = step(
+            "Seq Scan", ", \"Parent Relationship\": \"Inner\", \"Relation Name\": \"small_table\", \"Schema\": \"shop\", \"Alias\": \"s\"",
+            cost: 1.4, rows: 40
+        )
+        let join = step("Nested Loop", ", \"Parent Relationship\": \"Outer\", \"Join Type\": \"Inner\"", cost: cost + 30, rows: 2_000, below: [orders, small])
+        let sort = step("Sort", ", \"Sort Key\": [\"o.total\"]", cost: cost + 40, rows: 2_000, below: [join])
+        let times = milliseconds.map { ", \"Planning Time\": 0.2, \"Execution Time\": \($0)" } ?? ""
+        return "[{\"Plan\": \(sort)\(times)}]"
+    }
+
+    private func plan(
+        _ scan: String = "Seq Scan", cost: Double = 2_900, milliseconds: Double? = nil, statement: String? = sql, at second: Double? = 0
+    ) -> KeptPlan {
+        KeptPlan(
+            RawPlan(
+                format: .postgresJSON, columns: [ColumnMeta(name: "QUERY PLAN", declaredType: "json")],
+                rows: [[.json(document(scan, cost: cost, milliseconds: milliseconds))]]
+            ),
+            engine: .postgres, statement: statement, serverVersion: "16.4", database: "shop",
+            takenAt: second.map { Date(timeIntervalSince1970: 1_790_000_000 + $0) }
+        )
+    }
+
+    private func reading(_ before: KeptPlan, _ after: KeptPlan) async throws -> PlanComparisonReading {
+        try await PlanComparisonReading.make(
+            ComparedPlan(plan: before, place: .tab("Query 1")), ComparedPlan(plan: after, place: .shown), objects: []
+        )
+    }
+
+    // MARK: Words
+
+    @Test func anIndexIsMarkedAsTheChange() async throws {
+        let reading = try await reading(plan(), plan("Index Scan", cost: 180, at: 60))
+        #expect(reading.comparison.rows.map(\.change) == [.same, .same, .replaced, .same])
+        let verdict = PlanComparisonText().verdict(reading.comparison)
+        #expect(verdict.title == "93% lower cost")
+        #expect(verdict.detail?.hasSuffix("The steps differ.") == true)
+        #expect(!reading.statementsDiffer && !reading.namesNoStatement)
+        #expect(reading.tables.map(\.name) == ["orders", "small_table"])
+        let source = PlanComparisonText().source(reading.before.source, isMeasured: false)
+        #expect(source.contains(" · shop · PostgreSQL 16.4 · Estimated, not run"))
+    }
+
+    @Test func whatTheTopLineSays() {
+        func title(_ total: PlanComparison.Total, _ change: PlanComparison.Change = .same) -> String {
+            PlanComparisonText().verdict(PlanComparison(rows: [.init(before: 0, after: 0, change: change)], total: total)).title
+        }
+        #expect(title(.time(before: 100, after: 110)) == "No meaningful change")
+        #expect(title(.time(before: 100, after: 110), .replaced) == "The steps differ.")
+        #expect(title(.time(before: 100, after: 25)) == "75% faster")
+        #expect(title(.time(before: 100, after: 150)) == "50% slower")
+        #expect(title(.time(before: 100, after: 1_200)) == "12 times slower")
+        #expect(title(.cost(before: 100, after: 1_200)) == "12 times higher cost")
+        #expect(title(.estimatedAndMeasured) == "Both plans have the same steps.")
+    }
+
+    @Test func anEstimateAndAMeasurementSayWhyThereIsNoDifference() async throws {
+        let reading = try await reading(plan(), plan(milliseconds: 20))
+        let verdict = PlanComparisonText().verdict(reading.comparison)
+        #expect(verdict.title == "Both plans have the same steps.")
+        #expect(verdict.detail?.contains("An estimate has no times") == true)
+    }
+
+    @Test func theSentencesInBothLanguages() throws {
+        let english = PlanComparisonText(bundle: try PlanPicture.bundle("en"))
+        let vietnamese = PlanComparisonText(bundle: try PlanPicture.bundle("vi"))
+        let totals: [PlanComparison.Total] = [
+            .time(before: 1, after: 9), .time(before: 9, after: 1), .time(before: 9, after: 9), .cost(before: 1, after: 9),
+            .cost(before: 9, after: 1), .estimatedAndMeasured, .unknown,
+        ]
+        for total in totals {
+            for change in [PlanComparison.Change.same, .replaced] {
+                let comparison = PlanComparison(rows: [.init(before: 0, after: 0, change: change)], total: total)
+                let first = english.verdict(comparison), second = vietnamese.verdict(comparison)
+                #expect(first.title != second.title && first.detail != second.detail, "\(total)")
+            }
+        }
+        for problem in [
+            PlanComparisonReading.Problem.engines("PostgreSQL", "MySQL"), .tooLarge, .plan(.shown, .damaged), .plan(.shown, .unknownFile),
+            .plan(.shown, .tooLarge), .plan(.shown, .noSteps),
+        ] {
+            #expect(english.problem(problem).title != vietnamese.problem(problem).title)
+        }
+        for change in [PlanComparison.Change.added, .removed, .replaced] { #expect(english.label(change) != vietnamese.label(change)) }
+    }
+
+    // MARK: What cannot be compared as it is
+
+    @Test func otherEnginesAndDamagedPlansAreRefused() async throws {
+        let mysql = KeptPlan(plan().raw, engine: .mysql, statement: Self.sql)
+        await #expect(throws: PlanComparisonReading.Problem.engines("PostgreSQL", "MySQL")) { try await reading(plan(), mysql) }
+        let damaged = KeptPlan(
+            RawPlan(format: .postgresJSON, columns: [ColumnMeta(name: "p", declaredType: "")], rows: [[.text("[{")]]), engine: .postgres,
+            statement: Self.sql
+        )
+        await #expect(throws: PlanComparisonReading.Problem.plan(.tab("Query 1"), .damaged)) { try await reading(damaged, plan()) }
+    }
+
+    @Test func otherStatementsAreToldApart() async throws {
+        #expect(try await reading(plan(statement: "SELECT 1"), plan()).statementsDiffer)
+        #expect(try await !reading(plan(statement: Self.sql.replacingOccurrences(of: " ", with: "\n")), plan()).statementsDiffer)
+        let file = try await reading(plan(statement: nil), plan())
+        #expect(!file.statementsDiffer && file.namesNoStatement)
+    }
+
+    @Test func theOlderPlanComesFirst() {
+        func compared(_ second: Double?) -> ComparedPlan { ComparedPlan(plan: plan(at: second), place: .shown) }
+        #expect(PlanComparisonView.isBefore(compared(1), compared(2)) && !PlanComparisonView.isBefore(compared(2), compared(1)))
+        #expect(PlanComparisonView.isBefore(compared(nil), compared(1)))
+    }
+
+    @Test func aFileThatIsNoPlan() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data("{\"a\": 1}".utf8).write(to: file)
+        #expect(throws: KeptPlan.Problem.unknownFile) { try PlanLibrary.open(file) }
+        try Data(document("Seq Scan", cost: 9).utf8).write(to: file)
+        #expect(try PlanLibrary.open(file).place == .file(file.lastPathComponent))
+        #expect(throws: KeptPlan.Problem.damaged) { try PlanLibrary.open(file.appendingPathExtension("none")) }
+    }
+
+    // MARK: Saves
+
+    private func library(_ store: BerryStore?, _ profileID: UUID? = UUID()) -> PlanLibrary {
+        PlanLibrary(store: store, profileID: profileID)
+    }
+
+    @Test func aPlanThatNeverRanIsSavedAndFoundAgain() throws {
+        let library = library(try BerryStore(path: ":memory:"))
+        #expect(library.save(plan(), isMeasured: false, milliseconds: nil, note: "before") == .saved(comparison: nil, plan: .estimated))
+        #expect(library.save(plan(milliseconds: 20, at: 5), isMeasured: true, milliseconds: 20, note: nil) == .saved(comparison: nil, plan: .actual))
+        let saves = library.saves(of: plan("Index Scan"))
+        #expect(saves.map(\.note) == [nil, "before"] && saves.map(\.durationMS) == [20, 0])
+        #expect(saves.map(\.isPlanOnly) == [true, true])
+        #expect(try library.load(saves[1]).plan == plan())
+        #expect(PlanComparisonText().save(saves[0]).hasSuffix(" · Measured · 20 ms"))
+        #expect(PlanComparisonText().save(saves[1]).hasSuffix(" · Estimated · before"))
+        #expect(library.saves(of: plan(statement: "SELECT 1")).isEmpty)
+        // Of another connection.
+        #expect(self.library(library.store).saves(of: plan()).isEmpty)
+    }
+
+    @Test func whatIsNotSaved() throws {
+        let store = try BerryStore(path: ":memory:")
+        func outcome(_ library: PlanLibrary, _ plan: KeptPlan) -> ReplaySaveOutcome {
+            library.save(plan, isMeasured: false, milliseconds: nil, note: nil)
+        }
+        #expect(outcome(library(nil), plan()) == .notSaved(.noStore))
+        #expect(outcome(library(store, nil), plan()) == .notSaved(.noProfile))
+        #expect(outcome(library(store), plan(statement: "ALTER ROLE app PASSWORD 'hunter2'")) == .notSaved(.password))
+        var unlicensed = library(store)
+        unlicensed.maySave = false
+        #expect(outcome(unlicensed, plan()) == .notSaved(.featureUnavailable))
+        #expect(try store.savedPlans().isEmpty)
+    }
+
+    /// Opened from the file of the store again, as after a restart.
+    @Test func savesOutliveTheAppAndCanBeDeleted() async throws {
+        let path = NSTemporaryDirectory() + "berry-plans-\(UUID().uuidString).sqlite"
+        let library = library(try BerryStore(path: path))
+        _ = library.save(plan(), isMeasured: false, milliseconds: nil, note: "before")
+        let damaged = QueryReplaySnapshotRecord(
+            profileID: UUID(), queryHash: "x", sql: "SELECT 2", ts: Date(timeIntervalSince1970: 1), durationMS: 1, keptPlan: "{\"engine\""
+        )
+        try library.store?.saveQueryReplaySnapshot(damaged)
+
+        let model = SavedPlansModel { try BerryStore(path: path) }
+        model.load()
+        #expect(model.records.map(\.note) == ["before", nil] && model.failure == nil)
+        #expect(model.connection(of: model.records[0]) == "Deleted connection")
+
+        model.selectedID = damaged.id
+        await model.reading?.value
+        guard case .failure(.damaged) = model.shown?.content else {
+            Issue.record("a damaged plan was opened")
+            return
+        }
+        model.selectedID = model.records[0].id
+        await model.reading?.value
+        let opened = try #require(try model.shown?.content?.get())
+        #expect(opened.plan == plan() && opened.buffer.planDocument != nil)
+        guard case .plan = opened.result.reading else {
+            Issue.record("the plan was not read")
+            return
+        }
+
+        model.keep(note: "  after ", of: model.records[0].id)
+        model.toDelete = damaged.id
+        model.delete()
+        #expect(try BerryStore(path: path).savedPlans().map(\.note) == ["after"])
+        model.toDelete = model.selectedID
+        model.delete()
+        #expect(model.records.isEmpty && model.shown == nil)
+    }
+
+    // MARK: In an editor tab
+
+    /// The version is asked for beside the session, once the plan is there.
+    @Test func aPlanInATabCanBeSavedAndCompared() async throws {
+        let main = RecordedConnection(matching: .contains)
+        let side = RecordedConnection(matching: .contains, replies: [
+            .rows("EXPLAIN", columns: ["QUERY PLAN"], rows: [[.json(document("Seq Scan", cost: 9))]]),
+            .rows("SHOW server_version", columns: ["server_version"], rows: [[.text("16.4")]]),
+        ])
+        let plans = SplitPlans(main: main, side: side)
+        let tab = EditorDocument(title: "Query 1", text: Self.sql)
+        tab.explain(on: plans.session, through: plans.router)
+        try await until { await tab.results.last?.plan?.kept?.serverVersion != nil }
+        let kept = try #require(tab.results.last?.plan?.kept)
+        #expect(kept.serverVersion == "16.4" && kept.database == "shop" && kept.statement == Self.sql && kept.takenAt != nil)
+        #expect(try kept.read().graph.steps.count == 4)
+        #expect(!main.statements.contains("SHOW server_version"))
+        await plans.router.closeAll()
+    }
+
+    // MARK: Pictures
+
+    @Test(.enabled(if: ViewSnapshot.folder != nil))
+    func pictures() async throws {
+        let store = try BerryStore(path: ":memory:"), library = library(store)
+        _ = library.save(plan(milliseconds: 186), isMeasured: true, milliseconds: 186, note: "before the index")
+        let saved = try library.load(#require(library.saves(of: plan()).first))
+        let after = ComparedPlan(plan: plan("Index Scan", cost: 180, milliseconds: 4.2, at: 90_000), place: .shown)
+        func write(_ name: String, _ shown: ComparedPlan, _ other: Result<ComparedPlan, KeptPlan.Problem>, width: CGFloat = 1_040) async throws {
+            let request = PlanComparisonRequest(shown: shown, other: other, otherPlace: .file("plan.json"))
+            try await ViewSnapshot.write(
+                "compare-\(name)", size: NSSize(width: width, height: 460), settle: .milliseconds(600),
+                PlanComparisonView(request: request, library: library)
+            )
+        }
+        try await write("index", after, .success(saved))
+        try await write("index-narrow", after, .success(saved), width: 720)
+        try await write("other-statement", after, .success(ComparedPlan(plan: plan(statement: "SELECT * FROM orders"), place: .tab("Query 2"))))
+        try await write("same", after, .success(ComparedPlan(
+            plan: plan("Index Scan", cost: 180, milliseconds: 4.5, at: 80_000), place: .file("plan.json")
+        )))
+        try await write("damaged", after, .failure(.damaged))
+
+        let record = try #require(library.saves(of: plan()).first)
+        let model = SavedPlansModel { store }
+        model.load()
+        try await ViewSnapshot.write("saved-plans-list", size: NSSize(width: 1_100, height: 560), settle: .milliseconds(600), SavedPlansView(model: model))
+        model.selectedID = record.id
+        await model.reading?.value
+        try await ViewSnapshot.write("saved-plans", size: NSSize(width: 1_100, height: 560), settle: .milliseconds(600), SavedPlansView(model: model))
+        try await ViewSnapshot.write("replay-note", size: NSSize(width: 300, height: 170), ReplayNoteForm(note: .constant("")) {})
+    }
+}

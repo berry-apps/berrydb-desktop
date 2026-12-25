@@ -323,7 +323,7 @@ public final class EditorDocument: Identifiable {
             }
             await self.showPlan(
                 plan, of: steps.plan, on: session, objects: objects,
-                from: Self.capture(steps, on: session, through: router, authorization: authorization)
+                from: Self.capture(steps, on: session, through: router, authorization: authorization), through: router
             )
             self.findPlace(of: atCaret, sent: steps.plan, in: script, on: session)
         }
@@ -345,7 +345,7 @@ public final class EditorDocument: Identifiable {
     /// back. A write, and a statement that will not see everything the session
     /// has, is shown to the user first (`measurementToReview`).
     func measure(
-        on session: Session, objects: [SchemaObject] = [], presenter: (any WritePrompter)? = QueryService.writePrompter
+        on session: Session, through router: PlanRouter? = nil, objects: [SchemaObject] = [], presenter: (any WritePrompter)? = QueryService.writePrompter
     ) {
         guard !isRunning, let (script, atCaret) = statementToPlan(on: session) else { return }
         // The results stay until there is something to replace them.
@@ -363,7 +363,10 @@ public final class EditorDocument: Identifiable {
                 if measurement.isWrite || !measurement.unseen.isEmpty {
                     self.measurementToReview = review
                 } else {
-                    self.measure(review, within: StatementMeasurement.defaultLimit, on: session, objects: objects, presenter: presenter)
+                    self.measure(
+                        review, within: StatementMeasurement.defaultLimit, on: session, through: router, objects: objects,
+                        presenter: presenter
+                    )
                 }
             case .failure(let error):
                 self.startRun()
@@ -376,8 +379,8 @@ public final class EditorDocument: Identifiable {
 
     /// Runs what the user was told about, for at most `limit`.
     func measure(
-        _ review: MeasurementReview, within limit: Duration, on session: Session, objects: [SchemaObject] = [],
-        presenter: (any WritePrompter)? = QueryService.writePrompter
+        _ review: MeasurementReview, within limit: Duration, on session: Session, through router: PlanRouter? = nil,
+        objects: [SchemaObject] = [], presenter: (any WritePrompter)? = QueryService.writePrompter
     ) {
         guard !isRunning else { return }
         isRunning = true
@@ -405,7 +408,7 @@ public final class EditorDocument: Identifiable {
                         on: session, limit: limit, authorization: authorization, stop: stop, driverType: measurementDriver
                     )
                 },
-                measurement: measurement
+                through: router, measurement: measurement
             )
             self.findPlace(of: review.source, sent: measurement.statement, in: review.script, on: session)
         }
@@ -418,26 +421,27 @@ public final class EditorDocument: Identifiable {
     }
 
     /// Stores a run for replay, given its statement, the time it took in
-    /// milliseconds, where its rows came from and its automatic row limit.
+    /// milliseconds, where its rows came from, its automatic row limit and
+    /// the user's note.
     typealias ReplaySave = @MainActor (
-        _ sql: String, _ durationMS: Double, _ origin: EditorResult.Origin, _ rowLimit: Int?
+        _ sql: String, _ durationMS: Double, _ origin: EditorResult.Origin, _ rowLimit: Int?, _ note: String?
     ) async -> ReplaySaveOutcome
 
     /// Saves the finished run of `result` through `save`. Nil, and nothing is
     /// saved, while an earlier save of it is running, which a second one
     /// would duplicate, and for a result without a measured time.
-    func saveForReplay(_ result: EditorResult, through save: ReplaySave) async -> ReplaySaveOutcome? {
+    func saveForReplay(_ result: EditorResult, note: String? = nil, through save: ReplaySave) async -> ReplaySaveOutcome? {
         guard let duration = result.buffer.stats?.duration.components,
               savingForReplay.insert(result.id).inserted
         else { return nil }
         defer { savingForReplay.remove(result.id) }
         let milliseconds = Double(duration.seconds) * 1000 + Double(duration.attoseconds) / 1e15
-        return await save(result.sql, milliseconds, result.origin, result.rowLimit)
+        return await save(result.sql, milliseconds, result.origin, result.rowLimit, note)
     }
 
     private func showPlan(
         _ plan: PlanResult?, of sql: String, on session: Session, objects: [SchemaObject],
-        from capture: Task<RawPlan, any Error>, measurement: StatementMeasurement? = nil
+        from capture: Task<RawPlan, any Error>, through router: PlanRouter? = nil, measurement: StatementMeasurement? = nil
     ) async {
         let buffer = ResultBuffer()
         let result = EditorResult(
@@ -462,6 +466,15 @@ public final class EditorDocument: Identifiable {
         }
         openFailure(of: result, on: session)
         await readPlan(of: result.id, on: session, objects: objects)
+        guard let router, let index = results.firstIndex(where: { $0.id == result.id }), results[index].plan?.kept != nil
+        else { return }
+        // The plan is on screen already, and does not wait for this.
+        Task { [weak self] in
+            guard let version = await router.serverVersion(of: session), let self,
+                  let index = self.results.firstIndex(where: { $0.id == result.id })
+            else { return }
+            self.results[index].plan?.kept?.setServer(version: version)
+        }
     }
 
     /// The plan of `statement` before it has arrived; nil on an engine whose
@@ -493,6 +506,10 @@ public final class EditorDocument: Identifiable {
         planReadings[id] = nil
         guard let index = results.firstIndex(where: { $0.id == id }) else { return }
         results[index].plan?.reading = reading
+        guard case .plan = reading else { return }
+        results[index].plan?.kept = KeptPlan(
+            raw, of: plan.statement, on: session, version: session.serverVersion.known, takenAt: plan.requestedAt
+        )
     }
 
     /// Shows why nothing was sent, where the result would be. The result

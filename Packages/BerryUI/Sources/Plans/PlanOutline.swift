@@ -80,6 +80,8 @@ final class PlanOutline: Sendable {
     /// The cost of the whole plan; nil where the server gave none that can
     /// be compared.
     let totalCost: Double?
+    /// Of a statement that ran, in milliseconds.
+    let executionTime: Double?
     /// What the server told about the plan as a whole.
     let attributes: [PlanAttribute]
     /// The step to look at first.
@@ -98,6 +100,7 @@ final class PlanOutline: Sendable {
         hasShares = weights != nil && graph.steps.count > 1
         isMeasured = graph.kind == .actual
         totalCost = weights.flatMap { $0.basis == .cost ? $0.total : nil }
+        executionTime = graph.executionTime
         attributes = graph.attributes
         let steps = graph.steps, repeats = graph.repeats, farOff = graph.stepsFarFromExpected
         var names: [String: Set<String>] = [:]

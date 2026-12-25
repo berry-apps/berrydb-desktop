@@ -79,6 +79,14 @@ struct BerryDBApp: App {
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
 
+        // Opens from the Query menu, never by itself.
+        Window(L("Saved Plans"), id: SavedPlansView.windowID) {
+            SavedPlansView()
+        }
+        .defaultSize(width: 1_100, height: 640)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+
  // A tab moved into its own window (D1) — same document and
         // session as the main workspace.
         WindowGroup(id: "detached-tab", for: String.self) { $tabID in
