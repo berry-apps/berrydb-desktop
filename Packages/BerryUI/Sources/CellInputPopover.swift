@@ -39,14 +39,16 @@ final class CellInputPopover: NSObject, NSPopoverDelegate {
         Self.open = self
         popover.show(relativeTo: place, of: view, preferredEdge: .maxY)
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            let key = event.keyCode, isShifted = event.modifierFlags.contains(.shift), number = event.windowNumber
-            let command = event.modifierFlags.contains(.command) ? event.characters : nil
+            let key = event.keyCode, modifiers = event.modifierFlags, number = event.windowNumber
+            // The letter the key has in a menu, also on a keyboard of another
+            // script.
+            let letter = event.characters(byApplyingModifiers: .command)
             let isHandled = MainActor.assumeIsolated {
                 guard let self, let window = self.popover.contentViewController?.view.window, window.windowNumber == number
                 else { return false }
                 // An input method takes these keys for the text it composes.
                 if (window.firstResponder as? NSTextView)?.hasMarkedText() == true { return false }
-                return self.handle(key, isShifted: isShifted, command: command)
+                return self.handle(key, modifiers, letter: letter)
             }
             return isHandled ? nil : event
         }
@@ -57,11 +59,29 @@ final class CellInputPopover: NSObject, NSPopoverDelegate {
         owner === window || popover.contentViewController?.view.window === window
     }
 
-    /// - Parameter command: what is typed together with the Command key.
-    func handle(_ keyCode: UInt16, isShifted: Bool = false, command: String? = nil) -> Bool {
+    /// Takes a key only with the modifiers it is named with, so that the keys
+    /// of the menu and of the text keep their meaning. The three letters are
+    /// taken in every input: what is a key in one cell must not run a command
+    /// of the menu in the next. A list has a line for each of them.
+    func handle(_ keyCode: UInt16, _ modifiers: NSEvent.ModifierFlags = [], letter: String? = nil) -> Bool {
+        let held = modifiers.intersection([.command, .control, .option, .shift])
+        if held == [.control, .command] {
+            switch letter {
+            case "n": if model.takesNull, !model.isList { take(.null) }
+            case "u": if model.defaultName != nil, !model.isList { take(.useDefault) }
+            case "t": if model.hasCalendar { model.enterToday() }
+            default: return false
+            }
+            return true
+        }
+        if held == .shift, keyCode == 48 {
+            accept(.previous)
+            return true
+        }
+        guard held.isEmpty else { return false }
         switch keyCode {
         case 36, 76: accept(.accepted)
-        case 48: accept(isShifted ? .previous : .next)
+        case 48: accept(.next)
         case 53: close(.cancelled)
         case 125 where model.isList: model.move(by: 1)
         case 126 where model.isList: model.move(by: -1)
@@ -69,13 +89,7 @@ final class CellInputPopover: NSObject, NSPopoverDelegate {
         case 125 where model.hasCalendar: model.step(.day, by: -1)
         case 116 where model.hasCalendar: model.step(.month, by: 1)
         case 121 where model.hasCalendar: model.step(.month, by: -1)
-        default:
-            switch command {
-            case "n" where model.takesNull: take(.null)
-            case "d" where model.defaultName != nil: take(.useDefault)
-            case "t" where model.hasCalendar: model.enterToday()
-            default: return false
-            }
+        default: return false
         }
         return true
     }

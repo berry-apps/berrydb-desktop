@@ -142,14 +142,59 @@ struct CellInputModelTests {
         for (key, text) in [(UInt16(126), "2024-02-01"), (125, "2024-01-31"), (116, "2024-02-29"), (121, "2024-01-29")] {
             #expect(input.handle(key) && model.text == text + "T10:00:00")
         }
-        #expect(input.handle(17, command: "t") && model.text.hasSuffix("T10:00:00") && answers.all.isEmpty)
-        #expect(input.handle(45, command: "n") && input.handle(2, command: "d") && answers.all == [.null, .useDefault])
-        #expect(!input.handle(45) && !input.handle(7, command: "x"))
-        for key in ["⌘T", "⌘N", "⌘D", "↑↓"] { #expect(model.keys?.contains(key) == true) }
+        let own: NSEvent.ModifierFlags = [.control, .command]
+        #expect(input.handle(17, own, letter: "t") && model.text.hasSuffix("T10:00:00") && answers.all.isEmpty)
+        #expect(input.handle(45, own, letter: "n") && input.handle(32, own, letter: "u") && answers.all == [.null, .useDefault])
+        for key in ["⌃⌘T", "⌃⌘N", "⌃⌘U", "↑↓"] { #expect(model.keys?.contains(key) == true) }
 
         let empty = answers.model(timestamp, nil, takesNull: false)
-        #expect(popover(empty).handle(125) && empty.text == answers.today && !popover(empty).handle(45, command: "n"))
-        #expect(empty.keys?.contains("⌘N") == false && answers.model(.boolean, "true").keys == nil)
+        #expect(popover(empty).handle(125) && empty.text == answers.today)
+        #expect(empty.keys?.contains("⌃⌘N") == false && answers.model(.boolean, "true").keys == nil)
+    }
+
+    /// The menu has ⌘T, ⌘N, ⇧⌘N and ⇧⌘D, and Shift, Option and Command move
+    /// and select in the text.
+    @Test func aKeyIsTakenOnlyWithItsModifiers() {
+        let answers = Answers()
+        let model = answers.model(Self.input("timestamp without time zone"), "2024-01-31T10:00:00", defaultName: "DEFAULT")
+        let input = CellInputPopover(model) { _ in }
+        let others: [NSEvent.ModifierFlags] = [[], .command, [.command, .shift], .option, .control, [.control, .command, .shift]]
+        for modifiers in others {
+            for (key, letter) in [(UInt16(17), "t"), (45, "n"), (32, "u"), (2, "d")] {
+                #expect(!input.handle(key, modifiers, letter: letter))
+            }
+            for key in [UInt16(126), 125, 116, 121, 36, 53] where !modifiers.isEmpty { #expect(!input.handle(key, modifiers)) }
+        }
+        #expect(answers.all.isEmpty && !model.hasChanges)
+        // An arrow comes with two flags of its own.
+        #expect(input.handle(126, [.numericPad, .function, .capsLock]) && model.hasChanges)
+    }
+
+    /// The same keys in the cell beside it must not reach the menu.
+    @Test func itsKeysAreTakenWhereTheyHaveNoUse() {
+        let answers = Answers()
+        for model in [answers.model(Self.input("smallint"), "5", takesNull: false), answers.model(.boolean, "true", defaultName: "DEFAULT")] {
+            let input = CellInputPopover(model) { _ in }
+            for (key, letter) in [(UInt16(17), "t"), (45, "n"), (32, "u")] {
+                #expect(input.handle(key, [.control, .command], letter: letter))
+            }
+            #expect(!input.handle(3, [.control, .command], letter: "f") && !model.hasChanges)
+        }
+        #expect(answers.all.isEmpty)
+    }
+
+    @Test func anotherDayNeverDropsATime() {
+        let answers = Answers()
+        let model = answers.model(Self.input("timestamp without time zone"), "2024-01-02T10:00:00.123Z")
+        for (typed, text) in [("2024-01-0T10:00:00.123", "2024-01-03T10:00:00.123"), ("2024-01-0310:00", "2024-01-0310:00")] {
+            model.text = typed
+            model.step(.day, by: 1)
+            #expect(model.text == text)
+        }
+        let empty = answers.model(Self.input("timestamp without time zone"), nil)
+        empty.text = "10:00"
+        empty.enterToday()
+        #expect(empty.text == answers.today + " 10:00")
     }
 
     @Test func aRefusalStaysUntilTheTextChanges() {
@@ -409,6 +454,10 @@ struct CellInputPictures {
         let refusal = CellInput.Refusal.notTemporal(example: "2025-01-31 14:30:00").message(for: typed)
         try await write("refused-date", height: 440, model(local, nil, defaultName: L("Use DEFAULT"), typed: typed, problem: refusal))
         try await write("timestamp", height: 400, model(moment, "2024-02-29T03:04:05.123456Z", defaultName: L("Use DEFAULT")))
+        let precise = "2024-12-31 23:59:59.999"
+        let server = CellInput(catalogType: "datetime", driver: .sqlserver)
+        let between = CellInput.Refusal.betweenTicks.message(for: precise)
+        try await write("between-ticks", height: 460, model(server, nil, typed: precise, problem: between))
         try await write("infinity", height: 220, model(local, "infinity"))
         try await write("null-date", height: 380, model(CellInput(catalogType: "date", driver: .postgres), nil))
         let limit = try #require(NumberLimit(catalogType: "smallint", driver: .postgres))

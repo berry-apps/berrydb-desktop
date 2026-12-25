@@ -137,20 +137,21 @@ public actor SchemaCatalog {
     }
 
     /// How the values of each column are entered, by the column's name in
-    /// lower case. Without the values of an enumerated type, which can fail to
-    /// be read, its column is entered as text.
+    /// lower case. Where the types behind the names cannot be read, a column
+    /// follows the name of its type.
     public func columnInputs(of detail: TableDetail) async -> [String: ColumnInput] {
         let driver = driver
-        var values: [String: [String]] = [:]
-        let hasNamedType = detail.columns.contains { CellInput.mayHaveListedValues($0.declaredType) }
-        if driver == .postgres, hasNamedType {
-            values = (try? await read(detail.ref.catalog) {
-                try await ($0 as? any EnumeratedTypeListing)?.enumeratedValues(in: detail.ref) ?? [:]
+        var types: [String: ColumnValueType] = [:]
+        // SQL Server's catalog names no type with its precision.
+        if driver == .sqlserver || (driver == .postgres && detail.columns.contains { CellInput.needsValueType($0.declaredType) }) {
+            types = (try? await read(detail.ref.catalog) {
+                try await ($0 as? any ValueTypeReading)?.valueTypes(in: detail.ref) ?? [:]
             }) ?? [:]
         }
         let inputs = detail.columns.map { column in
+            let type = types[column.name]
             let input = ColumnInput(
-                catalogType: column.declaredType, driver: driver, values: values[column.name], isNullable: column.isNullable
+                catalogType: type?.name ?? column.declaredType, driver: driver, values: type?.labels, isNullable: column.isNullable
             )
             return (column.name.lowercased(), input)
         }

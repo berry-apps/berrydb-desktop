@@ -42,8 +42,13 @@ public enum CellInput: Equatable, Sendable {
         case outOfRange(String, String)
         case notBoolean, notListed
         case notTemporal(example: String)
-        /// The column keeps this many digits of a second.
+        /// The column keeps this many digits after the decimal point, of a
+        /// number or of a second, and would round the rest.
         case tooPrecise(Int)
+        /// SQL Server's `smalldatetime` keeps no seconds.
+        case tooPreciseForMinutes
+        /// SQL Server's `datetime` keeps every third thousandth of a second.
+        case betweenTicks
         /// An empty text is no value of the type, and NULL is not allowed.
         case empty
     }
@@ -80,14 +85,16 @@ public enum CellInput: Equatable, Sendable {
         if case .temporal(let column) = self { column.edited(text) } else { text }
     }
 
-    /// Whether the catalog can hold a list of values for a type of this name:
-    /// not for one that is built in.
-    static func mayHaveListedValues(_ catalogType: String) -> Bool {
+    /// Whether the name of a PostgreSQL type leaves open what its columns
+    /// take: that of an enumerated type, of a domain, and `money`, whose
+    /// digits depend on a setting.
+    static func needsValueType(_ catalogType: String) -> Bool {
         let builtIn: Set = [
             "text", "character varying", "character", "name", "uuid", "json", "jsonb", "bytea", "xml", "interval", "inet", "cidr",
             "tsvector", "oid", "bit", "bit varying",
         ]
         let name = ReadValueExactness.typeName(catalogType)
+        if name == "money" { return true }
         return CellInput(catalogType: catalogType, driver: .postgres) == .text && !builtIn.contains(name) && !name.hasSuffix("[]")
     }
 
@@ -137,11 +144,18 @@ public enum CellInput: Equatable, Sendable {
         return (text.startIndex..<end, year, month, day)
     }
 
-    /// `text` with another day and everything after the day as it was.
-    public static func setting(year: Int, month: Int, day: Int, in text: String) -> String {
+    /// `text` with another day and everything after the day as it was. Nil
+    /// when it has a time that cannot be told from the rest.
+    public static func setting(year: Int, month: Int, day: Int, in text: String) -> String? {
         let new = String(format: "%04d-%02d-%02d", year, month, day)
-        guard let old = Self.day(in: text) else { return new }
-        return new + text[old.range.upperBound...]
+        let old = text.prefix { $0.isASCII && ($0.isNumber || "-/".contains($0)) }
+        let rest = text[old.endIndex...]
+        if Self.day(in: text) != nil { return new + rest }
+        guard text.contains(":") else { return new }
+        // The calendar has no years before the first one.
+        let time = rest.hasSuffix(" BC") ? rest.dropLast(3) : rest
+        if time.first == "T" || time.first == " " { return new + time }
+        return time.first == ":" && old.count <= 2 ? new + " " + old + time : nil
     }
 }
 
@@ -149,7 +163,7 @@ public enum CellInput: Equatable, Sendable {
 public struct NumberLimit: Equatable, Sendable {
     private enum Kind: Equatable {
         case whole
-        /// Digits after this many places are rounded by the servers.
+        /// Digits after this many places would be rounded.
         case decimal(scale: Int)
         /// A `numeric` without a precision, which has no practical limit.
         case open
@@ -164,6 +178,7 @@ public struct NumberLimit: Equatable, Sendable {
     private let hasWords: Bool
 
     init?(catalogType: String, driver: DriverID) {
+        guard !catalogType.hasSuffix("[]") else { return nil }
         let words = ReadValueExactness.typeName(catalogType).split(separator: " ").map(String.init)
         isUnsigned = words.contains("unsigned")
         let sizes = ["tinyint": 8, "smallint": 16, "mediumint": 24, "int": 32, "integer": 32, "bigint": 64]
@@ -177,14 +192,15 @@ public struct NumberLimit: Equatable, Sendable {
             hasWords = false
             return
         }
-        let inside = catalogType.split(separator: "(").dropFirst().first?.split(separator: ")").first ?? ""
-        let numbers = inside.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        let numbers = ReadValueExactness.typeNumbers(catalogType)
         hasWords = driver == .postgres && name != "money"
         switch name {
         // As a number, since PostgreSQL reads a text by `lc_monetary`, where
         // the point can stand between thousands, and SQL Server reads `1,5`
         // as 15.
-        case "money" where driver == .postgres: (kind, range) = (.open, nil)
+        case "money" where driver == .postgres:
+            kind = numbers.first.map { .decimal(scale: $0) } ?? .open
+            range = nil
         case "money" where driver == .sqlserver, "smallmoney" where driver == .sqlserver:
             let largest = Decimal(name == "money" ? Int64.max : Int64(Int32.max)) / 10_000
             kind = .decimal(scale: 4)
@@ -195,14 +211,19 @@ public struct NumberLimit: Equatable, Sendable {
         // MySQL's `float(7,2)` cuts a number like a `decimal(7,2)`.
         case "numeric", "decimal", "float" where driver == .mysql && numbers.count == 2, "double" where driver == .mysql && numbers.count == 2:
             // `numeric(5,2)` has three digits before the point.
-            let precision = numbers.first ?? 0, scale = numbers.dropFirst().first ?? 0
-            guard (1...38).contains(precision), (0...precision).contains(scale) else {
+            guard let precision = numbers.first else {
                 (kind, range) = (.open, nil)
+                return
+            }
+            let scale = numbers.dropFirst().first ?? 0
+            kind = .decimal(scale: scale)
+            // `Decimal` has no more digits than these.
+            guard precision <= 38, abs(scale) <= 38 else {
+                range = nil
                 return
             }
             let last = Decimal(sign: .plus, exponent: -scale, significand: 1)
             let largest = Decimal(sign: .plus, exponent: precision - scale, significand: 1) - last
-            kind = .decimal(scale: scale)
             range = (isUnsigned ? 0 : -largest)...largest
         case "real" where driver != .mysql, "float" where driver == .mysql: (kind, range) = (.single, nil)
         case "real", "float", "double": (kind, range) = (.double, nil)
@@ -221,24 +242,36 @@ public struct NumberLimit: Equatable, Sendable {
             if kind == .single, Float(text)?.isFinite == false { return .tooLarge }
             return nil
         case .whole where text.contains(where: { !$0.isNumber && $0 != "-" && $0 != "+" }): return .notWhole
-        case .whole, .decimal: break
+        case .decimal(let scale):
+            if let place = Self.lastPlace(of: text), place > scale { return .tooPrecise(scale) }
+        case .whole: break
         }
         guard let range else { return nil }
-        guard var number = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")), !number.isNaN else {
+        guard let number = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")), !number.isNaN else {
             // `Decimal` has no number this close to 0 or this far from it.
             return abs(Double(text) ?? 1) < 1 ? nil : .tooLarge
         }
-        if case .decimal(let scale) = kind {
-            var rounded = Decimal()
-            NSDecimalRound(&rounded, &number, scale, .plain)
-            number = rounded
-        }
         return range.contains(number) ? nil : .outOfRange(range.lowerBound.description, range.upperBound.description)
+    }
+
+    /// How many places after the decimal point the last digit of a number
+    /// stands that is not 0: 2 for `1.250`, -2 for `1200`. Nil for 0.
+    private static func lastPlace(of number: String) -> Int? {
+        let parts = number.lowercased().split(separator: "e")
+        let halves = (parts.first ?? "").split(separator: ".", omittingEmptySubsequences: false)
+        let fraction = halves.count > 1 ? String(halves[1]) : ""
+        let digits = String(halves.first ?? "") + fraction
+        guard let last = digits.lastIndex(where: { ("1"..."9").contains($0) }) else { return nil }
+        let zeros = digits.distance(from: last, to: digits.endIndex) - 1
+        let exponent = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
+        return fraction.count - zeros - exponent
     }
 }
 
 /// How one column is entered.
 public struct ColumnInput: Equatable, Sendable {
+    /// The type whose values the column holds (`ColumnValueType`).
+    public let type: String
     public let input: CellInput
     public let isNullable: Bool
     private let takesEmptyText: Bool
@@ -247,6 +280,7 @@ public struct ColumnInput: Equatable, Sendable {
     public let isJSONStoredAnew: Bool
 
     public init(catalogType: String, driver: DriverID?, values: [String]? = nil, isNullable: Bool) {
+        type = catalogType
         input = CellInput(catalogType: catalogType, driver: driver, values: values)
         self.isNullable = isNullable
         let isChecked = driver.map(CellInput.checkedDrivers.contains) ?? false
@@ -257,14 +291,16 @@ public struct ColumnInput: Equatable, Sendable {
         }
         // PostgreSQL's `json` keeps the text
         // (https://www.postgresql.org/docs/current/datatype-json.html).
-        let type = ReadValueExactness.typeName(catalogType)
-        isJSONStoredAnew = isChecked && (type == "jsonb" || (type == "json" && driver != .postgres))
+        let name = ReadValueExactness.typeName(catalogType)
+        isJSONStoredAnew = isChecked && (name == "jsonb" || (name == "json" && driver != .postgres))
     }
 
     /// `text` as it is sent, nil for NULL. An emptied date or number is NULL:
     /// SQL Server would store 1900-01-01 or 0 for the empty text, and MySQL
     /// without strict mode a zero date.
     public func entered(_ text: String) throws(CellInput.Refusal) -> String? {
+        // A label can be of spaces.
+        if case .choice(let list) = input, list.contains(text) { return text }
         let isEmpty = text.isEmpty || (input != .text && text.trimmingCharacters(in: .whitespaces).isEmpty)
         guard isEmpty, !takesEmptyText else { return try input.sent(text) }
         guard isNullable else { throw .empty }

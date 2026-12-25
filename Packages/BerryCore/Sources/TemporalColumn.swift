@@ -27,15 +27,25 @@ public struct TemporalColumn: Equatable, Sendable {
     public let hasDay: Bool
     /// Nil for a column without a time.
     public let clock: Clock?
-    /// How many digits of a second are kept. Nil for SQL Server's
-    /// `smalldatetime`, which rounds the seconds to a minute.
-    private let digits: Int?
+    /// What is kept of a second. The rest would be rounded, up to the next
+    /// day.
+    private enum Precision: Equatable {
+        case digits(Int)
+        /// SQL Server's `datetime`: .000, .003 or .007
+        /// (https://learn.microsoft.com/en-us/sql/t-sql/data-types/datetime-transact-sql).
+        case ticks
+        /// SQL Server's `smalldatetime`, which has no seconds.
+        case minutes
+    }
+
+    private let precision: Precision
     private let driver: DriverID
 
     init?(catalogType: String, driver: DriverID) {
         self.driver = driver
-        let most: Int?
-        switch (ReadValueExactness.typeName(catalogType).trimmingCharacters(in: .whitespaces), driver) {
+        let most: Int
+        let name = ReadValueExactness.typeName(catalogType).trimmingCharacters(in: .whitespaces)
+        switch (name, driver) {
         case ("date", _): (hasDay, clock, most) = (true, nil, 0)
         case ("time", .mysql): (hasDay, clock, most) = (false, .local, 0)
         case ("time", .sqlserver): (hasDay, clock, most) = (false, .local, 7)
@@ -46,25 +56,29 @@ public struct TemporalColumn: Equatable, Sendable {
         case ("datetime", .mysql): (hasDay, clock, most) = (true, .local, 0)
         case ("timestamp", .mysql): (hasDay, clock, most) = (true, .connection, 0)
         case ("datetime", .sqlserver): (hasDay, clock, most) = (true, .local, 3)
-        case ("smalldatetime", .sqlserver): (hasDay, clock, most) = (true, .local, nil)
+        case ("smalldatetime", .sqlserver): (hasDay, clock, most) = (true, .local, 0)
         case ("datetime2", .sqlserver): (hasDay, clock, most) = (true, .local, 7)
         case ("datetimeoffset", .sqlserver): (hasDay, clock, most) = (true, .offset, 7)
         default: return nil
         }
-        let inside = catalogType.split(separator: "(").dropFirst().first?.split(separator: ")").first ?? ""
-        digits = Int(inside) ?? most
+        precision = switch (name, driver) {
+        case ("datetime", .sqlserver): .ticks
+        case ("smalldatetime", .sqlserver): .minutes
+        default: .digits(ReadValueExactness.typeNumbers(catalogType).first ?? most)
+        }
     }
 
     /// A value in the form that is asked for.
     public var example: String {
         guard let clock else { return "2025-01-31" }
-        let time = digits == nil ? "14:30" : "14:30:00"
+        let time = precision == .minutes ? "14:30" : "14:30:00"
         let zone = clock == .moment || clock == .offset ? "+07:00" : ""
         return (hasDay ? "2025-01-31 " : "") + time + zone
     }
 
-    /// `text` as it is edited: the `Z` of a time that is shown in UTC says
-    /// nothing in a column without a time zone, and MySQL refuses it.
+    /// A text of the grid as it is edited. The grid ends every time with a
+    /// `Z`, also one that is not in UTC, while a `Z` that was entered means
+    /// UTC.
     func edited(_ text: String) -> String {
         clock != .offset && text.hasSuffix("Z") ? String(text.dropLast()) : text
     }
@@ -72,7 +86,7 @@ public struct TemporalColumn: Equatable, Sendable {
     /// Day, time, AM or PM, zone and era. The time follows a space or a `T`.
     private static let form = try! NSRegularExpression(
         pattern: #"^(?:([0-9]{4,6})[-/]([0-9]{1,2})[-/]([0-9]{1,2}))?"#
-            + #"(?:(?:^|T| +)(-)?([0-9]{1,3}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]+))?)?(?: ?([AP])M)?"#
+            + #"(?:(?:^|T| +)(-)?([0-9]{1,3}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]+))?)?(?: ?([AP])M(?![A-Z]))?"#
             + #"(?: ?(Z|UTC|GMT|[A-Z_]+/[A-Z0-9_+/-]+|([+-])([0-9]{1,2})(?::?([0-9]{2})(?::([0-9]{2}))?)?))?)?( BC)?$"#,
         options: .caseInsensitive
     )
@@ -143,13 +157,13 @@ public struct TemporalColumn: Equatable, Sendable {
             let isEndOfDay = driver == .postgres && !hasDay && hour == 24 && isWholeHour
             guard groups[4] == nil, hour < 24 || isEndOfDay else { throw unread }
         }
-        guard let digits else {
-            guard second == 0, fraction.isEmpty else { throw unread }
-            return String(format: "%02d:%02d:00", hour, minute)
+        switch precision {
+        case .digits(let digits): if fraction.count > digits { throw .tooPrecise(digits) }
+        case .ticks:
+            let isTick = fraction.count < 3 || (fraction.count == 3 && ["3", "7"].contains(fraction.last))
+            if !isTick { throw .betweenTicks }
+        case .minutes: if second > 0 || !fraction.isEmpty { throw .tooPreciseForMinutes }
         }
-        // MySQL rounds or cuts them, depending on `TIME_TRUNCATE_FRACTIONAL`,
-        // and SQL Server refuses them for a `datetime`.
-        guard fraction.count <= digits else { throw .tooPrecise(digits) }
         let whole = String(format: "%@%02d:%02d:%02d", groups[4] ?? "", hour, minute, second)
         return fraction.isEmpty ? whole : whole + "." + fraction
     }
@@ -157,15 +171,14 @@ public struct TemporalColumn: Equatable, Sendable {
     private func zoneText(
         _ groups: [String?], _ number: (Int) -> Int, _ unread: CellInput.Refusal
     ) throws(CellInput.Refusal) -> String {
-        let zone = groups[10] ?? "Z"
-        let isUTC = ["Z", "UTC", "GMT"].contains(zone.uppercased())
         guard clock == .moment || clock == .offset else {
-            // PostgreSQL drops an offset here without a word, and MySQL turns
+            // PostgreSQL drops a zone here without a word, and MySQL turns
             // the time into one of the connection's time zone.
-            guard zone.uppercased() == "Z" else { throw unread }
+            guard groups[10] == nil else { throw unread }
             return ""
         }
-        if isUTC { return "+00:00" }
+        let zone = groups[10] ?? "Z"
+        if ["Z", "UTC", "GMT"].contains(zone.uppercased()) { return "+00:00" }
         guard let sign = groups[11] else {
             // The offset of a region depends on the day.
             guard clock == .moment else { throw unread }

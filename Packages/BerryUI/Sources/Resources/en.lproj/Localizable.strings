@@ -2247,7 +2247,10 @@
 "“%@” is neither true nor false" = "“%@” is neither true nor false";
 "“%@” is not one of the values this column had when the table was opened" = "“%@” is not one of the values this column had when the table was opened";
 "“%@” is not in a form this column takes. Write it like %@." = "“%@” is not in a form this column takes. Write it like %@.";
-"“%@” has too many digits after the second. This column keeps %lld." = "“%@” has too many digits after the second. This column keeps %lld.";
+"“%@” has digits after the decimal point. This column keeps none." = "“%@” has digits after the decimal point. This column keeps none.";
+"“%@” has too many digits after the decimal point. This column keeps %lld." = "“%@” has too many digits after the decimal point. This column keeps %lld.";
+"“%@” has seconds. This column keeps only hours and minutes." = "“%@” has seconds. This column keeps only hours and minutes.";
+"“%@” is between two times this column can keep. It keeps 3 digits of a second, and the last one is 0, 3 or 7." = "“%@” is between two times this column can keep. It keeps 3 digits of a second, and the last one is 0, 3 or 7.";
 "This column takes neither NULL nor an empty text" = "This column takes neither NULL nor an empty text";
 "Nothing was pasted. Line %lld, column “%@”: %@" = "Nothing was pasted. Line %lld, column “%@”: %@";
 "Day" = "Day";
