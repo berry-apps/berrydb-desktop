@@ -54,17 +54,7 @@ struct TableTabView: View {
             )
         }
         .reviewSheet(for: state.staging)
-        .sheet(item: $viewerTarget) { target in
-            CellViewerSheet(
-                value: target.value,
-                columnName: target.columnName,
-                editable: state.canEdit,
-                onSave: { newText in
-                    guard state.staging.isStill(target.stamp, row: target.row) else { return }
-                    state.stageEdit(row: target.row, column: target.column, text: newText)
-                }
-            )
-        }
+        .sheet(item: $viewerTarget) { state.viewer(of: $0) }
         .sheet(isPresented: $showExport) {
             ExportSheet(source: state.exportSource(session: session))
         }

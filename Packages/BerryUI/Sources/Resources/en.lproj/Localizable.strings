@@ -2224,3 +2224,26 @@
 
 /* Editing a cell */
 "The rows were read again while this value was edited. Nothing was changed." = "The rows were read again while this value was edited. Nothing was changed.";
+
+/* The JSON tab of the cell viewer */
+"Discard what was typed for this value?" = "Discard what was typed for this value?";
+"Stage as one line" = "Stage as one line";
+"Leaves out the line breaks and the indentation. Numbers, keys and their order stay as they are." = "Leaves out the line breaks and the indentation. Numbers, keys and their order stay as they are.";
+"Valid JSON" = "Valid JSON";
+"Type a JSON document to set a value" = "Type a JSON document to set a value";
+"Checking…" = "Checking…";
+"Shown without colors because of its size" = "Shown without colors because of its size";
+"Line %lld, column %lld: %@" = "Line %lld, column %lld: %@";
+"a value is missing here" = "a value is missing here";
+"a comma or a closing bracket is missing here" = "a comma or a closing bracket is missing here";
+"a colon is missing after the key" = "a colon is missing after the key";
+"a key in double quotes is expected here" = "a key in double quotes is expected here";
+"this comma has nothing after it" = "this comma has nothing after it";
+"text needs double quotes; only true, false and null stand without them" = "text needs double quotes; only true, false and null stand without them";
+"this is not a valid number" = "this is not a valid number";
+"this backslash sequence is not valid" = "this backslash sequence is not valid";
+"a tab or another control character in a text has to be written as an escape, such as \\t" = "a tab or another control character in a text has to be written as an escape, such as \\t";
+"the text that starts here has no closing quote" = "the text that starts here has no closing quote";
+"a closing ] is missing" = "a closing ] is missing";
+"a closing } is missing" = "a closing } is missing";
+"the document has ended before this" = "the document has ended before this";

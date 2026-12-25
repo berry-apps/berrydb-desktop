@@ -44,6 +44,18 @@ extension EditableGrid {
         staging.stageNull(row: row, column: column)
     }
 
+    /// The viewer of a cell, which edits where the row takes edits.
+    func viewer(of target: CellTarget) -> CellViewerSheet {
+        var save: ((String) -> Void)?
+        if canInsert, !isApplying, staging.takesEdits(row: target.row) {
+            save = { [weak self] text in
+                guard let self, staging.isStill(target.stamp, row: target.row) else { return }
+                stageEdit(row: target.row, column: target.column, text: text)
+            }
+        }
+        return CellViewerSheet(value: target.value, columnName: target.columnName, isJSONColumn: target.isJSON, onSave: save)
+    }
+
     func useDefault(row: Int, column: Int) {
         guard canInsert else { return }
         staging.useDefault(row: row, column: column)
@@ -149,6 +161,13 @@ final class GridEditStaging {
     }
 
     func isRowDeleted(_ row: Int) -> Bool { deletedRowIndexes.contains(row) }
+
+    /// Whether the cells of `row` can get other values. A stored row needs a
+    /// key to be found by, and an edit of one that is to be deleted would be
+    /// saved after it is gone.
+    func takesEdits(row: Int) -> Bool {
+        !isRowDeleted(row) && (isInsertedRow(row) || !pkColumns.isEmpty)
+    }
 
     /// Tells a row from another one that has its position later.
     struct RowStamp: Equatable {
@@ -269,7 +288,7 @@ final class GridEditStaging {
     /// The type of a column as the catalog names it. DynamoDB declares only
     /// those of the key; for any other attribute the type of the values read
     /// is what is known.
-    private func typeName(of column: ColumnMeta) -> String {
+    func typeName(of column: ColumnMeta) -> String {
         changeSet?.catalogType(of: column.name) ?? column.declaredType
     }
 

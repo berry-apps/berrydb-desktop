@@ -97,6 +97,8 @@ struct CellTarget: Identifiable {
     let column: Int
     let value: BerryValue
     let columnName: String
+    /// Whether the column's type is JSON.
+    var isJSON = false
     var stamp: GridEditStaging.RowStamp?
 
     /// Resolves the target from a buffer, honoring an optional overlay value.
@@ -106,7 +108,7 @@ struct CellTarget: Identifiable {
         row: Int,
         column: Int,
         overlayValue: BerryValue? = nil,
-        stamp: GridEditStaging.RowStamp? = nil
+        in staging: GridEditStaging? = nil
     ) -> CellTarget? {
         guard column < buffer.columns.count else { return nil }
         let value: BerryValue
@@ -117,9 +119,11 @@ struct CellTarget: Identifiable {
         } else {
             value = .null
         }
+        let meta = buffer.columns[column]
+        let type = staging?.typeName(of: meta) ?? meta.declaredType
         return CellTarget(
-            row: row, column: column,
-            value: value, columnName: buffer.columns[column].name, stamp: stamp
+            row: row, column: column, value: value, columnName: meta.name,
+            isJSON: type.lowercased().hasPrefix("json"), stamp: staging?.stamp(ofRow: row)
         )
     }
 }

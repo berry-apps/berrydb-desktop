@@ -101,9 +101,7 @@ public struct DataGridView: NSViewRepresentable {
     }
 
     func cellTarget(row: Int, column: Int) -> CellTarget? {
-        CellTarget.from(
-            buffer: buffer, row: row, column: column, overlayValue: overlay?(row, column), stamp: staging?.stamp(ofRow: row)
-        )
+        CellTarget.from(buffer: buffer, row: row, column: column, overlayValue: overlay?(row, column), in: staging)
     }
 
     func inspectingRows(isOpen: Binding<Bool>) -> some View {
@@ -319,9 +317,7 @@ public struct DataGridView: NSViewRepresentable {
             let staged = parent.overlay?(row, columnIndex)
             let value = staged ?? (isAppended ? .null : buffer.rows[row][columnIndex])
             let deleted = parent.isRowDeleted?(row) ?? false
-            // An edit of a row that is to be deleted would be saved after it is
-            // gone.
-            cell.isEditable = parent.isEditable && !deleted
+            cell.isEditable = parent.isEditable && parent.staging?.takesEdits(row: row) ?? !deleted
             let original = staged == nil ? nil : parent.staging?.originalValue(row: row, column: columnIndex)
             cell.toolTip = original.map { L("Original value: \(RowValuePreview($0, limit: 500).shown)") }
 

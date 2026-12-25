@@ -612,12 +612,7 @@ struct EditorTabView: View {
                 )
                 .inspectingRows(isOpen: $isRowInspectorOpen)
                 .id(result.id)
-                .sheet(item: $viewerTarget) { target in
-                    CellViewerSheet(
-                        value: target.value, columnName: target.columnName,
-                        editable: false, onSave: nil
-                    )
-                }
+                .sheet(item: $viewerTarget) { result.editing.viewer(of: $0) }
                 BufferStatusBar(
                     buffer: result.buffer,
                     showsProductionBadge: isProduction,
