@@ -43,9 +43,21 @@ public struct ProtectionPolicy: Equatable, Sendable {
         protection.confirmation == .everyWrite || protection.chosenConfirmation == .destructive
     }
 
-    /// Whether what was approved under `earlier` is still enough.
+    private var asksBeforeSoftDeletions: Bool {
+        switch protection.confirmation {
+        case .never: false
+        case .destructive: softDeletionConfirms
+        case .everyWrite: true
+        }
+    }
+
+    /// Whether what was approved under `earlier` is still enough: nothing
+    /// asks for more now. The default level and `destructive` are the same
+    /// `confirmation` and differ in the other two.
     func isMet(by earlier: ProtectionPolicy) -> Bool {
         environment == earlier.environment && protection.confirmation <= earlier.protection.confirmation
+            && (earlier.asksBeforeSoftDeletions || !asksBeforeSoftDeletions)
+            && (earlier.asksBeforeScripts || !asksBeforeScripts)
     }
 }
 
@@ -108,11 +120,15 @@ public enum ProtectionGate {
             if let first = typed.first {
                 return .typedConfirm(objectName: target.confirmationName, reason: first.reason)
             }
-            if policy.protection.confirmation == .everyWrite { return .confirm(.batch(count: asking.count)) }
+            let worst = mostSevere(asking).reason
+            // The number says less than the sharpest warnings do.
+            if policy.protection.confirmation == .everyWrite, severity(worst) < severity(.terminateSession) {
+                return .confirm(.batch(count: asking.count))
+            }
             if asking.allSatisfy(\.reason.isSoftDataDeletion) {
                 return .confirm(.deleteBatch(count: asking.count))
             }
-            return .confirm(mostSevere(asking).reason)
+            return .confirm(worst)
         }
     }
 
@@ -123,6 +139,10 @@ public enum ProtectionGate {
         let isTyped: Bool
         /// The name to type; nil asks for the database name.
         let typedName: String?
+
+        /// Reaches beyond the user's own data, so no question about a whole
+        /// file stands in for it.
+        var isAskedByItself: Bool { reason == .dropAccount || reason == .terminateSession }
 
         func level(target: WriteTarget) -> DangerLevel {
             guard isTyped else { return .confirm(reason) }
@@ -332,17 +352,28 @@ public struct WriteAuthorization: Sendable {
         allowance.finish()
     }
 
-    /// Whether `sql`, about to run on `sessionID` and needing `level`
-    /// under `currentPolicy`, was approved. An approved statement covers as
-    /// many runs as it appeared in the request; each use is consumed. A
-    /// script nobody was asked about covers only the soft deletion confirms,
-    /// so an UPDATE without WHERE inside it still asks.
-    func covers(_ sql: String, sessionID: UUID, policy currentPolicy: ProtectionPolicy, level: DangerLevel) -> Bool {
+    /// Whether `text`, which does `operations` and is about to run on
+    /// `sessionID` under `currentPolicy`, was approved. An approved text
+    /// covers as many runs as it appeared in the request; each use is
+    /// consumed.
+    ///
+    /// A script that was asked about covers its statements until it
+    /// finishes, except the end of a session and an account drop, which every
+    /// level asks about. One that nobody was asked about covers only the soft
+    /// deletion confirms, so an UPDATE without WHERE inside it still asks.
+    func covers(
+        _ text: String, operations: [ClassifiedOperation], sessionID: UUID, policy currentPolicy: ProtectionPolicy
+    ) -> Bool {
         guard sessionID == self.sessionID, currentPolicy.isMet(by: policy) else { return false }
-        if allowance.isStream, !policy.asksBeforeScripts {
-            guard case .confirm(let reason) = level, reason.isSoftDataDeletion else { return false }
+        // The mode may have been turned on after the approval.
+        if currentPolicy.protection.isReadOnly, ReadOnlyMode.refusal(of: operations) != nil { return false }
+        if case .script(let wasAsked) = allowance.kind {
+            let isCovered = ProtectionGate.asks(in: operations, policy: currentPolicy).allSatisfy { ask in
+                !ask.isAskedByItself && (wasAsked || ask.reason.isSoftDataDeletion)
+            }
+            guard isCovered else { return false }
         }
-        return allowance.consume(sql)
+        return allowance.consume(text)
     }
 
     /// Whether this is the approval of the client tool run `run` on
@@ -359,22 +390,27 @@ public struct WriteAuthorization: Sendable {
         private let lock = NSLock()
         private var remaining: [String: Int]
         private var finished = false
-        let isStream: Bool
+        let kind: Kind
+
+        enum Kind {
+            case statements
+            case script(wasAsked: Bool)
+        }
 
         init(statements: [String]) {
             remaining = statements.reduce(into: [:]) { $0[$1, default: 0] += 1 }
-            isStream = false
+            kind = .statements
         }
 
-        init(stream: Void) {
+        init(scriptAskedWith level: DangerLevel) {
             remaining = [:]
-            isStream = true
+            kind = .script(wasAsked: level != .safe)
         }
 
         func consume(_ sql: String) -> Bool {
             lock.withLock {
                 guard !finished else { return false }
-                if isStream { return true }
+                if case .script = kind { return true }
                 guard let count = remaining[sql], count > 0 else { return false }
                 remaining[sql] = count - 1
                 return true
@@ -434,7 +470,7 @@ extension ProtectionGate {
             target = requestTarget
             level = self.level(forStreamNamed: name, estimate: found, policy: policy, target: requestTarget)
             operations = []
-            allowance = .init(stream: ())
+            allowance = .init(scriptAskedWith: level)
             scriptName = name
             byteCount = size
             estimate = found

@@ -460,7 +460,7 @@ struct ImportSQLGateTests {
         for authorization in [forScript, forStatements, forOtherSession, forOtherRun] {
             await #expect(throws: DriverError.self) {
                 try await ExternalToolGate.start(
-                    command, for: run, sessionID: session.id, authorization: authorization, launcher: launcher
+                    command, for: run, on: session, authorization: authorization, launcher: launcher
                 )
             }
         }
@@ -469,20 +469,18 @@ struct ImportSQLGateTests {
         let approved = try #require(await ProtectionGate.authorize(
             .externalTool(run, target: target), policy: policy, presenter: typed
         ))
-        let level = ProtectionGate.level(
-            for: [DangerGuard.classify("DROP TABLE t", driver: .postgres)], policy: policy, target: target
-        )
-        #expect(!approved.covers("DROP TABLE t", sessionID: session.id, policy: policy, level: level))
+        let drop = DangerGuard.classify("DROP TABLE t", driver: .postgres)
+        #expect(!approved.covers("DROP TABLE t", operations: drop, sessionID: session.id, policy: policy))
 
         _ = try await ExternalToolGate.start(
-            command, for: run, sessionID: session.id, authorization: approved, launcher: launcher
+            command, for: run, on: session, authorization: approved, launcher: launcher
         )
         #expect(launcher.commands == [command])
 
         approved.finish()
         await #expect(throws: DriverError.self) {
             try await ExternalToolGate.start(
-                command, for: run, sessionID: session.id, authorization: approved, launcher: launcher
+                command, for: run, on: session, authorization: approved, launcher: launcher
             )
         }
         #expect(launcher.commands == [command])
@@ -507,6 +505,38 @@ struct ImportSQLGateTests {
                     scriptOptions: CLIScriptOptions(stopOnError: true, singleTransaction: true)
                 )
             }
+        }
+        #expect(launcher.commands.isEmpty)
+    }
+
+    /// The connection becomes stricter while the question is on the screen.
+    @Test(arguments: [
+        ConnectionProtection(isReadOnly: true), ConnectionProtection(label: .production), ConnectionProtection(confirmation: .everyWrite),
+    ])
+    func toolIsNotStartedOnceTheConnectionIsStricter(saved: ConnectionProtection) async throws {
+        struct Presenter: WritePrompter {
+            let session: Session
+            let saved: ConnectionProtection
+            func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+                session.tightenProtection(by: saved)
+                return .approved(typed: prompt.expectedTypedName)
+            }
+        }
+        let script = try ExternalToolFixture.temporaryScript("UPDATE t SET a = 1;\n")
+        defer { try? FileManager.default.removeItem(at: script) }
+        let session = ExternalToolFixture.session(driver: .postgres, isProduction: false)
+        let launcher = RecordingToolLauncher()
+        let plan = ExternalToolPlan(executable: .psql, executableURL: ExternalToolFixture.psql, fileURL: script)
+
+        let run = try await ExternalToolGate.approve(plan, on: session, presenter: Presenter(session: session, saved: saved), launcher: launcher)
+        let invocation = try session.cliInvocation(for: .psql, fileURL: script, mysqlClient: nil, inheritedEnvironment: [:])
+        do {
+            _ = try await run.launch(invocation)
+            Issue.record("the tool was started")
+        } catch DriverError.refusedReadOnly(.file) {
+            #expect(saved.isReadOnly)
+        } catch ExternalToolError.strictnessRaised {
+            #expect(!saved.isReadOnly)
         }
         #expect(launcher.commands.isEmpty)
     }

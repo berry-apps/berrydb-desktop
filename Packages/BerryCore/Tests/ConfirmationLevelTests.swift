@@ -78,14 +78,25 @@ struct ConfirmationLevelTests {
         #expect(prompt.target == Self.target)
         for sql in statements {
             let covered = approval.covers(
-                sql, sessionID: Self.target.sessionID, policy: Self.policy(.everyWrite), level: .confirm(.write)
+                sql, operations: DangerGuard.classify(sql, driver: .postgres), sessionID: Self.target.sessionID,
+                policy: Self.policy(.everyWrite)
             )
             #expect(covered)
         }
     }
 
+    /// The sharper warning is not lost in the number.
+    @Test(arguments: [
+        ("DELETE FROM t", .deleteWithoutWhere), ("UPDATE t SET a = 1", .updateWithoutWhere),
+        ("SELECT pg_terminate_backend(1)", .terminateSession), ("DROP TABLE t", .batch(count: 2)),
+    ] as [(String, DangerReason)])
+    func aRunNamesTheWorstOfItsStatements(sql: String, reason: DangerReason) {
+        #expect(Self.level("INSERT INTO t VALUES (1)", sql, policy: Self.policy(.everyWrite)) == .confirm(reason))
+    }
+
     /// Where a level asks about deletions, a script that may hold one asks
-    /// before it starts, and then not again.
+    /// before it starts, and then not again. An import nobody was asked about
+    /// covers no DELETE without WHERE.
     @Test(arguments: [
         (nil, nil, nil),
         (.never, nil, nil),
@@ -104,7 +115,7 @@ struct ConfirmationLevelTests {
             #expect(approval.covers(insert, sessionID: Self.target.sessionID, policy: policy))
             let wipe = ClassifiedOperation(effect: .dataWrite(.delete, hasTopLevelWhere: false), display: "")
             let coversWipe = approval.covers(wipe, sessionID: Self.target.sessionID, policy: policy)
-            #expect(coversWipe == (level != nil))
+            #expect(coversWipe == (level == .never || expected != nil))
         }
     }
 
@@ -116,6 +127,131 @@ struct ConfirmationLevelTests {
         #expect(level(Self.policy(.never)) == .safe)
         #expect(level(Self.policy(.destructive)) == .confirm(.externalTool(tool: "psql", destructive: false)))
         #expect(level(Self.policy(.everyWrite)) == .confirm(.externalTool(tool: "psql", destructive: false)))
+    }
+
+    // MARK: Order of the levels
+
+    /// From the laxest to the strictest. The policies of one step ask alike.
+    private static let steps: [[ProtectionPolicy]] = {
+        let labels: [EnvironmentLabel?] = [nil, .development, .staging, .custom(name: "Customer", color: .teal)]
+        func step(_ level: WriteConfirmation?, soft: [Bool]) -> [ProtectionPolicy] {
+            labels.flatMap { label in soft.map { policy(level, label: label, soft: $0) } }
+        }
+        let levels = [nil] + WriteConfirmation.allCases.map(Optional.some)
+        let production = levels.flatMap { level in [false, true].map { policy(level, label: .production, soft: $0) } }
+        return [
+            step(.never, soft: [false, true]), step(nil, soft: [false]), step(nil, soft: [true]),
+            step(.destructive, soft: [false, true]), step(.everyWrite, soft: [false, true]), production,
+        ]
+    }()
+
+    private static func cost(_ level: DangerLevel) -> Int {
+        switch level {
+        case .safe: 0
+        case .confirm: 1
+        case .typedConfirm: 2
+        }
+    }
+
+    /// The most that is asked while a file with `operation` in it is brought
+    /// in: before it starts, or when the statement's turn comes.
+    private static func cost(ofFile estimate: WriteEstimate?, with operation: ClassifiedOperation, policy: ProtectionPolicy) async throws -> Int {
+        let prompter = RecordingPrompter(.typeExpectedName)
+        let approval = try #require(await ProtectionGate.authorize(
+            .sqlStream(name: "dump.sql", byteCount: 1, estimate: estimate, target: target), policy: policy, presenter: prompter
+        ))
+        let before = prompter.prompts.map { cost($0.level) }.max() ?? 0
+        if approval.covers(operation, sessionID: target.sessionID, policy: policy) { return before }
+        return max(before, cost(ProtectionGate.level(for: [[operation]], policy: policy, target: target)))
+    }
+
+    /// Whatever a statement does and however it is brought in, a stricter
+    /// step never asks for less than a laxer one.
+    @Test(arguments: ProtectionBaselineTests.rows.map(\.effect))
+    func aStricterLevelNeverAsksLess(effect: WriteEffect) async throws {
+        let operation = ClassifiedOperation(effect: effect, display: "it", typedName: "thing")
+        let others = ProtectionBaselineTests.rows.map { ClassifiedOperation(effect: $0.effect, display: "other", typedName: "other") }
+        let file = URL(filePath: "/dev/null")
+        let plan = ExternalToolPlan(executable: .psql, executableURL: file, fileURL: file)
+        var script = ScriptEstimate()
+        script.add([operation])
+        let tools = [nil, WriteEstimate.script(script)].map { ExternalToolRun(plan: plan, estimate: $0) }
+        let imports = [.empty, .holdsRows, .unknown].map { (contents: RowImportEstimate.TableContents) in
+            WriteEstimate.rowImport(RowImportEstimate(table: "people", rowCount: 5, tableContents: contents))
+        }
+
+        func allCosts(_ policy: ProtectionPolicy) async throws -> [Int] {
+            func asked(_ statements: [[ClassifiedOperation]]) -> Int {
+                Self.cost(ProtectionGate.level(for: statements, policy: policy, target: Self.target))
+            }
+            var costs = [asked([[operation]])]
+            costs += others.map { asked([[operation], [$0]]) }
+            costs += others.map { asked([[operation, $0]]) }
+            costs += tools.map { Self.cost(ProtectionGate.level(for: $0, policy: policy, target: Self.target)) }
+            costs.append(try await Self.cost(ofFile: nil, with: operation, policy: policy))
+            for estimate in imports { costs.append(try await Self.cost(ofFile: estimate, with: operation, policy: policy)) }
+            return costs
+        }
+
+        var laxer: [Int] = []
+        for step in Self.steps {
+            let costs = try await allCosts(step[0])
+            for policy in step.dropFirst() { #expect(try await allCosts(policy) == costs, "\(policy)") }
+            #expect(zip(laxer, costs).allSatisfy { $0 <= $1 }, "\(step[0]): \(laxer) then \(costs)")
+            laxer = costs
+        }
+    }
+
+    /// The question before a file is about its rows and objects, not about
+    /// what reaches beyond them.
+    @Test(arguments: [WriteEffect.accountDrop, .sessionControl])
+    func noFileCoversAnAccountDropOrTheEndOfASession(effect: WriteEffect) async throws {
+        let operation = ClassifiedOperation(effect: effect, display: "it", typedName: "thing")
+        let file = URL(filePath: "/dev/null")
+        var script = ScriptEstimate()
+        script.add([operation])
+        let run = ExternalToolRun(
+            plan: ExternalToolPlan(executable: .psql, executableURL: file, fileURL: file), estimate: .script(script)
+        )
+        for policy in Self.steps.joined() {
+            let approval = try #require(await ProtectionGate.authorize(
+                .sqlStream(name: "dump.sql", byteCount: 1, target: Self.target), policy: policy,
+                presenter: RecordingPrompter(.typeExpectedName)
+            ))
+            #expect(!approval.covers(operation, sessionID: Self.target.sessionID, policy: policy))
+            // A tool is asked about once, so its question has to be the one
+            // the statement would ask by itself.
+            guard !policy.isProduction else { continue }
+            let expected: DangerLevel = effect == .accountDrop
+                ? .typedConfirm(objectName: "appdb", reason: .dropAccount) : .confirm(.terminateSession)
+            #expect(ProtectionGate.level(for: run, policy: policy, target: Self.target) == expected)
+        }
+    }
+
+    /// What was approved under one step is not enough under a stricter one,
+    /// and still enough under the same or, off production, a laxer one.
+    @Test func anApprovalIsWorthTheStepItWasGivenUnder() {
+        for (index, step) in Self.steps.enumerated() {
+            for (otherIndex, other) in Self.steps.enumerated() {
+                let sameEnvironment = step[0].environment == other[0].environment
+                for current in step {
+                    for earlier in other {
+                        #expect(current.isMet(by: earlier) == (index <= otherIndex && sameEnvironment), "\(current) after \(earlier)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// The app-wide warning is off and a script is running when a level is
+    /// chosen that asks before deletions.
+    @Test func theRestOfAScriptIsAskedAboutOnceALevelIsChosen() async throws {
+        let approval = try #require(await ProtectionGate.authorize(
+            .sqlStream(name: "dump.sql", byteCount: 1, target: Self.target), policy: Self.policy(nil), presenter: nil
+        ))
+        let delete = ClassifiedOperation(effect: .dataWrite(.delete, hasTopLevelWhere: true), display: "")
+        #expect(approval.covers(delete, sessionID: Self.target.sessionID, policy: Self.policy(nil)))
+        #expect(!approval.covers(delete, sessionID: Self.target.sessionID, policy: Self.policy(.destructive)))
     }
 
     @Test func withNobodyToAskAWriteIsRefusedWhereEveryWriteAsks() async {
@@ -130,7 +266,9 @@ struct ConfirmationLevelTests {
             .sqlStatements([sql, sql], target: Self.target), policy: Self.policy(.never), presenter: nil
         ))
         func covers(_ policy: ProtectionPolicy) -> Bool {
-            approval.covers(sql, sessionID: Self.target.sessionID, policy: policy, level: .confirm(.write))
+            approval.covers(
+                sql, operations: DangerGuard.classify(sql, driver: .postgres), sessionID: Self.target.sessionID, policy: policy
+            )
         }
         #expect(covers(Self.policy(.never)))
         #expect(!covers(Self.policy(.everyWrite)))

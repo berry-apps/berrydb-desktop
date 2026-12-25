@@ -32,7 +32,8 @@ struct LiveProtectionTests {
         let sql = "INSERT INTO t VALUES (1)"
         func covers(_ authorization: WriteAuthorization) -> Bool {
             authorization.covers(
-                sql, sessionID: session.id, policy: QueryService.policy(for: session), level: QueryService.level(of: [sql], on: session)
+                sql, operations: DangerGuard.classify(sql, driver: .postgres), sessionID: session.id,
+                policy: QueryService.policy(for: session)
             )
         }
         let authorization = try #require(await QueryService.authorize([sql, sql], on: session, presenter: presenter))

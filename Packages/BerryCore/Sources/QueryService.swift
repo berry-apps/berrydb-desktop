@@ -499,7 +499,7 @@ public enum QueryService {
         let operations = DangerGuard.classify(sql, driver: target.driver)
         let level = ProtectionGate.level(for: [operations], policy: policy, target: target)
         if level == .safe { return true }
-        if let authorization, authorization.covers(sql, sessionID: session.id, policy: policy, level: level) {
+        if let authorization, authorization.covers(sql, operations: operations, sessionID: session.id, policy: policy) {
             return true
         }
         let prompt = WritePrompt(
