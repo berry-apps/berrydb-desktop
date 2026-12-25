@@ -251,7 +251,7 @@ struct DiagramKeptTests {
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: DiagramTabView(
-            state: state, isProduction: false, isConnectionLost: false, onTable: { _, _ in }
+            state: state, isConnectionLost: false, onTable: { _, _ in }
         ).frame(width: size.width, height: size.height))
         func find(_ view: NSView) -> DiagramCanvasView? { (view as? DiagramCanvasView) ?? view.subviews.lazy.compactMap(find).first }
         try await Server.wait {

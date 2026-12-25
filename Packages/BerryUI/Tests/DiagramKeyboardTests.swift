@@ -228,7 +228,7 @@ struct DiagramKeyboardTests {
         try await Server.wait { state.drawing != nil && !state.isReading }
         let host = NSHostingView(rootView: VStack {
             TextField("before", text: .constant(""))
-            DiagramTabView(state: state, isProduction: false, isConnectionLost: false, onTable: { _, _ in })
+            DiagramTabView(state: state, isConnectionLost: false, onTable: { _, _ in })
             TextField("after", text: .constant(""))
         })
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled], backing: .buffered, defer: false)

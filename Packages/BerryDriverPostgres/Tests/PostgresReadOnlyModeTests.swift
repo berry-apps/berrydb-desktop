@@ -51,6 +51,24 @@ struct PostgresReadOnlyModeTests {
         try result.get()
     }
 
+    /// The first attempt at such a column is refused, which ends the read-only
+    /// transaction around it; the second has one of its own.
+    @Test func aColumnWithoutABinaryFormIsRead() async throws {
+        try await withTable { table, main, mode in
+            try await run(
+                "CREATE TABLE \(table)_grants AS SELECT acldefault('r', relowner) AS grants FROM pg_class LIMIT 1", on: main
+            )
+            let result: Result<[[BerryValue]], any Error>
+            do {
+                result = .success(try await drain(mode.execute("SELECT * FROM \(table)_grants")))
+            } catch { result = .failure(error) }
+            try await run("DROP TABLE \(table)_grants", on: main)
+            #expect(try result.get().count == 1)
+            await expectRefusal("INSERT INTO \(table) VALUES (1)", on: mode)
+            #expect(try await run("SELECT 1", on: mode) == "1")
+        }
+    }
+
     private func expectRefusal(_ sql: String, on connection: PostgresDriverConnection) async {
         do {
             try await run(sql, on: connection)

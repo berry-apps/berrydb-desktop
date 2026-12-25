@@ -30,7 +30,7 @@ struct DiagramFindTests {
             window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.contentView = NSHostingView(rootView: DiagramTabView(
-                state: state, objects: objects.map(DiagramFindTests.object), isProduction: false, isConnectionLost: false, onTable: { _, _ in }
+                state: state, objects: objects.map(DiagramFindTests.object), isConnectionLost: false, onTable: { _, _ in }
             ).frame(width: size.width, height: size.height))
             window.contentView?.layoutSubtreeIfNeeded()
             state.load()

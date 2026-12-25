@@ -37,7 +37,7 @@ struct DiagramPictures {
         try await ViewSnapshot.write(
             name, size: size, looks: looks, settle: .milliseconds(400), prepare: prepare,
             DiagramTabView(
-                state: state, objects: objects, isProduction: isProduction, isConnectionLost: isConnectionLost, onTable: { _, _ in }
+                state: state, objects: objects, isConnectionLost: isConnectionLost, onTable: { _, _ in }
             )
         )
     }
@@ -66,7 +66,7 @@ struct DiagramPictures {
             func write(_ state: DiagramTabState, _ name: String, size: CGSize = CGSize(width: 1000, height: 560)) async throws {
                 try await ViewSnapshot.write(
                     name, size: size, settle: .milliseconds(700),
-                    DiagramTabView(state: state, objects: vm.objects, isProduction: false, isConnectionLost: false, onTable: { _, _ in })
+                    DiagramTabView(state: state, objects: vm.objects, isConnectionLost: false, onTable: { _, _ in })
                 )
             }
             let state = try await diagram(of: "orders", in: vm)

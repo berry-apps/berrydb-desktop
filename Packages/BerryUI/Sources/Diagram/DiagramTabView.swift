@@ -10,8 +10,7 @@ struct WorkspaceDiagramTab: View {
 
     var body: some View {
         DiagramTabView(
-            state: state, objects: viewModel.objects, isProduction: viewModel.isProductionSession,
-            isConnectionLost: viewModel.isConnectionLost,
+            state: state, objects: viewModel.objects, isConnectionLost: viewModel.isConnectionLost,
             onKeep: viewModel.canKeepDiagrams ? { viewModel.keepDiagram(state, named: $0) } : nil
         ) { action, id in
             if let group = state.group(id) { return viewModel.openDiagram(group) }
@@ -34,7 +33,6 @@ struct DiagramTabView: View {
     let state: DiagramTabState
     /// What the sidebar lists, for the tables that the diagram does not show.
     var objects: [SchemaObject] = []
-    let isProduction: Bool
     /// Nothing tells the app that the tables changed after this.
     let isConnectionLost: Bool
     /// Nil where a diagram cannot be kept.
@@ -259,7 +257,7 @@ struct DiagramTabView: View {
 
     private var statusBar: some View {
         HStack(spacing: 12) {
-            if isProduction { ProductionBadge() }
+            WindowEnvironmentBadge()
             if let message = state.message ?? state.exporter.file.map({ L("Saving \($0)…") }) {
                 // All of it, in a narrow pane too: nothing else says what a
                 // copied text lacks.
