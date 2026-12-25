@@ -144,7 +144,7 @@ struct SchemaCheckNoteTests {
             "%lld schema changes since %@", "1 schema change since %@", "No schema changes since the last check on %@",
             "A production connection is not read in the background, so no schema changes are recorded for it.",
             "Schema changes are recorded for saved connections only.",
-            "Schema recorded for the first time. Checked %@", "Schema changes not checked: %@",
+            "Schema recorded for the first time", "Schema changes not checked: %@",
             "a production connection is not read in the background",
             "the connection for reading the schema could not be opened", "reading the schema took too long",
             "the check was stopped", "the result could not be saved", "the database did not answer a read of its schema",

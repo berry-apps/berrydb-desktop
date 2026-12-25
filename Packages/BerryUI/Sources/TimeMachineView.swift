@@ -12,9 +12,6 @@ struct TimeMachineView: View {
     let graphChangedAt: Date?
     /// The change to open at, when the history was opened for one.
     let start: WorkspaceViewModel.TimelineStart?
-    /// A change recorded before this instant came with the sample database.
-    /// Nil for every other connection.
-    let sampleBefore: Date?
     /// What is said while no change is recorded.
     let emptyText: String
     /// The action that opens an object in the sidebar, or nil when the
@@ -25,7 +22,7 @@ struct TimeMachineView: View {
     @State private var model: SchemaHistoryModel
 
     init(
-        graphChangedAt: Date?, start: WorkspaceViewModel.TimelineStart? = nil, sampleBefore: Date? = nil,
+        graphChangedAt: Date?, start: WorkspaceViewModel.TimelineStart? = nil,
         emptyText: String = SchemaChangeText.emptyHistory,
         marks: @escaping @MainActor () async throws -> [SchemaChangeRecord],
         entries: @escaping @MainActor (Int64, String?) async throws -> SchemaHistoryModel.Page,
@@ -34,7 +31,6 @@ struct TimeMachineView: View {
     ) {
         self.graphChangedAt = graphChangedAt
         self.start = start
-        self.sampleBefore = sampleBefore
         self.emptyText = emptyText
         self.reveal = reveal
         self.onClose = onClose
@@ -86,8 +82,9 @@ struct TimeMachineView: View {
         }
     }
 
-    private func isSample(_ mark: SchemaChangeRecord) -> Bool {
-        sampleBefore.map { mark.at < $0 } ?? false
+    /// Whether `mark` came with the sample database.
+    private func isSample(_ mark: SchemaChangeRecord, among marks: [SchemaChangeRecord]) -> Bool {
+        SampleDatabase.seededHistoryEnd(of: marks).map { mark.at < $0 } ?? false
     }
 
     private func markPicker(_ marks: [SchemaChangeRecord]) -> some View {
@@ -97,7 +94,7 @@ struct TimeMachineView: View {
                     HStack(spacing: BerryTheme.Space.xs) {
                         Text(mark.at, format: .dateTime.year().month().day().hour().minute())
                             .font(.callout)
-                        if isSample(mark) {
+                        if isSample(mark, among: marks) {
                             Text(L("Sample"))
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 6)
@@ -121,7 +118,7 @@ struct TimeMachineView: View {
         if let detail = model.detail, let mark = marks.first(where: { $0.id == detail.markID }) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: BerryTheme.Space.lg) {
-                    if isSample(mark) {
+                    if isSample(mark, among: marks) {
                         note(L("Sample data: this change came with the sample database, to show what Time Machine records. Its details age out like those of any change; Reset Sample… records them again."))
                     }
                     if detail.isFirstRecord {

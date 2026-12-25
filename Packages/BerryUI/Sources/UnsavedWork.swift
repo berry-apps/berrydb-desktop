@@ -320,10 +320,7 @@ extension WorkspaceViewModel {
         }
         let step = UnsavedWork.Step.resettingSample(profile.name)
         let reset: @MainActor () -> Void = { [self] in
-            // Begun here and not in the task, so that no connect starts
-            // between the answer and the task's turn.
-            guard let begun = beginSampleReset(of: profile, dataDirectory: dataDirectory) else { return }
-            sampleReset = Task { await finishSampleReset(begun) }
+            sampleReset = beginSampleReset(of: profile, dataDirectory: dataDirectory)
         }
         guard holdsFile(at: url) else {
             return askAboutUnsavedWork(UnsavedWork(step: step, items: []), window) { answer in
@@ -339,7 +336,7 @@ extension WorkspaceViewModel {
     ) {
         // Asking first and refusing afterwards would be a question about
         // nothing.
-        guard !isConnecting else { return }
+        guard !isConnecting, !isResettingSample else { return }
         confirmingUnsavedWork(before: step) { [self] in
             guard beginConnect() else { return }
             Task { await connect() }

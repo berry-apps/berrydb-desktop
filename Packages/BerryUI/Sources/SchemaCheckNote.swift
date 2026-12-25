@@ -20,7 +20,7 @@ public enum SchemaCheckNote: Equatable, Sendable {
     /// session.
     case unchanged(since: Date)
     /// The first check of this connection: there is nothing to compare with.
-    case recorded(checkedAt: Date)
+    case recorded
     case notChecked(Cause)
 
     var symbol: String {
@@ -41,8 +41,8 @@ public enum SchemaCheckNote: Equatable, Sendable {
                 : L("\(count) schema changes since \(Self.date(since))")
         case let .unchanged(since):
             return L("No schema changes since the last check on \(Self.date(since))")
-        case let .recorded(checkedAt):
-            return L("Schema recorded for the first time. Checked \(Self.date(checkedAt))")
+        case .recorded:
+            return L("Schema recorded for the first time")
         case let .notChecked(cause):
             return L("Schema changes not checked: \(Self.reason(cause))")
         }

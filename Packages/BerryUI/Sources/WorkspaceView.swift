@@ -2817,7 +2817,6 @@ public struct WorkspaceView: View {
             TimeMachineView(
                 graphChangedAt: viewModel.graphChangedAt,
                 start: viewModel.timelineStart,
-                sampleBefore: viewModel.sampleHistoryEnd,
                 emptyText: viewModel.timelineEmptyText,
                 marks: { try await viewModel.timelineSnapshots() },
                 entries: { try await viewModel.timelineEntries(of: $0, from: $1) },

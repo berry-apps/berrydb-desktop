@@ -67,6 +67,20 @@ struct SampleDatabaseTests {
         return all
     }
 
+    /// Runs `sql` on the store file, beside the connections the app holds
+    /// on it, waiting while one of them writes.
+    private func alterStore(_ sql: String) throws {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(store.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
+            throw SampleDatabase.BuildError(message: "open failed")
+        }
+        sqlite3_busy_timeout(db, 10_000)
+        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
+            throw SampleDatabase.BuildError(message: String(cString: sqlite3_errmsg(db)))
+        }
+    }
+
     @Test func theBundledScriptBuildsAValidStore() throws {
         let directory = try makeDataDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -487,14 +501,13 @@ struct SampleDatabaseTests {
 
         let marks = try await viewModel.timelineSnapshots()
         try #require(marks.count == 3)
-        let end = try #require(viewModel.sampleHistoryEnd)
+        let end = try #require(SampleDatabase.seededHistoryEnd(of: marks))
         #expect(abs(end.timeIntervalSinceNow) < 120)
         #expect(marks.allSatisfy { $0.at < end })
         #expect(marks.map { Int((end.timeIntervalSince($0.at) / 86_400).rounded()) } == [4, 18, 40])
-        guard case .unchanged? = viewModel.schemaCheck else {
-            Issue.record("the pass over the sample itself must find the recorded schema: \(String(describing: viewModel.schemaCheck))")
-            return
-        }
+        // The pass over the sample itself finds the recorded schema, and
+        // the line names no check of four days ago, which nobody made.
+        #expect(viewModel.schemaCheck == .recorded)
 
         let newest = try await groups(of: marks[0], in: viewModel)
         func group(_ name: String) throws -> SchemaChangeGroup { try #require(newest.first { $0.id.name == name }) }
@@ -530,6 +543,74 @@ struct SampleDatabaseTests {
         await viewModel.openSampleDatabase(dataDirectory: directory)
         await viewModel.harvestGraphNow()
         #expect(try await viewModel.timelineSnapshots().count == 3)
+        if case let .unchanged(since)? = viewModel.schemaCheck {
+            #expect(abs(since.timeIntervalSinceNow) < 120)
+        } else {
+            Issue.record("the second visit compares with the check of the first: \(String(describing: viewModel.schemaCheck))")
+        }
+        viewModel.disconnect()
+    }
+
+    /// Two windows that open the sample at the same moment record its
+    /// history once, and neither removes what the other is writing.
+    @Test func twoWindowsOpeningTheSampleRecordItsHistoryOnce() async throws {
+        defer { store.remove() }
+        DriverRegistry.register(SQLiteDriver.self)
+        let directory = try makeDataDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = try WorkspaceViewModel(storePath: store.path)
+        let url = SampleDatabase.fileURL(in: directory)
+        try SampleDatabase.ensureFile(at: url, script: SampleDatabase.script())
+        let profile = try #require(first.sampleDatabaseProfile(at: url))
+        let second = try WorkspaceViewModel(storePath: store.path)
+
+        let one = Task { await first.connect(profile: profile, dataDirectory: directory) }
+        let other = Task { await second.connect(profile: profile, dataDirectory: directory) }
+        await one.value
+        await other.value
+        await first.harvestGraphNow()
+
+        #expect(first.session != nil && second.session != nil)
+        let marks = try #require(first.store).schemaChangeMarks(profileID: profile.id)
+        #expect(marks.count == 3)
+        #expect(SampleDatabase.seededHistoryEnd(of: marks) != nil)
+        first.disconnect()
+        second.disconnect()
+    }
+
+    /// A recording that fails half way leaves nothing of itself, so the
+    /// connection opens with the record of its own first check, and it is
+    /// not tried again at every connect of the same run: each try builds
+    /// three files and reads them.
+    @Test func aFailedRecordingLeavesNothingAndIsNotTriedAgain() async throws {
+        defer { store.remove() }
+        DriverRegistry.register(SQLiteDriver.self)
+        let directory = try makeDataDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let viewModel = try WorkspaceViewModel(storePath: store.path)
+        let stored = try #require(viewModel.store)
+        // The store takes the first change of the history and refuses the
+        // second.
+        try alterStore("""
+            CREATE TRIGGER one_change BEFORE INSERT ON schema_change WHEN (SELECT count(*) FROM schema_change) > 0
+            BEGIN SELECT RAISE(ABORT, 'refused'); END;
+            """)
+
+        await viewModel.openSampleDatabase(dataDirectory: directory)
+        await viewModel.harvestGraphNow()
+
+        let profile = try #require(viewModel.profiles.first { $0.id == viewModel.activeProfileID })
+        let marks = try stored.schemaChangeMarks(profileID: profile.id)
+        try #require(marks.count == 1)
+        #expect(abs(marks[0].at.timeIntervalSinceNow) < 120)
+        #expect(viewModel.errorMessage == nil)
+
+        // A second try would remove that record and leave a later one.
+        viewModel.disconnect()
+        await viewModel.closingGraphWork?.value
+        await viewModel.connect(profile: profile, dataDirectory: directory)
+        await viewModel.harvestGraphNow()
+        #expect(try stored.schemaChangeMarks(profileID: profile.id).map(\.at) == marks.map(\.at))
         viewModel.disconnect()
     }
 
@@ -571,7 +652,7 @@ struct SampleDatabaseTests {
 
         let marks = try await viewModel.timelineSnapshots()
         try #require(marks.count == 3)
-        let end = try #require(viewModel.sampleHistoryEnd)
+        let end = try #require(SampleDatabase.seededHistoryEnd(of: marks))
         #expect(abs(end.timeIntervalSinceNow) < 120)
         #expect(marks.map { Int((end.timeIntervalSince($0.at) / 86_400).rounded()) } == [4, 18, 40])
         let newest = try await groups(of: marks[0], in: viewModel)
@@ -610,7 +691,7 @@ struct SampleDatabaseTests {
         let session = try #require(viewModel.session)
         for try await _ in session.connection.execute("DROP TABLE reviews") {}
 
-        await viewModel.resetSampleDatabase(later, dataDirectory: directory)
+        await viewModel.beginSampleReset(of: later, dataDirectory: directory)?.value
 
         #expect(try rows("SELECT type FROM pragma_table_info('reviews') WHERE name = 'rating'", in: url) == [["REAL"]])
         #expect(try count("reviews", in: url) == 36)
@@ -681,6 +762,64 @@ struct SampleDatabaseTests {
         first.disconnect()
     }
 
+    /// A window that is still opening the sample has no session yet, and
+    /// would have the old file open by the time the new one takes its name.
+    @Test func aSampleBeingOpenedInAnotherWindowIsNotReset() async throws {
+        defer { store.remove() }
+        DriverRegistry.register(SQLiteDriver.self)
+        let directory = try makeDataDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = try WorkspaceViewModel(storePath: store.path)
+        await first.openSampleDatabase(dataDirectory: directory)
+        let sample = try #require(first.profiles.first { $0.id == first.activeProfileID })
+        first.disconnect()
+        await first.closingGraphWork?.value
+        let second = try WorkspaceViewModel(storePath: store.path)
+        let questions = Questions(answer: .discard)
+        first.askAboutUnsavedWork = questions.ask
+
+        let opening = Task { await second.connect(profile: sample, dataDirectory: directory) }
+        while !second.isConnecting, second.session == nil { await Task.yield() }
+        first.confirmingSampleReset(of: sample, dataDirectory: directory, window: nil)
+        let refusal = first.quickActionError
+        await opening.value
+        await first.sampleReset?.value
+
+        #expect(questions.works.isEmpty)
+        #expect(refusal?.contains("“Sample Database”") == true)
+        second.disconnect()
+    }
+
+    /// A connect to the sample that starts while its file is being built
+    /// again waits, and then opens the new file.
+    @Test func aConnectWaitsForTheResetOfItsFile() async throws {
+        defer { store.remove() }
+        DriverRegistry.register(SQLiteDriver.self)
+        let directory = try makeDataDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = try WorkspaceViewModel(storePath: store.path)
+        await first.openSampleDatabase(dataDirectory: directory)
+        let url = SampleDatabase.fileURL(in: directory)
+        let sample = try #require(first.profiles.first { $0.id == first.activeProfileID })
+        let session = try #require(first.session)
+        for try await _ in session.connection.execute("DELETE FROM reviews") {}
+        first.disconnect()
+        await first.closingGraphWork?.value
+        let second = try WorkspaceViewModel(storePath: store.path)
+
+        let reset = try #require(first.beginSampleReset(of: sample, dataDirectory: directory))
+        await second.connect(profile: sample, dataDirectory: directory)
+        var counts: [BerryValue] = []
+        for try await event in try #require(second.session).connection.execute("SELECT count(*) FROM reviews") {
+            if case .rows(let rows) = event { counts += rows.map { $0[0] } }
+        }
+        await reset.value
+
+        #expect(counts == [.int(36)])
+        #expect(try count("reviews", in: url) == 36)
+        second.disconnect()
+    }
+
     @Test func resetRestoresTheSampleAndTouchesNothingElse() async throws {
         defer { store.remove() }
         DriverRegistry.register(SQLiteDriver.self)
@@ -705,11 +844,11 @@ struct SampleDatabaseTests {
         #expect(try await viewModel.timelineSnapshots().count == 4)
 
         // A connection that is not a sample is never reset.
-        await viewModel.resetSampleDatabase(mine, dataDirectory: directory)
+        #expect(viewModel.beginSampleReset(of: mine, dataDirectory: directory) == nil)
         #expect(try Data(contentsOf: other) == otherContent)
         #expect(throws: SampleDatabase.BuildError.self) { try count("reviews", in: url) }
 
-        await viewModel.resetSampleDatabase(profile, dataDirectory: directory)
+        await viewModel.beginSampleReset(of: profile, dataDirectory: directory)?.value
 
         #expect(viewModel.errorMessage == nil)
         #expect(try dump(url) == original)

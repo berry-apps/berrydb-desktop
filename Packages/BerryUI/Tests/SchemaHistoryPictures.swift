@@ -68,11 +68,11 @@ struct SchemaHistoryPictures {
     }
 
     private func write(
-        _ name: String, size: CGSize = wide, marks: [SchemaChangeRecord], openAt: Int64? = nil, sampleBefore: Date? = nil,
+        _ name: String, size: CGSize = wide, marks: [SchemaChangeRecord], openAt: Int64? = nil,
         entries: @escaping @MainActor (Int64, String?) async throws -> SchemaHistoryModel.Page
     ) async throws {
         try await ViewSnapshot.write(name, size: size, settle: .milliseconds(400), TimeMachineView(
-            graphChangedAt: nil, start: openAt.map { .init(changeID: $0, serial: 1) }, sampleBefore: sampleBefore,
+            graphChangedAt: nil, start: openAt.map { .init(changeID: $0, serial: 1) },
             marks: { marks }, entries: entries,
             reveal: { changed in changed.name == "import_log" ? nil : {} }, onClose: {}
         ))
@@ -84,7 +84,13 @@ struct SchemaHistoryPictures {
 
         try await write("history-changes", marks: marks) { _, _ in (all, nil) }
         try await write("history-changes-narrow", size: Self.narrow, marks: marks) { _, _ in (all, nil) }
-        try await write("history-sample", marks: marks, sampleBefore: Self.day.addingTimeInterval(86_400 * 30)) { _, _ in (all, nil) }
+        // The changes a sample came with are told by their distances.
+        let sample = zip(marks, [4.0, 18, 40]).map { record, days in
+            var dated = record
+            dated.at = Self.day.addingTimeInterval(-days * 86_400)
+            return dated
+        }
+        try await write("history-sample", marks: sample) { _, _ in (all, nil) }
         try await write("history-foreign-keys", marks: marks) { _, _ in (Array(all.suffix(3)), nil) }
         try await write("history-first-record", marks: marks, openAt: 1) { _, _ in (all, nil) }
         try await write("history-empty", marks: []) { _, _ in ([], nil) }
@@ -126,7 +132,7 @@ struct SchemaCheckLinePictures {
         let day = Date(timeIntervalSince1970: 1_797_000_000)
         let notes: [SchemaCheckNote] = [
             .changed(count: 12, since: day, firstChangeID: 4), .changed(count: 1, since: day, firstChangeID: 4),
-            .unchanged(since: day), .recorded(checkedAt: day),
+            .unchanged(since: day), .recorded,
             .notChecked(.failed(.timeout)), .notChecked(.failed(.connectionFailed)), .notChecked(.production),
         ]
         try await ViewSnapshot.write("check-line", size: CGSize(width: 260, height: 340), VStack(alignment: .leading, spacing: 0) {

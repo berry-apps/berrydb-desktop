@@ -694,7 +694,7 @@
 "Reveal %@" = "Reveal %@";
 "%lld schema changes since %@" = "%lld schema changes since %@";
 "No schema changes since the last check on %@" = "No schema changes since the last check on %@";
-"Schema recorded for the first time. Checked %@" = "Schema recorded for the first time. Checked %@";
+"Schema recorded for the first time" = "Schema recorded for the first time";
 "Schema changes not checked: %@" = "Schema changes not checked: %@";
 "a production connection is not read in the background" = "a production connection is not read in the background";
 "the connection for reading the schema could not be opened" = "the connection for reading the schema could not be opened";

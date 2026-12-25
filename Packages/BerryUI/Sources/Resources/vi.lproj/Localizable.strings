@@ -683,7 +683,7 @@
 "The schema is recorded when the connection opens and each time it is refreshed. Every change found then is listed here." = "Schema được ghi lại khi mở kết nối và mỗi lần làm mới. Mọi thay đổi tìm thấy khi đó được liệt kê ở đây.";
 "Sample" = "Mẫu";
 "Recorded schema changes" = "Các thay đổi schema đã ghi";
-"Sample data: this change came with the sample database, to show what Time Machine records. Its details age out like those of any change; Reset Sample… records them again." = "Dữ liệu mẫu: thay đổi này đi kèm cơ sở dữ liệu mẫu, để cho thấy Time Machine ghi lại những gì. Chi tiết của nó hết hạn lưu như mọi thay đổi khác; “Đặt lại mẫu…” ghi lại chúng.";
+"Sample data: this change came with the sample database, to show what Time Machine records. Its details age out like those of any change; Reset Sample… records them again." = "Dữ liệu mẫu: thay đổi này đi kèm cơ sở dữ liệu mẫu, để cho thấy Time Machine ghi lại những gì. Chi tiết của thay đổi này cũng hết hạn lưu như mọi thay đổi khác; “Đặt lại mẫu…” sẽ ghi chúng lại từ đầu.";
 "Reading the changes…" = "Đang đọc các thay đổi…";
 "Reading more changes…" = "Đang đọc thêm thay đổi…";
 "The changes could not be read: %@" = "Không đọc được các thay đổi: %@";
@@ -694,7 +694,7 @@
 "Reveal %@" = "Hiện %@ trong danh sách";
 "%lld schema changes since %@" = "%lld thay đổi schema kể từ %@";
 "No schema changes since the last check on %@" = "Schema không thay đổi kể từ lần kiểm tra trước, lúc %@";
-"Schema recorded for the first time. Checked %@" = "Schema được ghi lại lần đầu. Kiểm tra lúc %@";
+"Schema recorded for the first time" = "Schema được ghi lại lần đầu";
 "Schema changes not checked: %@" = "Chưa kiểm tra thay đổi schema: %@";
 "a production connection is not read in the background" = "kết nối production không được đọc ngầm";
 "the connection for reading the schema could not be opened" = "không mở được kết nối để đọc schema";
