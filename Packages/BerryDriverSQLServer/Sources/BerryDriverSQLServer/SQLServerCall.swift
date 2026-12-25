@@ -43,18 +43,31 @@ enum SQLServerCall {
         return dbsqlok(dbproc)
     }
 
-    /// The server converts the text it is sent to the declared type.
+    /// `sql` for a session that answers with plans. There the server answers
+    /// a call with values with nothing at all, and `EXEC sp_executesql` with
+    /// a plan of the EXEC (observed on SQL Server 16.0.4335.5). So the
+    /// parameters are declared and have no values, which gives the plan for
+    /// any value.
+    static func planned(_ sql: String, declaring parameters: [TypedParameter]) -> String {
+        guard !parameters.isEmpty else { return sql }
+        return "DECLARE " + parameters.map { "\($0.name) \(type(of: $0))" }.joined(separator: ", ") + "; " + sql
+    }
+
     static func declaration(of parameter: TypedParameter) -> String {
-        let text = text(of: parameter)
-        let type = switch parameter.type {
-        case .text: (text?.utf16.count ?? 0) > 4000 ? "nvarchar(max)" : "nvarchar(4000)"
+        "\(parameter.name) \(type(of: parameter))" + (text(of: parameter)?.isEmpty == true ? " = N''" : "")
+    }
+
+    /// The server converts the text it is sent to this type.
+    private static func type(of parameter: TypedParameter) -> String {
+        let written = text(of: parameter) ?? ""
+        return switch parameter.type {
+        case .text: written.utf16.count > 4000 ? "nvarchar(max)" : "nvarchar(4000)"
         case .integer: "bigint"
-        case .decimal: decimalType(for: text ?? "")
+        case .decimal: decimalType(for: written)
         case .boolean: "bit"
         case .date: "date"
-        case .timestamp: hasOffset(text ?? "") ? "datetimeoffset" : "datetime2"
+        case .timestamp: hasOffset(written) ? "datetimeoffset" : "datetime2"
         }
-        return "\(parameter.name) \(type)" + (text?.isEmpty == true ? " = N''" : "")
     }
 
     /// Nil for NULL.

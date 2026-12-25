@@ -179,7 +179,7 @@ public enum StatementParameters {
     /// values from `given` that belong to them. Throws a `Refusal`, or
     /// `ParameterMissing` for one that `given` does not have.
     static func bind(_ statement: String, to given: [TypedParameter], driver: DriverID) throws -> Bound {
-        if let refusal = refusal(of: statement, driver: driver) { throw refusal }
+        if let reason = refusal(of: statement, driver: driver) { throw reason }
         let values = Dictionary(given.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         var numbers: [String: Int] = [:]
         var sent: [TypedParameter] = []

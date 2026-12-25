@@ -1071,7 +1071,7 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
     private static func readPlan(
         _ dbproc: OpaquePointer, _ statement: String, binding: [TypedParameter], format: PlanFormat
     ) throws -> RawPlan {
-        let (columns, rows) = try readResult(dbproc, statement, binding: binding)
+        let (columns, rows) = try readResult(dbproc, SQLServerCall.planned(statement, declaring: binding))
         guard rows.count == 1, rows[0].count == 1, case .text(let xml) = rows[0][0], isWholePlan(xml) else {
             throw PlanIncomplete()
         }
@@ -1098,11 +1098,11 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
 
     /// The first result set of `sql`. The others are read past.
     private static func readResult(
-        _ dbproc: OpaquePointer, _ sql: String, binding: [TypedParameter] = [], textSize: SQLServerTextSize = .whole,
-        cutsValues: Bool = false
+        _ dbproc: OpaquePointer, _ sql: String, textSize: SQLServerTextSize = .whole, cutsValues: Bool = false
     ) throws -> (columns: [ColumnMeta], rows: [[BerryValue]]) {
         SQLServerErrorBox.shared.clear(dbproc: dbproc)
-        guard SQLServerCall.send(sql, binding: binding, on: dbproc) == SUCCEED else { throw failure(dbproc) }
+        dbcmd(dbproc, sql)
+        guard dbsqlexec(dbproc) == SUCCEED else { throw failure(dbproc) }
         switch dbresults(dbproc) {
         case SUCCEED: break
         case NO_MORE_RESULTS: throw currentError(dbproc)

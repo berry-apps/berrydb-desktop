@@ -635,7 +635,7 @@ public final class EditorDocument: Identifiable {
 
     /// The statements of `mode` with the values they run with.
     private func runnable(_ mode: RunMode, driver: DriverID) throws -> Script {
-        var script = try script(for: mode, driver: driver)
+        var script = try self.script(for: mode, driver: driver)
         script.values = try parameters.values(for: script.statements, in: text, driver: driver)
         return script
     }

@@ -83,14 +83,21 @@ extension PlanOutline {
 }
 
 extension PlanResult {
-    /// The plan is for every row, and Run asks for fewer.
-    var rowLimitText: String? { missingRowLimit.map { L("Run returns at most \($0) rows") } }
+    /// What Run does in another way: the plan is for every row, and can be
+    /// for any value of the parameters.
+    var differencesFromRun: [String] {
+        var differences: [String] = []
+        if let missingRowLimit { differences.append(L("Run returns at most \(missingRowLimit) rows")) }
+        if isForAnyValue { differences.append(L("Planned for any parameter values")) }
+        return differences
+    }
 
     /// What the tab says about the plan and all of its steps, to paste where
     /// others read it. So the connection is not named.
     func markdown(_ summary: PlanSummary, _ outline: PlanOutline) -> String {
         let words = PlanSummaryText(summary, engine: engineName)
-        let source = [outline.kind, outline.costText, engineName, rowLimitText].compactMap(\.self).joined(separator: " · ")
+        let origin = [outline.kind, outline.costText, engineName].compactMap(\.self)
+        let source = (origin + differencesFromRun).joined(separator: " · ")
         let columns = PlanOutlineView.Column.shown(for: outline)
         let table = ClipboardFormatter.markdown(
             columns: columns.map { ColumnMeta(name: $0.title(in: outline, engineName: engineName), declaredType: "") },

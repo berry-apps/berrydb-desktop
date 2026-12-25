@@ -2247,3 +2247,4 @@
 "GO %lld runs its batch %lld times." = "GO %lld runs its batch %lld times.";
 "The statement before it ran." = "The statement before it ran.";
 "The %lld statements before it ran." = "The %lld statements before it ran.";
+"Planned for any parameter values" = "Planned for any parameter values";

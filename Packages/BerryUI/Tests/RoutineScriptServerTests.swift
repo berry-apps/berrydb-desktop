@@ -131,16 +131,16 @@ struct RoutineScriptServerTests {
     @Test(arguments: servers, [true, false])
     func aScriptDoesTheSameFromTheEditorAndAsAFile(server: TestServer, isFile: Bool) async throws {
         try await withTable(on: server) { session, table in
-            let script = script(table, session.config.driver)
+            let text = script(table, session.config.driver)
             if isFile {
                 let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(table).sql")
-                try Data(script.utf8).write(to: file)
+                try Data(text.utf8).write(to: file)
                 defer { try? FileManager.default.removeItem(at: file) }
                 let report = try await SQLScriptRunner.run(file, on: session, options: .init(), presenter: Approving())
                 #expect(report.isComplete)
                 #expect(report.succeeded == 3)
             } else {
-                try await run(script, on: session)
+                try await run(text, on: session)
             }
             #expect(try await rows("SELECT id FROM \(table)", on: session).count == 4)
         }

@@ -16,6 +16,9 @@ struct PlanResult {
     let missingRowLimit: Int?
     /// A `$1` in the statement, for which PostgreSQL needs a value to plan it.
     let parameter: String?
+    /// The statement has parameters, and the plan is not the one for their
+    /// values: SQL Server plans no statement with values apart from it.
+    let isForAnyValue: Bool
     /// Whether the statement asks for a plan by itself, which cannot be
     /// planned again.
     let isExplain: Bool
@@ -43,6 +46,8 @@ struct PlanResult {
         isExplain = PlanReader.isExplain(statement, driver: session.config.driver)
         canHavePlan = SQLExplain.opensPlannedStatement(statement, driver: session.config.driver)
         parameter = session.config.driver == .postgres ? PlanReader.parameter(in: statement) : nil
+        isForAnyValue = session.config.driver == .sqlserver
+            && !StatementParameters.uses(in: statement, driver: .sqlserver).isEmpty
     }
 
     /// Advice above the reason why there is no plan, when there is some.

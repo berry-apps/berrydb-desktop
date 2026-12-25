@@ -2247,3 +2247,4 @@
 "GO %lld runs its batch %lld times." = "GO %lld chạy batch của nó %lld lần.";
 "The statement before it ran." = "Câu lệnh trước đó đã chạy.";
 "The %lld statements before it ran." = "%lld câu lệnh trước đó đã chạy.";
+"Planned for any parameter values" = "Kế hoạch chung cho mọi giá trị tham số";
