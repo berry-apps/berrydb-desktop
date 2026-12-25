@@ -216,13 +216,15 @@ public struct SessionSnapshot: Sendable, Equatable, Identifiable {
     /// True when `other`, read later, is still the session and the
     /// statement this snapshot showed: the same identifier and session
     /// start, the same user and database, the same statement text, and a
-    /// statement start within `statementStartTolerance`.
+    /// statement start within `statementStartTolerance`. Never true when
+    /// the server told neither when the session began nor when its
+    /// statement did: the rest a later session can have as well.
     public func describesSameActivity(as other: SessionSnapshot) -> Bool {
         guard key == other.key, user == other.user, database == other.database, query == other.query else {
             return false
         }
         switch (statementStartedAt, other.statementStartedAt) {
-        case (nil, nil): return true
+        case (nil, nil): return key.start != nil
         case (let shown?, let now?): return abs(shown.timeIntervalSince(now)) <= Self.statementStartTolerance
         default: return false
         }
@@ -233,18 +235,23 @@ public struct SessionSnapshot: Sendable, Equatable, Identifiable {
 public struct ActivityAccess: Sendable, Equatable {
     /// The account, spelled as the dialect's `ActivitySQL.grant` takes it.
     public var login: String?
-    /// The user a session of the same account is listed under.
-    public var user: String?
     /// The privilege without which the server leaves out other sessions or
     /// what they run. Nil when nothing is left out, or when the server did
     /// not say.
     public var missingViewPrivilege: String?
+    /// The server's error when it failed the full list for another reason
+    /// and the list on show is the short one, which has no transactions and
+    /// no waits for a row.
+    public var listFailure: String?
 
-    public init(login: String? = nil, user: String? = nil, missingViewPrivilege: String? = nil) {
+    public init(login: String? = nil, missingViewPrivilege: String? = nil, listFailure: String? = nil) {
         self.login = login
-        self.user = user
         self.missingViewPrivilege = missingViewPrivilege
+        self.listFailure = listFailure
     }
+
+    /// True when the server left out sessions, or what they do.
+    public var isLimited: Bool { missingViewPrivilege != nil || listFailure != nil }
 }
 
 public struct ActivitySnapshot: Sendable, Equatable {
@@ -317,7 +324,7 @@ public struct ActivitySQL: Sendable {
         }
     }
 
-    /// One row: `login`, `user` and `view_needs`, see `ActivityAccess`.
+    /// One row: `login` and `view_needs`, see `ActivityAccess`.
     public let access: String
     public let limited: LimitedList?
     /// Statements with the columns `pid`, `progress` in percent and `step`.
@@ -374,18 +381,20 @@ public struct DialectActivityProvider: ActivityProvider {
         var access = ActivityAccess()
         // A server that does not answer this still has a list to show.
         if let sql = activity?.access, let answer = try? await context.querying.rows(sql).records.first {
-            access = ActivityAccess(
-                login: answer.text("login"), user: answer.text("user"), missingViewPrivilege: answer.text("view_needs")
-            )
+            access = ActivityAccess(login: answer.text("login"), missingViewPrivilege: answer.text("view_needs"))
         }
         let result: ActivityRows
         do {
             result = try await context.querying.rows(statement)
         } catch let error as DriverError {
-            guard case .queryFailed(_, let code, _) = error, !error.isStopByServer, let limited = activity?.limited,
+            guard case .queryFailed(let message, let code, _) = error, !error.isStopByServer, let limited = activity?.limited,
                   let rows = try? await context.querying.rows(limited.sql) else { throw error }
             result = rows
-            if let code, limited.refusals.contains(code) { access.missingViewPrivilege = limited.privilege }
+            if let code, limited.refusals.contains(code) {
+                access.missingViewPrivilege = limited.privilege
+            } else {
+                access.listFailure = message
+            }
         }
         var sessions = Self.sessions(in: result, context: context)
         // An idle session's age is that of its last statement.

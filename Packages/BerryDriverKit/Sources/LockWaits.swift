@@ -66,11 +66,15 @@ public struct LockWaitSource: Sendable {
     /// The privilege the statements need, and the errors that say so.
     public let privilege: String?
     public let refusals: Set<Int32>
+    /// Asked after a refusal. A row in its answer says that the server
+    /// records none of these waits, so that no privilege would show them.
+    public let unrecorded: String?
 
-    public init(_ statements: [String], privilege: String? = nil, refusals: Set<Int32> = []) {
+    public init(_ statements: [String], privilege: String? = nil, refusals: Set<Int32> = [], unrecorded: String? = nil) {
         self.statements = statements
         self.privilege = privilege
         self.refusals = refusals
+        self.unrecorded = unrecorded
     }
 }
 
@@ -101,7 +105,13 @@ extension DialectActivityProvider {
                     if Task.isCancelled { return result }
                 }
             }
-            if isRefused { result.missingPrivilege = source.privilege }
+            guard isRefused else { continue }
+            if let probe = source.unrecorded, let answer = try? await querying.rows(probe), !answer.rows.isEmpty {
+                result.omitsTableLocks = true
+                result.isRead = true
+            } else {
+                result.missingPrivilege = source.privilege
+            }
         }
         return result
     }

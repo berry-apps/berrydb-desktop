@@ -55,7 +55,7 @@ struct ActivityProviderTests {
         let activity = try #require(dialect.activity)
         let limited = try #require(activity.limited)
         let script = ScriptedActivity()
-        await script.answer(activity.access, columns: ["login", "user", "view_needs"], [[.text("low@%"), .text("low"), .null]])
+        await script.answer(activity.access, columns: ["login", "view_needs"], [[.text("low@%"), .null]])
         await script.fail(dialect.processListSQL(), with: .queryFailed(message: "Access denied", code: code))
         await script.answer(limited.sql, columns: Self.listColumns, [Self.listed(7, phase: "idle"), Self.listed(8, phase: "waiting")])
 
@@ -64,12 +64,13 @@ struct ActivityProviderTests {
         #expect(snapshot.sessions.map(\.id.text) == ["7", "8"])
         #expect(snapshot.sessions.map(\.state) == [.idle, .waiting])
         #expect(snapshot.sessions.map(\.rawState) == ["executing", "executing"])
-        #expect(snapshot.access == ActivityAccess(login: "low@%", user: "low", missingViewPrivilege: privilege))
+        #expect(snapshot.access == ActivityAccess(login: "low@%", missingViewPrivilege: privilege))
         #expect(limited.privilege == privilege)
     }
 
-    /// Another error of the full list still leaves the limited one to show,
-    /// and blames no privilege for it.
+    /// Another error of the full list still leaves the limited one to show.
+    /// It blames no privilege and says what the server answered, since the
+    /// list on show knows of no transaction and of no wait for a row.
     @Test func anotherErrorOfTheFullListNamesNoPrivilege() async throws {
         let dialect = MySQLDialect()
         let script = ScriptedActivity()
@@ -80,6 +81,8 @@ struct ActivityProviderTests {
 
         #expect(snapshot.sessions.count == 1)
         #expect(snapshot.access.missingViewPrivilege == nil)
+        #expect(snapshot.access.listFailure == "Unknown column")
+        #expect(snapshot.access.isLimited)
     }
 
     /// A lost connection or a statement the server stopped says nothing
@@ -241,6 +244,90 @@ struct ActivityProviderTests {
 
         #expect(waits.waits.count == 1)
         #expect(waits.missingPrivilege == nil && waits.isRead)
+    }
+
+    /// MariaDB comes with its performance schema off, and refuses a login
+    /// without SELECT on it all the same. No privilege would get that login
+    /// an answer, so none is named.
+    @Test(arguments: [true, false])
+    func aRefusalOfWhatTheServerDoesNotRecordBlamesNoPrivilege(isOff: Bool) async throws {
+        let dialect = MySQLDialect()
+        let sources = try #require(dialect.activity?.lockWaits)
+        let tables = try #require(sources.last)
+        let script = ScriptedActivity()
+        await script.answer(sources[0].statements[0], columns: Self.waitColumns, [])
+        await script.fail(tables.statements[0], with: .queryFailed(message: "SELECT command denied", code: 1142))
+        await script.answer(tables.unrecorded, columns: ["off"], isOff ? [[.int(1)]] : [])
+
+        let waits = await DialectActivityProvider(dialect: dialect).lockWaits(script)
+
+        #expect(tables.unrecorded != nil)
+        #expect(waits.omitsTableLocks == isOff)
+        #expect(waits.missingPrivilege == (isOff ? nil : "SELECT ON performance_schema.*"))
+        #expect(waits.isRead)
+    }
+
+    // MARK: What the statements ask
+
+    /// `INNODB_TRX` gives its times by the clock of the server's system and
+    /// `NOW()` by the time zone of the session, which a server can set apart
+    /// from its system's. Each age is counted on the system's clock.
+    @Test func mysqlCountsAnAgeOnTheClockItsStartWasWrittenBy() throws {
+        let dialect = MySQLDialect()
+        let rows = try #require(dialect.activity?.lockWaits.first)
+        let clock = "COALESCE(CONVERT_TZ(NOW(), @@session.time_zone, 'SYSTEM'), NOW())"
+        for statement in [try #require(dialect.processListSQL())] + rows.statements {
+            let ages = statement.components(separatedBy: "TIMESTAMPDIFF(SECOND, ").dropFirst()
+            #expect(!ages.isEmpty)
+            for age in ages {
+                let until = age.split(separator: ",", maxSplits: 1).last.map(String.init) ?? ""
+                #expect(until.hasPrefix(" \(clock))"), "\(age.prefix(90))")
+            }
+        }
+    }
+
+    /// PostgreSQL hides from a login without pg_read_all_stats when a
+    /// session of another role began, and the session cannot be told from a
+    /// later one then. That comes before membership in pg_signal_backend,
+    /// which alone would allow the signal.
+    @Test func postgresNamesWhatALoginLacksToTellASessionFromALaterOne() throws {
+        let list = try #require(PostgresDialect().processListSQL())
+        let untold = try #require(list.range(of: "WHEN a.backend_start IS NULL THEN 'pg_read_all_stats'"))
+        let member = try #require(list.range(of: "WHEN pg_has_role("))
+        #expect(untold.lowerBound < member.lowerBound)
+    }
+
+    /// Two requests for a table that both wait are never each in the
+    /// other's way: only an exclusive one comes first.
+    @Test func aWaitingRequestForATableIsInTheWayOnlyWhereTheServerPutsItFirst() throws {
+        let tables = try #require(MySQLDialect().activity?.lockWaits.last?.statements.first)
+        let rule = "h.LOCK_STATUS = 'PENDING' AND h.LOCK_TYPE = 'EXCLUSIVE' AND w.LOCK_TYPE NOT IN ('EXCLUSIVE', 'SHARED_HIGH_PRIO')"
+        #expect(tables.contains(rule))
+        #expect(!tables.contains("h.LOCK_STATUS IN ('GRANTED', 'PENDING')"))
+    }
+
+    /// An answer is cut at 10,000 rows. Who holds a lock comes before who
+    /// only waits in front, so the cut takes the latter.
+    @Test func aCutAnswerKeepsWhoHoldsTheLock() throws {
+        let dialects: [any SQLDialect] = [PostgresDialect(), MySQLDialect(), SQLServerDialect()]
+        let statements = dialects.flatMap { $0.activity?.lockWaits.flatMap(\.statements) ?? [] }
+        #expect(statements.count == 6)
+        for statement in statements {
+            let cutsLast = statement.hasSuffix("ORDER BY queued\nLIMIT 10000")
+            let cutsFirst = statement.hasPrefix("SELECT TOP 10000 ") && statement.hasSuffix("ORDER BY queued")
+            #expect(cutsLast || cutsFirst, "\(statement.suffix(70))")
+        }
+    }
+
+    /// InnoDB's number of a transaction is not the name `XA ROLLBACK`
+    /// takes, and a transaction the server rolls back after a restart
+    /// belongs to no session either without being prepared.
+    @Test func mysqlGivesNoNameThatEndsNothing() throws {
+        let rows = try #require(MySQLDialect().activity?.lockWaits.first)
+        for statement in rows.statements {
+            #expect(!statement.contains("b.trx_id, NULL) AS blocker_name"))
+            #expect(statement.contains("WHEN b.trx_state = 'ROLLING BACK' THEN 'other'"))
+        }
     }
 
     /// SQL Server shows its waiting tasks only with VIEW SERVER STATE. What

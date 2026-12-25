@@ -19,15 +19,17 @@ struct ProcessKillTests {
     ]
 
     /// One listed session. `sessionStart` is nil for an engine whose list
-    /// has no such column.
+    /// has no such column, `statementStart` for a session that ran nothing
+    /// yet.
     private static func row(
         pid: Int64 = 4242, user: String = "alice", database: String = "shop",
         query: String = "SELECT pg_sleep(600)", sessionStart: String? = "1766400000.25",
-        statementStart: Double = 1_766_400_100, state: String = "active", waits: Bool = false
+        statementStart: Double? = 1_766_400_100, state: String = "active", waits: Bool = false
     ) -> [BerryValue] {
         [
             .int(pid), .text(user), .text(database), .text(state), .text(query), .int(30), .text("psql"),
-            .text("10.0.0.5"), sessionStart.map { .text($0) } ?? .null, .double(statementStart), .int(waits ? 1 : 0),
+            .text("10.0.0.5"), sessionStart.map { .text($0) } ?? .null, statementStart.map { .double($0) } ?? .null,
+            .int(waits ? 1 : 0),
         ]
     }
 
@@ -190,6 +192,24 @@ struct ProcessKillTests {
         #expect(unchanged.kills == ["SELECT pg_terminate_backend(4242)"])
     }
 
+    /// PostgreSQL tells a login without pg_read_all_stats neither when
+    /// another role's session began nor when its statement did. The number,
+    /// the user and the database are then all there is to compare, and a
+    /// later session can have all three. One of the two times is enough:
+    /// MySQL's list has no session start, and a session that ran nothing yet
+    /// has no statement start.
+    @Test func aSessionThatCannotBeToldFromALaterOneIsNotActedOn() async throws {
+        let concealed = Self.row(query: "<insufficient privilege>", sessionStart: nil, statementStart: nil, state: "")
+        let untold = try await Self.attempt(first: [concealed], second: [concealed])
+        #expect(untold.outcome == .failure(.sessionChanged))
+        #expect(untold.kills.isEmpty)
+
+        let quiet = Self.row(query: "", statementStart: nil, state: "idle")
+        let told = try await Self.attempt(first: [quiet], second: [quiet])
+        #expect(told.outcome == .success(.sent))
+        #expect(told.kills == ["SELECT pg_terminate_backend(4242)"])
+    }
+
     /// MySQL reports a statement's age in whole seconds, so the start
     /// computed from it moves by up to a second while the statement runs
     /// on. A statement that began since the list was shown starts later by
@@ -335,9 +355,10 @@ struct ProcessKillTests {
         return (outcome, kills(await fixture.script.executed))
     }
 
-    /// The statement of somebody else is asked about, the login's own only
-    /// on production, where the session's number is typed.
-    @Test func cancellingSendsOneStatementAndAsksOnlyWhereItMatters() async throws {
+    /// Every cancel is asked about once, also of a session under the same
+    /// login: an application and the people who look after it often share
+    /// one. On production the session's number is typed.
+    @Test func cancellingSendsOneStatementAndAsksFirst() async throws {
         let others = RecordingPrompter(.type(nil))
         let cancelled = try await Self.cancel(lists: [[Self.row()]], prompter: others)
         #expect(cancelled.outcome == .success(.sent))
@@ -345,11 +366,14 @@ struct ProcessKillTests {
         #expect(others.prompts.map(\.level) == [.confirm(.terminateSession)])
         #expect(others.prompts.first?.sessionAction == .cancelStatement)
 
-        let own = RecordingPrompter(.decline)
         let row = Self.row(pid: 7, sessionStart: nil)
-        let unasked = try await Self.cancel(.mysql, lists: [[row]], login: "alice", prompter: own)
-        #expect(unasked.sent == ["KILL QUERY 7"])
-        #expect(own.prompts.isEmpty)
+        let sameLogin = RecordingPrompter(.type(nil))
+        let asked = try await Self.cancel(.mysql, lists: [[row]], login: "alice", prompter: sameLogin)
+        #expect(asked.sent == ["KILL QUERY 7"])
+        #expect(sameLogin.prompts.map(\.level) == [.confirm(.terminateSession)])
+        let declined = try await Self.cancel(.mysql, lists: [[row]], login: "alice", prompter: RecordingPrompter(.decline))
+        #expect(declined.outcome == .success(.declined))
+        #expect(declined.sent.isEmpty)
 
         let mistyped = RecordingPrompter(.type("8"))
         let refused = try await Self.cancel(.mysql, production: true, lists: [[row]], login: "alice", prompter: mistyped)
@@ -617,7 +641,7 @@ private actor MonitorScript {
             if lists.count > 1 { lists.removeFirst() }
             return (columns, answer)
         }
-        if sql == accessStatement { return (["login", "user", "view_needs"], [[.text(login), .text(login), .null]]) }
+        if sql == accessStatement { return (["login", "view_needs"], [[.text(login), .null]]) }
         if sql.hasPrefix("SELECT pg_") || sql.hasPrefix("KILL") {
             if let killFailure { throw killFailure }
             return (["answer"], [[killAnswer]])

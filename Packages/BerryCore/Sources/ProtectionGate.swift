@@ -461,14 +461,12 @@ extension ProtectionGate {
     /// the engine's statement looks like, and it names the session's own
     /// identifier as the text to type on production. Without a presenter it
     /// is refused on every connection, since ending a session is never work
-    /// the app does unasked. With `asksOffProduction` false the person's
-    /// click is enough where the connection is not production.
+    /// the app does unasked.
     static func authorize(
         _ action: SessionAction, on session: SessionSnapshot, sql: String, policy: ProtectionPolicy,
-        target: WriteTarget, presenter: (any WritePrompter)?, asksOffProduction: Bool
+        target: WriteTarget, presenter: (any WritePrompter)?
     ) async -> WriteAuthorization? {
         let approved = WriteAuthorization(sessionID: target.sessionID, policy: policy, allowance: .init(statements: [sql]))
-        guard policy.isProduction || asksOffProduction else { return approved }
         let operation = ClassifiedOperation(effect: .sessionControl, display: sql, typedName: session.key.id.text)
         guard let presenter, let ask = ask(for: operation, policy: policy) else { return nil }
         var prompt = WritePrompt(

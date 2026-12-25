@@ -735,6 +735,7 @@ public final class WorkspaceViewModel {
             case .elasticsearchQuery(let state): state.cancel()
             case .diagram(let state): closeDiagram(state)
             case .tool(.importCSV): csvImport?.stop()
+            case .tool(.processes): processes?.disappear()
             case .tool, .alterTable, .mermaidDiagram: break
             }
         }
@@ -2934,6 +2935,33 @@ public final class WorkspaceViewModel {
 
  // MARK: - Process list
 
+    /// What the Processes tab shows, while that tab is open. Kept here and
+    /// not in the view: only the tab in front has a view, and the sessions
+    /// an action was sent to are followed and remembered across a change of
+    /// tabs.
+    private(set) var processes: ProcessListModel?
+
+    private func makeProcessList() -> ProcessListModel {
+        ProcessListModel(
+            activity: session?.dialect.activity,
+            load: { [weak self] in
+                guard let self else { throw DriverError.notConnected }
+                return try await self.serverActivity()
+            },
+            send: { [weak self] action, target, listing in
+                guard let self else { throw DriverError.notConnected }
+                return try await self.send(action, to: target, listedIn: listing)
+            }
+        )
+    }
+
+    /// Stops the looks the Processes tab takes at the server, and forgets
+    /// what it showed.
+    private func closeProcessList() {
+        processes?.disappear()
+        processes = nil
+    }
+
     public var processListSupported: Bool {
         guard let session else { return false }
         return session.capabilities.processList && session.dialect.processListSQL() != nil
@@ -3241,6 +3269,7 @@ public final class WorkspaceViewModel {
         if !tabs.contains(where: { $0.id == tabID }) {
             if kind == .newTable { newTableDraft = TableDesignDraft(startOfNewTable, createsTable: true) }
             if kind == .importCSV { csvImport = ImportCSVModel(driver: session?.config.driver) }
+            if kind == .processes { processes = makeProcessList() }
             tabs.append(.tool(kind))
         }
         activeTabID = tabID
@@ -3397,6 +3426,8 @@ public final class WorkspaceViewModel {
         case .tool(.importCSV):
             csvImport?.stop()
             csvImport = nil
+        case .tool(.processes):
+            closeProcessList()
         case .diagram(let state):
             closeDiagram(state)
         case .tool, .alterTable, .mermaidDiagram:
@@ -3427,6 +3458,7 @@ public final class WorkspaceViewModel {
         focusedGroupID = ""
         newTableDraft = nil
         csvImport = nil
+        closeProcessList()
     }
 
     /// An editor saves its text 800 ms after the last change

@@ -92,7 +92,73 @@ enum ProcessListText {
         return L("\(arrangement.shownCount) of \(count(arrangement.total)) shown. Hidden: \(parts.joined(separator: ", "))")
     }
 
+    // MARK: Nothing to show
+
+    /// What stands in place of a list that has no rows.
+    struct Note: Equatable {
+        let title: String
+        let symbol: String
+        let description: String
+    }
+
+    /// A list the server cut short cannot say that all is well, only that
+    /// nothing in it is amiss.
+    private static var cutShort: String {
+        L("The server leaves out sessions or what they do, so this is not the whole picture.")
+    }
+
+    /// The Blocking view without a tree. `waiting` counts the listed
+    /// sessions that wait for a lock: with some, and nobody named that
+    /// they wait for, the waits were most likely over when the server was
+    /// asked. A jam that cleared says when, so the view that showed it is
+    /// not just empty all at once.
+    static func nobodyBlocked(access: ActivityAccess, waiting: Int, cleared: Date?) -> Note {
+        if access.isLimited {
+            return Note(title: L("None of the listed sessions is blocked"), symbol: "eye.slash", description: cutShort)
+        }
+        if waiting > 0 {
+            let description = waiting == 1
+                ? L("1 session was listed as waiting for a lock. The wait may have ended while the list was read.")
+                : L("\(waiting) sessions were listed as waiting for a lock. The waits may have ended while the list was read.")
+            return Note(title: L("The server named no blocker"), symbol: "questionmark.circle", description: description)
+        }
+        let description = cleared.map { L("The last ones were free again when the list was read at \(time($0)).") }
+            ?? L("Sessions that wait for a lock appear here, below the one they wait for.")
+        return Note(title: L("No session is blocked"), symbol: "checkmark.circle", description: description)
+    }
+
+    static func nothingNeedsAttention(access: ActivityAccess) -> Note {
+        if access.isLimited {
+            return Note(title: L("None of the listed sessions needs attention"), symbol: "eye.slash", description: cutShort)
+        }
+        return Note(
+            title: L("Nothing needs attention"), symbol: "checkmark.circle",
+            description: L("No session runs a statement, waits for a lock or sits idle in an open transaction.")
+        )
+    }
+
     // MARK: Blocking
+
+    /// What the rows of the tree are that are no session of the list, each
+    /// kind once. Their own row says it in the column of the statement,
+    /// which a small window cuts short. A row another notice explains,
+    /// about a privilege or about what the server left out, is not said
+    /// twice.
+    static func notes(on tree: BlockingTree, waits: LockWaits?, isListed: (ServerSessionID) -> Bool) -> [String] {
+        var notes: [String] = []
+        for row in tree.rows {
+            switch row.subject {
+            case .session(let id) where isListed(id): continue
+            case .hidden: continue
+            case .unreported where waits?.isRead != true || waits?.omitsTableLocks == true: continue
+            default: break
+            }
+            let words = Self.explanation(of: row.subject)
+            let note = "\(Self.name(of: row.subject)). \(words)"
+            if !words.isEmpty, !notes.contains(note) { notes.append(note) }
+        }
+        return notes
+    }
 
     /// "38 sessions are blocked by 1".
     static func blocked(_ tree: BlockingTree) -> String {
@@ -150,7 +216,8 @@ enum ProcessListText {
         switch subject {
         case .session: L("The session ended, or its lock was passed on, while the list was read.")
         case .prepared(let name?): L("\(name) belongs to no session. It keeps its locks until it is committed or rolled back by its name.")
-        case .prepared(nil): L("It belongs to no session and keeps its locks until it is committed or rolled back by its name.")
+        case .prepared(nil):
+            L("It belongs to no session and keeps its locks until it is committed or rolled back. The server gave no name for it; on MySQL and MariaDB, XA RECOVER lists the names.")
         case .other(let name): name ?? ""
         case .deadlock: L("These sessions wait for each other. The server usually ends the statement of one of them.")
         case .hidden: L("Your login may not see who blocks these sessions.")

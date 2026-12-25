@@ -62,7 +62,12 @@ final class ProcessListModel {
 
     @ObservationIgnored private var entries: [SessionEntry] = []
     @ObservationIgnored private var loadTask: Task<Void, Never>?
-    @ObservationIgnored private var followed: [ServerSessionKey: SessionAction] = [:]
+    /// The actions whose result the list has yet to show, and the looks
+    /// at the list that run for them.
+    @ObservationIgnored private var followed: [ServerSessionKey: Following] = [:]
+    @ObservationIgnored private var followers: [ServerSessionKey: Task<Void, Never>] = [:]
+    /// False while another tab is in front.
+    @ObservationIgnored private var isInView = true
     @ObservationIgnored private let load: Load
     @ObservationIgnored private let send: Send
     @ObservationIgnored private let pause: Pause
@@ -111,8 +116,15 @@ final class ProcessListModel {
     /// the place of the list, so a server that refused the read does not
     /// look like one with nothing running.
     func reload() {
+        reload(quietly: false)
+    }
+
+    /// A quiet read leaves a list that is on show in use while it runs: the
+    /// looks that follow an action come every few seconds, and the list and
+    /// its buttons would go grey and back with each.
+    private func reload(quietly: Bool) {
         guard loadTask == nil else { return }
-        state = .loading
+        if !quietly || state != .loaded { state = .loading }
         loadTask = Task {
             do {
                 let listing = try await load()
@@ -163,6 +175,37 @@ final class ProcessListModel {
         await loadTask?.value
     }
 
+    /// Only the tab in front is on screen. One that is hidden reads
+    /// nothing, and remembers what it followed.
+    func disappear() {
+        isInView = false
+        for looks in followers.values { looks.cancel() }
+        followers = [:]
+    }
+
+    /// Back in front, the list is read again and the looks go on.
+    func appear() {
+        isInView = true
+        reload()
+        for key in followed.keys where followers[key] == nil {
+            followers[key] = Task { await self.look(at: key) }
+        }
+    }
+
+    /// Waits for the looks that run now, for a caller that needs their
+    /// result.
+    func waitUntilFollowed() async {
+        for looks in Array(followers.values) { await looks.value }
+    }
+
+    /// What Escape and a click on Close do. Escape empties a search first,
+    /// as it does in a search field, and the tab stays then.
+    func closes(onEscape: Bool) -> Bool {
+        guard onEscape, options.scope != .blocking, !options.search.isEmpty else { return true }
+        options.search = ""
+        return false
+    }
+
     // MARK: Actions
 
     /// The same request is never sent to a session twice, however long the
@@ -194,7 +237,9 @@ final class ProcessListModel {
         actionError = nil
         do {
             if try await send(action, session, listing) == .sent {
-                await follow(action, on: session)
+                progress[session.key] = .underWay(action)
+                followed[session.key] = Following(action: action, session: session)
+                await follow(session.key)
             } else {
                 progress[session.key] = earlier
             }
@@ -218,28 +263,53 @@ final class ProcessListModel {
         + Array(repeating: .seconds(5), count: 120)
     private static let shortWait: Duration = .seconds(4)
 
-    private func follow(_ action: SessionAction, on session: SessionSnapshot) async {
-        let key = session.key
-        progress[key] = .underWay(action)
-        followed[key] = action
-        defer { if followed[key] == action { followed[key] = nil } }
+    /// An action the list has yet to show the result of.
+    private struct Following {
+        let action: SessionAction
+        let session: SessionSnapshot
+        /// The looks taken for it, and the time waited before them.
+        var looks = 0
         var waited: Duration = .zero
-        for wait in Self.pauses {
+    }
+
+    /// Starts the looks at session `key`, in place of those that ran for an
+    /// earlier action on it, and waits for them. A hidden tab starts none
+    /// before it is back in front.
+    private func follow(_ key: ServerSessionKey) async {
+        followers[key]?.cancel()
+        followers[key] = nil
+        guard isInView else { return }
+        let looks = Task { await self.look(at: key) }
+        followers[key] = looks
+        await looks.value
+    }
+
+    /// Looks at the list until it shows what became of the action on
+    /// session `key`. Cancelled, it stops and leaves everything as it is:
+    /// the tab was hidden, or another action on the session took over.
+    private func look(at key: ServerSessionKey) async {
+        while let following = followed[key], following.looks < Self.pauses.count {
+            let wait = Self.pauses[following.looks]
             do { try await pause(wait) } catch { return }
-            waited += wait
-            reload()
+            if Task.isCancelled { return }
+            let waited = following.waited + wait
+            followed[key]?.looks += 1
+            followed[key]?.waited = waited
+            reload(quietly: true)
             await waitForLoad()
-            // End Session was sent while a cancel was being followed.
-            guard followed[key] == action else { return }
+            if Task.isCancelled { return }
             guard state == .loaded else {
                 progress[key] = .unknown
-                return
+                break
             }
             progress[key] = Self.progress(
-                of: action, on: session, now: sessions.first { $0.key == key }, isLate: waited > Self.shortWait
+                of: following.action, on: following.session, now: sessions.first { $0.key == key },
+                isLate: waited > Self.shortWait
             )
-            if progress[key]?.isFinal == true { return }
+            if progress[key]?.isFinal == true { break }
         }
+        followed[key] = nil
+        followers[key] = nil
     }
 
     /// Only the server's list says that a session ended or stopped its

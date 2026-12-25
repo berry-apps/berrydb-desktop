@@ -148,10 +148,42 @@ struct BlockingViewTests {
 
     /// A blocker is found by who it is and what it holds open; the list's
     /// own column of what a session waits for has no place for the tree's.
+    /// The statement comes last and takes the width the others leave, which
+    /// in a window of 1,000 points is enough to tell statements apart.
     @Test func theTreeHasItsOwnColumns() {
         let wanted: Set<SessionColumn> = [.user, .application, .statement, .transaction, .behind, .wait]
         #expect(wanted.isSubset(of: SessionColumn.ofBlocking))
         #expect(!SessionColumn.ofList.contains(.behind))
         #expect(SessionColumn.ofBlocking.first == .state)
+        let contents: [(SessionOutlineView.Content, CGFloat)] = [(.list(SessionArrangement()), 200), (.blocking(BlockingTree(), [:]), 130)]
+        for (content, room) in contents {
+            #expect(content.columns.last == .statement)
+            let others = content.columns.dropLast()
+            let taken = others.reduce(CGFloat(others.count + 1) * 10) { $0 + content.width(of: $1) }
+            #expect(taken + room <= 1000, "\(taken)")
+        }
+    }
+
+    /// The column of the statement is narrow in a small window, so what is
+    /// no session of the list is explained above the tree, each kind once.
+    /// What another notice explains already is left to that one.
+    @Test func whatIsNoSessionIsExplainedAboveTheTree() {
+        let nightly = LockWait.Blocker.prepared("nightly")
+        let waits = LockWaits([
+            LockWait(waiter: Self.id(2), blocker: nightly), LockWait(waiter: Self.id(3), blocker: nightly),
+            Self.wait(4, for: 9), Self.wait(5, for: 2),
+        ])
+        let sessions = [Self.waiting(2), Self.waiting(3), Self.waiting(4), Self.waiting(5)]
+        let tree = BlockingTree(sessions: sessions, waits: waits)
+
+        let notes = ProcessListText.notes(on: tree, waits: waits) { id in sessions.contains { $0.id == id } }
+
+        let prepared = "\(ProcessListText.name(of: .prepared("nightly"))). \(ProcessListText.explanation(of: .prepared("nightly")))"
+        let gone = "\(ProcessListText.name(of: .session(Self.id(9)))). \(ProcessListText.explanation(of: .session(Self.id(9))))"
+        #expect(Set(notes) == [prepared, gone])
+        #expect(notes.count == 2)
+
+        let hidden = LockWaits(missingPrivilege: "PROCESS", isRead: false)
+        #expect(ProcessListText.notes(on: BlockingTree(sessions: sessions, waits: hidden), waits: hidden) { _ in true }.isEmpty)
     }
 }

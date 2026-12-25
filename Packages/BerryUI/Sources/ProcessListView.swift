@@ -1,3 +1,4 @@
+import AppKit
 import BerryCore
 import BerryDriverKit
 import SwiftUI
@@ -6,20 +7,16 @@ import SwiftUI
 /// that cancel a statement or end a session. The list and those statements
 /// run on the session's monitor connection, and the app's own sessions
 /// cannot be ended here.
+///
+/// The model belongs to the workspace, since this view is on screen only
+/// while its tab is in front.
 struct ProcessListView: View {
-    @State private var model: ProcessListModel
+    @Bindable private var model: ProcessListModel
     @State private var showsHelp = false
     private let onClose: () -> Void
 
-    init(
-        activity: ActivitySQL?, load: @escaping ProcessListModel.Load, send: @escaping ProcessListModel.Send,
-        onClose: @escaping () -> Void
-    ) {
-        self.init(model: ProcessListModel(activity: activity, load: load, send: send), onClose: onClose)
-    }
-
     init(model: ProcessListModel, onClose: @escaping () -> Void) {
-        _model = State(initialValue: model)
+        self.model = model
         self.onClose = onClose
     }
 
@@ -31,12 +28,15 @@ struct ProcessListView: View {
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
             if let entry = model.selected {
                 Divider()
-                SessionDetailView(model: model, entry: entry).frame(height: 210)
+                // A bar of progress takes a line off the statement below it.
+                SessionDetailView(model: model, entry: entry)
+                    .frame(height: entry.session.progress == nil || model.ended != nil ? 210 : 250)
             }
             Divider()
             footer
         }
-        .onAppear { model.reload() }
+        .onAppear { model.appear() }
+        .onDisappear { model.disappear() }
     }
 
     // MARK: Header
@@ -118,7 +118,11 @@ struct ProcessListView: View {
                 Button(L("Show Who Blocks Whom")) { model.options.scope = .blocking }
             }
         }
-        if model.options.scope == .blocking, let waits = model.listing?.lockWaits { lockWaitNotices(waits) }
+        if model.options.scope == .blocking {
+            if let waits = model.listing?.lockWaits { lockWaitNotices(waits) }
+            let notes = ProcessListText.notes(on: model.blocking, waits: model.listing?.lockWaits) { model.entriesByID[$0] != nil }
+            ForEach(notes, id: \.self) { notice($0, symbol: "info.circle", color: .secondary) {} }
+        }
         if let error = model.actionError {
             notice(error, symbol: "xmark.octagon.fill", color: .red) {}
         }
@@ -127,6 +131,12 @@ struct ProcessListView: View {
                 L("Your login lacks \(privilege), so the server leaves out sessions of others or what they do."),
                 symbol: "eye.slash", color: .secondary
             ) { grantButton(privilege) }
+        }
+        if let failure = model.listing?.access.listFailure {
+            notice(
+                L("The server did not answer the full list, so open transactions and waits for a row are not known: \(failure)"),
+                symbol: "exclamationmark.triangle", color: .orange
+            ) {}
         }
     }
 
@@ -187,7 +197,8 @@ struct ProcessListView: View {
                 ProgressView(L("Loading…"))
             }
         } else if model.options.scope == .blocking, model.blocking.blockedCount == 0 {
-            ContentUnavailableView(L("No session is blocked"), systemImage: "checkmark.circle", description: Text(nobodyBlocked))
+            let waiting = model.sessions.filter(\.waitsForLock).count
+            nothing(ProcessListText.nobodyBlocked(access: access, waiting: waiting, cleared: model.clearedAt))
         } else if model.options.scope == .blocking {
             outline(.blocking(model.blocking, model.entriesByID)).id(SessionScope.blocking)
         } else if !model.arrangement.groups.isEmpty {
@@ -203,21 +214,14 @@ struct ProcessListView: View {
                 description: Text(L("Sessions of other connections to this server appear here"))
             )
         } else {
-            ContentUnavailableView {
-                Label(L("Nothing needs attention"), systemImage: "checkmark.circle")
-            } description: {
-                Text(L("No session runs a statement, waits for a lock or sits idle in an open transaction."))
-            }
+            nothing(ProcessListText.nothingNeedsAttention(access: access))
         }
     }
 
-    /// A jam that cleared says when, so the view that showed it is not just
-    /// empty all at once.
-    private var nobodyBlocked: String {
-        if let cleared = model.clearedAt {
-            return L("The last ones were free again when the list was read at \(ProcessListText.time(cleared)).")
-        }
-        return L("Sessions that wait for a lock appear here, below the one they wait for.")
+    private var access: ActivityAccess { model.listing?.access ?? ActivityAccess() }
+
+    private func nothing(_ note: ProcessListText.Note) -> some View {
+        ContentUnavailableView(note.title, systemImage: note.symbol, description: Text(note.description))
     }
 
     private func outline(_ content: SessionOutlineView.Content) -> some View {
@@ -260,8 +264,11 @@ struct ProcessListView: View {
             } else {
                 Spacer()
             }
-            Button(L("Close")) { onClose() }
-                .keyboardShortcut(.cancelAction)
+            // Escape presses this button from the search field as well.
+            Button(L("Close")) {
+                if model.closes(onEscape: NSApp.currentEvent?.type == .keyDown) { onClose() }
+            }
+            .keyboardShortcut(.cancelAction)
         }
         .font(.caption)
         .foregroundStyle(.secondary)

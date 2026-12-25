@@ -1989,7 +1989,7 @@
 "Deadlock" = "Deadlock";
 "The session ended, or its lock was passed on, while the list was read." = "The session ended, or its lock was passed on, while the list was read.";
 "%@ belongs to no session. It keeps its locks until it is committed or rolled back by its name." = "%@ belongs to no session. It keeps its locks until it is committed or rolled back by its name.";
-"It belongs to no session and keeps its locks until it is committed or rolled back by its name." = "It belongs to no session and keeps its locks until it is committed or rolled back by its name.";
+"It belongs to no session and keeps its locks until it is committed or rolled back. The server gave no name for it; on MySQL and MariaDB, XA RECOVER lists the names." = "It belongs to no session and keeps its locks until it is committed or rolled back. The server gave no name for it; on MySQL and MariaDB, XA RECOVER lists the names.";
 "These sessions wait for each other. The server usually ends the statement of one of them." = "These sessions wait for each other. The server usually ends the statement of one of them.";
 "Your login may not see who blocks these sessions." = "Your login may not see who blocks these sessions.";
 "The server does not say who blocks these sessions." = "The server does not say who blocks these sessions.";
@@ -2000,5 +2000,12 @@
 "The server did not say who blocks whom. Reload to ask again." = "The server did not say who blocks whom. Reload to ask again.";
 "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause." = "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause.";
 "No session is blocked" = "No session is blocked";
+"None of the listed sessions is blocked" = "None of the listed sessions is blocked";
+"None of the listed sessions needs attention" = "None of the listed sessions needs attention";
+"The server leaves out sessions or what they do, so this is not the whole picture." = "The server leaves out sessions or what they do, so this is not the whole picture.";
+"The server named no blocker" = "The server named no blocker";
+"1 session was listed as waiting for a lock. The wait may have ended while the list was read." = "1 session was listed as waiting for a lock. The wait may have ended while the list was read.";
+"%lld sessions were listed as waiting for a lock. The waits may have ended while the list was read." = "%lld sessions were listed as waiting for a lock. The waits may have ended while the list was read.";
+"The server did not answer the full list, so open transactions and waits for a row are not known: %@" = "The server did not answer the full list, so open transactions and waits for a row are not known: %@";
 "The last ones were free again when the list was read at %@." = "The last ones were free again when the list was read at %@.";
 "Sessions that wait for a lock appear here, below the one they wait for." = "Sessions that wait for a lock appear here, below the one they wait for.";

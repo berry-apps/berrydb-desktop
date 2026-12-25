@@ -55,7 +55,13 @@ public struct BlockingTree: Sendable, Equatable {
         }
         let known = Set(named.map(\.waiter))
         let isRestricted = access.missingViewPrivilege != nil || waits.missingPrivilege != nil
+        // The list and the waits are two reads. A session that waits in
+        // the list and that a whole answer has in no pair got its lock
+        // between them. One that others wait behind waits still.
+        let isWhole = waits.isRead && !waits.omitsTableLocks && !isRestricted && access.listFailure == nil
+        let ahead = Set(named.map(\.blocker))
         for session in sessions where session.waitsForLock && !known.contains(session.id) {
+            if isWhole, !ahead.contains(.session(session.id)) { continue }
             graph.add(
                 LockWait(waiter: session.id, blocker: .other(nil), lock: "", age: nil),
                 from: isRestricted ? .hidden : .unreported

@@ -173,10 +173,12 @@ private struct ActivityScene {
             let running = Task { try await Self.execute(sleep, on: client) }
             let (shown, target) = try await listing(id) { $0.runsStatement && $0.query.contains(sleep) }
             #expect(target.missingPrivilege == nil)
+            let prompter = RecordingPrompter(.typeExpectedName)
             let outcome = try await setup.monitor.send(
-                .cancelStatement, to: target, listedIn: shown, on: setup.session, presenter: nil
+                .cancelStatement, to: target, listedIn: shown, on: setup.session, presenter: prompter
             )
             #expect(outcome == .sent)
+            #expect(prompter.prompts.count == 1)
             _ = await running.result
             let (after, idle) = try await listing(id) { !$0.runsStatement }
             #expect(idle.key == target.key)
@@ -185,7 +187,7 @@ private struct ActivityScene {
 
             // Nothing runs any more, so a second cancel is refused.
             await #expect(throws: SessionActionError.sessionChanged) {
-                _ = try await setup.monitor.send(.cancelStatement, to: target, listedIn: after, on: setup.session, presenter: nil)
+                _ = try await setup.monitor.send(.cancelStatement, to: target, listedIn: after, on: setup.session, presenter: prompter)
             }
         }
     }
@@ -200,6 +202,62 @@ private struct ActivityScene {
             #expect((idle.transactionAge ?? .seconds(-1)) >= .zero)
             #expect(!idle.waitsForLock && !idle.runsStatement)
         }
+    }
+
+    /// The session that reads the list has a time zone seven hours from the
+    /// server's system, as on a server whose `time_zone` is set apart from
+    /// its system's. The ages of a transaction and of a wait are still those
+    /// of a moment ago.
+    func agesDoNotFollowTheTimeZoneOfTheSession() async throws {
+        let monitor = try await setup.pool.connection(for: setup.session)
+        try await Self.execute("SET time_zone = '+07:00'", on: monitor)
+        try await withClients(2) { clients in
+            let ids = try clients.map { try id(of: $0) }
+            try await Self.execute(begin(), on: clients[0])
+            try await Self.execute("UPDATE \(table) SET v = 1 WHERE id = 1", on: clients[0])
+            let second = Task { try await Self.execute("UPDATE \(table) SET v = 2 WHERE id = 1", on: clients[1]) }
+            let (shown, _) = try await listing(ids[1]) { $0.waitsForLock }
+            let recent = Duration.zero..<Duration.seconds(600)
+            let holder = try #require(shown.sessions.first { $0.id == ids[0] })
+            #expect(holder.transactionAge.map(recent.contains) == true, "\(String(describing: holder.transactionAge))")
+            let waits = try #require(shown.lockWaits).of([ids[1]]).waits
+            #expect(!waits.isEmpty)
+            for wait in waits {
+                #expect(wait.age.map(recent.contains) == true, "\(wait)")
+            }
+            try await Self.execute("ROLLBACK", on: clients[0])
+            try await second.value
+        }
+    }
+
+    /// A member of pg_signal_backend without pg_read_all_stats is shown
+    /// another role's session without its statement and without the time it
+    /// began. The session is named as out of reach, and a request to end it
+    /// sends nothing.
+    func aSessionShownWithoutItsStartIsOutOfReach(of login: String) async throws {
+        let other = "\(login)_o"
+        let admin = try await Self.connect(config)
+        var failure: (any Error)?
+        do {
+            try await Self.execute("CREATE ROLE \(other) LOGIN PASSWORD '\(Self.password)'", on: admin)
+            try await Self.execute("GRANT pg_signal_backend TO \(login)", on: admin)
+            let client = try await Self.connect(config.withLogin(other, password: Self.password))
+            do {
+                let (shown, concealed) = try await listing(id(of: client)) { _ in true }
+                #expect(concealed.missingPrivilege == "pg_read_all_stats")
+                #expect(concealed.key.start == nil && concealed.statementStartedAt == nil)
+                await #expect(throws: SessionActionError.sessionChanged) {
+                    _ = try await setup.monitor.send(
+                        .endSession, to: concealed, listedIn: shown, on: setup.session, presenter: RecordingPrompter(.typeExpectedName)
+                    )
+                }
+                try await Self.execute("SELECT 1", on: client)
+            } catch { failure = error }
+            await client.close()
+        } catch { failure = failure ?? error }
+        try? await Self.execute("DROP ROLE IF EXISTS \(other)", on: admin)
+        await admin.close()
+        if let failure { throw failure }
     }
 
     /// Ends a session with a large open transaction: the server lists it,
@@ -307,6 +365,8 @@ private struct ActivityScene {
                 #expect(tree.rows.map(\.subject) == ids.map { BlockingTree.Subject.session($0) })
                 #expect(waits.waits.allSatisfy { $0.lock == "table" && $0.object?.hasSuffix(".t") == true })
             }
+            // The change does not wait for the reader that came after it.
+            #expect(!waits.waits.contains { $0.waiter == ids[1] && $0.blocker == .session(ids[2]) })
             #expect(tree.blockedCount == 2)
             try await Self.execute("ROLLBACK", on: clients[0])
             try await change.value
@@ -315,6 +375,7 @@ private struct ActivityScene {
     }
 
     /// A transaction prepared for two-phase commit whose session is gone.
+    /// `name` is nil where the server does not tell the name it was given.
     func preparedTransactionIsNamed(prepare: [String], finish: String, name: String?) async throws {
         try await withClients(3) { clients in
             for statement in prepare { try await Self.execute(statement, on: clients[0]) }
@@ -338,7 +399,7 @@ private struct ActivityScene {
                 Issue.record("\(blockers)")
                 return
             }
-            #expect(named != nil && (name == nil || named == name))
+            #expect(named == name)
         }
     }
 }
@@ -384,6 +445,12 @@ struct ActivityPostgresTests {
     }
 
     @Test(arguments: TestServer.postgresFamily)
+    func aSessionShownWithoutItsStartIsOutOfReach(server: TestServer) async throws {
+        let login = "berry_low_\(UUID().uuidString.prefix(8).lowercased())"
+        try await ActivityScene.run(server, .postgres, as: login) { try await $0.aSessionShownWithoutItsStartIsOutOfReach(of: login) }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
     func aChainOfWaitersIsReadAsATree(server: TestServer) async throws {
         try await ActivityScene.run(server, .postgres) { try await $0.chainIsReadAsATree() }
     }
@@ -416,6 +483,11 @@ struct ActivityMySQLTests {
     @Test(arguments: TestServer.mysqlFamily)
     func cancellingKeepsTheSession(server: TestServer) async throws {
         try await ActivityScene.run(server, .mysql) { try await $0.cancelKeepsTheSession(sleep: "SELECT SLEEP(60)") }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func agesDoNotFollowTheTimeZoneOfTheSession(server: TestServer) async throws {
+        try await ActivityScene.run(server, .mysql) { try await $0.agesDoNotFollowTheTimeZoneOfTheSession() }
     }
 
     /// Only the sessions of the same user are listed without PROCESS.
@@ -458,7 +530,8 @@ struct ActivityMySQLTests {
         }
     }
 
-    /// The servers name it by its InnoDB number, not by its XA name.
+    /// The servers have its InnoDB number and not its XA name, which
+    /// `XA RECOVER` lists.
     @Test(arguments: TestServer.mysqlFamily)
     func aPreparedTransactionIsNamed(server: TestServer) async throws {
         try await ActivityScene.run(server, .mysql) { scene in

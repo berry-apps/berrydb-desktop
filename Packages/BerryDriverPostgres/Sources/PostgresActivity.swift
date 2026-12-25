@@ -14,6 +14,13 @@ extension PostgresDialect {
     /// be signalled only by a superuser, any other by a member of its role
     /// or of `pg_signal_backend`
     /// (https://www.postgresql.org/docs/current/functions-admin.html#FUNCTIONS-ADMIN-SIGNAL).
+    /// Before membership counts, it names pg_read_all_stats for a session
+    /// that is shown without the time it began: without that role the view
+    /// gives neither this nor the statement of another role's session
+    /// (`pg_stat_get_activity` in
+    /// https://github.com/postgres/postgres/blob/REL_16_STABLE/src/backend/utils/adt/pgstatfuncs.c),
+    /// and a signal by pid alone could reach a later session with the same
+    /// pid.
     public func processListSQL() -> String? {
         """
         SELECT a.pid, a.usename AS user, a.datname AS db,
@@ -28,6 +35,7 @@ extension PostgresDialect {
                a.wait_event_type || ': ' || a.wait_event AS wait,
                (a.wait_event_type = 'Lock')::int AS lock_wait,
                CASE WHEN me.rolsuper THEN NULL WHEN r.rolsuper THEN 'superuser'
+                    WHEN a.backend_start IS NULL THEN 'pg_read_all_stats'
                     WHEN pg_has_role(a.usesysid, 'USAGE') OR pg_has_role('pg_signal_backend', 'USAGE') THEN NULL
                     ELSE 'pg_signal_backend' END AS end_needs
         FROM pg_stat_activity a
@@ -61,7 +69,7 @@ extension PostgresDialect {
             """
         return ActivitySQL(
             access: """
-                SELECT current_user AS login, current_user AS user,
+                SELECT current_user AS login,
                        CASE WHEN pg_has_role('pg_read_all_stats', 'USAGE') THEN NULL ELSE 'pg_read_all_stats' END AS view_needs
                 """,
             progress: [all, builds],
@@ -86,6 +94,9 @@ extension PostgresDialect {
     /// (https://www.postgresql.org/docs/current/view-pg-locks.html). Only
     /// names of the connected database can be read. `waitstart` came with
     /// version 14.
+    ///
+    /// The answer is cut at 10,000 pairs, those with a holder first: of
+    /// sessions that queue for one lock each is paired with every one ahead.
     private static func lockWaits(since: String) -> String {
         """
         WITH locks AS (
@@ -111,6 +122,7 @@ extension PostgresDialect {
                (EXISTS (SELECT 1 FROM locks q WHERE q.pid = w.blocker AND q.tag = w.tag AND NOT q.granted)
                 AND NOT EXISTS (SELECT 1 FROM locks q WHERE q.pid = w.blocker AND q.tag = w.tag AND q.granted))::int AS queued
         FROM waits w JOIN pg_database d ON d.datname = current_database()
+        ORDER BY queued
         LIMIT 10000
         """
     }

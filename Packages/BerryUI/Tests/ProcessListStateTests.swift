@@ -37,15 +37,19 @@ private final class Server {
     var next: [[SessionSnapshot]] = []
     var sent: [SessionAction] = []
     var outcome: Result<SessionActionOutcome, any Error> = .success(.sent)
-    var access = ActivityAccess(login: "alice", user: "alice")
+    var access = ActivityAccess(login: "alice")
     var waits: LockWaits?
     var pauses = 0
     /// How long the model waited before each of its reads after the first.
     var waitsBeforeReads: [Int: Duration] = [:]
     var activity: ActivitySQL? = PostgresDialect().activity
+    /// Called at the start of each read, and of each wait with its number.
+    var onLoad: () -> Void = {}
+    var onPause: (Int) -> Void = { _ in }
 
     func load() async throws -> ServerActivityListing {
         loads += 1
+        onLoad()
         await hold?.pass()
         if Task.isCancelled { cancelledLoads += 1 }
         if let loadFailure { throw loadFailure }
@@ -68,6 +72,7 @@ private final class Server {
     private func pause(_ wait: Duration) {
         pauses += 1
         waitsBeforeReads[loads + 1, default: .zero] += wait
+        onPause(pauses)
     }
 
     /// A model that has read its first list.
@@ -184,6 +189,64 @@ struct ProcessListStateTests {
         #expect(server.loads == 4)
         #expect(server.waitsBeforeReads.count == 3)
         #expect(server.waitsBeforeReads.values.allSatisfy { $0 >= .milliseconds(200) })
+    }
+
+    /// The looks that follow an action come every few seconds for minutes.
+    /// The list and its buttons stay as they are meanwhile; a reload the
+    /// user asks for shows that it runs.
+    @Test func theLooksThatFollowAnActionLeaveTheListInUse() async {
+        let server = Server()
+        let model = await server.loadedModel()
+        let target = model.sessions[0]
+        server.next = [[target], [target], []]
+        var states: [ProcessListModel.State] = []
+        server.onLoad = { states.append(model.state) }
+
+        await model.send(.endSession, to: target)
+        #expect(states == [.loaded, .loaded, .loaded])
+
+        states = []
+        model.reloadOnRequest()
+        await model.waitForLoad()
+        #expect(states == [.loading])
+    }
+
+    /// Only the tab in front is on screen. A hidden one reads nothing, and
+    /// back in front it goes on where it was: the session that was told to
+    /// end is still ending, and is not offered the same again.
+    @Test func aHiddenTabStopsLookingAndGoesOnWhenItIsBack() async {
+        let server = Server()
+        let model = await server.loadedModel()
+        let target = model.sessions[0]
+        server.next = [[target], [target], [target], []]
+        server.onPause = { number in if number == 2 { model.disappear() } }
+
+        await model.send(.endSession, to: target)
+        #expect(server.loads == 2)
+        #expect(model.progress[target.key] == .underWay(.endSession))
+
+        server.onPause = { _ in }
+        model.appear()
+        #expect(!model.canSend(.endSession, to: target))
+        await model.waitUntilFollowed()
+        #expect(model.progress[target.key] == .ended)
+        #expect(server.sent == [.endSession])
+        #expect(server.loads > 2)
+    }
+
+    /// Escape empties the search first. With nothing to empty it closes the
+    /// tab, as a click on Close always does.
+    @Test func escapeEmptiesTheSearchBeforeItClosesTheTab() async {
+        let model = await Server().loadedModel()
+        model.options.search = "orders"
+
+        #expect(!model.closes(onEscape: true))
+        #expect(model.options.search.isEmpty)
+        #expect(model.closes(onEscape: true))
+
+        model.options.search = "orders"
+        #expect(model.closes(onEscape: false))
+        #expect(model.options.search == "orders")
     }
 
     @Test func eachListSaysHowFarTheActionIs() {
@@ -425,6 +488,30 @@ struct ProcessListStateTests {
         #expect(model.clearedAt == nil)
     }
 
+    /// A login that is not shown every session, and a server that gave
+    /// only its short list, cannot be told that all is well.
+    @Test func anIncompleteListGivesNoAllClear() {
+        let whole = ActivityAccess(login: "alice")
+        let free = ProcessListText.nobodyBlocked(access: whole, waiting: 0, cleared: nil)
+        #expect(free.title == L("No session is blocked") && free.symbol == "checkmark.circle")
+        let calm = ProcessListText.nothingNeedsAttention(access: whole)
+        #expect(calm.title == L("Nothing needs attention") && calm.symbol == "checkmark.circle")
+
+        for access in [ActivityAccess(missingViewPrivilege: "PROCESS"), ActivityAccess(listFailure: "Unknown column")] {
+            let blocked = ProcessListText.nobodyBlocked(access: access, waiting: 0, cleared: Date())
+            #expect(blocked.title == L("None of the listed sessions is blocked") && blocked.symbol == "eye.slash")
+            let attention = ProcessListText.nothingNeedsAttention(access: access)
+            #expect(attention.title == L("None of the listed sessions needs attention") && attention.symbol == "eye.slash")
+            #expect(blocked.description == attention.description && !blocked.description.isEmpty)
+        }
+
+        // The list has sessions that wait, and the server named nobody
+        // they wait for.
+        let unnamed = ProcessListText.nobodyBlocked(access: whole, waiting: 2, cleared: nil)
+        #expect(unnamed.title == L("The server named no blocker") && unnamed.symbol == "questionmark.circle")
+        #expect(unnamed.description != free.description)
+    }
+
     // MARK: What is offered
 
     /// Without the privilege nothing is sent, and the statement that gives
@@ -612,7 +699,7 @@ struct ProcessListStateTests {
             "Deadlock",
             "The session ended, or its lock was passed on, while the list was read.",
             "%@ belongs to no session. It keeps its locks until it is committed or rolled back by its name.",
-            "It belongs to no session and keeps its locks until it is committed or rolled back by its name.",
+            "It belongs to no session and keeps its locks until it is committed or rolled back. The server gave no name for it; on MySQL and MariaDB, XA RECOVER lists the names.",
             "These sessions wait for each other. The server usually ends the statement of one of them.",
             "Your login may not see who blocks these sessions.",
             "The server does not say who blocks these sessions.",
@@ -623,6 +710,13 @@ struct ProcessListStateTests {
             "The server did not say who blocks whom. Reload to ask again.",
             "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause.",
             "No session is blocked",
+            "None of the listed sessions is blocked",
+            "None of the listed sessions needs attention",
+            "The server leaves out sessions or what they do, so this is not the whole picture.",
+            "The server named no blocker",
+            "1 session was listed as waiting for a lock. The wait may have ended while the list was read.",
+            "%lld sessions were listed as waiting for a lock. The waits may have ended while the list was read.",
+            "The server did not answer the full list, so open transactions and waits for a row are not known: %@",
             "The last ones were free again when the list was read at %@.",
             "Sessions that wait for a lock appear here, below the one they wait for.",
             "Close",
@@ -688,6 +782,23 @@ struct WorkspaceProcessMonitorTests {
         }
     }
 
+    /// The Processes tab keeps what it shows while it is open, whichever
+    /// tab is in front.
+    @Test func theProcessesTabKeepsItsStateUntilItCloses() async throws {
+        defer { store.remove() }
+        let (viewModel, _) = try await openWorkspace()
+
+        viewModel.openTool(.processes)
+        let model = try #require(viewModel.processes)
+        model.options.search = "orders"
+        viewModel.openTool(.history)
+        viewModel.openTool(.processes)
+        #expect(viewModel.processes === model)
+
+        viewModel.closeTab(id: "tool:processes")
+        #expect(viewModel.processes == nil)
+    }
+
     @Test func closingTheWorkspaceClosesItsMonitorConnection() async throws {
         defer { store.remove() }
         let (viewModel, session) = try await openWorkspace()
@@ -725,7 +836,7 @@ struct ProcessListPictures {
     /// The view of a server that lists `sessions`, after `prepare` set the
     /// model up.
     private func write(
-        _ name: String, _ sessions: [SessionSnapshot], access: ActivityAccess = ActivityAccess(login: "alice", user: "alice"),
+        _ name: String, _ sessions: [SessionSnapshot], access: ActivityAccess = ActivityAccess(login: "alice"),
         waits: LockWaits? = nil, height: CGFloat = 520, prepare: (ProcessListModel) async -> Void = { _ in }
     ) async throws {
         let server = Server()
@@ -792,7 +903,9 @@ struct ProcessListPictures {
 
     @Test func limits() async throws {
         let theirs = Self.session(4201, .idleInTransaction, open: 842, missing: "pg_signal_backend")
-        let concealed = Self.session(4300, .unknown, raw: "", user: "billing", app: nil, client: nil, query: "<insufficient privilege>")
+        let concealed = Self.session(
+            4300, .unknown, raw: "", user: "billing", app: nil, client: nil, query: "<insufficient privilege>", missing: "pg_read_all_stats"
+        )
         try await write(
             "privileges", [theirs, concealed], access: ActivityAccess(login: "alice", missingViewPrivilege: "pg_read_all_stats"),
             height: 600

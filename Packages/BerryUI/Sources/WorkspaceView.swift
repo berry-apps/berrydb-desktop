@@ -2742,12 +2742,9 @@ public struct WorkspaceView: View {
                 .openTransactionBanner(viewModel.transaction, session: viewModel.session)
             }
         case .processes:
-            ProcessListView(
-                activity: viewModel.session?.dialect.activity,
-                load: { try await viewModel.serverActivity() },
-                send: { try await viewModel.send($0, to: $1, listedIn: $2) },
-                onClose: close
-            )
+            if let model = viewModel.processes {
+                ProcessListView(model: model, onClose: close)
+            }
         case .users:
             if viewModel.session != nil, viewModel.userManagementSupported {
                 UserManagementView(

@@ -36,7 +36,7 @@ extension MySQLDialect {
                     WHEN p.COMMAND = 'Sleep' THEN 'idle' ELSE 'active' END AS phase,
                p.INFO AS query, p.TIME AS seconds, p.HOST AS client,
                UNIX_TIMESTAMP() - p.TIME AS statement_start,
-               TIMESTAMPDIFF(SECOND, t.started, NOW()) AS transaction_seconds,
+               TIMESTAMPDIFF(SECOND, t.started, \(Self.systemNow)) AS transaction_seconds,
                CASE WHEN t.waiting = 1 THEN 'InnoDB: LOCK WAIT' WHEN p.STATE LIKE 'Waiting%' THEN p.STATE END AS wait,
                CASE WHEN t.waiting = 1 OR p.STATE LIKE 'Waiting for % lock' THEN 1 ELSE 0 END AS lock_wait,
                CASE WHEN p.USER = SUBSTRING_INDEX(USER(), '@', 1) OR COALESCE(CURRENT_ROLE(), 'NONE') <> 'NONE'
@@ -49,15 +49,24 @@ extension MySQLDialect {
         WHERE p.ID <> CONNECTION_ID()
         UNION ALL
         SELECT t.id, '', NULL, 'ROLLING BACK', 'rolling back', NULL, NULL, NULL, NULL,
-               TIMESTAMPDIFF(SECOND, t.started, NOW()), NULL, 0, NULL
+               TIMESTAMPDIFF(SECOND, t.started, \(Self.systemNow)), NULL, 0, NULL
         FROM (\(Self.transactionsBySession)) t
         WHERE t.undoing = 1 AND t.id NOT IN (SELECT ID FROM information_schema.PROCESSLIST)
         ORDER BY seconds DESC
         """
     }
 
+    /// The clock `INNODB_TRX` writes its times by, which is that of the
+    /// server's system (`field_store_time_t` in
+    /// https://github.com/mysql/mysql-server/blob/8.4/storage/innobase/handler/i_s.cc).
+    /// `NOW()` follows the `time_zone` of the session, which a server can
+    /// set apart from its system's, and an age counted from it would be off
+    /// by the hours between the two. Where the zone cannot be converted,
+    /// `CONVERT_TZ` answers NULL and `NOW()` is all there is.
+    private static let systemNow = "COALESCE(CONVERT_TZ(NOW(), @@session.time_zone, 'SYSTEM'), NOW())"
+
     /// A statement can have a second transaction for its own work, so they
-    /// are gathered by session. A prepared XA transaction has the id 0.
+    /// are gathered by session. A transaction without a session has the id 0.
     private static let transactionsBySession = """
         SELECT trx_mysql_thread_id AS id, MIN(trx_started) AS started, MAX(trx_state = 'LOCK WAIT') AS waiting,
                MAX(trx_state = 'ROLLING BACK') AS undoing
@@ -81,7 +90,7 @@ extension MySQLDialect {
     /// (https://dev.mysql.com/doc/refman/8.4/en/performance-schema-stage-tables.html).
     public var activity: ActivitySQL? {
         ActivitySQL(
-            access: "SELECT CURRENT_USER() AS login, SUBSTRING_INDEX(USER(), '@', 1) AS user, NULL AS view_needs",
+            access: "SELECT CURRENT_USER() AS login, NULL AS view_needs",
             limited: .init(
                 sql: """
                     SELECT ID AS pid, USER AS user, DB AS db, COALESCE(NULLIF(STATE, ''), COMMAND) AS state,
@@ -111,7 +120,10 @@ extension MySQLDialect {
             ],
             lockWaits: [
                 .init([Self.rowWaits, Self.rowWaitsOfMariaDB], privilege: Self.selectOnLockTables, refusals: [1142]),
-                .init([Self.tableWaits], privilege: Self.selectOnLockTables, refusals: [1142]),
+                .init(
+                    [Self.tableWaits], privilege: Self.selectOnLockTables, refusals: [1142],
+                    unrecorded: "SELECT 1 AS off FROM DUAL WHERE @@performance_schema = 0"
+                ),
             ],
             cancel: { Self.isValidSessionID($0) ? "KILL QUERY \($0)" : nil },
             grant: { privilege, login in
@@ -125,35 +137,48 @@ extension MySQLDialect {
 
     private static let selectOnLockTables = "SELECT ON performance_schema.*"
 
+    /// A transaction that blocks and has the thread id 0 belongs to no
+    /// session (`fill_trx_row` in
+    /// https://github.com/mysql/mysql-server/blob/8.4/storage/innobase/trx/trx0i_s.cc):
+    /// a prepared XA transaction whose session ended, or one the server
+    /// rolls back by itself, which its state tells. Neither gets a name.
+    /// InnoDB's number of a prepared one is not the name `XA ROLLBACK`
+    /// takes; `XA RECOVER` lists that.
+    private static let blockerWithoutSession = """
+        CASE WHEN b.trx_mysql_thread_id <> 0 THEN 'session' WHEN b.trx_state = 'ROLLING BACK' THEN 'other' ELSE 'prepared' END AS kind,
+               CASE WHEN b.trx_mysql_thread_id = 0 AND b.trx_state = 'ROLLING BACK'
+                    THEN CONCAT('InnoDB transaction ', b.trx_id, ', rolling back') END AS blocker_name
+        """
+
     /// A session waiting for a row, with each transaction that holds it or
     /// waits further ahead
     /// (https://dev.mysql.com/doc/refman/8.4/en/performance-schema-data-lock-waits-table.html).
-    /// A prepared XA transaction has the thread id 0 once its session ended.
+    /// The answer is cut at 10,000 pairs, those with a holder first.
     private static let rowWaits = """
-        SELECT r.trx_mysql_thread_id AS waiter, NULLIF(b.trx_mysql_thread_id, 0) AS blocker,
-               IF(b.trx_mysql_thread_id = 0, 'prepared', 'session') AS kind, IF(b.trx_mysql_thread_id = 0, b.trx_id, NULL) AS blocker_name,
+        SELECT r.trx_mysql_thread_id AS waiter, NULLIF(b.trx_mysql_thread_id, 0) AS blocker, \(blockerWithoutSession),
                CONCAT(l.OBJECT_SCHEMA, '.', l.OBJECT_NAME) AS object, IF(l.LOCK_TYPE = 'RECORD', 'row', 'table') AS `lock`,
-               TIMESTAMPDIFF(SECOND, r.trx_wait_started, NOW()) AS wait_seconds, h.LOCK_STATUS = 'WAITING' AS queued
+               TIMESTAMPDIFF(SECOND, r.trx_wait_started, \(systemNow)) AS wait_seconds, h.LOCK_STATUS = 'WAITING' AS queued
         FROM performance_schema.data_lock_waits w
         JOIN information_schema.INNODB_TRX r ON r.trx_id = w.REQUESTING_ENGINE_TRANSACTION_ID
         JOIN information_schema.INNODB_TRX b ON b.trx_id = w.BLOCKING_ENGINE_TRANSACTION_ID
         LEFT JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID AND l.ENGINE = w.ENGINE
         LEFT JOIN performance_schema.data_locks h ON h.ENGINE_LOCK_ID = w.BLOCKING_ENGINE_LOCK_ID AND h.ENGINE = w.ENGINE
+        ORDER BY queued
         LIMIT 10000
         """
 
     /// The same on MariaDB, and on MySQL before 8.0
     /// (https://mariadb.com/kb/en/information-schema-innodb_lock_waits-table/).
     private static let rowWaitsOfMariaDB = """
-        SELECT r.trx_mysql_thread_id AS waiter, NULLIF(b.trx_mysql_thread_id, 0) AS blocker,
-               IF(b.trx_mysql_thread_id = 0, 'prepared', 'session') AS kind, IF(b.trx_mysql_thread_id = 0, b.trx_id, NULL) AS blocker_name,
+        SELECT r.trx_mysql_thread_id AS waiter, NULLIF(b.trx_mysql_thread_id, 0) AS blocker, \(blockerWithoutSession),
                REPLACE(l.lock_table, '`', '') AS object, IF(l.lock_type = 'RECORD', 'row', 'table') AS `lock`,
-               TIMESTAMPDIFF(SECOND, r.trx_wait_started, NOW()) AS wait_seconds,
+               TIMESTAMPDIFF(SECOND, r.trx_wait_started, \(systemNow)) AS wait_seconds,
                COALESCE(w.blocking_lock_id = b.trx_requested_lock_id, 0) AS queued
         FROM information_schema.INNODB_LOCK_WAITS w
         JOIN information_schema.INNODB_TRX r ON r.trx_id = w.requesting_trx_id
         JOIN information_schema.INNODB_TRX b ON b.trx_id = w.blocking_trx_id
         LEFT JOIN information_schema.INNODB_LOCKS l ON l.lock_id = w.requested_lock_id
+        ORDER BY queued
         LIMIT 10000
         """
 
@@ -164,9 +189,18 @@ extension MySQLDialect {
     /// (https://dev.mysql.com/doc/refman/8.4/en/performance-schema-metadata-locks-table.html,
     /// `MDL_lock::MDL_object_lock` in sql/mdl.cc).
     ///
+    /// A request that waits itself is in the way of another only where the
+    /// server serves it first, which it does an exclusive one before every
+    /// kind but SHARED_HIGH_PRIO (the matrix of waiting requests in the same
+    /// file). Two that wait are so never each in the other's way, which
+    /// would read as a deadlock while a third session holds the table.
+    ///
     /// The last row says that the server does not record these locks, which
     /// is how MariaDB comes: its performance schema and this instrument in
-    /// it are both off.
+    /// it are both off
+    /// (https://mariadb.com/kb/en/performance-schema-overview/). Where the
+    /// table is refused to the login, `@@performance_schema` says whether a
+    /// privilege would get it an answer.
     private static let tableWaits = """
         SELECT wt.PROCESSLIST_ID AS waiter, ht.PROCESSLIST_ID AS blocker, CASE WHEN ht.THREAD_ID IS NULL THEN 'prepared' WHEN ht.PROCESSLIST_ID IS NULL THEN 'other' ELSE 'session' END AS kind,
                NULL AS blocker_name, CONCAT_WS('.', w.OBJECT_SCHEMA, w.OBJECT_NAME) AS object, LOWER(w.OBJECT_TYPE) AS `lock`,
@@ -175,7 +209,9 @@ extension MySQLDialect {
         JOIN performance_schema.threads wt ON wt.THREAD_ID = w.OWNER_THREAD_ID
         JOIN performance_schema.metadata_locks h
           ON h.OBJECT_TYPE = w.OBJECT_TYPE AND h.OBJECT_SCHEMA <=> w.OBJECT_SCHEMA AND h.OBJECT_NAME <=> w.OBJECT_NAME
-         AND h.OWNER_THREAD_ID <> w.OWNER_THREAD_ID AND h.LOCK_STATUS IN ('GRANTED', 'PENDING')
+         AND h.OWNER_THREAD_ID <> w.OWNER_THREAD_ID
+         AND (h.LOCK_STATUS = 'GRANTED'
+              OR (h.LOCK_STATUS = 'PENDING' AND h.LOCK_TYPE = 'EXCLUSIVE' AND w.LOCK_TYPE NOT IN ('EXCLUSIVE', 'SHARED_HIGH_PRIO')))
         LEFT JOIN performance_schema.threads ht ON ht.THREAD_ID = h.OWNER_THREAD_ID
         WHERE w.LOCK_STATUS = 'PENDING'
           AND ('EXCLUSIVE' IN (w.LOCK_TYPE, h.LOCK_TYPE)
@@ -189,6 +225,7 @@ extension MySQLDialect {
         SELECT NULL, NULL, 'uncovered', NULL, NULL, NULL, NULL, 0 FROM DUAL
         WHERE NOT EXISTS (SELECT 1 FROM performance_schema.setup_instruments
                           WHERE NAME = 'wait/lock/metadata/sql/mdl' AND ENABLED = 'YES')
+        ORDER BY queued
         LIMIT 10000
         """
 }

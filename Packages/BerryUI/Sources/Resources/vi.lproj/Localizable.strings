@@ -1989,7 +1989,7 @@
 "Deadlock" = "Deadlock";
 "The session ended, or its lock was passed on, while the list was read." = "Phiên đã kết thúc hoặc khóa đã chuyển sang phiên khác trong lúc đọc danh sách.";
 "%@ belongs to no session. It keeps its locks until it is committed or rolled back by its name." = "%@ không thuộc phiên nào. Transaction này giữ khóa đến khi được commit hoặc rollback theo tên.";
-"It belongs to no session and keeps its locks until it is committed or rolled back by its name." = "Không thuộc phiên nào và giữ khóa đến khi được commit hoặc rollback theo tên.";
+"It belongs to no session and keeps its locks until it is committed or rolled back. The server gave no name for it; on MySQL and MariaDB, XA RECOVER lists the names." = "Không thuộc phiên nào và giữ khóa đến khi được commit hoặc rollback. Server không cho biết tên; trên MySQL và MariaDB, XA RECOVER liệt kê các tên.";
 "These sessions wait for each other. The server usually ends the statement of one of them." = "Các phiên này chờ lẫn nhau. Server thường dừng câu lệnh của một phiên trong số đó.";
 "Your login may not see who blocks these sessions." = "Tài khoản không có quyền xem phiên nào đang chặn các phiên này.";
 "The server does not say who blocks these sessions." = "Server không cho biết phiên nào đang chặn các phiên này.";
@@ -2000,5 +2000,12 @@
 "The server did not say who blocks whom. Reload to ask again." = "Server không cho biết phiên nào chặn phiên nào. Tải lại để hỏi lại.";
 "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause." = "Server này không cho biết phiên nào giữ bảng mà phiên khác đang chờ thay đổi hoặc đọc, nên các lượt chờ đó hiện không kèm nguyên nhân.";
 "No session is blocked" = "Không phiên nào bị chặn";
+"None of the listed sessions is blocked" = "Không phiên nào trong danh sách bị chặn";
+"None of the listed sessions needs attention" = "Không phiên nào trong danh sách cần chú ý";
+"The server leaves out sessions or what they do, so this is not the whole picture." = "Server không cho thấy một số phiên hoặc việc các phiên đó làm, nên danh sách này chưa đầy đủ.";
+"The server named no blocker" = "Server không nêu phiên nào đang chặn";
+"1 session was listed as waiting for a lock. The wait may have ended while the list was read." = "1 phiên được liệt kê là đang chờ khóa. Có thể phiên đã hết chờ trong lúc đọc danh sách.";
+"%lld sessions were listed as waiting for a lock. The waits may have ended while the list was read." = "%lld phiên được liệt kê là đang chờ khóa. Có thể các phiên đã hết chờ trong lúc đọc danh sách.";
+"The server did not answer the full list, so open transactions and waits for a row are not known: %@" = "Server không trả về danh sách đầy đủ, nên không biết transaction nào đang mở và phiên nào chờ khóa dòng: %@";
 "The last ones were free again when the list was read at %@." = "Khi danh sách được đọc lúc %@, các phiên bị chặn gần nhất đã hết bị chặn.";
 "Sessions that wait for a lock appear here, below the one they wait for." = "Phiên đang chờ khóa hiện ở đây, bên dưới phiên mà phiên đó chờ.";

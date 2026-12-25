@@ -69,7 +69,7 @@ extension SQLServerDialect {
     public var activity: ActivitySQL? {
         ActivitySQL(
             access: """
-                SELECT SUSER_SNAME() AS login, SUSER_SNAME() AS [user],
+                SELECT SUSER_SNAME() AS login,
                        CASE WHEN 1 IN (HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER STATE'),
                                        HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER PERFORMANCE STATE'))
                             THEN NULL ELSE 'VIEW SERVER STATE' END AS view_needs
@@ -96,6 +96,8 @@ extension SQLServerDialect {
     /// The locked object is part of a text. Its name is read from the
     /// catalog without locks, since `OBJECT_NAME` waits for the statement
     /// that changes the table, and only for the connected database.
+    ///
+    /// The answer is cut at 10,000 pairs, those with a holder first.
     private static let lockWaits = """
         SELECT TOP 10000 w.session_id AS waiter, CASE WHEN w.blocking_session_id > 0 THEN w.blocking_session_id END AS blocker,
                CASE WHEN w.blocking_session_id > 0 THEN 'session' WHEN w.blocking_session_id = -2 THEN 'prepared' ELSE 'other' END AS kind,
@@ -123,5 +125,6 @@ extension SQLServerDialect {
               AND TRY_CAST(LEFT(n.db, CHARINDEX(' ', n.db)) AS int) = DB_ID()
         LEFT JOIN sys.schemas owner WITH (NOLOCK) ON owner.schema_id = o.schema_id
         WHERE w.wait_type LIKE 'LCK%' AND w.blocking_session_id IS NOT NULL AND w.blocking_session_id <> w.session_id
+        ORDER BY queued
         """
 }

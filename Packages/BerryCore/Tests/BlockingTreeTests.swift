@@ -106,16 +106,35 @@ struct BlockingTreeTests {
         #expect(Set(drawn(named)) == ["prepared nightly (1)", "  1", "other deferred recovery (1)", "  2"])
     }
 
-    /// The list says that a session waits, and nothing says for whom.
+    /// The list says that a session waits, and the server was not allowed
+    /// or not able to say for whom.
     @Test func whoIsNotNamedIsHiddenOrNotReported() {
         let sessions = [waiting(1), waiting(2)]
-        let known = LockWaits([wait(1, for: 5)])
-        #expect(Set(drawn(BlockingTree(sessions: sessions, waits: known))) == ["5 (1)", "  1", "unreported (1)", "  2"])
         let restricted = LockWaits(missingPrivilege: "PROCESS", isRead: false)
         #expect(drawn(BlockingTree(sessions: sessions, waits: restricted)).first == "hidden (2)")
         let access = ActivityAccess(missingViewPrivilege: "VIEW SERVER STATE")
         #expect(drawn(BlockingTree(sessions: sessions, waits: LockWaits(), access: access)).first == "hidden (2)")
+        // It did not answer in time, or does not record every wait.
+        let known = [wait(1, for: 5)]
+        for waits in [LockWaits(known, isRead: false), LockWaits(known, omitsTableLocks: true)] {
+            #expect(Set(drawn(BlockingTree(sessions: sessions, waits: waits))) == ["5 (1)", "  1", "unreported (1)", "  2"])
+        }
         #expect(BlockingTree(sessions: [], waits: LockWaits()) == BlockingTree())
+    }
+
+    /// The list and who waits for whom are two reads. A session that got
+    /// its lock between them is waiting in the first and missing from the
+    /// second, which is no jam.
+    @Test func aWaitThatEndedWhileTheListWasReadIsNoJam() {
+        let sessions = [waiting(1), waiting(2)]
+        let answered = BlockingTree(sessions: sessions, waits: LockWaits([wait(1, for: 5)]))
+        #expect(drawn(answered) == ["5 (1)", "  1"])
+        #expect(answered.blockedCount == 1)
+        #expect(BlockingTree(sessions: sessions, waits: LockWaits()) == BlockingTree())
+        // Another waits behind it, so it waits still, for somebody the
+        // server did not name.
+        let ahead = BlockingTree(sessions: sessions, waits: LockWaits([wait(1, for: 2, queued: true)]))
+        #expect(drawn(ahead) == ["unreported (2)", "  2 (1)", "    1"])
     }
 
     /// A circle waits for what one of its sessions waits for outside, and is
@@ -150,20 +169,20 @@ struct BlockingTreeTests {
         #expect(tree(waits.reversed()) == jam)
     }
 
-    /// What MySQL 8.4 answered for the same: the statement that changes the
-    /// table and the reader behind it each wait in front of the other, and
-    /// one of the holders is no session.
-    @Test func waitingInFrontOfEachOtherIsNoDeadlockWhileSomebodyHoldsTheLock() {
-        let inFront = [wait(80, for: 82, queued: true), wait(82, for: 80, queued: true)]
+    /// The same on MySQL: the reader waits behind the statement that
+    /// changes the table, and one of the holders is no session.
+    @Test func aReaderBehindAChangeOfTheTableWaitsForItAndNotTheOtherWayRound() {
+        let inFront = [wait(82, for: 80, queued: true)]
         var held = [wait(80, for: 76), wait(80, for: 77), wait(80, for: 78), wait(80, for: 81)]
         held.append(LockWait(waiter: id(80), blocker: .other(nil)))
         let jam = tree(held + inFront)
         #expect(jam.roots.map(\.behind) == [2, 2, 2, 2, 2])
         #expect(jam.blockedCount == 2)
-        #expect(!jam.rows.contains { $0.subject == .deadlock(0) })
-        // Nobody is known to hold it: the two are all there is to name.
-        let alone = tree(inFront)
-        #expect(drawn(alone) == ["deadlock (2)", "  80 (1)", "  82 (1)"])
+        // The server recorded no holder, as when it began to record the
+        // locks during the jam. The change waits for somebody it did not
+        // name, and nothing here ends by itself.
+        let alone = BlockingTree(sessions: [waiting(80), waiting(82)], waits: LockWaits(inFront))
+        #expect(drawn(alone) == ["unreported (2)", "  80 (1)", "    82"])
     }
 
     /// Neither a queue as deep as it is long nor one blocker of all may take

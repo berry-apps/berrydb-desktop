@@ -6,11 +6,12 @@ import SwiftUI
 enum SessionColumn: String, CaseIterable, Sendable {
     case state, session, user, application, database, behind, wait, running, transaction, statement
 
+    /// The statement comes last in both, where it gets the width the other
+    /// columns leave.
     static let ofList = allCases.filter { $0 != .behind }
-    /// Who waits, for whom and for what comes first, then the statement:
-    /// in that column a row that is no session says what it is, and such a
-    /// row has no details to open.
-    static let ofBlocking: [SessionColumn] = [.state, .session, .behind, .wait, .statement, .transaction, .user, .application]
+    /// Who waits, for whom and for what comes first, then who it is and how
+    /// long its transaction has been open, which is what tells a blocker.
+    static let ofBlocking: [SessionColumn] = [.state, .session, .behind, .wait, .user, .application, .transaction, .statement]
 
     var identifier: NSUserInterfaceItemIdentifier { .init(rawValue) }
 
@@ -39,11 +40,13 @@ enum SessionColumn: String, CaseIterable, Sendable {
 
     var width: CGFloat {
         switch self {
-        case .state: 175
-        case .session: 62
-        case .user, .database: 90
-        case .application, .wait, .behind: 120
-        case .running, .transaction: 78
+        case .state: 144
+        case .session: 56
+        case .user: 80
+        case .database: 70
+        case .application, .wait, .behind: 96
+        case .running: 66
+        case .transaction: 76
         case .statement: 240
         }
     }
@@ -147,10 +150,9 @@ struct SessionOutlineView: NSViewRepresentable {
         func width(of column: SessionColumn) -> CGFloat {
             guard case .blocking = self else { return column.width }
             return switch column {
-            case .state: 190
-            case .behind: 165
-            case .wait: 195
-            case .statement: 280
+            case .state: 160
+            case .behind: 140
+            case .wait: 160
             default: column.width
             }
         }

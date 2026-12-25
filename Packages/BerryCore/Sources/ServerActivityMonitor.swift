@@ -103,8 +103,8 @@ public struct ServerActivityMonitor: Sendable {
     /// the statement only when the session is still the one that was shown,
     /// since the confirmation can stay open for minutes. It is sent once.
     ///
-    /// A cancel of the login's own statement loses nothing and is not asked
-    /// about, except on production.
+    /// A session under the app's own login is asked about like any other:
+    /// an application and the people who look after it often share one.
     public func send(
         _ action: SessionAction, to target: SessionSnapshot, listedIn listing: ServerActivityListing,
         on session: Session, presenter: (any WritePrompter)? = QueryService.writePrompter
@@ -115,10 +115,9 @@ public struct ServerActivityMonitor: Sendable {
         }
         guard try await connections.connection(for: session).id == listing.connectionID,
               action == .endSession || target.runsStatement else { throw SessionActionError.sessionChanged }
-        let isOwnStatement = action == .cancelStatement && listing.access.user == target.user
         guard let authorization = await ProtectionGate.authorize(
             action, on: target, sql: sql, policy: QueryService.policy(for: session),
-            target: WriteTarget(session: session), presenter: presenter, asksOffProduction: !isOwnStatement
+            target: WriteTarget(session: session), presenter: presenter
         ) else { return .declined }
         defer { authorization.finish() }
 
