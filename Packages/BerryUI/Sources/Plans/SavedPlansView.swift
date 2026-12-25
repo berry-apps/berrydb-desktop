@@ -162,7 +162,7 @@ final class SavedPlansModel {
         reading?.cancel()
         guard let record = records.first(where: { $0.id == selectedID }) else { return shown = nil }
         shown = Shown(record: record)
-        let connection = connection(of: record), library = library(for: record)
+        let connection = self.connection(of: record), library = self.library(for: record)
         reading = Task {
             let content: Result<Opened, KeptPlan.Problem>
             do throws(KeptPlan.Problem) {

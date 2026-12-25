@@ -45,7 +45,7 @@ struct EditorMeasurementTests {
 
     @Test func aReadIsMeasuredAtOnce() async throws {
         let main = RecordedConnection(matching: .contains), side = RecordedConnection(matching: .contains, replies: [Self.plan])
-        let plans = SplitPlans(main: main, side: side), document = document("SELECT * FROM orders")
+        let plans = SplitPlans(main: main, side: side), document = self.document("SELECT * FROM orders")
         document.measure(on: plans.session)
         guard case .plan(_, let outline) = try await finish(document).plan?.reading else {
             Issue.record("not read")
@@ -58,7 +58,7 @@ struct EditorMeasurementTests {
 
     @Test func aWriteIsShownBeforeItRuns() async throws {
         let side = RecordedConnection(matching: .contains, replies: [Self.plan])
-        let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: side), document = document(Self.write)
+        let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: side), document = self.document(Self.write)
         document.measure(on: plans.session)
         try await until { await document.measurementToReview != nil }
         let review = try #require(document.measurementToReview)
@@ -80,7 +80,7 @@ struct EditorMeasurementTests {
     @Test func stopSaysThatTheChangeWasRolledBack() async throws {
         let held = HeldStatement("EXPLAIN")
         let side = RecordedConnection(matching: .contains, replies: [Self.plan], hold: held.hold)
-        let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: side), document = document(Self.write)
+        let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: side), document = self.document(Self.write)
         document.measure(on: plans.session)
         try await until { await document.measurementToReview != nil }
         document.measure(
@@ -91,7 +91,7 @@ struct EditorMeasurementTests {
         #expect(document.results.last?.plan?.work == .measuring)
         document.stop()
         #expect(document.results.last?.plan?.work == .undoing && document.isRunning)
-        let notice = try #require(try await notice(finish(document)))
+        let notice = try #require(try await self.notice(finish(document)))
         #expect(notice.title == "Stopped. The changes were rolled back." && !notice.isWarning)
         #expect(side.statements.last == "ROLLBACK")
     }
@@ -99,13 +99,13 @@ struct EditorMeasurementTests {
     @Test func theLimitCanBeChangedAfterwards() async throws {
         let held = HeldStatement("EXPLAIN")
         let side = RecordedConnection(matching: .contains, replies: [Self.plan], hold: held.hold)
-        let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: side), document = document(Self.write)
+        let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: side), document = self.document(Self.write)
         document.measure(on: plans.session)
         try await until { await document.measurementToReview != nil }
         let review = try #require(document.measurementToReview)
         document.measurementToReview = nil
         document.measure(review, within: .milliseconds(1), on: plans.session, presenter: Answers(isApproved: true))
-        let notice = try #require(try await notice(finish(document)))
+        let notice = try #require(try await self.notice(finish(document)))
         #expect(notice.isAtLimit && notice.detail == "The changes were rolled back.")
         document.reviewMeasurementAgain()
         #expect(document.measurementToReview?.id == review.id)
@@ -113,9 +113,9 @@ struct EditorMeasurementTests {
 
     @Test func theReasonIsShownWhenAStatementCannotBeMeasured() async throws {
         let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: RecordedConnection(matching: .contains))
-        let document = document("CREATE TABLE t (id int)")
+        let document = self.document("CREATE TABLE t (id int)")
         document.measure(on: plans.session)
-        let notice = try #require(try await notice(finish(document)))
+        let notice = try #require(try await self.notice(finish(document)))
         #expect(notice.title == "This statement cannot be measured.")
         #expect(notice.detail == "Only SELECT, INSERT, UPDATE, DELETE and MERGE can be measured.")
         #expect(document.failedResult == nil)
@@ -142,7 +142,7 @@ struct EditorMeasurementTests {
         let english = try PlanPicture.bundle("en"), vietnamese = try PlanPicture.bundle("vi")
         for error in errors {
             for isWrite in [true, false] {
-                let measurement = measurement(isWrite: isWrite)
+                let measurement = self.measurement(isWrite: isWrite)
                 let first = try #require(MeasurementNotice(error, of: measurement, engine: "SQLite", bundle: english))
                 let second = try #require(MeasurementNotice(error, of: measurement, engine: "SQLite", bundle: vietnamese))
                 #expect(first.title != second.title, "\(error)")

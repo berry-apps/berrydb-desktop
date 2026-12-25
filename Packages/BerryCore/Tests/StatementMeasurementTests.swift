@@ -194,7 +194,7 @@ struct StatementMeasurementTests {
 
     @Test func nothingIsOpenedOrSentWithoutApproval() async throws {
         let own = RecordedConnection(matching: .contains, replies: [Self.plan])
-        let session = session(isProduction: true, own: own)
+        let session = self.session(isProduction: true, own: own)
         let measurement = try await StatementMeasurement.prepare(Self.write, on: session)
         #expect(await measurement.authorize(on: session, presenter: nil) == nil)
         #expect(await measurement.authorize(on: session, presenter: Answers(isApproved: false)) == nil)
@@ -233,7 +233,7 @@ struct StatementMeasurementTests {
 
     @Test func stopEndsTheStatementAndRollsBack() async throws {
         let held = HeldStatement("EXPLAIN")
-        let own = RecordedConnection(matching: .contains, replies: [Self.plan], hold: held.hold), session = session(own: own)
+        let own = RecordedConnection(matching: .contains, replies: [Self.plan], hold: held.hold), session = self.session(own: own)
         let stop = MeasurementStop()
         let running = Task { try await measure(Self.write, on: session, stop: stop) }
         try await until { own.statements.contains { $0.hasSuffix(Self.write) } }
@@ -244,7 +244,7 @@ struct StatementMeasurementTests {
 
     @Test func theTimeLimitEndsTheStatementAndRollsBack() async throws {
         let held = HeldStatement("EXPLAIN")
-        let own = RecordedConnection(matching: .contains, replies: [Self.plan], hold: held.hold), session = session(own: own)
+        let own = RecordedConnection(matching: .contains, replies: [Self.plan], hold: held.hold), session = self.session(own: own)
         await #expect(throws: MeasurementEnded.timeLimit(.milliseconds(5))) {
             try await measure(Self.write, on: session, limit: .milliseconds(5))
         }
@@ -252,7 +252,7 @@ struct StatementMeasurementTests {
     }
 
     @Test func stoppedBeforeItBeginsNothingIsSent() async throws {
-        let own = RecordedConnection(matching: .contains, replies: [Self.plan]), session = session(own: own)
+        let own = RecordedConnection(matching: .contains, replies: [Self.plan]), session = self.session(own: own)
         let stop = MeasurementStop()
         stop.stop()
         await #expect(throws: MeasurementEnded.stopped) { try await measure(Self.write, on: session, stop: stop) }
@@ -301,7 +301,7 @@ struct StatementMeasurementTests {
     // MARK: What the session has and the measurement does not
 
     @Test func whatIsNotSeenIsKnownBefore() async throws {
-        let session = session()
+        let session = self.session()
         #expect(try await StatementMeasurement.prepare("SELECT 1", on: session).unseen.isEmpty)
         for sql in ["CREATE TEMP TABLE a (id int)", "BEGIN"] {
             for try await _ in QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false) {}

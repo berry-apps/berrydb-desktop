@@ -2300,7 +2300,7 @@
 "None were recorded." = "Không ghi nhận thay đổi nào.";
 "Not saved: the plan is too large to keep." = "Chưa lưu: kế hoạch quá lớn để giữ lại.";
 "Not saved: the statement holds a password." = "Chưa lưu: câu lệnh có chứa mật khẩu.";
-"Note, such as “before the index”" = "Ghi chú, ví dụ “trước khi thêm chỉ mục”";
+"Note, such as “before the index”" = "Ghi chú, ví dụ “trước khi thêm index”";
 "One is from %@ and the other from %@." = "Một kế hoạch của %@, kế hoạch kia của %@.";
 "One plan is estimated and one is measured. An estimate has no times, so only the steps are compared." = "Một kế hoạch là ước tính, một kế hoạch là đo thật. Ước tính không có thời gian, nên chỉ so sánh các bước.";
 "Plan File…" = "File kế hoạch…";

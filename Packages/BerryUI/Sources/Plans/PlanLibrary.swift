@@ -45,6 +45,14 @@ struct PlanLibrary {
         return (try? store.savedPlans(of: (profileID, QueryReplayRecord.hash(of: statement)))) ?? []
     }
 
+    /// The saves of the same query as `shown`. The plan of a saved run is of
+    /// the statement with its row limit, and the save goes by the one without.
+    func saves(like shown: ComparedPlan) -> [SavedPlanRecord] {
+        var plan = shown.plan
+        if case .saved(let record) = shown.place { plan.statement = record.sql }
+        return saves(of: plan)
+    }
+
     func load(_ record: SavedPlanRecord) throws(KeptPlan.Problem) -> ComparedPlan {
         guard let text = try? store?.keptPlan(id: record.id) else { throw .damaged }
         return ComparedPlan(plan: try KeptPlan(stored: text), place: .saved(record))
