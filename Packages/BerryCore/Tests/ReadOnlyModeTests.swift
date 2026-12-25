@@ -264,7 +264,7 @@ struct ReadOnlyModeTests {
         }
         try await session.gate.untilQueued(1)
         session.tightenProtection(by: ConnectionProtection(confirmation: .everyWrite))
-        before.leave()
+        before?.leave()
         do {
             try await waiting.value
             Issue.record("not refused")
