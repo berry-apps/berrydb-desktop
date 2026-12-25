@@ -1,17 +1,6 @@
 import Foundation
 
 /// TLS behaviour for network drivers.
-extension TLSMode {
-    /// What a connection whose mode needs TLS says about a server that does
-    /// not speak it, for a driver that finds this out itself.
-    public static var serverWithoutTLSMessage: String {
-        String(
-            localized: "The server does not offer TLS, and this connection requires it. To connect without encryption, change the TLS mode of the connection.",
-            bundle: driverKitModuleBundle
-        )
-    }
-}
-
 public enum TLSMode: String, Sendable, CaseIterable, Codable {
     /// Plaintext only.
     case disable
@@ -31,6 +20,17 @@ public enum TLSMode: String, Sendable, CaseIterable, Codable {
     /// a custom CA file). `prefer`/`require` encrypt without verifying.
     public var verifiesCertificate: Bool {
         self == .verifyCA || self == .verifyFull
+    }
+}
+
+extension TLSMode {
+    /// What a connection whose mode needs TLS says about a server that does
+    /// not speak it, for a driver that finds this out itself.
+    public static var serverWithoutTLSMessage: String {
+        String(
+            localized: "The server does not offer TLS, and this connection requires it. To connect without encryption, change the TLS mode of the connection.",
+            bundle: driverKitModuleBundle
+        )
     }
 }
 
