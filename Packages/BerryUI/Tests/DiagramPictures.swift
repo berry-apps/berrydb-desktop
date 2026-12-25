@@ -58,6 +58,48 @@ struct DiagramPictures {
         return state
     }
 
+    /// The list beside the diagram, what a search marks, a path and the map.
+    @Test func finding() async throws {
+        try await withSample { vm in
+            func write(_ state: DiagramTabState, _ name: String, size: CGSize = CGSize(width: 1000, height: 560)) async throws {
+                try await ViewSnapshot.write(
+                    name, size: size, settle: .milliseconds(700),
+                    DiagramTabView(state: state, objects: vm.objects, isProduction: false, isConnectionLost: false, onTable: { _, _ in })
+                )
+            }
+            let state = try await diagram(of: "orders", in: vm)
+            let orders = DiagramNodeID(TableRef(name: "orders"))
+            state.finder.open()
+            state.finder.expanded = [orders]
+            state.finder.showsAbsent = true
+            state.selection = .table(orders)
+            try await write(state, "find-list")
+            state.selection = nil
+            state.finder.typed = "city"
+            try await write(state, "find-search")
+            try await write(state, "find-search-narrow", size: CGSize(width: 560, height: 420))
+            state.finder.choosePathEnd(from: orders)
+            try await write(state, "find-path-end")
+            state.finder.close()
+            state.showPath(from: orders, to: TableRef(name: "categories"))
+            try await Server.wait { state.path != nil && state.canChange }
+            try await write(state, "find-path")
+            state.load(state.subject, without: ["nowhere", "product_revenue"])
+            try await Server.wait { state.canChange }
+            try await write(state, "find-names", size: Self.narrow)
+        }
+        let large = DiagramTabState(
+            loader: DiagramLoader(
+                .schema("public", name: "public", catalog: nil), session: Server.large(tables: 150).session(),
+                reader: DiagramReader(connections: Server.connections())
+            ),
+            database: "shop", driver: .postgres, pasteboard: .withUniqueName()
+        )
+        large.load()
+        try await finish(large)
+        try await write(large, "find-overview", size: CGSize(width: 1000, height: 560))
+    }
+
     /// The choices below the save panel, for each thing they can say.
     @Test func exportDialog() async throws {
         try await withSample { vm in

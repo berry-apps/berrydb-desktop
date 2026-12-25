@@ -138,6 +138,18 @@ final class DiagramLoader {
         return { [session] in try await BackupService.structure(of: objects, in: session) }
     }
 
+    var dialect: any SQLDialect { session.dialect }
+
+    /// Every key that a path between tables can take. On MySQL and MariaDB
+    /// the databases of `tables` are read, since a server has those of others
+    /// too.
+    func keys(around tables: [TableRef]) async throws -> [ForeignKeyConstraint] {
+        let scope: SchemaScope = session.config.driver == .mysql
+            ? .schemas(Set(tables.compactMap(\.database)).sorted()) : .allUserSchemas
+        await release?.value
+        return try await Catalog(session: session, reader: reader, database: subject.catalog).keys(.inScope(scope))
+    }
+
     init(_ subject: DiagramSubject, session: Session, reader: DiagramReader, after release: Task<Void, Never>? = nil) {
         self.subject = subject
         self.session = session

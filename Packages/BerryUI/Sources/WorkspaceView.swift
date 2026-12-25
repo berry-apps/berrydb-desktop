@@ -937,6 +937,7 @@ public struct WorkspaceView: View {
             openDiagram: (viewModel.diagramTarget.map(DiagramSubject.table) ?? viewModel.diagramSchema).map { subject in
                 { viewModel.openDiagram(subject) }
             },
+            showTablesAsDiagram: viewModel.showTablesAsDiagram,
             printDiagram: viewModel.printDiagram,
             commandPalette: { showCommandPalette = true },
             importLegacyData: LegacyDataImportPresenter.folder == nil ? nil : { showLegacyImport = true }
@@ -2646,6 +2647,7 @@ public struct WorkspaceView: View {
                 confirmReread: { viewModel.confirmingReread(of: .editor(document), then: $0) },
                 onPersist: { viewModel.persistEditor(document) },
                 onRefreshSchema: { viewModel.refreshSchema(harvestReason: .ownDDL) },
+                onShowTables: viewModel.canShowTables ? { viewModel.showTables(of: document) } : nil,
                 listedDatabase: viewModel.listedDatabase,
                 onDatabaseMayHaveChanged: { viewModel.refreshAfterDatabaseChange() },
                 availableProfiles: viewModel.profiles,

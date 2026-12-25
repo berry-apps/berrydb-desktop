@@ -10,7 +10,8 @@ struct WorkspaceDiagramTab: View {
 
     var body: some View {
         DiagramTabView(
-            state: state, isProduction: viewModel.isProductionSession, isConnectionLost: viewModel.isConnectionLost
+            state: state, objects: viewModel.objects, isProduction: viewModel.isProductionSession,
+            isConnectionLost: viewModel.isConnectionLost
         ) { action, id in
             if let group = state.group(id) { return viewModel.openDiagram(group) }
             guard let table = viewModel.table(id, on: state) else { return }
@@ -30,6 +31,8 @@ struct WorkspaceDiagramTab: View {
 /// the canvas, and a line that says what was read and when.
 struct DiagramTabView: View {
     let state: DiagramTabState
+    /// What the sidebar lists, for the tables that the diagram does not show.
+    var objects: [SchemaObject] = []
     let isProduction: Bool
     /// Nothing tells the app that the tables changed after this.
     let isConnectionLost: Bool
@@ -38,6 +41,7 @@ struct DiagramTabView: View {
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = true
     @State private var controls = DiagramCanvasControls()
     @State private var showsLegend = false
+    @AppStorage("diagram.showsOverview") private var showsOverview = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -51,9 +55,28 @@ struct DiagramTabView: View {
                 noticeRow(notice, interruption: reading.interruption)
                 Divider()
             }
+            if !state.unknownNames.isEmpty {
+                noticeRow(DiagramText.unknownNames(state.unknownNames), interruption: nil)
+                Divider()
+            }
+            if let path = state.path {
+                DiagramPathBar(state: state, path: path) {
+                    state.closePath()
+                    controls.view?.canvas.select(nil)
+                }
+                Divider()
+            }
             let tables = state.reading?.tablesToChoose ?? []
             if tables.isEmpty || state.hasGroups {
-                canvas
+                HStack(spacing: 0) {
+                    if showsOutline {
+                        DiagramOutlineView(state: state, controls: controls, onAdd: canReload && state.canChange ? { state.add($0) } : nil)
+                            .frame(width: 240)
+                            .id(ObjectIdentifier(state))
+                        Divider()
+                    }
+                    canvas
+                }
                     .padding(.top, tables.isEmpty ? 0 : 37)
                     .overlay(alignment: .top) { if !tables.isEmpty { search(tables) } }
             } else {
@@ -65,6 +88,17 @@ struct DiagramTabView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .exportNotice(of: state.exporter)
+        .onChange(of: state.drawing?.id, initial: true) { updateOutline() }
+        .onChange(of: objects) { updateOutline() }
+        .onChange(of: state.finder.isShown) { updateOutline() }
+    }
+
+    /// The cards of groups have a search of their own, over all tables.
+    private var showsOutline: Bool { state.finder.isShown && !state.hasGroups }
+
+    private func updateOutline() {
+        guard showsOutline else { return }
+        state.finder.update(state.drawing?.model, besides: objects, catalog: state.subject.catalog)
     }
 
     private func search(_ tables: [TableRef]) -> some View {
@@ -88,6 +122,9 @@ struct DiagramTabView: View {
         // without the keyboard.
         .id(ObjectIdentifier(state))
         .overlay { DiagramNoteView(controls: controls) }
+        .overlay(alignment: .bottomTrailing) {
+            if showsOverview, let drawing = state.drawing { DiagramOverview(drawing: drawing, controls: controls) }
+        }
     }
 
     private var canReload: Bool { state.reading != nil && !isConnectionLost }
@@ -115,6 +152,11 @@ struct DiagramTabView: View {
                 .disabled(!state.canExport)
             DiagramPrintButton(showsLabel: showButtonLabels) { state.print() }
                 .disabled(!state.canExport)
+            Button { showsOutline ? state.finder.close() : state.finder.open() } label: { Label(L("Find"), systemImage: "list.bullet.indent") }
+                .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels, isActive: showsOutline))
+                .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
+                .disabled(state.reading == nil || state.hasGroups)
+                .help(Text(L("Find Tables and Columns")) + Text(verbatim: "  ⌘F"))
             Spacer()
         }
         .padding(.horizontal, 6)
@@ -160,6 +202,11 @@ struct DiagramTabView: View {
             }
             Spacer(minLength: 0)
             legendButton
+            Button { showsOverview.toggle() } label: { Image(systemName: showsOverview ? "map.fill" : "map") }
+                .buttonStyle(.plain)
+                .help(showsOverview ? L("Hide Overview") : L("Show Overview"))
+                .accessibilityHidden(true)
+                .layoutPriority(2)
             zoomButtons
         }
         .font(.caption)

@@ -103,7 +103,7 @@ private struct Drawing<Surface: DrawingSurface> {
 
     private func drawCards(_ cards: [Int], _ names: [(card: Int, label: NameLabel)], withTitle: Bool = true) {
         var ink = Ink()
-        let near = clip.insetBy(dx: -DiagramScene.OpenEnd.width, dy: 0)
+        let near = clip.insetBy(dx: -DiagramScene.OpenEnd.width, dy: aids?.found.isEmpty == false ? -4 / zoom : 0)
         for index in cards where scene.cards[index].frame.intersects(near) { draw(scene.cards[index], &ink) }
         if withTitle, let title = scene.gridTitle, closeness != .names { write(title, palette.secondaryText, &ink) }
         context.setFillColor(palette.bar.cgColor)
@@ -336,8 +336,11 @@ private struct Drawing<Surface: DrawingSurface> {
             context.strokePath()
         }
 
+        let found = aids?.found[card.id]
+        if found != nil { ring(frame) }
         guard closeness != .names else { return }
-        for row in highlight.rows[card.id] ?? [] { light(card.rows[row], of: card) }
+        for row in card.rows where found?.contains(row.name.string) == true { light(row, of: card, palette.foundRow, palette.found) }
+        for row in highlight.rows[card.id] ?? [] { light(card.rows[row], of: card, palette.litRow, palette.accent) }
         writeHeader(of: card, &ink)
         for row in card.rows where row.name.middle + 11 > clip.minY && row.name.middle - 11 < clip.maxY { draw(row, &ink) }
         // There is nothing to click on a picture.
@@ -355,13 +358,25 @@ private struct Drawing<Surface: DrawingSurface> {
         strokeSymbol()
     }
 
+    /// Marks a card that a search found, at every zoom: outside its border,
+    /// where a selected card has none.
+    private func ring(_ frame: CGRect) {
+        let width = grid.width(max(2, 2 / zoom))
+        let place = frame.insetBy(dx: -1.5 * width, dy: -1.5 * width)
+        let radius = grid.corner(DiagramMetrics.cornerRadius) + 1.5 * width
+        context.addPath(CGPath(roundedRect: place, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        context.setLineWidth(width)
+        context.setStrokeColor(palette.found.cgColor)
+        context.strokePath()
+    }
+
     /// Marks a row by a ground with an outline, which shows without the colour.
-    private func light(_ row: DiagramScene.Row, of card: DiagramScene.Card) {
+    private func light(_ row: DiagramScene.Row, of card: DiagramScene.Card, _ ground: DiagramColor, _ outline: DiagramColor) {
         let place = grid.rect(card.frame(ofLineAt: row.name.middle).insetBy(dx: 4, dy: 1.5))
         let width = grid.width(DiagramMetrics.borderWidth)
         context.addPath(CGPath(roundedRect: place.insetBy(dx: width / 2, dy: width / 2), cornerWidth: 4, cornerHeight: 4, transform: nil))
-        context.setFillColor(palette.litRow.cgColor)
-        context.setStrokeColor(palette.accent.cgColor)
+        context.setFillColor(ground.cgColor)
+        context.setStrokeColor(outline.cgColor)
         context.setLineWidth(width)
         context.drawPath(using: .fillStroke)
     }

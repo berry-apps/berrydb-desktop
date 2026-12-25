@@ -39,6 +39,8 @@ struct DiagramDrawing: Sendable, Identifiable {
     let anchor: DiagramNodeID?
     /// What is selected and shown when it appears.
     let focus: DiagramTarget?
+    /// A column of the table in `focus` to scroll to.
+    var focusedColumn: String?
     let omittedTables: [TableRef]
     private let order: DiagramOrder
 
