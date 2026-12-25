@@ -34,16 +34,15 @@ public struct AlertWritePrompter: WritePrompter {
         switch prompt.level {
         case .safe: return .approved(typed: nil)
         case .confirm(let reason), .typedConfirm(_, let reason):
-            message = prompt.sessionAction == .cancelStatement
-                ? L("This cancels the statement of another database session. The session stays open.")
-                : Self.message(for: reason)
+            message = switch (prompt.sessionAction, prompt.session?.operation) {
+            case (_?, _?): L("This stops an operation of another client.")
+            case (.cancelStatement?, nil): L("This cancels the statement of another database session. The session stays open.")
+            default: Self.message(for: reason)
+            }
         }
         var lines = [location(of: prompt)]
         if let session = prompt.session {
-            lines += ProcessListText.details(of: session)
-            if prompt.sessionAction == .endSession, session.transactionAge != nil {
-                lines.append(L("Its open transaction will be undone. That can take a while, and its locks stay until it is done."))
-            }
+            lines += Self.lines(about: session, prompt.sessionAction)
         } else if let summary = effectSummary(prompt.operations) {
             lines.append(summary)
         }
@@ -57,11 +56,23 @@ public struct AlertWritePrompter: WritePrompter {
             message: message,
             details: lines.joined(separator: "\n"),
             statements: prompt.operations.map(\.display), label: prompt.protection.label,
-            typedName: prompt.expectedTypedName, action: prompt.sessionAction,
+            typedName: prompt.expectedTypedName, action: prompt.sessionAction, session: prompt.session,
             critical: prompt.expectedTypedName != nil || prompt.isProduction,
             openSettings: WorkspaceViewModel.protectionEditor(ofSession: prompt.target.sessionID)
         ) else { return .declined }
         return .approved(typed: typed)
+    }
+
+    /// Who and what `action` meets, and what it cannot do.
+    static func lines(about session: SessionSnapshot, _ action: SessionAction?) -> [String] {
+        var lines = ProcessListText.details(of: session)
+        if session.operation?.mayGoOnOnShards == true {
+            lines.append(L("This is a write on a sharded cluster. It stops at the router the app is connected to; the shards may go on with it."))
+        }
+        if action == .endSession, session.transactionAge != nil {
+            lines.append(L("Its open transaction will be undone. That can take a while, and its locks stay until it is done."))
+        }
+        return lines
     }
 
     /// Nil when cancelled; otherwise the typed text, or nil text when no
@@ -69,8 +80,8 @@ public struct AlertWritePrompter: WritePrompter {
     /// a typo does not throw away the whole run.
     @MainActor
     private static func ask(
-        message: String, details: String, statements: [String], label: EnvironmentLabel?, typedName: String?, action: SessionAction?, critical: Bool,
-        openSettings: (@MainActor () -> Void)?
+        message: String, details: String, statements: [String], label: EnvironmentLabel?, typedName: String?, action: SessionAction?,
+        session: SessionSnapshot?, critical: Bool, openSettings: (@MainActor () -> Void)?
     ) -> String?? {
         let alert = NSAlert()
         alert.alertStyle = critical ? .critical : .warning
@@ -104,7 +115,7 @@ public struct AlertWritePrompter: WritePrompter {
             stack.frame = NSRect(origin: .zero, size: stack.fittingSize)
             alert.accessoryView = stack
         }
-        alert.addButton(withTitle: action.map(ProcessListText.title(of:)) ?? L("Run Statement"))
+        alert.addButton(withTitle: action.map { ProcessListText.title(of: $0, on: session) } ?? L("Run Statement"))
         // "Cancel" beside "Cancel Statement" would read as the same thing.
         let decline = alert.addButton(withTitle: action == .cancelStatement ? L("Keep Running") : L("Cancel"))
         decline.keyEquivalent = "\u{1b}"

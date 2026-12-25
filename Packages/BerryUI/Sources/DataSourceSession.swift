@@ -24,6 +24,11 @@ public struct DataSourceSession: ProtectedSession, Sendable, Identifiable {
  /// Non-nil when the connection runs through an SSH tunnel
     /// closed together with the session, mirroring `Session.tunnel`.
     public let tunnel: SSHTunnel?
+    /// Opens another connection like `connection`, through the same tunnel.
+    /// The caller closes it.
+    let openAnother: OpenAnother?
+
+    public typealias OpenAnother = @Sendable () async throws -> any DataSourceConnection
 
     public init(
         id: UUID = UUID(),
@@ -35,7 +40,8 @@ public struct DataSourceSession: ProtectedSession, Sendable, Identifiable {
         capabilities: DataSourceCapabilities,
         driverDisplayName: String,
         displayName: String,
-        tunnel: SSHTunnel? = nil
+        tunnel: SSHTunnel? = nil,
+        openAnother: OpenAnother? = nil
     ) {
         self.id = id
         self.profileID = profileID
@@ -46,5 +52,6 @@ public struct DataSourceSession: ProtectedSession, Sendable, Identifiable {
         self.driverDisplayName = driverDisplayName
         self.displayName = displayName
         self.tunnel = tunnel
+        self.openAnother = openAnother
     }
 }

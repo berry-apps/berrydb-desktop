@@ -8,6 +8,13 @@ import Foundation
 private final class MongoCancelBox: @unchecked Sendable {
     private let lock = NSLock()
     private var task: Task<Void, Never>?
+    private var connectionID: ServerSessionID?
+
+    /// The number the server gave the connection.
+    var serverID: ServerSessionID? {
+        get { lock.withLock { connectionID } }
+        set { lock.withLock { connectionID = newValue } }
+    }
 
     var current: Task<Void, Never>? {
         get { lock.lock(); defer { lock.unlock() }; return task }
@@ -18,15 +25,16 @@ private final class MongoCancelBox: @unchecked Sendable {
 public actor MongoConnection: DataSourceConnection {
     public nonisolated let id = UUID()
 
-    private nonisolated let client: MongoWireClient
+    nonisolated let client: MongoWireClient
     private nonisolated let cancelBox = MongoCancelBox()
+    public nonisolated var serverSessionID: ServerSessionID? { cancelBox.serverID }
     /// Working database for find/collections — Mongo convention: defaults to
     /// `"test"` when the connection profile doesn't specify one (deliberately
     /// different from `MongoWireClient.authDatabase`'s `"admin"` default —
     /// same distinction the mongo shell/drivers make).
     private nonisolated let database: String
     public nonisolated let accountScope: DataSourceAccountScope?
-    private var isClosed = false
+    private(set) var isClosed = false
 
     /// Documents per batch (results stream in batches of 500-1000) — used both
     /// as the `batchSize` sent to `find`/`aggregate`/`getMore` (so mongod
@@ -50,6 +58,7 @@ public actor MongoConnection: DataSourceConnection {
     /// before returning.
     func open() async throws {
         try await client.connect()
+        cancelBox.serverID = await client.server?.connectionID.map { ServerSessionID($0) }
     }
 
     public func listCollections() async throws -> [CollectionRef] {
@@ -296,6 +305,7 @@ public actor MongoConnection: DataSourceConnection {
 
     public func close() async {
         isClosed = true
+        cancelBox.serverID = nil
         await client.close()
     }
 }

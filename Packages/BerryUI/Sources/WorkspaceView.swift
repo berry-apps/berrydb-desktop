@@ -2351,7 +2351,7 @@ public struct WorkspaceView: View {
                          isActive: isToolActive(.backup)) { viewModel.openTool(.backup) }
             if viewModel.processListSupported {
                 headerButton(L("Processes"), "cpu",
-                             enabled: viewModel.session != nil,
+                             enabled: true,
                              isActive: isToolActive(.processes)) { viewModel.openTool(.processes) }
             }
             if viewModel.userManagementSupported || viewModel.userManagementInfoMessage != nil {

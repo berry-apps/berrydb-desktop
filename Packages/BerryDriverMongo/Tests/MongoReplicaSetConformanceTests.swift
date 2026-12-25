@@ -55,6 +55,39 @@ struct MongoReplicaSetConformanceTests {
         await client.close()
     }
 
+    /// An index build needs the collection for itself at its start, and waits
+    /// while a transaction has written to it.
+    @Test func anIndexBuildThatWaitsForALockIsListedAsOne() async throws {
+        let name = "berry_index_\(UUID().uuidString.prefix(8))", database = "berry_rs_test"
+        var connections: [MongoConnection] = []
+        for _ in 0..<3 {
+            let connection = try MongoConnection(config: makeConfig())
+            try await connection.open()
+            connections.append(connection)
+        }
+        let writer = connections[0], builder = connections[1], monitor = connections[2]
+        func run(_ command: String, on connection: MongoConnection) async throws {
+            _ = try await connection.client.runCommand(ExtendedJSON.parse(command), database: database)
+        }
+        try await run(#"{"insert": "\#(name)", "documents": [{"_id": 1}]}"#, on: writer)
+        let transaction = #""lsid": {"id": {"$uuid": "\#(UUID().uuidString)"}}, "txnNumber": {"$numberLong": "1"}, "autocommit": false"#
+        try await run(#"{"insert": "\#(name)", "documents": [{"_id": 2}], "startTransaction": true, \#(transaction)}"#, on: writer)
+        let build = Task {
+            let command = #"{"createIndexes": "\#(name)", "indexes": [{"key": {"note": 1}, "name": "by_note"}]}"#
+            _ = try await builder.client.runCommand(ExtendedJSON.parse(command), database: database)
+        }
+        try await within(hangLimit) {
+            let waiting = try await MongoOperationsServerTests.operation(on: monitor) {
+                $0.operation?.collection == name && $0.waitsForLock
+            }
+            #expect(waiting.operation?.isIndexBuild == true)
+        }
+        _ = try await writer.client.runCommand(ExtendedJSON.parse(#"{"abortTransaction": 1, \#(transaction)}"#), database: "admin")
+        try await build.value
+        try await run(#"{"drop": "\#(name)"}"#, on: writer)
+        for connection in connections { await connection.close() }
+    }
+
     @Test func findInsertRoundTripAgainstTheReplicaSetPrimary() async throws {
         let config = makeConfig()
         let connection = try MongoConnection(config: config)

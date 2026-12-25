@@ -4,11 +4,12 @@ import BerryDriverKit
 import SwiftUI
 
 enum SessionColumn: String, CaseIterable, Sendable {
-    case state, session, user, application, database, behind, wait, running, transaction, statement
+    case state, session, user, application, database, collection, reads, behind, wait, running, transaction, statement
 
-    /// The statement comes last in both, where it gets the width the other
+    /// The statement comes last in all, where it gets the width the other
     /// columns leave.
-    static let ofList = allCases.filter { $0 != .behind }
+    static let ofList: [SessionColumn] = [.state, .session, .user, .application, .database, .wait, .running, .transaction, .statement]
+    static let ofOperations: [SessionColumn] = [.state, .session, .collection, .reads, .running, .wait, .user, .application, .statement]
     /// Who waits, for whom and for what comes first, then who it is and how
     /// long its transaction has been open, which is what tells a blocker.
     static let ofBlocking: [SessionColumn] = [.state, .session, .behind, .wait, .user, .application, .transaction, .statement]
@@ -22,6 +23,8 @@ enum SessionColumn: String, CaseIterable, Sendable {
         case .user: L("User")
         case .application: L("Application")
         case .database: L("Database")
+        case .collection: L("Collection")
+        case .reads: L("Reads")
         case .behind: L("Blocks")
         case .wait: L("Waits for")
         case .running: L("Running")
@@ -44,6 +47,7 @@ enum SessionColumn: String, CaseIterable, Sendable {
         case .session: 56
         case .user: 80
         case .database: 70
+        case .collection, .reads: 120
         case .application, .wait, .behind: 96
         case .running: 66
         case .transaction: 76
@@ -61,6 +65,8 @@ enum SessionColumn: String, CaseIterable, Sendable {
         case .user: session.user
         case .application: session.ownRole.map(ProcessListText.label(for:)) ?? session.application ?? ""
         case .database: session.database
+        case .collection: ProcessListText.collection(of: session)
+        case .reads: session.operation?.readsWholeCollection == true ? L("Whole collection") : ""
         // Only a row of the tree has it.
         case .behind: ""
         case .wait: session.waitsForLock ? L("a lock") : session.wait ?? ""
@@ -171,17 +177,31 @@ struct SessionOutlineView: NSViewRepresentable {
 
     enum Content: Equatable {
         case list(SessionArrangement)
+        case operations(SessionArrangement)
         case blocking(BlockingTree, [ServerSessionID: SessionEntry])
 
         var columns: [SessionColumn] {
-            if case .list = self { SessionColumn.ofList } else { SessionColumn.ofBlocking }
+            switch self {
+            case .list: SessionColumn.ofList
+            case .operations: SessionColumn.ofOperations
+            case .blocking: SessionColumn.ofBlocking
+            }
+        }
+
+        var hasOperations: Bool {
+            if case .operations = self { true } else { false }
+        }
+
+        var hasTree: Bool {
+            if case .blocking = self { true } else { false }
         }
 
         /// The tree indents its first column and says in two others what
         /// the list has no words for: "38 sessions, up to 12m 40s" and
         /// "the table public.orders, 3m 20s".
         func width(of column: SessionColumn) -> CGFloat {
-            guard case .blocking = self else { return column.width }
+            if hasOperations, column == .session { return 76 }
+            guard hasTree else { return column.width }
             return switch column {
             case .state: 150
             case .behind: 165
@@ -216,11 +236,11 @@ struct SessionOutlineView: NSViewRepresentable {
         view.floatsGroupRows = true
         for column in content.columns {
             let tableColumn = NSTableColumn(identifier: column.identifier)
-            tableColumn.title = column.title
+            tableColumn.title = content.hasOperations && column == .session ? L("Operation") : column.title
             tableColumn.headerToolTip = column.help
             tableColumn.width = content.width(of: column)
             tableColumn.minWidth = 44
-            if case .list = content {
+            if !content.hasTree {
                 tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: column.rawValue, ascending: !column.isNumber || column == .session)
             }
             if column.isNumber { tableColumn.headerCell.alignment = .right }
@@ -234,7 +254,7 @@ struct SessionOutlineView: NSViewRepresentable {
         menu.delegate = context.coordinator
         menu.autoenablesItems = false
         view.menu = menu
-        view.setAccessibilityLabel(content.columns.contains(.behind) ? L("Who blocks whom") : L("Sessions"))
+        view.setAccessibilityLabel(content.hasTree ? L("Who blocks whom") : content.hasOperations ? L("Operations") : L("Sessions"))
         let scroll = NSScrollView()
         scroll.documentView = view
         scroll.hasVerticalScroller = true
@@ -276,7 +296,7 @@ struct SessionOutlineView: NSViewRepresentable {
             if view.sortDescriptors != descriptors { view.sortDescriptors = descriptors }
             if changed {
                 let later = switch next.content {
-                case .list(let arrangement): SessionOutlineItem.items(of: arrangement)
+                case .list(let arrangement), .operations(let arrangement): SessionOutlineItem.items(of: arrangement)
                 case .blocking(let tree, let entries): SessionOutlineItem.items(of: tree, entries: entries)
                 }
                 if !items.isEmpty, SessionOutlineItem.update(items, from: later) {
@@ -373,7 +393,8 @@ struct SessionOutlineView: NSViewRepresentable {
             let cell = view.makeView(withIdentifier: identifier, owner: nil) as? SessionCell ?? SessionCell(identifier: identifier)
             switch item.content {
             case .group(let title):
-                cell.show("\(title)  ·  \(ProcessListText.count(item.children.count))", font: .systemFont(ofSize: 12, weight: .semibold))
+                let count = ProcessListText.count(item.children.count, ofOperations: shown.content.hasOperations)
+                cell.show("\(title)  ·  \(count)", font: .systemFont(ofSize: 12, weight: .semibold))
             case .session(let entry):
                 guard let column = SessionColumn(rawValue: identifier.rawValue) else { return nil }
                 show(entry, column, in: cell)
@@ -422,15 +443,15 @@ struct SessionOutlineView: NSViewRepresentable {
                 let look = ProcessListText.look(of: session.state)
                 symbol = entry.isConcealed ? "eye.slash" : look.symbol
                 color = isEnded || entry.isConcealed ? .secondaryLabelColor : look.color
-                let status: SessionActionProgress? = isEnded ? .ended : shown.progress[session.key]
-                if let status {
-                    text = ProcessListText.label(for: status)
+                if let status = ProcessListText.status(of: session, isEnded: isEnded, shown.progress[session.key]) {
+                    text = ProcessListText.label(for: status, of: session)
                     symbol = ProcessListText.symbol(of: status)
                 }
             case .running: isMarked = entry.isRunningLong && !isEnded
             case .transaction: isMarked = entry.isIdleInTransactionLong && !isEnded
+            case .reads: isMarked = !isEnded
             case .application where session.isOwnSession, .wait where !session.waitsForLock: color = .secondaryLabelColor
-            case .session, .user, .application, .database, .behind, .wait, .statement: break
+            case .session, .user, .application, .database, .collection, .behind, .wait, .statement: break
             }
             let font: NSFont = switch column {
             case .session, .running, .transaction: .monospacedDigitSystemFont(ofSize: 12, weight: isMarked ? .semibold : .regular)
@@ -452,7 +473,8 @@ struct SessionOutlineView: NSViewRepresentable {
                 return
             }
             guard let entry = item.entry else { return }
-            let status: SessionActionProgress? = entry.session.key == shown.ended ? .ended : shown.progress[entry.session.key]
+            let session = entry.session
+            let status = ProcessListText.status(of: session, isEnded: session.key == shown.ended, shown.progress[session.key])
             rowView.setAccessibilityLabel(ProcessListText.spoken(entry, progress: status))
         }
 

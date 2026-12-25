@@ -56,6 +56,8 @@ actor MongoWireClient {
     private var roundTripInFlight = false
     private var roundTripWaiters: [CheckedContinuation<Void, Never>] = []
     private var isConnected = false
+    /// What the server said of itself when the connection was made.
+    private(set) var server: MongoHelloResponse?
 
     init(
         config: ConnectionConfig, transport: MongoTransport? = nil,
@@ -128,6 +130,7 @@ actor MongoWireClient {
                 )
             }
         }
+        server = reply
         isConnected = true
     }
 
@@ -480,6 +483,13 @@ actor MongoWireClient {
     }
 
     func runCommand(_ body: BerryDocument, database: String) async throws -> BerryDocument {
+        let answer = try await reply(to: body, database: database)
+        if let reason = Self.refusal(in: answer) { throw DataSourceError.queryFailed(reason) }
+        return answer
+    }
+
+    /// What the server answered, be it a refusal.
+    func reply(to body: BerryDocument, database: String) async throws -> BerryDocument {
         guard case .object(let fields) = body else {
             throw DataSourceError.queryFailed("Command body must be a document")
         }
@@ -497,9 +507,7 @@ actor MongoWireClient {
                 throw DataSourceError.connectionLost("Malformed message length")
             }
             let rest = try await transport.receive(exactly: Int(header.messageLength) - 16)
-            let reply = try MongoOpMsg.decodeReply(headerBytes + [UInt8](rest))
-            try Self.checkOK(reply)
-            return reply
+            return try MongoOpMsg.decodeReply(headerBytes + [UInt8](rest))
         } catch let error as DataSourceError {
             throw error
         } catch is CancellationError {
@@ -509,18 +517,17 @@ actor MongoWireClient {
         }
     }
 
-    private static func checkOK(_ reply: BerryDocument) throws {
+    /// Why the server refused the command. Nil when it did not.
+    static func refusal(in reply: BerryDocument) -> String? {
         let ok: Double?
         if case .double(let value)? = reply["ok"] {
             ok = value
         } else {
             ok = reply["ok"]?.integer.map(Double.init)
         }
-        guard ok == 1.0 else {
-            var message = "Command failed"
-            if case .string(let s)? = reply["errmsg"] { message = s }
-            throw DataSourceError.queryFailed(message)
-        }
+        guard ok != 1.0 else { return nil }
+        if case .string(let message)? = reply["errmsg"] { return message }
+        return "Command failed"
     }
 
     // MARK: - Collections

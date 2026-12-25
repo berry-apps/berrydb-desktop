@@ -42,7 +42,7 @@ struct ActivityChart: View {
 
     private func bar(isShort: Bool) -> some View {
         HStack(spacing: BerryTheme.Space.md) {
-            ForEach(Self.series, id: \.name) { series in
+            ForEach(kinds, id: \.name) { series in
                 HStack(spacing: 4) {
                     RoundedRectangle(cornerRadius: 1).fill(series.color).frame(width: 10, height: 3)
                     if !isShort { Text(series.name).foregroundStyle(.secondary) }
@@ -113,6 +113,14 @@ struct ActivityChart: View {
         ),
     ]
 
+    private var spoken: String {
+        guard let moment = model.past?.moment ?? moments.last else { return "" }
+        return ProcessListText.spoken(moment, ofOperations: model.listsOperations)
+    }
+
+    /// An operation is there only while it runs, so none is idle.
+    private var kinds: [Series] { model.listsOperations ? Array(Self.series.prefix(2)) : Self.series }
+
     private var plot: some View {
         GeometryReader { geometry in
             let scale = Scale(moments, size: geometry.size)
@@ -136,7 +144,7 @@ struct ActivityChart: View {
         .help(L("Click a moment to see its list."))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L("Sessions over the last minutes"))
-        .accessibilityValue((model.past?.moment ?? moments.last).map(ProcessListText.spoken) ?? "")
+        .accessibilityValue(spoken)
         .accessibilityAdjustableAction { step(by: $0 == .increment ? 1 : -1) }
     }
 
@@ -220,7 +228,7 @@ struct ActivityChart: View {
             context.stroke(line, with: .color(BerryTheme.hairline), lineWidth: 1)
         }
         let runs = Self.runs(of: moments)
-        for series in Self.series {
+        for series in kinds {
             for run in runs {
                 guard let first = run.first else { continue }
                 let points = run.map { CGPoint(x: scale.x($0), y: scale.y($0.counts[keyPath: series.count])) }
@@ -238,7 +246,7 @@ struct ActivityChart: View {
             line.move(to: CGPoint(x: scale.x(moment), y: 0))
             line.addLine(to: CGPoint(x: scale.x(moment), y: size.height))
             context.stroke(line, with: .color(.secondary), lineWidth: 1)
-            for series in Self.series {
+            for series in kinds {
                 dot(at: CGPoint(x: scale.x(moment), y: scale.y(moment.counts[keyPath: series.count])), series.color, radius: 3, in: &context)
             }
         }

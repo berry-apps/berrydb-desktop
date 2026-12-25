@@ -136,16 +136,19 @@ final class ProcessListModel {
     @ObservationIgnored private let send: Send
     @ObservationIgnored private let pause: Pause
     @ObservationIgnored let activity: ActivitySQL?
+    /// The server lists the operations it runs, and no sessions.
+    let listsOperations: Bool
     @ObservationIgnored private let driver: DriverID?
     @ObservationIgnored private let openPlan: OpenPlan?
 
     init(
-        activity: ActivitySQL?, driver: DriverID? = nil, interval: RefreshInterval = .off, load: @escaping Load, send: @escaping Send,
+        activity: ActivitySQL?, listsOperations: Bool = false, driver: DriverID? = nil, interval: RefreshInterval = .off, load: @escaping Load, send: @escaping Send,
         openPlan: OpenPlan? = nil,
         pause: @escaping Pause = { try await Task.sleep(for: $0) },
         clock: @escaping () -> ContinuousClock.Instant = { .now }, onIntervalChange: @escaping (RefreshInterval) -> Void = { _ in }
     ) {
         self.activity = activity
+        self.listsOperations = listsOperations
         self.driver = driver
         self.openPlan = openPlan
         let floor = activity?.refreshFloor ?? .zero
@@ -454,13 +457,21 @@ final class ProcessListModel {
 
     // MARK: Actions
 
+    var actions: [SessionAction] {
+        if listsOperations { return [.cancelStatement] }
+        return activity?.cancel == nil ? [.endSession] : [.cancelStatement, .endSession]
+    }
+
+    /// Only an engine with sessions says who blocks whom.
+    var scopes: [SessionScope] { listsOperations ? [.attention, .all] : SessionScope.allCases }
+
     /// The same request is never sent to a session twice, however long the
     /// first one takes, and none to a session the server lists no more or
     /// to one of an earlier moment.
     func canSend(_ action: SessionAction, to session: SessionSnapshot) -> Bool {
         guard past == nil, state == .loaded, !progress.values.contains(.sending), ProcessListText.canAct(on: session),
               session.missingPrivilege == nil, ended?.session.key != session.key else { return false }
-        if action == .cancelStatement, activity?.cancel == nil || !session.runsStatement { return false }
+        guard actions.contains(action), action == .endSession || session.runsStatement else { return false }
         return switch progress[session.key] {
         case nil, .cancelled?: true
         case .underWay(let sent)?, .still(let sent)?: sent != action
@@ -481,7 +492,7 @@ final class ProcessListModel {
         guard canSend(action, to: session), let listing = now?.listing else { return }
         // The list can have been read again between the look and the click.
         guard let listed = listing.sessions.first(where: { $0.key == session.key }), session.describesSameActivity(as: listed) else {
-            actionError = Self.message(for: .sessionChanged)
+            actionError = Self.message(for: .sessionChanged, ofOperations: listsOperations)
             return
         }
         let earlier = progress[session.key]
@@ -500,7 +511,7 @@ final class ProcessListModel {
             }
         } catch let error as SessionActionError {
             progress[session.key] = error == .outcomeUnknown ? .unknown : earlier
-            actionError = Self.message(for: error)
+            actionError = Self.message(for: error, ofOperations: listsOperations)
             if error == .sessionChanged { reload() }
         } catch {
             progress[session.key] = earlier
@@ -577,18 +588,26 @@ final class ProcessListModel {
     static func progress(
         of action: SessionAction, on session: SessionSnapshot, now: SessionSnapshot?, isLate: Bool
     ) -> SessionActionProgress {
-        guard let now else { return .ended }
+        let isOperation = session.operation != nil
+        guard let now else { return isOperation ? .cancelled : .ended }
         if now.state == .undoing { return .undoing(now.progress?.fraction) }
+        // An operation told to stop is there until it reaches a point where
+        // it can.
+        if isOperation, now.state == .ending { return isLate ? .still(action) : .underWay(action) }
         if action == .cancelStatement, !now.runsStatement || !session.describesSameActivity(as: now) { return .cancelled }
         return isLate ? .still(action) : .underWay(action)
     }
 
-    static func message(for error: SessionActionError) -> String {
+    static func message(for error: SessionActionError, ofOperations: Bool = false) -> String {
         switch error {
         case .ownSession:
             L("This session belongs to BerryDB and cannot be ended here.")
         case .serverProcess:
             L("This is a process of the server itself and cannot be ended here.")
+        case .indexBuild:
+            L("An index build cannot be stopped here. Dropping the index ends its build.")
+        case .sessionChanged where ofOperations:
+            L("The operation is no longer running, so nothing was sent. The list was reloaded.")
         case .unsupported:
             L("Cannot terminate this session")
         case .sessionChanged:

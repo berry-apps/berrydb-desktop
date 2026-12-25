@@ -16,11 +16,25 @@ struct ProcessListView: View {
     /// Beside another tab or the assistant the choice of sessions gets a line
     /// of its own.
     @State private var isNarrow = false
-    /// Too low a pane for the chart above the list and the details below it.
-    @State private var isLow = false
-    /// Low enough that the details take their room from the list.
-    @State private var isTight = false
+    @State private var room = Room.full
     private let onClose: () -> Void
+
+    /// What the height of the pane leaves room for.
+    private enum Room: Int, Comparable {
+        /// Half of the smallest window: neither the chart nor its buttons.
+        case tiny
+        /// The buttons of the chart without its lines.
+        case low
+        /// The details take their room from the list, so they get less.
+        case tight
+        case full
+
+        init(height: CGFloat) {
+            self = height < 340 ? .tiny : height < 460 ? .low : height < 620 ? .tight : .full
+        }
+
+        static func < (left: Room, right: Room) -> Bool { left.rawValue < right.rawValue }
+    }
 
     init(model: ProcessListModel, onClose: @escaping () -> Void) {
         self.model = model
@@ -37,8 +51,7 @@ struct ProcessListView: View {
             Divider()
             footer
         }
-        .onGeometryChange(for: Bool.self) { $0.size.height < 460 } action: { isLow = $0 }
-        .onGeometryChange(for: Bool.self) { $0.size.height < 620 } action: { isTight = $0 }
+        .onGeometryChange(for: Room.self) { Room(height: $0.size.height) } action: { room = $0 }
         .background(WindowSightObserver { model.isAway = $0 })
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }
@@ -48,9 +61,8 @@ struct ProcessListView: View {
     private var sessions: some View {
         header
         Divider()
-        // A low pane has room for one of the two bars that name the moment.
-        if !model.history.moments.isEmpty, !isLow || model.past == nil {
-            ActivityChart(model: model, isLow: isLow)
+        if !model.history.moments.isEmpty, room > .tiny {
+            ActivityChart(model: model, isLow: room == .low)
             Divider()
         }
         notices
@@ -64,7 +76,7 @@ struct ProcessListView: View {
     }
 
     private func detailHeight(of entry: SessionEntry) -> CGFloat {
-        if isTight { return 150 }
+        if room < .full { return 150 }
         // A bar of progress takes a line off the statement below it.
         return entry.session.progress == nil || model.ended != nil ? 210 : 250
     }
@@ -112,7 +124,7 @@ struct ProcessListView: View {
         .buttonStyle(.borderless)
         .help(L("About this list"))
         .popover(isPresented: $showsHelp, arrowEdge: .bottom) {
-            Text(L("BerryDB's own sessions are marked and cannot be ended here. Behind a connection pooler in transaction mode a session's process ID can change between statements, so one of BerryDB's own sessions may appear unmarked. Ending any session asks for confirmation first."))
+            Text(about)
                 .font(.callout)
                 .frame(width: 320, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
@@ -120,11 +132,19 @@ struct ProcessListView: View {
         }
     }
 
+    private var about: String {
+        if model.listsOperations {
+            return L("What the server runs at the moment. Most operations are over in a moment and never appear here. Operations of BerryDB and of the server itself are marked and cannot be stopped here. Stopping one asks for confirmation first.")
+        }
+        return L("BerryDB's own sessions are marked and cannot be ended here. Behind a connection pooler in transaction mode a session's process ID can change between statements, so one of BerryDB's own sessions may appear unmarked. Ending any session asks for confirmation first.")
+    }
+
     private var scopes: some View {
         Picker(L("Show"), selection: $model.options.scope) {
-            ForEach(SessionScope.allCases, id: \.self) { scope in
+            ForEach(model.scopes, id: \.self) { scope in
                 let blocked = model.blocking.blockedCount
-                Text(scope == .blocking && blocked > 0 ? "\(scope.title) (\(blocked))" : scope.title)
+                let title = scope == .all && model.listsOperations ? L("All Operations") : scope.title
+                Text(scope == .blocking && blocked > 0 ? "\(title) (\(blocked))" : title)
             }
         }
         .labelsHidden()
@@ -136,7 +156,7 @@ struct ProcessListView: View {
     private var filters: some View {
         HStack(spacing: 4) {
             Image(systemName: "magnifyingglass").accessibilityHidden(true).foregroundStyle(.secondary)
-            TextField(L("Search sessions"), text: $model.options.search).textFieldStyle(.plain)
+            TextField(model.listsOperations ? L("Search operations") : L("Search sessions"), text: $model.options.search).textFieldStyle(.plain)
         }
         .padding(.horizontal, 6)
         .frame(minWidth: 60, idealWidth: 200, maxWidth: 260, minHeight: BerryTheme.Metric.control)
@@ -148,7 +168,7 @@ struct ProcessListView: View {
             }
             .pickerStyle(.inline)
             Divider()
-            Toggle(L("Hide BerryDB's Own Sessions"), isOn: $model.options.hidesOwn)
+            Toggle(model.listsOperations ? L("Hide BerryDB's Own Operations") : L("Hide BerryDB's Own Sessions"), isOn: $model.options.hidesOwn)
         } label: {
             Text(model.options.grouping.map { L("By \($0.title)") } ?? L("Group"))
         }
@@ -195,16 +215,16 @@ struct ProcessListView: View {
             notice(error, symbol: "xmark.octagon.fill", color: .red) {}
         }
         if let privilege = model.listing?.access.missingViewPrivilege {
-            notice(
-                L("Your login lacks \(privilege), so the server leaves out sessions of others or what they do."),
-                symbol: "eye.slash", color: .secondary
-            ) { grantButton(privilege) }
+            let words: String = model.listsOperations
+                ? L("Your login lacks \(privilege), so only its own operations are listed.")
+                : L("Your login lacks \(privilege), so the server leaves out sessions of others or what they do.")
+            notice(words, symbol: "eye.slash", color: .secondary) { grantButton(privilege) }
         }
         if let failure = model.listing?.access.listFailure {
-            notice(
-                L("The server did not answer the full list, so open transactions and waits for a row are not known: \(failure)"),
-                symbol: "exclamationmark.triangle", color: .orange
-            ) {}
+            let words: String = model.listsOperations
+                ? L("The server lists only the operations of your own login: \(failure)")
+                : L("The server did not answer the full list, so open transactions and waits for a row are not known: \(failure)")
+            notice(words, symbol: "exclamationmark.triangle", color: .orange) {}
         }
     }
 
@@ -260,7 +280,10 @@ struct ProcessListView: View {
         } else if model.listing == nil {
             if case .failed(let message) = model.state {
                 ContentUnavailableView {
-                    Label(L("Could not load the server's sessions"), systemImage: "exclamationmark.triangle")
+                    Label(
+                        model.listsOperations ? L("Could not load the server's operations") : L("Could not load the server's sessions"),
+                        systemImage: "exclamationmark.triangle"
+                    )
                 } description: {
                     Text(message)
                 } actions: {
@@ -275,12 +298,14 @@ struct ProcessListView: View {
         } else if model.options.scope == .blocking {
             outline(.blocking(model.blocking, model.entriesByID)).id(SessionScope.blocking)
         } else if !model.arrangement.groups.isEmpty {
-            outline(.list(model.arrangement))
+            outline(model.listsOperations ? .operations(model.arrangement) : .list(model.arrangement))
         } else if !model.options.search.trimmingCharacters(in: .whitespaces).isEmpty {
             ContentUnavailableView(
-                L("No session matches"), systemImage: "magnifyingglass",
+                model.listsOperations ? L("No operation matches") : L("No session matches"), systemImage: "magnifyingglass",
                 description: Text(L("Look for a user, an application, a database, a client or a part of the statement."))
             )
+        } else if model.listsOperations {
+            nothing(ProcessListText.noOperation(isLimited: access.isLimited))
         } else if model.sessions.isEmpty || model.options.scope == .all {
             nothing(ProcessListText.noOtherSessions(access: access))
         } else {
@@ -305,9 +330,8 @@ struct ProcessListView: View {
 
     private func menu(for entry: SessionEntry) -> [SessionOutlineView.MenuItem] {
         let session = entry.session
-        let actions: [SessionAction] = model.activity?.cancel == nil ? [.endSession] : [.cancelStatement, .endSession]
-        var items = actions.map { action in
-            SessionOutlineView.MenuItem(title: ProcessListText.title(of: action), isEnabled: model.canSend(action, to: session)) {
+        var items = model.actions.map { action in
+            SessionOutlineView.MenuItem(title: ProcessListText.title(of: action, on: session), isEnabled: model.canSend(action, to: session)) {
                 model.selection = session.key
                 Task { await model.send(action, to: session) }
             }
@@ -330,7 +354,8 @@ struct ProcessListView: View {
         HStack(spacing: BerryTheme.Space.sm) {
             if model.plan == nil, let listing = model.listing {
                 let isBlocking = model.options.scope == .blocking
-                Text(isBlocking ? ProcessListText.blocked(model.blocking) : ProcessListText.summary(of: model.arrangement))
+                let summary = ProcessListText.summary(of: model.arrangement, ofOperations: model.listsOperations)
+                Text(isBlocking ? ProcessListText.blocked(model.blocking) : summary)
                     .lineLimit(1).truncationMode(.tail)
                 if !isBlocking, model.arrangement.hidden.count > 0 {
                     Button(L("Show All")) { model.showAll() }.buttonStyle(.link)
@@ -350,7 +375,8 @@ struct ProcessListView: View {
         }
         .font(.caption)
         .foregroundStyle(.secondary)
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, room == .tiny ? 4 : 10)
     }
 }
 
