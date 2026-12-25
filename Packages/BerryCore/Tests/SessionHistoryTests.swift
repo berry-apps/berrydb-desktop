@@ -69,7 +69,7 @@ struct SessionHistoryTests {
         }
         #expect(history.moments.count == 60)
         #expect(history.moments.allSatisfy { $0.counts.active == 500 })
-        let kept = history.moments.map { history.hasList(of: $0) }
+        let kept = history.moments.map { history.listing(of: $0) != nil }
         #expect(kept.first == false && kept.last == true)
         #expect(kept == kept.sorted { !$0 && $1 })
         let oldest = try #require(history.moments.first)
@@ -87,7 +87,7 @@ struct SessionHistoryTests {
         #expect(history.moments.count == 2)
         #expect(history.bytes == 0)
         history.add(Self.listing([Self.session(1, age: 1)], at: 10))
-        #expect(history.moments.map { history.hasList(of: $0) } == [false, false, true])
+        #expect(history.moments.map { history.listing(of: $0) != nil } == [false, false, true])
     }
 
     @Test func aLongStatementIsCut() throws {
@@ -108,7 +108,7 @@ struct SessionHistoryTests {
         var history = SessionHistory()
         for step in 0...200 { history.add(Self.listing([Self.session(1, age: Double(step) * 10)], at: Double(step) * 10)) }
         #expect(history.moments.first?.readAt == Self.start.addingTimeInterval(2000 - SessionHistory.span))
-        #expect(history.moments.allSatisfy { history.hasList(of: $0) })
+        #expect(history.moments.allSatisfy { history.listing(of: $0) != nil })
         // After an hour with the tab closed over nothing is left of before.
         history.add(Self.listing([], at: 6000), followsGap: true)
         #expect(history.moments.count == 1)

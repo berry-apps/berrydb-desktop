@@ -2,6 +2,19 @@ import BerryCore
 import BerryDriverKit
 import SwiftUI
 
+/// The beginning of a statement in one line, and all of it under the pointer.
+struct StatementLine: View {
+    let text: String
+
+    var body: some View {
+        Text(text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+            .font(.system(.callout, design: .monospaced))
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .help(text)
+    }
+}
+
 /// Everything the server said about the selected session, and what can be
 /// done to it.
 struct SessionDetailView: View {
@@ -22,11 +35,7 @@ struct SessionDetailView: View {
             header
             // The buttons above must not act on something out of sight.
             if !entry.statement.isEmpty {
-                Text(entry.statement.split(whereSeparator: \.isWhitespace).joined(separator: " "))
-                    .font(.system(.callout, design: .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(entry.statement)
+                StatementLine(text: entry.statement)
             }
             if !isLow { progress }
             ScrollView {

@@ -83,7 +83,7 @@ struct MongoReplicaSetConformanceTests {
             #expect(waiting.operation?.isIndexBuild == true)
         }
         _ = try await writer.client.runCommand(ExtendedJSON.parse(#"{"abortTransaction": 1, \#(transaction)}"#), database: "admin")
-        try await build.value
+        try await within(hangLimit) { try await build.value }
         try await run(#"{"drop": "\#(name)"}"#, on: writer)
         for connection in connections { await connection.close() }
     }

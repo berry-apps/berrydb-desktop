@@ -120,7 +120,7 @@ struct PlanResultView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
-            source(mark: outline.isMeasured ? .measured : .estimated, outline.kind, cost: outline.costText)
+            source(mark: outline.isMeasured ? .measured : .estimated, plan.kind ?? outline.kind, cost: outline.costText)
         }
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)

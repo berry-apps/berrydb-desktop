@@ -13,11 +13,11 @@ struct OperationListTests {
     nonisolated static func operation(
         _ id: Int64, _ state: SessionActivityState = .active, kind: String = "query", user: String = "shop_app", app: String = "checkout",
         collection: String = "orders", query: String = #"{ "find": "orders", "filter": { "note": "late" } }"#, running: Double = 42,
-        waits: Bool = false, readsAll: Bool? = true, isIndexBuild: Bool = false, goesOn: Bool = false, progress: Double? = nil,
+        waits: Bool = false, readsAll: Bool? = true, plan: String? = nil, isIndexBuild: Bool = false, goesOn: Bool = false, progress: Double? = nil,
         role: OwnSessionRole? = nil
     ) -> SessionSnapshot {
         let detail = OperationDetail(
-            collection: collection, readsWholeCollection: readsAll, isIndexBuild: isIndexBuild, mayGoOnOnShards: goesOn
+            collection: collection, readsWholeCollection: readsAll, planSummary: plan, isIndexBuild: isIndexBuild, mayGoOnOnShards: goesOn
         )
         return SessionSnapshot(
             key: ServerSessionKey(id: ServerSessionID(id), start: "31"), user: user, database: "shop", clientAddress: "10.0.4.17:50122",
@@ -103,7 +103,10 @@ struct OperationListTests {
         for words in ["shop.orders", L("Reads the whole collection"), L("Waits for a lock"), L("Operation \("4242")")] {
             #expect(spoken.contains(words), "\(words)")
         }
-        #expect(SessionColumn.reads.text(of: SessionEntry(Self.operation(1, readsAll: nil))).isEmpty)
+        // An index and no answer are not the same.
+        #expect(SessionColumn.reads.text(of: SessionEntry(Self.operation(1, readsAll: nil))) == L("Not reported"))
+        #expect(SessionColumn.reads.text(of: SessionEntry(Self.operation(1, readsAll: false, plan: "IXSCAN { note: 1 }"))) == "IXSCAN { note: 1 }")
+        #expect(SessionColumn.reads.text(of: SessionEntry(ProcessListStateTests.session(1))).isEmpty)
         // The new columns are those of operations only.
         #expect(!SessionColumn.ofList.contains(.collection) && !SessionColumn.ofBlocking.contains(.reads))
     }
@@ -125,13 +128,13 @@ struct OperationListPictures {
         OperationListTests.operation(918_204),
         OperationListTests.operation(
             918_377, .waiting, kind: "update", app: "nightly load", collection: "stock",
-            query: #"{ "q": { "sku": "A-17" }, "u": { "$set": { "count": 4 } } }"#, running: 7, waits: true, readsAll: false
+            query: #"{ "q": { "sku": "A-17" }, "u": { "$set": { "count": 4 } } }"#, running: 7, waits: true, readsAll: false, plan: "IXSCAN { sku: 1 }"
         ),
         OperationListTests.operation(
             917_002, kind: "command", user: "alice", app: "mongosh", collection: "events", query: #"{ "createIndexes": "events" }"#,
             running: 372, readsAll: nil, isIndexBuild: true, progress: 41
         ),
-        OperationListTests.operation(918_400, user: "alice", app: "BerryDB", running: 1, readsAll: false, role: .main),
+        OperationListTests.operation(918_400, user: "alice", app: "BerryDB", running: 1, readsAll: false, plan: "IDHACK", role: .main),
         OperationListTests.operation(12, .background, kind: "getmore", user: "__system", app: "", collection: "", query: "", readsAll: nil),
     ]
 

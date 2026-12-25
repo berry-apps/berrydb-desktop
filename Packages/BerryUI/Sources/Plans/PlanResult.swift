@@ -21,6 +21,8 @@ struct PlanResult {
     let isExplain: Bool
     /// Whether the statement begins like one that has a plan.
     let canHavePlan: Bool
+    /// How the plan came about, where `PlanOutline.kind` does not say it.
+    var kind: String?
     /// Nil until the plan has arrived and was read.
     var reading: Reading?
 

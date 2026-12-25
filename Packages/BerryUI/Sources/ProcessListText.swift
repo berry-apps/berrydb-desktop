@@ -32,6 +32,12 @@ enum ProcessListText {
         [session.database, session.operation?.collection ?? ""].filter { !$0.isEmpty }.joined(separator: ".")
     }
 
+    /// How the operation reads, in the server's words but for the one case
+    /// that matters most.
+    static func reads(_ operation: OperationDetail) -> String {
+        operation.readsWholeCollection == true ? L("Whole collection") : operation.planSummary ?? L("Not reported")
+    }
+
     /// What is known of an action on `session`, which the server may list no
     /// more. An operation that is gone after it was told to stop was stopped.
     static func status(of session: SessionSnapshot, isEnded: Bool, _ progress: SessionActionProgress?) -> SessionActionProgress? {

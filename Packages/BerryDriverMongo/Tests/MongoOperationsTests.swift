@@ -31,7 +31,7 @@ struct MongoOperationsTests {
         #expect(snapshot.user == "shop_app" && snapshot.application == "checkout")
         #expect(snapshot.clientAddress == "10.0.4.17:50122")
         #expect(snapshot.database == "shop")
-        #expect(snapshot.operation == OperationDetail(collection: "orders", readsWholeCollection: true))
+        #expect(snapshot.operation == OperationDetail(collection: "orders", readsWholeCollection: true, planSummary: "COLLSCAN"))
         #expect(snapshot.state == .active && !snapshot.waitsForLock)
         #expect(snapshot.statementAge == .seconds(12.5))
         #expect(snapshot.query.contains("late"))
@@ -40,7 +40,7 @@ struct MongoOperationsTests {
 
     @Test func anIndexAndALockAreRecognised() throws {
         let indexed = try Self.snapshot(Self.find.replacingOccurrences(of: "COLLSCAN", with: "IXSCAN { note: 1 }"))
-        #expect(indexed.operation?.readsWholeCollection == false)
+        #expect(indexed.operation?.readsWholeCollection == false && indexed.operation?.planSummary == "IXSCAN { note: 1 }")
         let waiting = try Self.snapshot(Self.find.replacingOccurrences(of: "\"waitingForLock\": false", with: "\"waitingForLock\": true"))
         #expect(waiting.state == .waiting && waiting.waitsForLock)
         let stopped = try Self.snapshot(Self.find + ", \"killPending\": true")
@@ -53,6 +53,24 @@ struct MongoOperationsTests {
         "cursor": {"originatingCommand": {"find": "orders", "filter": {"note": "late"}}}
         """)
         #expect(snapshot.query.contains("late"))
+    }
+
+    /// A change stream and the reader of a capped collection wait for what
+    /// comes next, for as long as their application runs.
+    @Test(arguments: ["tailable", "awaitData"])
+    func aCursorThatWaitsForNewDocumentsIsNoScan(flag: String) throws {
+        let snapshot = try Self.snapshot("""
+        "op": "getmore", "ns": "shop.orders", "planSummary": "COLLSCAN", "command": {"getMore": 77, "collection": "orders"},
+        "cursor": {"\(flag)": true, "originatingCommand": {"aggregate": "orders", "pipeline": [{"$changeStream": {}}]}}
+        """)
+        #expect(snapshot.operation?.readsWholeCollection == nil && snapshot.operation?.planSummary == "COLLSCAN")
+        #expect(snapshot.state == .active)
+    }
+
+    @Test func theBeginningOfALongCommandIsKept() throws {
+        let long = String(repeating: "é", count: 9_000)
+        let query = try Self.snapshot(#""op": "query", "ns": "shop.orders", "command": {"find": "orders", "filter": {"note": "\#(long)"}}"#).query
+        #expect(query.count == 4_001 && query.hasSuffix("…") && query.contains("orders"))
     }
 
     @Test func aLongCommandIsShownAsTheServerCutIt() throws {
@@ -95,6 +113,14 @@ struct MongoOperationsTests {
         (#""op": "command", "ns": "shop.orders", "command": {"aggregate": "orders", "pipeline": [{"$merge": "sums"}]}"#, true),
         (#""op": "command", "ns": "shop.orders", "command": {"aggregate": "orders", "pipeline": [{"$match": {}}]}"#, false),
         (find, false),
+        (#""op": "getmore", "ns": "shop.orders", "command": {"getMore": 77, "collection": "orders"}"#, false),
+        (#""op": "query", "ns": "shop.orders", "command": {"$truncated": "{ find: 'orders'..."}"#, false),
+        // What is not known to be a read may be a write.
+        (#""op": "command", "ns": "shop.$cmd", "command": {"dropDatabase": 1}"#, true),
+        (#""op": "command", "ns": "admin.$cmd", "command": {"reshardCollection": "shop.orders", "key": {"a": 1}}"#, true),
+        (#""op": "command", "ns": "shop.orders", "command": {"mapReduce": "orders", "out": "sums"}"#, true),
+        (#""op": "command", "ns": "admin.$cmd", "command": {"commitTransaction": 1}"#, true),
+        (#""op": "command", "ns": "shop.orders", "command": {"$truncated": "{ aggregate: 'orders'..."}"#, true),
     ])
     func onlyAWriteThroughARouterMayGoOn(fields: String, mayGoOn: Bool) throws {
         #expect(try Self.snapshot(fields, isRouter: true).operation?.mayGoOnOnShards == mayGoOn)
@@ -169,6 +195,17 @@ struct MongoOperationsTests {
         )
         let snapshot = try await connection.operations(ownConnections: [:], knownAccess: nil)
         #expect(snapshot.access.missingViewPrivilege == "inprog" && snapshot.access.leavesOutSessions)
+        let again = try await connection.operations(ownConnections: [:], knownAccess: snapshot.access)
+        #expect(again.access == snapshot.access)
+        #expect(transport.sentCommands.dropFirst().map { Self.options(of: $0)?["allUsers"] } == [.bool(true), .bool(false), .bool(false)])
+    }
+
+    /// A hosted server that refuses the full list for another reason is not
+    /// asked for it every few seconds either.
+    @Test func aRefusedListIsNotAskedForAgain() async throws {
+        let (connection, transport) = try await Self.connection({ _ in Self.refusal("not allowed", code: 8000) }, { _ in Self.page([]) })
+        let snapshot = try await connection.operations(ownConnections: [:], knownAccess: nil)
+        #expect(snapshot.access.listFailure == "$currentOp: not allowed" && snapshot.access.missingViewPrivilege == nil)
         let again = try await connection.operations(ownConnections: [:], knownAccess: snapshot.access)
         #expect(again.access == snapshot.access)
         #expect(transport.sentCommands.dropFirst().map { Self.options(of: $0)?["allUsers"] } == [.bool(true), .bool(false), .bool(false)])

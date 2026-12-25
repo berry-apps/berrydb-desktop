@@ -90,7 +90,7 @@ extension PlanResult {
     /// others read it. So the connection is not named.
     func markdown(_ summary: PlanSummary, _ outline: PlanOutline) -> String {
         let words = PlanSummaryText(summary, engine: engineName)
-        let source = [outline.kind, outline.costText, engineName, rowLimitText].compactMap(\.self).joined(separator: " · ")
+        let source = [kind ?? outline.kind, outline.costText, engineName, rowLimitText].compactMap(\.self).joined(separator: " · ")
         let columns = PlanOutlineView.Column.shown(for: outline)
         let table = ClipboardFormatter.markdown(
             columns: columns.map { ColumnMeta(name: $0.title(in: outline, engineName: engineName), declaredType: "") },

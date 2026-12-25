@@ -333,14 +333,21 @@ public struct OperationDetail: Sendable, Equatable {
     /// Whether every document of the collection is read. Nil when the
     /// server does not say.
     public let readsWholeCollection: Bool?
+    /// The server's own words for how it reads, such as an index and its
+    /// fields.
+    public let planSummary: String?
     public let isIndexBuild: Bool
     /// True for a write sent through the router of a sharded cluster, whose
     /// shards may go on with their part when the router's is stopped.
     public let mayGoOnOnShards: Bool
 
-    public init(collection: String, readsWholeCollection: Bool? = nil, isIndexBuild: Bool = false, mayGoOnOnShards: Bool = false) {
+    public init(
+        collection: String, readsWholeCollection: Bool? = nil, planSummary: String? = nil, isIndexBuild: Bool = false,
+        mayGoOnOnShards: Bool = false
+    ) {
         self.collection = collection
         self.readsWholeCollection = readsWholeCollection
+        self.planSummary = planSummary
         self.isIndexBuild = isIndexBuild
         self.mayGoOnOnShards = mayGoOnOnShards
     }
@@ -424,8 +431,10 @@ public enum RunningPlanSource: Sendable {
     /// anew for others. The statement has one row for the session:
     /// `is_whole` is 1 when the listed text was not cut off, and
     /// `plans_placeholders` is 1 when the server plans a statement without
-    /// the values of its placeholders.
-    case estimate(check: @Sendable (_ id: String) -> String?)
+    /// the values of its placeholders. `searchPath` reads where a connection
+    /// finds a table that is named without its schema. The server does not
+    /// tell that of another session.
+    case estimate(check: @Sendable (_ id: String) -> String?, searchPath: String)
 }
 
 /// What an engine is asked besides its list of sessions

@@ -66,7 +66,7 @@ enum SessionColumn: String, CaseIterable, Sendable {
         case .application: session.ownRole.map(ProcessListText.label(for:)) ?? session.application ?? ""
         case .database: session.database
         case .collection: ProcessListText.collection(of: session)
-        case .reads: session.operation?.readsWholeCollection == true ? L("Whole collection") : ""
+        case .reads: session.operation.map(ProcessListText.reads) ?? ""
         // Only a row of the tree has it.
         case .behind: ""
         case .wait: session.waitsForLock ? L("a lock") : session.wait ?? ""
@@ -449,7 +449,9 @@ struct SessionOutlineView: NSViewRepresentable {
                 }
             case .running: isMarked = entry.isRunningLong && !isEnded
             case .transaction: isMarked = entry.isIdleInTransactionLong && !isEnded
-            case .reads: isMarked = !isEnded
+            case .reads:
+                isMarked = session.operation?.readsWholeCollection == true && !isEnded
+                if session.operation?.planSummary == nil, !isMarked { color = .secondaryLabelColor }
             case .application where session.isOwnSession, .wait where !session.waitsForLock: color = .secondaryLabelColor
             case .session, .user, .application, .database, .collection, .behind, .wait, .statement: break
             }

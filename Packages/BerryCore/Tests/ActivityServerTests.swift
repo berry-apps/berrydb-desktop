@@ -599,10 +599,37 @@ extension ActivityPostgresTests {
                     for try await _ in client.executeReadOnly(statement, parameters: [.int(1)], timeout: .seconds(90)) {}
                 }
                 #expect(plan.kind == .estimate(withoutValues: true))
+                #expect(plan.searchPath == "public")
             } catch { failure = error }
             try? await ActivityScene.execute("DROP DATABASE IF EXISTS \(scene.name)_b WITH (FORCE)", on: admin)
             await admin.close()
             if let failure { throw failure }
+        }
+    }
+
+    /// The server does not tell the search path of another session, so an
+    /// estimate says which one it used, and so does its failure.
+    @Test(arguments: TestServer.postgresFamily)
+    func aTableThatOnlyTheSessionFindsIsExplained(server: TestServer) async throws {
+        try await ActivityScene.run(server, .postgres) { scene in
+            try await scene.withClients(1) { clients in
+                let schema = "\(scene.name)_s"
+                for sql in ["CREATE SCHEMA \(schema)", "SET search_path TO \(schema)", "CREATE TABLE only_there AS SELECT 1 AS id"] {
+                    try await ActivityScene.execute(sql, on: clients[0])
+                }
+                let running = Task { try await ActivityScene.execute("SELECT pg_sleep(60) FROM only_there", on: clients[0]) }
+                let (shown, target) = try await scene.listing(scene.id(of: clients[0])) { $0.runsStatement && $0.query.contains("only_there") }
+                let router = PlanRouter()
+                let error = await #expect(throws: RunningPlanError.self) {
+                    _ = try await scene.setup.monitor.plan(of: target, listedIn: shown, on: scene.setup.session, through: router)
+                }
+                guard case .unknownName(let message, "public")? = error else { throw ConformanceFailure("\(String(describing: error))") }
+                #expect(message.contains("only_there"))
+                await router.closeAll()
+                clients[0].cancelCurrentQuery()
+                _ = await running.result
+                try await ActivityScene.execute("DROP SCHEMA \(schema) CASCADE", on: clients[0])
+            }
         }
     }
 
@@ -652,6 +679,26 @@ struct ActivityMySQLTests {
                 try await ActivityScene.execute(statement, on: $0)
             }
             #expect(plan.kind == .inUse)
+        }
+    }
+
+    /// Of a long statement the list has the beginning, which is enough to ask
+    /// for its plan.
+    @Test(arguments: TestServer.mysqlFamily)
+    func theBeginningOfALongStatementIsListed(server: TestServer) async throws {
+        try await ActivityScene.run(server, .mysql) { scene in
+            try await scene.withClients(1) { clients in
+                let statement = "SELECT id, SLEEP(60), '\(String(repeating: "é", count: 6_000))' FROM t WHERE v = 0"
+                let running = Task { try await ActivityScene.execute(statement, on: clients[0]) }
+                let (shown, target) = try await scene.listing(scene.id(of: clients[0])) { $0.runsStatement && $0.query.contains("SLEEP(60)") }
+                #expect(target.query == statement.prefix(4_000) + "…")
+                let router = PlanRouter()
+                let plan = try await scene.setup.monitor.plan(of: target, listedIn: shown, on: scene.setup.session, through: router)
+                #expect(plan.kind == .inUse)
+                await router.closeAll()
+                clients[0].cancelCurrentQuery()
+                _ = await running.result
+            }
         }
     }
 

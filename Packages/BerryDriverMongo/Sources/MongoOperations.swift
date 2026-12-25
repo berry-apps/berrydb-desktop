@@ -20,7 +20,7 @@ extension MongoConnection: OperationMonitoring {
         ownConnections: [ServerSessionID: OwnSessionRole], knownAccess: ActivityAccess?
     ) async throws -> ActivitySnapshot {
         let isRouter = await client.server?.isRouter == true
-        let isLimited = knownAccess?.missingViewPrivilege != nil
+        let isLimited = knownAccess?.leavesOutSessions == true
         var access = isLimited ? knownAccess ?? ActivityAccess() : ActivityAccess()
         let documents: [BerryDocument]
         do {
@@ -135,12 +135,16 @@ extension MongoConnection: OperationMonitoring {
             percent = 100 * done / total
         }
         let plan = document["planSummary"]?.words
+        // Such a cursor stays open and waits for new documents, which reads
+        // as a scan of the collection that never ends
+        // (https://www.mongodb.com/docs/manual/core/tailable-cursors/).
+        let waitsForMore = ["tailable", "awaitData"].contains { document["cursor"]?[$0] == .bool(true) }
         let precise: Double? = document["microsecs_running"]?.amount.map { $0 / 1_000_000 }
         let age: Double? = precise ?? document["secs_running"]?.amount
         let detail = OperationDetail(
             collection: collection.hasPrefix("$cmd") ? "" : String(collection),
-            readsWholeCollection: plan.map { $0.contains("COLLSCAN") }, isIndexBuild: isIndexBuild,
-            mayGoOnOnShards: isRouter && isWrite(kind, command)
+            readsWholeCollection: waitsForMore ? nil : plan.map { $0.contains("COLLSCAN") }, planSummary: plan, isIndexBuild: isIndexBuild,
+            mayGoOnOnShards: isRouter && !isRead(kind, command)
         )
         return SessionSnapshot(
             // A number is given to one operation only, until the server
@@ -161,11 +165,21 @@ extension MongoConnection: OperationMonitoring {
         command["hello"] != nil || command["isMaster"] != nil || command["ismaster"] != nil
     }
 
-    private static func isWrite(_ kind: String, _ command: BerryDocument) -> Bool {
-        if ["insert", "update", "remove"].contains(kind) { return true }
-        if ["insert", "update", "delete", "findAndModify", "findandmodify", "bulkWrite"].contains(where: { command[$0] != nil }) { return true }
-        guard case .array(let stages)? = command["pipeline"] else { return false }
-        return stages.contains { $0["$out"] != nil || $0["$merge"] != nil }
+    /// The commands that change nothing
+    /// (https://www.mongodb.com/docs/manual/reference/command/). An unknown
+    /// one counts as a write.
+    private static let reads: Set<String> = [
+        "find", "aggregate", "count", "distinct", "getMore", "explain", "listCollections", "listIndexes", "listDatabases",
+        "dbStats", "dbstats", "collStats", "collstats", "dataSize", "dbHash", "dbhash", "serverStatus", "currentOp", "ping",
+    ]
+
+    /// A command is named by its first field.
+    private static func isRead(_ kind: String, _ command: BerryDocument) -> Bool {
+        guard case .object(let fields) = command, let name = fields.first?.0, name != "$truncated" else {
+            return ["query", "getmore"].contains(kind)
+        }
+        guard reads.contains(name), case .array(let stages)? = command["pipeline"] else { return reads.contains(name) }
+        return !stages.contains { $0["$out"] != nil || $0["$merge"] != nil }
     }
 
     /// What every driver adds to a command, which tells nothing about it.
@@ -174,11 +188,16 @@ extension MongoConnection: OperationMonitoring {
         "apiVersion", "txnNumber",
     ]
 
+    /// The beginning of a long one, as on the other engines: the list is read
+    /// every few seconds.
+    ///
+    /// The server takes out the password of a `createUser` and an
+    /// `updateUser` itself (observed on 7.0.50 and 9.0.9).
     private static func text(of command: BerryDocument) -> String {
         guard case .object(let fields) = command, !fields.isEmpty else { return "" }
-        // A long command is cut, and is a text then.
-        if let cut = command["$truncated"]?.words { return cut }
-        return ExtendedJSON.text(.object(fields.filter { !envelope.contains($0.0) }))
+        // A long command is cut by the server too, and is a text then.
+        let text = command["$truncated"]?.words ?? ExtendedJSON.text(.object(fields.filter { !envelope.contains($0.0) }))
+        return text.count > 4_000 ? text.prefix(4_000) + "…" : text
     }
 }
 

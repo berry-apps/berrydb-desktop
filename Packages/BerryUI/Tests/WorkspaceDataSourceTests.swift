@@ -361,7 +361,7 @@ struct WorkspaceMongoDataSourceTests {
         #expect(try await vm.stopOperation(listed, listedIn: listing, presenter: declined) == .declined)
         #expect(declined.levels.count == 1)
         #expect(try await vm.stopOperation(listed, listedIn: listing, presenter: GateTestPrompter(.approve)) == .sent)
-        await #expect(throws: (any Error).self) { try await find.value }
+        await #expect(throws: DataSourceError.self) { try await within(hangLimit) { try await find.value } }
 
         #expect(await vm.applyDataSourceWrite(.dropCollection(collection: name), presenter: nil) == nil)
         await other.close()

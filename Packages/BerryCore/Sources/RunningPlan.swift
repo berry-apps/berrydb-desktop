@@ -14,11 +14,15 @@ public struct RunningPlan: Sendable, Equatable {
 
     public let raw: RawPlan
     public let kind: Kind
+    /// The schemas an estimate looked for tables in that are named without
+    /// one. Those of the session can be others.
+    public let searchPath: String?
     public let takenAt: Date
 
-    public init(raw: RawPlan, kind: Kind, takenAt: Date = Date()) {
+    public init(raw: RawPlan, kind: Kind, searchPath: String? = nil, takenAt: Date = Date()) {
         self.raw = raw
         self.kind = kind
+        self.searchPath = searchPath
         self.takenAt = takenAt
     }
 }
@@ -33,6 +37,10 @@ public enum RunningPlanError: Error, Equatable, Sendable {
     /// The statement has placeholders and the server is too old to plan it
     /// without their values.
     case lacksValues
+    /// The server is too old to give the plan of another session.
+    case tooOld
+    /// The server found no table or function of that name in `searchPath`.
+    case unknownName(String, searchPath: String)
     case missingPrivilege(String)
     /// BerryDB has no connection to the database the session works in.
     case otherDatabase(String)
@@ -94,17 +102,10 @@ extension ServerActivityMonitor {
     public func plan(
         of target: SessionSnapshot, listedIn listing: ServerActivityListing, on session: Session, through router: PlanRouter
     ) async throws -> RunningPlan {
-        let work = Task { try await read(planOf: target, listedIn: listing, on: session, through: router) }
-        let answer = await withTaskCancellationHandler {
-            await boundedAnswer(within: planBound) { await work.result }
-        } onCancel: {
-            work.cancel()
-        }
-        guard let answer else {
-            work.cancel()
-            throw RunningPlanError.tookTooLong
-        }
-        return try answer.get()
+        guard let plan = try await boundedResult(within: planBound, of: {
+            try await read(planOf: target, listedIn: listing, on: session, through: router)
+        }) else { throw RunningPlanError.tookTooLong }
+        return plan
     }
 
     private func read(
@@ -115,7 +116,8 @@ extension ServerActivityMonitor {
         do {
             let plan = switch source {
             case .inUse(let source): try await planInUse(by: target, from: source, on: session)
-            case .estimate(let check): try await estimate(for: target, check: check, on: session, through: router)
+            case .estimate(let check, let searchPath):
+                try await estimate(for: target, check: check, searchPath: searchPath, on: session, through: router)
             }
             guard try await isStillRunning(target, after: listing, on: session) else { throw RunningPlanError.finished }
             return plan
@@ -148,6 +150,8 @@ extension ServerActivityMonitor {
             throw RunningPlanError.missingPrivilege(source.privilege)
         } catch DriverError.queryFailed(_, let code?, _) where Self.withoutPlan.contains(code) {
             throw RunningPlanError.noPlan
+        } catch DriverError.queryFailed(_, let code?, _) where code == Self.syntaxError && source.format == .mysqlJSON {
+            throw RunningPlanError.tooOld
         }
         let answer = raw.rows.first?.first ?? .null
         guard answer != .null, !MySQLPlanReader.holdsNoPlan(raw) else { throw RunningPlanError.noPlan }
@@ -161,9 +165,17 @@ extension ServerActivityMonitor {
     /// operation with a query plan"
     /// (https://mariadb.com/kb/en/mariadb-error-code-reference/).
     private static let withoutPlan: Set<Int32> = [3012, 1094, 1933]
+    /// What a MySQL or MariaDB server answers that does not know
+    /// `EXPLAIN … FOR CONNECTION`, which came with MySQL 5.7 and MariaDB 10.9
+    /// (https://dev.mysql.com/doc/refman/5.7/en/explain-for-connection.html,
+    /// https://mariadb.com/kb/en/explain/).
+    private static let syntaxError: Int32 = 1064
+    /// PostgreSQL's `undefined_table` and `undefined_function`
+    /// (https://www.postgresql.org/docs/current/errcodes-appendix.html).
+    private static let unknownNames: Set = ["42P01", "42883"]
 
     private func estimate(
-        for target: SessionSnapshot, check: (String) -> String?, on session: Session, through router: PlanRouter
+        for target: SessionSnapshot, check: (String) -> String?, searchPath: String, on session: Session, through router: PlanRouter
     ) async throws -> RunningPlan {
         guard let sql = check(target.key.id.text) else { throw RunningPlanError.noPlan }
         let querying = MonitorQuerying(session: session, connection: try await connections.connection(for: session))
@@ -173,11 +185,18 @@ extension ServerActivityMonitor {
         guard !lacksValues || answer.number("plans_placeholders") == 1 else { throw RunningPlanError.lacksValues }
         guard !target.database.isEmpty else { throw RunningPlanError.otherDatabase(target.database) }
         let steps = try QueryService.planSteps(for: target.query, detail: .structured, lacksValues: lacksValues, on: session)
+        func path() async -> String? {
+            await router.text(from: searchPath, inDatabase: target.database, on: session).flatMap { $0.isEmpty ? nil : $0 }
+        }
         do {
             let raw = try await router.capture(steps, inDatabase: target.database, on: session)
-            return RunningPlan(raw: raw, kind: .estimate(withoutValues: lacksValues))
+            return RunningPlan(raw: raw, kind: .estimate(withoutValues: lacksValues), searchPath: await path())
         } catch SidePlanRefused.noConnection {
             throw RunningPlanError.otherDatabase(target.database)
+        } catch DriverError.queryFailed(let message, let code, let fields)
+            where Self.unknownNames.contains(fields?.sqlState ?? "") {
+            guard let path = await path() else { throw DriverError.queryFailed(message: message, code: code, fields: fields) }
+            throw RunningPlanError.unknownName(message, searchPath: path)
         }
     }
 }

@@ -84,6 +84,35 @@ struct MongoOperationsServerTests {
         await monitor.close()
     }
 
+    /// The reader of a capped collection waits for the next document.
+    @Test(arguments: TestServer.mongoFamily)
+    func aCursorThatWaitsForNewDocumentsIsNoScan(server: TestServer) async throws {
+        let name = "berry_capped_\(UUID().uuidString.prefix(8))"
+        let other = try await Self.connect(Self.config(server)), monitor = try await Self.connect(Self.config(server))
+        func run(_ command: String) async throws -> BerryDocument {
+            try await other.client.runCommand(ExtendedJSON.parse(command), database: "admin")
+        }
+        _ = try await run(#"{"create": "\#(name)", "capped": true, "size": 4096}"#)
+        _ = try await run(#"{"insert": "\#(name)", "documents": [{"_id": 1}]}"#)
+        let opened = try await run(#"{"find": "\#(name)", "tailable": true, "awaitData": true}"#)
+        let cursor = try #require(opened["cursor"]?["id"]?.integer)
+        let reading = Task {
+            _ = try await other.client.runCommand(
+                .object([("getMore", .int(cursor)), ("collection", .string(name)), ("maxTimeMS", .int(600_000))]), database: "admin"
+            )
+        }
+        try await within(hangLimit) {
+            let listed = try await Self.operation(on: monitor) { $0.operation?.collection == name && $0.rawState == "getmore" }
+            #expect(listed.operation?.readsWholeCollection == nil && listed.operation?.planSummary == "COLLSCAN")
+            #expect(listed.query.contains("tailable"))
+            try await monitor.stopOperation(listed.id)
+            await #expect(throws: DataSourceError.self) { try await reading.value }
+        }
+        _ = try await run(#"{"drop": "\#(name)"}"#)
+        await other.close()
+        await monitor.close()
+    }
+
     /// A login without `inprog` and `killop` sees and stops its own.
     @Test(arguments: TestServer.mongoFamily)
     func aLoginWithoutThePrivilegesSeesItsOwn(server: TestServer) async throws {
