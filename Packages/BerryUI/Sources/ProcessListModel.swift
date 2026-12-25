@@ -66,8 +66,10 @@ final class ProcessListModel {
     /// at the list that run for them.
     @ObservationIgnored private var followed: [ServerSessionKey: Following] = [:]
     @ObservationIgnored private var followers: [ServerSessionKey: Task<Void, Never>] = [:]
-    /// False while another tab is in front.
-    @ObservationIgnored private var isInView = true
+    /// How many views show the model. None does while another tab is in
+    /// front; two do for a moment when the tab moves to another pane, whose
+    /// view can appear before the first one is gone.
+    @ObservationIgnored private var views = 0
     @ObservationIgnored private let load: Load
     @ObservationIgnored private let send: Send
     @ObservationIgnored private let pause: Pause
@@ -178,14 +180,20 @@ final class ProcessListModel {
     /// Only the tab in front is on screen. One that is hidden reads
     /// nothing, and remembers what it followed.
     func disappear() {
-        isInView = false
+        views = max(views - 1, 0)
+        if views == 0 { close() }
+    }
+
+    /// Stops the looks at the list, for a tab that is hidden or closed.
+    func close() {
+        views = 0
         for looks in followers.values { looks.cancel() }
         followers = [:]
     }
 
-    /// Back in front, the list is read again and the looks go on.
+    /// In front, the list is read again and the looks go on.
     func appear() {
-        isInView = true
+        views += 1
         reload()
         for key in followed.keys where followers[key] == nil {
             followers[key] = Task { await self.look(at: key) }
@@ -278,7 +286,7 @@ final class ProcessListModel {
     private func follow(_ key: ServerSessionKey) async {
         followers[key]?.cancel()
         followers[key] = nil
-        guard isInView else { return }
+        guard views > 0 else { return }
         let looks = Task { await self.look(at: key) }
         followers[key] = looks
         await looks.value

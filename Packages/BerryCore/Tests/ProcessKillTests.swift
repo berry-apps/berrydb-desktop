@@ -193,7 +193,8 @@ struct ProcessKillTests {
     }
 
     /// PostgreSQL tells a login without pg_read_all_stats neither when
-    /// another role's session began nor when its statement did. The number,
+    /// another role's session began nor when its statement did, see
+    /// `PostgresDialect.processListSQL()`. The number,
     /// the user and the database are then all there is to compare, and a
     /// later session can have all three. One of the two times is enough:
     /// MySQL's list has no session start, and a session that ran nothing yet

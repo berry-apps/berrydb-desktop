@@ -209,10 +209,7 @@ struct ProcessListView: View {
                 description: Text(L("Look for a user, an application, a database, a client or a part of the statement."))
             )
         } else if model.sessions.isEmpty || model.options.scope == .all {
-            ContentUnavailableView(
-                L("No other sessions"), systemImage: "cpu",
-                description: Text(L("Sessions of other connections to this server appear here"))
-            )
+            nothing(ProcessListText.noOtherSessions(access: access))
         } else {
             nothing(ProcessListText.nothingNeedsAttention(access: access))
         }
@@ -264,9 +261,11 @@ struct ProcessListView: View {
             } else {
                 Spacer()
             }
-            // Escape presses this button from the search field as well.
+            // Escape presses this button from the search field as well. 53
+            // is its key code.
             Button(L("Close")) {
-                if model.closes(onEscape: NSApp.currentEvent?.type == .keyDown) { onClose() }
+                let event = NSApp.currentEvent
+                if model.closes(onEscape: event?.type == .keyDown && event?.keyCode == 53) { onClose() }
             }
             .keyboardShortcut(.cancelAction)
         }

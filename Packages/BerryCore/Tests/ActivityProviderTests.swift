@@ -246,9 +246,10 @@ struct ActivityProviderTests {
         #expect(waits.missingPrivilege == nil && waits.isRead)
     }
 
-    /// MariaDB comes with its performance schema off, and refuses a login
-    /// without SELECT on it all the same. No privilege would get that login
-    /// an answer, so none is named.
+    /// MariaDB comes with its performance schema off, see
+    /// `MySQLDialect.activity`. Where it refuses the table to a login all
+    /// the same, no privilege would get that login an answer, so none is
+    /// named.
     @Test(arguments: [true, false])
     func aRefusalOfWhatTheServerDoesNotRecordBlamesNoPrivilege(isOff: Bool) async throws {
         let dialect = MySQLDialect()
@@ -271,7 +272,8 @@ struct ActivityProviderTests {
 
     /// `INNODB_TRX` gives its times by the clock of the server's system and
     /// `NOW()` by the time zone of the session, which a server can set apart
-    /// from its system's. Each age is counted on the system's clock.
+    /// from its system's; the source is cited at the statements. Each age is
+    /// counted on the system's clock.
     @Test func mysqlCountsAnAgeOnTheClockItsStartWasWrittenBy() throws {
         let dialect = MySQLDialect()
         let rows = try #require(dialect.activity?.lockWaits.first)
@@ -287,9 +289,10 @@ struct ActivityProviderTests {
     }
 
     /// PostgreSQL hides from a login without pg_read_all_stats when a
-    /// session of another role began, and the session cannot be told from a
-    /// later one then. That comes before membership in pg_signal_backend,
-    /// which alone would allow the signal.
+    /// session of another role began, see `PostgresDialect.processListSQL()`,
+    /// and the session cannot be told from a later one then. That comes
+    /// before membership in pg_signal_backend, which alone would allow the
+    /// signal.
     @Test func postgresNamesWhatALoginLacksToTellASessionFromALaterOne() throws {
         let list = try #require(PostgresDialect().processListSQL())
         let untold = try #require(list.range(of: "WHEN a.backend_start IS NULL THEN 'pg_read_all_stats'"))
@@ -320,8 +323,9 @@ struct ActivityProviderTests {
     }
 
     /// InnoDB's number of a transaction is not the name `XA ROLLBACK`
-    /// takes, and a transaction the server rolls back after a restart
-    /// belongs to no session either without being prepared.
+    /// takes, and a transaction the server rolls back by itself belongs to
+    /// no session either without being prepared. Both are cited at the
+    /// statements.
     @Test func mysqlGivesNoNameThatEndsNothing() throws {
         let rows = try #require(MySQLDialect().activity?.lockWaits.first)
         for statement in rows.statements {

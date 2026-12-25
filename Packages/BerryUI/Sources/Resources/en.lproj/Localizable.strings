@@ -2000,6 +2000,7 @@
 "The server did not say who blocks whom. Reload to ask again." = "The server did not say who blocks whom. Reload to ask again.";
 "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause." = "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause.";
 "No session is blocked" = "No session is blocked";
+"No other session is listed" = "No other session is listed";
 "None of the listed sessions is blocked" = "None of the listed sessions is blocked";
 "None of the listed sessions needs attention" = "None of the listed sessions needs attention";
 "The server leaves out sessions or what they do, so this is not the whole picture." = "The server leaves out sessions or what they do, so this is not the whole picture.";

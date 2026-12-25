@@ -735,7 +735,6 @@ public final class WorkspaceViewModel {
             case .elasticsearchQuery(let state): state.cancel()
             case .diagram(let state): closeDiagram(state)
             case .tool(.importCSV): csvImport?.stop()
-            case .tool(.processes): processes?.disappear()
             case .tool, .alterTable, .mermaidDiagram: break
             }
         }
@@ -2958,7 +2957,7 @@ public final class WorkspaceViewModel {
     /// Stops the looks the Processes tab takes at the server, and forgets
     /// what it showed.
     private func closeProcessList() {
-        processes?.disappear()
+        processes?.close()
         processes = nil
     }
 

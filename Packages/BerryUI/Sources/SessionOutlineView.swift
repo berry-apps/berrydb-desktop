@@ -150,9 +150,11 @@ struct SessionOutlineView: NSViewRepresentable {
         func width(of column: SessionColumn) -> CGFloat {
             guard case .blocking = self else { return column.width }
             return switch column {
-            case .state: 160
-            case .behind: 140
-            case .wait: 160
+            case .state: 150
+            case .behind: 165
+            case .wait: 190
+            case .user, .transaction: 72
+            case .application: 84
             default: column.width
             }
         }

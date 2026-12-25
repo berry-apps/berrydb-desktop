@@ -2000,6 +2000,7 @@
 "The server did not say who blocks whom. Reload to ask again." = "Server không cho biết phiên nào chặn phiên nào. Tải lại để hỏi lại.";
 "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause." = "Server này không cho biết phiên nào giữ bảng mà phiên khác đang chờ thay đổi hoặc đọc, nên các lượt chờ đó hiện không kèm nguyên nhân.";
 "No session is blocked" = "Không phiên nào bị chặn";
+"No other session is listed" = "Không có phiên nào khác trong danh sách";
 "None of the listed sessions is blocked" = "Không phiên nào trong danh sách bị chặn";
 "None of the listed sessions needs attention" = "Không phiên nào trong danh sách cần chú ý";
 "The server leaves out sessions or what they do, so this is not the whole picture." = "Server không cho thấy một số phiên hoặc việc các phiên đó làm, nên danh sách này chưa đầy đủ.";

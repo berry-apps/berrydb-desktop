@@ -75,10 +75,10 @@ private final class Server {
         onPause(pauses)
     }
 
-    /// A model that has read its first list.
+    /// A model whose view is on screen and that has read its first list.
     func loadedModel() async -> ProcessListModel {
         let model = model()
-        model.reload()
+        model.appear()
         await model.waitForLoad()
         return model
     }
@@ -232,6 +232,23 @@ struct ProcessListStateTests {
         #expect(model.progress[target.key] == .ended)
         #expect(server.sent == [.endSession])
         #expect(server.loads > 2)
+    }
+
+    /// A tab that moves to another pane is shown by a new view, which can
+    /// appear before the old one is gone. The tab is in front all the
+    /// while, and what it follows is followed on.
+    @Test func aTabThatMovesToAnotherPaneStaysInView() async {
+        let server = Server()
+        let model = await server.loadedModel()
+        let target = model.sessions[0]
+        model.appear()
+        model.disappear()
+        await model.waitForLoad()
+        server.next = [[target], [target], []]
+
+        await model.send(.endSession, to: target)
+
+        #expect(model.progress[target.key] == .ended)
     }
 
     /// Escape empties the search first. With nothing to empty it closes the
@@ -503,7 +520,11 @@ struct ProcessListStateTests {
             let attention = ProcessListText.nothingNeedsAttention(access: access)
             #expect(attention.title == L("None of the listed sessions needs attention") && attention.symbol == "eye.slash")
             #expect(blocked.description == attention.description && !blocked.description.isEmpty)
+            // Nor that nobody else is connected.
+            let alone = ProcessListText.noOtherSessions(access: access)
+            #expect(alone.title == L("No other session is listed") && alone.description == blocked.description)
         }
+        #expect(ProcessListText.noOtherSessions(access: whole).title == L("No other sessions"))
 
         // The list has sessions that wait, and the server named nobody
         // they wait for.
@@ -711,6 +732,7 @@ struct ProcessListStateTests {
             "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause.",
             "No session is blocked",
             "None of the listed sessions is blocked",
+            "No other session is listed",
             "None of the listed sessions needs attention",
             "The server leaves out sessions or what they do, so this is not the whole picture.",
             "The server named no blocker",
@@ -913,6 +935,13 @@ struct ProcessListPictures {
             model.options.scope = .all
             model.selection = theirs.key
         }
+        // What the list does not have, it cannot give the all-clear for.
+        let lacking = ActivityAccess(login: "alice", missingViewPrivilege: "PROCESS")
+        try await write("empty-limited", [], access: lacking)
+        try await write("nothing-limited", Array(Self.mixed.suffix(12)), access: lacking)
+        try await writeBlocking("free-limited", [Self.session(4204, .active, running: 2)], LockWaits(), access: lacking)
+        let short = ActivityAccess(login: "alice", listFailure: "Unknown column 'trx_started' in 'field list'")
+        try await write("short-list", Self.busy, access: short)
     }
 
     /// The selected session has ended, and then the list cannot be read
@@ -980,6 +1009,7 @@ struct ProcessListPictures {
         try await writeBlocking("unreported", [change], LockWaits(omitsTableLocks: true))
         try await writeBlocking("unread", [change], LockWaits(isRead: false))
         try await writeBlocking("free", [Self.session(4204, .active, running: 2)], LockWaits())
+        try await writeBlocking("unnamed", [change], LockWaits())
     }
 
     /// The jam is over when the list is read again.

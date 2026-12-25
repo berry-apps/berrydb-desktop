@@ -127,6 +127,16 @@ enum ProcessListText {
         return Note(title: L("No session is blocked"), symbol: "checkmark.circle", description: description)
     }
 
+    static func noOtherSessions(access: ActivityAccess) -> Note {
+        if access.isLimited {
+            return Note(title: L("No other session is listed"), symbol: "eye.slash", description: cutShort)
+        }
+        return Note(
+            title: L("No other sessions"), symbol: "cpu",
+            description: L("Sessions of other connections to this server appear here")
+        )
+    }
+
     static func nothingNeedsAttention(access: ActivityAccess) -> Note {
         if access.isLimited {
             return Note(title: L("None of the listed sessions needs attention"), symbol: "eye.slash", description: cutShort)

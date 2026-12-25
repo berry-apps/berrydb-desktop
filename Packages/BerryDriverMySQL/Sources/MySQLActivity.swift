@@ -141,13 +141,13 @@ extension MySQLDialect {
     /// session (`fill_trx_row` in
     /// https://github.com/mysql/mysql-server/blob/8.4/storage/innobase/trx/trx0i_s.cc):
     /// a prepared XA transaction whose session ended, or one the server
-    /// rolls back by itself, which its state tells. Neither gets a name.
-    /// InnoDB's number of a prepared one is not the name `XA ROLLBACK`
-    /// takes; `XA RECOVER` lists that.
+    /// rolls back by itself, which its state tells and is shown by. A
+    /// prepared one gets no name: InnoDB's number of it is not the name
+    /// `XA ROLLBACK` takes; `XA RECOVER` lists that
+    /// (https://dev.mysql.com/doc/refman/8.4/en/xa-statements.html).
     private static let blockerWithoutSession = """
         CASE WHEN b.trx_mysql_thread_id <> 0 THEN 'session' WHEN b.trx_state = 'ROLLING BACK' THEN 'other' ELSE 'prepared' END AS kind,
-               CASE WHEN b.trx_mysql_thread_id = 0 AND b.trx_state = 'ROLLING BACK'
-                    THEN CONCAT('InnoDB transaction ', b.trx_id, ', rolling back') END AS blocker_name
+               CASE WHEN b.trx_mysql_thread_id = 0 AND b.trx_state = 'ROLLING BACK' THEN b.trx_state END AS blocker_name
         """
 
     /// A session waiting for a row, with each transaction that holds it or
