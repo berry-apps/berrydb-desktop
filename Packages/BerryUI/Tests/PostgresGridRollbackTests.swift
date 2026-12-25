@@ -11,8 +11,12 @@ import Testing
 /// statement that fails leaves the open transaction only able to roll back
 /// (https://www.postgresql.org/docs/current/tutorial-transactions.html), so
 /// that read must not cost the user the work a ROLLBACK TO SAVEPOINT kept.
+///
+/// The time limit is for a test that hangs. Three minutes: on a machine
+/// busy with other builds, the one minute it had before failed tests that
+/// were only slow.
 @MainActor
-@Suite("Grid after a rollback on Postgres", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty), .timeLimit(.minutes(1)))
+@Suite("Grid after a rollback on Postgres", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty), .timeLimit(.minutes(3)))
 struct PostgresGridRollbackTests {
     private struct Fixture {
         let session: Session
