@@ -143,6 +143,9 @@ struct WorkspaceViewModelDestructiveStatementsTests {
     private struct StoppingConfirmer: DangerConfirmer {
         let document: EditorDocument
         func confirm(_ level: DangerLevel, sql: String) async -> Bool {
+            // Nobody answers the question before the statement's reader, which
+            // begins on the main actor too, is there to be stopped.
+            await MainActor.run {}
             await document.cancel(session: nil)
             return true
         }
