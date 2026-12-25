@@ -1035,7 +1035,8 @@
 "Rename" = "Rename";
 "⌘R runs every statement in the editor" = "⌘R runs every statement in the editor";
 "⌘R runs every statement in the script" = "⌘R runs every statement in the script";
-"Show Button Labels" = "Show Button Labels";
+"Button Labels" = "Button Labels";
+"Hide" = "Hide";
 "Remove from queue: %@" = "Remove from queue: %@";
 "Previous version" = "Previous version";
 "Next version" = "Next version";
@@ -1109,7 +1110,7 @@
 "Same as system" = "Same as system";
 "BerryDB shows the new language after a restart." = "BerryDB shows the new language after a restart.";
 "Restart BerryDB" = "Restart BerryDB";
-"Shows the name of a button beside its icon, in the toolbar, in query tabs and in collections. Table and diagram tabs show the names wherever there is room." = "Shows the name of a button beside its icon, in the toolbar, in query tabs and in collections. Table and diagram tabs show the names wherever there is room.";
+"The names of the buttons beside their icons, in the toolbar and in every tab. Automatic shows them in table and diagram tabs only." = "The names of the buttons beside their icons, in the toolbar and in every tab. Automatic shows them in table and diagram tabs only.";
 "BerryDB could not open again." = "BerryDB could not open again.";
 "BerryDB quits now. Open it again yourself." = "BerryDB quits now. Open it again yourself.";
 "Row limit for new SQL tabs" = "Row limit for new SQL tabs";

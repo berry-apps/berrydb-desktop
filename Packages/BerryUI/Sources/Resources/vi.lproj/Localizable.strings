@@ -1035,7 +1035,8 @@
 "Rename" = "Đổi tên";
 "⌘R runs every statement in the editor" = "⌘R chạy toàn bộ câu lệnh trong editor";
 "⌘R runs every statement in the script" = "⌘R chạy toàn bộ câu lệnh trong script";
-"Show Button Labels" = "Hiện nhãn nút chức năng";
+"Button Labels" = "Nhãn nút chức năng";
+"Hide" = "Ẩn";
 "Remove from queue: %@" = "Xóa khỏi hàng đợi: %@";
 "Previous version" = "Phiên bản trước";
 "Next version" = "Phiên bản sau";
@@ -1109,7 +1110,7 @@
 "Same as system" = "Giống hệ thống";
 "BerryDB shows the new language after a restart." = "BerryDB hiện ngôn ngữ mới sau khi khởi động lại.";
 "Restart BerryDB" = "Khởi động lại BerryDB";
-"Shows the name of a button beside its icon, in the toolbar, in query tabs and in collections. Table and diagram tabs show the names wherever there is room." = "Hiện tên nút bên cạnh biểu tượng, trên thanh công cụ, trong tab truy vấn và collection. Tab bảng và sơ đồ luôn hiện tên nút khi đủ chỗ.";
+"The names of the buttons beside their icons, in the toolbar and in every tab. Automatic shows them in table and diagram tabs only." = "Tên của nút bên cạnh biểu tượng, trên thanh công cụ và trong mọi tab. Tự động chỉ hiện tên trong tab bảng và tab sơ đồ.";
 "BerryDB could not open again." = "Không mở lại được BerryDB.";
 "BerryDB quits now. Open it again yourself." = "BerryDB sẽ thoát. Hãy tự mở lại ứng dụng.";
 "Row limit for new SQL tabs" = "Giới hạn dòng của tab SQL mới";
