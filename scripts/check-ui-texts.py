@@ -184,13 +184,18 @@ def unheard(source):
             yield start, end
 
 
-def is_all(source, symbols, end):
-    """Whether the closure that ends there holds these symbols and no more."""
-    start = next(index for index in range(symbols[0][0], 0, -1) if source.code[index] == "{" and source._close(index) == end)
-    rest = source.code[start:end]
-    for first, _, last in symbols:
-        rest = rest.replace(source.code[first:last], "")
-    return not re.search(r"\w", rest)
+def is_all(source, symbols, label):
+    """Whether the closure around these symbols, the first after `label`,
+    holds nothing else but stacks."""
+    first = symbols[0][0]
+    braces = (index for index in range(label, first) if source.code[index] == "{")
+    start = next((index for index in braces if source._close(index) > first), None)
+    if start is None:
+        return False
+    rest = source.code[start:source._close(start)]
+    for begin, _, last in symbols:
+        rest = rest.replace(source.code[begin:last], "")
+    return not re.search(r"\w", re.sub(r"\b[HVZ]Stack\b(\([^()]*\))?", "", rest))
 
 
 def nameless(source):
@@ -209,7 +214,7 @@ def nameless(source):
         label = next((start + index for index in labels if source._close(start + index) == end), start)
         inside = [icon for icon in icons if label < icon[0] < end]
         hidden = [icon for icon in symbols if label < icon[0] < end and icon not in icons]
-        if hidden and not inside and is_all(source, hidden, end):
+        if hidden and not inside and is_all(source, hidden, label):
             inside = hidden
         has_text = has_title or SHOWN_TEXT.search(source.code, label, end)
         if inside and not has_text and not NAME.search(source.code, label, last):
