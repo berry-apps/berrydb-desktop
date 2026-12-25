@@ -51,10 +51,12 @@ private struct ActivityScene {
             await maker.close()
             if let failure { throw failure }
 
+            // A login without privileges signs in to the server's own
+            // database: SQL Server lets it into no database it is not a user of.
             var signedIn = config
             if let login {
                 try await createLogin(login, driver: driver, on: admin)
-                signedIn = config.withLogin(login, password: password)
+                signedIn = base.withLogin(login, password: password)
             }
             let manager = ConnectionManager()
             let session = try await manager.open(signedIn)
@@ -187,7 +189,7 @@ private struct ActivityScene {
         try await withClients(1) { clients in
             let client = clients[0]
             for statement in fill { try await Self.execute(statement, on: client) }
-            try await Self.execute(setup.session.dialect.transactions.begin, on: client)
+            try await Self.execute(#require(setup.session.dialect.transactions.begin), on: client)
             try await Self.execute(update, on: client)
             let (shown, target) = try await listing(id(of: client)) { $0.state == .idleInTransaction }
             #expect(target.transactionAge != nil)

@@ -496,7 +496,8 @@ struct ProcessKillTests {
         _ = try await postgres.monitor.listing(for: postgres.session)
         let sent = await postgres.script.executed
         #expect(sent.first == "SET statement_timeout = '15000ms'")
-        #expect(sent.count == 3)
+        // The timeout, who the login is, the list, and how far its long statement is.
+        #expect(sent.count == 4)
         #expect(await postgres.pool.timeoutApplied(sessionID: postgres.session.id))
         #expect(await postgres.script.configs.map(\.applicationName) == ["BerryDB monitor"])
 
@@ -512,7 +513,7 @@ struct ProcessKillTests {
         defer { Task { await mysql.pool.closeAll() } }
         _ = try await mysql.monitor.listing(for: mysql.session)
         #expect(await mysql.script.bounds == [.seconds(15)])
-        #expect(await mysql.script.executed.count == 2)
+        #expect(await mysql.script.executed.count == 3)
 
         // An older MySQL server falls back to the session setting.
         let older = await Self.fixture(driver: .mysql, lists: [[Self.row(pid: 7, sessionStart: nil)]])

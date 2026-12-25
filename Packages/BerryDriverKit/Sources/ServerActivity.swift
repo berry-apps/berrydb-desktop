@@ -385,9 +385,10 @@ public struct DialectActivityProvider: ActivityProvider {
             if let code, limited.refusals.contains(code) { access.missingViewPrivilege = limited.privilege }
         }
         var sessions = Self.sessions(in: result, context: context)
-        let isLongRunning = { (session: SessionSnapshot) in
-            session.state != .idle && session.progress == nil && session.ownRole == nil
-                && (session.statementAge ?? .zero) >= Self.longRunning
+        // An idle session's age is that of its last statement.
+        let isLongRunning = { (session: SessionSnapshot) -> Bool in
+            guard session.state != .idle, session.state != .idleInTransaction else { return false }
+            return session.progress == nil && session.ownRole == nil && (session.statementAge ?? .zero) >= Self.longRunning
         }
         guard let statements = activity?.progress, sessions.contains(where: isLongRunning) else {
             return ActivitySnapshot(sessions: sessions, access: access)

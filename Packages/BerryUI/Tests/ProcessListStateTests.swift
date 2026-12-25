@@ -309,7 +309,7 @@ struct ProcessListStateTests {
             Self.session(1), Self.session(2, state: "idle"), Self.session(3, state: "background"), Self.session(4, role: .main),
         ]
         func offered(_ model: ProcessListModel) -> [[SessionAction]] {
-            model.sessions.map { session in [.cancelStatement, .endSession].filter { model.canSend($0, to: session) } }
+            model.sessions.map { session in [SessionAction.cancelStatement, .endSession].filter { model.canSend($0, to: session) } }
         }
         #expect(await offered(server.loadedModel()) == [[.cancelStatement, .endSession], [.endSession], [], []])
         server.activity = SQLServerDialect().activity
