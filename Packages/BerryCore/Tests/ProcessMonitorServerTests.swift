@@ -152,16 +152,16 @@ enum ProcessMonitorScenario {
             #expect(mine.ownRole == .main)
 
             let refusing = RecordingPrompter(.typeExpectedName)
-            await #expect(throws: SessionTerminationError.ownSession) {
-                _ = try await setup.monitor.terminate(mine, listedIn: shown, on: setup.session, presenter: refusing)
+            await #expect(throws: SessionActionError.ownSession) {
+                _ = try await setup.monitor.send(.endSession, to: mine, listedIn: shown, on: setup.session, presenter: refusing)
             }
             #expect(refusing.prompts.isEmpty)
 
             let prompter = RecordingPrompter(.typeExpectedName)
-            let outcome = try await setup.monitor.terminate(
-                target, listedIn: shown, on: setup.session, presenter: prompter
+            let outcome = try await setup.monitor.send(
+                .endSession, to: target, listedIn: shown, on: setup.session, presenter: prompter
             )
-            #expect(outcome == .terminated)
+            #expect(outcome == .sent)
             #expect(prompter.prompts.count == 1)
             #expect(prompter.prompts.first?.session == target)
             #expect(prompter.prompts.first?.operations.map(\.display) == [killStatement(victimID)])

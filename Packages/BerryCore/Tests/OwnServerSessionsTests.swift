@@ -206,18 +206,18 @@ struct OwnServerSessionsTests {
     /// other session of the app is listed and marked.
     @Test func eachEnginesListLeavesOutOnlyItsOwnReader() throws {
         let mysql = try #require(MySQLDialect().processListSQL())
-        #expect(mysql.contains("WHERE Id <> CONNECTION_ID()"))
+        #expect(mysql.contains("WHERE p.ID <> CONNECTION_ID()"))
         let postgres = try #require(PostgresDialect().processListSQL())
         #expect(postgres.contains("pid <> pg_backend_pid()"))
         for column in ["session_start", "statement_start", "application", "client", "transaction_seconds"] {
             #expect(postgres.contains("AS \(column)"), "\(column)")
         }
-        #expect(postgres.contains("host(client_addr) AS client"))
+        #expect(postgres.contains("host(a.client_addr) AS client"))
         for column in ["statement_start", "client"] {
             #expect(mysql.contains("AS \(column)"), "\(column)")
         }
         let sqlServer = try #require(SQLServerDialect().processListSQL())
-        #expect(sqlServer.contains("r.session_id <> @@SPID"))
+        #expect(sqlServer.contains("s.session_id <> @@SPID"))
         // `USER` is a reserved keyword of Transact-SQL, so the alias the
         // reader looks up as "user" is written between delimiters.
         #expect(sqlServer.contains("AS [user],"))

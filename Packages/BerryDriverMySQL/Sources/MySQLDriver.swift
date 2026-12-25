@@ -208,23 +208,6 @@ public struct MySQLDialect: SQLDialect, BitLiteralWriting {
         "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set",
     ]
 
-    /// A sleeping connection has an empty `State`, so its `Command`
-    /// ("Sleep") is shown instead. `Time` counts whole seconds in the
-    /// current state, which makes `statement_start` exact to a second. The
-    /// columns are those of
-    /// https://dev.mysql.com/doc/refman/8.4/en/information-schema-processlist-table.html
-    /// and https://mariadb.com/kb/en/information-schema-processlist-table/.
-    public func processListSQL() -> String? {
-        """
-        SELECT Id AS pid, User AS user, db AS db, COALESCE(NULLIF(State, ''), Command) AS state,
-               Info AS query, Time AS seconds, Host AS client,
-               UNIX_TIMESTAMP() - Time AS statement_start
-        FROM information_schema.PROCESSLIST
-        WHERE Id <> CONNECTION_ID()
-        ORDER BY Time DESC
-        """
-    }
-
     public func killSessionSQL(id: String) -> String? {
         guard Self.isValidSessionID(id) else { return nil }
         return "KILL \(id)"
@@ -326,7 +309,7 @@ public struct MySQLDialect: SQLDialect, BitLiteralWriting {
     /// (https://dev.mysql.com/doc/refman/8.4/en/identifiers.html). The
     /// grammar takes a quoted name there, not an expression, so the
     /// hexadecimal form `stringLiteral` uses for a backslash would not parse.
-    private func quotedUserAt(_ username: String, _ host: String?) -> String {
+    func quotedUserAt(_ username: String, _ host: String?) -> String {
         "\(quoteIdentifier(username))@\(quoteIdentifier(host?.isEmpty == false ? host! : "%"))"
     }
 }
