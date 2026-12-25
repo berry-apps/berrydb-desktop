@@ -236,6 +236,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// Whether names that differ in case are one database, once read.
     private var ignoresDatabaseCase: Bool?
 
+    /// What this connection puts in front of each statement (`comment(for:)`).
+    private nonisolated let comment: String
+
     static let batchSize = 500
     /// A batch ends early once its cells hold this many bytes, so that a few
     /// batches of long values do not take gigabytes.
@@ -257,6 +260,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         config: ConnectionConfig, connectTimeout: Duration = connectTimeout, on loop: (any EventLoop)? = nil
     ) async throws {
         self.config = config
+        self.comment = Self.comment(for: config)
         self.current = .known(config.database.flatMap { $0.isEmpty ? nil : $0 })
         self.cancelBox = MySQLCancelBox(config: config)
         let connection = try await Self.makeRawConnection(config, within: connectTimeout, on: loop)
@@ -784,13 +788,14 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// The caller records the statement of `owner` as running before, so a
     /// cancel for it is sent, and as ended after.
     private func stream(
-        _ sql: String,
+        _ statement: String,
         binds: [MySQLData] = [],
         owner: StatementTurn,
         clock: ContinuousClock,
         started: ContinuousClock.Instant,
         into writer: PacedWriter<Written>
     ) async throws -> QueryStats {
+        let sql = comment + statement
         try await MySQLLongPackets.requireAccepted(sql, binds: binds, on: connection)
         await beforeStatement?(sql)
         let (loop, readGate) = (loop, readGate)
@@ -1436,8 +1441,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         )
     }
 
-    private func textQuery(_ sql: String) async throws -> [[BerryValue]] {
+    private func textQuery(_ statement: String) async throws -> [[BerryValue]] {
         guard !isClosed else { throw DriverError.notConnected }
+        let sql = comment + statement
         do {
             try await MySQLLongPackets.requireAccepted(sql, on: connection)
             let rows = try await connection.simpleQuery(sql).get()
@@ -1482,6 +1488,19 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     }
 
     // MARK: - Settings for one statement
+
+    /// The process list has no column for a client's name, so the statements
+    /// of a side connection carry it in a comment. It is added to the text as
+    /// it is sent, behind every look at how a statement starts, and holds no
+    /// line break, so the line an error names stays the same. The connection
+    /// the user's statements run on adds nothing. Only plain characters of
+    /// the name are kept: `*/` would end the comment, and one that begins
+    /// with `!` is run (https://dev.mysql.com/doc/refman/8.4/en/comments.html).
+    static func comment(for config: ConnectionConfig) -> String {
+        guard let name = config.applicationName, name != ConnectionConfig.mainApplicationName else { return "" }
+        let plain = name.filter { $0.isASCII && ($0.isLetter || $0.isNumber || " ()-".contains($0)) }
+        return "/* \(plain) */ "
+    }
 
     /// How a server sets a variable for one statement.
     enum PerStatementForm: Equatable {
