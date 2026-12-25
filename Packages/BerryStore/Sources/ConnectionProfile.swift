@@ -17,6 +17,8 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     public var environmentName: String?
     /// A `WriteConfirmation`, or nil while none was chosen.
     public var writeConfirmation: String?
+    /// See `ConnectionProtection.isReadOnly`.
+    public var isReadOnly = false
     public var sortOrder: Int
 
     // SQLite
@@ -175,7 +177,8 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     /// A stored level this build does not know counts as the strictest one.
     public var protection: ConnectionProtection {
         ConnectionProtection(
-            label: environment, confirmation: writeConfirmation.map { WriteConfirmation(rawValue: $0) ?? .everyWrite }
+            label: environment, confirmation: writeConfirmation.map { WriteConfirmation(rawValue: $0) ?? .everyWrite },
+            isReadOnly: isReadOnly
         )
     }
 
@@ -243,7 +246,8 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
             mongoReplicaSet: driver == .mongodb ? mongoReplicaSet : nil,
             mongoAuthMechanism: driver == .mongodb ? mongoAuthMechanism : nil,
             mongoAppName: driver == .mongodb ? mongoAppName : nil,
-            elasticsearchAPIKey: (driver == .elasticsearch && elasticsearchAPIKeyEnabled) ? elasticsearchAPIKey : nil
+            elasticsearchAPIKey: (driver == .elasticsearch && elasticsearchAPIKeyEnabled) ? elasticsearchAPIKey : nil,
+            isReadOnly: isReadOnly
         )
     }
 }

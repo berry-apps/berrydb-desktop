@@ -54,6 +54,8 @@ public struct WorkspaceMenuActions {
     public var hasAnySession: Bool
     public var hasIntelligence: Bool
     public var canImport: Bool
+    /// False while the connection is in read-only mode.
+    public var canWrite: Bool
     public var processListSupported: Bool
  /// User & permission management.
     public var userManagementSupported: Bool
@@ -129,6 +131,7 @@ public struct WorkspaceMenuActions {
         hasAnySession: Bool,
         hasIntelligence: Bool,
         canImport: Bool,
+        canWrite: Bool = true,
         processListSupported: Bool,
         userManagementSupported: Bool,
         focusedTabIsEditor: Bool,
@@ -178,6 +181,7 @@ public struct WorkspaceMenuActions {
         self.hasAnySession = hasAnySession
         self.hasIntelligence = hasIntelligence
         self.canImport = canImport
+        self.canWrite = canWrite
         self.processListSupported = processListSupported
         self.userManagementSupported = userManagementSupported
         self.focusedTabIsEditor = focusedTabIsEditor
@@ -367,12 +371,12 @@ public struct WorkspaceCommands: Commands {
                 .disabled(actions?.openDiagram == nil)
             Divider()
             Button(L("New Table…")) { actions?.newTable() }
-                .disabled(actions?.hasSession != true)
+                .disabled(actions?.hasSession != true || actions?.canWrite != true)
             Button(L("Import CSV…")) { actions?.importCSV() }
                 .disabled(actions?.canImport != true)
             Button(L("Import SQL File…")) { actions?.importSQL() }
                 .keyboardShortcut("i", modifiers: [.command, .option])
-                .disabled(actions?.hasSession != true)
+                .disabled(actions?.hasSession != true || actions?.canWrite != true)
             if actions?.processListSupported == true {
                 Button(L("Processes")) { actions?.showProcesses() }
             }
@@ -383,7 +387,7 @@ public struct WorkspaceCommands: Commands {
             Button(L("Backup…")) { actions?.backup() }
                 .disabled(actions?.hasAnySession != true)
             Button(L("Restore Database from File…")) { actions?.restoreDump() }
-                .disabled(actions?.hasAnySession != true)
+                .disabled(actions?.hasAnySession != true || actions?.canWrite != true)
             Divider()
             Button(L("Refresh Schema")) { actions?.refreshSchema() }
                 .keyboardShortcut(combo(.refreshSchema))

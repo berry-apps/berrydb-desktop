@@ -35,13 +35,16 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
 
     public var id: String { object.id }
  /// Editing EXISTING rows requires a discovered primary key (06 safety).
-    public var canEdit: Bool { detailLoaded && !pkColumns.isEmpty }
+    public var canEdit: Bool { detailLoaded && !pkColumns.isEmpty && !isReadOnlyConnection }
     /// Inserting needs no primary key — an INSERT has no row identity to match —
     /// so an empty table is always insertable, enabling quick data entry on
  /// fresh tables (D4b).
     public var canInsert: Bool {
-        detailLoaded && !buffer.columns.isEmpty && (canEdit || buffer.rowCount == 0)
+        detailLoaded && !buffer.columns.isEmpty && !isReadOnlyConnection && (canEdit || buffer.rowCount == 0)
     }
+
+    private var session: Session?
+    var isReadOnlyConnection: Bool { session?.protection.isReadOnly == true }
 
     public init(object: SchemaObject) {
         self.object = object
@@ -55,6 +58,7 @@ public final class TableTabState: @preconcurrency Identifiable, EditableGrid {
 
     public func load(session: Session, catalog: SchemaCatalog?) {
         self.catalog = catalog
+        self.session = session
         reload(session: session)
     }
 

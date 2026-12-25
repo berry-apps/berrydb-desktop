@@ -68,6 +68,7 @@ struct UserManagementView: View {
             } label: {
                 Label(L("New User…"), systemImage: "plus")
             }
+            .startsWrite()
             ReloadButton {
                 dropError = nil
                 onReload()
@@ -138,6 +139,7 @@ struct UserManagementView: View {
             .foregroundStyle(.red)
             .frame(width: 56)
             .disabled(droppingUser != nil)
+            .startsWrite()
         }
         .font(.callout)
         .padding(.vertical, 3)

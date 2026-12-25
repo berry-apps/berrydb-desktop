@@ -62,7 +62,9 @@ enum ProtectionQuestion: Equatable {
     }
 
     static func losses(from saved: ConnectionProtection, to changed: ConnectionProtection) -> [String] {
-        guard saved.isProduction, !changed.isProduction else { return [] }
+        var losses: [String] = []
+        if saved.isReadOnly, !changed.isReadOnly { losses.append(L("Statements that change data or structure can run again.")) }
+        guard saved.isProduction, !changed.isProduction else { return losses }
         let writes: [String] = switch changed.confirmation {
         case .never: [L("Writes run without a question, also those that delete or drop something.")]
         case .destructive: [
@@ -71,7 +73,7 @@ enum ProtectionQuestion: Equatable {
         ]
         case .everyWrite: [L("DROP and TRUNCATE ask for a click, no longer for the name.")]
         }
-        return writes + [
+        return losses + writes + [
             L("The assistant may run statements that only read without asking, if that is turned on for it."),
             L("The schema and query plans may be read in the background."),
             L("Coding agents with live reads get more rows and more time for each read."),
@@ -101,6 +103,8 @@ enum ProtectionQuestion: Equatable {
 struct ConnectionProtectionSection<CertificateCheck: View>: View {
     @Binding var environment: EnvironmentDraft
     @Binding var confirmation: WriteConfirmation?
+    @Binding var isReadOnly: Bool
+    let driver: DriverID
     /// Offers to have the server prove who it is, and shows what came of it.
     /// Empty where there is nothing to offer.
     @ViewBuilder var certificateCheck: () -> CertificateCheck
@@ -124,7 +128,18 @@ struct ConnectionProtectionSection<CertificateCheck: View>: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 certificateCheck()
+                if !isReadOnly {
+                    Button(L("Open in Read-Only Mode")) { isReadOnly = true }
+                        .help(L("For a connection you only look at. You can turn it off below."))
+                }
             }
+        }
+        Section(L("Read-only")) {
+            Toggle(L("Refuse everything that writes"), isOn: $isReadOnly)
+            Text(readOnlyExplanation)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         Section(L("Confirmation")) {
             // Production has one answer, shown and not offered. A level chosen
@@ -153,6 +168,25 @@ struct ConnectionProtectionSection<CertificateCheck: View>: View {
         case .destructive: L("Asks before statements that delete or drop something, and once before each script, whatever is set for the whole app.")
         case .everyWrite: L("Asks before every statement that is not known to only read. A run of several asks once.")
         }
+    }
+
+    /// Who refuses the writes, and what the server's own mode lets through:
+    /// PostgreSQL's mode covers tables that are not temporary
+    /// (https://www.postgresql.org/docs/current/sql-set-transaction.html),
+    /// and MySQL's does not stop `SELECT … INTO OUTFILE`
+    /// (https://dev.mysql.com/doc/refman/8.4/en/select-into.html).
+    private var readOnlyExplanation: String {
+        let check = switch driver {
+        case .postgres:
+            L("PostgreSQL refuses writes to tables itself, also inside functions. A function that writes files or reaches another server can still do so if the account may.")
+        case .mysql:
+            L("The server refuses writes to tables itself, also inside functions. An account with the FILE right can still write files on the server.")
+        case .sqlite:
+            L("SQLite refuses writes to the database file itself.")
+        default:
+            L("This check is BerryDB's own: it refuses writes and what it does not recognize before sending them. The server does not enforce it.")
+        }
+        return check + " " + L("For sensitive data, also use an account with fewer rights.")
     }
 
     private func title(of kind: EnvironmentDraft.Kind) -> String {

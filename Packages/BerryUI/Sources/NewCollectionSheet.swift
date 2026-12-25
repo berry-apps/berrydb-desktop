@@ -70,6 +70,7 @@ struct NewCollectionSheet: View {
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .disabled(isCreating)
+                .startsWrite()
             }
         }
         .padding(16)

@@ -43,6 +43,14 @@ enum DataSourceWriteGate {
         )
     }
 
+    /// The same on `session`, where read-only mode also takes in what is not
+    /// known to only read.
+    static func operations(for query: DataSourceQuery, on session: DataSourceSession) -> [ClassifiedOperation] {
+        let writes = operations(for: query)
+        guard writes.isEmpty, session.protection.isReadOnly, DataSourceDangerGuard.hasUnprovenStage(query) else { return writes }
+        return [ClassifiedOperation(effect: .unknown, display: "")]
+    }
+
     static func createCollectionOperations(
         _ ref: CollectionRef, options: BerryDocument, kind: DataSourceKind
     ) -> [ClassifiedOperation] {
@@ -142,7 +150,7 @@ enum DataSourceWriteGate {
     static func stream(
         _ query: DataSourceQuery, on session: DataSourceSession, presenter: (any WritePrompter)?
     ) async -> AsyncThrowingStream<DataSourceEvent, Error>? {
-        let operations = operations(for: query)
+        let operations = operations(for: query, on: session)
         guard !operations.isEmpty else { return session.connection.query(query) }
         guard let authorization = await authorize(operations, on: session, presenter: presenter) else { return nil }
         defer { authorization.finish() }

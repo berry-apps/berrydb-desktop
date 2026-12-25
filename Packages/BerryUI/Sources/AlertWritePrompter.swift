@@ -16,6 +16,18 @@ public struct AlertWritePrompter: WritePrompter {
         await MainActor.run { Self.run(prompt) }
     }
 
+    public func explain(_ refusal: ReadOnlyRefusal, on target: WriteTarget) async {
+        await MainActor.run {
+            let openSettings = WorkspaceViewModel.protectionEditor(ofSession: target.sessionID)
+            let alert = NSAlert()
+            alert.messageText = L("Nothing was sent")
+            alert.informativeText = DriverError.refusedReadOnly(refusal).localizedDescription + "\n\n" + Self.location(of: target)
+            alert.addButton(withTitle: L("OK"))
+            if openSettings != nil { alert.addButton(withTitle: L("Connection Settings…")) }
+            if alert.runModal() == .alertSecondButtonReturn { openSettings?() }
+        }
+    }
+
     @MainActor
     private static func run(_ prompt: WritePrompt) -> WritePromptAnswer {
         let message: String

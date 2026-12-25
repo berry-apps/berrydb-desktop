@@ -66,6 +66,8 @@ public enum DriverError: Error, Sendable {
     /// was undone by an error before its turn came. It was not sent, since it
     /// would have been saved outside of that transaction.
     case transactionUndone
+    /// The connection is in read-only mode, and the statement was not sent.
+    case refusedReadOnly(ReadOnlyRefusal)
 }
 
 extension DriverError {
@@ -215,6 +217,26 @@ extension DriverError: LocalizedError {
                 localized: "This was not run. An error undid the open transaction while it was waiting for its turn.",
                 bundle: driverKitModuleBundle
             )
+        case .refusedReadOnly(.change):
+            return String(
+                localized: "This connection is read-only. This would change something, so it was not sent.",
+                bundle: driverKitModuleBundle
+            )
+        case .refusedReadOnly(.unrecognized):
+            return String(
+                localized: "This connection is read-only. This is not known to only read, so it was not sent.",
+                bundle: driverKitModuleBundle
+            )
+        case .refusedReadOnly(.endsMode):
+            return String(
+                localized: "This connection is read-only. This would end the read-only mode, so it was not sent. Turn the mode off in the settings of the connection, then connect again.",
+                bundle: driverKitModuleBundle
+            )
+        case .refusedReadOnly(.file):
+            return String(
+                localized: "This connection is read-only. Scripts, backups and files of rows cannot be brought in.",
+                bundle: driverKitModuleBundle
+            )
         }
     }
 }
@@ -244,7 +266,7 @@ extension DriverError {
     /// `readOnlyUnavailable` with the failure's own words.
     public static func readOnlySetupFailure(_ mapped: DriverError) -> DriverError {
         switch mapped {
-        case .connectionLost, .cancelled: mapped
+        case .connectionLost, .cancelled, .readOnlyUnavailable: mapped
         default: .readOnlyUnavailable(mapped.detail)
         }
     }

@@ -35,7 +35,7 @@ struct TableTabView: View {
                 pendingCount: state.pendingCount,
                 isApplying: state.isApplying,
                 applyError: state.editError ?? state.applyError,
-                readOnlyReason: (state.detailLoaded && !state.canInsert) ? L("Read-only: table has no primary key") : nil,
+                readOnlyReason: readOnlyReason,
                 canEdit: state.canEdit,
                 onDiscard: { GridEditStaging.endAnyCellEditing(in: NSApp.keyWindow) { state.discard() } },
                 onReview: {
@@ -74,6 +74,11 @@ struct TableTabView: View {
         }
     }
 
+    private var readOnlyReason: String? {
+        if state.isReadOnlyConnection { return ReadOnlyText.reason }
+        return state.detailLoaded && !state.canInsert ? L("Read-only: table has no primary key") : nil
+    }
+
     /// Reads the rows again with the filter as it is typed.
     private func reload() {
         guard let session else { return }
@@ -96,6 +101,7 @@ struct TableTabView: View {
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
             .disabled(!state.canInsert || state.buffer.isAppending)
             .help(L("Add Row"))
+            .startsWrite()
 
             Button {
                 showExport = true

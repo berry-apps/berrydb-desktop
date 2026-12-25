@@ -37,6 +37,17 @@ struct ConnectionProtectionStoreTests {
         #expect(try store.allProfiles().map(\.protection.chosenConfirmation) == [level, nil])
     }
 
+    @Test func theModeIsReadBackAndReachesTheConnection() throws {
+        let store = try BerryStore(path: ":memory:")
+        var profile = ConnectionProfile(driverID: "postgres", name: "Shop")
+        #expect(!profile.isReadOnly)
+        profile.isReadOnly = true
+        try store.save(profile)
+        let saved = try #require(try store.allProfiles().first)
+        #expect(saved.protection.isReadOnly)
+        #expect(saved.makeConfig(password: nil).isReadOnly)
+    }
+
     /// The last migrations of version 1.2.2 and of the build before labels
     /// had names.
     @Test(arguments: ["v38-file-bookmarks", "v42-query-replay-plan-kind"])

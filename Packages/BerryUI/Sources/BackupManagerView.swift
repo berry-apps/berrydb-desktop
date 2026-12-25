@@ -102,9 +102,11 @@ struct BackupManagerView: View {
                     confirmRestore = true
                 }
             }
+            .startsWrite()
             toolButton(L("Restore from File…"), "arrow.counterclockwise.circle", enabled: !isRestoring && (viewModel.session != nil || viewModel.dataSourceSession != nil)) {
                 restoreRequest = RestoreRequest(file: nil)
             }
+            .startsWrite()
             // Not under a restore, which reads the file, and whose progress
             // is where a failure of Delete would be shown. The list of work
             // is asked too: it still knows of the restore when this view was

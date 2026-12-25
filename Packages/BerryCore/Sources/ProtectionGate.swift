@@ -250,6 +250,14 @@ public enum WriteRequest: Sendable {
     case externalTool(ExternalToolRun, target: WriteTarget)
     /// Operations a non-SQL classifier produced.
     case classified([ClassifiedOperation], target: WriteTarget)
+
+    var target: WriteTarget {
+        switch self {
+        case .sqlStatements(_, let target), .accountCreation(_, _, let target), .sqlStream(_, _, _, let target),
+             .externalTool(_, let target), .classified(_, let target):
+            target
+        }
+    }
 }
 
 /// One dialog for a whole request.
@@ -291,6 +299,13 @@ public enum WritePromptAnswer: Equatable, Sendable {
 /// level, and whether a typed answer matches, come from `ProtectionGate`.
 public protocol WritePrompter: Sendable {
     func present(_ prompt: WritePrompt) async -> WritePromptAnswer
+    /// Says why a request on a connection in read-only mode was refused
+    /// without a question.
+    func explain(_ refusal: ReadOnlyRefusal, on target: WriteTarget) async
+}
+
+extension WritePrompter {
+    public func explain(_ refusal: ReadOnlyRefusal, on target: WriteTarget) async {}
 }
 
 /// Proof that a write was approved, for the session it was approved on.
@@ -378,13 +393,18 @@ public struct WriteAuthorization: Sendable {
 
 extension ProtectionGate {
     /// Classifies the request, applies `policy`, and asks `presenter` once
-    /// when the request needs it. Nil means refused: declined, typed wrong,
+    /// when the request needs it. Nil means refused: a write in read-only
+    /// mode, which `presenter` explains instead, declined, typed wrong,
     /// a typed confirmation with no name to ask for, or no presenter where
     /// every write asks. Elsewhere a request with no presenter runs, as work
     /// in the background and tests do.
     public static func authorize(
         _ request: WriteRequest, policy: ProtectionPolicy, presenter: (any WritePrompter)?
     ) async -> WriteAuthorization? {
+        if policy.protection.isReadOnly, let refusal = ReadOnlyMode.refusal(of: request) {
+            await presenter?.explain(refusal, on: request.target)
+            return nil
+        }
         let target: WriteTarget
         let level: DangerLevel
         let operations: [ClassifiedOperation]
@@ -492,6 +512,10 @@ extension ProtectionGate {
         _ action: SessionAction, on session: SessionSnapshot, sql: String, policy: ProtectionPolicy,
         target: WriteTarget, presenter: (any WritePrompter)?
     ) async -> WriteAuthorization? {
+        guard !policy.protection.isReadOnly else {
+            await presenter?.explain(.change, on: target)
+            return nil
+        }
         let approved = WriteAuthorization(sessionID: target.sessionID, policy: policy, allowance: .init(statements: [sql]))
         let operation = ClassifiedOperation(effect: .sessionControl, display: sql, typedName: session.key.id.text)
         guard let presenter, let ask = ask(for: operation, policy: policy) else { return nil }

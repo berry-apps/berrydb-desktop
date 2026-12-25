@@ -901,6 +901,13 @@ public final class WorkspaceViewModel {
 
     public var isProductionSession: Bool { openProtection?.isProduction ?? false }
 
+    var isReadOnlySession: Bool { openProtection?.isReadOnly ?? false }
+
+    /// What a window's title says about its connection.
+    var protectionSubtitle: String {
+        [openProtection?.label?.title, isReadOnlySession ? L("Read-only") : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+
     /// The tab object for a given id.
     public func tab(for id: String) -> WorkspaceTab? {
         tabs.first { $0.id == id }

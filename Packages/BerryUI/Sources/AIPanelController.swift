@@ -1320,6 +1320,11 @@ public final class AIPanelController {
                     await self?.runDirectStatement(sql, lease: lease, autoRun: autoRun, card: card) ?? .denied
                 },
                 directStatementDanger: { [weak self] sql in self?.directStatementDanger(sql) ?? .safe },
+                isReadOnlyStore: dataSourceSession?.protection.isReadOnly ?? false,
+                directStatementIsRefused: { [weak self] sql in
+                    guard let store = self?.dataSourceSession else { return false }
+                    return AIDataSourceStatement.isRefused(sql, on: store)
+                },
                 listCollections: { collectionNames },
                 store: store,
                 profileID: currentProfileID,

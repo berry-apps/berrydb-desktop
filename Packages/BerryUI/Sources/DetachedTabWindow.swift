@@ -34,8 +34,9 @@ public struct DetachedTabWindow: View {
                 .connectionWaitBanner(viewModel.session)
                 .safeAreaInset(edge: .top, spacing: 0) { ConnectionStrip(name: viewModel.connectionTitle) }
                 .environment(\.connectionEnvironment, viewModel.openProtection?.label)
+                .environment(\.isReadOnlyConnection, viewModel.isReadOnlySession)
                 .navigationTitle(tab.title)
-                .navigationSubtitle(viewModel.openProtection?.label?.title ?? "")
+                .navigationSubtitle(viewModel.protectionSubtitle)
                 .frame(minWidth: Self.minimumSize.width, minHeight: Self.minimumSize.height)
                 .background(WindowCloseObserver(mayClose: { window, close in
                     viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs, window: window, then: close)
@@ -132,13 +133,14 @@ public struct DetachedTabWindow: View {
 }
 
 /// Names the connection of a window that has no sidebar, once the connection
-/// has a label.
+/// has a label or is read-only.
 struct ConnectionStrip: View {
     let name: String
     @Environment(\.connectionEnvironment) private var label
+    @Environment(\.isReadOnlyConnection) private var isReadOnly
 
     var body: some View {
-        if label != nil {
+        if label != nil || isReadOnly {
             HStack(spacing: 6) {
                 Text(verbatim: name).font(.caption).lineLimit(1).truncationMode(.middle).help(name)
                 WindowEnvironmentBadge()

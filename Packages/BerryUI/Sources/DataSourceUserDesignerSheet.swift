@@ -114,6 +114,7 @@ struct DataSourceUserDesignerSheet: View {
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
             .disabled(!isValid || isApplying)
+            .startsWrite()
         }
         .padding(10)
     }

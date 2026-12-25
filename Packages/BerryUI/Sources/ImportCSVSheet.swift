@@ -268,6 +268,7 @@ struct ImportCSVSheet: View {
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .disabled(!model.canImport)
+                .startsWrite()
         }
         .padding(10)
     }

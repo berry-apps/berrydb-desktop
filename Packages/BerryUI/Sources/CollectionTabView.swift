@@ -48,7 +48,8 @@ struct CollectionTabView: View {
         }
     }
 
-    private var canWrite: Bool { session?.capabilities.write == true }
+    @Environment(\.isReadOnlyConnection) private var isReadOnly
+    private var canWrite: Bool { session?.capabilities.write == true && !isReadOnly }
 
     private var headerBar: some View {
         HStack(spacing: 8) {
@@ -75,6 +76,7 @@ struct CollectionTabView: View {
             .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
             .disabled(!canWrite)
+            .startsWrite()
 
             Spacer()
         }

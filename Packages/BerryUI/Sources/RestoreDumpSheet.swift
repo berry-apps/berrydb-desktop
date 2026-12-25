@@ -159,6 +159,7 @@ public struct RestoreDumpSheet: View {
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
                     .disabled(!isFinished && (fileURL == nil || !confirmDanger || isRestoring))
+                    .startsWrite()
             }
             .padding(12)
         }

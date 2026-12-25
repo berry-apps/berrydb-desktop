@@ -77,6 +77,7 @@ struct SessionDetailView: View {
             Task { await model.send(action, to: session) }
         }
         .disabled(!model.canSend(action, to: session))
+        .startsWrite()
     }
 
     @ViewBuilder

@@ -157,6 +157,7 @@ struct UserDesignerSheet: View {
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
             .disabled(!design.isValid(grantOptions: grantOptions) || rejection(design) != nil || isApplying)
+            .startsWrite()
         }
         .padding(10)
     }
