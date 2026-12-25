@@ -161,7 +161,7 @@ extension DiagramTabState {
     }
 
     private func save() {
-        guard let keeper, missed == nil, let kept = kept(), kept != written, let step = stepBack else { return }
+        guard let keeper, missed == nil, let kept = self.kept(), kept != written, let step = stepBack else { return }
         do {
             try keeper.save(kept)
             let hadChange = !kept.isArranged(like: written)
@@ -185,6 +185,14 @@ extension DiagramTabState {
         (board, expanded, known, done, undone) = (other.step.board, other.step.expanded, other.known, other.done, other.undone)
         showChange(other.step.reading.updated(from: newest), arranging: other.step.arrangement, keepsPending: false)
         isAdopting = true
+    }
+
+    /// Once it is on the screen, nothing is left to write but where this
+    /// window looks.
+    func adopted() {
+        let viewport = written?.viewport
+        (isAdopting, written) = (false, kept())
+        written?.viewport = viewport
     }
 
     func adoptMissed() {
@@ -357,6 +365,7 @@ extension DiagramTabState {
     func dismissNewTables() {
         for table in keeper?.newTables ?? [] { known[table.database ?? "", default: []].insert(table.name) }
         keeper?.newTables = []
+        isAdopting = false
         writeSoon()
     }
 }

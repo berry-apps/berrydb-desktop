@@ -329,7 +329,7 @@ public final class DiagramTabState {
             // Without its tables it has no lines to be kept.
             guard isComplete, let board = drawing.board else { return }
             self.board = board
-            if isAdopting, written?.database == database { (isAdopting, written) = (false, kept()) } else { writeSoon() }
+            if isAdopting, written?.database == database { adopted() } else { writeSoon() }
             adoptMissed()
         }
     }

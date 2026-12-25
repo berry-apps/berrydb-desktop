@@ -176,6 +176,7 @@ struct DiagramKeptTests {
         let first = try await open(shelf: shelf, id: id)
         first.write()
         let second = try await open(try #require(shelf.kept), on: server, shelf: shelf, id: id)
+        second.viewport = DiagramViewport(zoom: 0.7, center: .zero)
         server.ignore([.details])
         second.load()
         #expect(second.isReading)
@@ -185,6 +186,9 @@ struct DiagramKeptTests {
         server.answer()
         try await Server.wait { second.missed == nil && second.unshown == nil && !second.isAdopting && !second.isReading }
         #expect(places(second) == places(first))
+        // Where it looks is its own, and still written when it closes.
+        second.cancel()
+        #expect(shelf.kept?.viewport?.zoom == 0.7)
     }
 
     // MARK: Undo
