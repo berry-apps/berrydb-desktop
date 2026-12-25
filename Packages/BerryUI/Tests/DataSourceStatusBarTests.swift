@@ -33,6 +33,33 @@ struct DataSourceStatusBarTests {
         try await ViewSnapshot.write("data-source-cut-short", size: size, cut)
     }
 
+    @Test func aTabThatRanNothingDoesNotSayThatItRuns() throws {
+        func showsProgress(_ view: some View) -> Bool {
+            let host = NSHostingView(rootView: view)
+            host.frame = CGRect(x: 0, y: 0, width: 700, height: 500)
+            let window = NSWindow(contentRect: host.frame, styleMask: [], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil }
+            host.layoutSubtreeIfNeeded()
+            var views: [NSView] = [host]
+            while let view = views.popLast() {
+                if view is NSProgressIndicator { return true }
+                views += view.subviews
+            }
+            return false
+        }
+        #expect(showsProgress(DataSourceStatusBar(buffer: DataSourceResultBuffer())))
+        #expect(!showsProgress(QdrantQueryTabView(
+            state: QdrantQueryTabState(title: "Query"), session: nil, isProduction: false, collections: [],
+            onApplyWrites: { _ in DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled) }
+        )))
+        #expect(!showsProgress(ElasticsearchQueryTabView(
+            state: ElasticsearchQueryTabState(title: "Query"), session: nil, isProduction: false, collections: [],
+            onApplyWrites: { _ in DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled) }
+        )))
+    }
+
     @Test func theTextsAreTranslated() throws {
         let vietnamese = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj").flatMap(Bundle.init(path:)))
         let label = "More items left out"
