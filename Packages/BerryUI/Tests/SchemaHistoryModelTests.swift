@@ -236,17 +236,24 @@ struct SchemaHistoryModelTests {
     @Test func aLatePageOfTheWholeChangeIsDropped() async {
         let (marksGate, pageGate) = (Gate(), Gate())
         let customers = SchemaObjectKey(database: "shop", name: "customers", kind: "table")
+        let asked = Shared(false)
         let model = SchemaHistoryModel(marks: { object in
-            if object == customers { await marksGate.wait() }
+            if object == customers {
+                asked.value = true
+                await marksGate.wait()
+            }
             return object == customers ? [] : [mark(3), mark(2)]
         }, entries: { _, object, _ in
             if object == nil { await pageGate.wait() }
-            return (added(object == nil ? "everything" : "orders"), nil)
+            let name = object == nil ? "everything" : "orders"
+            return (added(name), nil)
         })
         await model.loadMarks()
         let whole = model.detailLoad
         model.show(only: customers)
         let late = model.marksLoad
+        // Until then the task has not read which table it is for.
+        while !asked.value { await Task.yield() }
         model.show(only: orders)
         await model.marksLoad?.value
         await model.detailLoad?.value

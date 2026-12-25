@@ -12,7 +12,8 @@ enum DiagramPrint {
         guard let info = NSPrintInfo.shared.copy() as? NSPrintInfo, let document = PDFDocument(data: pdf),
               let page = document.page(at: 0) else { return nil }
         let size = page.bounds(for: .mediaBox).size
-        info.orientation = size.width > size.height ? .landscape : .portrait
+        let isWide = size.width > size.height
+        info.orientation = isWide ? .landscape : .portrait
         let operation = document.printOperation(for: info, scalingMode: .pageScaleDownToFit, autoRotate: false)
         operation?.jobTitle = name
         operation?.printPanel.options.formUnion([.showsPaperSize, .showsOrientation])

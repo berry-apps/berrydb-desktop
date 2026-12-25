@@ -118,7 +118,8 @@ struct TimeMachineView: View {
                 Label(L("No recorded changes of \(model.shown.object?.qualifiedName ?? "")"), systemImage: "line.3.horizontal.decrease.circle")
             } description: {
                 if let oldest = marks.last {
-                    Text(L("The history of this connection starts on \(oldest.at.formatted(date: .long, time: .shortened))."))
+                    let start = oldest.at.formatted(date: .long, time: .shortened)
+                    Text(L("The history of this connection starts on \(start). Details of old changes are not kept."))
                 }
             } actions: {
                 Button(L("Show All Changes")) { object = nil }
@@ -138,6 +139,12 @@ struct TimeMachineView: View {
         SampleDatabase.seededHistoryEnd(of: marks).map { mark.at < $0 } ?? false
     }
 
+    private func summary(of mark: SchemaChangeRecord, among marks: [SchemaChangeRecord]) -> String {
+        if let object = model.shown.object { return SchemaChangeText.summary(of: mark, only: object) }
+        let first = SchemaHistoryModel.firstRecord(in: marks)
+        return SchemaChangeText.summary(of: mark, isFirstRecord: mark.id == first)
+    }
+
     private func markPicker(_ marks: [SchemaChangeRecord]) -> some View {
         List(selection: $model.selectedID) {
             ForEach(model.shown.marks, id: \.id) { mark in
@@ -153,10 +160,7 @@ struct TimeMachineView: View {
                                 .background(.quaternary, in: Capsule())
                         }
                     }
-                    Text(
-                        model.shown.object.map { SchemaChangeText.summary(of: mark, only: $0) }
-                            ?? SchemaChangeText.summary(of: mark, isFirstRecord: mark.id == SchemaHistoryModel.firstRecord(in: marks))
-                    )
+                    Text(summary(of: mark, among: marks))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

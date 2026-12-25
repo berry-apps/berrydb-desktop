@@ -465,6 +465,11 @@ struct GraphReaderTests {
         #expect(second.nextSince == nil)
         let changed = try reader.changes(profileID: profile, of: ids[1], only: orders, from: nil, limit: 50)
         #expect(changed.entries.first?.diff?.columnsAdded == ["note"])
+        // The last change removed the view, and the key that `orders` holds.
+        let removed = try reader.changes(profileID: profile, of: ids[0], only: orders, from: nil, limit: 50)
+        #expect(removed.entries.map(\.kind) == [.relationRemoved])
+        let customers = SchemaObjectKey(database: "shop", name: "customers", kind: "table")
+        #expect(try reader.changes(profileID: profile, of: ids[0], only: customers, from: nil, limit: 50).entries.isEmpty)
         let view = SchemaObjectKey(database: "shop", name: "recent_orders", kind: "view")
         #expect(try reader.changes(profileID: profile, of: ids[0], only: view, from: nil, limit: 50).entries.map(\.kind) == [.removed])
         #expect(try reader.changes(profileID: profile, of: ids[1], only: view, from: nil, limit: 50).entries.isEmpty)

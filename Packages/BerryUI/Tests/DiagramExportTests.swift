@@ -353,18 +353,27 @@ struct DiagramExportTests {
         let shared = NSPrintInfo.shared.orientation
         let (page, info, title) = try await printed(picture, in: Place())
         #expect(title == "orders" && NSPrintInfo.shared.orientation == shared)
-        #expect(info.orientation == (size.width > size.height ? .landscape : .portrait))
+        let isWide = size.width > size.height
+        let orientation: NSPrintInfo.PaperOrientation = isWide ? .landscape : .portrait
+        #expect(info.orientation == orientation)
         let paper = page.bounds(for: .mediaBox)
-        #expect((paper.width > paper.height) == (size.width > size.height))
+        let isWidePaper = paper.width > paper.height
+        #expect(isWidePaper == isWide)
 
         // All of it is on the paper, in its own shape, as large as fits.
         let area = try drawn(on: page)
         #expect(paper.insetBy(dx: 5, dy: 5).contains(area), "\(area) on \(paper)")
-        #expect(abs(area.width / area.height - size.width / size.height) < 0.15, "\(area)")
-        let isSmall = size.width < 300
-        let share = max(area.width / paper.width, area.height / paper.height)
-        #expect(isSmall ? abs(area.width - size.width) < 3 : share > 0.85, "\(area) on \(paper)")
-        #expect(abs(area.midX - paper.midX) < 25 && abs(area.midY - paper.midY) < 25, "\(area) on \(paper)")
+        let shape: CGFloat = area.width / area.height
+        let wanted: CGFloat = size.width / size.height
+        #expect(abs(shape - wanted) < 0.15, "\(area)")
+        if size.width < 300 {
+            #expect(abs(area.width - size.width) < 3, "\(area)")
+        } else {
+            let share: CGFloat = max(area.width / paper.width, area.height / paper.height)
+            #expect(share > 0.85, "\(area) on \(paper)")
+        }
+        #expect(abs(area.midX - paper.midX) < 25, "\(area) on \(paper)")
+        #expect(abs(area.midY - paper.midY) < 25, "\(area) on \(paper)")
     }
 
     @Test func aPrintedDiagramHasItsTablesOnWhite() async throws {
@@ -376,7 +385,8 @@ struct DiagramExportTests {
         for table in ["addresses", "customers", "order_items", "orders"] { #expect(text.contains(table), "\(table)") }
         let image = page.thumbnail(of: page.bounds(for: .mediaBox).size, for: .mediaBox)
         let pixels = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
-        #expect(pixels.colorAt(x: pixels.pixelsWide / 2, y: 2)?.usingColorSpace(.deviceRGB)?.brightnessComponent ?? 0 > 0.98)
+        let edge = try #require(pixels.colorAt(x: pixels.pixelsWide / 2, y: 2)?.usingColorSpace(.deviceRGB))
+        #expect(edge.brightnessComponent > 0.98)
         state.cancel()
     }
 

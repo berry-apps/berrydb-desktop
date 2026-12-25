@@ -37,17 +37,11 @@ extension WorkspaceViewModel {
     }
 
     /// Prints the diagram in front. Nil when there is none, or none to print
-    /// yet.
+    /// yet. The tab of a Mermaid diagram has a button of its own, which knows
+    /// when the drawing is there.
     var printDiagram: (() -> Void)? {
-        switch activeTab {
-        case .diagram(let state) where state.canExport: { state.print() }
-        case .mermaidDiagram(let state): {
-            // Not observed: the menu cannot tell when the drawing arrives.
-            guard let rendering = try? MermaidRenderer.shared.cachedResult(source: state.source, isDark: false)?.get() else { return }
-            Task { await DiagramExporter().print(rendering.picture, named: state.title) }
-        }
-        default: nil
-        }
+        guard case .diagram(let state) = activeTab, state.canExport else { return nil }
+        return { state.print() }
     }
 
     private var selectedTable: SchemaObject? {

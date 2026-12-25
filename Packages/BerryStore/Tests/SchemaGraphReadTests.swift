@@ -326,6 +326,8 @@ struct SchemaGraphReadTests {
                             && keysOfOne.contains("schema_relation_removed_change (profileID=? AND removedByChangeID=? AND srcDatabase=? AND srcName=?"),
                         "relations of one object: \(keysOfOne)")
             }
+            let recorded = try plan(BerryStore.recordedObjectsSQL, [profile])
+            #expect(recorded.contains("USING COVERING INDEX schema_object_change (profileID=?)"), "recorded objects: \(recorded)")
             // Per recorded change, one seek for each thing it can have done.
             let marks = try plan(BerryStore.changeMarksOfOneSQL, [profile, "shop", "t1", "table"])
             #expect(marks.contains("schema_change_profile (profileID=?)")

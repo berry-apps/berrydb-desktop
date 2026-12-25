@@ -505,8 +505,6 @@ struct DiagramTabTests {
         #expect(vm.activeTab?.id == WorkspaceTab.tableID(of: try object("payments")))
 
         #expect(vm.printDiagram == nil)
-        vm.openMermaidDiagram(source: "flowchart LR\n  A --> B")
-        #expect(vm.printDiagram != nil)
 
         // The screen without a tab offers it for the table still selected.
         vm.closeAllTabs()
