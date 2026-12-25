@@ -68,6 +68,13 @@ struct NoteText: Sendable, Equatable {
                 add(word, run.role, run.link)
             }
         }
+        if line >= Self.lineLimit, let last = pieces.popLast() {
+            let cut = last.text.string + "…"
+            pieces.append(Piece(
+                text: .init(string: cut, role: last.text.role, x: last.text.x, width: measuring.width(of: cut, as: last.text.role), middle: last.text.middle),
+                link: last.link
+            ))
+        }
         size = CGSize(
             width: max(width, 40).rounded(.up) + 2 * Self.padding, height: Self.lineHeight * CGFloat(min(line + 1, Self.lineLimit)) + 2 * Self.padding
         )
