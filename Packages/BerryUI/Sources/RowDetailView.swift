@@ -40,7 +40,8 @@ struct RowDetailView: View {
                                 Button(L("View Cell…")) {
                                     cellTarget = CellTarget(
                                         row: target.row, column: field.id,
-                                        value: field.value, columnName: field.column.name
+                                        value: field.value, columnName: field.column.name,
+                                        isJSON: field.column.declaredType.lowercased().hasPrefix("json")
                                     )
                                 }
                             }
@@ -72,10 +73,7 @@ struct RowDetailView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(item: $cellTarget) { cell in
-            CellViewerSheet(
-                value: cell.value, columnName: cell.columnName,
-                editable: false, onSave: nil
-            )
+            CellViewerSheet(value: cell.value, columnName: cell.columnName, isJSONColumn: cell.isJSON, onSave: nil)
         }
     }
 

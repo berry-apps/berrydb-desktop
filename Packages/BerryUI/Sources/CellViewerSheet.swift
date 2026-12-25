@@ -3,9 +3,9 @@ import BerryCore
 import BerryDriverKit
 import SwiftUI
 
-/// Cell viewer/editor: large text, pretty JSON, hex, and image tabs.
+/// Cell viewer/editor: large text, JSON, hex, and image tabs.
 /// Editing (when allowed) stages through the same ChangeSet path as inline
-/// edits — nothing bypasses the SQL preview (06).
+/// edits, so the review shows the statement before it runs.
 struct CellViewerSheet: View {
     enum Tab: Hashable {
         case text
@@ -16,27 +16,43 @@ struct CellViewerSheet: View {
 
     let value: BerryValue
     let columnName: String
-    let editable: Bool
+    /// Whether the column's type is JSON, which a NULL does not tell.
+    var isJSONColumn = false
+    /// Stages the text; nil when the cell can only be looked at.
     let onSave: ((String) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @State private var tabs: [Tab] = []
     @State private var tab: Tab = .text
-    @State private var text: String = ""
+    @State private var text = ""
+    @State private var json = JSONCellText()
+    @State private var savesCompact = false
+    @State private var formatRequestID = 0
+    @State private var goesToProblem = false
+    @State private var asksToDiscard = false
 
-    private var availableTabs: [Tab] {
+    /// The text of a shortened value or of one that is only named is not the
+    /// value.
+    private var isEditable: Bool { onSave != nil && !value.isShownShortened }
+    private var original: String { value.displayString ?? "" }
+
+    /// The tabs for the value, the one that opens first in front. A long JSON
+    /// text is often a single line, which takes seconds to lay out in the
+    /// Text tab.
+    static func tabs(for value: BerryValue, isJSONColumn: Bool) async -> (tabs: [Tab], first: Tab) {
         switch value {
         case .bytes(let data):
-            var tabs: [Tab] = [.hex]
-            if NSImage(data: data) != nil { tabs.append(.image) }
-            return tabs
+            return (NSImage(data: data) == nil ? [.hex] : [.hex, .image], .hex)
         case .json:
-            return [.text, .json]
+            return ([.text, .json], .json)
+        case .text(let text) where !isJSONColumn:
+            let start = text.first { !$0.isWhitespace }
+            guard start == "{" || start == "[" else { return ([.text], .text) }
+            let isJSON = await Task.detached { JSONText.problem(in: text) == nil }.value
+            guard isJSON else { return ([.text], .text) }
+            return ([.text, .json], JSONSyntaxHighlighter.isTooLong(text) ? .json : .text)
         default:
-            var tabs: [Tab] = [.text]
-            if case .text(let s) = value, HexDump.prettyJSON(s) != nil {
-                tabs.append(.json)
-            }
-            return tabs
+            return isJSONColumn ? ([.text, .json], .json) : ([.text], .text)
         }
     }
 
@@ -46,23 +62,46 @@ struct CellViewerSheet: View {
                 Text(columnName)
                     .font(.headline)
                 Spacer()
-                if availableTabs.count > 1 {
-                    Picker("", selection: $tab) {
-                        ForEach(availableTabs, id: \.self) { tab in
+                if tabs.count > 1 {
+                    Picker("", selection: Binding { tab } set: { select($0) }) {
+                        ForEach(tabs, id: \.self) { tab in
                             Text(title(for: tab)).tag(tab)
                         }
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: CGFloat(availableTabs.count) * 90)
+                    .labelsHidden()
+                    .frame(width: CGFloat(tabs.count) * 90)
                 }
             }
             .padding(10)
             Divider()
 
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Group {
+                if tabs.isEmpty { ProgressView() } else { content }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Divider()
+            footer.padding(10)
+        }
+        .frame(width: 680, height: 480)
+        .task {
+            text = original
+            let found = await Self.tabs(for: value, isJSONColumn: isJSONColumn)
+            tab = found.first
+            tabs = found.tabs
+            if tab == .json { await json.open(text) }
+        }
+        .interactiveDismissDisabled(isEditable)
+        .confirmationDialog(L("Discard what was typed for this value?"), isPresented: $asksToDiscard) {
+            Button(L("Discard"), role: .destructive) { dismiss() }
+            Button(L("Cancel"), role: .cancel) {}
+        }
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if tab == .json, json.isOpen { validity }
             HStack {
                 if case .bytes(let data) = value {
                     Text(verbatim: ByteCountFormatter.string(
@@ -71,41 +110,67 @@ struct CellViewerSheet: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 }
+                if tab == .json, isEditable {
+                    Button(L("Format")) { formatRequestID += 1 }
+                        .disabled(!json.isValid)
+                    Toggle(L("Stage as one line"), isOn: $savesCompact)
+                        .help(L("Leaves out the line breaks and the indentation. Numbers, keys and their order stay as they are."))
+                }
                 Spacer()
-                Button(L("Close")) { dismiss() }
+                Button(L("Close"), action: close)
                     .keyboardShortcut(.cancelAction)
-                if editable, onSave != nil {
-                    Button(L("Stage Change")) {
-                        onSave?(text)
-                        dismiss()
-                    }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(tab != .text)
+                if isEditable {
+                    Button(L("Stage Change"), action: stage)
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(tab == .json && !json.isValid)
                 }
             }
-            .padding(10)
         }
-        .frame(width: 680, height: 480)
-        .onAppear {
-            text = value.displayString ?? ""
-            tab = availableTabs.first ?? .text
+    }
+
+    private var validity: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if json.text.isEmpty {
+                Text(L("Type a JSON document to set a value")).foregroundStyle(.secondary)
+            } else if let problem = json.problem {
+                Image(systemName: "xmark.octagon.fill").foregroundStyle(.red).accessibilityHidden(true)
+                Text(verbatim: problem.message)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(L("Show")) { goesToProblem = true }
+                    .buttonStyle(.link)
+            } else if json.isChecked {
+                Image(systemName: "checkmark.circle").foregroundStyle(.secondary).accessibilityHidden(true)
+                Text(L("Valid JSON")).foregroundStyle(.secondary)
+            } else {
+                Text(L("Checking…")).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if !json.isColored {
+                Text(L("Shown without colors because of its size")).foregroundStyle(.secondary)
+            }
         }
+        .font(.callout)
     }
 
     @ViewBuilder
     private var content: some View {
         switch tab {
         case .text:
-            if editable {
-                TextEditor(text: $text)
-                    .font(.system(.body, design: .monospaced))
-                    .padding(4)
+            if isEditable {
+                // Not a `TextEditor`: that one follows the system setting for
+                // smart quotes, which changes what is typed.
+                editor($text, highlight: JSONSyntaxHighlighter.plain)
             } else {
                 scrollableMonospaced(text)
             }
         case .json:
-            scrollableMonospaced(HexDump.prettyJSON(text) ?? text)
+            if json.isOpen {
+                editor(Bindable(json).text, highlight: JSONSyntaxHighlighter.highlight, isJSON: true)
+            } else {
+                ProgressView()
+            }
         case .hex:
             if case .bytes(let data) = value {
                 scrollableMonospaced(HexDump.format(data))
@@ -118,6 +183,48 @@ struct CellViewerSheet: View {
                     .padding(12)
             }
         }
+    }
+
+    private func editor(
+        _ text: Binding<String>, highlight: @escaping @MainActor (NSTextStorage) -> Void, isJSON: Bool = false
+    ) -> some View {
+        SQLEditorTextView(
+            text: text, onCursorMove: { _ in }, onRunCurrent: { _ in }, onRunAll: {},
+            formatRequestID: isJSON ? formatRequestID : 0,
+            pendingFocus: isJSON && goesToProblem,
+            pendingSelection: json.problem.map { NSRange(location: $0.offset, length: 0) },
+            onDidFocus: { goesToProblem = false },
+            highlight: highlight, showsLineNumbers: isJSON, isEditable: isEditable,
+            layOut: { JSONText.laidOut($0, .indented) }
+        )
+    }
+
+    /// What was typed in one tab goes on in the other.
+    private func select(_ next: Tab) {
+        if tab == .json, json.isOpen { text = json.value }
+        tab = next
+        if next == .json { Task { await json.open(text) } }
+    }
+
+    private var typed: String { tab == .json && json.isOpen ? json.value : text }
+
+    private func close() {
+        if isEditable, typed != original { asksToDiscard = true } else { dismiss() }
+    }
+
+    private func stage() {
+        guard tab == .json else { return finish(text) }
+        Task {
+            guard let staged = await json.staged(compact: savesCompact) else { return }
+            finish(staged)
+        }
+    }
+
+    /// The text the cell holds already is no change. An empty text for a NULL
+    /// is one.
+    private func finish(_ staged: String) {
+        if staged != original || (value.isNull && tab == .text) { onSave?(staged) }
+        dismiss()
     }
 
     private func scrollableMonospaced(_ content: String) -> some View {

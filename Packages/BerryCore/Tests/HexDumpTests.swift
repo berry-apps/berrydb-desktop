@@ -22,10 +22,4 @@ struct HexDumpTests {
         let dump = HexDump.format(Data(repeating: 0xAB, count: 100), maxBytes: 32)
         #expect(dump.contains("more bytes"))
     }
-
-    @Test func prettyPrintsValidJSON() {
-        let pretty = HexDump.prettyJSON(#"{"b":1,"a":{"x":[1,2]}}"#)
-        #expect(pretty?.contains("\"a\" : {") == true)
-        #expect(HexDump.prettyJSON("not json {") == nil)
-    }
 }

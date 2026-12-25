@@ -2208,3 +2208,26 @@
 
 /* Editing a cell */
 "The rows were read again while this value was edited. Nothing was changed." = "Các dòng đã được đọc lại trong lúc sửa giá trị này. Chưa có gì thay đổi.";
+
+/* The JSON tab of the cell viewer */
+"Discard what was typed for this value?" = "Hủy nội dung đã nhập cho giá trị này?";
+"Stage as one line" = "Lưu thành một dòng";
+"Leaves out the line breaks and the indentation. Numbers, keys and their order stay as they are." = "Bỏ các dấu xuống dòng và thụt lề. Số, khóa và thứ tự của chúng giữ nguyên.";
+"Valid JSON" = "JSON hợp lệ";
+"Type a JSON document to set a value" = "Nhập một tài liệu JSON để đặt giá trị";
+"Checking…" = "Đang kiểm tra…";
+"Shown without colors because of its size" = "Hiển thị không tô màu vì dung lượng lớn";
+"Line %lld, column %lld: %@" = "Dòng %lld, cột %lld: %@";
+"a value is missing here" = "thiếu một giá trị ở đây";
+"a comma or a closing bracket is missing here" = "thiếu dấu phẩy hoặc dấu ngoặc đóng ở đây";
+"a colon is missing after the key" = "thiếu dấu hai chấm sau khóa";
+"a key in double quotes is expected here" = "ở đây cần một khóa trong dấu ngoặc kép";
+"this comma has nothing after it" = "sau dấu phẩy này không có gì";
+"text needs double quotes; only true, false and null stand without them" = "văn bản cần dấu ngoặc kép; chỉ true, false và null được viết không có ngoặc";
+"this is not a valid number" = "đây không phải là số hợp lệ";
+"this backslash sequence is not valid" = "chuỗi bắt đầu bằng dấu gạch chéo ngược này không hợp lệ";
+"a tab or another control character in a text has to be written as an escape, such as \\t" = "dấu tab hoặc ký tự điều khiển khác trong văn bản phải được viết dạng thoát, ví dụ \\t";
+"the text that starts here has no closing quote" = "văn bản bắt đầu ở đây thiếu dấu ngoặc kép đóng";
+"a closing ] is missing" = "thiếu dấu ] đóng";
+"a closing } is missing" = "thiếu dấu } đóng";
+"the document has ended before this" = "tài liệu đã kết thúc trước chỗ này";

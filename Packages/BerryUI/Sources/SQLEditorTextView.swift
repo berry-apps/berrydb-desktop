@@ -46,6 +46,11 @@ struct SQLEditorTextView: NSViewRepresentable {
     var settings = EditorSettings.shared
     /// Shows a text to look at only.
     var isSample = false
+    /// False for a text that can be selected and copied but not changed.
+    var isEditable = true
+    /// What Format makes of the text where it is not SQL; nil when it cannot
+    /// read it.
+    var layOut: ((String) -> String?)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -64,7 +69,7 @@ struct SQLEditorTextView: NSViewRepresentable {
         coordinator.wirePopup(into: textView)
 
         textView.string = text
-        textView.isEditable = !isSample
+        textView.isEditable = isEditable && !isSample
         textView.isSelectable = !isSample
         let editor = NumberedEditorView(textView: textView, settings: settings)
         editor.gutter.isHidden = !showsLineNumbers
@@ -164,6 +169,7 @@ struct SQLEditorTextView: NSViewRepresentable {
             window.makeFirstResponder(textView)
             if let selection, selection.location + selection.length <= (textView.string as NSString).length {
                 textView.setSelectedRange(selection)
+                textView.scrollRangeToVisible(selection)
             }
             onDidFocus?()
         }
@@ -250,18 +256,23 @@ struct SQLEditorTextView: NSViewRepresentable {
         func performFormat() {
             guard let textView else { return }
             let selection = textView.selectedRange()
-            let hasSelection = selection.length > 0
-            let outcome = SQLFormatter.format(
-                textView.string, driver: parent.driver, selection: hasSelection ? selection : nil
-            )
+            let hasSelection = parent.layOut == nil && selection.length > 0
             let formatted: String
-            switch outcome {
-            case .formatted(let text):
+            if let layOut = parent.layOut {
+                guard let text = layOut(textView.string), text != textView.string else { return }
                 formatted = text
-                parent.onFormat?(nil)
-            case .unchanged(let refusal):
-                parent.onFormat?(refusal)
-                return
+            } else {
+                let outcome = SQLFormatter.format(
+                    textView.string, driver: parent.driver, selection: hasSelection ? selection : nil
+                )
+                switch outcome {
+                case .formatted(let text):
+                    formatted = text
+                    parent.onFormat?(nil)
+                case .unchanged(let refusal):
+                    parent.onFormat?(refusal)
+                    return
+                }
             }
             let target = hasSelection ? selection : NSRange(location: 0, length: (textView.string as NSString).length)
             let newSelection = hasSelection
