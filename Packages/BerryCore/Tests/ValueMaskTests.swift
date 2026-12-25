@@ -6,274 +6,278 @@ import Testing
 
 /// The error texts are those of PostgreSQL, MySQL, SQL Server, SQLite,
 /// MongoDB and Elasticsearch, with values that stand in the statement and
-/// values that only the server knows.
-@Suite("Values in a statement and its error")
+/// values that only the server knows. The time limit is part of the tests:
+/// a check that is not linear takes minutes for the long texts.
+@Suite("Values in a statement and its error", .timeLimit(.minutes(2)))
 struct ValueMaskTests {
-    private func makeMask(names: [String] = [], _ texts: String...) -> ValueMask { ValueMask(names: names, avoiding: texts) }
+    private static let names = ["users", "people", "Order Items", "id", "name", "email", "age", "city", "users_email_key"]
 
-    private func masked(_ statement: String, _ language: ValueMask.Language, names: [String] = []) -> String {
-        var mask = makeMask(names: names, statement)
-        return mask.mask(statement: statement, in: language)
-    }
+    private func makeMask(_ language: ValueMask.Language, _ names: [String] = names) -> ValueMask { ValueMask(names: names, language: language) }
+
+    // MARK: Statements
 
     @Test(arguments: [
         ("INSERT INTO users (email, age) VALUES ('ann@example.com', 41)", .postgres,
          "INSERT INTO users (email, age) VALUES ('VALUE_1', VALUE_2)"),
-        ("SELECT * FROM t WHERE a = 'x' OR b = 'x' OR c = 'y'", .mysql, "SELECT * FROM t WHERE a = 'VALUE_1' OR b = 'VALUE_1' OR c = 'VALUE_2'"),
-        ("SELECT E'it\\'s', N'é', '' -- for Ann\nFROM t /* Ann /* Lee */ */", .postgres,
-         "SELECT E'VALUE_1', N'VALUE_2', '' -- VALUE_3\nFROM t /* VALUE_4 */"),
-        ("SELECT 1 # Ann", .mysql, "SELECT VALUE_1 # VALUE_2"),
-        ("SELECT * FROM t WHERE name = \"Ann\"", .mysql, "SELECT * FROM t WHERE name = \"VALUE_1\""),
-        ("SELECT \"nmae\", \"Ann Lee\" FROM \"Order Items\" WHERE a = \"Ann\" AND b IN (\"Bob\")", .postgres,
-         "SELECT \"VALUE_1\", \"VALUE_2\" FROM \"Order Items\" WHERE a = \"VALUE_3\" AND b IN (\"VALUE_4\")"),
-        ("SELECT * FROM t WHERE email = ann@example.com", .postgres, "SELECT * FROM t WHERE email = VALUE_1"),
-        ("SELECT $$Ann$$, $q$Lee$q$", .postgres, "SELECT $$VALUE_1$$, $q$VALUE_2$q$"),
-        ("DO $$ BEGIN PERFORM f('Ann'); END $$", .postgres, "DO $$VALUE_1$$"),
-        ("SELECT [a] FROM t WHERE b = 'Ann", .sqlserver, "SELECT [a] FROM t WHERE b = VALUE_1"),
-        ("SELECT * FROM t WHERE id IN (1, 2, 3, 4, 5, 6, 7, 8, -9)", .sqlite, "SELECT * FROM t WHERE id IN (VALUE_1)"),
-        ("SELECT 'VALUE_1', 'b'", .sqlite, "SELECT 'XVALUE_1', 'XVALUE_2'"),
-    ] as [(String, DriverID, String)])
-    func theLiteralsOfAStatementAreLeftOut(statement: String, driver: DriverID, expected: String) {
-        #expect(masked(statement, .sql(driver), names: ["Order Items", "a", "b", "c", "id", "name", "email"]) == expected)
+        ("SELECT * FROM users WHERE id = 'x' OR age = 'x' OR city = 'y'", .mysql,
+         "SELECT * FROM users WHERE id = 'VALUE_1' OR age = 'VALUE_1' OR city = 'VALUE_2'"),
+        ("SELECT E'it\\'s', N'é', ''", .postgres, "SELECT E'VALUE_1', NAME_1'VALUE_2', ''"),
+        // A string of MySQL, and a name nobody knows elsewhere.
+        ("SELECT * FROM users WHERE name = \"Ann\"", .mysql, "SELECT * FROM users WHERE name = \"VALUE_1\""),
+        ("SELECT * FROM users WHERE name = \"Ann\"", .postgres, "SELECT * FROM users WHERE name = \"NAME_1\""),
+        ("SELECT \"name\" FROM \"Order Items\" WHERE name = \"users\"", .postgres, nil),
+        ("SELECT * FROM users WHERE name = \"users\"", .mysql, "SELECT * FROM users WHERE name = \"VALUE_1\""),
+        // The place of a word says nothing.
+        ("INSERT INTO people (\"Ann Lee\", Bob, 41)", .postgres, "INSERT INTO people (\"NAME_1\", NAME_2, VALUE_1)"),
+        ("INSERT INTO people VALEUS (Ann, \"Ann\", Ann)", .sqlite, "INSERT INTO people VALEUS (NAME_1, \"NAME_1\", NAME_1)"),
+        ("SELECT u.id FROM users u ORDER BY Ann", .postgres, "SELECT NAME_1.id FROM users NAME_1 ORDER BY NAME_2"),
+        ("SELECT id, ann.lee@corp.net FROM users", .postgres, "SELECT id, NAME_1.NAME_2@NAME_3.NAME_4 FROM users"),
+        ("SELECT @ann, #lee, @@rowcount FROM [Ann]", .sqlserver, "SELECT @NAME_1, #NAME_2, @@NAME_3 FROM [NAME_1]"),
+        ("SELECT $$Ann$$, $lee$Lee$lee$", .postgres, "SELECT $$VALUE_1$$, $$VALUE_2$$"),
+        ("SELECT 0xDEADBEEF, 5.25, 3f25e0, 1e5", .postgres, "SELECT VALUE_1, VALUE_2, VALUE_3, VALUE_4"),
+        ("SELECT * FROM users WHERE id IN (1, 2, 3, 4, 5, 6, 7, 8, -9)", .sqlite, "SELECT * FROM users WHERE id IN (VALUE_1)"),
+        // Comments go, and one line of MySQL's ends where the server ends it.
+        ("SELECT id -- for Ann\nFROM users /* Ann /* Lee */ */", .postgres, "SELECT id\nFROM users"),
+        ("SELECT id # Ann\rLee\nFROM users", .mysql, "SELECT id\nFROM users"),
+        ("SELECT id FROM users -- Ann\rWHERE name = 'Ann'", .sqlite, "SELECT id FROM users"),
+        ("SELECT id FROM users -- Ann\rWHERE name = 'Ann'", .postgres, "SELECT id FROM users WHERE name = 'VALUE_1'"),
+    ] as [(String, DriverID, String?)])
+    func onlyWhatIsKnownStays(statement: String, driver: DriverID, expected: String?) {
+        var mask = makeMask(.sql(driver))
+        let sent = mask.mask(statement: statement)
+        #expect(sent == expected ?? statement)
+        #expect(sent.flatMap { mask.restore($0) } == statement || statement.contains("--") || statement.contains("#"))
     }
 
-    /// What is wrong is most often a name, so a word stays where only a name
-    /// can stand, and nowhere else.
+    /// One edit up to five letters, two after that, and none of a word in
+    /// quotes, which can be a value.
     @Test(arguments: [
-        ("SELCT nmae, u.emial AS mail FROM usres u JOIN app.ctiy c ON u.id = c.id ORDER BY aeg", .postgres, nil),
-        ("SELECT * FROM users WHERE nmae = 5", .postgres, "SELECT * FROM users WHERE VALUE_1 = VALUE_2"),
-        ("SELECT users.nmae FROM users WHERE users.aeg > 5", .mysql, "SELECT users.nmae FROM users WHERE users.aeg > VALUE_1"),
-        ("INSERT INTO usres (emial, aeg) VALUES (NULL, DEFAULT)", .sqlite, nil),
-        ("UPDATE usres SET emial = NULL, aeg = lower(id)", .sqlite, nil),
-        ("SELECT TOP 5 nmae FROM [usres] WHERE id IS NOT NULL", .sqlserver, "SELECT TOP VALUE_1 nmae FROM [usres] WHERE id IS NOT NULL"),
-        ("CREATE TABLE IF NOT EXISTS shop.itmes (id int PRIMARY KEY, nmae text, city int REFERENCES ctiy (id))", .postgres, nil),
-        ("CREATE INDEX by_nmae ON usres (nmae)", .postgres, nil),
-        ("WITH x AS (SELECT id FROM usres), y AS (SELECT 1) SELECT count(*) FROM x, y", .postgres,
-         "WITH x AS (SELECT id FROM usres), y AS (SELECT VALUE_1) SELECT count(*) FROM x, y"),
-        ("SELECT Ann FROM users WHERE id = Grant OR id = Ann(1)", .postgres, "SELECT Ann FROM users WHERE id = VALUE_1 OR id = Ann(VALUE_2)"),
-        ("SELECT substring(id FROM Ann) FROM users", .postgres, "SELECT substring(id FROM VALUE_1) FROM users"),
-    ] as [(String, DriverID, String?)])
-    func aNameStaysWhereOnlyANameCanStand(statement: String, driver: DriverID, expected: String?) {
-        #expect(masked(statement, .sql(driver), names: ["users", "id"]) == expected ?? statement)
+        ("SELCT nmae, emial, aeg FROM usres WEHRE id = 5 ORDR BY ctiy", "SELCT nmae, emial, NAME_1 FROM usres WEHRE id = VALUE_1 ORDR BY ctiy"),
+        ("SELECT lenght(name) FORM poeple", nil),
+        ("SELECT \"nmae\" FROM \"usres\"", "SELECT \"NAME_1\" FROM \"NAME_2\""),
+        ("SELECT Lisa, Dana, Ann, Bob FROM users", "SELECT NAME_1, NAME_2, NAME_3, NAME_4 FROM users"),
+        ("SELECT users2, name1 FROM users", "SELECT NAME_1, NAME_2 FROM users"),
+    ])
+    func aMisspeltWordStays(statement: String, expected: String?) {
+        var mask = makeMask(.sql(.postgres))
+        #expect(mask.mask(statement: statement) == expected ?? statement)
     }
 
     /// Nothing tells any more what is inside the quotes.
     @Test(arguments: [
-        ("INSERT INTO people (name) VALUES ('O'Brien')", .postgres, "INSERT INTO people (name) VALUES (VALUE_1"),
-        ("INSERT INTO people (name) VALUES (5, 'O'Brien', 'D'Arcy')", .mysql, "INSERT INTO people (name) VALUES (VALUE_1, VALUE_2"),
-        ("SELECT \"id\" FROM \"people\" WHERE id = 'the boys' room'", .postgres, "SELECT \"id\" FROM \"people\" WHERE id = VALUE_1"),
-        ("INSERT INTO people VALUES ('C:\\', 'Ann Lee')", .mysql, "INSERT INTO people VALUES (VALUE_1"),
-        ("SELECT id /*!50000 , Ann */ FROM people", .mysql, "SELECT id VALUE_1"),
-        ("{\"collection\": \"people\", \"filter\": {\"name\": \"O\"Brien\", \"id\": 5}}", nil,
-         "{\"collection\": VALUE_1"),
-        ("db.people.find({ name: 'O'Brien' })", nil, "db.people.find({ name: VALUE_1"),
-    ] as [(String, DriverID?, String)])
-    func aQuoteThatDoesNotCloseEndsTheStatement(statement: String, driver: DriverID?, expected: String) {
-        let language = driver.map { ValueMask.Language.sql($0) } ?? .script
-        var mask = makeMask(names: ["id"], statement)
-        #expect(mask.mask(statement: statement, in: language) == expected)
-        #expect(mask.rest.map { expected.hasSuffix($0) } == true)
-        #expect(mask.restore(expected, in: language) == nil)
+        ("INSERT INTO people (name) VALUES ('O'Brien')", .postgres), ("SELECT id FROM people WHERE name = 'Ann", .mysql),
+        ("SELECT id /* Ann", .sqlite), ("SELECT id /*!50000 , Ann */ FROM people", .mysql), ("SELECT $a$Ann", .postgres),
+        ("{\"index\": \"people\", \"name\": \"O\"Brien\"}", nil), ("db.people.find({ name: 'O'Brien' })", nil), ("db.people.find() /* Ann", nil),
+    ] as [(String, DriverID?)])
+    func aTextThatCannotBeReadIsNotSent(statement: String, driver: DriverID?) {
+        var mask = makeMask(driver.map { .sql($0) } ?? .script)
+        #expect(mask.mask(statement: statement) == nil)
+        #expect(mask.restore(statement) == nil)
     }
 
     @Test(arguments: [
-        (#"db.users.find({ email: "ann@example.com", age: { $gt: 41 } }).limit(5) // Ann"#,
-         #"db.users.find({ email: "VALUE_1", age: { $gt: VALUE_2 } }).limit(VALUE_3) //VALUE_4"#),
-        (#"db.getCollection("users").aggregate([{ $group: { _id: "$city", n: { $sum: 1 } } }, { $match: { a: /^Ann/i } }])"#,
-         #"db.getCollection("users").aggregate([{ $group: { _id: "$city", n: { $sum: VALUE_1 } } }, { $match: { a: /VALUE_2/i } }])"#),
-        (#"{"op": "search", "collection": "users", "vector": [0.1, -0.2, 3, 4, 5, 6, 7, 8, -9e-3], "filter": {"city": "Huế"}}"#,
-         #"{"op": "search", "collection": "users", "vector": [VALUE_1], "filter": {"city": "VALUE_2"}}"#),
-        (#"{"op":"serch","index":"people","query":{"term":{"ann@example.com":"it\"s"}}}"#,
-         #"{"op":"serch","index":"people","query":{"term":{"VALUE_1":"VALUE_2"}}}"#),
+        (#"db.users.find({ email: "ann@mail.com", age: { $gt: 41 } }).limit(5) // Ann"#,
+         #"db.users.find({ email: "VALUE_1", age: { $gt: VALUE_2 } }).limit(VALUE_3)"#),
+        (#"db.getCollection("users").aggregate([{ $group: { x: "$city", n: { $sum: 1 } } }, { $match: { name: /^Ann/i } }])"#,
+         #"db.getCollection("VALUE_1").aggregate([{ $group: { NAME_1: "VALUE_2", NAME_2: { $sum: VALUE_3 } } }, { $match: { name: /VALUE_4/i } }])"#),
+        (#"{"op": "search", "collection": "users", "vector": [0.1, -0.2, 3, 4, 5, 6, 7, 8, -9e-3], "filter": {"Ann": "Huế"}}"#,
+         #"{"op": "search", "collection": "VALUE_1", "vector": [VALUE_2], "filter": {"VALUE_3": "VALUE_4"}}"#),
+        (#"{"index":"people","query":{"term":{"ann@mail.com":"it\"s"}}}"#, #"{"index":"VALUE_1","query":{"term":{"VALUE_2":"VALUE_3"}}}"#),
+        ("db.users.find({ Ann: `x ${Lee}`, $grater: 5/Ann })", "db.users.find({ NAME_1: `VALUE_1`, $NAME_2: VALUE_2/NAME_1 })"),
     ])
-    func theValuesOfAScriptAreLeftOut(script: String, expected: String) throws {
-        #expect(masked(script, .script, names: ["city"]) == expected)
-        var mask = makeMask(names: ["city"], script)
-        let text = mask.mask(statement: script, in: .script)
-        #expect(mask.restore(text, in: .script) == script)
+    func onlyTheWordsOfTheShellStayInAScript(script: String, expected: String) {
+        var mask = makeMask(.script)
+        #expect(mask.mask(statement: script) == expected)
+        #expect(mask.restore(expected) == script.replacingOccurrences(of: " // Ann", with: ""))
     }
 
+    // MARK: Errors
+
     @Test(arguments: [
-        (.postgres, "duplicate key value violates unique constraint \"users_email_key\"", nil),
-        (.postgres, "Key (email)=(bob@example.com) already exists.", "Key (email)=(VALUE_1) already exists."),
-        (.postgres, "Key (email, city)=(Bob, Hà (Nội)) already exists.", "Key (email, city)=(VALUE_1) already exists."),
-        (.postgres, "Failing row contains (7, null, Bob Ray, 2024-01-02).", "Failing row contains (VALUE_1)."),
-        (.postgres, "invalid input syntax for type integer: \"Bob\"", "invalid input syntax for type integer: \"VALUE_1\""),
-        (.postgres, "invalid input syntax for type integer: \"a\" Bob\"", "invalid input syntax for type integer: \"VALUE_1\" VALUE_2\""),
-        (.postgres, "value too long for type character varying(10)", nil),
-        (.postgres, "column \"nmae\" does not exist", nil),
-        (.postgres, "function lenght(integer) does not exist", "function VALUE_1(integer) does not exist"),
-        (.postgres, "Perhaps you meant to reference the column \"users.name\".", nil),
-        (.postgres, "COPY users, line 3, column email: \"bob\"", "COPY users, line 3, column email: \"VALUE_1\""),
-        (.mysql, "Duplicate entry 'bob@example.com' for key 'users.users_email_key'",
-         "Duplicate entry 'VALUE_1' for key 'users.users_email_key'"),
-        (.mysql, "Duplicate entry 'O'Brien' for key 'users.name'", "Duplicate entry 'VALUE_1'VALUE_2' for key 'users.name'"),
-        (.mysql, "Duplicate entry 'the boys' room' for key 'users.name'", "Duplicate entry 'VALUE_1' VALUE_2' for key 'users.name'"),
-        (.mysql, "Unknown column 'nmae' in 'field list'", nil),
-        (.mysql, "Incorrect integer value: 'Bob' for column 'age' at row 1", "Incorrect integer value: 'VALUE_1' for column 'age' at row 1"),
-        (.mysql, "Cannot add or update a child row: a foreign key constraint fails (`shop`.`users`, CONSTRAINT `users_email_key` FOREIGN KEY (`city`) REFERENCES `city` (`name`))",
-         "Cannot add or update a child row: a foreign key constraint fails (`VALUE_1`.`users`, CONSTRAINT `users_email_key` FOREIGN KEY (`city`) REFERENCES `city` (`name`))"),
-        (.sqlserver, "Violation of UNIQUE KEY constraint 'users_email_key'. Cannot insert duplicate key in object 'users'. The duplicate key value is (bob@example.com).",
-         "Violation of UNIQUE KEY constraint 'users_email_key'. Cannot insert duplicate key in object 'users'. The duplicate key value is (VALUE_1)."),
-        (.sqlserver, "Conversion failed when converting the varchar value 'Bob' to data type int.",
-         "Conversion failed when converting the varchar value 'VALUE_1' to data type int."),
-        (.sqlite, "UNIQUE constraint failed: users.email", nil),
-        (.sqlite, "table users has 3 columns but 2 values were supplied", nil),
-        (.sqlite, "bob@example.com owes 1,200.50 since 2024-01-02", "VALUE_1,VALUE_2"),
-        (nil, "E11000 duplicate key error collection: shop.users index: email_1 dup key: { email: \"bob@example.com\" }",
-         "E11000 duplicate key error collection: VALUE_1.users index: VALUE_2 dup key: { email: \"VALUE_3\" }"),
-        (nil, "User: arn:aws:iam::123456789012:user/ann is not authorized since 2024-01-02T10:11:12Z for 64af00c2e1b2",
-         "User: VALUE_1 is not authorized VALUE_2 for VALUE_3"),
-        (nil, "HTTP 400: failed to parse field [age] of type [integer] in document with id '17'. Preview of field's value: 'Bob'",
-         "HTTP 400: failed to parse field [age] of type [integer] in document with id 'VALUE_1'. Preview of field's value: 'VALUE_2'"),
-    ] as [(DriverID?, String, String?)])
-    func aValueOnlyTheServerKnowsIsLeftOut(driver: DriverID?, message: String, expected: String?) {
-        var mask = makeMask(names: ["users", "name", "email", "city", "age", "users_email_key"], message)
-        _ = mask.mask(statement: "SELECT nmae", in: .sql(driver))
+        ("duplicate key value violates unique constraint \"users_email_key\"", nil),
+        ("Key (email)=(bob@mail.com) already exists.", "Key (email)=(NAME_1@NAME_2.NAME_3) already exists."),
+        ("Failing row contains (7, null, Bob is wrong, 2024-01-02).",
+         "Failing row contains (VALUE_1, null, NAME_1 is NAME_2, VALUE_2-VALUE_3-VALUE_4)."),
+        ("invalid input syntax for type integer: \"Bob\"", "invalid input syntax for type integer: \"NAME_1\""),
+        ("invalid input syntax for type integer: \"a\" Bob\" is wrong", "invalid input syntax for type integer: \"NAME_1\" NAME_2\" is NAME_3"),
+        ("value too long for type character varying(10)", "value too long for type character varying(VALUE_1)"),
+        ("column \"nmae\" does not exist", nil),
+        ("Perhaps you meant to reference the column \"users.name\".", nil),
+        ("relation \"Order Items\" does not exist", nil),
+        ("relation \"usres\" does not exist", "relation \"NAME_1\" does not exist"),
+        ("Duplicate entry 'O'Brien' for key 'users.name'", "Duplicate entry 'NAME_1'NAME_2' for key 'users.name'"),
+        ("wrong code 482913", "wrong code VALUE_1"),
+        ("Unknown postal code 94107 at line 918273", "Unknown NAME_1 code VALUE_1 at line VALUE_2"),
+        ("date (19800101), text(5551234), 1,200.50", "date (VALUE_1), text(VALUE_2), VALUE_3"),
+        ("UNIQUE constraint failed: users.email", nil),
+        ("User arn:aws:iam::123456789012:user/ann of 64af00c2e1b2", "User NAME_1:NAME_2:NAME_3::VALUE_1:user/NAME_4 of VALUE_2"),
+        ("Schlüssel »(email)=(Bob)« existiert", "NAME_1 »(email)=(NAME_2)« NAME_3"),
+        ("「Bob」は無効", "NAME_1"),
+        ("table users doesn't have Bob's name", "table users doesn't have NAME_1's name"),
+    ] as [(String, String?)])
+    func aValueOnlyTheServerKnowsIsLeftOut(message: String, expected: String?) {
+        var mask = makeMask(.sql(.postgres))
+        _ = mask.mask(statement: "SELECT nmae")
         #expect(mask.mask(message: message) == expected ?? message)
     }
 
-    @Test func aValueOfTheStatementHasTheSameWordInTheError() {
-        let statement = "INSERT INTO users VALUES ('it''s Ann', 5)"
-        var mask = makeMask(names: ["users", "name"], statement)
-        #expect(mask.mask(statement: statement, in: .sql(.postgres)) == "INSERT INTO users VALUES ('VALUE_1', VALUE_2)")
+    @Test func theSameThingHasTheSameWordInTheError() {
+        var mask = makeMask(.sql(.postgres))
+        #expect(mask.mask(statement: "INSERT INTO users VALUES ('it''s Ann', 5, Lee)") == "INSERT INTO users VALUES ('VALUE_1', VALUE_2, NAME_1)")
         #expect(mask.mask(message: "Key (name)=(it's Ann) already exists.") == "Key (name)=(VALUE_1) already exists.")
-        #expect(mask.mask(message: "near 'it''s Ann', 5)' at line 5") == "near 'VALUE_3VALUE_4' at line 5")
-        #expect(mask.mask(message: "near 'users VALUES (5, Ann)' at line 5") == "near 'users VALUES (VALUE_2, VALUE_5)' at line 5")
+        #expect(mask.mask(message: "near 'users VALUES (5, lee, Ann)'") == "near 'users VALUES (VALUE_2, NAME_1, NAME_2)'")
+        #expect(mask.mask(message: "column \"lee\"") == "column \"NAME_1\"")
     }
 
-    @Test func theValuesStayWhenTheyAreToGoAlong() {
-        let statement = "SELECT 'O'Brien', 5"
-        var mask = ValueMask(names: [], avoiding: [], keepsValues: true)
-        #expect(mask.mask(statement: statement, in: .sql(.postgres)) == statement)
+    @Test func everythingStaysWhenItIsToGoAlong() {
+        let statement = "SELECT 'O'Brien', 5 -- Ann"
+        var mask = ValueMask(names: [], language: .sql(.postgres), keepsValues: true)
+        #expect(mask.mask(statement: statement) == statement)
         #expect(mask.mask(message: "near 'Brien'") == "near 'Brien'")
+        #expect(mask.restore("SELECT 5") == "SELECT 5")
     }
+
+    @Test func aNameOfTheSchemaIsNotTakenForAValue() {
+        var mask = makeMask(.sql(.postgres), ["value_1", "XNAME_2"])
+        #expect(mask.examples == ("XXVALUE_1", "XXNAME_1"))
+        #expect(mask.mask(statement: "SELECT value_1, 'a'") == "SELECT value_1, 'XXVALUE_1'")
+        #expect(mask.restore("SELECT value_1, 'XXVALUE_1'") == nil || mask.restore("SELECT 'XXVALUE_1'") == "SELECT 'a'")
+    }
+
+    // MARK: Secrets
 
     @Test(arguments: [
-        ("CREATE USER ann", true), ("alter /* x */ role ann with superuser", true), ("CREATE USER ann IDENTIFIED BY 'x'", true),
-        ("SET PASSWORD = 'x'", true), ("CREATE SECRET s (TYPE s3)", true), ("CREATE LOGIN ann", true), ("DROP SERVER s", true),
-        ("SELECT * FROM t WHERE api_key = 'x'", true), ("SELECT pgp_sym_decrypt(a, 'x') FROM t", true), ("PRAGMA key = 'x'", true),
-        ("SELECT dblink('postgresql://ann:x@db/shop')", true), ("OPEN MASTER KEY", true), ("ATTACH DATABASE 'a.db' AS a KEY 'x'", true),
-        ("db.auth('ann', 'x')", true), ("db.changeUserPassword('ann', 'x')", true), ("db.createUser({ user: 'ann' })", true),
-        ("db.grantRolesToUser('ann', [])", true), ("{\"filter\": {\"accessToken\": \"x\"}}", true),
-        ("SELECT name FROM users WHERE id = 5", false), ("SELECT author, key FROM books", false), ("db.users.find({ role: 5 })", false),
-        ("CREATE TABLE city (id int PRIMARY KEY)", false),
+        "CREATE USER ann", "alter /* x */ role ann with superuser", "CREATE USER ann IDENTIFIED BY 'x'", "DROP USER IF EXISTS ann_lee",
+        "CREATE USER IF NOT EXISTS ann_lee", "CREATE ROLE ann WITH hunter2", "CREATE ROLE ann WITH PASSWRD hunter2", "SET PASSWORD = 'x'",
+        "CREATE LOGIN ann WITH hunter2", "GRANT SELECT ON orders TO ann_lee", "REVOKE ALL ON t FROM ann", "ALTER TABLE t OWNER TO ann",
+        "SET SESSION AUTHORIZATION ann", "SET ROLE ann", "SET DEFAULT ROLE ann TO lee", "EXECUTE AS USER = 'ann'", "CREATE SECRET s (TYPE s3)",
+        "SELECT * FROM t WHERE api_key = 'x'", "SELECT \"x-api-key\" FROM t", "UPDATE t SET ssh_key = 'x'", "UPDATE t SET signing_key = 'x'",
+        "UPDATE t SET pass = 'x'", "UPDATE t SET passwort = 'x'", "UPDATE t SET mat_khau = 'x'", "UPDATE t SET mật_khẩu = 'x'",
+        "UPDATE t SET pin = 4111", "SELECT access_token FROM t", "SELECT pgp_sym_decrypt(a, 'x') FROM t", "PRAGMA key = 'x'",
+        "SELECT dblink('postgresql://ann:x@db/shop')", "OPEN MASTER KEY", "ATTACH DATABASE 'a.db' AS a KEY hunter2", "DETACH DATABASE a",
+        "db.auth('ann', 'x')", "db.changeUserPassword('ann', 'x')", "db.createUser({ user: 'ann' })", "db.updateUser('ann', {})",
+        "db.runCommand({ usersInfo: 'ann' })", "db.grantRolesToUser('ann', [])", "{\"filter\": {\"accessToken\": \"x\"}}",
+        "{\"filter\": {\"APIKey\": \"x\"}}",
     ])
-    func aStatementAboutSecretsIsKnown(statement: String, expected: Bool) {
-        #expect(ValueMask.isAboutSecrets(statement) == expected)
+    func aStatementAboutSecretsIsKnown(statement: String) { #expect(ValueMask.isAboutSecrets(statement)) }
+
+    @Test(arguments: [
+        "SELECT name FROM users WHERE id = 5", "SELECT author, key FROM books", "db.users.find({ role: 5 })", "UPDATE users SET role = 'admin'",
+        "UPDATE orders SET user_id = 5", "CREATE TABLE city (id int PRIMARY KEY, user_id int, FOREIGN KEY (user_id) REFERENCES users (id))",
+        "ALTER TABLE users ADD CONSTRAINT users_email_key UNIQUE (email)", "INSERT INTO users (id) VALUES (1) ON CONFLICT DO UPDATE SET role = 5",
+        "SELECT * FROM user", "SELECT 'https://example.com/a', 'ann@example.com'", "CREATE INDEX by_user ON orders (user_id)",
+    ])
+    func anotherStatementIsNotRefused(statement: String) { #expect(!ValueMask.isAboutSecrets(statement)) }
+
+    @Test(arguments: [
+        ("role \"ann_lee\" does not exist", true), ("Access denied for user 'ann'@'%'", true), ("Login failed for user 'ann'.", true),
+        ("password authentication failed", true), ("User: arn:aws:iam::1:user/ann is not authorized", true),
+        ("unable to open database: /Users/ann.lee/clients.db", true), ("invalid access token", true),
+        ("unrecognized token: \"#\"", false), ("Unexpected token ? in JSON", false), ("[match] unknown token [START_ARRAY] after [query]", false),
+        ("duplicate key value violates unique constraint \"users_email_key\"", false), ("Key (email)=(x) already exists.", false),
+        ("Duplicate entry 'x' for key 'users.name'", false), ("relation \"user\" does not exist", false),
+        ("permission denied for table orders", false), ("no such table: users", false),
+    ])
+    func anErrorAboutSecretsIsKnown(message: String, expected: Bool) {
+        #expect(ValueMask.isAboutSecrets(message, isMessage: true) == expected)
     }
 
     // MARK: Any statement
 
-    /// Pseudorandom, the same in every run.
-    private struct Dice: RandomNumberGenerator {
-        var state: UInt64
-        mutating func next() -> UInt64 {
-            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-            return state ^ (state >> 29)
-        }
-    }
-
-    /// Parts of the values, none of which may be sent.
-    private static let secrets = ["zqann", "zqlee", "deadbeef", "3f2504e0", "4f89", "918273", "e1827", "9182", "64af00c2", "18t27"]
-    private static let written = [
-        "'Zqann'", "'O'Zqann'", "'Zqann's Zqlee'", "'the Zqann' Zqlee'", "'it's select Zqann from Zqlee, Zqann'", "'it''s Zqann'", "'Zqann",
-        "'Zqann\\'", "'Zqann\\'s Zqlee'", "'Zqann; Zqlee'", "'Zqann\n''Zqlee'", "\"Zqann\"", "\"Zqann Zqlee\"", "\"Zqann \"Zqlee\"\"", "Zqann",
-        "Zqann Zqlee", "zqann@zqlee.com", "0xDEADBEEF", "9e1827", "1_000_9182", "-918273.5", "918273",
-        "3f2504e0-4f89-41d3-9a0c-0305e82c3301", "'3f2504e0-4f89-41d3-9a0c-0305e82c3301'", "2024-09-18T27:11:12Z", "64af00c2e1b2c3d4",
-    ]
-    private static let writtenInSQL = [
-        "E'Zqann\\'Zqlee'", "N'Zqann'", "x'DEADBEEF'", "_utf8mb4'Zqann'", "$$Zqann$$", "$t$it's Zqann$t$", "/* Zqann */ 918273",
-        "-- Zqann 'Zqlee\n 5", "# Zqann\n 5", "/*! Zqann */ 5", "`Zqann`", "[Zqann]", "'Zqann' 'Zqlee'", "'Zqann'::text", "DATE 'Zqann'",
-        "lower('Zqann')", "lower(\"Zqann\")", "'a' || \"Zqann\"", "(SELECT 'Zqann')", "$1 + Zqann", "@Zqann",
-    ]
-    private static let writtenInScripts = [
-        "\"$Zqann1\"", "\"$2b$10$Zqann\"", "`Zqann`", "/Zqann/i", "// Zqann\n 5", "/* Zqann */ 5", "ObjectId(\"64af00c2e1b2\")", "[\"Zqann\", Zqlee]",
-        "\"Zq\\\"Zqann\"", "{ $eq: \"Zqann\" }", "\"Zqann\" + Zqlee", "Zqann.Zqlee()", "Zqann, Zqlee",
+    /// None of these is close to a word of a language.
+    private static let markers = ["zqann", "zqlee", "deadbeef", "918273"]
+    /// How a value can be written, also wrongly.
+    private static let forms = [
+        "Zqann", "zqann@zqlee.com", "Zqann Zqlee", "'Zqann'", "'Zqann''s Zqlee'", "'O'Zqann'", "'Zqann's Zqlee'", "'Zqann", "Zqann'",
+        "'Zqann\\'s Zqlee'", "'Zqann\\'", "\"Zqann\"", "\"Zqann \"Zqlee\"\"", "\"Zqann", "Zqann\"", "`Zqann`", "`Zqann", "[Zqann]", "[Zqann",
+        "E'Zqann\\'Zqlee'", "N'Zqann'", "$$Zqann$$", "$Zqann$Zqlee$Zqann$", "$1Zqann", "@Zqann", "#Zqann", ":Zqann(Zqlee)", "918273",
+        "0xDEADBEEF", "918273Zqann", "-918273.918273", "'918273'", "-- Zqann\n", "-- Zqann\rZqlee\n", "--Zqann\n", "# Zqann\rZqlee\n",
+        "/* Zqann */", "/* Zqann /* Zqlee */ Zqann */", "/* Zqann", "/*! Zqann */", "/*!50000 Zqann */", "// Zqann\n", "“Zqann”", "‘Zqann’",
+        "Zqann\u{0}Zqlee", "Zqann\u{2028}Zqlee", "/Zqann/i", "\"$Zqann\"", "{ Zqann: Zqlee }", "Zqann\\", "ÄZqann", "😀Zqann",
     ]
     private static let statements = [
-        "INSERT INTO people (name, age) VALUES (?, ?)", "INSERT INTO people (name, age) VALUES (?, 1), (?, ?), (?, 2)", "INSERT INTO people VALUES (?)",
-        "SELECT * FROM people WHERE name = ?", "SELECT name FROM people p WHERE p.name BETWEEN ? AND ? ORDER BY name LIMIT 5",
-        "SELECT * FROM people WHERE name IN (?, ?) OR age > ?", "UPDATE people SET name = ?, age = ? WHERE id = ?",
-        "SELECT CASE WHEN name = ? THEN ? ELSE ? END FROM people", "SELECT name || ? FROM people", "SELECT lower(?), age FROM people",
-        "SELECT * FROM people WHERE name LIKE ? GROUP BY age", "INSERT INTO people SELECT ?, ?", "CALL archive(?, ?)", "EXEC archive ?, ?",
-        "SELECT name FROM people WHERE name <> ? UNION SELECT name FROM people WHERE age = ?", "DELETE FROM people WHERE name = ? AND age != ?",
-        "CREATE USER ann IDENTIFIED BY ?", "ALTER TABLE people ADD COLUMN city text DEFAULT ?",
+        "INSERT INTO people ( name , age ) VALUES ( 5 , NULL )", "INSERT INTO people VALEUS ( 5 )", "INSERT people ( 5 , 6 )",
+        "SELECT name FROM people WHERE age = 5 AND city IN ( 5 ) ORDER BY name LIMIT 5", "SELCT * FORM usres WEHRE nmae LIKE 5",
+        "SELECT count ( * ) FROM users GROUP BY city HAVING max ( age ) > 5", "UPDATE people SET name = 5 WHERE id = 5",
+        "UPDTE people name = 5", "DELETE FROM people WHERE id BETWEEN 5 AND 6", "CREATE TABLE city ( id int DEFAULT 5 , CHECK ( id > 5 ) )",
+        "WITH x AS ( SELECT 5 ) SELECT * FROM x JOIN people ON x . id = people . id", "CALL archive ( 5 ) ; EXEC archive 5",
+        "SELECT CASE WHEN id = 5 THEN 5 ELSE 5 END AS x FROM people",
     ]
     private static let scripts = [
-        "db.people.find({ name: ?, age: { $gt: ? } }).limit(5)", "db.people.insertMany([{ name: ?, age: ? }, { index: ? }])", "db.auth(?, ?)",
-        "db.people.updateOne({ _id: ? }, { $set: { pwd: ?, collection: ? } })", "db.people.aggregate([{ $match: { a: ? } }, { $limit: ? }])",
-        "{\"op\": \"search\", \"collection\": \"people\", \"filter\": {\"name\": ?, \"age\": ?}}",
-        "{\"index\": \"people\", \"query\": {\"terms\": {\"name\": [?, ?]}}, \"size\": ?}",
+        "db . people . find ( { name : 5 , age : { $gt : 5 } } ) . limit ( 5 )", "db . people . inserOne ( { name : 5 } )",
+        "{ \"op\" : \"search\" , \"collection\" : \"people\" , \"filter\" : { \"name\" : 5 } }",
+        "{ \"index\" : \"people\" , \"query\" : { \"terms\" : { \"name\" : [ 5 , 6 ] } } , \"size\" : 5",
     ]
-    /// `?` is a part of the statement or a value in it.
+    /// `?` is a piece of the statement.
     private static let errors = [
         "syntax error at or near \"?\"", "column \"?\" does not exist", "Key (name)=(?) already exists.", "Failing row contains (5, ?, null).",
-        "invalid input syntax for type integer: \"?\"", "unterminated quoted string at or near \"?\"",
         "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '?' at line 1",
-        "Duplicate entry '?' for key 'people.name'", "Incorrect integer value: '?' for column 'age' at row 1", "Unknown column '?' in 'where clause'",
-        "Incorrect syntax near '?'.", "Conversion failed when converting the varchar value '?' to data type int.",
-        "Unclosed quotation mark after the character string '?'.", "near \"?\": syntax error", "unrecognized token: \"?\"", "no such column: ?",
-        "failed to parse field [age] of type [integer]. Preview of field's value: '?'", "Unexpected token ? in JSON at position 12",
-        "E11000 duplicate key error collection: people index: name_1 dup key: { name: \"?\" }", "? is not authorized",
+        "Duplicate entry '?' for key 'people.name'", "no such column: ?", "Conversion failed when converting the varchar value '?' to data type int.",
+        "failed to parse field [age] of type [integer]. Preview of field's value: '?'", "?",
     ]
 
-    private func fill(_ template: String, with values: [String], _ dice: inout Dice) -> String {
-        var parts = template.components(separatedBy: "?")
-        var text = parts.removeFirst()
-        for part in parts { text += (values.randomElement(using: &dice) ?? "") + part }
-        return text
-    }
-
-    private func check(_ statement: String, _ language: ValueMask.Language, _ dice: inout Dice) {
-        var mask = makeMask(names: ["people", "name", "age", "city", "id"], statement)
-        var sent = [mask.mask(statement: statement, in: language)]
-        let scalars = Array(statement)
-        for _ in 0..<4 {
-            let start = Int.random(in: 0..<scalars.count, using: &dice), end = Int.random(in: start...scalars.count, using: &dice)
-            let bare = ["Zqann", "O'Zqann", "Zqann Zqlee", "Zqann 'n' Zqlee", "Zqann, (Zqlee)", "zqann@zqlee.com", "0xDEADBEEF", "a \"Zqann\" b"]
-            let text = fill(Self.errors.randomElement(using: &dice) ?? "", with: bare + [String(scalars[start..<end]), String(scalars[start...])], &dice)
-            sent.append(mask.mask(message: text))
+    /// Every way to write a value at every place of every statement, before
+    /// the word there or instead of it, and what a server can say of it.
+    private func check(_ statements: [String], _ language: ValueMask.Language) {
+        let mask = makeMask(language)
+        var sent = 0, all = 0
+        for statement in statements {
+            let words = statement.components(separatedBy: " ")
+            for place in 0...words.count {
+                for (index, form) in Self.forms.enumerated() {
+                    let next = min(words.count, place + (place + index) % 2)
+                    let text = (words[..<place] + [form] + words[next...]).joined(separator: " ")
+                    var mask = mask
+                    all += 1
+                    var texts: [String] = []
+                    if let masked = mask.mask(statement: text) {
+                        sent += 1
+                        texts.append(masked)
+                    }
+                    let error = Self.errors[(all + index) % Self.errors.count], start = text.index(text.startIndex, offsetBy: all % text.count)
+                    texts.append(mask.mask(message: error.replacingOccurrences(of: "?", with: String(text[start...]))))
+                    for masked in texts where Self.markers.contains(where: masked.lowercased().contains) {
+                        Issue.record("\(language): \(text)\n\(masked)")
+                    }
+                }
+            }
         }
-        for text in sent {
-            let found = Self.secrets.filter(text.lowercased().contains)
-            #expect(found.isEmpty, "\(language): \(statement)\n\(text)")
-        }
+        // Most of the texts can be read, so this is no test of a refusal.
+        #expect(sent * 2 > all, "\(sent) of \(all)")
     }
 
     @Test(arguments: [DriverID.postgres, .mysql, .sqlserver, .sqlite, .libsql, .dynamodb, nil])
-    func noValueOfAnyStatementStays(driver: DriverID?) {
-        var dice = Dice(state: 41)
-        for template in Self.statements {
-            for value in Self.written + Self.writtenInSQL { check(template.replacingOccurrences(of: "?", with: value), .sql(driver), &dice) }
-            for _ in 0..<60 { check(fill(template, with: Self.written + Self.writtenInSQL, &dice), .sql(driver), &dice) }
+    func noValueOfAnyStatementStays(driver: DriverID?) { check(Self.statements, .sql(driver)) }
+
+    @Test func noValueOfAnyScriptStays() { check(Self.scripts, .script) }
+
+    @Test(arguments: [
+        String(repeating: "CREATE ", count: 15_000), String(repeating: "SET or ", count: 15_000), String(repeating: "://", count: 34_000),
+        String(repeating: "'a', ", count: 20_000), String(repeating: "1,", count: 50_000), String(repeating: "(", count: 100_000),
+        String(repeating: "/* a */ ", count: 13_000), String(repeating: "x", count: 100_000), (0..<15_000).map { "name\($0)x" }.joined(separator: " "),
+    ])
+    func aLongTextIsReadOnce(text: String) {
+        #expect(text.utf8.count >= 100_000)
+        #expect(!ValueMask.isAboutSecrets(text) && !ValueMask.isAboutSecrets(text, isMessage: true))
+        for language in [ValueMask.Language.sql(.postgres), .script] {
+            var mask = makeMask(language, (0..<5_000).map { "table_\($0)_archive" })
+            _ = mask.mask(statement: text)
+            #expect(mask.mask(message: text).hasSuffix("…"))
         }
     }
 
-    @Test func noValueOfAnyScriptStays() {
-        var dice = Dice(state: 43)
-        for template in Self.scripts {
-            for value in Self.written + Self.writtenInScripts { check(template.replacingOccurrences(of: "?", with: value), .script, &dice) }
-            for _ in 0..<200 { check(fill(template, with: Self.written + Self.writtenInScripts, &dice), .script, &dice) }
-        }
-    }
-
-    @Test func aLongErrorIsCutBeforeItIsRead() {
-        var mask = makeMask()
-        let text = mask.mask(message: "Key (" + String(repeating: "Bob ", count: 100_000))
-        #expect(text == "Key (VALUE_1…")
-    }
+    // MARK: Answers
 
     @Test(arguments: [
         ("SELECT * FROM users WHERE id = VALUE_2 AND name = 'VALUE_1'", "SELECT * FROM users WHERE id = 5 AND name = 'it''s Ann'"),
-        ("SELECT VALUE_1", nil), ("SELECT 'VALUE_9'", nil), ("SELECT \"VALUE_1\", 'VALUE_2'", "SELECT \"it''s Ann\", '5'"),
-        ("SELECT '\(SQLSecretRedactor.mask)'", nil), ("SELECT VALUE_3 -- VALUE_4\n", nil), ("SELECT 'VALUE_3' /* VALUE_4 */", nil),
-        ("SELECT 'VALUE_3' -- VALUE_4\n", "SELECT '1; DROP TABLE users' -- keep */ this\n"),
+        // Other quotes, as for a name in the quotes of a string.
+        ("SELECT 'NAME_1', 'VALUE_2', VALUE_3, '%VALUE_3%'", "SELECT 'Lee', '5', 7, '%7%'"),
+        ("SELECT 'VALUE_9'", nil), ("SELECT VALUE_1", nil), ("SELECT \"VALUE_1\"", nil), ("SELECT NAME_1", nil), ("SELECT value_2", nil),
+        ("SELECT 5 -- VALUE_2", nil), ("SELECT 5 -- the id", "SELECT 5 -- the id"), ("SELECT 'VALUE_2", nil), ("SELECT id", "SELECT id"),
     ])
-    func theValuesArePutBackWhereTheyMeanTheSame(answer: String, expected: String?) {
-        let statement = "SELECT 'it''s Ann', 5, '1; DROP TABLE users' -- keep */ this\n"
-        var mask = makeMask(statement)
-        _ = mask.mask(statement: statement, in: .sql(.postgres))
-        #expect(mask.restore(answer, in: .sql(.postgres)) == expected)
+    func whatWasLeftOutIsPutBackWhereItMeansTheSame(answer: String, expected: String?) {
+        var mask = makeMask(.sql(.postgres))
+        _ = mask.mask(statement: "SELECT 'it''s Ann', 5, \"Lee\", '7'")
+        #expect(mask.restore(answer) == expected)
     }
 }

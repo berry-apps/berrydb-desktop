@@ -60,7 +60,7 @@ private func expectNoValueSent(_ driver: any DatabaseDriver.Type, _ server: Test
         let question = ErrorQuestion(
             statement: statement, language: .sql(driver.id), engine: "", failure: failure, names: [name, "id", "name"]
         )
-        let text = question.content(.fix).text
+        let text = try #require(await question.content(.fix)?.text)
         #expect(!["zqann", "zqlee", "deadbeef"].contains(where: text.lowercased().contains), "\(failure)\n\(text)")
         #expect(failure.code.map { text.contains("Code: \($0)") } ?? true, "\(text)")
     }

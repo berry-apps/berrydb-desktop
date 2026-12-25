@@ -204,12 +204,13 @@ struct AppleIntelligenceAccessTests {
                 let failure = QueryFailure(message: "no such column: nmae")
                 let query = FailedQuery(
                     id: 1, tab: EditorDocument(title: "One"), statement: "SELECT nmae, 'Ann'", language: .sql(.sqlite), engine: "SQLite",
-                    failure: failure, names: { [] }
+                    failure: failure, names: { ([], []) }
                 )
                 let place = try #require(controller.destination()), question = await query.question()
                 await controller.ask(.explain, about: query, question: question, includingValues: true, to: place)
 
-                #expect(controller.transcript.map(\.text) == [question.content(.explain).text, LicenseWording.noCloudAccessInPanel()])
+                let text = try #require(await question.content(.explain)?.text)
+                #expect(controller.transcript.map(\.text) == [text, LicenseWording.noCloudAccessInPanel()])
                 #expect(controller.fix == nil)
             }
         }
