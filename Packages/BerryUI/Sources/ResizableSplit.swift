@@ -142,3 +142,16 @@ struct ResizableSplit<Content: View>: View {
             }
     }
 }
+
+extension View {
+    /// Scrolls sideways where there is less room than `width`, instead of
+    /// taking it from the parts beside this one.
+    func scrollsSideways(under width: CGFloat) -> some View {
+        GeometryReader { room in
+            ScrollView(.horizontal) {
+                frame(width: max(width, room.size.width), height: room.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        }
+    }
+}

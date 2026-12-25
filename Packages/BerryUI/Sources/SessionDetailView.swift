@@ -31,17 +31,8 @@ struct SessionDetailView: View {
     }
 
     private var header: some View {
-        HStack(spacing: BerryTheme.Space.sm) {
-            let look = ProcessListText.look(of: session.state)
-            Label {
-                Text(status.map(ProcessListText.label(for:)) ?? SessionColumn.state.text(of: entry)).font(.headline)
-            } icon: {
-                Image(systemName: status.map(ProcessListText.symbol(of:)) ?? look.symbol)
-                    .foregroundStyle(status == nil ? Color(nsColor: look.color) : .secondary)
-            }
-            Text(L("Session \(session.id.text)")).foregroundStyle(.secondary)
-            if status == .sending { ProgressView().controlSize(.small) }
-            Spacer()
+        WrappingBar(spacing: BerryTheme.Space.sm) {
+            title.fixedSize()
             if let privilege = session.missingPrivilege, ProcessListText.canAct(on: session), !isEnded {
                 Text(ProcessListText.missing(privilege)).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -52,6 +43,20 @@ struct SessionDetailView: View {
                 if model.activity?.cancel != nil { button(.cancelStatement) }
                 button(.endSession)
             }
+        }
+    }
+
+    private var title: some View {
+        HStack(spacing: BerryTheme.Space.sm) {
+            let look = ProcessListText.look(of: session.state)
+            Label {
+                Text(status.map(ProcessListText.label(for:)) ?? SessionColumn.state.text(of: entry)).font(.headline)
+            } icon: {
+                Image(systemName: status.map(ProcessListText.symbol(of:)) ?? look.symbol)
+                    .foregroundStyle(status == nil ? Color(nsColor: look.color) : .secondary)
+            }
+            Text(L("Session \(session.id.text)")).foregroundStyle(.secondary)
+            if status == .sending { ProgressView().controlSize(.small) }
         }
     }
 

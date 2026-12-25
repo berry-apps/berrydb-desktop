@@ -13,6 +13,9 @@ import SwiftUI
 struct ProcessListView: View {
     @Bindable private var model: ProcessListModel
     @State private var showsHelp = false
+    /// Beside another tab or the assistant the choice of sessions gets a line
+    /// of its own.
+    @State private var isNarrow = false
     private let onClose: () -> Void
 
     init(model: ProcessListModel, onClose: @escaping () -> Void) {
@@ -25,12 +28,13 @@ struct ProcessListView: View {
             header
             Divider()
             notices
-            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            content.frame(maxWidth: .infinity, minHeight: 60, maxHeight: .infinity)
             if let entry = model.selected {
                 Divider()
                 // A bar of progress takes a line off the statement below it.
                 SessionDetailView(model: model, entry: entry)
-                    .frame(height: entry.session.progress == nil || model.ended != nil ? 210 : 250)
+                    .frame(minHeight: 0, maxHeight: entry.session.progress == nil || model.ended != nil ? 210 : 250)
+                    .layoutPriority(1)
             }
             Divider()
             footer
@@ -42,16 +46,25 @@ struct ProcessListView: View {
     // MARK: Header
 
     private var header: some View {
-        HStack(spacing: BerryTheme.Space.sm) {
-            Picker(L("Show"), selection: $model.options.scope) {
-                ForEach(SessionScope.allCases, id: \.self) { scope in
-                    let blocked = model.blocking.blockedCount
-                    Text(scope == .blocking && blocked > 0 ? "\(scope.title) (\(blocked))" : scope.title)
-                }
+        // One layout or the other around the same views: the search field
+        // keeps the keyboard while the width changes.
+        let lines = isNarrow
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: BerryTheme.Space.xs))
+            : AnyLayout(HStackLayout(spacing: BerryTheme.Space.sm))
+        return lines {
+            ViewThatFits(in: .horizontal) {
+                scopes.pickerStyle(.segmented).fixedSize()
+                scopes.pickerStyle(.menu).fixedSize()
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
+            .layoutPriority(1)
+            controls
+        }
+        .padding(10)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 480 } action: { isNarrow = $0 }
+    }
+
+    private var controls: some View {
+        HStack(spacing: BerryTheme.Space.sm) {
             if model.options.scope != .blocking { filters }
             Spacer(minLength: 0)
             if model.state == .loading { ProgressView().controlSize(.small) }
@@ -73,7 +86,16 @@ struct ProcessListView: View {
                     .padding(12)
             }
         }
-        .padding(10)
+    }
+
+    private var scopes: some View {
+        Picker(L("Show"), selection: $model.options.scope) {
+            ForEach(SessionScope.allCases, id: \.self) { scope in
+                let blocked = model.blocking.blockedCount
+                Text(scope == .blocking && blocked > 0 ? "\(scope.title) (\(blocked))" : scope.title)
+            }
+        }
+        .labelsHidden()
     }
 
     /// The tree is short and cut short by nothing: a hidden row would leave
@@ -85,7 +107,7 @@ struct ProcessListView: View {
             TextField(L("Search sessions"), text: $model.options.search).textFieldStyle(.plain)
         }
         .padding(.horizontal, 6)
-        .frame(minWidth: 90, idealWidth: 200, maxWidth: 260, minHeight: BerryTheme.Metric.control)
+        .frame(minWidth: 60, idealWidth: 200, maxWidth: 260, minHeight: BerryTheme.Metric.control)
         .background(BerryTheme.bento, in: RoundedRectangle(cornerRadius: BerryTheme.Radius.control))
         Menu {
             Picker(L("Group by"), selection: $model.options.grouping) {

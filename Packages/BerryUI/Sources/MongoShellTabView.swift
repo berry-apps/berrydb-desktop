@@ -31,9 +31,9 @@ struct MongoShellTabView: View {
                     pendingFocus: state.pendingFocus,
                     onDidFocus: { state.pendingFocus = false }
                 )
-                .frame(minHeight: 120, maxHeight: .infinity)
+                .frame(minHeight: 80, maxHeight: .infinity)
                 resultsPane
-                    .frame(minHeight: resultsCollapsed ? 28 : 100, maxHeight: resultsCollapsed ? 28 : .infinity)
+                    .frame(minHeight: resultsCollapsed ? 28 : 80, maxHeight: resultsCollapsed ? 28 : .infinity)
             }
         }
     }

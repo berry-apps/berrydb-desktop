@@ -67,9 +67,9 @@ struct EditorTabView: View {
     var body: some View {
         VSplitView {
             editorPane
-                .frame(minHeight: 140, maxHeight: .infinity)
+                .frame(minHeight: 80, maxHeight: .infinity)
             resultsPane
-                .frame(minHeight: document.pane.isCollapsed ? 28 : 100, maxHeight: document.pane.isCollapsed ? 28 : .infinity)
+                .frame(minHeight: document.pane.isCollapsed ? 28 : 80, maxHeight: document.pane.isCollapsed ? 28 : .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: document.text) {
@@ -273,18 +273,22 @@ struct EditorTabView: View {
         if let transaction, session?.supportsTransactions == true {
             HStack(spacing: 6) {
                 if transaction.isActive {
-                    Label(L("In transaction"), systemImage: "circle.fill")
-                        .labelStyle(.titleAndIcon)
-                        .font(.caption)
-                        .foregroundStyle(.orange)
+                    ViewThatFits(in: .horizontal) {
+                        Label(L("In transaction"), systemImage: "circle.fill").labelStyle(.titleAndIcon).lineLimit(1)
+                        Label(L("In transaction"), systemImage: "circle.fill").labelStyle(.iconOnly).help(L("In transaction"))
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.orange)
                     Button(L("Commit")) {
                         if let session { Task { await transaction.commit(session: session) } }
                     }
                     .help(Text(verbatim: transactionControlHelp(session?.dialect.transactions.commit, for: transaction)))
+                    .fixedSize()
                     Button(L("Rollback")) {
                         if let session { Task { await transaction.rollback(session: session) } }
                     }
                     .help(Text(verbatim: transactionControlHelp(session?.dialect.transactions.rollback, for: transaction)))
+                    .fixedSize()
                 }
                 if let failure = transaction.lastError {
                     // A refused COMMIT can find the transaction already
@@ -316,6 +320,7 @@ struct EditorTabView: View {
                 ))
                 .toggleStyle(.checkbox)
                 .font(.caption)
+                .fixedSize()
             }
             .disabled(document.isRunning || transaction.isInUse)
         }

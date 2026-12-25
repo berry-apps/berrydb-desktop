@@ -22,9 +22,9 @@ struct QdrantQueryTabView: View {
             Divider()
             VSplitView {
                 editor
-                    .frame(minHeight: 140, maxHeight: .infinity)
+                    .frame(minHeight: 80, maxHeight: .infinity)
                 resultsPane
-                    .frame(minHeight: 100, maxHeight: .infinity)
+                    .frame(minHeight: 80, maxHeight: .infinity)
             }
         }
     }

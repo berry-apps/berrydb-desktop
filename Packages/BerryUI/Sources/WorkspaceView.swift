@@ -38,7 +38,7 @@ public struct WorkspaceView: View {
     /// hides the button: call sites that construct `WorkspaceView()` without
     /// an updater, and the App Store build, show no update row.
     private let checkForUpdates: (() -> Void)?
-    private enum SidebarTab: String, CaseIterable, Identifiable {
+    enum SidebarTab: String, CaseIterable, Identifiable {
         case connections
         case objects
         var id: String { rawValue }
@@ -114,6 +114,9 @@ public struct WorkspaceView: View {
     /// Opens detached-tab windows.
     @Environment(\.openWindow) private var openWindow
 
+    /// The smallest content of a workspace window. Every tab has to fit it.
+    public static let minimumSize = CGSize(width: 900, height: 560)
+
     public init(checkForUpdates: (() -> Void)? = nil) {
         // License and AI panel share ONE LicenseManager so activation updates
         // both the toolbar badge and the AI entitlement/token together.
@@ -125,7 +128,13 @@ public struct WorkspaceView: View {
     }
 
     /// Without the store and the account of whoever runs the app, for tests.
-    init(viewModel: WorkspaceViewModel, license: LicenseManager, aiController: AIPanelController, checkForUpdates: (() -> Void)? = nil) {
+    init(
+        viewModel: WorkspaceViewModel, license: LicenseManager, aiController: AIPanelController, checkForUpdates: (() -> Void)? = nil,
+        sidebarTab: SidebarTab = .connections, showsAIPanel: Bool = false, columnVisibility: NavigationSplitViewVisibility = .all
+    ) {
+        _sidebarTab = State(initialValue: sidebarTab)
+        _showAIPanel = State(initialValue: showsAIPanel)
+        _columnVisibility = State(initialValue: columnVisibility)
         _viewModel = State(initialValue: viewModel)
         _license = State(initialValue: license)
         _aiController = State(initialValue: aiController)
@@ -135,6 +144,7 @@ public struct WorkspaceView: View {
     public var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebar
+                .fitsColumnHeight()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 250)
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
@@ -166,6 +176,7 @@ public struct WorkspaceView: View {
                     HSplitView {
                         detail
  .background(BerryTheme.canvas) // main canvas
+                            .fitsColumnHeight()
                         AIPanelView(
                             controller: aiController,
                             onUpgrade: {
@@ -177,12 +188,17 @@ public struct WorkspaceView: View {
                             }
                         )
                         .frame(minWidth: 280, idealWidth: 340, maxWidth: 720)
+                        .fitsColumnHeight()
                     }
                 } else {
                     detail
  .background(BerryTheme.canvas) // main canvas
                 }
             }
+            .fitsColumnHeight()
+            // Without it the sidebar can be dragged over the tabs. Two panes,
+            // or one and the assistant, need this much.
+            .navigationSplitViewColumnWidth(min: 640, ideal: 990)
         }
  .tint(BerryTheme.accent) // macOS blue accent everywhere
  .focusEffectDisabled() // no focus outline on buttons
@@ -2953,3 +2969,14 @@ private struct AppStorePurchaseSync: ViewModifier {
     }
 }
 #endif
+
+private extension View {
+    /// Keeps a column of the window as high as the window. A split view asks
+    /// a column how low it can get at a width of zero, where a text that may
+    /// not be cut has a line for each letter: one sentence asked for more
+    /// than 800 points. The split view got them, in the middle of a lower
+    /// window, with its top under the toolbar and its bottom out of sight.
+    func fitsColumnHeight() -> some View {
+        frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+    }
+}

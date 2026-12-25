@@ -17,6 +17,9 @@ public final class DetachedWorkspace {
 /// relocated, not a copy. Closing the window closes the tab, after the same
 /// question about unsaved work.
 public struct DetachedTabWindow: View {
+    /// The smallest content of the window. Every tab has to fit it.
+    static let minimumSize = CGSize(width: 640, height: 420)
+
     public let tabID: String
 
     public init(tabID: String) {
@@ -29,7 +32,7 @@ public struct DetachedTabWindow: View {
             content(tab, viewModel: viewModel)
                 .connectionWaitBanner(viewModel.session)
                 .navigationTitle(tab.title)
-                .frame(minWidth: 640, minHeight: 420)
+                .frame(minWidth: Self.minimumSize.width, minHeight: Self.minimumSize.height)
                 .background(WindowCloseObserver(mayClose: { window, close in
                     viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs, window: window, then: close)
                 }))

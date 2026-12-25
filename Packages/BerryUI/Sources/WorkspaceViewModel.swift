@@ -480,7 +480,7 @@ public final class WorkspaceViewModel {
     /// What the schema check of this session found, for the line above the
     /// object list. Nil while the first pass runs, and on a connection whose
     /// schema is not recorded.
-    public private(set) var schemaCheck: SchemaCheckNote?
+    public internal(set) var schemaCheck: SchemaCheckNote?
     /// The session the line is about and the last check before it began,
     /// which is nil on a connection never checked before.
     @ObservationIgnored private var schemaBaseline: (sessionID: UUID, checkedAt: Date?)?
@@ -1813,7 +1813,7 @@ public final class WorkspaceViewModel {
     /// that connect may still replace the session; the notice shows it if
     /// the connect returns without doing so. The end of the tunnel the
     /// connect itself opened gets the alert once the connect is over.
-    public private(set) var tunnelEnd: TunnelEnd?
+    public internal(set) var tunnelEnd: TunnelEnd?
     /// Whether the alert about `tunnelEnd` is up. It waits while a connect
     /// runs: the alert's Reconnect starts a connect through
     /// `beginConnect()`, which refuses one while another runs.
@@ -3178,7 +3178,7 @@ public final class WorkspaceViewModel {
     /// not in the view: only the tab in front has a view, and the sessions
     /// an action was sent to are followed and remembered across a change of
     /// tabs.
-    private(set) var processes: ProcessListModel?
+    var processes: ProcessListModel?
 
     private func makeProcessList() -> ProcessListModel {
         ProcessListModel(
