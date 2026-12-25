@@ -951,9 +951,13 @@ extension BerryStore {
     // from a closed one the introduced half starts past it; a row a change
     // both added and closed is then listed once on each side, whatever the
     // page size.
+    //
+    // For one object, the `+` keeps the keyset out of the index. Without it,
+    // SQLite 3.43 (macOS 15) seeks by the keyset instead of by the object and
+    // reads on through the entries of every later object.
 
     static func objectChangeEntriesSQL(from introduced: Bool?, ofOne: Bool = false) -> String {
-        let keyset = changeKeyset(key: "(database, name, kind, id)", values: "(?3, ?4, ?5, ?6)", from: introduced)
+        let keyset = changeKeyset(key: "(\(ofOne ? "+" : "")database, name, kind, id)", values: "(?3, ?4, ?5, ?6)", from: introduced)
         let next = introduced == nil ? 3 : 7
         let one = ofOne ? "AND database = ?\(next + 2) AND name = ?\(next + 3) AND kind = ?\(next + 4)" : ""
         return """
@@ -970,7 +974,7 @@ extension BerryStore {
     }
 
     static func relationChangeEntriesSQL(from introduced: Bool?, ofOne: Bool = false) -> String {
-        let key = "(srcDatabase, srcName, srcColumn, dstDatabase, dstName, dstColumn, id)"
+        let key = "(\(ofOne ? "+" : "")srcDatabase, srcName, srcColumn, dstDatabase, dstName, dstColumn, id)"
         let keyset = changeKeyset(key: key, values: "(?3, ?4, ?5, ?6, ?7, ?8, ?9)", from: introduced)
         let next = introduced == nil ? 3 : 10
         let one = ofOne ? "AND srcDatabase = ?\(next + 2) AND srcName = ?\(next + 3)" : ""
