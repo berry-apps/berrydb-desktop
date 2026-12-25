@@ -806,6 +806,9 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         // The onRow callback runs sequentially on the connection's event loop →
         // the box needs no lock.
         let state = StreamState(writer: writer)
+        if !binds.isEmpty, Self.isPlanRequest(sql) {
+            return try await streamPlan(sql, binds: binds, owner: owner, state: state, clock: clock, started: started)
+        }
         do {
             try await connection.query(
                 sql,
@@ -856,6 +859,69 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
         for row in try await connection.simpleQuery(sql).get() { _ = state.add(row) }
         state.flush()
         return QueryStats(rowsAffected: state.sentColumns ? nil : 0, duration: clock.now - started)
+    }
+
+    /// Whether `sql` asks for a plan, also behind the settings that
+    /// `PerStatementForm.setStatement` puts before it.
+    static func isPlanRequest(_ sql: String) -> Bool {
+        var text = sql[...]
+        if text.hasPrefix("SET STATEMENT "), let end = text.range(of: " FOR ")?.upperBound { text = text[end...] }
+        while true {
+            text = text.drop(while: \.isWhitespace)
+            // What the server reads in an executable comment is not known
+            // here, and the way of a plan runs any statement.
+            if text.hasPrefix("/*!") || text.hasPrefix("/*M!") { return true }
+            let end: Substring.Index? = if text.hasPrefix("/*") {
+                text.range(of: "*/")?.upperBound
+            } else if text.hasPrefix("--") || text.hasPrefix("#") {
+                text.firstIndex(where: \.isNewline)
+            } else {
+                nil
+            }
+            guard let end else { break }
+            text = text[end...]
+        }
+        return ["EXPLAIN", "DESCRIBE", "DESC", "ANALYZE"].contains(leadingWord(of: text))
+    }
+
+    /// The plan of a statement with placeholders. The server prepares an
+    /// `EXPLAIN` as a statement without columns and then answers with some.
+    /// After placeholders MySQLNIO 1.10.0 takes that answer for a row and
+    /// loses its place in the connection, which ends a debug build at an
+    /// assertion (observed on MySQL 8.4.13). No issue of
+    /// https://github.com/vapor/mysql-nio names it. Remove this once its
+    /// `MySQLQueryCommand` reads a column count after the placeholders of a
+    /// statement prepared without columns.
+    ///
+    /// So the text and the values go into variables of the session, as bound
+    /// values, and the server prepares the text from there
+    /// (https://dev.mysql.com/doc/refman/8.4/en/sql-prepared-statements.html).
+    private func streamPlan(
+        _ sql: String, binds: [MySQLData], owner: StatementTurn, state: StreamState, clock: ContinuousClock,
+        started: ContinuousClock.Instant
+    ) async throws -> QueryStats {
+        let values = binds.indices.map { "@berrydb_value_\($0 + 1)" }
+        let variables = ["@berrydb_statement"] + values
+        let connection = connection
+        func forget() async {
+            _ = try? await connection.simpleQuery("DEALLOCATE PREPARE berrydb_plan").get()
+            let empty = variables.map { $0 + " = NULL" }.joined(separator: ", ")
+            _ = try? await connection.simpleQuery("SET " + empty).get()
+        }
+        do {
+            let assignments = variables.map { $0 + " = ?" }.joined(separator: ", ")
+            _ = try await connection.query("SET " + assignments, [MySQLData(string: sql)] + binds).get()
+            _ = try await connection.simpleQuery("PREPARE berrydb_plan FROM @berrydb_statement").get()
+            try requireNotCancelled(owner)
+            let stats = try await streamViaTextProtocol(
+                "EXECUTE berrydb_plan USING " + values.joined(separator: ", "), state: state, clock: clock, started: started
+            )
+            await forget()
+            return stats
+        } catch {
+            await forget()
+            throw error
+        }
     }
 
     /// Error 1295, ER_UNSUPPORTED_PS, which both servers word "This command

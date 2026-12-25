@@ -159,6 +159,10 @@ struct StatementParameterServerTests {
                 let text = plan.rows.flatMap { $0 }.compactMap(\.displayString).joined(separator: "\n")
                 #expect(text.contains(table), "\(text.prefix(800))")
                 #expect(try await rows("SELECT * FROM \(table)", on: session).isEmpty)
+                if engine != .sqlserver {
+                    let typed = try await rows("EXPLAIN SELECT * FROM \(table) WHERE id = :id", [value(":id", .integer, "1")], on: session)
+                    #expect(!typed.isEmpty)
+                }
             } catch {
                 failure = error
             }
