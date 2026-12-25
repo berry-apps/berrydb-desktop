@@ -105,12 +105,9 @@ public struct WorkspaceView: View {
     /// ⌘S save-query prompt.
     @State private var showSaveSQL = false
     @State private var saveSQLName = ""
-    /// Soft data-deletion warnings switch — persisted; production
-    /// rules are unaffected.
-    @AppStorage("berry.warnDataDeletion") private var warnDataDeletion = true
     /// Label mode for the icon action buttons: show titles next to
     /// the icons in the header and exec clusters.
-    @AppStorage("berry.showButtonLabels") private var showButtonLabels = false
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = false
     /// Opens detached-tab windows.
     @Environment(\.openWindow) private var openWindow
 
@@ -217,6 +214,7 @@ public struct WorkspaceView: View {
             mayClose: { window, close in
                 viewModel.confirmingUnsavedWork(before: .closingWindow, window: window, then: close)
             },
+            showsAssistant: { showAIPanel = true },
             onClose: {
                 aiController.workspaceClosed()
                 viewModel.closeWorkspace()
@@ -572,8 +570,6 @@ public struct WorkspaceView: View {
             // Detached-tab windows resolve their tab through this workspace.
             DetachedWorkspace.shared.viewModel = viewModel
             syncIntelligenceEntitlement()
-            // Apply the persisted data-deletion-warning switch.
-            QueryService.confirmsDataDeletion = warnDataDeletion
             // Pull a subscription the backend already granted this device (e.g. a
             // Paddle payment whose post-checkout poll had timed out) so AI unlocks
  // on launch without reopening the license sheet.
@@ -587,6 +583,7 @@ public struct WorkspaceView: View {
             // token yet) or while offline.
             await license.refreshNow()
         }
+        .modifier(PreferenceEffects(onDeviceModelChanged: { aiController.onDeviceModelChanged() }))
         .onChange(of: viewModel.session?.id, initial: true) {
             bindAI()
         }
@@ -921,13 +918,6 @@ public struct WorkspaceView: View {
                 }
             },
             splitEditor: { viewModel.splitFocusedGroup() },
-            warnsOnDataDeletion: warnDataDeletion,
-            toggleDeleteWarnings: {
-                warnDataDeletion.toggle()
-                QueryService.confirmsDataDeletion = warnDataDeletion
-            },
-            showsButtonLabels: showButtonLabels,
-            toggleButtonLabels: { showButtonLabels.toggle() },
             showHistory: { viewModel.openTool(.history) },
             showSavedQueries: { viewModel.openTool(.savedQueries) },
             showInsights: { viewModel.openTool(.insights) },

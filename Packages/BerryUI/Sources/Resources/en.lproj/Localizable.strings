@@ -865,11 +865,28 @@
 "Reset All" = "Reset All";
 "Editor keys (⌘↩ run, ⌃Space completion) are fixed." = "Editor keys (⌘↩ run, ⌃Space completion) are fixed.";
 "Local Data" = "Local Data";
-"Deletes all saved queries, connection profiles, and AI chat history stored on this Mac. BerryDB will quit — reopen it to start fresh." = "Deletes all saved queries, connection profiles, and AI chat history stored on this Mac. BerryDB will quit — reopen it to start fresh.";
+"General" = "General";
+"Queries" = "Queries";
+"Assistant" = "Assistant";
+"Language" = "Language";
+"Same as system" = "Same as system";
+"BerryDB shows the new language after a restart." = "BerryDB shows the new language after a restart.";
+"Restart BerryDB" = "Restart BerryDB";
+"Shows the name of a button beside its icon, in the toolbar and in every tab." = "Shows the name of a button beside its icon, in the toolbar and in every tab.";
+"Row limit of new SQL tabs" = "Row limit of new SQL tabs";
+"Without a limit, a query on a large table returns all of its rows. This takes longer and loads the server and the network." = "Without a limit, a query on a large table returns all of its rows. This takes longer and loads the server and the network.";
+"An open tab keeps its own limit, which is in the bar above its text." = "An open tab keeps its own limit, which is in the bar above its text.";
+"On a production connection BerryDB asks before it changes or deletes data, also when this is off." = "On a production connection BerryDB asks before it changes or deletes data, also when this is off.";
+"a data analyst" = "a data analyst";
+"Answers then come from this Mac, and questions are not sent to BerryDB’s AI service." = "Answers then come from this Mac, and questions are not sent to BerryDB’s AI service.";
+"For Each Connection" = "For Each Connection";
+"Open Assistant" = "Open Assistant";
+"Whether the assistant is on, what it may send and what it may run without asking is chosen in its panel." = "Whether the assistant is on, what it may send and what it may run without asking is chosen in its panel.";
+"Deletes what BerryDB saved on this Mac, such as connections, saved queries and history. BerryDB then quits." = "Deletes what BerryDB saved on this Mac, such as connections, saved queries and history. BerryDB then quits.";
 "Reset Local Data…" = "Reset Local Data…";
 "Reset local data?" = "Reset local data?";
 "Reset & Quit" = "Reset & Quit";
-"This permanently deletes all saved queries, the text of query tabs, connection profiles, and AI chat history on this Mac. This cannot be undone." = "This permanently deletes all saved queries, the text of query tabs, connection profiles, and AI chat history on this Mac. This cannot be undone.";
+"This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history and the projects of AI agents. This cannot be undone. Backups, the license, settings and passwords in the keychain stay." = "This deletes connections, saved queries, query history, the text of query tabs, conversations with the assistant, artifacts, the schema history and the projects of AI agents. This cannot be undone. Backups, the license, settings and passwords in the keychain stay.";
 
 /* Result tabs */
 "Message" = "Message";

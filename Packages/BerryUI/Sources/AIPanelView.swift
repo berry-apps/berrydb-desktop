@@ -12,15 +12,10 @@ struct AIPanelView: View {
     var onUpgrade: () -> Void
     var onClose: (() -> Void)? = nil
  /// On-device model opt-in. Read by AIPanelController.send() too.
-    @AppStorage("berry.ai.onDevice") private var useOnDeviceModel = false
- /// AI Database Coach — how the assistant explains
-    /// things; empty means "let the server pick its own default register".
-    /// Read directly by `AIClient` (via `AIPanelController.bind()`) using the
-    /// same key, not routed through the controller.
-    @AppStorage("berry.ai.detailLevel") private var detailLevel = ""
+    @AppStorage(AppPreference.usesOnDeviceModel) private var useOnDeviceModel = false
  /// the user's chosen AI model ("{provider_id}/{model_id}"), or
-    /// empty to let the server pick its own default role — same pattern as
-    /// `detailLevel` above, read directly by `AIClient` via `bind()`.
+    /// empty to let the server pick its own default role; read directly by
+    /// `AIClient` via `AIPanelController.bind()`.
     @AppStorage("berry.ai.model") private var selectedModel = ""
  /// Past-conversations sidebar overlaid on the body, under the header.
     @State private var showHistory = false
@@ -54,7 +49,6 @@ struct AIPanelView: View {
         }
         .frame(minWidth: 300)
         .background(.background)
-        .onChange(of: useOnDeviceModel) { controller.onDeviceModelChanged() }
         .onDisappear { controller.panelClosed() }
     }
 
@@ -126,13 +120,7 @@ struct AIPanelView: View {
             Divider()
  // AI Database Coach — explain-level register,
             // a global preference (not per-connection).
-            Picker(L("Explain like I'm…"), selection: $detailLevel) {
-                Text(L("Default")).tag("")
-                Text(L("a beginner")).tag("beginner")
-                Text(L("an intermediate developer")).tag("intermediate")
-                Text(L("an advanced developer")).tag("advanced")
-                Text(L("a DBA")).tag("dba")
-            }
+            ExplanationLevelPicker()
             if !controller.mcpAllowlist.isEmpty {
                 Divider()
                 Menu(L("MCP servers")) {

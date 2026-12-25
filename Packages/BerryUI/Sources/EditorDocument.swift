@@ -192,7 +192,7 @@ public final class EditorDocument: Identifiable {
     public var isDetached: Bool = false
  /// Automatic row cap for SELECTs. `nil` = no cap; the user can
     /// change or disable it per editor from the run bar.
-    public var autoLimit: Int? = QueryService.defaultAutoLimit
+    public var autoLimit: Int? = DefaultRowLimit.current()
  /// Column cache for completion, warmed from SchemaCatalog for the
     /// tables referenced in the document.
     public var columnsByTable: [String: [String]] = [:]

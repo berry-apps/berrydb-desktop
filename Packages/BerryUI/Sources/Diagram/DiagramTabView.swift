@@ -39,7 +39,7 @@ struct DiagramTabView: View {
     var onKeep: ((String) -> Void)?
     let onTable: (DiagramTableAction, DiagramNodeID) -> Void
 
-    @AppStorage("ui.showButtonLabels") private var showButtonLabels = true
+    @AppStorage(AppPreference.showsButtonLabels) private var showButtonLabels = false
     @State private var controls = DiagramCanvasControls()
     @State private var showsLegend = false
     @State private var isNaming = false

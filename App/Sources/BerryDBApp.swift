@@ -55,18 +55,7 @@ struct BerryDBApp: App {
             WorkspaceCommands(checkForUpdates: appStoreAwareCheckForUpdates)
         }
 
-        // Settings (⌘,): keyboard shortcuts, the query editors, and the MCP projects coding
-        // agents reach through the berrydb-mcp helper.
-        Settings {
-            TabView {
-                ShortcutSettingsView()
-                    .tabItem { Label(L("Shortcuts"), systemImage: "keyboard") }
-                EditorSettingsView()
-                    .tabItem { Label(L("Editor"), systemImage: "curlybraces") }
-                MCPProjectsSettingsView()
-                    .tabItem { Label(L("AI Agents"), systemImage: "terminal") }
-            }
-        }
+        Settings { SettingsWindowView() }
 
         // Opens from the Help menu, the Window menu and the About sheet, never
         // by itself: not in place of the workspace window that a launch for
@@ -370,6 +359,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // on its way to the store. Outside the bound above: it is a local
             // write of a few rows, and giving up on it would lose them.
             await AIPanelController.waitForTurnSaves()
+            await AppRestart.openIfRequested()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

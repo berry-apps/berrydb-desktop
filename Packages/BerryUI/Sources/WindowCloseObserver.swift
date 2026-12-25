@@ -17,15 +17,32 @@ struct WindowCloseObserver: NSViewRepresentable {
     typealias Permission = @MainActor (_ window: NSWindow, _ close: @escaping @MainActor () -> Void) -> Void
 
     var mayClose: Permission = { _, close in close() }
+    /// Opens the assistant panel, in the window of a workspace.
+    var showsAssistant: (@MainActor () -> Void)?
     var onClose: @MainActor () -> Void = {}
     var onOpen: @MainActor (NSWindow) -> Void = { _ in }
 
+    /// Opens the assistant in the frontmost workspace, for a window that
+    /// belongs to none. False when no workspace is open.
+    static func showAssistant(in windows: [NSWindow] = NSApp.orderedWindows) -> Bool {
+        for window in windows {
+            guard let show = (window.delegate as? CloseGate)?.showsAssistant else { continue }
+            window.makeKeyAndOrderFront(nil)
+            show()
+            return true
+        }
+        return false
+    }
+
     func makeNSView(context: Context) -> ObserverView {
-        ObserverView(mayClose: mayClose, onClose: onClose, onOpen: onOpen)
+        let view = ObserverView(mayClose: mayClose, onClose: onClose, onOpen: onOpen)
+        view.gate.showsAssistant = showsAssistant
+        return view
     }
 
     func updateNSView(_ view: ObserverView, context: Context) {
         view.gate.mayClose = mayClose
+        view.gate.showsAssistant = showsAssistant
         view.onClose = onClose
     }
 
@@ -33,6 +50,7 @@ struct WindowCloseObserver: NSViewRepresentable {
     /// passes everything on to it except whether the window may close.
     final class CloseGate: NSObject, NSWindowDelegate {
         var mayClose: Permission
+        var showsAssistant: (@MainActor () -> Void)?
         private weak var next: (any NSWindowDelegate)?
 
         init(mayClose: @escaping Permission) {

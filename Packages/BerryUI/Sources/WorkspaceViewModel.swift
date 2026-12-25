@@ -3914,7 +3914,8 @@ public final class WorkspaceViewModel {
             title: document.title,
             text: document.text,
             savedQueryID: document.savedQueryID,
-            artifactID: document.artifactID
+            artifactID: document.artifactID,
+            rowLimit: document.autoLimit ?? 0
         ))) != nil
     }
 
@@ -3931,6 +3932,7 @@ public final class WorkspaceViewModel {
             let document = EditorDocument(id: record.id, title: record.title, text: record.text)
             document.savedQueryID = record.savedQueryID
             document.artifactID = record.artifactID
+            if let limit = record.rowLimit { document.autoLimit = limit == 0 ? nil : limit }
             // Closing the tab deletes the stored text, so what no saved query
             // and no artifact holds is unsaved.
             document.initialText = record.savedQueryID.flatMap { savedTexts[$0] }

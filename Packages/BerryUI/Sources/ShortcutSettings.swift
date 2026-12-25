@@ -1,5 +1,4 @@
 import AppKit
-import BerryStore
 import SwiftUI
 
 /// Customizable menu shortcuts: every remappable action, its default
@@ -173,8 +172,6 @@ public struct ShortcutSettingsView: View {
     @AppStorage("berry.shortcutsRev") private var revision = 0
     @State private var recordingAction: ShortcutAction?
     @State private var monitor: Any?
-    @State private var showResetDataConfirm = false
-    @State private var resetDataError: String?
 
     public init() {}
 
@@ -216,67 +213,12 @@ public struct ShortcutSettingsView: View {
                 Spacer()
                 Button(L("Reset All")) { ShortcutStore.shared.resetAll() }
             }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(L("Local Data")).font(.subheadline).fontWeight(.semibold)
-                HStack(alignment: .top) {
-                    Text(L("Deletes all saved queries, connection profiles, and AI chat history stored on this Mac. BerryDB will quit — reopen it to start fresh."))
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button(L("Reset Local Data…"), role: .destructive) { showResetDataConfirm = true }
-                        .controlSize(.small)
-                }
-                if let resetDataError {
-                    Text(resetDataError).font(.caption).foregroundStyle(.red)
-                }
-            }
         }
         .padding(16)
         .frame(width: SettingsPaneLayout.width, height: SettingsPaneLayout.height)
         .onDisappear { stopRecording() }
         // Reading `revision` keeps this view refreshing on store changes.
         .id(revision)
-        .confirmationDialog(
-            L("Reset local data?"),
-            isPresented: $showResetDataConfirm,
-            titleVisibility: .visible
-        ) {
-            Button(L("Reset & Quit"), role: .destructive) { resetLocalData() }
-            Button(L("Cancel"), role: .cancel) {}
-        } message: {
-            Text(L("This permanently deletes all saved queries, the text of query tabs, connection profiles, and AI chat history on this Mac. This cannot be undone."))
-        }
-    }
-
-    /// Deletes `store.sqlite` (+ WAL sidecar files) and quits — the running
-    /// process's already-open connections keep working against the now-
-    /// unlinked file until they close as part of quitting; a fresh
-    /// `store.sqlite` is created the next time the app launches
-    /// (`BerryStore.open()`). Does not touch `known_hosts`, `license.blob`,
-    /// `backups/`, or Keychain secrets — those are separate concerns.
-    ///
-    /// Asked about unsaved work first: after a Cancel the app would go on
-    /// with a store that no longer has a file.
-    private func resetLocalData() {
-        guard WorkspaceViewModel.mayReset() else { return }
-        do {
-            let storeURL = try BerryStore.defaultStoreURL()
-            let fm = FileManager.default
-            for suffix in ["", "-wal", "-shm"] {
-                let path = storeURL.path + suffix
-                if fm.fileExists(atPath: path) {
-                    try fm.removeItem(atPath: path)
-                }
-            }
-            WorkspaceViewModel.quitIsApproved = true
-            NSApplication.shared.terminate(nil)
-            // Reached only when the app did not quit, as while a sheet is open.
-            WorkspaceViewModel.quitIsApproved = false
-        } catch {
-            resetDataError = error.localizedDescription
-        }
     }
 
     private func startRecording(_ action: ShortcutAction) {
