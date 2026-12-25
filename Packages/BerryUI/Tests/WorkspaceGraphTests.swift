@@ -286,7 +286,7 @@ struct WorkspaceGraphTests {
         #expect(try await balance(on: session) == .int(110))
         let historyBefore = try store.history(for: .profile(profileID)).count
 
-        let outcome = await vm.saveQueryReplay(sql: result.sql, durationMS: 37, origin: result.origin)
+        let outcome = await vm.saveQueryReplay(sql: result.sql, durationMS: 37, origin: result.origin, database: .none)
 
         #expect(outcome == .saved(comparison: nil, plan: .estimated))
         // Statements carrying the saved statement's own expression, so a
@@ -305,7 +305,7 @@ struct WorkspaceGraphTests {
         try await exec("CREATE TABLE orders (id INTEGER PRIMARY KEY)", on: session)
         let sql = "SELECT * FROM orders"
 
-        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 420.5, origin: .run)
+        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 420.5, origin: .run, database: .none)
 
         #expect(outcome == .saved(comparison: nil, plan: .estimated))
         let stored = try replaySnapshots(of: sql, in: vm)
@@ -325,13 +325,13 @@ struct WorkspaceGraphTests {
         let (vm, _) = try await connectedWorkspace(profile)
         let sql = "SELECT * FROM orders"
 
-        let firstSave = await vm.saveQueryReplay(sql: sql, durationMS: 420, origin: .run)
+        let firstSave = await vm.saveQueryReplay(sql: sql, durationMS: 420, origin: .run, database: .none)
         guard case .saved(nil, .unavailable) = firstSave else {
             Issue.record("the first save reported \(firstSave)")
             return
         }
 
-        let secondSave = await vm.saveQueryReplay(sql: sql, durationMS: 63, origin: .run)
+        let secondSave = await vm.saveQueryReplay(sql: sql, durationMS: 63, origin: .run, database: .none)
         guard case .saved(let saved?, .unavailable) = secondSave else {
             Issue.record("the second save reported \(secondSave)")
             return
@@ -357,7 +357,7 @@ struct WorkspaceGraphTests {
         try refuseReplayInserts(inStoreAt: storePath)
         let sql = "SELECT 1"
 
-        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 10, origin: .run)
+        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 10, origin: .run, database: .none)
 
         guard case .failed(let message) = outcome else {
             Issue.record("the refused save reported \(outcome)")
@@ -385,7 +385,7 @@ struct WorkspaceGraphTests {
     @Test func saveForReplayReportsNotSavedWithoutProfile() async throws {
         let vm = try WorkspaceViewModel(storePath: tempPath("store"))
 
-        let outcome = await vm.saveQueryReplay(sql: "SELECT 1", durationMS: 10, origin: .run)
+        let outcome = await vm.saveQueryReplay(sql: "SELECT 1", durationMS: 10, origin: .run, database: .none)
 
         #expect(outcome == .notSaved(.noProfile))
         #expect(!ReplaySaveFeedback(outcome).showsCheckmark)
@@ -397,7 +397,7 @@ struct WorkspaceGraphTests {
         vm.intelligenceEntitled = false
         let sql = "SELECT 1"
 
-        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 10, origin: .run)
+        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 10, origin: .run, database: .none)
 
         #expect(outcome == .notSaved(.featureUnavailable))
         #expect(try replaySnapshots(of: sql, in: vm).isEmpty)
@@ -412,7 +412,7 @@ struct WorkspaceGraphTests {
         let (vm, _) = try await connectedWorkspace(profile)
         let sql = "SELECT 1"
 
-        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 0, origin: .snapshot)
+        let outcome = await vm.saveQueryReplay(sql: sql, durationMS: 0, origin: .snapshot, database: .none)
 
         #expect(outcome == .notSaved(.snapshotResult))
         #expect(try replaySnapshots(of: sql, in: vm).isEmpty)
@@ -428,7 +428,7 @@ struct WorkspaceGraphTests {
         let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: side)
 
         let outcome = await WorkspaceViewModel.saveQueryReplay(
-            sql: "SELECT 1", durationMS: 10, origin: .run, rowLimit: nil, entitled: true,
+            sql: "SELECT 1", durationMS: 10, origin: .run, rowLimit: nil, database: .none, entitled: true,
             session: plans.session, router: plans.router, profileID: UUID(), store: nil
         )
 
@@ -457,7 +457,7 @@ struct WorkspaceGraphTests {
         let profileID = UUID()
 
         let outcome = await WorkspaceViewModel.saveQueryReplay(
-            sql: sql, durationMS: durationMS, origin: .run, rowLimit: rowLimit, entitled: true,
+            sql: sql, durationMS: durationMS, origin: .run, rowLimit: rowLimit, database: .none, entitled: true,
             session: plans.session, router: plans.router, profileID: profileID, store: store, planBound: planBound
         )
 

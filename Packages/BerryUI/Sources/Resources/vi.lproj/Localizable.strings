@@ -157,6 +157,7 @@
 
 /* History viewer */
 "History" = "Lịch sử";
+"Ran in the database %@" = "Chạy trong cơ sở dữ liệu %@";
 "Search history" = "Tìm trong lịch sử";
 "Search saved queries" = "Tìm truy vấn đã lưu";
 "Copy error" = "Sao chép lỗi";

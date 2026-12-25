@@ -2681,12 +2681,22 @@ public final class WorkspaceViewModel {
     /// `PlanRouter.captureAside` states which connection makes the plan and
     /// when it is measured.
     public func saveQueryReplay(
-        sql: String, durationMS: Double, origin: EditorResult.Origin, rowLimit: Int? = nil
+        sql: String, durationMS: Double, origin: EditorResult.Origin, rowLimit: Int? = nil,
+        database: StatementDatabase
     ) async -> ReplaySaveOutcome {
-        await Self.saveQueryReplay(
-            sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit,
+        let (session, connections) = (session, metadataConnections)
+        return await Self.saveQueryReplay(
+            sql: sql, durationMS: durationMS, origin: origin, rowLimit: rowLimit, database: database,
             entitled: intelligenceEntitled, session: session, router: planRouter, profileID: activeProfileID,
-            store: store
+            store: store,
+            isSameDatabase: { name, other in
+                // Asked on another connection, so that the user's session is
+                // sent nothing.
+                guard let session, let side = (try? await connections.connection(for: session)) as? any DatabaseSwitching else {
+                    return false
+                }
+                return await side.isSameDatabase(name, other)
+            }
         )
     }
 
@@ -2695,9 +2705,10 @@ public final class WorkspaceViewModel {
     /// the plan is made. The plan may take `planBound`; the run is stored
     /// without one after that, as after any other failure to get it.
     static func saveQueryReplay(
-        sql: String, durationMS: Double, origin: EditorResult.Origin, rowLimit: Int?,
+        sql: String, durationMS: Double, origin: EditorResult.Origin, rowLimit: Int?, database: StatementDatabase,
         entitled: Bool, session: Session?, router: PlanRouter, profileID: UUID?, store: BerryStore?,
-        planBound: Duration = ReplayPlanCapture.bound
+        planBound: Duration = ReplayPlanCapture.bound,
+        isSameDatabase: (String, String) async -> Bool = { $0 == $1 }
     ) async -> ReplaySaveOutcome {
         guard origin == .run else { return .notSaved(.snapshotResult) }
         guard entitled else { return .notSaved(.featureUnavailable) }
@@ -2713,13 +2724,17 @@ public final class WorkspaceViewModel {
         let hash = QueryReplayRecord.hash(of: stored)
         let snapshot = QueryReplaySnapshotRecord(
             profileID: profileID, queryHash: hash, sql: stored, ts: Date(), durationMS: durationMS,
-            planJSON: plan.json, planKind: plan.kind
+            planJSON: plan.json, planKind: plan.kind,
+            databaseName: database.name, isDatabaseKnown: database != .unknown
         )
         do {
             // Read before the insert, so the newest stored snapshot is the
             // previous one. A failed read stops the save: reporting a save
             // with nothing to compare would claim a first save.
-            let previous = try store.queryReplaySnapshots(profileID: profileID, queryHash: hash).first
+            let previous = await Self.previousRun(
+                in: database, among: try store.queryReplaySnapshots(profileID: profileID, queryHash: hash),
+                ownDatabase: session?.openedIn ?? .unknown, isSameDatabase: isSameDatabase
+            )
             try store.saveQueryReplaySnapshot(snapshot)
             return .saved(
                 comparison: previous.map { QueryReplayComparator.compare(earlier: $0, later: snapshot) },
@@ -2728,6 +2743,34 @@ public final class WorkspaceViewModel {
         } catch {
             return .failed(message: error.localizedDescription)
         }
+    }
+
+    /// The newest of `snapshots`, which are newest first, that ran in
+    /// `database`. One of an earlier version does not say where it ran, and
+    /// counts as one of `ownDatabase`, the one the connection opens in.
+    static func previousRun(
+        in database: StatementDatabase, among snapshots: [QueryReplaySnapshotRecord], ownDatabase: StatementDatabase,
+        isSameDatabase: (String, String) async -> Bool
+    ) async -> QueryReplaySnapshotRecord? {
+        // One answer for each other spelling of the name.
+        var answers: [String: Bool] = [:]
+        for snapshot in snapshots {
+            let other: StatementDatabase = switch snapshot.isDatabaseKnown {
+            case nil: ownDatabase
+            case false?: .unknown
+            case true?: snapshot.databaseName.map(StatementDatabase.named) ?? .none
+            }
+            switch (database, other) {
+            case (.none, .none): return snapshot
+            case let (.named(name), .named(otherName)):
+                if name == otherName { return snapshot }
+                guard name.caseInsensitiveCompare(otherName) == .orderedSame else { continue }
+                if answers[otherName] == nil { answers[otherName] = await isSameDatabase(name, otherName) }
+                if answers[otherName] == true { return snapshot }
+            default: continue
+            }
+        }
+        return nil
     }
 
     /// The active profile's current graph, or nil when nothing is harvested.

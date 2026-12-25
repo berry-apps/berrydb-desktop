@@ -1209,6 +1209,13 @@ public final class BerryStore: Sendable {
             // version token, before it reads the keys and the sources.
             try db.execute(sql: "UPDATE schema_graph_state SET versionToken = NULL")
         }
+        migrator.registerMigration("v61-statement-database") { db in
+            try db.alter(table: "query_history") { t in t.add(column: "databaseName", .text) }
+            try db.alter(table: "query_replay") { t in
+                t.add(column: "databaseName", .text)
+                t.add(column: "isDatabaseKnown", .boolean)
+            }
+        }
         return migrator
     }
 

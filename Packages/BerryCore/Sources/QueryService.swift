@@ -321,11 +321,18 @@ public enum QueryService {
                 var began = clock.now
                 var rowCount = 0
                 var sawRows = false
+                // Set once the statement is about to be sent.
+                var startedIn: StatementDatabase?
+                var reported: String?
 
                 func report(_ status: ExecutedStatement.Status, error: String? = nil) {
  // Background metadata harvesters (stats, EXPLAIN plans)
  // opt out so they don't masquerade as user history;
  // lets a connection disable history entirely.
+                    let database = startedIn.map {
+                        StatementDatabase.ofStatement(before: $0, after: .current(of: session), reported: reported)
+                    } ?? .unknown
+                    run.database.withLock { $0 = database }
                     guard shouldRecord else { return }
                     historySink?.record(ExecutedStatement(
                         profileID: profileID,
@@ -334,7 +341,8 @@ public enum QueryService {
                         duration: clock.now - began,
                         status: status,
                         rowCount: sawRows ? rowCount : nil,
-                        errorMessage: error.map { SQLSecretRedactor.redact(message: $0, of: [sql], driver: driver) }
+                        errorMessage: error.map { SQLSecretRedactor.redact(message: $0, of: [sql], driver: driver) },
+                        database: database.name
                     ))
                 }
 
@@ -411,6 +419,7 @@ public enum QueryService {
                 // The history ranks statements by how long the server took.
                 startedAt = Date()
                 began = clock.now
+                startedIn = .current(of: session)
 
                 do {
                     var hasEnded = false
@@ -420,7 +429,9 @@ public enum QueryService {
                         case .rows(let batch):
                             sawRows = true
                             rowCount += batch.count
-                        case .complete: hasEnded = true
+                        case .complete(let stats):
+                            hasEnded = true
+                            reported = stats.database
                         }
                         continuation.yield(event)
                         // A result read as fast as the driver delivers it

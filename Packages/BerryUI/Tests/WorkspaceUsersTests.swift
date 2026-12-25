@@ -164,7 +164,7 @@ struct WorkspaceUsersTests {
         let vm = try WorkspaceViewModel(storePath: path + ".sqlite")
         await vm.connect(profile: ConnectionProfile(driverID: "sqlite", name: "local", filePath: path + ".db"))
         let profileID = try #require(vm.activeProfileID)
-        _ = await vm.saveQueryReplay(sql: "CREATE USER app IDENTIFIED BY 'hunter2'", durationMS: 3, origin: .run)
+        _ = await vm.saveQueryReplay(sql: "CREATE USER app IDENTIFIED BY 'hunter2'", durationMS: 3, origin: .run, database: .none)
 
         let masked = "CREATE USER app IDENTIFIED BY '\(SQLSecretRedactor.mask)'"
         let saved = try #require(vm.store).queryReplaySnapshots(profileID: profileID, queryHash: QueryReplayRecord.hash(of: masked))

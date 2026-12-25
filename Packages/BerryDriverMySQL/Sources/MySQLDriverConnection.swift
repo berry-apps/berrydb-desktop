@@ -232,7 +232,7 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// The current database, so that a result can say where it was read
     /// without a round trip for each statement.
     private var current: CurrentDatabase { didSet { announce() } }
-    private nonisolated let announced = OSAllocatedUnfairLock<String?>(initialState: nil)
+    private nonisolated let announced = OSAllocatedUnfairLock(initialState: CurrentDatabase.unknown)
     /// Whether names that differ in case are one database, once read.
     private var ignoresDatabaseCase: Bool?
 
@@ -1242,11 +1242,19 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
 
     // MARK: - CurrentDatabaseAnnouncing
 
-    public nonisolated var announcedDatabase: String? { announced.withLock { $0 } }
+    public nonisolated var announcedDatabase: String? {
+        guard case .known(let name) = announced.withLock({ $0 }) else { return nil }
+        return name
+    }
+
+    public nonisolated var hasNoDatabase: Bool {
+        guard case .known(nil) = announced.withLock({ $0 }) else { return false }
+        return true
+    }
 
     private func announce() {
-        let name: String? = if case .known(let name) = current, !isClosed { name } else { nil }
-        announced.withLock { $0 = name }
+        let now: CurrentDatabase = isClosed ? .unknown : current
+        announced.withLock { $0 = now }
     }
 
     /// Every read names its database, so none depends on the current one.

@@ -14,6 +14,9 @@ public struct QueryHistoryEntry: Identifiable, Codable, Sendable {
     public var status: String
     public var rowCount: Int?
     public var errorMessage: String?
+    /// The database the statement ran in. Nil when it was not known, on an
+    /// engine without databases, and in an entry of an earlier version.
+    public var databaseName: String?
 
     public init(
         id: UUID = UUID(),
@@ -23,7 +26,8 @@ public struct QueryHistoryEntry: Identifiable, Codable, Sendable {
         durationMS: Int,
         status: String,
         rowCount: Int? = nil,
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        databaseName: String? = nil
     ) {
         self.id = id
         self.profileID = profileID
@@ -33,6 +37,7 @@ public struct QueryHistoryEntry: Identifiable, Codable, Sendable {
         self.status = status
         self.rowCount = rowCount
         self.errorMessage = errorMessage
+        self.databaseName = databaseName
     }
 }
 

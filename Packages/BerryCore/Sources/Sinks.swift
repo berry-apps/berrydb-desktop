@@ -19,6 +19,8 @@ public struct ExecutedStatement: Sendable {
 
     public let profileID: UUID?
     public let sql: String
+    /// Nil when it is not known or there is none.
+    public let database: String?
     public let startedAt: Date
     public let duration: Duration
     public let status: Status
@@ -27,10 +29,11 @@ public struct ExecutedStatement: Sendable {
 
     public init(
         profileID: UUID?, sql: String, startedAt: Date, duration: Duration,
-        status: Status, rowCount: Int?, errorMessage: String?
+        status: Status, rowCount: Int?, errorMessage: String?, database: String? = nil
     ) {
         self.profileID = profileID
         self.sql = sql
+        self.database = database
         self.startedAt = startedAt
         self.duration = duration
         self.status = status

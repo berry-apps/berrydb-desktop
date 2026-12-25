@@ -89,6 +89,11 @@ struct HistoryView: View {
                     .help(entry.sql)
                 HStack(spacing: 8) {
                     Text(entry.startedAt, format: .dateTime.day().month().hour().minute().second())
+                    if let database = entry.databaseName {
+                        Label(database, systemImage: "cylinder")
+                            .lineLimit(1).truncationMode(.middle).help(L("Ran in the database \(database)"))
+                            .accessibilityLabel(L("Ran in the database \(database)"))
+                    }
                     Text(verbatim: "\(entry.durationMS) ms")
                     if let rowCount = entry.rowCount {
                         Text(L("\(rowCount) rows"))

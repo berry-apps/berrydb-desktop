@@ -19,7 +19,8 @@ struct StoreHistorySink: QueryHistorySink {
                 + Int(statement.duration.components.attoseconds / 1_000_000_000_000_000),
             status: statement.status.rawValue,
             rowCount: statement.rowCount,
-            errorMessage: statement.errorMessage
+            errorMessage: statement.errorMessage,
+            databaseName: statement.database
         )
         // History must never break the query path — persist failures are
         // logged by GRDB and dropped.

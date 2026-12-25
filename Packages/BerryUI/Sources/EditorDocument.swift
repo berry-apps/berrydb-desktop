@@ -321,9 +321,10 @@ public final class EditorDocument: Identifiable {
     }
 
     /// Stores a run for replay, given its statement, the time it took in
-    /// milliseconds, where its rows came from and its automatic row limit.
+    /// milliseconds, where its rows came from, its automatic row limit and
+    /// the database it ran in.
     typealias ReplaySave = @MainActor (
-        _ sql: String, _ durationMS: Double, _ origin: EditorResult.Origin, _ rowLimit: Int?
+        _ sql: String, _ durationMS: Double, _ origin: EditorResult.Origin, _ rowLimit: Int?, _ database: StatementDatabase
     ) async -> ReplaySaveOutcome
 
     /// Saves the finished run of `result` through `save`. Nil, and nothing is
@@ -335,7 +336,7 @@ public final class EditorDocument: Identifiable {
         else { return nil }
         defer { savingForReplay.remove(result.id) }
         let milliseconds = Double(duration.seconds) * 1000 + Double(duration.attoseconds) / 1e15
-        return await save(result.sql, milliseconds, result.origin, result.rowLimit)
+        return await save(result.sql, milliseconds, result.origin, result.rowLimit, result.buffer.database)
     }
 
     private func showPlan(

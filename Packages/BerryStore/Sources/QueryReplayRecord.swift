@@ -33,13 +33,18 @@ public struct QueryReplaySnapshotRecord: Codable, Sendable, Equatable, Fetchable
     /// libSQL. The snapshot does not name its engine, so the kind stays
     /// unknown.
     public var planKind: ReplayPlanKind?
+    /// The database of the run, nil when it had none.
+    public var databaseName: String?
+    /// Whether it was known at the time what database the run had. Nil in a
+    /// snapshot of an earlier version, which did not record it.
+    public var isDatabaseKnown: Bool?
 
     public static let databaseTableName = "query_replay"
 
     public init(
         id: UUID = UUID(), profileID: UUID, queryHash: String, sql: String, ts: Date,
         durationMS: Double, planJSON: String? = nil,
-        planKind: ReplayPlanKind? = nil
+        planKind: ReplayPlanKind? = nil, databaseName: String? = nil, isDatabaseKnown: Bool? = nil
     ) {
         self.id = id
         self.profileID = profileID
@@ -49,6 +54,8 @@ public struct QueryReplaySnapshotRecord: Codable, Sendable, Equatable, Fetchable
         self.durationMS = durationMS
         self.planJSON = planJSON
         self.planKind = planKind
+        self.databaseName = databaseName
+        self.isDatabaseKnown = isDatabaseKnown
     }
 }
 

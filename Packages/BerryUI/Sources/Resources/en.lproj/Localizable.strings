@@ -157,6 +157,7 @@
 
 /* History viewer */
 "History" = "History";
+"Ran in the database %@" = "Ran in the database %@";
 "Search history" = "Search history";
 "Search saved queries" = "Search saved queries";
 "Copy error" = "Copy error";

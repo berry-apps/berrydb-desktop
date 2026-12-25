@@ -35,4 +35,13 @@ public protocol CurrentDatabaseAnnouncing: DriverConnection {
     /// failed. Nil when the name is not known for certain, or the connection
     /// can no longer be used.
     nonisolated var announcedDatabase: String? { get }
+
+    /// Whether `announcedDatabase` is nil because it is certain that no
+    /// database is selected.
+    nonisolated var hasNoDatabase: Bool { get }
+}
+
+extension CurrentDatabaseAnnouncing {
+    /// SQL Server always has one.
+    public nonisolated var hasNoDatabase: Bool { false }
 }
