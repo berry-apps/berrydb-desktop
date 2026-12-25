@@ -250,16 +250,17 @@ enum DiagramText {
 
     /// What is on the diagram and has no place in the format, counted by kind.
     /// Empty when the text has all of it.
-    /// - Parameter withColumns: also says what the cards leave out, as the
-    ///   text does.
-    static func notIncluded(_ losses: [TextLoss], withColumns: Bool = false, bundle: Bundle = berryModuleBundle) -> [String] {
-        let columns = withColumns ? losses.first { $0.kind == .columnsLeftOut }?.subjects.count ?? 0 : 0
+    /// - Parameter ofFile: also says what the cards leave out, as the text
+    ///   does, and that the text does not hold where they are.
+    static func notIncluded(_ losses: [TextLoss], ofFile: Bool = false, bundle: Bundle = berryModuleBundle) -> [String] {
+        let columns = ofFile ? losses.first { $0.kind == .columnsLeftOut }?.subjects.count ?? 0 : 0
         let leftOut = switch columns {
         case 0: [String]()
         case 1: [localized("1 column in no primary or foreign key", bundle)]
         default: [localized("\(columns) columns in no primary or foreign key", bundle)]
         }
-        let missing = leftOut + losses.compactMap { missingPart($0, bundle) }
+        let places = ofFile ? [localized("the positions of the tables", bundle)] : []
+        let missing = places + leftOut + losses.compactMap { missingPart($0, bundle) }
         var sentences: [String] = []
         if !missing.isEmpty { sentences.append(localized("Not included: \(missing.joined(separator: ", ")).", bundle)) }
         if losses.contains(where: { $0.kind == .tooLongToDraw }) {

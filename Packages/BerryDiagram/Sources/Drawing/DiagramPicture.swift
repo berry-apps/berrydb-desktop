@@ -80,8 +80,9 @@ public struct DiagramPicture: Sendable {
     }
 
     /// One page in the size of the diagram, whose text can be searched and
-    /// copied.
+    /// copied. Nil without a size: the page would be a blank sheet.
     public func pdf() -> Data? {
+        guard size.width > 0, size.height > 0 else { return nil }
         let scale = min(1, Self.pageLimit / max(size.width, size.height))
         let data = NSMutableData()
         var page = CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale)

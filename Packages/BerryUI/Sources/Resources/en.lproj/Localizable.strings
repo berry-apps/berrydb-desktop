@@ -2068,6 +2068,10 @@
 "%@ × %@ pixels" = "%@ × %@ pixels";
 "%@ saved." = "%@ saved.";
 "“%@” was not saved." = "“%@” was not saved.";
+"Print…" = "Print…";
+"Print the whole diagram on one page" = "Print the whole diagram on one page";
+"“%@” was not printed." = "“%@” was not printed.";
+"the positions of the tables" = "the positions of the tables";
 "There was not enough memory to draw the diagram." = "There was not enough memory to draw the diagram.";
 "Sharp at any size, with text that can be searched" = "Sharp at any size, with text that can be searched";
 "Text that GitHub and GitLab draw in a README" = "Text that GitHub and GitLab draw in a README";

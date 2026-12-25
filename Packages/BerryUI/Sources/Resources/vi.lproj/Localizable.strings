@@ -2068,6 +2068,10 @@
 "%@ × %@ pixels" = "%1$@ × %2$@ điểm ảnh";
 "%@ saved." = "Đã lưu %@.";
 "“%@” was not saved." = "Chưa lưu được “%@”.";
+"Print…" = "In…";
+"Print the whole diagram on one page" = "In toàn bộ sơ đồ trên một trang";
+"“%@” was not printed." = "Chưa in được “%@”.";
+"the positions of the tables" = "vị trí của các bảng";
 "There was not enough memory to draw the diagram." = "Không đủ bộ nhớ để vẽ sơ đồ.";
 "Sharp at any size, with text that can be searched" = "Nét ở mọi cỡ, chữ tìm và chép được";
 "Text that GitHub and GitLab draw in a README" = "Dạng chữ, GitHub và GitLab vẽ thành hình trong README";
