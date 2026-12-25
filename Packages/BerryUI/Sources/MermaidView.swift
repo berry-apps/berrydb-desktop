@@ -132,7 +132,10 @@ struct MermaidTabView: View {
     private let isDark = false
     @State private var zoom: Double = 1
     @State private var generation = 0
-    @State private var isCopied = false
+    /// For a moment, in place of the button's own symbol.
+    @State private var done: Action?
+
+    private enum Action { case copy, export }
 
     static let minZoom = 0.1
     static let maxZoom = 5.0
@@ -177,14 +180,14 @@ struct MermaidTabView: View {
                 Divider().frame(height: 14).padding(.horizontal, 2)
 
                 CopyButton(text: source, help: L("Copy diagram source"))
-                Button(action: copyPicture) { Image(systemName: isCopied ? "checkmark" : "photo.on.rectangle") }
+                Button(action: copyPicture) { Image(systemName: done == .copy ? "checkmark" : "photo.on.rectangle") }
                     .buttonStyle(IconButtonStyle())
                     .help(L("Copy as Picture"))
                     .disabled(rendering == nil)
-                DiagramExportButton(showsLabel: false, onExport: export) {
+                DiagramExportButton(showsLabel: false, isDone: done == .export, onExport: export) {
                     rendering.map { exporter.promise(of: DiagramFileContent(picture: $0.picture), named: title) }
                 }
-                .disabled(rendering == nil)
+                .disabled(rendering == nil || exporter.isSaving)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
@@ -222,17 +225,24 @@ struct MermaidTabView: View {
 
     private func export() {
         guard let picture = rendering?.picture else { return }
-        Task { _ = await exporter.save([DiagramFileContent(picture: picture)], named: title) }
+        Task {
+            guard await exporter.save([DiagramFileContent(picture: picture)], named: title) != nil else { return }
+            await confirm(.export)
+        }
     }
 
     private func copyPicture() {
         guard let picture = rendering?.picture else { return }
         Task {
             DiagramExporter.put(await Self.copy(picture), on: pasteboard)
-            isCopied = true
-            try? await Task.sleep(nanoseconds: 1_400_000_000)
-            isCopied = false
+            await confirm(.copy)
         }
+    }
+
+    private func confirm(_ action: Action) async {
+        done = action
+        try? await Task.sleep(nanoseconds: 1_400_000_000)
+        if done == action { done = nil }
     }
 
     /// Off the main actor: a large picture takes a while.

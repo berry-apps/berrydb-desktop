@@ -178,6 +178,15 @@ public struct DiagramRelationship: Sendable, Equatable {
     }
 }
 
+extension DiagramModel {
+    /// The tables that keys of this diagram lead to and that are not on it,
+    /// each once.
+    public var missingParents: [TableRef] {
+        var known = Set(tables.map(\.id))
+        return relationships.map(\.constraint).filter { $0.isTargetKnown && known.insert(DiagramNodeID($0.target)).inserted }.map(\.target)
+    }
+}
+
 /// What the drawing and the text formats both need to know of a model.
 extension [DiagramTable] {
     /// The schema is part of a name only then.

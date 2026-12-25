@@ -2,9 +2,9 @@ import AppKit
 import BerryDiagram
 import SwiftUI
 
-/// A picture on its way to another app. The Finder and mail programs take the
-/// file, which is written where they say; an app that shows pictures takes
-/// the data.
+/// A picture on its way to another app, as a file that is made once the app
+/// says where it goes. The data itself is not offered: AppKit asks for it on
+/// the main thread, and a large diagram takes seconds to draw.
 final class DiagramFilePromise: NSFilePromiseProvider, NSFilePromiseProviderDelegate, @unchecked Sendable {
     private static let queue: OperationQueue = {
         let queue = OperationQueue()
@@ -26,13 +26,11 @@ final class DiagramFilePromise: NSFilePromiseProvider, NSFilePromiseProviderDele
         self.format = format
         self.scale = scale
         self.onFailure = onFailure
-        fileName = "\(safeFileComponent(name)).\(format.fileExtension)"
+        fileName = format.fileName(name)
         super.init()
         fileType = format.type.identifier
         delegate = self
     }
-
-    // MARK: The file
 
     func filePromiseProvider(_ provider: NSFilePromiseProvider, fileNameForType fileType: String) -> String { fileName }
 
@@ -51,43 +49,25 @@ final class DiagramFilePromise: NSFilePromiseProvider, NSFilePromiseProviderDele
         }
     }
 
-    // MARK: The data
-
-    private static let pictures: [NSPasteboard.PasteboardType] = [.pdf, .png]
-
-    override func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] {
-        super.writableTypes(for: pasteboard) + Self.pictures
-    }
-
-    /// Drawn only when an app asks for it.
-    override func writingOptions(
-        forType type: NSPasteboard.PasteboardType, pasteboard: NSPasteboard
-    ) -> NSPasteboard.WritingOptions {
-        Self.pictures.contains(type) ? .promised : super.writingOptions(forType: type, pasteboard: pasteboard)
-    }
-
-    override func pasteboardPropertyList(forType type: NSPasteboard.PasteboardType) -> Any? {
-        switch type {
-        case .pdf: content.picture.pdf()
-        case .png: content.picture.png()
-        default: super.pasteboardPropertyList(forType: type)
-        }
-    }
+    /// What is under the pointer. Not the diagram, which would be drawn first.
+    var icon: NSImage { NSWorkspace.shared.icon(for: format.type) }
 }
 
 /// Saves the diagram when it is clicked, and can be dragged to another app.
 struct DiagramExportButton: View {
     let showsLabel: Bool
+    /// For a moment after a save, where no text says so.
+    var isDone = false
     let onExport: () -> Void
     let promise: () -> DiagramFilePromise?
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
-        Button(action: onExport) { Label(L("Export…"), systemImage: "square.and.arrow.up") }
+        Button(action: onExport) { Label(L("Export…"), systemImage: isDone ? "checkmark" : "square.and.arrow.up") }
             .buttonStyle(IconButtonStyle(showsLabel: showsLabel))
             .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabel))
             .overlay { if isEnabled { DiagramDragArea(onClick: onExport, promise: promise) } }
-            .help(L("Save as a picture or as text. Drag this button to the Finder or into a document to take the picture along."))
+            .help(L("Save as a picture or as text. Drag this button to the Finder or into an email to take the picture along."))
     }
 }
 
@@ -117,8 +97,7 @@ struct DiagramDragArea: NSViewRepresentable {
 }
 
 final class DiagramDragView: NSView, NSDraggingSource {
-    /// The longest side of the picture under the pointer.
-    private static let previewSide: CGFloat = 180
+    private static let iconSize = CGSize(width: 64, height: 64)
 
     var onClick: () -> Void = {}
     var promise: () -> DiagramFilePromise? = { nil }
@@ -135,10 +114,9 @@ final class DiagramDragView: NSView, NSDraggingSource {
         pressed = nil
         guard let promise = self.promise() else { return }
         let item = NSDraggingItem(pasteboardWriter: promise)
-        let image = promise.preview(longestSide: Self.previewSide)
         let place = convert(start.locationInWindow, from: nil)
-        let size = image?.size ?? CGSize(width: 32, height: 32)
-        item.setDraggingFrame(CGRect(x: place.x - 12, y: place.y - size.height + 12, width: size.width, height: size.height), contents: image)
+        let corner = CGPoint(x: place.x - Self.iconSize.width / 2, y: place.y - Self.iconSize.height / 2)
+        item.setDraggingFrame(CGRect(origin: corner, size: Self.iconSize), contents: promise.icon)
         beginDraggingSession(with: [item], event: start, source: self)
     }
 
@@ -150,16 +128,5 @@ final class DiagramDragView: NSView, NSDraggingSource {
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         // Not into this app: an editor would take the name of the file.
         context == .outsideApplication ? .copy : []
-    }
-}
-
-extension DiagramFilePromise {
-    @MainActor
-    func preview(longestSide: CGFloat) -> NSImage? {
-        let size = content.picture.size
-        let scale = min(1, longestSide / max(size.width, size.height))
-        // Twice the pixels, for a sharp screen.
-        guard let image = content.picture.image(scale: scale * 2) else { return nil }
-        return NSImage(cgImage: image, size: CGSize(width: size.width * scale, height: size.height * scale))
     }
 }

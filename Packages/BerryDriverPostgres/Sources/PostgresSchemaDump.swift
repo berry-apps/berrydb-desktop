@@ -351,7 +351,7 @@ struct PostgresDumpBuilder {
         return id
     }
 
-    mutating func build(of objects: [SchemaObject], wholeDatabase: Bool) -> SchemaDump {
+    mutating func build(of objects: [SchemaObject], wholeDatabase: Bool, forBackup: Bool = true) -> SchemaDump {
         dump = SchemaDump()
         let triggers: [PostgresCatalog.Trigger]
         let selected: Set<String>
@@ -370,7 +370,7 @@ struct PostgresDumpBuilder {
             extensions = Set(selected.flatMap { extensionsNeeded[$0] ?? [] })
                 .union(objects.compactMap { members[Self.key(of: $0)]?.extensionID })
         }
-        writeSettings()
+        writeSettings(all: forBackup, hasRoutines: catalog.routines.contains { selected.contains("f\($0.oid)") })
         writeSchemasAndExtensions(selected, extensions: extensions, wholeDatabase: wholeDatabase)
         writeObjects(selected, triggers: triggers)
         return dump
@@ -469,16 +469,26 @@ struct PostgresDumpBuilder {
     /// own, whose names take a prefix
     /// (https://www.postgresql.org/docs/current/runtime-config-custom.html),
     /// since RESET goes back to the default of the user or the database.
-    private mutating func writeSettings() {
+    ///
+    /// Without `all`, only those that the definitions need. They leave out the
+    /// schema of a name on the reader's path, and a new session looks in
+    /// `public` by itself
+    /// (https://www.postgresql.org/docs/current/ddl-schemas.html#DDL-SCHEMAS-PATH).
+    /// An ISO date and an interval in the style `postgres` are read alike
+    /// under every setting
+    /// (https://www.postgresql.org/docs/current/datatype-datetime.html#DATATYPE-DATETIME-INPUT).
+    private mutating func writeSettings(all: Bool, hasRoutines: Bool) {
         let dialect = PostgresDialect()
         let path = catalog.searchPath.isEmpty ? "\"\"" : catalog.searchPath.map(dialect.quoteIdentifier).joined(separator: ", ")
-        dump.opening = [
-            Self.settings.saving,
-            "SELECT pg_catalog.set_config('search_path', \(dialect.stringLiteral(path)), false)",
-            "SET check_function_bodies = off",
-            "SET datestyle = \(dialect.stringLiteral(catalog.dateStyle))",
-            "SET intervalstyle = \(dialect.stringLiteral(catalog.intervalStyle))",
-        ]
+        let settings = [
+            (!catalog.searchPath.isEmpty && catalog.searchPath != ["public"],
+             "SELECT pg_catalog.set_config('search_path', \(dialect.stringLiteral(path)), false)"),
+            (hasRoutines, "SET check_function_bodies = off"),
+            (!catalog.dateStyle.hasPrefix("ISO"), "SET datestyle = \(dialect.stringLiteral(catalog.dateStyle))"),
+            (catalog.intervalStyle != "postgres", "SET intervalstyle = \(dialect.stringLiteral(catalog.intervalStyle))"),
+        ].filter { isNeeded, _ in all || isNeeded }.map(\.1)
+        guard !settings.isEmpty else { return }
+        dump.opening = [Self.settings.saving] + settings
         dump.closing = Self.settings.puttingBack
     }
 
@@ -750,10 +760,10 @@ extension PostgresIntrospector: SchemaDumping {
         return try await PostgresCatalogReader(connection: connection, relation: oid).table()
     }
 
-    public func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool) async throws -> SchemaDump {
+    public func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool, forBackup: Bool) async throws -> SchemaDump {
         let catalog = try await PostgresCatalogReader(connection: connection).database(withOthers: wholeDatabase)
         var builder = PostgresDumpBuilder(catalog)
-        return builder.build(of: objects, wholeDatabase: wholeDatabase)
+        return builder.build(of: objects, wholeDatabase: wholeDatabase, forBackup: forBackup)
     }
 
     public func insertRules(for table: TableRef) async throws -> TableInsertRules {

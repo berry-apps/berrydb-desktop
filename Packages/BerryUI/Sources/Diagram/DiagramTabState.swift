@@ -69,7 +69,7 @@ public final class DiagramTabState {
     /// What the last reading was for. Nil when it was for all of the diagram.
     @ObservationIgnored private var addition: DiagramAddition?
     @ObservationIgnored private var copying: Task<Void, Never>?
-    @ObservationIgnored private var saving: Task<Void, Never>?
+    private var saving: Task<Void, Never>?
     @ObservationIgnored private var announcing: Task<Void, Never>?
 
     init(
@@ -348,10 +348,13 @@ public final class DiagramTabState {
 
     // MARK: Saving
 
+    /// One at a time.
+    var canExport: Bool { canCopy && saving == nil }
+
     /// Asks where to save the diagram, or the tables that belong to what is
     /// selected.
     func export() {
-        guard canCopy, saving == nil, let drawing, let reading else { return }
+        guard canExport, let drawing, let reading else { return }
         let (expanded, selection) = (expanded, selection)
         saving = Task {
             defer { saving = nil }
@@ -379,6 +382,7 @@ public final class DiagramTabState {
             let expanded = expanded.union([reading.root].compactMap { $0 })
             content.texts[.mermaid] = await text(of: reading, expanded: expanded, as: .mermaid)
             content.statements = await loader.statements(making: reading.model.tables.map(\.ref))
+            content.missingParents = reading.model.missingParents
             content.texts[.dbml] = await text(of: reading, expanded: expanded, as: .dbml)
             return content
         }

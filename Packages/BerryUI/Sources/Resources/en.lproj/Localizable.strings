@@ -1927,10 +1927,15 @@
 "%@ are too many for one picture. Choose a smaller size, or PDF, which is sharp at any size." = "%@ are too many for one picture. Choose a smaller size, or PDF, which is sharp at any size.";
 "%@ are too many for one picture. Choose PDF, which is sharp at any size, or select a table first to save only the tables around it." = "%@ are too many for one picture. Choose PDF, which is sharp at any size, or select a table first to save only the tables around it.";
 "%@ are too many for one picture. Choose PDF, which is sharp at any size." = "%@ are too many for one picture. Choose PDF, which is sharp at any size.";
-"Save as a picture or as text. Drag this button to the Finder or into a document to take the picture along." = "Save as a picture or as text. Drag this button to the Finder or into a document to take the picture along.";
+"Save as a picture or as text. Drag this button to the Finder or into an email to take the picture along." = "Save as a picture or as text. Drag this button to the Finder or into an email to take the picture along.";
 "Statements that make the tables, read from the server" = "Statements that make the tables, read from the server";
 "With columns, keys, checks and indexes. Without triggers and rows." = "With columns, keys, checks and indexes. Without triggers and rows.";
 "“%@” is saved, but it is not complete." = "“%@” is saved, but it is not complete.";
 "The file names all %lld." = "The file names all %lld.";
 "Saving %@…" = "Saving %@…";
 "%@ are too many for one picture. Choose PDF, which is sharp at any size, or only the selected tables." = "%@ are too many for one picture. Choose PDF, which is sharp at any size, or only the selected tables.";
+"It is in another database, and the file is for one." = "It is in another database, and the file is for one.";
+"1 column in no primary or foreign key" = "1 column in no primary or foreign key";
+"%lld columns in no primary or foreign key" = "%lld columns in no primary or foreign key";
+"Not complete: foreign keys lead to tables that this file does not make: %@." = "Not complete: foreign keys lead to tables that this file does not make: %@.";
+"Not complete: foreign keys lead to %@ and %lld more tables that this file does not make." = "Not complete: foreign keys lead to %@ and %lld more tables that this file does not make.";

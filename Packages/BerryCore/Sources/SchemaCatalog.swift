@@ -115,9 +115,11 @@ public actor SchemaCatalog {
 
     /// What a backup of `objects` writes besides their rows, or nil on an
     /// engine whose introspector does not describe it.
-    func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool, in database: String?) async throws -> SchemaDump? {
+    func schemaDump(
+        of objects: [SchemaObject], wholeDatabase: Bool, forBackup: Bool, in database: String?
+    ) async throws -> SchemaDump? {
         try await read(database) {
-            try await ($0 as? any SchemaDumping)?.schemaDump(of: objects, wholeDatabase: wholeDatabase)
+            try await ($0 as? any SchemaDumping)?.schemaDump(of: objects, wholeDatabase: wholeDatabase, forBackup: forBackup)
         }
     }
 

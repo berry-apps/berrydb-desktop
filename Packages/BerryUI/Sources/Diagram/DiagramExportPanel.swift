@@ -15,8 +15,7 @@ final class DiagramExportPanel: NSObject, NSOpenSavePanelDelegate {
         let delegate = DiagramExportPanel(options)
         panel.delegate = delegate
         panel.prompt = L("Export")
-        // The name of a table comes from the server.
-        panel.nameFieldStringValue = Self.name(safeFileComponent(name), as: options.format)
+        panel.nameFieldStringValue = options.format.fileName(name)
         panel.allowedContentTypes = [options.format.type]
         let accessory = NSHostingView(rootView: DiagramExportChoices(options: options) { [weak panel] in
             // The panel does not change the name with the types.

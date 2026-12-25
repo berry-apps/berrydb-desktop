@@ -116,6 +116,35 @@ struct PostgresTableDDLTests {
         #expect(dump.rows[1].rules == TableInsertRules(generatedColumns: ["doubled"], identity: .overridingSystemValue, identityColumn: "id"))
     }
 
+    /// The settings of a person's session, which a statement that fails leaves
+    /// as the file set them.
+    @Test func statementsAloneSetOnlyWhatTheyNeed() {
+        func opening(_ change: (inout PostgresCatalog) -> Void) -> [String] {
+            var catalog = Self.orders()
+            change(&catalog)
+            var builder = PostgresDumpBuilder(catalog)
+            let dump = builder.build(
+                of: [SchemaObject(kind: .table, name: "customers", database: "public")], wholeDatabase: false, forBackup: false
+            )
+            #expect(dump.closing == (dump.opening.isEmpty ? [] : PostgresDumpBuilder.settings.puttingBack))
+            return dump.opening
+        }
+        #expect(opening { _ in } == [])
+        #expect(opening { $0.searchPath = [] } == [])
+        let saving = PostgresDumpBuilder.settings.saving
+        #expect(opening { $0.searchPath = ["sales", "public"] }
+            == [saving, #"SELECT pg_catalog.set_config('search_path', '"sales", "public"', false)"#])
+        #expect(opening { $0.dateStyle = "German, DMY" } == [saving, "SET datestyle = 'German, DMY'"])
+        #expect(opening { $0.intervalStyle = "sql_standard" } == [saving, "SET intervalstyle = 'sql_standard'"])
+        #expect(opening {
+            $0.routines = [.init(oid: 60, schema: "public", signature: "next_id()", kind: "f", definition: "CREATE FUNCTION next_id()")]
+            $0.dependencies = [.init(object: "r2", needed: "f60")]
+        } == [saving, "SET check_function_bodies = off"])
+
+        var backup = PostgresDumpBuilder(Self.orders())
+        #expect(backup.build(of: [], wholeDatabase: true).opening.count == 5)
+    }
+
     @Test func anObjectThatIsGoneIsNamed() {
         var builder = PostgresDumpBuilder(Self.orders())
         let dump = builder.build(of: [SchemaObject(kind: .view, name: "gone", database: "public")], wholeDatabase: false)

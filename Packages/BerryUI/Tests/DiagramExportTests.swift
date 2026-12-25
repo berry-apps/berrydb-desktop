@@ -117,6 +117,20 @@ struct DiagramExportTests {
         state.cancel()
     }
 
+    /// The dialog is open all the while, and a second one would be behind it.
+    @Test func oneSaveRunsAtATime() async throws {
+        let place = try Place()
+        var seen: [Bool] = []
+        weak var asked: DiagramTabState?
+        let state = try await self.state(in: place) { _ in seen.append(asked?.canExport ?? true) }
+        asked = state
+        #expect(state.canExport)
+        try await save(state)
+        #expect(seen == [false])
+        try await Server.wait { state.canExport }
+        state.cancel()
+    }
+
     // MARK: Refusals
 
     private func options(_ size: CGSize, texts: [DiagramFileFormat: WrittenDiagram] = [.mermaid: .init(text: "", losses: [])], in place: Place) -> DiagramExportOptions {
@@ -167,8 +181,10 @@ struct DiagramExportTests {
 
     // MARK: SQL
 
-    private func save(_ made: @escaping @Sendable () async throws -> BackupService.Structure, in place: Place) async throws -> (String?, DiagramExporter) {
-        let content = DiagramFileContent(picture: DiagramPicture(size: .zero) { _, _ in }, statements: made)
+    private func save(
+        _ made: @escaping @Sendable () async throws -> BackupService.Structure, without parents: [TableRef] = [], in place: Place
+    ) async throws -> (String?, DiagramExporter) {
+        let content = DiagramFileContent(picture: DiagramPicture(size: .zero) { _, _ in }, statements: made, missingParents: parents)
         let exporter = DiagramExporter(defaults: place.defaults) { options, _ in
             #expect(options.formats == [.png, .pdf, .sql])
             options.format = .sql
@@ -193,6 +209,37 @@ struct DiagramExportTests {
         #expect(notice.title == "“shop.sql” is saved, but it is not complete.")
         #expect(notice.detail.hasPrefix("table t1: It was not chosen, and orders needs it.\n"))
         #expect(notice.detail.hasSuffix("\nThe file names all 8."))
+    }
+
+    /// The dialog named the tables that keys lead to. What only the server
+    /// knows comes after.
+    @Test func whatTheDialogSaidIsNotSaidAgain() async throws {
+        let place = try Place()
+        let parents = [TableRef(database: "public", name: "regions"), TableRef(name: "products")]
+        let foretold = ["public.regions", "products"].map { SchemaDump.LeftOut(kind: "table", name: $0, reason: .needs("orders")) }
+        let (file, exporter) = try await save({ .init(sql: "", leftOut: foretold) }, without: parents, in: place)
+        #expect(file == "shop.sql" && exporter.notice == nil)
+
+        let gone = SchemaDump.LeftOut(kind: "table", name: "products", reason: .notFound)
+        let (second, other) = try await save({ .init(sql: "", leftOut: foretold + [gone]) }, without: parents, in: place)
+        #expect(second == nil)
+        #expect(other.notice?.detail == "table products: It was not found, or its definition cannot be read.")
+    }
+
+    @Test func manyMissingTablesAreCounted() throws {
+        let tables = (1...9).map { TableRef(name: "t\($0)") }
+        #expect(DiagramText.incomplete(without: []) == nil)
+        #expect(DiagramText.incomplete(without: tables)
+            == "Not complete: foreign keys lead to t1, t2, t3, t4, t5, t6 and 3 more tables that this file does not make.")
+        let vi = try #require(berryModuleBundle.path(forResource: "vi", ofType: "lproj").flatMap(Bundle.init(path:)))
+        for tables in [tables, Array(tables.prefix(1))] {
+            #expect(DiagramText.incomplete(without: tables, bundle: vi)?.hasPrefix("Chưa đủ: ") == true)
+        }
+        for count in [1, 2] {
+            let losses = [TextLoss(kind: .columnsLeftOut, subjects: Array(repeating: "t.a", count: count))]
+            #expect(DiagramText.notIncluded(losses, withColumns: true, bundle: vi)
+                == ["Không có trong văn bản: \(count) cột không thuộc khóa chính hay khóa ngoại."])
+        }
     }
 
     @Test func noFileIsLeftWhenTheServerDoesNotAnswer() async throws {
@@ -249,7 +296,9 @@ struct DiagramExportTests {
         }
         try await save(state)
         #expect(notes == [
-            .mermaid: "Not included: the schema name, 4 key names.", .sql: "With columns, keys, checks and indexes. Without triggers and rows.",
+            .mermaid: "Not included: 1 column in no primary or foreign key, the schema name, 4 key names.",
+            .dbml: "Not included: 1 column in no primary or foreign key.", .sql: "With columns, keys, checks and indexes. Without triggers and rows."
+                + " Not complete: foreign keys lead to tables that this file does not make: products.",
         ])
         state.cancel()
     }
@@ -291,14 +340,15 @@ struct DiagramExportTests {
         #expect(clicks == 1)
     }
 
-    @Test func aDraggedPictureIsAFileAndAPicture() async throws {
+    /// The data would be drawn on the main thread, where AppKit asks for it.
+    @Test func aDraggedPictureIsAFileMadeOffTheMainThread() async throws {
         let place = try Place()
         let state = try await self.state(in: place)
         let promise = try #require(state.promise())
         #expect(promise.fileName == "orders.png" && promise.fileType == "public.png")
         let types = promise.writableTypes(for: .withUniqueName())
-        #expect(types.contains(.png) && types.contains(.pdf) && types.count > 2)
-        #expect((promise.pasteboardPropertyList(forType: .pdf) as? Data).flatMap(PDFDocument.init(data:))?.pageCount == 1)
+        #expect(!types.isEmpty && !types.contains(.png) && !types.contains(.pdf))
+        #expect(promise.operationQueue(for: promise) != .main)
 
         let url = place.folder.appendingPathComponent(promise.fileName)
         let error: (any Error)? = await withCheckedContinuation { done in
@@ -306,7 +356,6 @@ struct DiagramExportTests {
         }
         #expect(error == nil)
         #expect(NSBitmapImageRep(data: try place.data("orders.png")) != nil)
-        #expect(promise.preview(longestSide: 180).map { max($0.size.width, $0.size.height) <= 181 } == true)
         state.cancel()
     }
 
@@ -322,6 +371,18 @@ struct DiagramExportTests {
         try await Server.wait { state.exporter.notice != nil }
         #expect(place.files == [])
         state.cancel()
+    }
+
+    /// The Finder hides a file whose name starts with a dot, and 255 bytes are
+    /// the most that every file system takes.
+    @Test func aNameFromTheServerMakesAFileThatIsSeen() async throws {
+        let exporter = DiagramExporter(defaults: try Place().defaults) { _, _ in nil }
+        func name(_ table: String) -> String {
+            exporter.promise(of: DiagramFileContent(picture: DiagramPicture(size: .zero) { _, _ in }), named: table).fileName
+        }
+        #expect(name("..hidden") == "hidden.png" && name("...") == "_.png" && name("v1.2") == "v1.2.png")
+        let long = name(String(repeating: "注", count: 128))
+        #expect(long.utf8.count <= 255 && long.utf8.count > 245 && long.hasSuffix("注.png"))
     }
 
     /// A text would be a surprise on a slide, and there is no dialog to refuse

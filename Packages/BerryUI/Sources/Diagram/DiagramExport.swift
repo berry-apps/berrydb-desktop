@@ -21,6 +21,17 @@ enum DiagramFileFormat: String, CaseIterable, Sendable {
         }
     }
     var type: UTType { UTType(filenameExtension: fileExtension) ?? .data }
+
+    /// The name of a file for `name`, which can be that of a table and so
+    /// comes from the server. A dot at the start would hide the file. Some
+    /// file systems take 255 bytes at most, and the format can still change
+    /// to one with a longer extension.
+    func fileName(_ name: String) -> String {
+        var name = safeFileComponent(String(String.UnicodeScalarView(name.unicodeScalars.drop { $0 == "." })))
+        let longest = Self.allCases.map(\.fileExtension.utf8.count).max() ?? 0
+        while name.utf8.count > 255 - 1 - longest { name.removeLast() }
+        return "\(name).\(fileExtension)"
+    }
 }
 
 /// A diagram, or a part of one, ready to be saved.
@@ -32,6 +43,8 @@ struct DiagramFileContent: Sendable {
     /// A diagram does not hold all that makes a table: no default, no check
     /// and no index. So the server is asked for the statements.
     var statements: (@Sendable () async throws -> BackupService.Structure)?
+    /// The tables that keys lead to and that `statements` do not make.
+    var missingParents: [TableRef] = []
 
     var formats: [DiagramFileFormat] {
         DiagramFileFormat.allCases.filter { format in
@@ -53,6 +66,12 @@ struct DiagramFileContent: Sendable {
         }
         guard let data else { throw DiagramExportError.notDrawn }
         return data
+    }
+
+    /// Whether the dialog said so.
+    func isKnownMissing(_ item: SchemaDump.LeftOut) -> Bool {
+        guard case .needs = item.reason else { return false }
+        return missingParents.contains { [$0.name, "\($0.database ?? "").\($0.name)"].contains(item.name) }
     }
 
     /// The file appears once it is complete. One that cannot be written
@@ -130,8 +149,11 @@ final class DiagramExportOptions {
 
     /// What is on the diagram and will not be in the file.
     var note: String? {
-        if format == .sql { return L("With columns, keys, checks and indexes. Without triggers and rows.") }
-        let missing = content.texts[format].map { DiagramText.notIncluded($0.losses) } ?? []
+        if format == .sql {
+            return [L("With columns, keys, checks and indexes. Without triggers and rows."), DiagramText.incomplete(without: content.missingParents)]
+                .compactMap(\.self).joined(separator: " ")
+        }
+        let missing = content.texts[format].map { DiagramText.notIncluded($0.losses, withColumns: true) } ?? []
         return missing.isEmpty ? nil : missing.joined(separator: " ")
     }
 }
@@ -151,6 +173,7 @@ final class DiagramExporter {
     var notice: Notice?
     /// The name of the file that is being made.
     private(set) var file: String?
+    private(set) var isSaving = false
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let dialog: Dialog
 
@@ -163,6 +186,8 @@ final class DiagramExporter {
     /// - Returns: the name of the file. Nil when none was written, or when
     ///   `notice` says more about it.
     func save(_ contents: [DiagramFileContent], named name: String) async -> String? {
+        isSaving = true
+        defer { isSaving = false }
         let options = DiagramExportOptions(contents, defaults: defaults)
         guard let url = await dialog(options, name), options.problem == nil else { return nil }
         options.keep()
@@ -170,8 +195,11 @@ final class DiagramExporter {
         defer { file = nil }
         do {
             let missing = try await Self.write(options.content, as: options.format, scale: options.scale, to: url)
-            guard !missing.isEmpty else { return url.lastPathComponent }
-            notice = Notice(title: L("“\(url.lastPathComponent)” is saved, but it is not complete."), detail: Self.list(missing))
+            let unexpected = missing.filter { !options.content.isKnownMissing($0) }
+            guard !unexpected.isEmpty else { return url.lastPathComponent }
+            notice = Notice(
+                title: L("“\(url.lastPathComponent)” is saved, but it is not complete."), detail: Self.list(unexpected, of: missing.count)
+            )
             return nil
         } catch {
             if !(error is CancellationError) { fail(url.lastPathComponent, error) }
@@ -179,10 +207,10 @@ final class DiagramExporter {
         }
     }
 
-    private static func list(_ missing: [SchemaDump.LeftOut]) -> String {
+    private static func list(_ missing: [SchemaDump.LeftOut], of count: Int) -> String {
         // An alert does not scroll.
         let shown = missing.prefix(6).map { "\($0.kind) \($0.name): \(BackupSheet.reason($0))" }
-        let more = missing.count > shown.count ? [L("The file names all \(missing.count).")] : []
+        let more = missing.count > shown.count ? [L("The file names all \(count).")] : []
         return (shown + more).joined(separator: "\n")
     }
 

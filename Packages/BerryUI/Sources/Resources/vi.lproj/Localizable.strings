@@ -1927,10 +1927,15 @@
 "%@ are too many for one picture. Choose a smaller size, or PDF, which is sharp at any size." = "%@ là quá lớn cho một ảnh. Hãy chọn cỡ nhỏ hơn, hoặc chọn PDF để hình nét ở mọi cỡ.";
 "%@ are too many for one picture. Choose PDF, which is sharp at any size, or select a table first to save only the tables around it." = "%@ là quá lớn cho một ảnh. Hãy chọn PDF để hình nét ở mọi cỡ, hoặc chọn một bảng trước để chỉ lưu các bảng quanh nó.";
 "%@ are too many for one picture. Choose PDF, which is sharp at any size." = "%@ là quá lớn cho một ảnh. Hãy chọn PDF để hình nét ở mọi cỡ.";
-"Save as a picture or as text. Drag this button to the Finder or into a document to take the picture along." = "Lưu thành ảnh hoặc dạng chữ. Kéo nút này vào Finder hoặc vào một tài liệu để lấy ảnh.";
+"Save as a picture or as text. Drag this button to the Finder or into an email to take the picture along." = "Lưu thành ảnh hoặc dạng chữ. Kéo nút này vào Finder hoặc vào email để lấy ảnh.";
 "Statements that make the tables, read from the server" = "Các câu lệnh tạo bảng, đọc từ máy chủ";
-"With columns, keys, checks and indexes. Without triggers and rows." = "Gồm cột, khoá, ràng buộc và chỉ mục. Không gồm trigger và dữ liệu.";
+"With columns, keys, checks and indexes. Without triggers and rows." = "Gồm cột, khóa, ràng buộc và chỉ mục. Không gồm trigger và dữ liệu.";
 "“%@” is saved, but it is not complete." = "Đã lưu “%@”, nhưng tệp chưa đầy đủ.";
 "The file names all %lld." = "Tệp ghi tên đủ %lld mục.";
 "Saving %@…" = "Đang lưu %@…";
 "%@ are too many for one picture. Choose PDF, which is sharp at any size, or only the selected tables." = "%@ là quá lớn cho một ảnh. Hãy chọn PDF để hình nét ở mọi cỡ, hoặc chỉ lưu các bảng đang chọn.";
+"It is in another database, and the file is for one." = "Mục này nằm trong cơ sở dữ liệu khác, còn tệp chỉ dành cho một cơ sở dữ liệu.";
+"1 column in no primary or foreign key" = "1 cột không thuộc khóa chính hay khóa ngoại";
+"%lld columns in no primary or foreign key" = "%lld cột không thuộc khóa chính hay khóa ngoại";
+"Not complete: foreign keys lead to tables that this file does not make: %@." = "Chưa đủ: có khóa ngoại trỏ tới bảng mà tệp này không tạo: %@.";
+"Not complete: foreign keys lead to %@ and %lld more tables that this file does not make." = "Chưa đủ: có khóa ngoại trỏ tới %@ và %lld bảng khác mà tệp này không tạo.";

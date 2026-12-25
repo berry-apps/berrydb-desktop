@@ -154,6 +154,70 @@ struct BackupRoundTripServerTests {
         }
     }
 
+    /// A person runs the statements in a session of their own. A setting that
+    /// nothing needs would stay changed there when one of them fails.
+    @Test(arguments: [
+        (DriverID.postgres, TestServer.postgresFamily, "public"), (.mysql, TestServer.mysqlFamily, nil),
+        (.sqlserver, TestServer.sqlServerFamily, "dbo"),
+    ].flatMap { driver, servers, schema in servers.map { StructureTarget(driver: driver, server: $0, schema: schema) } })
+    func structureChangesNoSettingThatItDoesNotNeed(_ target: StructureTarget) async throws {
+        try await BackupRoundTrip.run(
+            target.driver, target.server, setup: [
+                "CREATE TABLE customers (id int NOT NULL PRIMARY KEY, name varchar(20) DEFAULT 'none')",
+                "CREATE TABLE a_orders (id int NOT NULL PRIMARY KEY, customer int, placed date, CONSTRAINT of_customer FOREIGN KEY (customer) REFERENCES customers (id))",
+            ],
+            copy: { source, empty in
+                let tables = ["a_orders", "customers"].map {
+                    SchemaObject(kind: .table, name: $0, database: target.schema ?? source.config.database)
+                }
+                let whole = try await BackupService.structure(of: tables, in: source)
+                for statement in try StatementSplitter.split(whole.sql, driver: target.driver) {
+                    _ = try await BackupRoundTrip.rows(statement.sql, on: empty)
+                }
+                // Only MySQL and MariaDB can make a table before the one it
+                // references.
+                let part = try await BackupService.structure(of: [tables[0]], in: source).sql
+                #expect(part.contains("SET SESSION foreign_key_checks = 0") == (target.driver == .mysql))
+                #expect(part.contains("SET SESSION foreign_key_checks = @") == (target.driver == .mysql))
+                #expect(!part.contains("sql_mode = '"))
+                return whole.sql
+            }
+        ) { trip in
+            #expect(!trip.text.contains("SET ") && !trip.text.contains("set_config"))
+            let orders = try await trip.target("SELECT * FROM a_orders")
+            #expect(orders == [])
+        }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func mysqlStructureHasNoTraceOfTheRows(server: TestServer) async throws {
+        try await BackupRoundTrip.run(
+            .mysql, server, setup: [
+                "SET SESSION sql_mode = ''",
+                "CREATE TABLE counted (id int NOT NULL AUTO_INCREMENT PRIMARY KEY, day date NOT NULL DEFAULT '0000-00-00') COMMENT ') ENGINE=InnoDB AUTO_INCREMENT=5'",
+                "INSERT INTO counted (day) VALUES ('2026-01-01'), ('2026-01-02')",
+            ],
+            copy: { source, empty in
+                let tables = [("counted", source.config.database), ("elsewhere", "another")].map {
+                    SchemaObject(kind: .table, name: $0, database: $1)
+                }
+                let made = try await BackupService.structure(of: tables, in: source).sql
+                #expect(made.hasPrefix("-- Not in this file: table another.elsewhere (it is in another database"))
+                #expect(!made.contains("AUTO_INCREMENT=3") && made.contains("COMMENT=') ENGINE=InnoDB AUTO_INCREMENT=5'"))
+                #expect(!made.contains("foreign_key_checks = 0"))
+                for statement in try StatementSplitter.split(made, driver: .mysql) {
+                    _ = try await BackupRoundTrip.rows(statement.sql, on: empty)
+                }
+                _ = try await BackupRoundTrip.rows("DROP TABLE counted", on: empty)
+                return try await BackupRoundTrip.backUpAndRestore([tables[0]], from: source, into: empty)
+            }
+        ) { trip in
+            #expect(trip.text.contains("AUTO_INCREMENT=3"))
+            let count = try await trip.target("SELECT count(*) FROM counted")
+            #expect(count == [[.int(2)]])
+        }
+    }
+
     struct StructureTarget: Sendable, CustomTestStringConvertible {
         let driver: DriverID
         let server: TestServer

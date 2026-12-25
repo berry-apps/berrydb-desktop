@@ -21,6 +21,18 @@ struct DiagramFileTests {
         return try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
     }
 
+    /// What `draw` draws in the size of `png`. Not in gray, which NSImage
+    /// draws no SVG into.
+    private func green(of png: CGImage, _ draw: (CGContext, CGRect) -> Void) throws -> [UInt8] {
+        let context = try #require(CGContext(
+            data: nil, width: png.width, height: png.height, bitsPerComponent: 8, bytesPerRow: png.width * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        draw(context, CGRect(x: 0, y: 0, width: png.width, height: png.height))
+        let bytes = UnsafeRawBufferPointer(start: context.data, count: png.width * png.height * 4)
+        return stride(from: 1, to: bytes.count, by: 4).map { bytes[$0] }
+    }
+
     /// The texts of an SVG as a reader gets them, those that are cut whole.
     private func texts(_ svg: String) throws -> [String] {
         try XMLDocument(data: Data(svg.utf8)).nodes(forXPath: "//*[local-name()='text']").map { node in
@@ -77,6 +89,42 @@ struct DiagramFileTests {
             #expect(!document.findString(name, withOptions: []).isEmpty, "\(name)")
             #expect(!document.findString(name + "1", withOptions: []).isEmpty, "\(name)")
         }
+    }
+
+    /// Names with an underscore are shapes and not text, and only looking at
+    /// them shows whether they are where they belong and the right way up.
+    @Test func aPageLooksAsThePNGDoes() throws {
+        for sample in [Self.named, .sampleDatabase] {
+            let picture = try self.picture(sample)
+            let png = try image(#require(picture.png(scale: 2)))
+            let page = try #require(picture.pdf().flatMap { CGDataProvider(data: $0 as CFData) }.flatMap(CGPDFDocument.init)?.page(at: 1))
+            let expected = try green(of: png) { $0.draw(png, in: $1) }
+            let found = try green(of: png) { context, _ in
+                context.setFillColor(.white)
+                context.fill([CGRect(x: 0, y: 0, width: png.width, height: png.height)])
+                context.scaleBy(x: 2, y: 2)
+                context.drawPDFPage(page)
+            }
+            let dark = expected.count { $0 < 128 }
+            let different = expected.indices.count { abs(Int(expected[$0]) - Int(found[$0])) > 128 }
+            #expect(dark > 1_000 && Double(different) / Double(dark) < 0.2, "\(sample.name): \(different) of \(dark)")
+        }
+    }
+
+    /// Each letter is a shape of its own, and a large diagram has a hundred
+    /// thousand of them.
+    @Test func aShapeIsInTheFileOnce() throws {
+        let sample = DiagramSample("many", details: (100..<160).map { number in
+            TableDetail(
+                ref: TableRef(name: "order_items_\(number)"),
+                columns: (100..<105).map {
+                    ColumnInfo(name: "customer_number_\($0)", declaredType: "int", isNullable: false, defaultValue: nil, isPrimaryKey: true)
+                }, indexes: [], foreignKeys: []
+            )
+        }, constraints: [])
+        let letters = 60 * 15 + 60 * 5 * 19
+        let size = try #require(picture(sample).pdf()).count
+        #expect(size < letters * 100, "\(size) bytes for \(letters) letters")
     }
 
     @Test func anEmojiIsOnThePageToo() throws {
@@ -147,18 +195,8 @@ struct DiagramFileTests {
             let svg = try #require(picture.svg())
             let drawn = try #require(NSImage(data: Data(svg.utf8)))
             #expect(drawn.size == picture.size)
-            // NSImage draws no SVG into a gray bitmap.
-            func green(_ draw: (CGContext, CGRect) -> Void) throws -> [UInt8] {
-                let context = try #require(CGContext(
-                    data: nil, width: png.width, height: png.height, bitsPerComponent: 8, bytesPerRow: png.width * 4,
-                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-                ))
-                draw(context, CGRect(x: 0, y: 0, width: png.width, height: png.height))
-                let bytes = UnsafeRawBufferPointer(start: context.data, count: png.width * png.height * 4)
-                return stride(from: 1, to: bytes.count, by: 4).map { bytes[$0] }
-            }
-            let expected = try green { $0.draw(png, in: $1) }
-            let found = try green { context, area in
+            let expected = try green(of: png) { $0.draw(png, in: $1) }
+            let found = try green(of: png) { context, area in
                 NSGraphicsContext.saveGraphicsState()
                 NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
                 drawn.draw(in: area)

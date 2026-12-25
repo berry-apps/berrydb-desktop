@@ -34,7 +34,7 @@ struct DiagramCanvas: NSViewRepresentable {
         view.canvas.onSelect = { state.selection = $0 }
         view.canvas.onNote = { [controls] in controls.note = $0 }
         view.canvas.onCopy = state.canCopy ? { state.copy(as: $0) } : nil
-        view.canvas.onExport = state.canCopy ? { state.export() } : nil
+        view.canvas.onExport = state.canExport ? { state.export() } : nil
         view.canvas.copyFormats = state.copyFormats
         view.canvas.setAccessibilityLabel(state.summary)
         view.onViewport = { [controls] viewport, zoom in

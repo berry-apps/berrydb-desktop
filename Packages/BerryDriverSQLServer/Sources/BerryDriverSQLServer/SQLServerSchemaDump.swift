@@ -283,7 +283,7 @@ struct SQLServerDumpBuilder {
         self.needsFirst = needsFirst
     }
 
-    mutating func build(of chosen: [SchemaObject], wholeDatabase: Bool) -> SchemaDump {
+    mutating func build(of chosen: [SchemaObject], wholeDatabase: Bool, forBackup: Bool = true) -> SchemaDump {
         dump = SchemaDump()
         let selected: Set<String>
         if wholeDatabase {
@@ -294,10 +294,19 @@ struct SQLServerDumpBuilder {
             selected = select(chosen)
         }
         dump.leftOut += catalog.missingParts.filter { selected.contains("o\($0.object)") }.map(\.leftOut)
-        dump.opening = [Self.opening]
+        if forBackup || needsSettings(selected) { dump.opening = [Self.opening] }
         writeSchemas(selected, wholeDatabase: wholeDatabase)
         writeObjects(selected, wholeDatabase: wholeDatabase)
         return dump
+    }
+
+    /// What `opening` is for, and a module, which keeps the settings it was
+    /// made under
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/set-quoted-identifier-transact-sql).
+    private func needsSettings(_ selected: Set<String>) -> Bool {
+        catalog.objects.contains { !$0.isTable && selected.contains("o\($0.id)") }
+            || catalog.columns.contains { $0.computed != nil && selected.contains("o\($0.object)") }
+            || catalog.indexes.contains { $0.filter != nil && selected.contains("o\($0.object)") }
     }
 
     /// The chosen objects and the types, sequences, synonyms and functions
@@ -494,11 +503,11 @@ extension SQLServerIntrospector: SchemaDumping {
         .init(saving: SQLServerDumpBuilder.opening, puttingBack: [SQLServerDumpBuilder.opening])
     }
 
-    public func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool) async throws -> SchemaDump {
+    public func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool, forBackup: Bool) async throws -> SchemaDump {
         let catalog = try await SQLServerCatalogReader(connection: connection, database: database)
             .everything(withOthers: wholeDatabase)
         var builder = SQLServerDumpBuilder(catalog)
-        return builder.build(of: objects, wholeDatabase: wholeDatabase)
+        return builder.build(of: objects, wholeDatabase: wholeDatabase, forBackup: forBackup)
     }
 
     public func insertRules(for table: TableRef) async throws -> TableInsertRules {

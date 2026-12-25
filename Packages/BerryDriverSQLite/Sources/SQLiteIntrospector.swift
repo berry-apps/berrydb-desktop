@@ -329,7 +329,7 @@ extension SQLiteIntrospector: SchemaDumping {
         SQLiteSchemaDump(dialect: dialect) { [connection] in try await connection.queryAll($0) }
     }
 
-    public func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool) async throws -> SchemaDump {
+    public func schemaDump(of objects: [SchemaObject], wholeDatabase: Bool, forBackup: Bool) async throws -> SchemaDump {
         try await dump.dump(of: objects)
     }
 

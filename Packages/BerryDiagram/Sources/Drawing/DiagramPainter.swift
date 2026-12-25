@@ -74,6 +74,7 @@ private struct Drawing<Surface: DrawingSurface> {
     let isPage: Bool
     let aids: DiagramAids?
     let highlight: Highlight
+    private let outlines = PageOutlines()
 
     private var closeness: DiagramCloseness { DiagramCloseness(zoom: zoom) }
 
@@ -496,15 +497,12 @@ private struct Drawing<Surface: DrawingSurface> {
                 continue
             }
             for (glyph, position) in zip(run.glyphs, run.positions) {
-                var place = CGAffineTransform(
+                let place = CGAffineTransform(
                     a: scale, b: 0, c: 0, d: -scale, tx: text.x + position.x * scale, ty: baseline - position.y * scale
                 )
-                // Nil for a space.
-                if let shape = CTFontCreatePathForGlyph(run.font, glyph, &place) { context.addPath(shape) }
+                outlines.draw(glyph, of: run.font, color, at: place, in: context)
             }
         }
-        context.setFillColor(color.cgColor)
-        context.fillPath()
 
         let font = CTFontCreateWithName("Helvetica" as CFString, texts.fontSize(of: text.role), nil)
         let attributes = [kCTFontAttributeName: font] as CFDictionary
@@ -542,6 +540,41 @@ private struct Drawing<Surface: DrawingSurface> {
         for line in label.lines {
             ink.add(line.text, color, x: line.x + offset.dx, baseline: line.baseline + offset.dy, scale: label.scale)
         }
+    }
+}
+
+/// The outlines on one page. The file has each of them once, however often it
+/// is drawn, or a diagram of 200 tables would be too large for an email.
+private final class PageOutlines {
+    private struct Key: Hashable {
+        let font: CTFont
+        let glyph: CGGlyph
+        let color: DiagramColor
+    }
+
+    /// Nil for a space.
+    private var made: [Key: (shape: CGLayer, origin: CGPoint)?] = [:]
+
+    func draw(_ glyph: CGGlyph, of font: CTFont, _ color: DiagramColor, at place: CGAffineTransform, in context: CGContext) {
+        let key = Key(font: font, glyph: glyph, color: color)
+        let known: (shape: CGLayer, origin: CGPoint)? = made[key] ?? Self.outline(key, for: context)
+        made[key] = .some(known)
+        guard let (shape, origin) = known else { return }
+        context.saveGState()
+        context.concatenate(place)
+        context.draw(shape, at: origin)
+        context.restoreGState()
+    }
+
+    private static func outline(_ key: Key, for context: CGContext) -> (shape: CGLayer, origin: CGPoint)? {
+        guard let path = CTFontCreatePathForGlyph(key.font, key.glyph, nil), !path.isEmpty else { return nil }
+        let area = path.boundingBoxOfPath
+        guard let layer = CGLayer(context, size: area.size, auxiliaryInfo: nil), let inner = layer.context else { return nil }
+        inner.translateBy(x: -area.minX, y: -area.minY)
+        inner.addPath(path)
+        inner.setFillColor(key.color.cgColor)
+        inner.fillPath()
+        return (layer, area.origin)
     }
 }
 

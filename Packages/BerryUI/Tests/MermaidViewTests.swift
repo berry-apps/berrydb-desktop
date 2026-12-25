@@ -175,6 +175,40 @@ struct MermaidViewTests {
         #expect(pdfView.scaleFactor == 1)
     }
 
+    /// The tab has no other place that says a file was saved.
+    @Test func theExportButtonConfirmsASave() async throws {
+        let source = "flowchart LR\n  A --> B\n  %% \(UUID().uuidString.prefix(8))"
+        _ = try await drawn(source)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("Mermaid-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let suite = "Mermaid-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var answer: CheckedContinuation<URL?, Never>?
+        let exporter = DiagramExporter(defaults: defaults) { _, _ in await withCheckedContinuation { answer = $0 } }
+        let tab = MermaidTabView(source: source, title: "Diagram", exporter: exporter)
+        let (window, hosting) = host(tab, size: NSSize(width: 500, height: 300))
+        _ = window
+        func bar() -> Data? {
+            hosting.layoutSubtreeIfNeeded()
+            let area = NSRect(x: 0, y: hosting.isFlipped ? 0 : hosting.bounds.maxY - 30, width: hosting.bounds.width, height: 30)
+            guard let image = hosting.bitmapImageRepForCachingDisplay(in: area) else { return nil }
+            hosting.cacheDisplay(in: area, to: image)
+            return image.tiffRepresentation
+        }
+        func buttons() -> [DiagramDragView] { views(DiagramDragView.self, in: hosting) }
+        try await waitUntil { !buttons().isEmpty }
+        let before = try #require(bar())
+        buttons().first?.onClick()
+        // No second dialog, and nothing to drag, while the first is open.
+        try await waitUntil { answer != nil && buttons().isEmpty }
+        answer?.resume(returning: file)
+        try await waitUntil { !buttons().isEmpty }
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        try await waitUntil { bar() != before }
+        try await waitUntil { bar() == before }
+    }
+
     /// A `click … href` or a label link becomes a link in the PDF; its URL
     /// comes from the diagram source, so the tab's document drops it.
     @Test func linksInTheDrawingAreNotKept() async throws {

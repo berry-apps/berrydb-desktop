@@ -71,6 +71,7 @@ struct BackupSheet: View {
     static func reason(_ item: SchemaDump.LeftOut) -> String {
         switch item.reason {
         case .notSupported: L("This app cannot write it.")
+        case .otherDatabase: L("It is in another database, and the file is for one.")
         case .mayHoldSecret: L("Its definition can hold a password or a key.")
         case .notFound: L("It was not found, or its definition cannot be read.")
         case .needs(let object): L("It was not chosen, and \(object) needs it.")

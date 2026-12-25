@@ -53,7 +53,7 @@ public enum BackupService {
             try write(handle, header.line + "-- Connection: \(commentText(session.displayName))\n")
 
             progress?(0, all.count, "")
-            guard let dump = try await catalog.schemaDump(of: all, wholeDatabase: objects == nil, in: database) else {
+            guard let dump = try await catalog.schemaDump(of: all, wholeDatabase: objects == nil, forBackup: true, in: database) else {
                 let leftOut = try await writeEach(
                     all, of: session, catalog: catalog, options: options, to: handle, progress: progress
                 )
@@ -140,7 +140,7 @@ public enum BackupService {
     /// where they reference each other.
     public static func structure(of tables: [SchemaObject], in session: Session) async throws -> Structure {
         let dump = try await SchemaCatalog(session: session)
-            .schemaDump(of: tables, wholeDatabase: false, in: tables.first?.catalog)
+            .schemaDump(of: tables, wholeDatabase: false, forBackup: false, in: tables.first?.catalog)
         guard let dump else { throw DriverError.unsupported("The tables of this server cannot be written as statements.") }
         let texts = BackupStatementText(driver: session.config.driver, opening: dump.opening)
         var leftOut = missing(from: dump, options: .init(includeData: false))
@@ -252,6 +252,7 @@ public enum BackupService {
     private static func reason(_ item: SchemaDump.LeftOut) -> String {
         switch item.reason {
         case .notSupported: "this app cannot write it"
+        case .otherDatabase: "it is in another database, and the file is for one"
         case .mayHoldSecret: "its definition can hold a password or a key"
         case .notFound: "it was not found, or its definition cannot be read"
         case .needs(let object): "\(commentText(object)) needs it"
