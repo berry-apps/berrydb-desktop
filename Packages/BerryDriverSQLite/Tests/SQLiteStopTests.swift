@@ -1,6 +1,7 @@
 import BerryDriverKit
 import BerryDriverTestKit
 import Foundation
+import SQLite3
 import Testing
 
 @testable import BerryDriverSQLite
@@ -44,6 +45,35 @@ struct SQLiteStopTests {
             if wait < whole / 4 { return await connection.close() }
         }
         Issue.record("the statement ran to its end")
+        await connection.close()
+    }
+
+    /// Its rows are gone by the first step, and stay gone when the statement
+    /// is dropped where it stands.
+    @Test func aWriteThatWasStoppedBetweenTwoStepsIsUndone() async throws {
+        let path = NSTemporaryDirectory() + "berrydb-stop-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let connection = try SQLiteConnection(path: path, registrar: nil)
+        try await within { _ = try await rows("CREATE TABLE t (a); INSERT INTO t VALUES (1), (2)", on: connection) }
+        let handle = connection.handle
+        var compiled: OpaquePointer?
+        #expect(sqlite3_prepare_v2(handle.db, "DELETE FROM t RETURNING a", -1, &compiled, nil) == SQLITE_OK)
+        let stmt = try #require(compiled)
+        let (early, turn) = (StatementTurn(), StatementTurn())
+        early.cancel()
+        #expect(!handle.hold(early, stepping: stmt))
+        #expect(handle.hold(turn, stepping: stmt))
+        #expect(sqlite3_step(stmt) == SQLITE_ROW)
+        // As between two batches of rows.
+        handle.release()
+        turn.cancel()
+        #expect(handle.hold(turn, stepping: stmt))
+        #expect(sqlite3_step(stmt) == SQLITE_INTERRUPT)
+        // The progress handler does not retain the statement it asks.
+        withExtendedLifetime((early, turn)) { handle.release() }
+        sqlite3_finalize(stmt)
+        #expect(try await rows("SELECT count(*) FROM t", on: connection) == [[.int(2)]])
         await connection.close()
     }
 }

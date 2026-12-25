@@ -1,5 +1,6 @@
 import BerryDriverKit
 import Foundation
+import Synchronization
 
 /// The app's single SQL execution path — grid, editor,
 /// designer, import, and the future AI agent all go through here, so

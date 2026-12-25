@@ -13,19 +13,30 @@ final class SQLiteHandle: @unchecked Sendable {
     init(db: OpaquePointer) { self.db = db }
 
     /// Lets a cancel of `statement` end it until `release()`. False when it
-    /// was cancelled before. `sqlite3_interrupt` also ends statements that
-    /// are half read, and those that start before these are over
+    /// was cancelled before its first step, and is not to be stepped.
+    /// `sqlite3_interrupt` also ends statements that are half read, and those
+    /// that start before these are over
     /// (https://www.sqlite.org/c3ref/interrupt.html), so it is for one that is
     /// alone. The progress handler ends any, but SQLite does not ask it
     /// within one long step, such as the count of a table's rows.
+    ///
+    /// A statement that was cancelled between two of its steps is ended the
+    /// same way and stepped once more. Left as it is, a write would stay:
+    /// one with RETURNING has changed every row by its first step
+    /// (https://www.sqlite.org/lang_returning.html), and SQLite undoes it
+    /// only when it ends the statement itself.
     func hold(_ statement: StatementTurn, stepping stmt: OpaquePointer) -> Bool {
-        let all = sequence(state: nil as OpaquePointer?) { [db] in $0 = sqlite3_next_stmt(db, $0); return $0 }
-        if !all.contains(where: { $0 != stmt && sqlite3_stmt_busy($0) != 0 }) { alone.withLock { $0 = statement } }
+        var other = sqlite3_next_stmt(db, nil)
+        while let next = other, next == stmt || sqlite3_stmt_busy(next) == 0 { other = sqlite3_next_stmt(db, next) }
+        if other == nil { alone.withLock { $0 = statement } }
         sqlite3_progress_handler(db, 1000, { context in
             guard let context else { return 0 }
             return Unmanaged<StatementTurn>.fromOpaque(context).takeUnretainedValue().isCancelled ? 1 : 0
         }, Unmanaged.passUnretained(statement).toOpaque())
-        return !statement.isCancelled
+        guard statement.isCancelled else { return true }
+        guard sqlite3_stmt_busy(stmt) != 0 else { return false }
+        if other == nil { sqlite3_interrupt(db) }
+        return true
     }
 
     func release() {
@@ -156,10 +167,13 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
 
         var batch: [[BerryValue]] = []
         batch.reserveCapacity(Self.batchSize)
-        var isHeld = handle.hold(statement, stepping: stmt)
         defer { handle.release() }
+        guard handle.hold(statement, stepping: stmt) else {
+            continuation.finish(throwing: DriverError.cancelled)
+            return false
+        }
         stepLoop: while true {
-            switch isHeld ? sqlite3_step(stmt) : SQLITE_INTERRUPT {
+            switch sqlite3_step(stmt) {
             case SQLITE_ROW:
                 batch.append(readRow(stmt, columnCount: columnCount))
                 if batch.count >= Self.batchSize {
@@ -170,13 +184,13 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
                     // would end that one too.
                     handle.release()
                     if !statement.isCancelled { await Task.yield() }
-                    isHeld = handle.hold(statement, stepping: stmt)
+                    _ = handle.hold(statement, stepping: stmt)
                 }
             case SQLITE_DONE:
                 break stepLoop
             default:
                 if !batch.isEmpty { continuation.yield(.rows(batch)) }
-                continuation.finish(throwing: isHeld ? currentError(db) : .cancelled)
+                continuation.finish(throwing: currentError(db))
                 return false
             }
         }

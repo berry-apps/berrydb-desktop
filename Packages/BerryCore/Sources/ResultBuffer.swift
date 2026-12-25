@@ -1,6 +1,7 @@
 import BerryDriverKit
 import Foundation
 import Observation
+import Synchronization
 
 /// Result buffer for the grid — receives batches from the stream, the UI reads
 /// by row. M0: kept in RAM (by default the grid loads

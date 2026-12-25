@@ -256,16 +256,17 @@ struct ProductionBadge: View {
 @MainActor
 func stopText(of buffer: ResultBuffer) -> String? {
     let showsRows = buffer.rowCount > 0 && buffer.cancellation != .notCarriedOut
-    return switch buffer.state {
-    case .running where buffer.isStopping: L("Stopping… Press Stop again to leave without waiting for the server.")
-    case .complete where buffer.isStopping: L("The statement was carried out before it could be stopped.")
+    switch buffer.state {
+    case .running where buffer.isStopping: return L("Stopping… Press Stop again to leave without waiting for the server.")
+    case .complete where buffer.isStopping: return L("The statement was carried out before it could be stopped.")
     case .cancelled:
-        [
+        let parts: [String?] = [
             stopNote(buffer.cancellation) ?? L("Stopped."),
             showsRows ? L("Kept \(buffer.rowCount) received rows.") : nil,
             buffer.hasUndoneTransaction ? L("The transaction that was open has ended, so its changes in tables that support transactions were undone.") : nil,
-        ].compactMap(\.self).joined(separator: " ")
-    default: nil
+        ]
+        return parts.compactMap(\.self).joined(separator: " ")
+    default: return nil
     }
 }
 
