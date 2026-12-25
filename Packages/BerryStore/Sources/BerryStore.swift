@@ -1229,6 +1229,32 @@ public final class BerryStore: Sendable {
                 t.add(column: "isDatabaseKnown", .boolean)
             }
         }
+        migrator.registerMigration("v62-schema-rules-history") { db in
+            // The rules of one object before and after a change, whole and
+            // compressed. An object whose rules were read for the first time
+            // has no row: they may have been there for years.
+            try db.create(table: "schema_rules_change") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.column("profileID", .blob).notNull()
+                t.column("changeID", .integer).notNull()
+                t.column("database", .text).notNull()
+                t.column("name", .text).notNull()
+                t.column("kind", .text).notNull()
+                t.column("before", .blob).notNull()
+                t.column("after", .blob).notNull()
+            }
+            try db.execute(sql: "CREATE INDEX schema_rules_change_entries ON schema_rules_change (profileID, changeID)")
+            try db.execute(sql: """
+                CREATE INDEX schema_rules_change_object ON schema_rules_change (profileID, database, name, kind, changeID)
+                """)
+            try db.alter(table: "schema_change") { t in t.add(column: "rulesChanged", .integer).notNull().defaults(to: 0) }
+            // Set while the rules are those of the version before, kept to be
+            // compared with the ones that are read next.
+            try db.alter(table: "schema_object_rules") { t in
+                t.add(column: "isOutdated", .boolean).notNull().defaults(to: false)
+            }
+            try db.alter(table: "schema_graph_state") { t in t.add(column: "rulesFrom", .datetime) }
+        }
         return migrator
     }
 

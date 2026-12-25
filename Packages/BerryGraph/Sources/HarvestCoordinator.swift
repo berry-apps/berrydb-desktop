@@ -424,6 +424,8 @@ private struct PassResult: Sendable {
     var scopeChanged = false
     /// Why the pass stopped, when it failed; a partial outcome does not say.
     var failure: HarvestErrorCode?
+    /// When the pass began, under which its change is recorded.
+    var checkedAt: Date?
     /// The catalog's version is the one of the pass before.
     var isSameVersion = false
     /// What the pass read with.
@@ -516,7 +518,7 @@ struct HarvestPass: Sendable {
             let outcome = try await harvest(state: state, checkedAt: checkedAt, progress: &progress)
             return PassResult(
                 outcome: outcome, isFailure: false, prunedAt: pruneDue ? prune(at: checkedAt) : nil,
-                isSameVersion: progress.isSameVersion, introspector: progress.introspector
+                checkedAt: checkedAt, isSameVersion: progress.isSameVersion, introspector: progress.introspector
             )
         } catch {
             return failed(error, progress: progress)
@@ -528,13 +530,15 @@ struct HarvestPass: Sendable {
     /// comment or the body of a view, so every pass over a changed or unknown
     /// catalog reads all of them again, and so does a refresh by hand.
     ///
-    /// Not part of the pass's outcome: what could not be read stays as it
+    /// Rules that changed since the last reading are recorded under the change
+    /// of this pass. Not part of its outcome: what could not be read stays as it
     /// was, an object without rules saying so, and the next pass tries again.
     func readRules(after result: PassResult) async -> Bool {
         guard let reader = result.introspector as? any TableRulesReading else { return false }
         var isChanged = false
         do {
             let onlyMissing = result.isSameVersion && reason < .userAction
+            let history = result.checkedAt.map { BerryStore.RulesHistory(now: $0, isChange: Self.isChange) }
             let scope = PassScope(selectedSchemas: try store.schemaGraphState(profileID: profileID)?.selectedSchemas)
             let objects = try store.schemaObjectsByRules(profileID: profileID)
                 .filter { !(onlyMissing && $0.hasRules) }.map(\.object)
@@ -543,11 +547,18 @@ struct HarvestPass: Sendable {
                 let chunk = objects[start..<min(start + chunkSize, objects.count)]
                 let rules = try await rules(of: chunk, from: reader)
                 try Task.checkCancellation()
-                if try store.applySchemaRules(profileID: profileID, rules: rules, scope: scope) { isChanged = true }
+                if try store.applySchemaRules(profileID: profileID, rules: rules, scope: scope, history: history) { isChanged = true }
             }
         } catch {}
         store.checkpoint()
         return isChanged
+    }
+
+    /// Rules an earlier version of the app wrote in another shape cannot be
+    /// compared, so the next reading starts over.
+    @Sendable private static func isChange(_ before: String, _ after: String) -> Bool {
+        guard let old = TableRules(json: before), let new = TableRules(json: after) else { return false }
+        return !TableRuleChange.all(from: old, to: new).isEmpty
     }
 
     private func rules(

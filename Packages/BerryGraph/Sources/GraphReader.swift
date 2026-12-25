@@ -65,6 +65,8 @@ public struct GraphReader: Sendable {
         /// `"selectSchemas"` when the catalog is too large to harvest whole.
         public let hint: String?
         public let lastErrorCode: String?
+        /// When rules were read for the first time.
+        public var rulesFrom: Date?
     }
 
     /// A page of current objects. `names` narrows it to objects whose name
@@ -270,7 +272,8 @@ public struct GraphReader: Sendable {
                 try? JSONDecoder().decode([String].self, from: Data($0.utf8))
             },
             hint: record?.hint,
-            lastErrorCode: record?.lastErrorCode
+            lastErrorCode: record?.lastErrorCode,
+            rulesFrom: record?.rulesFrom
         )
     }
 

@@ -529,10 +529,13 @@ public struct SchemaChangeRecord: Codable, FetchableRecord, MutablePersistableRe
     public var removed: Int
     public var relationsAdded: Int
     public var relationsRemoved: Int
+    /// Tables and views whose rules changed, whether or not the definition of
+    /// the object did.
+    public var rulesChanged: Int
 
     public init(
         id: Int64? = nil, profileID: UUID, at: Date,
-        added: Int, changed: Int, removed: Int, relationsAdded: Int, relationsRemoved: Int
+        added: Int, changed: Int, removed: Int, relationsAdded: Int, relationsRemoved: Int, rulesChanged: Int = 0
     ) {
         self.id = id
         self.profileID = profileID
@@ -542,6 +545,7 @@ public struct SchemaChangeRecord: Codable, FetchableRecord, MutablePersistableRe
         self.removed = removed
         self.relationsAdded = relationsAdded
         self.relationsRemoved = relationsRemoved
+        self.rulesChanged = rulesChanged
     }
 
     public mutating func didInsert(_ inserted: InsertionSuccess) {
@@ -571,6 +575,9 @@ public struct SchemaGraphStateRecord: Codable, FetchableRecord, PersistableRecor
     /// definitions or relations, whether or not the pass that wrote it
     /// completed, so a cache of the stored graph can key on it.
     public var revision: Int
+    /// When rules were read for the first time: no change of them before it
+    /// is recorded.
+    public var rulesFrom: Date?
 
     public init(profileID: UUID) {
         self.profileID = profileID

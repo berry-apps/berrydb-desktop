@@ -626,8 +626,15 @@ public final class WorkspaceViewModel {
     /// coordinator records it as a connection failure.
     struct NoOpenSession: Error {}
 
-    private func noteRulesRead(_ profileID: UUID) {
-        if activeProfileID == profileID { rulesRevision += 1 }
+    private func noteRulesRead(_ profileID: UUID) async {
+        guard activeProfileID == profileID, let session else { return }
+        rulesRevision += 1
+        await reloadSchemaStatus()
+        // The line about the check was written before the rules were read.
+        switch schemaCheck {
+        case .unchanged, .changed: await noteSchemaCheck(.unchanged(checkedAt: Date()), session: session, profileID: profileID)
+        case .recorded, .notChecked, nil: break
+        }
     }
 
     /// The session a pass for `profileID` reads the catalog through. A pass
@@ -2280,7 +2287,7 @@ public final class WorkspaceViewModel {
                     if let written = SampleDatabase.seededHistoryEnd(of: recorded), since < written { return .recorded }
                     let marks = recorded.filter { $0.at > since }
                     guard let firstChangeID = marks.last?.id else { return .unchanged(since: since) }
-                    let count = marks.reduce(0) { $0 + $1.added + $1.changed + $1.removed + $1.relationsAdded + $1.relationsRemoved }
+                    let count = marks.reduce(0) { $0 + $1.added + $1.changed + $1.removed + $1.relationsAdded + $1.relationsRemoved + $1.rulesChanged }
                     return .changed(count: count, since: since, firstChangeID: firstChangeID)
                 }
             } catch {

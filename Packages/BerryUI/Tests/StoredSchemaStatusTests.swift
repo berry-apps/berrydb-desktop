@@ -11,11 +11,11 @@ import Testing
 extension StoredSchemaPanel {
     static func showing(
         _ connection: StoredSchemaStatus.Connection = .saved(hasSchemas: true), checked: Date? = nil, objects: Int = 0,
-        error: HarvestErrorCode? = nil, hint: String? = nil, isReading: Bool = false
+        error: HarvestErrorCode? = nil, hint: String? = nil, isReading: Bool = false, rulesFrom: Date? = nil
     ) -> StoredSchemaPanel {
         StoredSchemaPanel(status: StoredSchemaStatus(connection: connection, state: GraphReader.State(
             checkedAt: checked, changedAt: checked, revision: 1, stale: false, objectCount: objects, detailedCount: objects,
-            selectedSchemas: nil, hint: hint, lastErrorCode: error?.rawValue
+            selectedSchemas: nil, hint: hint, lastErrorCode: error?.rawValue, rulesFrom: rulesFrom
         ), isReading: isReading))
     }
 

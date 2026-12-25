@@ -148,6 +148,13 @@ struct TimeMachineView: View {
 
     private static var oldChanges: String { L("Details of old changes are not kept, so some can be missing here.") }
 
+    /// For a history that is older than the reading of rules.
+    private func rulesNote(_ marks: [SchemaChangeRecord]) -> String? {
+        guard let from = schema.status.rulesFrom, let oldest = marks.last, oldest.at < from else { return nil }
+        let date = from.formatted(date: .abbreviated, time: .shortened)
+        return L("Changes of constraints, foreign key rules, index conditions and view queries are recorded from \(date).")
+    }
+
     private func summary(of mark: SchemaChangeRecord, among marks: [SchemaChangeRecord]) -> String {
         if let object = model.shown.object { return SchemaChangeText.summary(of: mark, only: object) }
         let first = SchemaHistoryModel.firstRecord(in: marks)
@@ -179,8 +186,10 @@ struct TimeMachineView: View {
         }
         .accessibilityLabel(L("Recorded schema changes"))
         .safeAreaInset(edge: .bottom) {
-            if model.shown.object != nil {
-                note(Self.oldChanges).padding(BerryTheme.Space.md).frame(maxWidth: .infinity, alignment: .leading).background(.bar)
+            let notes = [model.shown.object == nil ? nil : Self.oldChanges, rulesNote(marks)].compactMap { $0 }
+            if !notes.isEmpty {
+                note(notes.joined(separator: "\n\n")).padding(BerryTheme.Space.md).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.bar)
             }
         }
         .frame(minWidth: 200, idealWidth: 240, maxWidth: 280)
@@ -296,14 +305,21 @@ struct TimeMachineView: View {
                 } else {
                     Text(SchemaChangeText.caption(of: row)).font(.callout)
                 }
-                if !row.attributes.isEmpty {
+                if row.subject == .viewQuery, let query = row.attributes.first {
+                    TextComparisonView(before: SchemaChangeText.value(query.before), after: SchemaChangeText.value(query.after))
+                        .padding(.top, 2)
+                } else if !row.attributes.isEmpty {
                     Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: BerryTheme.Space.sm, verticalSpacing: 2) {
                         ForEach(Array(row.attributes.enumerated()), id: \.offset) { _, attribute in
                             GridRow {
                                 Text(SchemaChangeText.name(of: attribute.name)).foregroundStyle(.secondary)
-                                Text(SchemaChangeText.value(attribute.before)).strikethrough().monospaced().textSelection(.enabled)
-                                Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                                Text(SchemaChangeText.value(attribute.after)).monospaced().textSelection(.enabled)
+                                if row.kind == .changed || attribute.before != .none {
+                                    Text(SchemaChangeText.value(attribute.before)).strikethrough().monospaced().textSelection(.enabled)
+                                }
+                                if row.kind == .changed { Image(systemName: "arrow.right").foregroundStyle(.secondary) }
+                                if row.kind != .removed {
+                                    Text(SchemaChangeText.value(attribute.after)).monospaced().textSelection(.enabled)
+                                }
                             }
                         }
                     }

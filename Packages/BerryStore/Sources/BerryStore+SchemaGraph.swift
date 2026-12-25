@@ -160,7 +160,7 @@ extension BerryStore {
                 WHERE id = ?
                 """)
             let forgetRules = try db.cachedStatement(sql: """
-                DELETE FROM schema_object_rules WHERE profileID = ? AND database = ? AND name = ? AND kind = ?
+                UPDATE schema_object_rules SET isOutdated = 1 WHERE profileID = ? AND database = ? AND name = ? AND kind = ?
                 """)
             var changed = 0
             var unchanged = 0
@@ -341,7 +341,8 @@ extension BerryStore {
                     removed = (SELECT COUNT(*) FROM schema_object
                                WHERE profileID = ?1 AND removedByChangeID = ?2 AND replaced = 0),
                     relationsAdded = (SELECT COUNT(*) FROM schema_relation WHERE profileID = ?1 AND changeID = ?2),
-                    relationsRemoved = (SELECT COUNT(*) FROM schema_relation WHERE profileID = ?1 AND removedByChangeID = ?2)
+                    relationsRemoved = (SELECT COUNT(*) FROM schema_relation WHERE profileID = ?1 AND removedByChangeID = ?2),
+                    rulesChanged = (SELECT COUNT(*) FROM schema_rules_change WHERE profileID = ?1 AND changeID = ?2)
                 WHERE id = ?2 AND profileID = ?1
                 """, arguments: [profileID, id])
         }
@@ -413,6 +414,9 @@ extension BerryStore {
                 .deleteAll(db)
             try db.execute(
                 literal: "DELETE FROM schema_view_sources WHERE profileID = \(profileID) AND database NOT IN \(keep)"
+            )
+            try db.execute(
+                literal: "DELETE FROM schema_rules_change WHERE profileID = \(profileID) AND database NOT IN \(keep)"
             )
             _ = try SchemaStatsRecord
                 .filter(Column("profileID") == profileID)
@@ -860,7 +864,8 @@ extension BerryStore {
     }
 
     /// The changes that touched one object, newest first, with the counts of
-    /// that object alone: its own version, and the foreign keys it holds.
+    /// that object alone: its own version, the foreign keys it holds and its
+    /// rules.
     public func schemaChangeMarks(profileID: UUID, of object: SchemaObjectKey) throws -> [SchemaChangeRecord] {
         try read { db in
             try SchemaChangeRecord.fetchAll(
@@ -870,7 +875,7 @@ extension BerryStore {
         }
     }
 
-    /// Five seeks per change in the indexes that list its entries, and the
+    /// Six seeks per change in the indexes that list its entries, and the
     /// same again for one that is listed: SQLite counts once for the condition
     /// and once for the result. The cost grows with the number of changes and
     /// not with what they hold.
@@ -888,10 +893,12 @@ extension BerryStore {
                     (SELECT COUNT(*) FROM schema_relation INDEXED BY schema_relation_change
                      WHERE profileID = ?1 AND changeID = c.id \(source)) AS relationsAdded,
                     (SELECT COUNT(*) FROM schema_relation INDEXED BY schema_relation_removed_change
-                     WHERE profileID = ?1 AND removedByChangeID = c.id \(source)) AS relationsRemoved
+                     WHERE profileID = ?1 AND removedByChangeID = c.id \(source)) AS relationsRemoved,
+                    (SELECT COUNT(*) FROM schema_rules_change INDEXED BY schema_rules_change_object
+                     WHERE profileID = ?1 AND changeID = c.id \(object)) AS rulesChanged
                 FROM schema_change c INDEXED BY schema_change_profile WHERE c.profileID = ?1
             )
-            WHERE added + changed + removed + relationsAdded + relationsRemoved > 0
+            WHERE added + changed + removed + relationsAdded + relationsRemoved + rulesChanged > 0
             ORDER BY at DESC, id DESC
             """
     }()
@@ -1193,8 +1200,9 @@ extension BerryStore {
     /// Deletes closed versions and relations that were removed before
     /// `olderThan`, then the oldest closed ones beyond `cap` of each kind, so a
     /// connection that changes constantly cannot grow its history without
-    /// bound. Current rows are never deleted. A change row older than
-    /// `olderThan` goes once no version or relation refers to it.
+    /// bound. Current rows are never deleted. Of recorded rules, those of
+    /// changes before `olderThan` go, and all but the newest `cap`. A change
+    /// row older than `olderThan` goes once nothing refers to it.
     ///
     /// A surviving version's `previousID` can point at a deleted row, so a
     /// reader that follows it must expect the link to end.
@@ -1203,14 +1211,21 @@ extension BerryStore {
             try Self.pruneClosedRows(db, table: "schema_object", profileID: profileID, olderThan: olderThan, cap: cap)
             try Self.pruneClosedRows(db, table: "schema_relation", profileID: profileID, olderThan: olderThan, cap: cap)
             try db.execute(sql: """
+                DELETE FROM schema_rules_change WHERE profileID = ?1 AND (
+                    changeID IN (SELECT id FROM schema_change WHERE profileID = ?1 AND at < ?2)
+                    OR id <= (SELECT id FROM schema_rules_change WHERE profileID = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?3)
+                )
+                """, arguments: [profileID, olderThan, cap])
+            try db.execute(sql: """
                 DELETE FROM schema_change
                 WHERE profileID = ? AND at < ? AND id NOT IN (
                     SELECT changeID FROM schema_object WHERE profileID = ? AND changeID IS NOT NULL
                     UNION SELECT removedByChangeID FROM schema_object WHERE profileID = ? AND removedByChangeID IS NOT NULL
                     UNION SELECT changeID FROM schema_relation WHERE profileID = ? AND changeID IS NOT NULL
                     UNION SELECT removedByChangeID FROM schema_relation WHERE profileID = ? AND removedByChangeID IS NOT NULL
+                    UNION SELECT changeID FROM schema_rules_change WHERE profileID = ?
                 )
-                """, arguments: [profileID, olderThan, profileID, profileID, profileID, profileID])
+                """, arguments: [profileID, olderThan, profileID, profileID, profileID, profileID, profileID])
         }
     }
 
@@ -1225,8 +1240,8 @@ extension BerryStore {
     /// `deleteProfile` runs it in the same transaction as the profile row.
     static func deleteSchemaGraphRows(_ db: Database, profileID: UUID) throws {
         for table in [
-            "schema_object", "schema_object_rules", "schema_relation", "schema_view_sources", "schema_stats", "schema_change",
-            "schema_graph_state",
+            "schema_object", "schema_object_rules", "schema_rules_change", "schema_relation", "schema_view_sources", "schema_stats",
+            "schema_change", "schema_graph_state",
         ] {
             try db.execute(sql: "DELETE FROM \(table) WHERE profileID = ?", arguments: [profileID])
         }
@@ -1258,7 +1273,7 @@ extension BerryStore {
 
 /// The row of one pass in `schema_change`. It is written the first time the
 /// pass changes something, so a pass that finds nothing new leaves no row.
-private struct SchemaChangeStamp {
+struct SchemaChangeStamp {
     let profileID: UUID
     let now: Date
     var id: Int64?
@@ -1411,7 +1426,7 @@ extension BerryStore {
         guard stored == scope.selectedSchemas else { throw ScopeChanged() }
     }
 
-    private static func upsertState(
+    static func upsertState(
         _ db: Database, profileID: UUID, _ update: (inout SchemaGraphStateRecord) -> Void
     ) throws {
         var state = try SchemaGraphStateRecord.fetchOne(db, key: profileID) ?? SchemaGraphStateRecord(profileID: profileID)

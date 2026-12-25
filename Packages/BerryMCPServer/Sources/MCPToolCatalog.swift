@@ -126,7 +126,7 @@ public enum MCPToolCatalog {
             input = object(["connection_id": connectionID, "object": ["type": "string"]], required: ["connection_id"])
             output = statsOutput
         case .getSchemaChanges:
-            description = "Lists the schema changes BerryDB recorded for one connection, oldest first: tables and views added, changed (with a column and index diff) or removed, and foreign keys added or removed. Pass next_since as since for the next page; since also takes an ISO 8601 time."
+            description = "Lists the schema changes BerryDB recorded for one connection, oldest first: tables and views added, changed (with a column and index diff) or removed, foreign keys added or removed, and rules_changed for constraints, foreign key actions, index conditions and view queries, with the value before and after; unreadable marks one the server did not give this time. Pass next_since as since for the next page; since also takes an ISO 8601 time."
             input = object(
                 [
                     "connection_id": connectionID,
@@ -419,12 +419,21 @@ public enum MCPToolCatalog {
                 "indexes_added", "indexes_removed", "indexes_changed",
             ]
         )
+        let fact = object(["name": text, "before": text, "after": text, "unreadable": boolean], required: ["name"])
+        let ruleChange = object(
+            [
+                "part": ["type": "string", "enum": .array(TableRuleChange.Part.allCases.map { .string($0.rawValue) })],
+                "kind": ["type": "string", "enum": ["added", "changed", "removed"]],
+                "name": text, "relation": text, "facts": array(of: fact),
+            ],
+            required: ["part", "kind", "facts"]
+        )
         let change = object(
             [
                 "at": ["type": "string", "format": "date-time"],
-                "kind": ["type": "string", "enum": ["added", "changed", "removed", "relation_added", "relation_removed"]],
+                "kind": ["type": "string", "enum": ["added", "changed", "removed", "relation_added", "relation_removed", "rules_changed"]],
                 "database": text, "name": text, "object_kind": ["type": "string", "enum": ["table", "view"]],
-                "diff": diff, "relation": text,
+                "diff": diff, "relation": text, "rules": array(of: ruleChange),
             ],
             required: ["at", "kind", "name", "object_kind"]
         )

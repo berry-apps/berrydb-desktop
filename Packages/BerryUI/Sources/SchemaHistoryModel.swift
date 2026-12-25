@@ -85,10 +85,13 @@ final class SchemaHistoryModel {
     }
 
     /// Reads the marks again. The selection stays when its mark is still
-    /// listed; otherwise the newest mark is selected.
+    /// listed; otherwise the newest mark is selected. A pass adds the rules
+    /// that changed to its mark last, so a mark that has more of them than
+    /// before is read again.
     func loadMarks() async {
         let object = self.object
         do {
+            let known = shown.marks.first { $0.id == selectedID }?.rulesChanged
             let loaded = try await readMarks(nil)
             var shown = loaded
             var isRecorded = true
@@ -102,7 +105,8 @@ final class SchemaHistoryModel {
             marks = .loaded(loaded)
             self.shown = (shown, object, isRecorded)
             select()
-            if let detail, detail.object != object { loadDetail() }
+            let now = shown.first { $0.id == selectedID }?.rulesChanged
+            if let detail, detail.object != object || known != nil && now != known { loadDetail() }
         } catch {
             guard !Task.isCancelled, object == self.object else { return }
             marks = .failed(error.localizedDescription)

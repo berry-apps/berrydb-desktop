@@ -34,11 +34,15 @@ struct StoredSchemaStatus: Equatable, Sendable {
     /// Moves with every change of the copy, so a view knows when to load it
     /// again.
     let revision: Int?
+    /// When constraints, key rules and view queries were read for the first
+    /// time.
+    let rulesFrom: Date?
 
     init(connection: Connection, state: GraphReader.State?, isReading: Bool = false) {
         checkedAt = state?.checkedAt
         objectCount = state?.objectCount ?? 0
         revision = state?.revision
+        rulesFrom = state?.rulesFrom
         situation = switch connection {
         case .notCovered: .notCovered
         case .unsaved: .unsaved
