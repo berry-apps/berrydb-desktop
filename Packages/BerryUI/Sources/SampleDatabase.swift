@@ -62,8 +62,15 @@ enum SampleDatabase {
     /// The edition whose file in `dataDirectory` is the one `profile` opens,
     /// or nil for every other connection. Only such a file is ever built
     /// again: a reset never takes its target from the path a profile stores.
+    ///
+    /// The file name is compared first, because the menu of every connection
+    /// asks and resolving the links of a path reads the disk.
     static func edition(of profile: ConnectionProfile, in dataDirectory: URL = DataDirectory.current()) -> Edition? {
-        Edition.allCases.first { existingProfile(for: fileURL($0, in: dataDirectory), in: [profile]) != nil }
+        guard let name = profile.filePath.map({ URL(fileURLWithPath: $0).lastPathComponent }),
+              let edition = Edition.allCases.first(where: { $0.fileName == name }),
+              existingProfile(for: fileURL(edition, in: dataDirectory), in: [profile]) != nil
+        else { return nil }
+        return edition
     }
 
     /// The bundled build script of an edition.
