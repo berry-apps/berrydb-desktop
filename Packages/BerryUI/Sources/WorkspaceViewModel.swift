@@ -1,3 +1,4 @@
+import AppKit
 import BerryAI
 import BerryAppGroup
 import BerryCore
@@ -1898,6 +1899,15 @@ public final class WorkspaceViewModel {
     public func dismissTunnelEndAlert() {
         isTunnelEndAlertDue = false
     }
+
+    // MARK: - Failed statements
+
+    /// The window that shows this workspace, its assistant, and what opens
+    /// the panel of that and a tab's own window.
+    @ObservationIgnored weak var window: NSWindow?
+    @ObservationIgnored weak var assistant: AIPanelController?
+    @ObservationIgnored var showAssistant: (() -> Void)?
+    @ObservationIgnored var showDetachedTab: ((String) -> Void)?
 
     // MARK: - Outdated SSH algorithms
 
@@ -5229,11 +5239,14 @@ public struct DataSourceBatchOutcome: Sendable, Equatable {
     /// none, when another client changed or deleted the document first.
     public let affected: Int
     public let outcome: DataSourceWriteOutcome
+    /// Why it failed: not because of the change.
+    let isConnectionLost: Bool
 
-    public init(succeeded: Int, affected: Int = 0, outcome: DataSourceWriteOutcome) {
+    public init(succeeded: Int, affected: Int = 0, outcome: DataSourceWriteOutcome, isConnectionLost: Bool = false) {
         self.succeeded = succeeded
         self.affected = affected
         self.outcome = outcome
+        self.isConnectionLost = isConnectionLost
     }
 }
 

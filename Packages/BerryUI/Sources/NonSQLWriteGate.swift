@@ -206,7 +206,8 @@ enum DataSourceWriteGate {
                 succeeded += 1
             } catch {
                 return DataSourceBatchOutcome(
-                    succeeded: succeeded, affected: affected, outcome: .failed(error.localizedDescription)
+                    succeeded: succeeded, affected: affected, outcome: .failed(error.localizedDescription),
+                    isConnectionLost: DataSourceError.isConnectionLost(error)
                 )
             }
         }

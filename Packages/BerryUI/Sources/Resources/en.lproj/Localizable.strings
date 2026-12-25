@@ -2190,3 +2190,16 @@
 "The server did not answer the full list, so open transactions and waits for a row are not known: %@" = "The server did not answer the full list, so open transactions and waits for a row are not known: %@";
 "The last ones were free again when the list was read at %@." = "The last ones were free again when the list was read at %@.";
 "Sessions that wait for a lock appear here, below the one they wait for." = "Sessions that wait for a lock appear here, below the one they wait for.";
+"Explain Error" = "Explain Error";
+"Suggest a Fix" = "Suggest a Fix";
+"What Is Sent" = "What Is Sent";
+"This statement is too long to send." = "This statement is too long to send.";
+"The assistant is still answering." = "The assistant is still answering.";
+"Question" = "Question";
+"Include the values for this question" = "Include the values for this question";
+"Without them, every value is replaced by a word such as VALUE_1. Passwords are always left out." = "Without them, every value is replaced by a word such as VALUE_1. Passwords are always left out.";
+"Corrected statement" = "Corrected statement";
+"It has not been run." = "It has not been run.";
+"Use in Editor" = "Use in Editor";
+"Removed: %@" = "Removed: %@";
+"Added: %@" = "Added: %@";

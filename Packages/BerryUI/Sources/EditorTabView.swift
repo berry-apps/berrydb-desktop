@@ -108,26 +108,7 @@ struct EditorTabView: View {
             try? await Task.sleep(nanoseconds: 400_000_000)
             guard !Task.isCancelled else { return }
             let tableRefs = CompletionProvider.referencedTableRefs(statement: text, objects: snapshotObjects)
-            for ref in tableRefs where document.tableDetails[ref] == nil {
-                guard !Task.isCancelled else { return }
-                let resolvedRef: TableRef? = {
-                    if ref.database != nil {
-                        return ref
-                    }
-                    let matchingObjects = snapshotObjects.filter {
-                        $0.kind.isRelational && $0.name.caseInsensitiveCompare(ref.name) == .orderedSame
-                    }
-                    if matchingObjects.count == 1 {
-                        return TableRef(database: matchingObjects[0].database, name: matchingObjects[0].name)
-                    }
-                    return nil
-                }()
-                guard let targetRef = resolvedRef else { continue }
-                if let detail = try? await catalog.tableDetail(targetRef, quietly: true) {
-                    document.tableDetails[targetRef] = detail
-                    document.columnsByTable[targetRef.name] = detail.columns.map(\.name)
-                }
-            }
+            await document.loadDetails(of: tableRefs, objects: snapshotObjects, catalog: catalog)
         }
     }
 
@@ -240,7 +221,8 @@ struct EditorTabView: View {
                 },
                 pendingFocus: document.pendingFocus,
                 pendingSelection: document.pendingSelection,
-                onDidFocus: { document.pendingFocus = false }
+                onDidFocus: { document.pendingFocus = false },
+                pendingEdit: $document.pendingEdit
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -520,6 +502,8 @@ struct EditorTabView: View {
         replayAttempt?.resultID == result.id ? replayAttempt?.feedback : nil
     }
 
+    private var failedQuery: FailedQuery? { document.failedQuery(on: session, objects: objects, catalog: catalog) }
+
     private var goToError: (() -> Void)? {
         document.errorMark == nil ? nil : { goToErrorRequestID += 1 }
     }
@@ -542,7 +526,7 @@ struct EditorTabView: View {
                         QueryErrorView(
                             failure: failure, place: document.failurePlace, goToPlace: goToError,
                             notes: document.failureNotes(driver: session?.config.driver),
-                            statement: (failed.sql, session?.config.driver, session?.driverDisplayName)
+                            statement: (failed.sql, session?.config.driver, session?.driverDisplayName), query: failedQuery
                         )
                     }
                 }
@@ -563,7 +547,8 @@ struct EditorTabView: View {
         if let plan = result.plan {
             PlanResultView(
                 plan: plan, buffer: result.buffer, failurePlace: document.failurePlace, goToFailure: goToError,
-                failureNotes: document.failureNotes(driver: session?.config.driver), showsOriginal: document.pane.showsPlanGrid,
+                failureNotes: document.failureNotes(driver: session?.config.driver), failedQuery: failedQuery,
+                showsOriginal: document.pane.showsPlanGrid,
                 onStop: { document.stop() }
             )
         } else if document.pane.subTab == .info {

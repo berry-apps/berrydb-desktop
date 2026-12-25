@@ -1732,6 +1732,56 @@ public final class AIPanelController {
         }
     }
 
+    // MARK: - Failed statements
+
+    /// A corrected statement the assistant gave, until the conversation goes
+    /// on or the user is done with it.
+    struct Fix {
+        let query: FailedQuery
+        let statement: String
+        fileprivate let answerID: UUID
+    }
+
+    private var offeredFix: Fix?
+    var fix: Fix? { offeredFix.flatMap { $0.answerID == transcript.last?.id ? $0 : nil } }
+    /// Puts a fix into its tab. It never runs one.
+    @ObservationIgnored var useFix: ((Fix) -> Void)?
+
+    func finishFix(using fix: Fix? = nil) {
+        offeredFix = nil
+        if let fix { useFix?(fix) }
+    }
+
+    /// Whether a question about an error can be asked now.
+    var canAskAboutError: Bool { !isTurnInProgress && !isInteractionPending }
+
+    /// Asks as a message of its own and offers what comes back, if the whole
+    /// answer arrives. Sends nothing while the gate is closed: the panel
+    /// shows why.
+    func ask(_ kind: ErrorQuestion.Kind, about query: FailedQuery, question: ErrorQuestion, includingValues: Bool) async {
+        guard let aiSession, canAskAboutError else { return }
+        let content = question.content(kind, includingValues: includingValues)
+        // The values are for this question: what the conversation keeps, and
+        // sends along with the next message, has none.
+        let kept = includingValues ? question.content(kind).text : content.text
+        let provider: (any LocalCompletionProvider)?
+        switch sendRoute {
+        case .closed: return
+        case .noCloudAccess: return aiSession.admitBlocked(kept, reason: LicenseWording.noCloudAccessInPanel())
+        case .onDevice: provider = makeOnDeviceProvider()
+        case .backend: provider = nil
+        }
+        autoApproveSafeThisTurn = false
+        guard let admission = aiSession.admitAlone(content.text, keptAs: kept, provider: provider) else { return }
+        offeredFix = nil
+        func run() async {
+            let answer = await aiSession.run(admission)
+            guard kind == .fix, let answer, let statement = content.correction(in: answer.text) else { return }
+            offeredFix = Fix(query: query, statement: statement, answerID: answer.id)
+        }
+        if provider == nil { await refreshingBalance(of: aiSession, after: run) } else { await run() }
+    }
+
     public func send(_ prepared: PreparedSend) async {
         guard let aiSession else { return }
         switch prepared {
@@ -1746,8 +1796,12 @@ public final class AIPanelController {
 
     private func runOnBackendAndRefresh(_ admission: AISession.SendAdmission) async {
         guard let aiSession else { return }
+        await refreshingBalance(of: aiSession) { await aiSession.run(admission) }
+    }
+
+    private func refreshingBalance(of aiSession: AISession, after turn: () async -> Void) async {
         let completedBefore = completedTurns
-        await aiSession.run(admission)
+        await turn()
         // Reported: an admin's mid-session budget top-up left the quota-
         // exhausted banner (AIPanelView's `balance?.isExhausted` fallback)
         // stuck showing even after a retry succeeded — the 30s throttle

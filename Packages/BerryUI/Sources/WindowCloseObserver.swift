@@ -18,9 +18,10 @@ struct WindowCloseObserver: NSViewRepresentable {
 
     var mayClose: Permission = { _, close in close() }
     var onClose: @MainActor () -> Void = {}
+    var onOpen: @MainActor (NSWindow) -> Void = { _ in }
 
     func makeNSView(context: Context) -> ObserverView {
-        ObserverView(mayClose: mayClose, onClose: onClose)
+        ObserverView(mayClose: mayClose, onClose: onClose, onOpen: onOpen)
     }
 
     func updateNSView(_ view: ObserverView, context: Context) {
@@ -76,12 +77,17 @@ struct WindowCloseObserver: NSViewRepresentable {
 
     final class ObserverView: NSView {
         var onClose: @MainActor () -> Void
+        private let onOpen: @MainActor (NSWindow) -> Void
         /// Held here because a window does not retain its delegate.
         let gate: CloseGate
         private weak var observedWindow: NSWindow?
 
-        init(mayClose: @escaping Permission, onClose: @escaping @MainActor () -> Void) {
+        init(
+            mayClose: @escaping Permission, onClose: @escaping @MainActor () -> Void,
+            onOpen: @escaping @MainActor (NSWindow) -> Void
+        ) {
             self.onClose = onClose
+            self.onOpen = onOpen
             gate = CloseGate(mayClose: mayClose)
             super.init(frame: .zero)
         }
@@ -107,6 +113,7 @@ struct WindowCloseObserver: NSViewRepresentable {
             observedWindow = window
             guard let window else { return }
             gate.stand(before: window)
+            onOpen(window)
             center.addObserver(self, selector: #selector(windowWillClose(_:)), name: NSWindow.willCloseNotification, object: window)
         }
 

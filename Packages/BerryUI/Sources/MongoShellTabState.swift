@@ -33,6 +33,8 @@ public final class MongoShellTabState: Identifiable {
     public private(set) var isRunning = false
     public var cursorLocation: Int = 0
     public var pendingFocus = false
+    /// See `EditorDocument.pendingEdit`.
+    var pendingEdit: PendingEdit?
  /// Linked saved query, mirrors `EditorDocument.savedQueryID`.
     public var savedQueryID: UUID?
  /// Linked artifact, mirrors `EditorDocument.artifactID`.
@@ -142,7 +144,7 @@ public final class MongoShellTabState: Identifiable {
         do {
             try await body(result.buffer)
         } catch {
-            result.buffer.fail("\(error)")
+            result.buffer.fail("\(error)", isConnectionLost: DataSourceError.isConnectionLost(error))
         }
         selectedResultID = result.id
         Self.recordHistory(

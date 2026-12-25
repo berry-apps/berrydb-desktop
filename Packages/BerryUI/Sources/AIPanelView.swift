@@ -315,6 +315,10 @@ struct AIPanelView: View {
                 Divider()
                 errorBar(controller.balance?.tokenQuota != nil ? "quota_exceeded" : "insufficient_credit")
             }
+            if let fix = controller.fix {
+                Divider()
+                FixCard(fix: fix) { controller.finishFix(using: $0 ? fix : nil) }
+            }
             // Beside the bars above, not one of them: it stays true while
             // they come and go.
             if controller.hasUnsavedMessages {
