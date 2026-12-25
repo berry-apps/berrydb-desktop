@@ -253,7 +253,7 @@
 "Explain" = "Explain";
 
 /* Menus, alerts, users, keys, restore */
-"New chat" = "Cuộc trò chuyện mới";
+"New chat" = "Hội thoại mới";
 "Use on-device model (Apple Intelligence)" = "Dùng mô hình trên máy (Apple Intelligence)";
 "Your session has expired or is not authorized (401)." = "Phiên đăng nhập đã hết hạn hoặc không có quyền (401).";
 "AI token quota exhausted for this billing period." = "Đã dùng hết hạn mức token AI của kỳ thanh toán này.";
@@ -267,7 +267,7 @@
 "Description" = "Mô tả";
 "BerryDB is a fast, minimal macOS database client." = "BerryDB là ứng dụng cơ sở dữ liệu nhanh và gọn cho macOS.";
 "Manage, query, and explore your databases with zero friction." = "Quản lý, truy vấn và khám phá cơ sở dữ liệu thật dễ dàng.";
-"Built for speed and simplicity." = "Làm ra để nhanh và đơn giản.";
+"Built for speed and simplicity." = "Nhanh và đơn giản.";
 "Links" = "Liên kết";
 "Website:" = "Trang web:";
 "Support:" = "Hỗ trợ:";
@@ -305,7 +305,7 @@
 "Choose a connection type to continue." = "Chọn loại kết nối để tiếp tục.";
 "Change connection type" = "Đổi loại kết nối";
 "Authentication" = "Xác thực";
-"Username & Password" = "Username & mật khẩu";
+"Username & Password" = "Tên người dùng & mật khẩu";
 "(keep saved API key)" = "(giữ API key đã lưu)";
 "An already-encoded key, e.g. the \"encoded\" field from Elastic's Create API key response — sent as \"Authorization: ApiKey <value>\"." = "Key đã mã hóa sẵn, vd. trường \"encoded\" trong phản hồi Create API key của Elastic — được gửi dưới dạng \"Authorization: ApiKey <value>\".";
 "Access Key ID" = "Access Key ID";
@@ -389,7 +389,7 @@
 "Restore Database from Dump" = "Phục hồi cơ sở dữ liệu từ dump";
 "Dump File" = "Tệp dump";
 "Select dump file…" = "Chọn tệp dump…";
-"Detected Engine:" = "Loại cơ sở dữ liệu nhận ra:";
+"Detected Engine:" = "Loại cơ sở dữ liệu phát hiện được:";
 "Drop / Clean existing objects before restore" = "Xóa các đối tượng hiện có trước khi phục hồi";
 "Skip original owners and privileges" = "Bỏ qua chủ sở hữu và quyền ban đầu";
 "Restored objects belong to the connecting user. Turn off to keep the dump's owners and grants when this server has the same roles." = "Đối tượng phục hồi thuộc về người dùng đang kết nối. Tắt đi để giữ chủ sở hữu và quyền trong dump khi server này có cùng các vai trò.";
@@ -463,8 +463,8 @@
 "BerryDB asked its update installer to restart the app, but it hasn't responded. The installer may still be waiting for BerryDB to quit — quitting now can let it finish; otherwise check for the update again after quitting." = "BerryDB đã yêu cầu trình cài đặt khởi động lại ứng dụng nhưng chưa có phản hồi. Có thể trình cài đặt vẫn đang chờ BerryDB thoát — thoát ngay có thể giúp cài xong; nếu không, hãy kiểm tra lại bản cập nhật sau khi thoát.";
 "Quit Now" = "Thoát ngay";
 "Move BerryDB to Applications" = "Chuyển BerryDB vào Applications";
-"BerryDB is running from the disk image it was downloaded in. Ejecting that image quits the app immediately, without saving.\n\nQuit BerryDB, drag it into Applications in the Finder, and open it from there." = "BerryDB đang chạy từ ổ đĩa ảo lúc tải về. Đẩy ổ đĩa đó ra thì ứng dụng tắt ngay mà không lưu.\n\nHãy thoát BerryDB, kéo ứng dụng vào Applications trong Finder rồi mở từ đó.";
-"macOS is running BerryDB from a temporary read-only copy, which happens the first time a downloaded app is opened outside Applications. That copy can disappear at any time.\n\nQuit BerryDB, drag it into Applications in the Finder, and open it from there." = "macOS đang chạy BerryDB từ một bản sao tạm chỉ đọc, như mỗi khi ứng dụng tải về được mở lần đầu ngoài Applications. Bản sao đó có thể mất bất cứ lúc nào.\n\nHãy thoát BerryDB, kéo ứng dụng vào Applications trong Finder rồi mở từ đó.";
+"BerryDB is running from the disk image it was downloaded in. Ejecting that image quits the app immediately, without saving.\n\nQuit BerryDB, drag it into Applications in the Finder, and open it from there." = "BerryDB đang chạy từ tệp ổ đĩa (.dmg) đã tải về. Nếu tháo ổ đĩa này, ứng dụng sẽ tắt ngay mà không lưu.\n\nHãy thoát BerryDB, kéo ứng dụng vào Applications trong Finder rồi mở từ đó.";
+"macOS is running BerryDB from a temporary read-only copy, which happens the first time a downloaded app is opened outside Applications. That copy can disappear at any time.\n\nQuit BerryDB, drag it into Applications in the Finder, and open it from there." = "macOS đang chạy BerryDB từ một bản sao tạm chỉ đọc, điều này xảy ra khi ứng dụng tải về được mở lần đầu ngoài thư mục Applications. Bản sao đó có thể mất bất cứ lúc nào.\n\nHãy thoát BerryDB, kéo ứng dụng vào Applications trong Finder rồi mở từ đó.";
 "BerryDB is running from a volume that can be detached while it is open. If that happens the app quits immediately, without saving.\n\nQuit BerryDB, drag it into Applications in the Finder, and open it from there." = "BerryDB đang chạy từ một ổ đĩa có thể bị ngắt khi ứng dụng đang mở. Khi đó ứng dụng tắt ngay mà không lưu.\n\nHãy thoát BerryDB, kéo ứng dụng vào Applications trong Finder rồi mở từ đó.";
 "Continue Anyway" = "Vẫn tiếp tục";
 
@@ -997,7 +997,7 @@
 "Check for Updates…" = "Kiểm tra cập nhật…";
 
 /* AI composer — queued message strip */
-"Remove from queue" = "Xoá khỏi hàng đợi";
+"Remove from queue" = "Xóa khỏi hàng đợi";
 
 /* About sheet + License sheet — contact links */
 "Updates:" = "Cập nhật:";
@@ -1040,7 +1040,7 @@
 "⌘R runs every statement in the editor" = "⌘R chạy toàn bộ câu lệnh trong editor";
 "⌘R runs every statement in the script" = "⌘R chạy toàn bộ câu lệnh trong script";
 "Show Button Labels" = "Hiện nhãn nút chức năng";
-"Remove from queue: %@" = "Xoá khỏi hàng đợi: %@";
+"Remove from queue: %@" = "Xóa khỏi hàng đợi: %@";
 "Previous version" = "Phiên bản trước";
 "Next version" = "Phiên bản sau";
 "Open artifact %@" = "Mở artifact %@";
@@ -1113,12 +1113,13 @@
 "Same as system" = "Giống hệ thống";
 "BerryDB shows the new language after a restart." = "BerryDB hiện ngôn ngữ mới sau khi khởi động lại.";
 "Restart BerryDB" = "Khởi động lại BerryDB";
-"Shows the name of a button beside its icon, in the toolbar and in every tab." = "Hiện tên nút bên cạnh biểu tượng, trên thanh công cụ và trong mọi tab.";
-"Row limit of new SQL tabs" = "Giới hạn dòng của tab SQL mới";
+"Shows the name of a button beside its icon, in the toolbar, in query tabs and in collections. Table and diagram tabs show the names wherever there is room." = "Hiện tên nút bên cạnh biểu tượng, trên thanh công cụ, trong tab truy vấn và collection. Tab bảng và sơ đồ luôn hiện tên nút khi đủ chỗ.";
+"BerryDB could not open again." = "Không mở lại được BerryDB.";
+"BerryDB quits now. Open it again yourself." = "BerryDB sẽ thoát. Hãy tự mở lại ứng dụng.";
+"Row limit for new SQL tabs" = "Giới hạn dòng của tab SQL mới";
 "Without a limit, a query on a large table returns all of its rows. This takes longer and loads the server and the network." = "Khi không giới hạn, truy vấn trên bảng lớn trả về mọi dòng. Việc này mất nhiều thời gian hơn và làm nặng server lẫn mạng.";
-"An open tab keeps its own limit, which is in the bar above its text." = "Tab đang mở giữ giới hạn riêng, nằm ở thanh phía trên phần soạn thảo.";
+"Open tabs keep their own limit. Change it above the editor." = "Tab đang mở giữ giới hạn riêng. Đổi giới hạn ở phía trên phần soạn thảo.";
 "On a production connection BerryDB asks before it changes or deletes data, also when this is off." = "Trên kết nối production, BerryDB vẫn hỏi trước khi thay đổi hoặc xóa dữ liệu, kể cả khi tắt mục này.";
-"a data analyst" = "người phân tích dữ liệu";
 "Answers then come from this Mac, and questions are not sent to BerryDB’s AI service." = "Khi đó câu trả lời được tạo ngay trên máy Mac này và câu hỏi không được gửi tới dịch vụ AI của BerryDB.";
 "For Each Connection" = "Riêng từng kết nối";
 "Open Assistant" = "Mở trợ lý";
@@ -1505,7 +1506,7 @@
 "This account is scheduled for deletion." = "Tài khoản này đã được lên lịch xoá.";
 "This account is scheduled for deletion on %@." = "Tài khoản này sẽ bị xoá vào ngày %@.";
 "Cancel Deletion…" = "Huỷ yêu cầu xoá…";
-"Delete Account…" = "Xoá tài khoản…";
+"Delete Account…" = "Xóa tài khoản…";
 "Cancel a Pending Deletion…" = "Huỷ yêu cầu xoá tài khoản đang chờ…";
 "Codes cannot be emailed right now. Try again later." = "Hiện không gửi được mã qua email. Hãy thử lại sau.";
 "Enter a valid email address." = "Hãy nhập địa chỉ email hợp lệ.";
@@ -1526,7 +1527,7 @@
 "Any remaining AI credit is lost when the account data is deleted." = "Số dư AI còn lại sẽ mất khi dữ liệu tài khoản bị xoá.";
 "Cancel Account Deletion" = "Huỷ xoá tài khoản";
 "Cancel Deletion" = "Huỷ xoá";
-"Delete Account" = "Xoá tài khoản";
+"Delete Account" = "Xóa tài khoản";
 "Deleting the account:" = "Khi xoá tài khoản:";
 "Enter the code from the email." = "Nhập mã trong email.";
 "Enter the email address of the account. If a deletion is pending for it, a code is sent there." = "Nhập địa chỉ email của tài khoản. Nếu email này có yêu cầu xoá đang chờ, mã sẽ được gửi tới đó.";
@@ -1668,8 +1669,8 @@
 "This would be lost:" = "Những phần sau sẽ mất:";
 "Still running:" = "Đang chạy:";
 "Backup “%@”: it stops, and no backup is saved" = "Sao lưu “%@”: sẽ dừng, không có bản sao lưu nào được lưu";
-"Restore of “%@”: it stops and is undone" = "Khôi phục từ “%@”: sẽ dừng và được hoàn tác";
-"Restore of “%@”: it stops, and what is already committed stays" = "Khôi phục từ “%@”: sẽ dừng, phần đã commit vẫn giữ nguyên";
+"Restore of “%@”: it stops and is undone" = "Phục hồi từ “%@”: sẽ dừng và được hoàn tác";
+"Restore of “%@”: it stops, and what is already committed stays" = "Phục hồi từ “%@”: sẽ dừng, phần đã commit vẫn giữ nguyên";
 "Import of “%@”: it stops and is undone" = "Nhập “%@”: sẽ dừng và được hoàn tác";
 "Import of “%@”: it stops, and what is already committed stays" = "Nhập “%@”: sẽ dừng, phần đã commit vẫn giữ nguyên";
 "%@ with “%@”: BerryDB cannot stop it, so it may go on by itself" = "%@ với “%@”: BerryDB không dừng được, nên có thể vẫn tự chạy tiếp";
@@ -1844,7 +1845,7 @@
 "Acknowledgements Not Available" = "Không có danh sách giấy phép";
 "This copy of BerryDB carries no list of the third-party software in it. The list is also published with the source code." = "Bản BerryDB này không kèm danh sách phần mềm bên thứ ba có trong ứng dụng. Danh sách cũng được đăng cùng mã nguồn.";
 "Restoring… %lld statement(s) run" = "Đang khôi phục… đã chạy %lld câu lệnh";
-"Restore completed successfully: %lld statement(s) executed." = "Khôi phục hoàn tất: đã chạy %lld câu lệnh.";
+"Restore completed successfully: %lld statement(s) executed." = "Phục hồi hoàn tất: đã chạy %lld câu lệnh.";
 "The file opens a transaction itself." = "Tệp tự mở một giao dịch.";
 "The restore stopped at line %lld, after %lld statement(s)." = "Việc khôi phục dừng ở dòng %lld, sau %lld câu lệnh.";
 "The restore reached the end of the file: %lld statement(s) ran, %lld failed." = "Việc khôi phục đã chạy đến cuối tệp: %lld câu lệnh thành công, %lld lỗi.";

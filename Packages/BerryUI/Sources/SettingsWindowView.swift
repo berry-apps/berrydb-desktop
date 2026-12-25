@@ -51,16 +51,15 @@ private struct SettingsNote: View {
 }
 
 struct GeneralSettingsView: View {
-    var language = LanguagePreference()
+    @Bindable var language = LanguagePreference()
     /// The store that the reset deletes.
     var storeURL: () throws -> URL = { try BerryStore.defaultStoreURL() }
-    @State private var choice = LanguagePreference.Choice.system
     @AppStorage(AppPreference.showsButtonLabels) private var showsButtonLabels = false
 
     var body: some View {
         SettingsForm(title: L("General")) {
             Section {
-                Picker(L("Language"), selection: $choice) {
+                Picker(L("Language"), selection: $language.choice) {
                     Text(L("Same as system")).tag(LanguagePreference.Choice.system)
                     // Each in its own language, for somebody who cannot read
                     // the one shown now.
@@ -77,12 +76,10 @@ struct GeneralSettingsView: View {
             }
             Section {
                 Toggle(L("Show Button Labels"), isOn: $showsButtonLabels)
-                SettingsNote(L("Shows the name of a button beside its icon, in the toolbar and in every tab."))
+                SettingsNote(L("Shows the name of a button beside its icon, in the toolbar, in query tabs and in collections. Table and diagram tabs show the names wherever there is room."))
             }
             LocalDataSection(storeURL: storeURL)
         }
-        .onAppear { choice = language.choice }
-        .onChange(of: choice) { language.choice = choice }
     }
 
     /// As the language itself has it.
@@ -153,7 +150,7 @@ struct QuerySettingsView: View {
     var body: some View {
         SettingsForm(title: L("Queries")) {
             Section {
-                Picker(L("Row limit of new SQL tabs"), selection: $rowLimit) {
+                Picker(L("Row limit for new SQL tabs"), selection: $rowLimit) {
                     ForEach(DefaultRowLimit.choices, id: \.self) { Text($0.formatted()).tag($0) }
                     Text(L("No limit")).tag(0)
                 }
@@ -164,7 +161,7 @@ struct QuerySettingsView: View {
                     )
                     .font(.callout)
                 }
-                SettingsNote(L("An open tab keeps its own limit, which is in the bar above its text."))
+                SettingsNote(L("Open tabs keep their own limit. Change it above the editor."))
             }
             Section {
                 Toggle(L("Warn Before Deleting Data"), isOn: $warnsBeforeDeletingData)
