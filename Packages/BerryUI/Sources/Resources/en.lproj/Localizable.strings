@@ -2197,7 +2197,15 @@
 "The assistant is still answering." = "The assistant is still answering.";
 "Question" = "Question";
 "Include the values for this question" = "Include the values for this question";
-"Without them, every value is replaced by a word such as VALUE_1. Passwords are always left out." = "Without them, every value is replaced by a word such as VALUE_1. Passwords are always left out.";
+"Without them, every value is replaced by a word such as VALUE_1." = "Without them, every value is replaced by a word such as VALUE_1.";
+"This is about a user, a password or a key, so its values are never sent." = "This is about a user, a password or a key, so its values are never sent.";
+"Explain this error" = "Explain this error";
+"Suggest a fix for this error" = "Suggest a fix for this error";
+"It was sent with its values." = "It was sent with its values.";
+"Text for the assistant" = "Text for the assistant";
+"Expanded" = "Expanded";
+"Collapsed" = "Collapsed";
+"A word such as VALUE_1 stands for a value that was not sent." = "A word such as VALUE_1 stands for a value that was not sent.";
 "Corrected statement" = "Corrected statement";
 "It has not been run." = "It has not been run.";
 "Use in Editor" = "Use in Editor";

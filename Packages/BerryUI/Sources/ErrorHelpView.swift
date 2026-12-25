@@ -12,14 +12,14 @@ extension WorkspaceViewModel {
         confirmingConnect(.reconnecting) { [self] in await connect(profile: profile, alreadyBegun: true) }
     }
 
-    /// Opens the assistant's panel and asks. The panel explains itself what
-    /// is missing when the assistant may not be asked.
-    func ask(_ kind: ErrorQuestion.Kind, about query: FailedQuery, question: ErrorQuestion, includingValues: Bool = false) {
-        guard let assistant else { return }
+    /// Opens the assistant's panel, which explains itself what is missing
+    /// when the assistant may not be asked: nil then.
+    func openAssistant() -> AIPanelController.Destination? {
+        guard let assistant else { return nil }
         showAssistant?()
         // The tab can be in a window of its own.
         window?.makeKeyAndOrderFront(nil)
-        Task { await assistant.ask(kind, about: query, question: question, includingValues: includingValues) }
+        return assistant.destination()
     }
 
     /// Replaces the failed statement in its tab, which one Undo takes back,
@@ -89,11 +89,12 @@ struct ErrorActionsBar: View {
     }
 
     private func ask(_ kind: ErrorQuestion.Kind, _ workspace: WorkspaceViewModel, includingValues: Bool = false) {
+        guard let destination = workspace.openAssistant() else { return }
         isAsking = true
         Task {
             let question = await readQuestion().value
             isAsking = false
-            workspace.ask(kind, about: query, question: question, includingValues: includingValues)
+            await workspace.assistant?.ask(kind, about: query, question: question, includingValues: includingValues, to: destination)
         }
     }
 
@@ -112,6 +113,14 @@ extension ErrorQuestion.Kind {
         case .fix: L("Suggest a Fix")
         }
     }
+
+    /// In the conversation, in place of the text for the assistant.
+    var message: String {
+        switch self {
+        case .explain: L("Explain this error")
+        case .fix: L("Suggest a fix for this error")
+        }
+    }
 }
 
 /// The text of a question as it would be sent, before anything is.
@@ -122,6 +131,8 @@ struct ErrorQuestionPreview: View {
     @State var kind = ErrorQuestion.Kind.explain
     /// Forgotten with the popover: it is a choice for one question.
     @State var includesValues = false
+    /// Kept, since it is made anew for each change of the choices only.
+    @State private var text = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.md) {
@@ -131,8 +142,8 @@ struct ErrorQuestionPreview: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             ScrollView {
-                if let question {
-                    Text(verbatim: question.content(kind, includingValues: includesValues).text)
+                if question != nil {
+                    Text(verbatim: text)
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -143,8 +154,11 @@ struct ErrorQuestionPreview: View {
             }
             .frame(height: 260)
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
-            Toggle(L("Include the values for this question"), isOn: $includesValues)
-            Text(L("Without them, every value is replaced by a word such as VALUE_1. Passwords are always left out."))
+            let isAboutSecrets = question?.isAboutSecrets ?? false
+            Toggle(L("Include the values for this question"), isOn: $includesValues).disabled(isAboutSecrets)
+            Text(isAboutSecrets
+                ? L("This is about a user, a password or a key, so its values are never sent.")
+                : L("Without them, every value is replaced by a word such as VALUE_1."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -158,6 +172,40 @@ struct ErrorQuestionPreview: View {
         .padding(BerryTheme.Space.md)
         .frame(width: 440)
         .task { if question == nil { question = await load() } }
+        .onChange(of: [kind == .fix, includesValues, question == nil], initial: true) {
+            text = question?.content(kind, includingValues: includesValues).text ?? ""
+        }
+    }
+}
+
+/// A question about an error in the conversation: what was asked, and on
+/// request the text the assistant got.
+struct ErrorQuestionMessage: View {
+    let kind: ErrorQuestion.Kind
+    let text: String
+    let onLayoutChange: () -> Void
+    @State var showsText = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: BerryTheme.Space.xs) {
+            Text(kind.message)
+            if text.hasSuffix(ErrorQuestion.valuesNote) { Text(L("It was sent with its values.")).font(.caption) }
+            // A disclosure group draws its arrow in the accent color, the one
+            // of the bubble.
+            Button { showsText.toggle() } label: {
+                Label(L("Text for the assistant"), systemImage: showsText ? "chevron.down" : "chevron.right")
+            }
+            .buttonStyle(.plain)
+            .font(.caption)
+            .accessibilityValue(showsText ? L("Expanded") : L("Collapsed"))
+            if showsText {
+                Text(verbatim: text)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .onChange(of: showsText) { onLayoutChange() }
     }
 }
 

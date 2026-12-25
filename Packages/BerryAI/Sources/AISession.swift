@@ -405,6 +405,9 @@ public final class AISession {
     private var pendingNetworkRetryText: String?
     /// The last answer that arrived whole.
     private var completedAnswerID: UUID?
+    /// What a conversation is called that begins with a question of
+    /// `admitAlone`, whose own first words are the same for all of them.
+    private var standaloneTitle: (answerID: UUID, text: String)?
     /// Asked when connectivity returns, before the queued retry is sent. The
     /// retry goes to BerryDB's AI service, which may no longer be where this
     /// conversation's prompts go (the on-device model chosen meanwhile, AI
@@ -939,7 +942,7 @@ public final class AISession {
     /// Nil while another turn runs or waits for an answer: a queued message
     /// is sent like any other.
     public func admitAlone(
-        _ text: String, keptAs: String, provider: (any LocalCompletionProvider)? = nil
+        _ text: String, keptAs: String, title: String, provider: (any LocalCompletionProvider)? = nil
     ) -> StandaloneQuestion? {
         guard activeInteraction == nil, pendingReportDraft == nil, !isTurnInProgress else { return nil }
         if let provider {
@@ -948,6 +951,7 @@ public final class AISession {
         }
         transcript.append(AITurn(role: .user, text: keptAs))
         let (index, id) = beginTurn(stoppedAs: provider == nil ? .cloud(keptAs) : .onDevice(keptAs))
+        standaloneTitle = (id, title)
         return StandaloneQuestion(text: text, keptAs: keptAs, assistantIndex: index, assistantTurnID: id, provider: provider)
     }
 
@@ -1774,8 +1778,9 @@ public final class AISession {
             ))
         }
         guard !messages.isEmpty else { return nil }
+        let title = standaloneTitle?.answerID == answer.id ? standaloneTitle?.text : userText
         return ConversationSaves.Turn(
-            threadID: id, messages: messages, title: userText.map { String($0.prefix(48)) }
+            threadID: id, messages: messages, title: title.map { String($0.prefix(48)) }
         ) { [weak self] records, siblings in
             self?.show(
                 records, siblings: siblings, threadID: threadID, userTurnID: userTurnID, assistantTurnID: answer.id

@@ -1523,6 +1523,8 @@ struct AIPanelView: View {
     /// pre-fill pattern `/command`/`@mention` autocomplete already use.
     private func beginEditingMessage(_ messageID: UUID) {
         guard let turn = controller.aiSession?.transcript.first(where: { $0.messageID == messageID }) else { return }
+        // Sent again it would be a message like any other, with tools.
+        guard ErrorQuestion.Kind(asking: turn.text) == nil else { return }
         controller.editingMessageID = messageID
         controller.draft = turn.text
         promptFieldFocused = true
@@ -1695,6 +1697,7 @@ struct TurnView: View {
     var body: some View {
         switch turn.role {
         case .user:
+            let errorQuestion = ErrorQuestion.Kind(asking: turn.text)
             VStack(alignment: .trailing, spacing: 4) {
                 HStack(spacing: 4) {
                     Spacer()
@@ -1702,7 +1705,7 @@ struct TurnView: View {
                        let index = siblingIDs.firstIndex(of: messageID) {
                         siblingNav(currentIndex: index, ids: siblingIDs)
                     }
-                    if canEditMessages, let messageID = turn.messageID {
+                    if canEditMessages, errorQuestion == nil, let messageID = turn.messageID {
                         Button { onEditMessage(messageID) } label: {
                             Image(systemName: "pencil")
                         }
@@ -1725,10 +1728,16 @@ struct TurnView: View {
  // turns them into real links (stays working); the
                 // openURL handler below is unchanged, just re-scoped to wrap
                 // this instead of a plain Text.
-                MarkdownMessageView(
-                    text: styledMessageMarkdown(turn.text), onOpenMermaidInTab: onOpenMermaidInTab,
-                    onLayoutChange: onLayoutChange
-                )
+                Group {
+                    if let errorQuestion {
+                        ErrorQuestionMessage(kind: errorQuestion, text: turn.text, onLayoutChange: onLayoutChange)
+                    } else {
+                        MarkdownMessageView(
+                            text: styledMessageMarkdown(turn.text), onOpenMermaidInTab: onOpenMermaidInTab,
+                            onLayoutChange: onLayoutChange
+                        )
+                    }
+                }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .foregroundStyle(.white) // Always white text on accent background for high contrast
@@ -1842,6 +1851,12 @@ struct TurnView: View {
                             .padding(.horizontal, 4)
                             .padding(.vertical, 4)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        if !isStreaming, turn.text.contains(/VALUE_[0-9]/) {
+                            Text(L("A word such as VALUE_1 stands for a value that was not sent."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4)
+                        }
                         // No pulse beside text that is already arriving.
                         //
                         // This used to render one here so a turn between tool rounds
