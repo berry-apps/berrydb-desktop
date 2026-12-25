@@ -110,8 +110,9 @@ public final class StatementRun: Sendable {
 
     /// PostgreSQL and SQLite undo a statement they end
     /// (https://www.postgresql.org/docs/current/tutorial-transactions.html,
-    /// https://www.sqlite.org/c3ref/interrupt.html), and so does SQL Server
-    /// (observed on SQL Server 2022, also inside a transaction). MySQL keeps the rows a table without transactions had changed by then
+    /// https://www.sqlite.org/c3ref/interrupt.html). So does SQL Server, but
+    /// its driver cannot tell one that was ended from one that was finished.
+    /// MySQL keeps the rows a table without transactions had changed by then
     /// (https://dev.mysql.com/doc/refman/8.4/en/kill.html). A procedure or a
     /// batch can hold several statements, of which the first ones stay.
     private static func effect(of sql: String, driver: DriverID?) -> Effect {
@@ -124,8 +125,9 @@ public final class StatementRun: Sendable {
            !SQLReadProof.mayActOutside(sql) {
             return .undone(.cancelled)
         }
-        guard let change = SingleQuery(sql, driver: driver, leads: ["INSERT", "UPDATE", "DELETE", "MERGE"]),
-              !change.mayLeadOn, Set(change.words).isDisjoint(with: ["EXEC", "EXECUTE"])
+        guard driver != .sqlserver,
+              let change = SingleQuery(sql, driver: driver, leads: ["INSERT", "UPDATE", "DELETE", "MERGE"]),
+              !change.mayLeadOn
         else { return .unknown }
         return .undone(.notCarriedOut)
     }

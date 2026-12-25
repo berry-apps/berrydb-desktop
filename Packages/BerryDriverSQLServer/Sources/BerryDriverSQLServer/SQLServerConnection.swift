@@ -430,7 +430,8 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
         do {
             if isStopped {
                 handle.end()
-                totalAffected = try Self.end(dbproc, for: stop, of: sql, readsCount: readsCount)
+                try Self.end(dbproc, for: stop)
+                totalAffected = nil
             }
             if let error = Self.lateFailure(dbproc) { throw error }
         } catch {
@@ -722,33 +723,20 @@ public actor SQLServerConnection: TransactionStateReporting, ServerSessionIdenti
 
     /// Ends the command on the server, unless the interrupt handler has done
     /// that. `dbcancel` returns once the server has answered, and does nothing
-    /// when the command was over. Throws when it was asked to stop, and only
-    /// returns when its reader has enough or when the server carried the
-    /// write out all the same, with its count where that is known. An error
-    /// the server sent before is thrown in any case, since it can have undone
-    /// the transaction.
+    /// when the command was over. Returns when its reader has enough, and
+    /// throws when it was asked to stop. An error the server sent before is
+    /// thrown in any case, since it can have undone the transaction.
     ///
-    /// The end of a write and the attention can cross on the network. The
-    /// server confirms both, and DB-Library hands on neither, so the server is
-    /// asked: a statement that was ended leaves a count of 0, also behind
-    /// others in its batch that changed rows (observed on SQL Server 2022).
-    /// A finished one that changed no row looks the same, and counts as
-    /// stopped. A query has a count too, but its rows are gone. So are those
-    /// of a write that returns rows, which is over all the same.
-    private static func end(
-        _ dbproc: OpaquePointer, for stop: SQLServerStop, of sql: String, readsCount: Bool
-    ) throws -> Int64? {
+    /// A write can be finished by then, or never have begun. The server says
+    /// which, but DB-Library does not hand that on, and `ROWCOUNT_BIG()` does
+    /// not tell: it is 0 behind some writes that were carried out, and the
+    /// count of the statement before when the server had not begun this one
+    /// (observed on SQL Server 2022).
+    private static func end(_ dbproc: OpaquePointer, for stop: SQLServerStop) throws {
         dbcancel(dbproc)
         guard !isLost(dbproc) else { throw unreadResults(dbproc) }
         if let refusal = SQLServerErrorBox.shared.takeServerError(dbproc: dbproc) { throw refusal.error }
-        guard stop.turn.isCancelled else { return nil }
-        let returnsRows = dbnumcols(dbproc) > 0
-        guard !returnsRows || readsCount || sql.contains(#/(?i)\b(?:insert|update|delete|merge|exec|execute)\b/#),
-              let count = try queryAll(dbproc, "SELECT ROWCOUNT_BIG()").first?.first,
-              case .int(let changed) = count, changed > 0
-        else { throw DriverError.cancelled }
-        // Behind a query, such as the one for the count, it is that of its rows.
-        return returnsRows ? nil : changed
+        if stop.turn.isCancelled { throw DriverError.cancelled }
     }
 
     /// Reads past the rest of the current result set and of the batch, for a

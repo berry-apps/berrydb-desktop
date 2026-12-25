@@ -100,12 +100,12 @@ struct StatementRunTests {
     /// depends on the engine and the statement.
     @MainActor
     @Test(arguments: [
-        ("UPDATE t SET a = 2", DriverID.sqlserver, ExecutedStatement.Status.notCarriedOut),
+        ("UPDATE t SET a = 2", DriverID.sqlserver, ExecutedStatement.Status.unconfirmed),
         ("DELETE FROM t", .postgres, .notCarriedOut), ("INSERT INTO t SELECT * FROM u", .sqlite, .notCarriedOut),
         ("WITH x AS (SELECT 1 AS a) INSERT INTO t SELECT a FROM x", .postgres, .notCarriedOut),
         ("UPDATE t SET a = 2", .mysql, .unconfirmed), ("DELETE FROM t", .libsql, .unconfirmed),
-        ("UPDATE t SET a = 2 DELETE FROM t", .sqlserver, .unconfirmed), ("EXEC p", .sqlserver, .unconfirmed),
-        ("INSERT INTO t EXEC p", .sqlserver, .unconfirmed), ("CALL p()", .postgres, .unconfirmed),
+        ("UPDATE t SET a = 2; DELETE FROM t", .postgres, .unconfirmed), ("EXEC p", .sqlserver, .unconfirmed),
+        ("CALL p()", .postgres, .unconfirmed),
         ("CREATE TABLE t (a INT)", .postgres, .unconfirmed),
         ("SELECT my_function()", .postgres, .cancelled), ("SELECT my_function()", .mysql, .cancelled),
         ("SELECT comment FROM t", .postgres, .cancelled), ("SELECT pg_notify('a', 'b')", .postgres, .unconfirmed),
@@ -171,6 +171,24 @@ struct StatementRunTests {
             #expect(buffer.state == .cancelled)
         }
         #expect(ended.statuses == [.cancelled, .cancelled])
+    }
+
+    /// The reader's task has not begun by then, so the stream does not hear
+    /// of it.
+    @MainActor
+    @Test(arguments: [true, false])
+    func aStatementStoppedRightAfterItsStartIsNotSent(staysToHear: Bool) async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = Self.session(on: connection, driver: .sqlserver)
+        let (buffer, run) = (ResultBuffer(), StatementRun())
+        let recorded = try await RecordedHistory.statements(of: session, atLeast: 1) {
+            buffer.consume(QueryService.execute("DELETE FROM t", on: session, autoLimit: nil, run: run), run: run)
+            if staysToHear { buffer.stop(within: hangLimit) } else { buffer.cancel() }
+            #expect(buffer.state == .cancelled)
+            try await within { await buffer.waitUntilFinished() }
+        }
+        #expect([buffer.cancellation] + recorded.map(\.status) == [.notCarriedOut, .notCarriedOut])
+        #expect(!connection.statements.contains("DELETE FROM t"))
     }
 
     /// Stopped at any moment before it is sent, it never is.

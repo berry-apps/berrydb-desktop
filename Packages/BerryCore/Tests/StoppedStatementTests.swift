@@ -117,11 +117,44 @@ struct StopTarget: Sendable, CustomStringConvertible {
             stopped.stop(within: hangLimit)
             try await within { await stopped.waitUntilFinished() }
             #expect(stopped.state == .cancelled)
-            // A table of MySQL can be one without transactions.
-            #expect(stopped.cancellation == (driver == .mysql ? .unconfirmed : .notCarriedOut))
+            // A table of MySQL can be one without transactions, and the
+            // driver of SQL Server hears only that the statement is over.
+            #expect(stopped.cancellation == ([.mysql, .sqlserver].contains(driver) ? .unconfirmed : .notCarriedOut))
             try await within { await behind.waitUntilFinished() }
             #expect(behind.state == .complete)
             #expect(behind.rows == [[.int(0)]])
+        }
+    }
+
+    // MARK: SQL Server
+
+    /// The server compiles a statement first, and waits for that while
+    /// another session changes the table. The one before changed a row, and
+    /// is of another form, whose plan the server cannot take for this one.
+    @MainActor
+    func checkAStopBeforeTheStatementBeginsClaimsNothing() async throws {
+        try await withTable { other, _ in
+            try await withTable { session, table in
+                let id = try #require((session.connection as? any ServerSessionIdentifying)?.serverSessionID)
+                let blocked = "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = \(id.text) AND blocking_session_id <> 0"
+                let ends: [(String, ExecutedStatement.Status)] = [
+                    ("UPDATE \(table) SET v = 1", .unconfirmed), ("SELECT v FROM \(table)", .cancelled),
+                ]
+                for (sql, status) in ends {
+                    _ = try await within { try await rows("UPDATE \(table) SET v = v", on: session.connection) }
+                    _ = try await within {
+                        try await rows("BEGIN TRANSACTION; ALTER TABLE \(table) ADD w INT", on: other.connection)
+                    }
+                    let stopped = try await start(sql, on: session)
+                    try await until { (try? await rows(blocked, on: other.connection)) == [[.int(1)]] }
+                    stopped.stop(within: hangLimit)
+                    try await within { await stopped.waitUntilFinished() }
+                    #expect(stopped.state == .cancelled, "\(sql)")
+                    #expect(stopped.cancellation == status, "\(sql)")
+                    _ = try await within { try await rows("ROLLBACK", on: other.connection) }
+                    #expect(try await values(of: table, on: session) == [[.int(0)]])
+                }
+            }
         }
     }
 }
@@ -176,5 +209,10 @@ struct StoppedStatementServerTests {
     @Test(arguments: StopTarget.servers)
     func aStopEndsTheRunningStatementAndSaysSo(target: StopTarget) async throws {
         try await target.checkAStopEndsTheRunningStatementAndSaysSo()
+    }
+
+    @Test(arguments: StopTarget.servers.filter { $0.driver == .sqlserver })
+    func aStopBeforeTheStatementBeginsClaimsNothing(target: StopTarget) async throws {
+        try await target.checkAStopBeforeTheStatementBeginsClaimsNothing()
     }
 }
