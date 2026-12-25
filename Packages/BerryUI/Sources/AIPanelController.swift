@@ -1790,7 +1790,7 @@ public final class AIPanelController {
         let provider: (any LocalCompletionProvider)?
         switch destination.route {
         case .closed: return
-        case .noCloudAccess: return aiSession.admitBlocked(kept, reason: LicenseWording.noCloudAccessInPanel())
+        case .noCloudAccess: return aiSession.admitBlocked(masked.text, reason: LicenseWording.noCloudAccessInPanel())
         case .onDevice: provider = makeOnDeviceProvider()
         case .backend: provider = nil
         }

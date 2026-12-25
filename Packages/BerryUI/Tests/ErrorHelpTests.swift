@@ -2,7 +2,10 @@ import AppKit
 import BerryAI
 import BerryCredentials
 import BerryDataSourceKit
+import BerryDriverElasticsearch
 import BerryDriverKit
+import BerryDriverMongo
+import BerryDriverQdrant
 import BerryDriverSQLite
 import BerryDriverTestKit
 import BerryLicense
@@ -16,8 +19,8 @@ import Testing
 private extension AIPanelController {
     /// As after a click with nothing to wait for.
     func ask(_ kind: ErrorQuestion.Kind, about query: FailedQuery, question: ErrorQuestion, includingValues: Bool) async {
-        guard let destination = destination() else { return }
-        await ask(kind, about: query, question: question, includingValues: includingValues, to: destination)
+        guard let place = destination() else { return }
+        await ask(kind, about: query, question: question, includingValues: includingValues, to: place)
     }
 }
 
@@ -163,7 +166,7 @@ struct ErrorHelpTests {
         ("db.changeUserPassword(\"ann\", \"hunter2\")", .script, "no user hunter2"),
         ("{\"index\": \"users\", \"query\": {\"term\": {\"password\": \"$hunter2\"}}}", .script, "[term] hunter2"),
         ("db.users.insertOne({ user: \"ann\", pwd: hunter2 })", .script, "hunter2"),
-    ])
+    ] as [(String, ValueMask.Language, String)])
     func theValuesOfAnAccountAreNeverSent(statement: String, language: ValueMask.Language, message: String) {
         let question = ErrorQuestion(statement: statement, language: language, engine: "", failure: QueryFailure(message: message))
         #expect(question.isAboutSecrets)
@@ -460,6 +463,85 @@ struct ErrorHelpTests {
         #expect(tab.editedText == "{ }")
         view.undoManager?.undo()
         #expect(tab.editedText == before)
+    }
+
+    /// What real servers write about a value they refuse. The place is made
+    /// for each case, since the driver cannot create a collection or an index
+    /// everywhere.
+    @Test(arguments: Shell.allCases)
+    func noValueInTheErrorOfAServerIsSent(kind: Shell) async throws {
+        let name = "berry_help_\(UUID().uuidString.prefix(8).lowercased())"
+        let none: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome = { _ in DataSourceBatchOutcome(succeeded: 0, outcome: .cancelled) }
+        func open(_ driver: any DataSourceDriver, _ config: ConnectionConfig, _ kind: DataSourceKind) async throws -> DataSourceSession {
+            DataSourceSession(
+                profileID: nil, isProduction: false, connection: try await driver.connect(config), kind: kind,
+                capabilities: DataSourceCapabilities(write: true), driverDisplayName: "", displayName: "test"
+            )
+        }
+        func request(_ method: String, _ address: String, _ body: String = "") async throws {
+            var request = URLRequest(url: try #require(URL(string: address)))
+            request.httpMethod = method
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body.isEmpty ? nil : Data(body.utf8)
+            let (_, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            #expect((200..<300).contains(status))
+        }
+        func check(_ statement: String, _ failure: QueryFailure?) throws {
+            let failure = try #require(failure, "\(statement)")
+            let question = ErrorQuestion(statement: statement, language: .script, engine: "", failure: failure, names: [name])
+            let text = question.content(.explain).text
+            #expect(!text.lowercased().contains("zqann") && !text.lowercased().contains("zqlee"), "\(failure.message)\n\(text)")
+        }
+        switch kind {
+        case .mongo:
+            guard let server = TestServer.mongoFamily.first else { return }
+            let session = try await open(MongoDriver(), ConnectionConfig(
+                driver: .mongodb, name: "help", host: server.host, port: server.port, username: server.username,
+                password: server.password, database: server.database, tlsMode: .disable
+            ), .document)
+            for filter in ["{ name: { $size: \"Zqann\" } }", "{ name: { $regex: \"Zqann(\" } }", "{ name: { $in: \"Zqann Zqlee\" } }"] {
+                let state = MongoShellTabState(title: "M", text: "db.\(name).find(\(filter))")
+                state.run(session: session, applyWrites: none)
+                try await wait { !state.isRunning }
+                try check(state.text, state.results.last?.buffer.failure)
+            }
+            await session.connection.close()
+        case .qdrant:
+            guard let server = QdrantTestServer.qdrantFamily.first else { return }
+            let address = "http://\(server.host):\(server.port)/collections/\(name)"
+            try await request("PUT", address, #"{"vectors": {"size": 4, "distance": "Cosine"}}"#)
+            let session = try await open(QdrantDriver(), ConnectionConfig(
+                driver: .qdrant, name: "help", host: server.host, port: server.port, tlsMode: .disable
+            ), .vector)
+            for filter in [#"{"must": [{"has_id": ["Zqann Zqlee"]}]}"#, #"{"must": [{"key": "name", "range": {"gt": "Zqann"}}]}"#] {
+                let state = QdrantQueryTabState(title: "Q", rawJSON: #"{"collection": "\#(name)", "filter": \#(filter)}"#)
+                state.mode = .json
+                state.run(session: session, applyWrites: none)
+                try await wait { !state.isRunning }
+                try check(state.ranText, state.failure)
+            }
+            await session.connection.close()
+            try await request("DELETE", address)
+        case .elasticsearch:
+            guard let server = ElasticsearchTestServer.elasticsearchFamily.first else { return }
+            let address = "http://\(server.host):\(server.port)/\(name)"
+            try await request("PUT", address, #"{"mappings": {"properties": {"age": {"type": "integer"}, "born": {"type": "date"}}}}"#)
+            // The server does not read the values of a range when there is
+            // nothing to find.
+            try await request("PUT", address + "/_doc/1?refresh=true", #"{"age": 5, "born": "2024-01-02"}"#)
+            let session = try await open(ElasticsearchDriver(), ConnectionConfig(
+                driver: .elasticsearch, name: "help", host: server.host, port: server.port, tlsMode: .disable
+            ), .search)
+            for query in [#"{"term": {"age": "Zqann Zqlee"}}"#, #"{"range": {"born": {"gt": "Zqann"}}}"#, #"{"trem": {"age": "Zqann"}}"#] {
+                let state = ElasticsearchQueryTabState(title: "E", rawJSON: #"{"index": "\#(name)", "query": \#(query)}"#)
+                state.run(session: session, applyWrites: none)
+                try await wait { !state.isRunning }
+                try check(state.ranText, state.failure)
+            }
+            await session.connection.close()
+            try await request("DELETE", address)
+        }
     }
 
     @Test(arguments: Shell.allCases)

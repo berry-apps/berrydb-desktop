@@ -153,7 +153,7 @@ struct ValueMaskTests {
         ("CREATE USER ann", true), ("alter /* x */ role ann with superuser", true), ("CREATE USER ann IDENTIFIED BY 'x'", true),
         ("SET PASSWORD = 'x'", true), ("CREATE SECRET s (TYPE s3)", true), ("CREATE LOGIN ann", true), ("DROP SERVER s", true),
         ("SELECT * FROM t WHERE api_key = 'x'", true), ("SELECT pgp_sym_decrypt(a, 'x') FROM t", true), ("PRAGMA key = 'x'", true),
-        ("SELECT dblink('postgresql://ann:x@db/shop')", true), ("OPEN MASTER KEY", true),
+        ("SELECT dblink('postgresql://ann:x@db/shop')", true), ("OPEN MASTER KEY", true), ("ATTACH DATABASE 'a.db' AS a KEY 'x'", true),
         ("db.auth('ann', 'x')", true), ("db.changeUserPassword('ann', 'x')", true), ("db.createUser({ user: 'ann' })", true),
         ("db.grantRolesToUser('ann', [])", true), ("{\"filter\": {\"accessToken\": \"x\"}}", true),
         ("SELECT name FROM users WHERE id = 5", false), ("SELECT author, key FROM books", false), ("db.users.find({ role: 5 })", false),
