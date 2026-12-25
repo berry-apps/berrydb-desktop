@@ -206,8 +206,12 @@ struct WindowFitTests {
             let (_, window) = try WorkspacePanes.openSmallestWindow(vm, showsAIPanel: showsAssistant)
             defer { close(window) }
             try await settle(window)
-            func splitView(in view: NSView) -> NSSplitView? {
-                view as? NSSplitView ?? view.subviews.lazy.compactMap { splitView(in: $0) }.first
+            @MainActor func splitView(in view: NSView) -> NSSplitView? {
+                if let split = view as? NSSplitView { return split }
+                for subview in view.subviews {
+                    if let split = splitView(in: subview) { return split }
+                }
+                return nil
             }
             let columns = try #require(window.contentView.flatMap { splitView(in: $0) })
             let width = columns.arrangedSubviews[0].frame.width
