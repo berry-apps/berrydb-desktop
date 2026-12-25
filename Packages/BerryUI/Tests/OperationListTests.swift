@@ -113,7 +113,7 @@ struct OperationListTests {
 
     /// A write a router passed on goes on at the shards.
     @Test func theQuestionWarnsOfTheShards() {
-        let warning = L("This is a write on a sharded cluster. It stops at the router the app is connected to; the shards may go on with it.")
+        let warning = L("This may be a write on a sharded cluster. It stops at the router the app is connected to; the shards may go on with it.")
         #expect(AlertWritePrompter.lines(about: Self.operation(1, goesOn: true), .cancelStatement).contains(warning))
         #expect(!AlertWritePrompter.lines(about: Self.operation(1), .cancelStatement).contains(warning))
         #expect(AlertWritePrompter.lines(about: Self.operation(1), .cancelStatement).first?.contains("shop.orders") == true)
