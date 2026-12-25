@@ -96,14 +96,14 @@ public enum SQLScriptRunner {
         onProgress: (Report) -> Void = { _ in }
     ) async throws -> Report {
         try BackupFileHeader.check(url, for: session.config.driver)
-        if options.refusesOpenTransaction, await hasOpenTransaction(session) { throw OpenTransactionRefusal.openedElsewhere }
+        if options.refusesOpenTransaction, await session.hasOpenTransaction() { throw OpenTransactionRefusal.openedElsewhere }
         let byteCount = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
         guard let authorization = await QueryService.authorizeScript(
             named: url.lastPathComponent, byteCount: byteCount, file: url, on: session, presenter: presenter
         ) else { throw DriverError.cancelled }
         defer { authorization.finish() }
         // The question can have been open for long.
-        if options.refusesOpenTransaction, await hasOpenTransaction(session) { throw OpenTransactionRefusal.openedElsewhere }
+        if options.refusesOpenTransaction, await session.hasOpenTransaction() { throw OpenTransactionRefusal.openedElsewhere }
 
         let isWrapped = options.wrapInTransaction && session.supportsTransactions
         let scope = TransactionScope.Options(
@@ -189,14 +189,18 @@ public enum SQLScriptRunner {
         }
         return statements.contains { session.controlsTransaction($0.sql) }
     }
+}
 
-    private static func hasOpenTransaction(_ session: Session) async -> Bool {
-        var state = await session.serverTransactionState()
-        if state == .unknown { state = await session.probedTransactionState() }
+extension Session {
+    /// Whether a transaction is open on the connection, as far as that can be
+    /// told. Waits for the statement that runs on it.
+    public func hasOpenTransaction() async -> Bool {
+        var state = await serverTransactionState()
+        if state == .unknown { state = await probedTransactionState() }
         return switch state {
         case .open: true
         case .none: false
-        case .unknown: SessionStateTracker.shared.openTransactionOrigin(for: session.id) != nil
+        case .unknown: SessionStateTracker.shared.openTransactionOrigin(for: id) != nil
         }
     }
 }

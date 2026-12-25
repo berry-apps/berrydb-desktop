@@ -95,6 +95,13 @@ public struct RestoreDumpSheet: View {
                                     .font(.callout)
                             }
                         }
+                        if let moment = fileURL.flatMap(BackupFileHeader.of).map(Self.moment) {
+                            HStack {
+                                Text(L("Moment:"))
+                                Spacer()
+                                Text(moment).font(.callout)
+                            }
+                        }
                     }
                 }
 
@@ -213,6 +220,15 @@ public struct RestoreDumpSheet: View {
         case .berryBundle: return "BerryDB Multi-Table Bundle"
         case .genericSQL: return "Generic SQL Script"
         case .unknown: return "Unknown format"
+        }
+    }
+
+    /// Whether the tables of a backup of this app are from one moment.
+    static func moment(of header: BackupFileHeader) -> String {
+        guard case .format2(let header) = header else { return L("Not recorded") }
+        return switch header.consistency {
+        case .snapshot: L("All tables from the same moment")
+        case .none: L("Tables were read one after another")
         }
     }
 

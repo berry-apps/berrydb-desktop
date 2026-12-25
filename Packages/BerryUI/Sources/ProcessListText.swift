@@ -303,6 +303,7 @@ enum ProcessListText {
         case .diagram: L("BerryDB (diagram)")
         case .aiReadOnly: L("BerryDB (AI, read-only)")
         case .privilegeCheck: L("BerryDB (privilege check)")
+        case .backup: L("BerryDB (backup)")
         case .mcpRelay: L("BerryDB (MCP)")
         case .mcpHelper: L("BerryDB MCP helper, by application name")
         }

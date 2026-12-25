@@ -23,19 +23,79 @@ public enum BackupService {
         public let leftOut: [SchemaDump.LeftOut]
     }
 
+    /// The connection a backup reads on.
+    public enum Way: Sendable {
+        /// One of its own, with all tables from the same moment where the
+        /// server gives that. When it no longer gives what `promised` says,
+        /// nothing is written.
+        case ownConnection(promised: BackupReading?)
+        /// The one of the user, for a server that refuses a second one. No
+        /// transaction may be open there: its changes would get into the file
+        /// and could still be undone.
+        case openConnection
+    }
+
+    /// How a backup of the database of `session` would read it. Opens a
+    /// connection as the backup does and closes it again.
+    public static func reading(of session: Session) async throws -> BackupReading {
+        let own = try await BackupConnection.open(for: session)
+        await BackupConnection.end(own.session).value
+        return own.reading
+    }
+
+    /// Writes a backup as `backupSQL` does, on the connection `way` names.
+    @discardableResult
+    public static func backUp(
+        _ session: Session,
+        objects: [SchemaObject]? = nil,
+        options: SQLBackupOptions = .init(),
+        way: Way = .ownConnection(promised: nil),
+        to url: URL,
+        progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
+    ) async throws -> BackupResult {
+        guard case .ownConnection(let promised) = way else {
+            guard await !session.hasOpenTransaction() else { throw OpenTransactionRefusal.openedElsewhere }
+            return try await backupSQL(
+                session: session, objects: objects, options: options, to: url, refusesOpenTransaction: true, progress: progress
+            )
+        }
+        let own = try await BackupConnection.open(for: session)
+        do {
+            if let promised, promised.oneByOne == nil, own.reading.oneByOne != nil { throw BackupConnectionError.changed(own.reading) }
+            let result = try await backupSQL(
+                session: own.session, objects: objects, options: options, to: url, reading: own.reading, progress: progress
+            )
+            await BackupConnection.end(own.session).value
+            return result
+        } catch {
+            // Not waited for: a server that no longer answers would hold back
+            // the reason.
+            BackupConnection.end(own.session)
+            throw error
+        }
+    }
+
     /// Dump `objects`, or the whole database when nil, to a `.sql` file. An
     /// introspector that describes its database for a backup says what comes
     /// before and after the rows; for another, each object's DDL is followed
     /// by its rows. The whole database is the one `session` is bound to, or
-    /// an error when the connection has moved to another.
+    /// an error when the connection has moved to another. `reading` is what
+    /// the file says about the moment its tables are from.
     @discardableResult
     public static func backupSQL(
         session: Session,
         objects: [SchemaObject]? = nil,
         options: SQLBackupOptions = .init(),
         to url: URL,
+        reading: BackupReading = BackupReading(oneByOne: .openConnection),
+        refusesOpenTransaction: Bool = false,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil
     ) async throws -> BackupResult {
+        // The user goes on working on the connection meanwhile.
+        @Sendable func checkTransaction() throws {
+            guard refusesOpenTransaction, SessionStateTracker.shared.openTransactionOrigin(for: session.id) != nil else { return }
+            throw OpenTransactionRefusal.openedElsewhere
+        }
         let catalog = SchemaCatalog(session: session)
         let all: [SchemaObject]
         if let objects { all = objects } else { all = try await catalog.objects() }
@@ -49,19 +109,23 @@ public enum BackupService {
             FileManager.default.createFile(atPath: partial.path, contents: nil)
             let handle = try FileHandle(forWritingTo: partial)
             defer { try? handle.close() }
-            let header = BackupFileHeader.Format2(engine: session.config.driver, server: version, consistency: .none)
+            let header = BackupFileHeader.Format2(engine: session.config.driver, server: version, consistency: reading.consistency)
             try write(handle, header.line + "-- Connection: \(commentText(session.displayName))\n")
+            for table in reading.withoutTransactions {
+                try write(handle, "-- Not from the same moment: table \(commentText(table)) (its storage engine has no transactions)\n")
+            }
 
             progress?(0, all.count, "")
             guard let dump = try await catalog.schemaDump(of: all, wholeDatabase: objects == nil, forBackup: true, in: database) else {
                 let leftOut = try await writeEach(
-                    all, of: session, catalog: catalog, options: options, to: handle, progress: progress
+                    all, of: session, catalog: catalog, options: options, to: handle, progress: progress, afterTable: checkTransaction
                 )
                 try write(handle, BackupFileHeader.endLine + "\n")
                 return BackupResult(objectCount: all.count, leftOut: leftOut)
             }
             let leftOut = try await write(
-                dump, of: session.requiring(database: database), options: options, to: handle, progress: progress
+                dump, of: session.requiring(database: database), options: options, to: handle, progress: progress,
+                afterTable: checkTransaction
             ) { try await catalog.positions(of: dump, emptyTables: $0, in: database) }
             try write(handle, BackupFileHeader.endLine + "\n")
             return BackupResult(objectCount: all.count, leftOut: leftOut)
@@ -73,6 +137,7 @@ public enum BackupService {
     static func write(
         _ dump: SchemaDump, of session: Session, options: SQLBackupOptions, to handle: FileHandle,
         progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)? = nil,
+        afterTable: () throws -> Void = {},
         positions: (_ emptyTables: Set<TableRef>) async throws -> [SchemaDump.Entry]
     ) async throws -> [SchemaDump.LeftOut] {
         var leftOut = missing(from: dump, options: options)
@@ -97,6 +162,7 @@ public enum BackupService {
                         table: rows.table, dialect: session.dialect, batchSize: options.batchSize, rules: rows.rules
                     )
                 )
+                try afterTable()
                 if count == 0 { empty.insert(rows.table) } else { try write(handle, texts.afterRows) }
             }
             // Read after the rows: a row added meanwhile may be missing, but
@@ -154,7 +220,7 @@ public enum BackupService {
 
     private static func writeEach(
         _ objects: [SchemaObject], of session: Session, catalog: SchemaCatalog, options: SQLBackupOptions, to handle: FileHandle,
-        progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)?
+        progress: (@Sendable (_ done: Int, _ total: Int, _ label: String) -> Void)?, afterTable: () throws -> Void
     ) async throws -> [SchemaDump.LeftOut] {
         let texts = BackupStatementText(driver: session.config.driver, opening: [])
         var leftOut: [SchemaDump.LeftOut] = []
@@ -177,6 +243,7 @@ public enum BackupService {
                     stream: QueryService.execute(sql, on: session, autoLimit: nil, recordHistory: false), to: handle,
                     format: .sqlInsert(table: object.ref, dialect: session.dialect, batchSize: options.batchSize)
                 )
+                try afterTable()
                 try write(handle, texts.afterRows + "\n")
             }
         }

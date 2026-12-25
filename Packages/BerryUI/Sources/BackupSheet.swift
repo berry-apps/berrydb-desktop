@@ -23,8 +23,9 @@ struct BackupSheet: View {
     @State private var progress = BackupProgress()
     /// What the finished backup does not hold; empty until there is one.
     @State private var leftOut: [SchemaDump.LeftOut] = []
+    @State private var reading: BackupReadingModel
 
-    init(session: Session, objects: [SchemaObject], directory: URL, running: RunningWorkList, onCreated: @escaping () -> Void, onCancel: @escaping () -> Void) {
+    init(session: Session, objects: [SchemaObject], directory: URL, running: RunningWorkList, reading: BackupReadingModel = BackupReadingModel(), onCreated: @escaping () -> Void, onCancel: @escaping () -> Void) {
         self.session = session
         self.objects = objects
         self.directory = directory
@@ -33,6 +34,7 @@ struct BackupSheet: View {
         self.onCancel = onCancel
         _name = State(initialValue: BackupsFolder.freeName(session.displayName, isBundle: false, in: directory))
         _selected = State(initialValue: Set(objects.map(\.id)))
+        _reading = State(initialValue: reading)
     }
 
     var body: some View {
@@ -98,6 +100,10 @@ struct BackupSheet: View {
             }
             .padding(.horizontal, 12).padding(.top, 8)
 
+            BackupReadingView(model: reading)
+                .disabled(isRunning)
+                .padding(.horizontal, 12).padding(.top, 8)
+
             HStack {
                 Text(L("Objects")).font(.caption).foregroundStyle(.secondary)
                 Spacer()
@@ -134,14 +140,15 @@ struct BackupSheet: View {
                 .keyboardShortcut(.cancelAction)
                 Button(L("Create"), action: create)
                     .buttonStyle(.borderedProminent)
-                    .disabled(isRunning || name.trimmingCharacters(in: .whitespaces).isEmpty
+                    .disabled(isRunning || reading.way == nil || name.trimmingCharacters(in: .whitespaces).isEmpty
                         || selected.isEmpty || (!includeStructure && !includeData))
             }
             .padding(12)
         }
         .connectionWaitBanner(session)
         .quittingAsks(while: isRunning)
-        .frame(width: 500, height: 480)
+        .frame(width: 500, height: 540)
+        .task { if reading.state == .checking { await reading.check(session) } }
     }
 
     @ViewBuilder
@@ -178,6 +185,7 @@ struct BackupSheet: View {
         // not show, such as types and other schemas.
         let chosen = objects.allSatisfy { selected.contains($0.id) } ? nil : objects.filter { selected.contains($0.id) }
         let url = BackupsFolder.url(for: name, isBundle: false, in: directory)
+        let way = reading.way ?? .ownConnection(promised: nil)
         isRunning = true
         status = nil
         progress.reset()
@@ -185,10 +193,11 @@ struct BackupSheet: View {
         work = running.start(.runningBackup(of: url.lastPathComponent)) { _ in
             guard await ReplaceBackupAlert.mayWrite(to: url) else { return isRunning = false }
             do {
-                let result = try await BackupService.backupSQL(
-                    session: session,
+                let result = try await BackupService.backUp(
+                    session,
                     objects: chosen,
                     options: .init(includeStructure: includeStructure, includeData: includeData),
+                    way: way,
                     to: url,
                     progress: { done, total, label in
                         Task { @MainActor in progress.update(done: done, total: total, label: label) }
@@ -198,7 +207,7 @@ struct BackupSheet: View {
             } catch is PartialFile.AlreadyBeingWritten {
                 status = L("Another backup is being written under this name. Choose another name.")
             } catch {
-                status = error.localizedDescription
+                if !reading.take(error) { status = writeFailureMessage(error) }
             }
             isRunning = false
         }

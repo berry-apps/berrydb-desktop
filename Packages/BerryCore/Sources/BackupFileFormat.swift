@@ -4,7 +4,7 @@ import Foundation
 /// The first line of a `.sql` backup of this app, which says how the file is
 /// to be read.
 ///
-///     -- BerryDB backup; format=2; engine=mysql; server=8.4.13; consistency=none
+///     -- BerryDB backup; format=2; engine=mysql; server=8.4.13; consistency=snapshot
 ///
 /// Format 2 marks where each statement ends the way the engine's own client
 /// reads it: `DELIMITER` for MySQL and MariaDB, `GO` for SQL Server, and
@@ -36,6 +36,8 @@ public enum BackupFileHeader: Equatable, Sendable {
         /// Each table was read on its own, so a change made meanwhile can be
         /// in one table and missing in another.
         case none
+        /// All tables are from the moment the backup started.
+        case snapshot
     }
 
     /// The last line of a complete file. One that a full disk or a stopped
@@ -78,6 +80,13 @@ public enum BackupFileHeader: Equatable, Sendable {
         return BackupFileHeader(firstLine: text)
     }
 
+    /// Nil for a file that is not a backup of this app, or cannot be read.
+    public static func of(_ url: URL) -> BackupFileHeader? {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        return try? read(from: file)
+    }
+
     /// Throws when the file at `url` says that it cannot be restored on
     /// `driver`. Reads only its start and its end. A file of another origin
     /// says nothing about itself and passes.
@@ -102,9 +111,7 @@ public enum BackupFileHeader: Equatable, Sendable {
     /// app does not: a backup in format 1 marks no end of a body, and the
     /// mysql client ends a statement at the first `;` in it.
     public static func isUnsafeForClient(_ url: URL, of driver: DriverID) -> Bool {
-        guard driver == .mysql, let file = try? FileHandle(forReadingFrom: url) else { return false }
-        defer { try? file.close() }
-        return (try? read(from: file)) == .format1
+        driver == .mysql && of(url) == .format1
     }
 
     /// Engines that read each other's files.
