@@ -10,11 +10,14 @@ struct AlterationReview: Equatable {
     var droppedColumns: [String] = []
     /// Columns whose values are converted, by the name they get.
     var convertedColumns: [String] = []
+    /// The table gets another name while its open grid holds edits, which are
+    /// written for the old one.
+    var unsavedGrid: String?
 
     /// Whether Apply may run once the columns in `acknowledged` and in
     /// `conversions` are ticked.
     func allowsApply(acknowledging acknowledged: Set<String>, conversions: Set<String> = []) -> Bool {
-        blocked.isEmpty && acknowledged.isSuperset(of: droppedColumns) && conversions.isSuperset(of: convertedColumns)
+        blocked.isEmpty && unsavedGrid == nil && acknowledged.isSuperset(of: droppedColumns) && conversions.isSuperset(of: convertedColumns)
     }
 }
 
@@ -50,7 +53,9 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
     case .unsupportedEngine:
         return text("This database has no statements for changing a table.")
     case .tableMoved:
-        return text("Renaming a table or moving it to another schema isn't supported here.")
+        return text("Moving a table to another schema isn't supported here.")
+    case .tableRenamed:
+        return text("Renaming a table isn't offered on libSQL: it isn't certain that the foreign keys and views of other tables would follow.")
     case .incomplete:
         return switch edit.subject {
         case .table, .column: text("A column has no name. Fill it in or remove the row.")
@@ -100,6 +105,13 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
     }
 }
 
+func unsavedGridMessage(_ table: String, bundle: Bundle = berryModuleBundle) -> String {
+    String(
+        localized: "The open tab of table \"\(table)\" has unsaved changes. Save or discard them before the table gets another name.",
+        bundle: bundle
+    )
+}
+
 /// The warnings that do not hold back a schema change, each once however many
 /// statements it applies to.
 func alterationWarnings(for statements: [PlannedStatement], bundle: Bundle = berryModuleBundle) -> [String] {
@@ -108,6 +120,12 @@ func alterationWarnings(for statements: [PlannedStatement], bundle: Bundle = ber
     if risks.contains(where: { if case .valuesConverted = $0 { true } else { false } }) {
         warnings.append(String(
             localized: "The server converts the values of a changed column and may lock the table while it does. A value that doesn't fit is refused, or on some servers cut or replaced.",
+            bundle: bundle
+        ))
+    }
+    if risks.contains(.tableRenamed) {
+        warnings.append(String(
+            localized: "Views, routines and applications may still use the old name of the table. They are not changed here.",
             bundle: bundle
         ))
     }

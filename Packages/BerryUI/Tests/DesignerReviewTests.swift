@@ -109,6 +109,56 @@ struct DesignerReviewTests {
         }
     }
 
+    /// The grid of the table goes on under the new name, unless it holds
+    /// edits: those are written for the old one.
+    @Test func theOpenGridFollowsARenamedTable() async throws {
+        try await withWorkspace { workspace, session in
+            let table = try #require(workspace.objects.first { $0.name == "t" })
+            workspace.select(table)
+            let old = WorkspaceTab.tableID(of: table)
+            #expect(workspace.tab(for: old) != nil)
+            let original = try #require(await workspace.tableDesign(of: table))
+            var edited = original
+            edited.name = "people"
+            let review = try #require(workspace.reviewAlteration(original: original, edited: edited) {})
+            #expect(review.warnings.count == 1)
+            await review.commit()?.value
+
+            #expect(review.error == nil)
+            #expect(workspace.tab(for: old) == nil)
+            guard case .table(let state)? = workspace.activeTab else { Issue.record("no grid"); return }
+            #expect(state.object.name == "people")
+            #expect(try await columns(of: "people", on: session) == [.text("id"), .text("name")])
+        }
+    }
+
+    @Test func designsThatReferToEachOtherAreAppliedTogether() async throws {
+        try await withWorkspace { workspace, session in
+            workspace.openTool(.newTable)
+            workspace.openAnotherNewTable()
+            let first = try #require(workspace.newTableDraft)
+            guard case .alterTable(let second)? = workspace.activeTab else { Issue.record("no designer"); return }
+            for (draft, name, other) in [(first, "teams", "members"), (second, "members", "teams")] {
+                #expect(workspace.designs(beside: draft).isEmpty == (name == "teams"))
+                draft.design.name = name
+                draft.design.columns.append(ColumnDesign(name: "other_id", type: "INTEGER"))
+                draft.design.foreignKeys = [ForeignKeyDesign(column: "other_id", referencedTable: other, referencedColumn: "id")]
+            }
+            #expect(workspace.designs(beside: first).map(\.design.name) == ["members"])
+            #expect(Set(workspace.plannedTables.map(\.name)) == ["teams", "members"])
+            var closed = 0
+            let review = try #require(workspace.review([first, second]) { closed += 1 })
+            #expect(Set(review.notes.values) == ["teams", "members"])
+            await review.commit()?.value
+
+            #expect(review.error == nil && closed == 1)
+            #expect(workspace.tab(for: WorkspaceTab.alterTable(second).id) == nil)
+            for name in ["teams", "members"] {
+                #expect(try await columns(of: name, on: session) == [.text("id"), .text("other_id")])
+            }
+        }
+    }
+
     /// The approval belongs to the connection the statements were shown for.
     @Test func aReviewDoesNotRunOnAnotherConnection() async throws {
         try await withWorkspace { workspace, session in

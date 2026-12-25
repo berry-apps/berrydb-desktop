@@ -99,6 +99,7 @@ public enum SchemaChange: Sendable, Hashable {
     /// The inverse of `createTable`, for undoing it in a design that has not
     /// been applied. The table designers never plan it.
     case dropTable(TableRef, TableSpec)
+    case renameTable(TableRef, to: String)
     case addColumn(TableRef, ColumnSpec)
     case dropColumn(TableRef, ColumnSpec)
     case renameColumn(TableRef, from: String, to: String)
@@ -114,7 +115,7 @@ public enum SchemaChange: Sendable, Hashable {
 
     public var table: TableRef {
         switch self {
-        case .createTable(let table, _), .dropTable(let table, _),
+        case .createTable(let table, _), .dropTable(let table, _), .renameTable(let table, _),
              .addColumn(let table, _), .dropColumn(let table, _), .renameColumn(let table, _, _),
              .alterColumn(let table, _, _),
              .createIndex(let table, _), .dropIndex(let table, _), .renameIndex(let table, _, _),
@@ -130,6 +131,7 @@ public enum SchemaChange: Sendable, Hashable {
         switch self {
         case .createTable(let table, let spec): .dropTable(table, spec)
         case .dropTable(let table, let spec): .createTable(table, spec)
+        case .renameTable(let table, let name): .renameTable(TableRef(database: table.database, name: name), to: table.name)
         case .addColumn(let table, let column): .dropColumn(table, column)
         case .dropColumn(let table, let column): .addColumn(table, column)
         case .renameColumn(let table, let from, let to): .renameColumn(table, from: to, to: from)
@@ -144,17 +146,20 @@ public enum SchemaChange: Sendable, Hashable {
 }
 
 extension SchemaChange {
-    /// A key to add, by the names its columns have after `change`; any other
-    /// change as it is.
+    /// A key to add, by the names its tables and columns have after `change`;
+    /// any other change as it is.
     func renamed(by change: SchemaChange) -> SchemaChange {
         guard case .addForeignKey(let table, var key) = self else { return self }
+        let isParent = change.table == TableRef(database: key.referencedSchema ?? table.database, name: key.referencedTable)
         let names: (from: String, to: String)
         switch change {
+        case .renameTable(_, let name):
+            if isParent { key.referencedTable = name }
+            return .addForeignKey(change.table == table ? TableRef(database: table.database, name: name) : table, key)
         case .renameColumn(_, let from, let to): names = (from, to)
         case .alterColumn(_, let from, let to): names = (from.name, to.name)
         default: return self
         }
-        let isParent = change.table == TableRef(database: key.referencedSchema ?? table.database, name: key.referencedTable)
         for place in key.pairs.indices {
             if change.table == table, key.pairs[place].column == names.from { key.pairs[place].column = names.to }
             if isParent, key.pairs[place].referencedColumn == names.from { key.pairs[place].referencedColumn = names.to }
@@ -170,6 +175,8 @@ public enum ChangeRisk: Sendable, Hashable {
     /// The values of the column are converted to another type, or to one
     /// that is not NULL.
     case valuesConverted(column: String)
+    /// Views, routines and applications can still use the old name.
+    case tableRenamed
     /// The old key is gone before the new one is there, and stays gone when
     /// the server refuses the new one.
     case foreignKeyGap

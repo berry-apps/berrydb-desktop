@@ -1,15 +1,21 @@
 import BerryDriverKit
 import Foundation
 
-/// The changes between a table and its edited design, as the statements the
-/// designer shows and runs. `DesignEditDiff` finds the changes and the
-/// driver's `SchemaChangeEmitter` writes them.
-public struct TableAlteration {
-    public let original: TableDesign
-    public let edited: TableDesign
+/// The changes between tables and their edited designs, new tables among
+/// them, as the statements the designer shows and runs. `DesignEditDiff`
+/// finds the changes and the driver's `SchemaChangeEmitter` writes them.
+public struct TableAlteration: Sendable {
+    public let original: SchemaDesign
+    public let edited: SchemaDesign
     public let driver: DriverID
 
     public init(original: TableDesign, edited: TableDesign, driver: DriverID) {
+        var edited = edited
+        edited.id = original.id
+        self.init(original: SchemaDesign(tables: [original]), edited: SchemaDesign(tables: [edited]), driver: driver)
+    }
+
+    public init(original: SchemaDesign, edited: SchemaDesign, driver: DriverID) {
         self.original = original
         self.edited = edited
         self.driver = driver
@@ -48,33 +54,61 @@ public struct TableAlteration {
     /// Runs the alteration through the single SQL path, in one transaction
     /// where the engine undoes schema changes with it. Elsewhere a failure
     /// after the first statement is a `PartialApplyError` naming what stays
-    /// applied; on MySQL a table's changes are one statement, so there is
-    /// none. Returns the number of statements executed.
+    /// applied. Returns the number of statements executed.
     ///
     /// Throws `BlockedEditsError` and sends nothing when the plan has a
-    /// blocked edit. Throws `TableChangedError` when the table is no longer
-    /// the one `original` describes: the statements were worked out from
-    /// `original`, and a column added or renamed since could be the one they
-    /// drop. The table is read after the approval, which can stay on screen
-    /// for minutes.
+    /// blocked edit. Throws `TableChangedError` for the first table that is no
+    /// longer the one `original` describes: the statements were worked out
+    /// from `original`, and a column added or renamed since could be the one
+    /// they drop. The tables are read after the approval, which can stay on
+    /// screen for minutes.
     @discardableResult
     public func apply(on session: Session, authorization: WriteAuthorization? = nil) async throws -> Int {
         let blocked = plan.blocked
         guard blocked.isEmpty else { throw BlockedEditsError(edits: blocked) }
-        let session = session.requiring(database: original.catalog)
+        let session = session.requiring(database: edited.tables.first?.catalog)
         let planned = try plannedStatements(dialect: session.dialect)
         let sqls = planned.map(\.sql)
         guard !sqls.isEmpty else { return 0 }
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
+        let legacyRename = await legacyRenameSetting(for: planned, on: session)
         do {
-            return try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval, check: { [original] in
-                let ref = original.ref
-                let current = try await TableDesign.load(ref, from: session.introspector)
-                guard current.hasSameDefinition(as: original) else { throw TableChangedError(table: ref) }
+            let count = try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval, check: { [original] in
+                for table in original.tables {
+                    let current = try await TableDesign.load(table.ref, from: session.introspector)
+                    guard current.hasSameDefinition(as: table) else { throw TableChangedError(table: table.ref) }
+                }
             })
-        } catch var partial as PartialApplyError {
+            await restore(legacyRename, on: session)
+            return count
+        } catch {
+            await restore(legacyRename, on: session)
+            guard var partial = error as? PartialApplyError else { throw error }
             partial.restoring = (try? restoring(planned, applied: partial.applied.count, dialect: session.dialect)) ?? []
             throw partial
         }
+    }
+
+    // MARK: SQLite
+
+    /// What the setting is that `SQLiteSchemaChangeEmitter.renamesEverywhere`
+    /// turns off, when it is among the statements. A rollback does not bring
+    /// it back (observed with SQLite 3.54.0).
+    private func legacyRenameSetting(for planned: [PlannedStatement], on session: Session) async -> Bool {
+        guard planned.contains(where: { $0.sql == SQLiteSchemaChangeEmitter.renamesEverywhere }) else { return false }
+        do {
+            for try await event in session.connection.execute("PRAGMA legacy_alter_table") {
+                if case .rows(let rows) = event { return rows.first?.first == .int(1) }
+            }
+        } catch {}
+        return false
+    }
+
+    private func restore(_ isOn: Bool, on session: Session) async {
+        guard isOn else { return }
+        // In a task of its own: a cancelled run has to put it back too.
+        await Task {
+            do { for try await _ in session.connection.execute("PRAGMA legacy_alter_table = ON") {} } catch {}
+        }.value
     }
 }

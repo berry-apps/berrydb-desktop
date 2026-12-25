@@ -15,6 +15,8 @@ struct PostgresSchemaChangeEmitter: StatementPerChangeEmitter {
             return createTable(spec, named: table, dialect: dialect)
         case .dropTable(let table, _):
             return dropTable(table, dialect: dialect)
+        case .renameTable(_, let name):
+            return "\(alter) RENAME TO \(dialect.quoteIdentifier(name))"
         case .addColumn(_, let column):
             return "\(alter) ADD COLUMN \(try columnDefinition(column, of: change, dialect: dialect))"
         case .dropColumn(_, let column):

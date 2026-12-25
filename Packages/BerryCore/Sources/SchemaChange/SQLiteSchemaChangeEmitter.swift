@@ -1,6 +1,19 @@
 import BerryDriverKit
 
 struct SQLiteSchemaChangeEmitter: StatementPerChangeEmitter {
+    /// With this setting on, a renamed table leaves its old name in the keys
+    /// and views of others
+    /// (https://www.sqlite.org/pragma.html#pragma_legacy_alter_table). The
+    /// library of macOS has it on for every connection (observed with SQLite
+    /// 3.54.0). `TableAlteration` puts it back.
+    static let renamesEverywhere = "PRAGMA legacy_alter_table = OFF"
+
+    func sqls(for change: SchemaChange, dialect: any SQLDialect) throws -> [String] {
+        let sql = try sql(for: change, dialect: dialect)
+        if case .renameTable = change { return [Self.renamesEverywhere, sql] }
+        return [sql]
+    }
+
     /// https://www.sqlite.org/lang_altertable.html
     func sql(for change: SchemaChange, dialect: any SQLDialect) throws -> String {
         let alter = "ALTER TABLE \(dialect.qualifiedName(of: change.table))"
@@ -9,6 +22,8 @@ struct SQLiteSchemaChangeEmitter: StatementPerChangeEmitter {
             return createTable(spec, named: table, dialect: dialect)
         case .dropTable(let table, _):
             return dropTable(table, dialect: dialect)
+        case .renameTable(_, let name):
+            return "\(alter) RENAME TO \(dialect.quoteIdentifier(name))"
         case .addColumn(_, let column):
             return "\(alter) ADD COLUMN \(try columnDefinition(column, of: change, dialect: dialect))"
         case .dropColumn(_, let column):

@@ -2745,20 +2745,7 @@ public struct WorkspaceView: View {
             )
         case .newTable:
             if let draft = viewModel.newTableDraft {
-                TableDesignerSheet(
-                    draft: draft,
-                    review: { design, onApplied in viewModel.reviewNewTable(design, onApplied: onApplied) },
-                    onClose: close,
-                    onCancel: {
-                        viewModel.confirmingUnsavedWork(in: [.tool(.newTable)], before: .closingTabs) { close() }
-                    },
-                    alterReview: { viewModel.newTableReview($0) },
-                    referenceableTables: viewModel.referenceableTables,
-                    columnsProvider: { await viewModel.columns(ofReferenced: $0) },
-                    driver: viewModel.session?.config.driver ?? .sqlite,
-                    availableSchemas: viewModel.availableSchemas
-                )
-                .openTransactionBanner(viewModel.transaction, session: viewModel.session, changesSchema: true)
+                AlterTableTabView(viewModel: viewModel, draft: draft, tool: .tool(.newTable), onClose: close)
             }
         case .importCSV:
             if let model = viewModel.csvImport {

@@ -833,7 +833,6 @@
 "Delete column \"%@\" and its data" = "Xoá cột \"%@\" cùng dữ liệu của nó";
 "Undo This Edit" = "Hoàn tác thay đổi này";
 "This database has no statements for changing a table." = "Database này không có câu lệnh nào để sửa bảng.";
-"Renaming a table or moving it to another schema isn't supported here." = "Chưa hỗ trợ đổi tên bảng hoặc chuyển bảng sang schema khác tại đây.";
 "A column has no name. Fill it in or remove the row." = "Có một cột chưa có tên. Hãy điền tên hoặc xoá dòng đó.";
 "An index needs a name and at least one column. Fill them in or remove the row." = "Index cần có tên và ít nhất một cột. Hãy điền đủ hoặc xoá dòng đó.";
 "A foreign key needs a column, a referenced table and a referenced column. Fill them in or remove the row." = "Khóa ngoại cần có cột, bảng tham chiếu và cột tham chiếu. Hãy điền đủ hoặc xoá dòng đó.";
@@ -2231,3 +2230,10 @@
 "The old foreign key is gone and the new one was not added: %@\nTo bring the old one back, run:\n%@" = "Khóa ngoại cũ đã bị xoá và khóa mới chưa được thêm: %1$@\nĐể khôi phục khóa cũ, chạy:\n%2$@";
 "Add a column pair to this key" = "Thêm một cặp cột vào khóa này";
 "Remove this column pair" = "Xoá cặp cột này";
+"Moving a table to another schema isn't supported here." = "Chưa hỗ trợ chuyển bảng sang schema khác tại đây.";
+"Renaming a table isn't offered on libSQL: it isn't certain that the foreign keys and views of other tables would follow." = "Không hỗ trợ đổi tên bảng trên libSQL: không chắc khóa ngoại và view của các bảng khác sẽ theo tên mới.";
+"Views, routines and applications may still use the old name of the table. They are not changed here." = "View, thủ tục và ứng dụng có thể vẫn dùng tên cũ của bảng. BerryDB không sửa các phần đó.";
+"The open tab of table \"%@\" has unsaved changes. Save or discard them before the table gets another name." = "Tab đang mở của bảng \"%@\" có thay đổi chưa lưu. Hãy lưu hoặc bỏ các thay đổi đó trước khi đổi tên bảng.";
+"Design another new table, to create both together" = "Thiết kế thêm một bảng mới, để tạo cả hai cùng lúc";
+"Together with: %@" = "Cùng với: %@";
+"One review for the edits of these tables too, in the order in which they can run" = "Xem lại chung cả thay đổi của các bảng này, theo thứ tự có thể chạy";

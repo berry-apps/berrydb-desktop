@@ -39,6 +39,8 @@ public struct IndexDesign: Sendable, Equatable, Identifiable {
     /// as a filter. Built again from what is shown, it would lose that.
     public var hasMore = false
 
+    var isComplete: Bool { !name.isBlank && columns.contains { !$0.isBlank } }
+
     public init(id: UUID = UUID(), name: String = "", columns: [String] = [], isUnique: Bool = false) {
         self.id = id
         self.name = name
@@ -139,7 +141,9 @@ public struct ForeignKeyDesign: Sendable, Equatable, Identifiable {
 /// becomes the changes that create it, for an existing one `DesignEditDiff`
 /// compares it with the original; the driver's `SchemaChangeEmitter` writes
 /// either, and the statements are shown before they run.
-public struct TableDesign: Sendable, Equatable {
+public struct TableDesign: Sendable, Equatable, Identifiable {
+    /// The same for a table and its edited copy, whatever name that gets.
+    public var id = UUID()
     public var name: String
     public var database: String?
     /// Same meaning as `TableRef.catalog`; for a new table, the database the
@@ -219,10 +223,27 @@ public struct TableDesign: Sendable, Equatable {
     }
 
     /// Nil when the server refuses the query. The design then opens without
-    /// what it asked for, and the edits that need it are blocked.
+    /// what it asked for, and the edits that need it are blocked. A lock or a
+    /// time limit says nothing of the table, and a deadlock can have undone
+    /// the transaction the read is part of, so those stay errors.
     private static func orNil<Value>(_ read: () async throws -> Value) async throws -> Value? {
-        do { return try await read() } catch DriverError.queryFailed { return nil }
+        do {
+            return try await read()
+        } catch let error as DriverError {
+            guard case .queryFailed(_, let code, let fields) = error else { throw error }
+            if let code, passingCodes.contains(code) { throw error }
+            if let state = fields?.code, passingStates.contains(state) { throw error }
+            return nil
+        }
     }
+
+    /// Lock timeouts and deadlocks of SQL Server (1205, 1222) and MySQL
+    /// (1205, 1213), and with the time limit those of PostgreSQL
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors,
+    /// https://dev.mysql.com/doc/mysql-errors/8.4/en/server-error-reference.html,
+    /// https://www.postgresql.org/docs/current/errcodes-appendix.html).
+    private static let passingCodes: Set<Int32> = [1205, 1213, 1222]
+    private static let passingStates: Set<String> = ["40P01", "55P03", "57014"]
 
     /// The type and the default become the server's own text: some
     /// introspection queries leave out a length or the quotes of a default.
@@ -293,31 +314,16 @@ public struct TableDesign: Sendable, Equatable {
     /// table would be created without them. No changes for a table without
     /// columns, which `validationErrors` reports.
     public func creationPlan(for driver: DriverID) -> SchemaChangePlan {
-        guard driver.schemaChangeEmitter != nil else {
-            return SchemaChangePlan(blocked: [BlockedEdit(subject: .table, name: name, reason: .unsupportedEngine)])
-        }
-        let named = columns.filter { !$0.name.isBlank }
-        guard !named.isEmpty else { return SchemaChangePlan() }
-        func isComplete(_ index: IndexDesign) -> Bool { !index.name.isBlank && !IndexSpec(index).columns.isEmpty }
+        DesignEditDiff.plan(original: SchemaDesign(tables: []), edited: SchemaDesign(tables: [self]), driver: driver)
+    }
 
-        let spec = TableSpec(
-            columns: named.map(ColumnSpec.init), foreignKeys: foreignKeys.filter(\.isComplete).map { ForeignKeySpec($0) }
-        )
-        let unnamed = columns.filter(\.name.isBlank).map {
-            BlockedEdit(subject: .column($0.id), name: "", reason: .incomplete)
-        }
-        let unfinishedIndexes = indexes.filter { !isComplete($0) }.map {
-            BlockedEdit(subject: .index($0.id), name: $0.name, reason: .incomplete)
-        }
-        let unfinishedKeys = foreignKeys.filter { !$0.isComplete }.map {
-            BlockedEdit(subject: .foreignKey($0.id), name: $0.title, reason: .incomplete)
-        }
-        var changes: [SchemaChange] = [.createTable(ref, spec)]
-        for index in indexes where isComplete(index) { changes.append(.createIndex(ref, IndexSpec(index))) }
-        return SchemaChangePlan(
-            changes: changes,
-            blocked: unnamed + unfinishedIndexes + unfinishedKeys
-        )
+    /// The rows of the form that are not filled in.
+    var unfinishedRows: [BlockedEdit] {
+        columns.filter(\.name.isBlank).map { BlockedEdit(subject: .column($0.id), name: "", reason: .incomplete) }
+            + indexes.filter { !$0.isComplete }.map { BlockedEdit(subject: .index($0.id), name: $0.name, reason: .incomplete) }
+            + foreignKeys.filter { !$0.isComplete }.map {
+                BlockedEdit(subject: .foreignKey($0.id), name: $0.title, reason: .incomplete)
+            }
     }
 
     /// CREATE TABLE followed by CREATE INDEX statements: what the review
@@ -342,12 +348,8 @@ public struct TableDesign: Sendable, Equatable {
     /// sending anything when a row of the design is not filled in.
     @discardableResult
     public func apply(on session: Session, authorization: WriteAuthorization? = nil) async throws -> Int {
-        let blocked = creationPlan(for: session.config.driver).blocked
-        guard blocked.isEmpty else { throw BlockedEditsError(edits: blocked) }
-        let session = session.requiring(database: catalog)
-        let sqls = try statements(driver: session.config.driver, dialect: session.dialect)
-        guard !sqls.isEmpty else { return 0 }
-        let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
-        return try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval)
+        try await TableAlteration(
+            original: SchemaDesign(tables: []), edited: SchemaDesign(tables: [self]), driver: session.config.driver
+        ).apply(on: session, authorization: authorization)
     }
 }

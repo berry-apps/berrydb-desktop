@@ -833,7 +833,6 @@
 "Delete column \"%@\" and its data" = "Delete column \"%@\" and its data";
 "Undo This Edit" = "Undo This Edit";
 "This database has no statements for changing a table." = "This database has no statements for changing a table.";
-"Renaming a table or moving it to another schema isn't supported here." = "Renaming a table or moving it to another schema isn't supported here.";
 "A column has no name. Fill it in or remove the row." = "A column has no name. Fill it in or remove the row.";
 "An index needs a name and at least one column. Fill them in or remove the row." = "An index needs a name and at least one column. Fill them in or remove the row.";
 "A foreign key needs a column, a referenced table and a referenced column. Fill them in or remove the row." = "A foreign key needs a column, a referenced table and a referenced column. Fill them in or remove the row.";
@@ -2231,3 +2230,10 @@
 "The old foreign key is gone and the new one was not added: %@\nTo bring the old one back, run:\n%@" = "The old foreign key is gone and the new one was not added: %@\nTo bring the old one back, run:\n%@";
 "Add a column pair to this key" = "Add a column pair to this key";
 "Remove this column pair" = "Remove this column pair";
+"Moving a table to another schema isn't supported here." = "Moving a table to another schema isn't supported here.";
+"Renaming a table isn't offered on libSQL: it isn't certain that the foreign keys and views of other tables would follow." = "Renaming a table isn't offered on libSQL: it isn't certain that the foreign keys and views of other tables would follow.";
+"Views, routines and applications may still use the old name of the table. They are not changed here." = "Views, routines and applications may still use the old name of the table. They are not changed here.";
+"The open tab of table \"%@\" has unsaved changes. Save or discard them before the table gets another name." = "The open tab of table \"%@\" has unsaved changes. Save or discard them before the table gets another name.";
+"Design another new table, to create both together" = "Design another new table, to create both together";
+"Together with: %@" = "Together with: %@";
+"One review for the edits of these tables too, in the order in which they can run" = "One review for the edits of these tables too, in the order in which they can run";

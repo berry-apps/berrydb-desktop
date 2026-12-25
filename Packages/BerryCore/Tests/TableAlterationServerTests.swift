@@ -859,3 +859,130 @@ extension SQLServerColumnChangeTests {
         }
     }
 }
+
+// MARK: - Several tables
+
+extension AlterationFixture {
+    /// `usr` with a row, an index and a key from `orders`; then in one go
+    /// `usr` becomes `users`, `orders` gets a column, and two new tables refer
+    /// to each other and to `users`. All names begin with `prefix`.
+    fileprivate func expectDesignIsApplied(prefix: String, database: String?, integer: String, isUndone: Bool) async throws {
+        func ref(_ name: String) -> TableRef { TableRef(database: database, name: prefix + name) }
+        let usr = try await design(ref("usr")), orders = try await design(ref("orders"))
+        func new(_ name: String, _ keys: [(String, String)]) -> TableDesign {
+            TableDesign(
+                name: prefix + name, database: database,
+                columns: [ColumnDesign(name: "id", type: integer, isNullable: false, isPrimaryKey: true)]
+                    + keys.map { ColumnDesign(name: $0.0, type: integer) },
+                foreignKeys: keys.map { ForeignKeyDesign(column: $0.0, referencedTable: prefix + $0.1, referencedColumn: "id") }
+            )
+        }
+        var users = usr, edited = orders
+        users.name = prefix + "users"
+        edited.columns.append(ColumnDesign(name: "team_id", type: integer))
+        edited.foreignKeys.append(ForeignKeyDesign(column: "team_id", referencedTable: prefix + "teams", referencedColumn: "id"))
+        let driver = session.config.driver
+        func alteration(_ tables: [TableDesign]) -> TableAlteration {
+            TableAlteration(original: SchemaDesign(tables: [usr, orders]), edited: SchemaDesign(tables: tables), driver: driver)
+        }
+        let teams = new("teams", [("owner_id", "members"), ("user_id", "usr")])
+        let members = new("members", [("team_id", "teams"), ("boss_id", "members")])
+
+        // The last table names a type that does not exist.
+        var broken = new("broken", [])
+        broken.columns.append(ColumnDesign(name: "x", type: "berry_no_such_type"))
+        let failure = try await #require(throws: (any Error).self) {
+            try await alteration([users, orders, broken]).apply(on: session)
+        }
+        if isUndone {
+            #expect(!(failure is PartialApplyError))
+            #expect(try await design(ref("usr")).hasSameDefinition(as: usr))
+        } else {
+            let partial = try #require(failure as? PartialApplyError)
+            #expect(partial.applied.count == 1 && partial.failedStatement.contains("broken"))
+            try await rows("ALTER TABLE `\(prefix)users` RENAME TO `\(prefix)usr`")
+        }
+
+        try await alteration([users, edited, teams, members]).apply(on: session)
+        let after = try await design(ref("orders"))
+        #expect(Set(after.foreignKeys.map(\.referencedTable)) == [prefix + "users", prefix + "teams"])
+        let renamed = try await design(ref("users"))
+        #expect(renamed.indexes.contains { $0.name == prefix + "i" })
+        let name = session.dialect.qualifiedName(of: ref("users"))
+        #expect(try await rows("SELECT name FROM \(name)") == [[.text("a")]])
+        #expect(try await design(ref("members")).foreignKeys.count == 2)
+        #expect(try await design(ref("teams")).foreignKeys.count == 2)
+
+        // `usr` is gone and `orders` differs, so nothing of the next one runs.
+        let refused = try await #require(throws: (any Error).self) {
+            try await alteration([users, edited, new("late", [])]).apply(on: session)
+        }
+        #expect(refused is TableChangedError || refused is DriverError)
+        let known = try await session.connection.introspector.objects(in: database)
+        #expect(!known.contains { $0.name == prefix + "late" })
+    }
+
+    /// The tables `expectDesignIsApplied` starts with.
+    static func designSetup(_ name: (String) -> String, prefix: String, integer: String, options: String = "") -> [String] {
+        [
+            "CREATE TABLE \(name("usr")) (id \(integer) PRIMARY KEY, name varchar(9))\(options)",
+            "CREATE INDEX \(prefix)i ON \(name("usr")) (name)", "INSERT INTO \(name("usr")) VALUES (1, 'a')",
+            "CREATE TABLE \(name("orders")) (id \(integer) PRIMARY KEY, usr_id \(integer), FOREIGN KEY (usr_id) REFERENCES \(name("usr")) (id))\(options)",
+        ]
+    }
+}
+
+extension PostgresColumnChangeTests {
+    @Test(arguments: TestServer.postgresFamily)
+    func aDesignOfSeveralTablesIsAppliedAtOnce(server: TestServer) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let schema = AlterationFixture.uniqueName("berry_design")
+        try await AlterationFixture.run(
+            config(.postgres, server),
+            setup: ["CREATE SCHEMA \(schema)"] + AlterationFixture.designSetup({ "\(schema).x_\($0)" }, prefix: "x_", integer: "int"),
+            cleanup: ["DROP SCHEMA \(schema) CASCADE"]
+        ) { fixture in
+            try await fixture.expectDesignIsApplied(prefix: "x_", database: schema, integer: "int", isUndone: true)
+        }
+    }
+}
+
+extension MySQLColumnChangeTests {
+    @Test(arguments: TestServer.mysqlFamily)
+    func aDesignOfSeveralTablesIsAppliedAtOnce(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let prefix = AlterationFixture.uniqueName("berry_design") + "_"
+        let made = ["orders", "members", "teams", "users", "usr", "broken", "late"].map { "DROP TABLE IF EXISTS \(prefix)\($0)" }
+        try await AlterationFixture.run(
+            config(.mysql, server),
+            setup: AlterationFixture.designSetup({ prefix + $0 }, prefix: prefix, integer: "int", options: " ENGINE = InnoDB"),
+            cleanup: ["SET foreign_key_checks = 0"] + made
+        ) { fixture in
+            try await fixture.expectDesignIsApplied(prefix: prefix, database: server.database, integer: "int", isUndone: false)
+        }
+    }
+}
+
+extension SQLServerColumnChangeTests {
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aDesignOfSeveralTablesIsAppliedAtOnce(server: TestServer) async throws {
+        DriverRegistry.register(SQLServerDriver.self)
+        let schema = AlterationFixture.uniqueName("berry_design")
+        let tables = ["x_orders", "x_members", "x_teams", "x_users", "x_usr", "x_broken", "x_late"].map { "[\(schema)].[\($0)]" }
+        // A circle of keys goes before its tables.
+        let keys = """
+            DECLARE @sql nvarchar(max) = N'';
+            SELECT @sql += N'ALTER TABLE [\(schema)].' + QUOTENAME(OBJECT_NAME(parent_object_id)) + N' DROP CONSTRAINT ' + QUOTENAME(name) + N';'
+            FROM sys.foreign_keys WHERE schema_id = SCHEMA_ID('\(schema)');
+            EXEC (@sql);
+            """
+        try await AlterationFixture.run(
+            config(.sqlserver, server),
+            setup: ["CREATE SCHEMA [\(schema)]"]
+                + AlterationFixture.designSetup({ "[\(schema)].x_\($0)" }, prefix: "x_", integer: "int"),
+            cleanup: [keys] + tables.map { "DROP TABLE IF EXISTS \($0)" } + ["DROP SCHEMA [\(schema)]"]
+        ) { fixture in
+            try await fixture.expectDesignIsApplied(prefix: "x_", database: schema, integer: "int", isUndone: true)
+        }
+    }
+}

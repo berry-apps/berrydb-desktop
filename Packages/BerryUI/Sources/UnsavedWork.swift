@@ -177,7 +177,7 @@ extension WorkspaceViewModel {
             let losesText = document.isDirty && !(step.keepsStoredText && comesBack(document))
             return changes + (losesText ? [.text(of: tab.title)] : []) + runningScript(document, before: step)
         case .alterTable(let draft):
-            return draft.hasEdits ? [.tableDesign(of: draft.original.name)] : []
+            return draft.hasEdits ? [draft.createsTable ? .newTable : .tableDesign(of: draft.original.name)] : []
         case .tool(.newTable):
             return newTableDraft?.hasEdits == true ? [.newTable] : []
         case .tool(.importCSV):

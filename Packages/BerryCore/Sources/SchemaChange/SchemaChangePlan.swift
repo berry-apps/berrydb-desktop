@@ -30,6 +30,7 @@ public struct SchemaChangePlan: Sendable, Equatable {
         switch change {
         case .dropColumn(_, let column): [.dataLoss(column: column.name)]
         case .alterColumn(_, _, let column) where convertedColumns.contains(column.name): [.valuesConverted(column: column.name)]
+        case .renameTable: [.tableRenamed]
         case .dropTable(_, let table): Set(table.columns.map { .dataLoss(column: $0.name) })
         case .dropIndex(_, let index) where rebuiltIndexes.contains(index.name): [.indexRebuild]
         default: []
@@ -54,6 +55,9 @@ public struct BlockedEdit: Sendable, Equatable, Identifiable {
         case unsupportedEngine
         /// The table's name or schema differs.
         case tableMoved
+        /// It is not shown that the engine keeps the keys and views that use
+        /// the table.
+        case tableRenamed
         /// A name or another required field is empty.
         case incomplete
         /// The engine changes a column only by building its table again.

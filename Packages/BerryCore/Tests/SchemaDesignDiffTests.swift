@@ -1,0 +1,241 @@
+import BerryDriverKit
+import BerryDriverMySQL
+import BerryDriverPostgres
+import BerryDriverSQLServer
+import BerryDriverSQLite
+import Foundation
+import Testing
+
+@testable import BerryCore
+
+/// Changes of several tables as one, and new names for tables.
+@Suite("Schema design diff")
+struct SchemaDesignDiffTests {
+    private static let engines: [DriverID] = [.postgres, .mysql, .sqlite, .sqlserver]
+
+    private func table(_ name: String, keys: [(String, String)] = [], references column: String = "id") -> TableDesign {
+        TableDesign(
+            name: name, columns: [ColumnDesign(name: "id", type: "int", isNullable: false, isPrimaryKey: true)]
+                + keys.map { ColumnDesign(name: $0.0, type: "int") },
+            foreignKeys: keys.map { ForeignKeyDesign(column: $0.0, referencedTable: $0.1, referencedColumn: column) }
+        )
+    }
+
+    /// What a plan does, without the definitions.
+    private func steps(_ plan: SchemaChangePlan) -> [String] {
+        plan.changes.map { change in
+            switch change {
+            case .createTable(let table, let spec):
+                "create \(table.name)" + spec.foreignKeys.map { " -> \($0.referencedTable)" }.joined()
+            case .renameTable(let table, let name): "rename \(table.name) to \(name)"
+            case .addColumn(let table, let column): "add \(table.name).\(column.name)"
+            case .dropColumn(let table, let column): "drop \(table.name).\(column.name)"
+            case .createIndex(let table, let index): "index \(table.name).\(index.name)"
+            case .addForeignKey(let table, let key): "key \(table.name) -> \(key.referencedTable)"
+            case .dropForeignKey(let table, let key): "drop key \(table.name) -> \(key.referencedTable)"
+            default: "\(change)"
+            }
+        }
+    }
+
+    private func plan(_ original: [TableDesign], _ edited: [TableDesign], _ driver: DriverID = .postgres) -> SchemaChangePlan {
+        DesignEditDiff.plan(original: SchemaDesign(tables: original), edited: SchemaDesign(tables: edited), driver: driver)
+    }
+
+    // MARK: New tables
+
+    @Test func tablesAreCreatedAfterTheOnesTheyReference() {
+        let tables = [table("a", keys: [("b_id", "b")]), table("b", keys: [("c_id", "c")]), table("c")]
+        #expect(steps(plan([], tables)) == ["create c", "create b -> c", "create a -> b"])
+    }
+
+    @Test func aCircleOfNewTablesAddsOneKeyAfterwards() {
+        let tables = [table("teams", keys: [("owner_id", "members")]), table("members", keys: [("team_id", "teams")])]
+        #expect(steps(plan([], tables)) == ["create members", "create teams -> members", "key members -> teams"])
+        // SQLite takes a key to a table that comes later, and adds none.
+        #expect(steps(plan([], tables, .sqlite)) == ["create members -> teams", "create teams -> members"])
+    }
+
+    @Test func aTableThatReferencesItselfIsNotACircle() {
+        #expect(steps(plan([], [table("nodes", keys: [("parent_id", "nodes")])])) == ["create nodes -> nodes"])
+    }
+
+    /// The key needs the unique index, which comes after the tables.
+    @Test func aKeyToAnIndexedColumnWaitsForTheIndex() {
+        var parent = table("p")
+        parent.columns.append(ColumnDesign(name: "code", type: "int"))
+        parent.indexes = [IndexDesign(name: "u", columns: ["code"], isUnique: true)]
+        let child = table("c", keys: [("p_code", "p")], references: "code")
+        #expect(steps(plan([], [child, parent])) == ["create p", "create c", "index p.u", "key c -> p"])
+    }
+
+    @Test func aKeyToAnExistingTableStaysInTheNewOne() {
+        #expect(steps(plan([], [table("c", keys: [("p_id", "elsewhere")])])) == ["create c -> elsewhere"])
+        // This one gets the column it refers to in the same change.
+        let parent = table("p")
+        var edited = parent
+        edited.columns.append(ColumnDesign(name: "code", type: "int"))
+        #expect(steps(plan([parent], [edited, table("c", keys: [("p_code", "p")], references: "code")]))
+            == ["create c", "add p.code", "key c -> p"])
+    }
+
+    // MARK: New names
+
+    @Test(arguments: engines)
+    func aTableIsRenamedFirstAndThenChanged(driver: DriverID) throws {
+        let original = table("usr", keys: [("boss_id", "usr")])
+        var edited = original
+        edited.name = "users"
+        edited.columns.append(ColumnDesign(name: "note", type: "int"))
+        edited.indexes = [IndexDesign(name: "i", columns: ["note"])]
+        let plan = plan([original], [edited], driver)
+        #expect(plan.blocked.isEmpty)
+        #expect(steps(plan) == ["rename usr to users", "add users.note", "index users.i"])
+        let dialect: any SQLDialect = switch driver {
+        case .mysql: MySQLDialect()
+        case .sqlserver: SQLServerDialect()
+        case .sqlite: SQLiteDialect()
+        default: PostgresDialect()
+        }
+        let sql = try #require(driver.schemaChangeEmitter).statements(for: plan, dialect: dialect)
+        #expect(sql.contains { $0.risks.contains(.tableRenamed) })
+        let first: [String] = switch driver {
+        case .mysql:
+            ["ALTER TABLE `usr`\n  RENAME TO `users`,\n  ADD COLUMN `note` int,\n  ADD INDEX `i` (`note`)"]
+        case .sqlserver: ["EXEC sp_rename N'[usr]', N'users', N'OBJECT'"]
+        case .sqlite: ["PRAGMA legacy_alter_table = OFF", #"ALTER TABLE "usr" RENAME TO "users""#]
+        default: [#"ALTER TABLE "usr" RENAME TO "users""#]
+        }
+        #expect(Array(sql.map(\.sql).prefix(first.count)) == first)
+    }
+
+    @Test func aRenameOnLibSQLIsBlocked() {
+        let original = table("a")
+        var edited = original
+        edited.name = "b"
+        #expect(plan([original], [edited], .libsql).blocked.map(\.reason) == [.tableRenamed])
+    }
+
+    /// A key that was read still means the table it was read with, and a new
+    /// one may use either name.
+    @Test(arguments: ["usr", "users"])
+    func keysFollowTheNewName(typed: String) {
+        let parent = table("usr"), child = table("c", keys: [("usr_id", "usr")])
+        var renamed = parent, edited = child
+        renamed.name = "users"
+        edited.columns.append(ColumnDesign(name: "other_id", type: "int"))
+        edited.foreignKeys.append(ForeignKeyDesign(column: "other_id", referencedTable: typed, referencedColumn: "id"))
+        #expect(steps(plan([parent, child], [renamed, edited])) == ["rename usr to users", "add c.other_id", "key c -> users"])
+    }
+
+    @Test func aNameIsTakenOnceItIsFree() {
+        let first = table("a"), second = table("b")
+        var edited = [first, second]
+        (edited[0].name, edited[1].name) = ("b", "c")
+        #expect(steps(plan([first, second], edited)) == ["rename b to c", "rename a to b"])
+        #expect(steps(plan([first], [edited[0], table("a")])) == ["rename a to b", "create a"])
+        (edited[0].name, edited[1].name) = ("b", "a")
+        #expect(plan([first, second], edited).blocked.map(\.reason) == [.renameCycle(["a", "b"])])
+    }
+
+    /// The clauses of one table are not gathered across the steps: a key of
+    /// `c` needs the index of `p`.
+    @Test func mysqlAddsKeysAfterTheIndexesOfOtherTables() throws {
+        var child = table("c", keys: [("p_code", "p")], references: "id")
+        child.foreignKeys[0].constraintName = "fk"
+        var parent = table("p")
+        parent.columns.append(ColumnDesign(name: "code", type: "int"))
+        var edited = [child, parent]
+        edited[0].foreignKeys[0].referencedColumn = "code"
+        edited[0].columns.append(ColumnDesign(name: "note", type: "int"))
+        edited[1].indexes = [IndexDesign(name: "u", columns: ["code"], isUnique: true)]
+        let plan = plan([child, parent], edited, .mysql)
+        #expect(try MySQLSchemaChangeEmitter().statements(for: plan, dialect: MySQLDialect()).map(\.sql) == [
+            "ALTER TABLE `c` DROP FOREIGN KEY `fk`", "ALTER TABLE `c` ADD COLUMN `note` int",
+            "ALTER TABLE `p` ADD UNIQUE INDEX `u` (`code`)",
+            "ALTER TABLE `c` ADD CONSTRAINT `fk` FOREIGN KEY (`p_code`) REFERENCES `p` (`code`)",
+        ])
+    }
+
+    @Test func aDroppedKeyFollowsARenamedTable() {
+        let table = TableRef(name: "c")
+        let key = SchemaChange.addForeignKey(table, ForeignKeySpec(
+            constraintName: "k", column: "a", referencedTable: "p", referencedColumn: "id"
+        ))
+        let after = key.renamed(by: .renameTable(TableRef(name: "p"), to: "q")).renamed(by: .renameTable(table, to: "d"))
+        #expect(after == .addForeignKey(TableRef(name: "d"), ForeignKeySpec(
+            constraintName: "k", column: "a", referencedTable: "q", referencedColumn: "id"
+        )))
+    }
+}
+
+/// On a file, so no server is needed.
+@Suite("Schema design on SQLite")
+struct SchemaDesignSQLiteTests {
+    private func withTables(_ body: (AlterationFixture, TableDesign) async throws -> Void) async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("berry-rename-\(UUID().uuidString).sqlite")
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await AlterationFixture.run(.sqlite(path: url.path), setup: [
+            "CREATE TABLE usr (id INTEGER PRIMARY KEY, name TEXT)", "CREATE INDEX i ON usr (name)", "INSERT INTO usr VALUES (1, 'a')",
+            "CREATE TABLE c (usr_id INTEGER REFERENCES usr (id))", "CREATE VIEW v AS SELECT name FROM usr",
+        ], cleanup: []) { fixture in
+            try await body(fixture, try await TableDesign.load(TableRef(name: "usr"), from: fixture.session.connection.introspector))
+        }
+    }
+
+    /// The setting is what the library of macOS starts with.
+    @Test(arguments: [true, false])
+    func renamingATableKeepsKeysAndViewsOfOthers(isLegacy: Bool) async throws {
+        try await withTables { fixture, original in
+            try await fixture.rows("PRAGMA legacy_alter_table = \(isLegacy ? "ON" : "OFF")")
+            var edited = original
+            edited.name = "users"
+            try await TableAlteration(original: original, edited: edited, driver: .sqlite).apply(on: fixture.session)
+            #expect(try await fixture.rows("SELECT name FROM v") == [[.text("a")]])
+            let child = try await fixture.detail(TableRef(name: "c"))
+            #expect(child.foreignKeys.map(\.referencedTable) == ["users"])
+            #expect(try await fixture.detail(TableRef(name: "users")).indexes.map(\.name) == ["i"])
+            #expect(try await fixture.rows("PRAGMA legacy_alter_table") == [[.int(isLegacy ? 1 : 0)]])
+        }
+    }
+
+    @Test func aFailureLeavesAllTablesAndTheSettingAsTheyWere() async throws {
+        try await withTables { fixture, original in
+            try await fixture.rows("PRAGMA legacy_alter_table = ON")
+            var edited = original
+            edited.name = "users"
+            let taken = TableDesign(name: "c", columns: [ColumnDesign(name: "id", type: "INTEGER")])
+            await #expect(throws: DriverError.self) {
+                try await TableAlteration(
+                    original: SchemaDesign(tables: [original]), edited: SchemaDesign(tables: [edited, taken]), driver: .sqlite
+                ).apply(on: fixture.session)
+            }
+            #expect(try await fixture.rows("SELECT name FROM usr") == [[.text("a")]])
+            #expect(try await fixture.rows("PRAGMA legacy_alter_table") == [[.int(1)]])
+        }
+    }
+}
+
+/// The gate asks for every statement a designer can plan.
+@Suite("Schema design and the write gate")
+struct SchemaDesignGateTests {
+    @Test(arguments: [
+        (DriverID.postgres, #"ALTER TABLE "a" RENAME TO "b""#), (.sqlite, #"ALTER TABLE "a" RENAME TO "b""#),
+        (.postgres, #"ALTER TABLE "a" ALTER COLUMN "x" TYPE bigint, ALTER COLUMN "x" SET NOT NULL"#),
+        (.postgres, #"ALTER TABLE "a" DROP CONSTRAINT "k""#),
+        (.mysql, "ALTER TABLE `a`\n  RENAME TO `b`,\n  ADD COLUMN `x` int"), (.mysql, "ALTER TABLE `a` MODIFY COLUMN `x` bigint"),
+        (.mysql, "ALTER TABLE `a` CHANGE COLUMN `x` `y` bigint"), (.mysql, "ALTER TABLE `a` DROP FOREIGN KEY `k`"),
+        (.sqlserver, "EXEC sp_rename N'[a]', N'b', N'OBJECT'"), (.sqlserver, "ALTER TABLE [a] ALTER COLUMN [x] bigint NULL"),
+        (.sqlserver, "ALTER TABLE [a] DROP CONSTRAINT [d]"), (.sqlserver, "ALTER TABLE [a] ADD CONSTRAINT [d] DEFAULT 1 FOR [x]"),
+    ])
+    func everyChangeIsAskedForOnProduction(driver: DriverID, sql: String) {
+        let level = ProtectionGate.level(
+            for: [DangerGuard.classify(sql, driver: driver)],
+            policy: ProtectionPolicy(isProduction: true, softDeletionConfirms: true),
+            target: WriteTarget(sessionID: UUID(), connectionName: "c", databaseName: "d", driver: driver)
+        )
+        #expect(level != .safe)
+    }
+}

@@ -182,7 +182,7 @@ struct DesignEditDiffTests {
     @Test(arguments: sqlEngines)
     func schemaChangeOnExistingTableIsBlocked(driver: DriverID) {
         #expect(blockedReasons(driver) { $0.database = "archive" } == [.tableMoved])
-        #expect(blockedReasons(driver) { $0.name = "orders2" } == [.tableMoved])
+        #expect(blockedReasons(driver) { $0.name = " " } == [.tableMoved])
     }
 
     @Test(arguments: sqlEngines)
@@ -345,6 +345,7 @@ struct DesignEditDiffTests {
         .addColumn(table, ColumnSpec(name: "a", type: "int")),
         .dropColumn(table, ColumnSpec(name: "a", type: "int")),
         .renameColumn(table, from: "a", to: "b"),
+        .renameTable(table, to: "b"),
         .createIndex(table, IndexSpec(name: "i", columns: ["a"])),
         .dropIndex(table, IndexSpec(name: "i", columns: ["a"])),
         .renameIndex(table, from: "i", to: "j"),
@@ -354,7 +355,9 @@ struct DesignEditDiffTests {
     func everySchemaChangeHasInverse(change: SchemaChange) {
         #expect(change.inverse != change)
         #expect(change.inverse.inverse == change)
-        #expect(change.inverse.table == change.table)
+        // A renamed table is found by the name it has by then.
+        let isRenamed = if case .renameTable = change { true } else { false }
+        #expect((change.inverse.table == change.table) == !isRenamed)
     }
 
     // MARK: On a real SQLite database

@@ -17,8 +17,8 @@ struct TableDesignerSheet: View {
     let onClose: () -> Void
     /// Closes the tab for Cancel, which may ask about the edits first.
     let onCancel: () -> Void
-    /// Non-nil when EDITING an existing table (ALTER mode): the
-    /// name is fixed and the caller's closures diff against it.
+    /// Non-nil when editing an existing table (ALTER mode): the caller's
+    /// closures diff against it.
     private var editingExisting: TableDesign? { draft.createsTable ? nil : draft.original }
     /// Edits that cannot be applied and, in ALTER mode, columns that would be
     /// dropped. Both hold back the review, so the parameter has no default: a
@@ -34,6 +34,11 @@ struct TableDesignerSheet: View {
     /// stays free-text so any DBMS-specific type still works.
     let driver: DriverID
     let availableSchemas: [String]
+    /// The tables of other designers that can be reviewed together with this
+    /// one.
+    let others: [String]
+    /// Opens a designer for one more new table.
+    let onAnother: (() -> Void)?
 
     @Bindable var draft: TableDesignDraft
     private var design: TableDesign {
@@ -61,7 +66,9 @@ struct TableDesignerSheet: View {
         referenceableTables: [TableRef],
         columnsProvider: @escaping (TableRef) async -> [String] = { _ in [] },
         driver: DriverID = .sqlite,
-        availableSchemas: [String] = []
+        availableSchemas: [String] = [],
+        others: [String] = [],
+        onAnother: (() -> Void)? = nil
     ) {
         self.draft = draft
         self.review = review
@@ -74,6 +81,8 @@ struct TableDesignerSheet: View {
         self.columnsProvider = columnsProvider
         self.driver = driver
         self.availableSchemas = availableSchemas
+        self.others = others
+        self.onAnother = onAnother
     }
 
     /// What the form and the notices beside it need.
@@ -159,7 +168,14 @@ struct TableDesignerSheet: View {
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                     .frame(minWidth: 80, maxWidth: 220)
-                    .disabled(editingExisting != nil) // rename is out of v1 scope
+            }
+            if editingExisting == nil, let onAnother {
+                Button(action: onAnother) {
+                    Image(systemName: "plus.rectangle.on.rectangle")
+                }
+                .buttonStyle(.borderless)
+                .help(L("Design another new table, to create both together"))
+                .accessibilityLabel(L("Design another new table, to create both together"))
             }
         }
         .lineLimit(1)
@@ -466,7 +482,7 @@ struct TableDesignerSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if alteration.blocked.isEmpty, alteration.droppedColumns.isEmpty, alteration.convertedColumns.isEmpty,
-                       previewInsights.isEmpty {
+                       alteration.unsavedGrid == nil, previewInsights.isEmpty {
                         Text(L("No notices for these edits."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -474,6 +490,14 @@ struct TableDesignerSheet: View {
                     }
                     ForEach(alteration.blocked) { edit in
                         blockedEditRow(edit, original: original)
+                    }
+                    if let table = alteration.unsavedGrid {
+                        Label(unsavedGridMessage(table), systemImage: "tablecells")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 6)
                     }
                     ForEach(alteration.droppedColumns, id: \.self) { column in
                         dropToggle(column)
@@ -558,6 +582,10 @@ struct TableDesignerSheet: View {
             Label(blockedEditMessage(edit), systemImage: "exclamationmark.triangle")
                 .font(.caption)
                 .foregroundStyle(.orange)
+        } else if isNarrow, let table = alteration.unsavedGrid {
+            Label(unsavedGridMessage(table), systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(.orange)
         } else if isNarrow, let column = alteration.droppedColumns.first(where: { !draft.acknowledgedDrops.contains($0) }) {
             dropToggle(column)
         } else if isNarrow, let column = alteration.convertedColumns.first(where: { !draft.acknowledgedConversions.contains($0) }) {
@@ -572,6 +600,13 @@ struct TableDesignerSheet: View {
     private var footer: some View {
         WrappingBar(spacing: 10) {
             HStack(spacing: 0) { reason }
+            if !others.isEmpty {
+                Toggle(L("Together with: \(others.joined(separator: ", "))"), isOn: $draft.isReviewedTogether)
+                    .toggleStyle(.checkbox)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(L("One review for the edits of these tables too, in the order in which they can run"))
+            }
             Button(L("Cancel")) { onCancel() }
                 .keyboardShortcut(.cancelAction)
             Button(L("Review Changes…")) {
@@ -606,7 +641,7 @@ struct TableDesignerSheet: View {
 
     private var canReview: Bool {
         guard design.isValid else { return false }
-        if editingExisting != nil, !hasStatements(design) { return false }
+        if editingExisting != nil, !hasStatements(design), !(draft.isReviewedTogether && !others.isEmpty) { return false }
         return alteration.allowsApply(
             acknowledging: draft.acknowledgedDrops, conversions: draft.acknowledgedConversions
         )

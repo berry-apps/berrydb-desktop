@@ -224,4 +224,38 @@ struct ColumnChangeTests {
         #expect(change.inverse == .alterColumn(table, from: to, to: from))
         #expect(from.type == "int" && to.type == "bigint")
     }
+
+    // MARK: Reading the columns
+
+    /// A refusal is lasting, so the designer opens without the definitions.
+    /// After a deadlock they would only seem to be missing.
+    @Test func aDeadlockIsNoMissingDefinition() async throws {
+        let refused = RefusingIntrospector(error: .queryFailed(message: "denied", code: 229))
+        #expect(try await TableDesign.load(Self.table, from: refused).columns.map(\.definition) == [nil])
+
+        var fields = ServerErrorFields()
+        fields.code = "40P01"
+        let errors: [DriverError] = [
+            .queryFailed(message: "deadlock", code: 1205), .queryFailed(message: "deadlock", code: nil, fields: fields),
+        ]
+        for error in errors {
+            await #expect(throws: DriverError.self) {
+                try await TableDesign.load(Self.table, from: RefusingIntrospector(error: error))
+            }
+        }
+    }
+}
+
+private struct RefusingIntrospector: ColumnDefinitionReading {
+    let error: DriverError
+
+    func columnDefinitions(of table: TableRef) async throws -> [ColumnDefinition] { throw error }
+    func tableDetail(_ ref: TableRef) async throws -> TableDetail {
+        let column = ColumnInfo(name: "a", declaredType: "int", isNullable: true, defaultValue: nil, isPrimaryKey: false)
+        return TableDetail(ref: ref, columns: [column], indexes: [], foreignKeys: [])
+    }
+    func databases() async throws -> [DatabaseInfo] { [] }
+    func objects(in database: String?) async throws -> [SchemaObject] { [] }
+    func tableStats(_ ref: TableRef) async throws -> TableStats { throw error }
+    func ddl(of object: SchemaObject) async throws -> String { "" }
 }

@@ -9,7 +9,7 @@ import Testing
 @Suite("Alteration review")
 struct AlterationReviewTests {
     private static let reasons: [BlockedEdit.Reason] = [
-        .unsupportedEngine, .tableMoved, .incomplete, .typeChanged, .nullabilityChanged, .defaultChanged,
+        .unsupportedEngine, .tableMoved, .tableRenamed, .incomplete, .typeChanged, .nullabilityChanged, .defaultChanged,
         .typeMissing, .columnIsGenerated, .columnUnreadable, .columnHas("SPARSE"), .checkNamesColumn,
         .primaryKeyChanged, .renameCycle(["a", "b"]), .indexRenamed, .indexHasMore, .usesRemovedColumn("gone"), .foreignKeyAdded,
         .foreignKeyChanged, .foreignKeyRemoved, .foreignKeyUnread, .foreignKeyHas("PERIOD"),
@@ -75,9 +75,9 @@ struct AlterationReviewTests {
     }
 
     @Test func warnsOnceAboutEachRisk() throws {
-        let risky = PlannedStatement(sql: "x", risks: [.indexRebuild, .nonTransactional, .valuesConverted(column: "a"), .foreignKeyGap])
+        let risky = PlannedStatement(sql: "x", risks: [.indexRebuild, .nonTransactional, .valuesConverted(column: "a"), .foreignKeyGap, .tableRenamed])
         let vietnamese = alterationWarnings(for: [risky, risky], bundle: try bundle("vi"))
-        #expect(vietnamese.count == 4)
+        #expect(vietnamese.count == 5)
         #expect(Set(vietnamese).isDisjoint(with: alterationWarnings(for: [risky], bundle: try bundle("en"))))
         // A dropped column has its own checkbox.
         #expect(alterationWarnings(for: [PlannedStatement(sql: "x", risks: [.dataLoss(column: "a")])]).isEmpty)

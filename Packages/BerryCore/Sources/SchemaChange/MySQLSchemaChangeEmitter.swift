@@ -10,6 +10,11 @@ import BerryDriverKit
 /// MariaDB 11.8). Such keys are dropped in a statement of their own, and the
 /// next one does all the rest, so a refusal leaves the table without those
 /// keys and otherwise as it was.
+///
+/// With more than one table, or a table that gets another name, the clauses
+/// of each step of the plan stay behind those of the step before: all keys go
+/// first, then the tables are renamed one after the other, and all keys are
+/// added last.
 struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
     /// A new table and its indexes are statements of their own, in the form
     /// the other engines take, and changes are not collected past a CREATE or
@@ -21,6 +26,8 @@ struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
         var clauses: [TableRef: [String]] = [:]
         var risks: [TableRef: Set<ChangeRisk>] = [:]
         var changes: [TableRef: [SchemaChange]] = [:]
+        /// The old name of a table whose rename is among the clauses.
+        var renamed: [TableRef: TableRef] = [:]
         func finishAlterations() {
             statements += altered.map { table in
                 let list = clauses[table] ?? []
@@ -34,16 +41,23 @@ struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
             clauses = [:]
             risks = [:]
             changes = [:]
+            renamed = [:]
         }
-        let added = Set(plan.changes.compactMap { change -> KeyName? in
-            if case .addForeignKey(let table, let key) = change { KeyName(table: table, name: key.constraintName) } else { nil }
+        let added = Set(plan.changes.compactMap { change -> String? in
+            if case .addForeignKey(_, let key) = change { key.constraintName } else { nil }
         })
+        let isSpread = Set(plan.changes.map(\.table)).count > 1
+        var addsKeys = false
         for change in plan.changes {
+            if case .addForeignKey = change, isSpread, !addsKeys {
+                addsKeys = true
+                finishAlterations()
+            }
             switch change {
-            case .dropForeignKey(let table, let key) where added.contains(KeyName(table: table, name: key.constraintName)):
+            case .dropForeignKey(let table, let key) where isSpread || added.contains(key.constraintName ?? ""):
                 statements.append(PlannedStatement(
                     sql: "ALTER TABLE \(dialect.qualifiedName(of: table)) \(try clause(for: change, dialect: dialect))",
-                    risks: [.foreignKeyGap], changes: [change]
+                    risks: added.contains(key.constraintName ?? "") ? [.foreignKeyGap] : [], changes: [change]
                 ))
             case .createTable(let table, let spec):
                 finishAlterations()
@@ -57,19 +71,20 @@ struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
             case .createIndex(let table, let spec) where created.contains(table) && clauses[table] == nil:
                 statements.append(PlannedStatement(sql: createIndex(spec, on: table, dialect: dialect), changes: [change]))
             default:
-                if clauses[change.table] == nil { altered.append(change.table) }
-                clauses[change.table, default: []].append(try clause(for: change, dialect: dialect))
-                risks[change.table, default: []].formUnion(plan.risks(of: change))
-                changes[change.table, default: []].append(change)
+                if case .renameTable(let table, let name) = change {
+                    // Another table may have to give the name up first.
+                    if !altered.isEmpty, altered != [table] { finishAlterations() }
+                    renamed[TableRef(database: table.database, name: name)] = table
+                }
+                let table = renamed[change.table] ?? change.table
+                if clauses[table] == nil { altered.append(table) }
+                clauses[table, default: []].append(try clause(for: change, dialect: dialect))
+                risks[table, default: []].formUnion(plan.risks(of: change))
+                changes[table, default: []].append(change)
             }
         }
         finishAlterations()
         return statements.markingNonTransactional(dialect)
-    }
-
-    private struct KeyName: Hashable {
-        let table: TableRef
-        let name: String?
     }
 
     /// https://dev.mysql.com/doc/refman/8.4/en/alter-table.html. A server
@@ -81,6 +96,9 @@ struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
             // Not clauses of an ALTER TABLE; `statements(for:dialect:)`
             // writes them.
             throw SchemaChangeNotExpressible(change: change)
+        case .renameTable(let table, let name):
+            // Without a database the server takes the current one.
+            return "RENAME TO \(dialect.qualifiedName(of: TableRef(database: table.database, name: name)))"
         case .addColumn(_, let column):
             return "ADD COLUMN \(try columnDefinition(column, of: change, dialect: dialect))"
         case .dropColumn(_, let column):

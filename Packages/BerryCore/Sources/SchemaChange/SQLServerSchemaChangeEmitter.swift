@@ -12,6 +12,8 @@ struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
             return createTable(spec, named: table, dialect: dialect, writingNull: true)
         case .dropTable(let table, _):
             return dropTable(table, dialect: dialect)
+        case .renameTable(_, let name):
+            return rename(table, to: name, kind: "OBJECT")
         case .addColumn(_, let column):
             // T-SQL takes no COLUMN after ADD
             // (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql).
@@ -19,7 +21,7 @@ struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
         case .dropColumn(_, let column):
             return "ALTER TABLE \(table) DROP COLUMN \(dialect.quoteIdentifier(column.name))"
         case .renameColumn(_, let from, let to):
-            return rename(from, to: to, kind: "COLUMN", of: table, dialect: dialect)
+            return rename("\(table).\(dialect.quoteIdentifier(from))", to: to, kind: "COLUMN")
         case .alterColumn:
             // More than one statement, written by `sqls(for:dialect:)`.
             throw SchemaChangeNotExpressible(change: change)
@@ -31,7 +33,7 @@ struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
             // (https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-index-transact-sql).
             return "DROP INDEX \(dialect.quoteIdentifier(spec.name)) ON \(table)"
         case .renameIndex(_, let from, let to):
-            return rename(from, to: to, kind: "INDEX", of: table, dialect: dialect)
+            return rename("\(table).\(dialect.quoteIdentifier(from))", to: to, kind: "INDEX")
         case .addForeignKey(let ref, let key):
             return "ALTER TABLE \(table) \(addForeignKey(key, to: ref, dialect: dialect))"
         case .dropForeignKey(_, let key):
@@ -77,11 +79,8 @@ struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
     /// so a dot in a name does not split it. The second is the bare name;
     /// quoted, the brackets would become part of it
     /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-rename-transact-sql).
-    private func rename(
-        _ from: String, to: String, kind: String, of table: String, dialect: any SQLDialect
-    ) -> String {
-        let path = unicodeLiteral("\(table).\(dialect.quoteIdentifier(from))")
-        return "EXEC sp_rename \(path), \(unicodeLiteral(to)), N'\(kind)'"
+    private func rename(_ path: String, to name: String, kind: String) -> String {
+        "EXEC sp_rename \(unicodeLiteral(path)), \(unicodeLiteral(name)), N'\(kind)'"
     }
 
     private func unicodeLiteral(_ text: String) -> String {

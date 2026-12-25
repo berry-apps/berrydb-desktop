@@ -29,10 +29,11 @@ func writeFailureMessage(
         if !partial.restoring.isEmpty {
             // First, since the sheet shows the start of a long message.
             let restoring = partial.restoring.map { $0 + ";" }.joined(separator: "\n")
-            return String(
+            let gone = String(
                 localized: "The old foreign key is gone and the new one was not added: \(reason)\nTo bring the old one back, run:\n\(restoring)",
                 bundle: bundle
             )
+            return namingTheRest ? gone + "\n" + message + "\n" + notApplied(partial, bundle: bundle) : gone
         }
         return namingTheRest ? message + "\n" + notApplied(partial, bundle: bundle) : message
     case is TransactionControlRefused:

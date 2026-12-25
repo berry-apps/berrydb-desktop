@@ -1,5 +1,6 @@
 import BerryCore
 import BerryDriverKit
+import BerryDriverMySQL
 import Foundation
 import SwiftUI
 import Testing
@@ -38,13 +39,15 @@ struct TableDesignerPictures {
         return draft
     }
 
-    private func designer(_ draft: TableDesignDraft, driver: DriverID = .postgres) -> some View {
+    private func designer(
+        _ draft: TableDesignDraft, driver: DriverID = .postgres, others: [String] = [], onAnother: (() -> Void)? = nil
+    ) -> some View {
         TableDesignerSheet(
             draft: draft, review: { _, _ in nil }, onClose: {}, onCancel: {},
             alterReview: {
                 AlterationReview(plan: TableAlteration(original: draft.original, edited: $0, driver: driver).plan)
             },
-            referenceableTables: [], driver: driver, availableSchemas: ["shop"]
+            referenceableTables: [], driver: driver, availableSchemas: ["shop"], others: others, onAnother: onAnother
         )
     }
 
@@ -82,6 +85,42 @@ struct TableDesignerPictures {
             try await ViewSnapshot.write(
                 "\(name)-narrow", size: CGSize(width: 480, height: 420), designer(Self.draft(isBlocked: isBlocked))
             )
+        }
+    }
+
+    /// A renamed table and a new one that refers to it, each with the other
+    /// at hand, and the review of both.
+    @Test func picturesOfSeveralTables() async throws {
+        let original = TableDesign(name: "orders", database: "shop", columns: [Self.read("id", "bigint"), Self.read("note", "text")])
+        let renamed = TableDesignDraft(original)
+        renamed.design.name = "purchases"
+        renamed.design.columns.append(ColumnDesign(name: "invoice_id", type: "bigint"))
+        renamed.isReviewedTogether = true
+        var id = ColumnDesign(name: "id", type: "bigint", isNullable: false)
+        id.isPrimaryKey = true
+        let start = TableDesign(name: "", database: "shop", columns: [id])
+        let created = TableDesignDraft(start, createsTable: true)
+        created.design.name = "invoices"
+        created.design.columns.append(ColumnDesign(name: "purchase_id", type: "bigint"))
+        created.design.foreignKeys = [ForeignKeyDesign(column: "purchase_id", referencedTable: "purchases", referencedColumn: "id")]
+
+        let sizes = [("", CGSize(width: 1_000, height: 620)), ("-narrow", CGSize(width: 480, height: 420))]
+        for (suffix, size) in sizes {
+            try await ViewSnapshot.write("designer-rename\(suffix)", size: size, designer(renamed, others: ["invoices", "shipping_addresses"]))
+            try await ViewSnapshot.write("designer-new\(suffix)", size: size, designer(created, others: ["purchases"], onAnother: {}))
+        }
+
+        let alteration = TableAlteration(
+            original: SchemaDesign(tables: [original]), edited: SchemaDesign(tables: [renamed.design, created.design]), driver: .mysql
+        )
+        let statements = try alteration.plannedStatements(dialect: MySQLDialect())
+        var notes: [Int: String] = [:]
+        for (index, statement) in statements.enumerated() { notes[index] = statement.changes.first?.table.name }
+        try await SQLiteGridFixture.with(["CREATE TABLE t (id INTEGER PRIMARY KEY)"]) { fixture in
+            let model = ReviewChangesSheetModel(
+                statements: statements, notes: notes, changesSchema: true, session: fixture.session
+            ) { _ in nil }
+            try await ViewSnapshot.write("designer-review", size: CGSize(width: 820, height: 600), ReviewChangesSheet(model: model))
         }
     }
 }
