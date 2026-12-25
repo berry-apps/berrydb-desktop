@@ -2227,7 +2227,7 @@
 
 /* The JSON tab of the cell viewer */
 "Discard what was typed for this value?" = "Hủy nội dung đã nhập cho giá trị này?";
-"Stage as one line" = "Lưu thành một dòng";
+"Stage as one line" = "Ghi thành một dòng";
 "Leaves out the line breaks and the indentation. Numbers, keys and their order stay as they are." = "Bỏ các dấu xuống dòng và thụt lề. Số, khóa và thứ tự của chúng giữ nguyên.";
 "Valid JSON" = "JSON hợp lệ";
 "Type a JSON document to set a value" = "Nhập một tài liệu JSON để đặt giá trị";
@@ -2258,7 +2258,16 @@
 "Without a time zone" = "Không có múi giờ";
 "With a time zone. Times are shown and entered in UTC; add an offset such as +07:00 for another one." = "Có múi giờ. Giờ được hiển thị và nhập theo UTC; thêm độ lệch như +07:00 để dùng múi giờ khác.";
 "Stored with a time zone. Times are in the time zone of the connection." = "Lưu kèm múi giờ. Giờ hiển thị theo múi giờ của kết nối.";
-"With a time zone, written as an offset such as +07:00" = "Có múi giờ, viết dưới dạng độ lệch như +07:00";
+"With a time zone, written as an offset such as +07:00. A time without one is in UTC." = "Có múi giờ, viết dưới dạng độ lệch như +07:00. Giờ không có độ lệch là giờ UTC.";
+"“%@” is below 0, which this column does not take" = "“%@” nhỏ hơn 0, cột này không nhận số âm";
+"“%@” is neither true nor false" = "“%@” không phải true cũng không phải false";
+"“%@” is not one of the values this column had when the table was opened" = "“%@” không có trong các giá trị của cột này khi mở bảng";
+"“%@” is not in a form this column takes. Write it like %@." = "“%@” không đúng dạng cột này nhận. Hãy viết như %@.";
+"“%@” has too many digits after the second. This column keeps %lld." = "“%@” có quá nhiều chữ số lẻ của giây. Cột này giữ %lld chữ số.";
+"This column takes neither NULL nor an empty text" = "Cột này không nhận NULL và cũng không nhận văn bản trống";
+"Nothing was pasted. Line %lld, column “%@”: %@" = "Chưa dán gì. Dòng %lld, cột “%@”: %@";
+"Day" = "Ngày";
+"Month" = "Tháng";
 "Today" = "Hôm nay";
 "Hours, minutes and seconds, such as 14:30:00" = "Giờ, phút và giây, ví dụ 14:30:00";
 "Year, month and day, such as 2025-01-31" = "Năm, tháng và ngày, ví dụ 2025-01-31";

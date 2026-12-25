@@ -18,8 +18,11 @@ struct CellViewerSheet: View {
     let columnName: String
     /// Whether the column's type is JSON, which a NULL does not tell.
     var isJSONColumn = false
-    /// Stages the text; nil when the cell can only be looked at.
-    let onSave: ((String) -> Void)?
+    /// Whether the server stores a JSON document in a form of its own.
+    var isJSONStoredAnew = false
+    /// Stages the text and returns why it was refused; nil when the cell can
+    /// only be looked at.
+    let onSave: ((String) -> String?)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var tabs: [Tab] = []
@@ -30,6 +33,7 @@ struct CellViewerSheet: View {
     @State private var formatRequestID = 0
     @State private var goesToProblem = false
     @State private var asksToDiscard = false
+    @State private var refusal: String?
 
     /// The text of a shortened value or of one that is only named is not the
     /// value.
@@ -55,6 +59,10 @@ struct CellViewerSheet: View {
             return isJSONColumn ? ([.text, .json], .json) : ([.text], .text)
         }
     }
+
+    /// A document stored in one line stays in one, or a change of one word
+    /// would change every line and could make it too long for its column.
+    static func startsCompact(_ stored: String) -> Bool { !stored.isEmpty && !stored.contains(where: \.isNewline) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -87,6 +95,7 @@ struct CellViewerSheet: View {
         .frame(width: 680, height: 480)
         .task {
             text = original
+            savesCompact = Self.startsCompact(original)
             let found = await Self.tabs(for: value, isJSONColumn: isJSONColumn)
             tab = found.first
             tabs = found.tabs
@@ -102,6 +111,11 @@ struct CellViewerSheet: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if tab == .json, json.isOpen { validity }
+            if let refusal {
+                Label { Text(verbatim: refusal) } icon: { StatusSymbol(mark: .failed) }
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 if case .bytes(let data) = value {
                     Text(verbatim: ByteCountFormatter.string(
@@ -113,8 +127,10 @@ struct CellViewerSheet: View {
                 if tab == .json, isEditable {
                     Button(L("Format")) { formatRequestID += 1 }
                         .disabled(!json.isValid)
-                    Toggle(L("Stage as one line"), isOn: $savesCompact)
-                        .help(L("Leaves out the line breaks and the indentation. Numbers, keys and their order stay as they are."))
+                    if !isJSONStoredAnew {
+                        Toggle(L("Stage as one line"), isOn: $savesCompact)
+                            .help(L("Leaves out the line breaks and the indentation. Numbers, keys and their order stay as they are."))
+                    }
                 }
                 Spacer()
                 Button(L("Close"), action: close)
@@ -215,16 +231,17 @@ struct CellViewerSheet: View {
     private func stage() {
         guard tab == .json else { return finish(text) }
         Task {
-            guard let staged = await json.staged(compact: savesCompact) else { return }
+            guard let staged = await json.staged(compact: savesCompact && !isJSONStoredAnew) else { return }
             finish(staged)
         }
     }
 
     /// The text the cell holds already is no change. An empty text for a NULL
-    /// is one.
+    /// is one. What was refused stays here to be corrected or copied.
     private func finish(_ staged: String) {
-        if staged != original || (value.isNull && tab == .text) { onSave?(staged) }
-        dismiss()
+        refusal = nil
+        if staged != original || (value.isNull && tab == .text) { refusal = onSave?(staged) }
+        if refusal == nil { dismiss() }
     }
 
     private func scrollableMonospaced(_ content: String) -> some View {

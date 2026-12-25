@@ -34,12 +34,17 @@ final class CellInputModel {
     @ObservationIgnored private let stage: (Answer) -> String?
 
     var text: String {
-        didSet { if text != oldValue { problem = nil } }
+        didSet {
+            guard text != oldValue else { return }
+            problem = nil
+            showDay()
+        }
     }
     var search = "" {
-        didSet { if search != oldValue { marked = choices.first?.id } }
+        didSet { if search != oldValue { marked = search.isEmpty ? current : choices.first?.id } }
     }
-    /// The line of the list that Return chooses.
+    /// The line of the list that Return chooses. Nil until one is chosen when
+    /// none is what the cell holds.
     var marked: Int?
     private(set) var problem: String?
 
@@ -56,22 +61,29 @@ final class CellInputModel {
         text = typed ?? self.opened ?? ""
         self.problem = problem
         allChoices = Self.choices(input, self.opened, isUnset: isUnset, takesNull: takesNull, defaultName: defaultName)
-        marked = allChoices.first(where: \.isCurrent)?.id ?? allChoices.first?.id
+        marked = current
+        isOnCalendar = self.opened.map { $0.isEmpty || Self.day(in: $0) != nil } ?? true
+        showDay()
     }
 
     // MARK: List
 
     let allChoices: [Choice]
+    private var current: Int? { allChoices.first(where: \.isCurrent)?.id }
 
+    /// A value that is not in the list is shown below it: a label the type got
+    /// after its labels were read, or the empty text MySQL stores for a value
+    /// it did not know.
     private static func choices(
         _ input: CellInput, _ opened: String?, isUnset: Bool, takesNull: Bool, defaultName: String?
     ) -> [Choice] {
-        let values: [String]
+        var values: [String]
         switch input {
         case .boolean: values = ["true", "false"]
         case .choice(let list): values = list
         default: return []
         }
+        if let opened, !values.contains(opened) { values.append(opened) }
         var choices = values.enumerated().map { Choice(id: $0.offset, label: $0.element, answer: .text($0.element), isCurrent: $0.element == opened) }
         if takesNull { choices.append(Choice(id: choices.count, label: "NULL", answer: .null, isCurrent: opened == nil && !isUnset)) }
         if let defaultName { choices.append(Choice(id: choices.count, label: defaultName, answer: .useDefault, isCurrent: isUnset)) }
@@ -101,17 +113,25 @@ final class CellInputModel {
     private static let firstYear = 1583
 
     var hasCalendar: Bool {
-        switch input {
-        case .date, .timestamp: true
-        default: false
+        if case .temporal(let column) = input { column.hasDay } else { false }
+    }
+
+    /// False for a cell that was opened with a value such as `infinity`, until
+    /// a day is typed.
+    private(set) var isOnCalendar = true
+    /// The day in the text. While another one is typed the last one stays.
+    private var day: Date?
+
+    private func showDay() {
+        let found = Self.day(in: text)
+        if found != nil || text.isEmpty {
+            day = found
+            isOnCalendar = true
         }
     }
 
-    /// False for a value such as `infinity`, which is edited as text.
-    var isOnCalendar: Bool { text.isEmpty || day != nil }
-
-    private var day: Date? {
-        guard let found = CellInput.day(in: text), found.year >= Self.firstYear,
+    private static func day(in text: String) -> Date? {
+        guard let found = CellInput.day(in: text), found.year >= firstYear,
               let days = BerryValue.daysSince1970(year: found.year, month: found.month, day: found.day)
         else { return nil }
         return Date(timeIntervalSince1970: Double(days) * 86_400)
@@ -144,6 +164,12 @@ final class CellInputModel {
         }
     }
 
+    /// The first step from no value enters today.
+    func step(_ unit: Calendar.Component, by count: Int) {
+        guard isOnCalendar else { return }
+        shownDay = day == nil ? Self.today : Self.calendar.date(byAdding: unit, value: count, to: shownDay) ?? shownDay
+    }
+
     // MARK: Answer
 
     var hasChanges: Bool { !isList && text != (opened ?? "") }
@@ -158,33 +184,52 @@ final class CellInputModel {
         return problem == nil
     }
 
-    /// Return and Tab: the marked line, or what is typed.
+    /// Return and Tab: the marked line, or what is typed. Without either the
+    /// cell stays as it is, and only a search that finds nothing is not left.
     func accept() -> Bool {
         guard isList else { return finish() }
-        guard let choice = choices.first(where: { $0.id == marked }) else { return false }
+        guard let choice = choices.first(where: { $0.id == marked }) else { return search.isEmpty }
         return take(choice.answer)
     }
 
     var note: String? {
-        switch input {
-        case .timestamp(.local): L("Without a time zone")
-        case .timestamp(.moment): L("With a time zone. Times are shown and entered in UTC; add an offset such as +07:00 for another one.")
-        case .timestamp(.connection): L("Stored with a time zone. Times are in the time zone of the connection.")
-        case .timestamp(.offset): L("With a time zone, written as an offset such as +07:00")
-        case .time: L("Hours, minutes and seconds, such as 14:30:00")
-        case .date: L("Year, month and day, such as 2025-01-31")
-        default: nil
+        guard case .temporal(let column) = input else { return nil }
+        return switch column.clock {
+        case nil: L("Year, month and day, such as 2025-01-31")
+        case .local where !column.hasDay: L("Hours, minutes and seconds, such as 14:30:00")
+        case .local: L("Without a time zone")
+        case .moment: L("With a time zone. Times are shown and entered in UTC; add an offset such as +07:00 for another one.")
+        case .connection: L("Stored with a time zone. Times are in the time zone of the connection.")
+        case .offset: L("With a time zone, written as an offset such as +07:00. A time without one is in UTC.")
         }
+    }
+
+    /// The keys for what else a click does (`CellInputPopover.handle`).
+    var keys: String? {
+        guard !isList else { return nil }
+        var keys: [String] = []
+        if hasCalendar { keys += ["↑↓ " + L("Day"), "⇞⇟ " + L("Month"), "⌘T " + L("Today")] }
+        if takesNull { keys.append("⌘N NULL") }
+        if let defaultName { keys.append("⌘D " + defaultName) }
+        // A key stays on the line of what it does.
+        return keys.isEmpty ? nil : keys.map { $0.replacingOccurrences(of: " ", with: "\u{A0}") }.joined(separator: "   ")
     }
 }
 
-extension NumberLimit.Refusal {
+extension CellInput.Refusal {
     func message(for text: String) -> String {
-        switch self {
+        let text = text.count > 100 ? String(text.prefix(100)) + "…" : text
+        return switch self {
         case .noNumber: L("“\(text)” is not a valid number for this column")
         case .notWhole: L("“\(text)” is not a whole number, which this column needs")
         case .tooLarge: L("“\(text)” is too large for this column")
-        case .outOfRange(let low, let high): L("“\(text)” is outside the range of this column, \(low.description) to \(high.description)")
+        case .negative: L("“\(text)” is below 0, which this column does not take")
+        case .outOfRange(let low, let high): L("“\(text)” is outside the range of this column, \(low) to \(high)")
+        case .notBoolean: L("“\(text)” is neither true nor false")
+        case .notListed: L("“\(text)” is not one of the values this column had when the table was opened")
+        case .notTemporal(let example): L("“\(text)” is not in a form this column takes. Write it like \(example).")
+        case .tooPrecise(let digits): L("“\(text)” has too many digits after the second. This column keeps \(digits).")
+        case .empty: L("This column takes neither NULL nor an empty text")
         }
     }
 }

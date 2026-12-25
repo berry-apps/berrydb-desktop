@@ -37,6 +37,23 @@ struct JSONCellTests {
         #expect(json.text.contains("true"))
     }
 
+    /// One change in a document of one line is a change of one line.
+    @Test func aDocumentOfOneLineStaysInOne() {
+        #expect(CellViewerSheet.startsCompact(Self.stored))
+        #expect(!CellViewerSheet.startsCompact(Self.shown) && !CellViewerSheet.startsCompact("[1]\r\n") && !CellViewerSheet.startsCompact(""))
+    }
+
+    /// Two openings overlap when the tab is changed twice.
+    @Test func theLastDocumentOpenedIsShown() async throws {
+        let json = JSONCellText()
+        let long = "[" + Array(repeating: Self.stored, count: 5_000).joined(separator: ",") + "]"
+        let first = Task { await json.open(long) }
+        try await until { await json.openings == 1 }
+        await json.open("[1]")
+        await first.value
+        #expect(json.isOpen && json.value == "[1]")
+    }
+
     @Test func anInvalidDocumentIsNotStaged() async {
         let json = JSONCellText()
         await json.open(Self.stored)
@@ -119,6 +136,11 @@ struct JSONCellTests {
 
     // MARK: Which cells
 
+    @Test func anArrayOfDocumentsIsNoDocument() {
+        #expect(CellTarget.isJSON("jsonb") && CellTarget.isJSON("JSON"))
+        #expect(!CellTarget.isJSON("jsonb[]") && !CellTarget.isJSON("text"))
+    }
+
     @Test func tabsFollowTheColumnAndTheText() async {
         func tabs(_ value: BerryValue, _ isJSON: Bool = false) async -> [CellViewerSheet.Tab] {
             let found = await CellViewerSheet.tabs(for: value, isJSONColumn: isJSON)
@@ -150,7 +172,7 @@ struct JSONCellTests {
             let first = try viewer(0)
             #expect(first.isJSONColumn)
             let save = try #require(first.onSave)
-            save(Self.shown)
+            #expect(save(Self.shown) == nil)
             #expect(table.displayValue(row: 0, column: 1)?.displayString == Self.shown)
             #expect(table.previewStatements(session: fixture.session).first?.contains(Self.shown) == true)
             let null = try viewer(1)
@@ -161,6 +183,10 @@ struct JSONCellTests {
             table.stageDeleteRows([1])
             let deleted = try viewer(1)
             #expect(deleted.onSave == nil)
+            // The sheet stays open with what was typed.
+            table.reload(session: fixture.session)
+            await table.buffer.waitUntilFinished()
+            #expect(save("{}") != nil && table.pendingCount == 0)
         }
         try await SQLiteGridFixture.with(["CREATE TABLE t (data TEXT)", "INSERT INTO t VALUES ('[1]')"]) { fixture in
             let table = try await fixture.openTable()
@@ -175,8 +201,9 @@ struct JSONCellTests {
 struct JSONCellPictures {
     private static let settings = #"{"theme":"dark","limits":{"rows":1000,"timeout":2.50},"flags":["beta","export"],"admin":false,"note":null}"#
 
-    private func write(_ name: String, _ value: BerryValue, isEditable: Bool = true, act: @escaping (NumberedEditorView) -> Void = { _ in }) async throws {
-        let sheet = CellViewerSheet(value: value, columnName: "settings", isJSONColumn: true, onSave: isEditable ? { _ in } : nil)
+    private func write(_ name: String, _ value: BerryValue, isEditable: Bool = true, isStoredAnew: Bool = false, refusal: String? = nil,
+        act: @escaping (NumberedEditorView) -> Void = { _ in }) async throws {
+        let sheet = CellViewerSheet(value: value, columnName: "settings", isJSONColumn: true, isJSONStoredAnew: isStoredAnew, onSave: isEditable ? { _ in refusal } : nil)
         try await ViewSnapshot.write("json-\(name)", size: CGSize(width: 680, height: 480), settle: .milliseconds(600), prepare: { view in
             guard isEditable else { return }
             try await GridWindow.untilShown { view.window.flatMap(PaneKeyboard.editor) != nil }
@@ -192,6 +219,7 @@ struct JSONCellPictures {
             let text = editor.textView
             text.insertText("", replacementRange: (text.string as NSString).range(of: ",", options: .backwards))
         }
+        try await write("stored-anew", .json(Self.settings), isStoredAnew: true)
         try await write("read-only", .json(Self.settings), isEditable: false)
         try await write("null", .null)
         try await write("long", .json("[" + Array(repeating: Self.settings, count: 20_000).joined(separator: ",") + "]"))

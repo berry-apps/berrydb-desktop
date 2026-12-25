@@ -50,8 +50,10 @@ struct CellInputView: View {
         if model.choices.isEmpty { Text(L("No matches")).foregroundStyle(.secondary) }
     }
 
+    private func shown(_ choice: CellInputModel.Choice) -> String { choice.label.isEmpty ? L("Empty text") : choice.label }
+
     private func label(of choice: CellInputModel.Choice) -> String {
-        choice.isCurrent ? L("\(choice.label), current value") : choice.label
+        choice.isCurrent ? L("\(shown(choice)), current value") : shown(choice)
     }
 
     private func line(_ choice: CellInputModel.Choice) -> some View {
@@ -59,7 +61,7 @@ struct CellInputView: View {
         return Button { take(choice.answer) } label: {
             HStack(spacing: 6) {
                 Image(systemName: "checkmark").opacity(choice.isCurrent ? 1 : 0).accessibilityHidden(true)
-                Text(verbatim: choice.label).italic(!choice.isValue).lineLimit(1)
+                Text(verbatim: shown(choice)).italic(!choice.isValue || choice.label.isEmpty).lineLimit(1)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 6)
@@ -102,6 +104,9 @@ struct CellInputView: View {
             if model.hasCalendar, model.text.isEmpty { Button(L("Today"), action: model.enterToday) }
             Spacer()
             Button(L("OK"), action: accept).keyboardShortcut(.defaultAction)
+        }
+        if let keys = model.keys {
+            Text(verbatim: keys).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

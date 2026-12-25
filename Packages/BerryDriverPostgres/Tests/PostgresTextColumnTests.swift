@@ -162,7 +162,12 @@ struct PostgresTextColumnServerTests {
                 let pid = try #require(connection.debugBackendPID)
                 async let stopped = read(connection.execute("SELECT relacl, pg_sleep(600) FROM pg_class"))
                 let running = "SELECT 1 FROM pg_stat_activity WHERE pid = \(pid) AND state = 'active' AND query LIKE 'SELECT c0::text%'"
-                while try await read(observer.execute(running)).values.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+                do {
+                    try await until { (try? await read(observer.execute(running)))?.values.isEmpty == false }
+                } catch {
+                    connection.cancelCurrentQuery()
+                    throw error
+                }
                 connection.cancelCurrentQuery()
                 do {
                     _ = try await stopped

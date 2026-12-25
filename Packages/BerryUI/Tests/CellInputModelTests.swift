@@ -15,6 +15,11 @@ struct CellInputModelTests {
     private final class Answers {
         var all: [CellInputModel.Answer] = []
         var refusal: String?
+        var today: String {
+            let model = model(CellInput(catalogType: "date", driver: .postgres), nil)
+            model.enterToday()
+            return model.text
+        }
 
         func model(
             _ input: CellInput, _ opened: String?, isUnset: Bool = false, takesNull: Bool = true, defaultName: String? = nil
@@ -25,6 +30,8 @@ struct CellInputModelTests {
             }
         }
     }
+
+    private static func input(_ type: String) -> CellInput { CellInput(catalogType: type, driver: .postgres) }
 
     // MARK: List
 
@@ -49,6 +56,20 @@ struct CellInputModelTests {
         #expect(answers.all.isEmpty)
     }
 
+    /// A label the type got later, or what MySQL stores for a value it did not
+    /// know. Return and Tab only leave the cell.
+    @Test(arguments: ["new", ""])
+    func aValueThatIsNotInTheListIsNoEdit(stored: String) {
+        let answers = Answers()
+        let model = answers.model(.choice(["sad", "ok"]), stored)
+        #expect(model.choices.map(\.label) == ["sad", "ok", stored, "NULL"] && model.marked == 2)
+        #expect(model.accept() && model.finish() && answers.all.isEmpty)
+        let none = answers.model(.choice(["sad", "ok"]), nil, takesNull: false)
+        #expect(none.marked == nil && none.accept() && answers.all.isEmpty)
+        none.move(by: 1)
+        #expect(none.accept() && answers.all == [.text("sad")])
+    }
+
     @Test func aSearchMarksTheFirstMatch() {
         let answers = Answers()
         let model = answers.model(.choice((1...20).map { "Value \($0)" }), "Value 3", takesNull: false)
@@ -61,15 +82,14 @@ struct CellInputModelTests {
         model.search = "nothing"
         #expect(model.choices.isEmpty && !model.accept())
         model.search = ""
-        model.move(by: -1)
-        #expect(model.marked == 0)
+        #expect(model.marked == 2 && model.accept() && answers.all.count == 1)
     }
 
     // MARK: Text and calendar
 
     @Test func aDayFromTheCalendarKeepsTheTime() throws {
         let answers = Answers()
-        let model = answers.model(.timestamp(.local), "2024-12-31T23:59:58.123456Z")
+        let model = answers.model(Self.input("timestamp without time zone"), "2024-12-31T23:59:58.123456Z")
         #expect(model.text == "2024-12-31T23:59:58.123456" && model.isOnCalendar)
         #expect(model.finish() && answers.all.isEmpty)
         model.shownDay = try #require(CellInputModel.calendar.date(byAdding: .day, value: 1, to: model.shownDay))
@@ -78,7 +98,7 @@ struct CellInputModelTests {
 
     @Test func todayIsEnteredWhereThereIsNoValue() {
         let answers = Answers()
-        let model = answers.model(.date, nil)
+        let model = answers.model(Self.input("date"), nil)
         #expect(model.finish() && answers.all.isEmpty)
         let shown = model.shownDay
         model.enterToday()
@@ -89,17 +109,53 @@ struct CellInputModelTests {
     @Test(arguments: ["infinity", "0000-00-00", "0044-03-15 BC", "1500-01-01"])
     func whatACalendarCannotShowIsText(text: String) {
         let answers = Answers()
-        let model = answers.model(.date, text)
+        let model = answers.model(Self.input("date"), text)
         #expect(!model.isOnCalendar && model.text == text)
         #expect(model.finish() && answers.all.isEmpty)
         model.text = "2024-01-02"
         #expect(model.isOnCalendar && model.finish() && answers.all == [.text("2024-01-02")])
     }
 
+    @Test func theCalendarStaysWhileADayIsTyped() throws {
+        let answers = Answers()
+        let model = answers.model(Self.input("date"), "2024-01-02")
+        let shown = model.shownDay
+        for text in ["2024-01-0", "2024-0", "2"] {
+            model.text = text
+            #expect(model.isOnCalendar && model.shownDay == shown)
+        }
+        model.text = "2024-1-3"
+        #expect(model.shownDay == CellInputModel.calendar.date(byAdding: .day, value: 1, to: shown))
+        let endless = answers.model(Self.input("date"), "infinity")
+        endless.text = "infinit"
+        #expect(!endless.isOnCalendar)
+        endless.text = ""
+        #expect(endless.isOnCalendar)
+    }
+
+    @Test func everyInputWorksWithoutAMouse() {
+        let answers = Answers()
+        let timestamp = Self.input("timestamp without time zone")
+        func popover(_ model: CellInputModel) -> CellInputPopover { CellInputPopover(model) { _ in } }
+        let model = answers.model(timestamp, "2024-01-31T10:00:00", defaultName: "DEFAULT")
+        let input = popover(model)
+        for (key, text) in [(UInt16(126), "2024-02-01"), (125, "2024-01-31"), (116, "2024-02-29"), (121, "2024-01-29")] {
+            #expect(input.handle(key) && model.text == text + "T10:00:00")
+        }
+        #expect(input.handle(17, command: "t") && model.text.hasSuffix("T10:00:00") && answers.all.isEmpty)
+        #expect(input.handle(45, command: "n") && input.handle(2, command: "d") && answers.all == [.null, .useDefault])
+        #expect(!input.handle(45) && !input.handle(7, command: "x"))
+        for key in ["⌘T", "⌘N", "⌘D", "↑↓"] { #expect(model.keys?.contains(key) == true) }
+
+        let empty = answers.model(timestamp, nil, takesNull: false)
+        #expect(popover(empty).handle(125) && empty.text == answers.today && !popover(empty).handle(45, command: "n"))
+        #expect(empty.keys?.contains("⌘N") == false && answers.model(.boolean, "true").keys == nil)
+    }
+
     @Test func aRefusalStaysUntilTheTextChanges() {
         let answers = Answers()
         answers.refusal = "too large"
-        let model = answers.model(.time, "10:00:00")
+        let model = answers.model(Self.input("time without time zone"), "10:00:00")
         model.text = "99"
         #expect(!model.finish() && model.problem == "too large")
         model.text = "11:00:00"
@@ -127,8 +183,10 @@ struct CellInputModelTests {
             let grid = try await fixture.openTable()
             var inputs: [String: ColumnInput] = [:]
             for column in Self.columns {
-                let input = CellInput(catalogType: column.declaredType, driver: .postgres, values: column.name == "mood" ? ["sad", "ok"] : nil)
-                inputs[column.name] = ColumnInput(input: input, isNullable: column.isNullable)
+                let values = column.name == "mood" ? ["sad", "ok"] : nil
+                inputs[column.name] = ColumnInput(
+                    catalogType: column.declaredType, driver: .postgres, values: values, isNullable: column.isNullable
+                )
             }
             grid.staging.open(ChangeSet(table: grid.object.ref, columns: Self.columns), pkColumns: ["id"], inputs: inputs, buffer: grid.buffer)
             try await body(grid)
@@ -137,7 +195,7 @@ struct CellInputModelTests {
 
     @Test func aNumberIsCheckedAgainstItsColumn() async throws {
         try await with { grid in
-            for (text, refusal) in [("40000", NumberLimit.Refusal.outOfRange(-32768, 32767)), ("1.5", .notWhole), ("x", .noNumber)] {
+            for (text, refusal) in [("40000", CellInput.Refusal.outOfRange("-32768", "32767")), ("1.5", .notWhole), ("x", .noNumber)] {
                 grid.stageEdit(row: 0, column: 3, text: text)
                 #expect(grid.pendingCount == 0 && grid.editError == refusal.message(for: text))
             }
@@ -155,6 +213,56 @@ struct CellInputModelTests {
             grid.stageEdit(row: 0, column: 2, text: "2024-01-02T03:04:05.123456")
             #expect(grid.pendingCount == 0)
         }
+    }
+
+    @Test func anEmptiedValueIsStagedAsNull() async throws {
+        try await with { grid in
+            for column in [2, 3] {
+                grid.stageEdit(row: 0, column: column, text: "")
+                #expect(grid.displayValue(row: 0, column: column) == .null && grid.editError == nil)
+            }
+            grid.stageEdit(row: 0, column: 1, text: "")
+            #expect(grid.displayValue(row: 0, column: 1) == nil && grid.editError == CellInput.Refusal.empty.message(for: ""))
+            grid.stageEdit(row: 0, column: 4, text: "")
+            #expect(grid.displayValue(row: 0, column: 4) == .text(""))
+        }
+    }
+
+    /// The same text is the same value however it gets into a row.
+    @Test func aPastedValueIsReadLikeATypedOne() async throws {
+        try await with { grid in
+            let texts = ["ok", "2025-01-05 10:00", "7", " a "]
+            grid.pasteRows("3\t" + texts.joined(separator: "\t"))
+            grid.addInsertRow()
+            for (index, text) in texts.enumerated() { grid.stageEdit(row: 3, column: index + 1, text: text) }
+            for column in 1...4 { #expect(grid.displayValue(row: 2, column: column) == grid.displayValue(row: 3, column: column)) }
+            #expect(grid.displayValue(row: 2, column: 2) == .text("2025-01-05T10:00:00+00:00"))
+        }
+    }
+
+    @Test(arguments: [("ok\t3/4/2024\t7", "at"), ("ok\t\t70000", "count"), ("OK\t\t7", "mood")])
+    func aPastedValueItsColumnCannotTakeRefusesThePaste(row: String, column: String) async throws {
+        try await with { grid in
+            grid.pasteRows("3\tok\t2024-03-04\t7\n4\t" + row)
+            #expect(grid.insertedRows.isEmpty && grid.pendingCount == 0)
+            #expect(grid.editError?.contains("2") == true && grid.editError?.contains(column) == true)
+        }
+    }
+
+    /// A word that is no literal, over a value that is one.
+    @Test func infinityTakesThePlaceOfANumber() async throws {
+        let buffer = ResultBuffer()
+        buffer.consume(AsyncThrowingStream { continuation in
+            continuation.yield(.columns(["id", "v"].map { ColumnMeta(name: $0, declaredType: "") }))
+            continuation.yield(.rows([[.int(1), .double(1.5)]]))
+            continuation.finish()
+        })
+        await buffer.waitUntilFinished()
+        let staging = GridEditStaging()
+        let input = ColumnInput(catalogType: "double precision", driver: .postgres, isNullable: true)
+        staging.open(ChangeSet(table: TableRef(name: "t"), pkColumns: ["id"]), pkColumns: ["id"], inputs: ["v": input], buffer: buffer)
+        staging.stageEdit(row: 0, column: 1, text: "Infinity")
+        #expect(staging.displayValue(row: 0, column: 1) == .text("Infinity") && staging.editError == nil)
     }
 
     private func openText(_ table: GridTableView, _ row: Int, _ column: Int) throws {
@@ -215,7 +323,7 @@ struct CellInputModelTests {
                 editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
                 try await GridWindow.untilShown { CellInputPopover.open != nil }
                 let input = try #require(CellInputPopover.open)
-                #expect(input.model.text == "99999" && input.model.problem == NumberLimit.Refusal.outOfRange(-32768, 32767).message(for: "99999"))
+                #expect(input.model.text == "99999" && input.model.problem == CellInput.Refusal.outOfRange("-32768", "32767").message(for: "99999"))
                 input.model.text = "99"
                 #expect(input.handle(36) && CellInputPopover.open == nil)
                 #expect(grid.displayValue(row: 0, column: 3) == .int(99) && grid.editError == nil)
@@ -233,7 +341,27 @@ struct CellInputModelTests {
                 var isReviewing = false
                 grid.staging.endCellEditing(in: window) { isReviewing = true }
                 #expect(isReviewing && CellInputPopover.open == nil)
-                #expect(grid.displayValue(row: 1, column: 2) == .text("2025-05-05 10:00+00:00"))
+                #expect(grid.displayValue(row: 1, column: 2) == .text("2025-05-05T10:00:00+00:00"))
+            }
+        }
+    }
+
+    /// A click elsewhere closes the input, and what is typed next belongs
+    /// there.
+    @Test func aClickElsewhereKeepsTheKeyboard() async throws {
+        try await with { grid in
+            try await GridWindow.show(grid) { window, table in
+                let input = try open(table, 1, 2)
+                input.model.text = "2025-05-05"
+                let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 50, height: 20))
+                window.contentView?.addSubview(editor)
+                #expect(window.makeFirstResponder(editor))
+                input.popoverDidClose(Notification(name: NSPopover.didCloseNotification))
+                #expect(CellInputPopover.open == nil && window.firstResponder === editor)
+                #expect(grid.displayValue(row: 1, column: 2) == .text("2025-05-05T00:00:00+00:00"))
+                #expect(window.makeFirstResponder(nil))
+                try open(table, 1, 2).close(.accepted)
+                #expect(window.firstResponder === table)
             }
         }
     }
@@ -273,11 +401,18 @@ struct CellInputPictures {
     @Test func states() async throws {
         try await write("boolean", height: 140, model(.boolean, "true"))
         try await write("choice", height: 320, model(.choice((1...30).map { "STATE_\($0)" }), "STATE_4", defaultName: L("Use DEFAULT")))
-        try await write("timestamp", height: 330, model(.timestamp(.moment), "2024-02-29T03:04:05.123456Z", defaultName: L("Use DEFAULT")))
-        try await write("infinity", height: 190, model(.timestamp(.local), "infinity"))
-        try await write("null-date", height: 320, model(.date, nil))
+        try await write("unlisted", height: 160, model(.choice(["sad", "ok"]), ""))
+        let moment = CellInput(catalogType: "timestamp with time zone", driver: .postgres)
+        let local = CellInput(catalogType: "timestamp without time zone", driver: .postgres)
+        try await write("offset", height: 220, model(CellInput(catalogType: "time with time zone", driver: .postgres), "10:00:00+07:00"))
+        let typed = "Jan 5 2025"
+        let refusal = CellInput.Refusal.notTemporal(example: "2025-01-31 14:30:00").message(for: typed)
+        try await write("refused-date", height: 440, model(local, nil, defaultName: L("Use DEFAULT"), typed: typed, problem: refusal))
+        try await write("timestamp", height: 400, model(moment, "2024-02-29T03:04:05.123456Z", defaultName: L("Use DEFAULT")))
+        try await write("infinity", height: 220, model(local, "infinity"))
+        try await write("null-date", height: 380, model(CellInput(catalogType: "date", driver: .postgres), nil))
         let limit = try #require(NumberLimit(catalogType: "smallint", driver: .postgres))
-        let problem = NumberLimit.Refusal.outOfRange(-32768, 32767).message(for: "99999")
-        try await write("number", height: 160, model(.number(limit), "5", typed: "99999", problem: problem))
+        let problem = CellInput.Refusal.outOfRange("-32768", "32767").message(for: "99999")
+        try await write("number", height: 180, model(.number(limit), "5", typed: "99999", problem: problem))
     }
 }

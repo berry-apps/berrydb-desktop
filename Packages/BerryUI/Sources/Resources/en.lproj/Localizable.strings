@@ -2258,7 +2258,16 @@
 "Without a time zone" = "Without a time zone";
 "With a time zone. Times are shown and entered in UTC; add an offset such as +07:00 for another one." = "With a time zone. Times are shown and entered in UTC; add an offset such as +07:00 for another one.";
 "Stored with a time zone. Times are in the time zone of the connection." = "Stored with a time zone. Times are in the time zone of the connection.";
-"With a time zone, written as an offset such as +07:00" = "With a time zone, written as an offset such as +07:00";
+"With a time zone, written as an offset such as +07:00. A time without one is in UTC." = "With a time zone, written as an offset such as +07:00. A time without one is in UTC.";
+"“%@” is below 0, which this column does not take" = "“%@” is below 0, which this column does not take";
+"“%@” is neither true nor false" = "“%@” is neither true nor false";
+"“%@” is not one of the values this column had when the table was opened" = "“%@” is not one of the values this column had when the table was opened";
+"“%@” is not in a form this column takes. Write it like %@." = "“%@” is not in a form this column takes. Write it like %@.";
+"“%@” has too many digits after the second. This column keeps %lld." = "“%@” has too many digits after the second. This column keeps %lld.";
+"This column takes neither NULL nor an empty text" = "This column takes neither NULL nor an empty text";
+"Nothing was pasted. Line %lld, column “%@”: %@" = "Nothing was pasted. Line %lld, column “%@”: %@";
+"Day" = "Day";
+"Month" = "Month";
 "Today" = "Today";
 "Hours, minutes and seconds, such as 14:30:00" = "Hours, minutes and seconds, such as 14:30:00";
 "Year, month and day, such as 2025-01-31" = "Year, month and day, such as 2025-01-31";

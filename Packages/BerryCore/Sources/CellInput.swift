@@ -5,25 +5,10 @@ import Foundation
 /// decides, and not the value that happens to be in the cell. A type that is
 /// not known here is a text the server reads.
 public enum CellInput: Equatable, Sendable {
-    public enum Clock: Equatable, Sendable {
-        /// The column stores what the clock on the wall shows.
-        case local
-        /// The column stores a moment, shown in UTC.
-        case moment
-        /// MySQL's `TIMESTAMP`: a moment, shown in the time zone of the
-        /// connection.
-        case connection
-        /// SQL Server's `datetimeoffset`: a moment and its offset, which is a
-        /// part of the text.
-        case offset
-    }
-
     case text
     case boolean
     case number(NumberLimit)
-    case date
-    case time
-    case timestamp(Clock)
+    case temporal(TemporalColumn)
     /// One of these, in the order of the database.
     case choice([String])
 
@@ -33,30 +18,73 @@ public enum CellInput: Equatable, Sendable {
         self = .text
         // SQLite and libSQL keep any value in any column, whatever type it was
         // declared with (https://www.sqlite.org/flextypegood.html).
-        guard let catalogType, let driver, [.postgres, .mysql, .sqlserver].contains(driver) else { return }
+        guard let catalogType, let driver, Self.checkedDrivers.contains(driver) else { return }
         if let values { self = .choice(values); return }
-        let name = ReadValueExactness.typeName(catalogType).trimmingCharacters(in: .whitespaces)
         if let limit = NumberLimit(catalogType: catalogType, driver: driver) { self = .number(limit); return }
+        if let column = TemporalColumn(catalogType: catalogType, driver: driver) { self = .temporal(column); return }
+        let name = ReadValueExactness.typeName(catalogType).trimmingCharacters(in: .whitespaces)
         switch (name, driver) {
         case ("boolean", .postgres), ("bit", .sqlserver): self = .boolean
-        case ("date", _): self = .date
-        case ("time", _), ("time without time zone", .postgres), ("time with time zone", .postgres): self = .time
-        case ("timestamp without time zone", .postgres), ("datetime", _), ("datetime2", .sqlserver), ("smalldatetime", .sqlserver):
-            self = .timestamp(.local)
-        case ("timestamp with time zone", .postgres): self = .timestamp(.moment)
-        case ("timestamp", .mysql): self = .timestamp(.connection)
-        case ("datetimeoffset", .sqlserver): self = .timestamp(.offset)
         case (_, .mysql) where name.hasPrefix("enum"):
             if let values = Self.enumValues(catalogType) { self = .choice(values) }
         default: break
         }
     }
 
+    public var isNumber: Bool { if case .number = self { true } else { false } }
+
+    /// Those whose columns hold only values of their type.
+    fileprivate static let checkedDrivers: Set<DriverID> = [.postgres, .mysql, .sqlserver]
+
+    /// Why a column cannot take a text.
+    public enum Refusal: Error, Equatable {
+        case noNumber, notWhole, tooLarge, negative
+        case outOfRange(String, String)
+        case notBoolean, notListed
+        case notTemporal(example: String)
+        /// The column keeps this many digits of a second.
+        case tooPrecise(Int)
+        /// An empty text is no value of the type, and NULL is not allowed.
+        case empty
+    }
+
+    /// `text` in the form in which it is sent, which the server reads in one
+    /// way whatever its language, date order, time zone or SQL mode is. What
+    /// has no such form is refused, and so is a value the server would store
+    /// as another one.
+    func sent(_ text: String) throws(Refusal) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        switch self {
+        case .text: return text
+        case .boolean:
+            let word = trimmed.lowercased()
+            if ["true", "t", "yes", "y", "on"].contains(word) { return "true" }
+            if ["false", "f", "no", "n", "off"].contains(word) { return "false" }
+            guard let number = Int(word) else { throw .notBoolean }
+            return number == 0 ? "false" : "true"
+        case .number(let limit):
+            if let refusal = limit.refusal(of: trimmed) { throw refusal }
+            return trimmed
+        case .temporal(let column): return try column.sent(trimmed)
+        // MySQL takes digits that are no label for a position in the list,
+        // and stores an empty text for the rest without strict mode
+        // (https://dev.mysql.com/doc/refman/8.4/en/enum.html).
+        case .choice(let values):
+            guard values.contains(text) else { throw .notListed }
+            return text
+        }
+    }
+
+    /// `text` as it is edited.
+    public func edited(_ text: String) -> String {
+        if case .temporal(let column) = self { column.edited(text) } else { text }
+    }
+
     /// Whether the catalog can hold a list of values for a type of this name:
     /// not for one that is built in.
     static func mayHaveListedValues(_ catalogType: String) -> Bool {
         let builtIn: Set = [
-            "text", "character varying", "character", "name", "uuid", "json", "jsonb", "bytea", "xml", "interval", "money", "inet", "cidr",
+            "text", "character varying", "character", "name", "uuid", "json", "jsonb", "bytea", "xml", "interval", "inet", "cidr",
             "tsvector", "oid", "bit", "bit varying",
         ]
         let name = ReadValueExactness.typeName(catalogType)
@@ -64,56 +92,44 @@ public enum CellInput: Equatable, Sendable {
     }
 
     /// The values of MySQL's `enum('a','it''s')`; nil when the text is not
-    /// written like that.
+    /// written like that. A quote is doubled, and MySQL writes a backslash, a
+    /// line break, a carriage return and a NUL as an escape
+    /// (`append_unescaped` in `sql/table.cc` of MySQL 8.4).
     static func enumValues(_ type: String) -> [String]? {
         guard let open = type.firstIndex(of: "("), type.hasSuffix(")") else { return nil }
+        let escapes: [Unicode.Scalar: Unicode.Scalar] = ["n": "\n", "r": "\r", "0": "\0"]
         var values: [String] = []
-        var rest = type[type.index(after: open)...].dropLast()
+        // By scalar: a line break after a carriage return is one `Character`.
+        var rest = type[type.index(after: open)...].dropLast().unicodeScalars
         while true {
-            guard rest.first == "'" else { return nil }
-            rest.removeFirst()
-            var value = ""
-            while let quote = rest.firstIndex(of: "'") {
-                value += rest[..<quote]
-                rest = rest[rest.index(after: quote)...]
-                guard rest.first == "'" else { break }
-                value += "'"
-                rest.removeFirst()
+            guard rest.popFirst() == "'" else { return nil }
+            var value = String.UnicodeScalarView()
+            var isClosed = false
+            while let next = rest.popFirst() {
+                if next == "\\", let escaped = rest.popFirst() {
+                    value.append(escapes[escaped] ?? escaped)
+                } else if next != "'" {
+                    value.append(next)
+                } else if rest.first == "'" {
+                    value.append(rest.removeFirst())
+                } else {
+                    isClosed = true
+                    break
+                }
             }
-            values.append(value)
+            guard isClosed else { return nil }
+            values.append(String(value))
             if rest.isEmpty { return values }
-            guard rest.first == "," else { return nil }
-            rest.removeFirst()
+            guard rest.popFirst() == "," else { return nil }
         }
-    }
-
-    // MARK: Dates
-
-    /// `text` as it is edited: the `Z` of a time that is shown in UTC says
-    /// nothing in a column without a time zone, and MySQL refuses it.
-    public func edited(_ text: String) -> String {
-        guard case .timestamp(let clock) = self, clock != .offset, text.hasSuffix("Z"), Self.day(in: text) != nil else { return text }
-        return String(text.dropLast())
-    }
-
-    /// `text` as it is sent. A moment is shown in UTC, so one that was typed
-    /// without an offset is one in UTC, whatever the time zone of the
-    /// connection is.
-    public func sent(_ text: String) -> String {
-        let text = edited(text)
-        guard self == .timestamp(.moment), let day = Self.day(in: text) else { return text }
-        let time = text[day.range.upperBound...]
-        let isPlain = time.allSatisfy { $0.isASCII && ($0.isNumber || " T:.".contains($0)) }
-        guard isPlain else { return text }
-        return text + (time.contains(":") ? "+00:00" : " 00:00:00+00:00")
     }
 
     /// The day at the start of `text`, for a calendar. Nil for what a calendar
     /// cannot show, such as `infinity`, `0000-00-00` or a year before 1.
     public static func day(in text: String) -> (range: Range<String.Index>, year: Int, month: Int, day: Int)? {
-        let end = text.firstIndex { !$0.isASCII || !($0.isNumber || $0 == "-") } ?? text.endIndex
-        let parts = text[..<end].split(separator: "-", omittingEmptySubsequences: false)
-        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2, !text.hasSuffix("BC"),
+        let end = text.firstIndex { !$0.isASCII || !($0.isNumber || "-/".contains($0)) } ?? text.endIndex
+        let parts = text[..<end].split(omittingEmptySubsequences: false) { "-/".contains($0) }
+        guard parts.count == 3, parts[0].count == 4, (1...2).contains(parts[1].count), (1...2).contains(parts[2].count), !text.hasSuffix("BC"),
               let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]), year >= 1,
               BerryValue.daysSince1970(year: year, month: month, day: day) != nil
         else { return nil }
@@ -140,14 +156,15 @@ public struct NumberLimit: Equatable, Sendable {
     }
 
     private let kind: Kind
+    private let isUnsigned: Bool
     /// The smallest and the largest value, where they are written as numbers.
-    public let range: ClosedRange<Decimal>?
+    private let range: ClosedRange<Decimal>?
     /// PostgreSQL's `NaN` and infinities.
     private let hasWords: Bool
 
     init?(catalogType: String, driver: DriverID) {
         let words = ReadValueExactness.typeName(catalogType).split(separator: " ").map(String.init)
-        let isUnsigned = words.contains("unsigned")
+        isUnsigned = words.contains("unsigned")
         let sizes = ["tinyint": 8, "smallint": 16, "mediumint": 24, "int": 32, "integer": 32, "bigint": 64]
         let name = words.first ?? ""
         if let bits = sizes[name] {
@@ -159,12 +176,24 @@ public struct NumberLimit: Equatable, Sendable {
             hasWords = false
             return
         }
-        hasWords = driver == .postgres
+        let inside = catalogType.split(separator: "(").dropFirst().first?.split(separator: ")").first ?? ""
+        let numbers = inside.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        hasWords = driver == .postgres && name != "money"
         switch name {
-        case "numeric", "decimal":
+        // As a number, since PostgreSQL reads a text by `lc_monetary`, where
+        // the point can stand between thousands, and SQL Server reads `1,5`
+        // as 15.
+        case "money" where driver == .postgres: (kind, range) = (.open, nil)
+        case "money" where driver == .sqlserver, "smallmoney" where driver == .sqlserver:
+            let largest = Decimal(name == "money" ? Int64.max : Int64(Int32.max)) / 10_000
+            kind = .decimal(scale: 4)
+            range = (-largest - Decimal(sign: .plus, exponent: -4, significand: 1))...largest
+        // Four digits, as fewer are taken for a year of this century or the
+        // last one. The year 0 is left out with them.
+        case "year" where driver == .mysql: (kind, range) = (.whole, 1901...2155)
+        // MySQL's `float(7,2)` cuts a number like a `decimal(7,2)`.
+        case "numeric", "decimal", "float" where driver == .mysql && numbers.count == 2, "double" where driver == .mysql && numbers.count == 2:
             // `numeric(5,2)` has three digits before the point.
-            let inside = catalogType.split(separator: "(").dropFirst().first?.split(separator: ")").first ?? ""
-            let numbers = inside.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
             let precision = numbers.first ?? 0, scale = numbers.dropFirst().first ?? 0
             guard (1...38).contains(precision), (0...precision).contains(scale) else {
                 (kind, range) = (.open, nil)
@@ -180,33 +209,30 @@ public struct NumberLimit: Equatable, Sendable {
         }
     }
 
-    public enum Refusal: Equatable, Sendable {
-        case noNumber, notWhole, tooLarge
-        case outOfRange(Decimal, Decimal)
-    }
-
     /// Why the column cannot take `text`; nil when it can.
-    public func refusal(of text: String) -> Refusal? {
-        let text = text.trimmingCharacters(in: .whitespaces)
-        if hasWords, ["nan", "infinity", "-infinity", "inf", "-inf"].contains(text.lowercased()) { return nil }
+    func refusal(of text: String) -> CellInput.Refusal? {
+        if hasWords, kind != .whole, ["nan", "infinity", "-infinity", "inf", "-inf"].contains(text.lowercased()) { return nil }
         guard SQLNumericLiteral.isValid(text) else { return .noNumber }
         switch kind {
-        case .open: return nil
-        case .double: return Double(text)?.isFinite == false ? .tooLarge : nil
-        case .single: return Float(text)?.isFinite == false ? .tooLarge : nil
+        case .open, .double, .single:
+            if isUnsigned, text.hasPrefix("-"), Double(text) != 0 { return .negative }
+            if kind == .double, Double(text)?.isFinite == false { return .tooLarge }
+            if kind == .single, Float(text)?.isFinite == false { return .tooLarge }
+            return nil
+        case .whole where text.contains(where: { !$0.isNumber && $0 != "-" && $0 != "+" }): return .notWhole
         case .whole, .decimal: break
         }
-        // `Decimal` has no number this close to 0.
-        if let number = Double(text), abs(number) < 1e-100 { return kind == .whole && number != 0 ? .notWhole : nil }
-        guard let range, var number = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")), !number.isNaN else { return .tooLarge }
+        guard let range else { return nil }
+        guard var number = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")), !number.isNaN else {
+            // `Decimal` has no number this close to 0 or this far from it.
+            return abs(Double(text) ?? 1) < 1 ? nil : .tooLarge
+        }
         if case .decimal(let scale) = kind {
             var rounded = Decimal()
             NSDecimalRound(&rounded, &number, scale, .plain)
             number = rounded
-        } else if text.contains(where: { !$0.isNumber && $0 != "-" && $0 != "+" }) {
-            return .notWhole
         }
-        return range.contains(number) ? nil : .outOfRange(range.lowerBound, range.upperBound)
+        return range.contains(number) ? nil : .outOfRange(range.lowerBound.description, range.upperBound.description)
     }
 }
 
@@ -214,9 +240,33 @@ public struct NumberLimit: Equatable, Sendable {
 public struct ColumnInput: Equatable, Sendable {
     public let input: CellInput
     public let isNullable: Bool
+    private let takesEmptyText: Bool
+    /// Whether the column stores a JSON document in a form of its own and
+    /// not the text it was given.
+    public let isJSONStoredAnew: Bool
 
-    public init(input: CellInput, isNullable: Bool) {
-        self.input = input
+    public init(catalogType: String, driver: DriverID?, values: [String]? = nil, isNullable: Bool) {
+        input = CellInput(catalogType: catalogType, driver: driver, values: values)
         self.isNullable = isNullable
+        let isChecked = driver.map(CellInput.checkedDrivers.contains) ?? false
+        if case .choice(let list) = input {
+            takesEmptyText = list.contains("")
+        } else {
+            takesEmptyText = !isChecked || BinaryText.isBinary(catalogType) || ColumnText.takesEmptyText(catalogType)
+        }
+        // PostgreSQL's `json` keeps the text
+        // (https://www.postgresql.org/docs/current/datatype-json.html).
+        let type = ReadValueExactness.typeName(catalogType)
+        isJSONStoredAnew = isChecked && (type == "jsonb" || (type == "json" && driver != .postgres))
+    }
+
+    /// `text` as it is sent, nil for NULL. An emptied date or number is NULL:
+    /// SQL Server would store 1900-01-01 or 0 for the empty text, and MySQL
+    /// without strict mode a zero date.
+    public func entered(_ text: String) throws(CellInput.Refusal) -> String? {
+        let isEmpty = text.isEmpty || (input != .text && text.trimmingCharacters(in: .whitespaces).isEmpty)
+        guard isEmpty, !takesEmptyText else { return try input.sent(text) }
+        guard isNullable else { throw .empty }
+        return nil
     }
 }

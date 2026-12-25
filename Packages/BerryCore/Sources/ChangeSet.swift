@@ -134,12 +134,6 @@ public struct ChangeSet: Sendable {
         changes.removeAll()
     }
 
-    /// Drops the first `count` changes in staging order, the order `apply`
-    /// runs them in: those a save that stopped part-way has saved.
-    public mutating func removeFirst(_ count: Int) {
-        changes.removeFirst(min(count, changes.count))
-    }
-
     // MARK: - SQL generation (SQL preview + apply)
 
     /// One statement per change, in staging order — this is exactly what the

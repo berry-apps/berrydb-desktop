@@ -303,16 +303,6 @@ struct ChangeSetTests {
         #expect(await saved.counts.isEmpty)
     }
 
-    @Test func removesTheFirstChangesOnly() {
-        var changeSet = ChangeSet(table: table, pkColumns: ["id"])
-        changeSet.stageUpdate(pk: ["id": .int(1)], column: "name", value: .text("a"))
-        changeSet.stageDelete(pk: ["id": .int(2)])
-        changeSet.removeFirst(1)
-        #expect(changeSet.changes == [.delete(pk: ["id": .int(2)])])
-        changeSet.removeFirst(5)
-        #expect(changeSet.isEmpty)
-    }
-
     /// The grid shows no SQL before Apply, so its statements go through the
     /// gate as one request instead of skipping the soft confirms. On
     /// production, with no prompter, the request is refused.

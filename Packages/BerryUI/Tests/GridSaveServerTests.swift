@@ -30,8 +30,11 @@ private struct GridOnServer {
     /// `(id, name)` where the server numbers the rows. Holds one row.
     let numbered: String
 
+    /// - Parameter login: signs the grid in, and not the observer, as this new
+    ///   login of a SQL Server whose language is British, which reads the day
+    ///   of a date first.
     static func with(
-        _ spelling: Spelling, _ server: TestServer, _ body: (GridOnServer) async throws -> Void
+        _ spelling: Spelling, _ server: TestServer, login: String? = nil, _ body: (GridOnServer) async throws -> Void
     ) async throws {
         DriverRegistry.register(spelling.driver)
         let config = ConnectionConfig(
@@ -40,7 +43,18 @@ private struct GridOnServer {
         )
         let observer = try await spelling.driver.init().connect(config)
         let manager = ConnectionManager()
-        let session = try await manager.open(config)
+        var gridConfig = config
+        if let login {
+            _ = try await rows(observer.execute(
+                "CREATE LOGIN \(login) WITH PASSWORD = '\(server.password)', DEFAULT_LANGUAGE = British"
+            ))
+            _ = try await rows(observer.execute("ALTER SERVER ROLE sysadmin ADD MEMBER \(login)"))
+            gridConfig = ConnectionConfig(
+                driver: spelling.driver.id, name: "grid", host: server.host, port: server.port,
+                username: login, password: server.password, database: server.database
+            )
+        }
+        let session = try await manager.open(gridConfig)
         let suffix = UUID().uuidString.prefix(8).lowercased()
         let grid = GridOnServer(
             session: session, observer: observer, texts: "berry_grid_\(suffix)", numbered: "berry_numbered_\(suffix)"
@@ -63,6 +77,7 @@ private struct GridOnServer {
         }
         await manager.close(session.id)
         for table in [grid.texts, grid.numbered] { _ = try? await grid.behindTheGrid("DROP TABLE \(table)") }
+        if let login { _ = try? await grid.behindTheGrid("DROP LOGIN \(login)") }
         await observer.close()
         if let failure { throw failure }
     }
@@ -538,6 +553,74 @@ extension GridOnServer {
         }
     }
 
+    func languageOfTheGrid() async throws -> String? {
+        try await Self.rows(session.connection.execute("SELECT @@LANGUAGE")).first?.first?.displayString
+    }
+
+    /// A column, a text and what the table then holds, as SQL after the name
+    /// of the column.
+    typealias Entered = (type: String, text: String, stored: String)
+
+    /// What is entered is stored as it reads, typed or pasted, in a session
+    /// that reads dates its own way after `settings`. What the grid shows for
+    /// it can be pasted back, and an emptied value is NULL. `misread` are texts
+    /// of the first column, as SQL, that this session does store as something
+    /// else, which shows that `settings` have an effect.
+    func whatIsEnteredIsStored(_ columns: [Entered], after settings: [String], misread: [(text: String, stored: String)]) async throws {
+        let definitions = columns.enumerated().map { "c\($0.offset) \($0.element.type) NULL" }.joined(separator: ", ")
+        try await withTable("_o", definitions) { table in
+            for sql in settings { _ = try await Self.rows(session.connection.execute(sql)) }
+            for (index, value) in misread.enumerated() {
+                _ = try await Self.rows(session.connection.execute("INSERT INTO \(table) (id, c0) VALUES (\(index + 10), \(value.text))"))
+                let found = try await behindTheGrid("SELECT id FROM \(table) WHERE id = \(index + 10) AND c0 \(value.stored)")
+                #expect(found == [[.int(Int64(index + 10))]], "\(value.text)")
+            }
+            try await behindTheGrid("DELETE FROM \(table)")
+            try await behindTheGrid("INSERT INTO \(table) (id) VALUES (1)")
+            let grid = try await open(table)
+            for (index, column) in columns.enumerated() {
+                grid.stageEdit(row: 0, column: index + 1, text: column.text)
+                #expect(grid.editError == nil, "\(column.type): \(column.text)")
+            }
+            grid.pasteRows("2\t" + columns.map { $0.text }.joined(separator: "\t"))
+            #expect(grid.editError == nil)
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+
+            // A value the driver does not read is only named.
+            let shown = grid.buffer.rows[0].dropFirst()
+            grid.pasteRows("3\t" + shown.map { $0.isShownShortened ? "" : $0.displayString ?? "" }.joined(separator: "\t"))
+            #expect(grid.editError == nil)
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+            for (index, column) in columns.enumerated() {
+                let rows = try await behindTheGrid("SELECT id FROM \(table) WHERE c\(index) \(column.stored) ORDER BY id")
+                let value = grid.buffer.rows[0][index + 1]
+                #expect(rows == (value.isShownShortened ? [1, 2] : [1, 2, 3]).map { [.int($0)] }, "\(column.type): \(column.text), \(value)")
+            }
+
+            for index in columns.indices { grid.stageEdit(row: 0, column: index + 1, text: "") }
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+            let isEmpty = columns.indices.map { "c\($0) IS NULL" }.joined(separator: " AND ")
+            #expect(try await behindTheGrid("SELECT id FROM \(table) WHERE \(isEmpty)") == [[.int(1)]])
+        }
+    }
+
+    /// The labels of an enumerated type as they are, however the catalog
+    /// writes them.
+    func theLabelsOfAnEnumAreOffered(_ type: String, _ labels: [String], hexadecimal: [String]) async throws {
+        try await withTable("_m", "v \(type) NULL") { table in
+            for id in labels.indices { try await behindTheGrid("INSERT INTO \(table) (id) VALUES (\(id))") }
+            let grid = try await open(table)
+            #expect(grid.staging.input(of: grid.buffer.columns[1])?.input == .choice(labels))
+            for (id, label) in labels.enumerated() { grid.stageEdit(row: try row(.int(Int64(id)), in: grid), column: 1, text: label) }
+            await grid.save(on: session)
+            #expect(grid.applyError == nil)
+            #expect(try await behindTheGrid("SELECT HEX(v) FROM \(table) ORDER BY id") == hexadecimal.map { [.text($0)] })
+        }
+    }
+
     /// `reader` may read the table and not add to it.
     func anImportWithoutPermissionSaysWhatTheServerSays(as reader: String, setUp: [String], cleanUp: [String]) async throws {
         try await withTable("_p", "note VARCHAR(50) NULL") { table in
@@ -745,6 +828,28 @@ struct GridSavePostgresTests {
     }
 
     @Test(arguments: TestServer.postgresFamily)
+    func whatIsEnteredIsStored(server: TestServer) async throws {
+        let columns: [GridOnServer.Entered] = [
+            ("TIMESTAMPTZ", "2025-1-5 10:00", "= '2025-01-05 10:00+00'"),
+            ("TIMESTAMPTZ", "2025-01-05 10:00 PM", "= '2025-01-05 22:00+00'"),
+            ("TIMESTAMPTZ", "2025-01-05 10:00 Asia/Bangkok", "= '2025-01-05 03:00+00'"),
+            ("TIMESTAMPTZ", "0044-03-15 10:00:00+00 BC", "= '0044-03-15 10:00:00+00 BC'"),
+            ("TIMESTAMPTZ", "-infinity", "= '-infinity'"), ("TIMESTAMPTZ", "12024-01-02 10:00", "= '12024-01-02 10:00+00'"),
+            ("TIMESTAMP(3)", "2025-01-05 10:00:00.125", "= '2025-01-05 10:00:00.125'"),
+            ("TIMESTAMP", "0044-03-15 10:00:00 BC", "= '0044-03-15 10:00:00 BC'"), ("DATE", "2024/3/4", "= '2024-03-04'"),
+            ("DATE", "0044-03-15 BC", "= '0044-03-15 BC'"), ("DATE", "infinity", "= 'infinity'"), ("TIME", "24:00", "= '24:00'"),
+            ("TIMETZ", "10:00", "= '10:00+00'"), ("TIMETZ", "10:00:00+07:06:40", "= '10:00:00+07:06:40'"),
+            ("BOOLEAN", "yes", "= true"), ("DOUBLE PRECISION", "-Infinity", "= '-Infinity'"), ("MONEY", "1234.5", "= 1234.5::money"),
+        ]
+        try await GridOnServer.with(spelling, server) {
+            try await $0.whatIsEnteredIsStored(
+                columns, after: ["SET datestyle = 'SQL, DMY'", "SET timezone = 'Asia/Ho_Chi_Minh'"],
+                misread: [("'2024-03-04 10:00'", "= '2024-03-04 03:00+00'"), ("'03/04/2024'", "= '2024-04-02 17:00+00'")]
+            )
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
     func noTypeGivesAFalseConflict(server: TestServer) async throws {
         let columns: [GridOnServer.TypedColumn] = [
             .init("integer", "5", "6"), .init("bigint", "9007199254740993", "1"),
@@ -875,6 +980,37 @@ struct GridSaveMySQLTests {
     func anExportedTableIsImportedUnchanged(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) {
             try await $0.anExportedTableIsImportedUnchanged(bits: ("BIT(12)", "261"))
+        }
+    }
+
+    /// Without strict mode the server stores something for every text.
+    @Test(arguments: TestServer.mysqlFamily)
+    func whatIsEnteredIsStored(server: TestServer) async throws {
+        let columns: [GridOnServer.Entered] = [
+            ("DATE", "2024-3-4", "= '2024-03-04'"), ("DATETIME", "2024-03-04 10:00 PM", "= '2024-03-04 22:00:00'"),
+            ("DATETIME(3)", "2024-03-04T10:00:00.125Z", "= '2024-03-04 10:00:00.125'"),
+            // Ten o'clock in the time zone of the grid's connection.
+            ("TIMESTAMP", "2024-03-04 10:00", "= '2024-03-04 03:00:00'"), ("TIME", "-12:30", "= '-12:30:00'"),
+            ("TIME(1)", "100:00:00.5", "= '100:00:00.5'"), ("YEAR", "2024", "= 2024"), ("DECIMAL(5,2)", "-1.25", "= -1.25"),
+            ("ENUM('b','a')", "a", "= 'a'"),
+        ]
+        try await GridOnServer.with(spelling, server) {
+            try await $0.behindTheGrid("SET time_zone = '+00:00'")
+            try await $0.whatIsEnteredIsStored(
+                columns, after: ["SET SESSION sql_mode = ''", "SET time_zone = '+07:00'"],
+                // A zero date, which only a sum compares with in every mode.
+                misread: [("''", "+ 0 = 0"), ("'2024-02-30'", "+ 0 = 0"), ("'24-03-04'", "= '2024-03-04'")]
+            )
+        }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func theLabelsOfAnEnumAreOffered(server: TestServer) async throws {
+        try await GridOnServer.with(spelling, server) {
+            try await $0.theLabelsOfAnEnumAreOffered(
+                #"ENUM('a\\b','x\ny','r\r','it''s','')"#, [#"a\b"#, "x\ny", "r\r", "it's", ""],
+                hexadecimal: ["615C62", "780A79", "720D", "69742773", ""]
+            )
         }
     }
 
@@ -1015,6 +1151,30 @@ struct GridSaveSQLServerTests {
     func anExportedTableIsImportedUnchanged(server: TestServer) async throws {
         try await GridOnServer.with(spelling, server) {
             try await $0.anExportedTableIsImportedUnchanged(bits: ("BIT", "1"))
+        }
+    }
+
+    /// The login has the language, and `SET LANGUAGE` repeats it.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func whatIsEnteredIsStored(server: TestServer) async throws {
+        let columns: [GridOnServer.Entered] = [
+            ("DATETIME", "2024-03-04", "= '20240304'"), ("DATETIME", "2024-03-04 10:00", "= '20240304 10:00:00'"),
+            ("DATETIME", "2024-03-04T05:06:07.997Z", "= '20240304 05:06:07.997'"),
+            ("SMALLDATETIME", "2024-03-04 10:07", "= '20240304 10:07:00'"), ("DATE", "2024-3-4", "= '20240304'"),
+            ("DATETIME2(7)", "2024-03-04 10:00:00.1234567", "= '2024-03-04T10:00:00.1234567'"),
+            ("DATETIMEOFFSET(0)", "2024-03-04 10:00", "= '2024-03-04T10:00:00+00:00'"),
+            ("DATETIMEOFFSET(0)", "2024-03-04 10:00 +07:00", "= '2024-03-04T03:00:00+00:00'"), ("TIME(3)", "9:05", "= '09:05:00'"),
+            ("BIT", "yes", "= 1"), ("MONEY", "1.25", "= 1.25"), ("SMALLMONEY", "-2.5", "= -2.5"), ("REAL", "1e5", "= 100000"),
+        ]
+        let login = "berry_british_\(UUID().uuidString.prefix(8).lowercased())"
+        try await GridOnServer.with(spelling, server, login: login) {
+            #expect(try await $0.languageOfTheGrid() == "British")
+            try await $0.whatIsEnteredIsStored(
+                columns, after: ["SET LANGUAGE British"],
+                misread: [
+                    ("'2024-03-04'", "= '20240403'"), ("'2024-03-04 10:00'", "= '20240403 10:00:00'"), ("''", "= '19000101'"),
+                ]
+            )
         }
     }
 

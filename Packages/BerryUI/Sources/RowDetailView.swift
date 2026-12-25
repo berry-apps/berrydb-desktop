@@ -41,7 +41,7 @@ struct RowDetailView: View {
                                     cellTarget = CellTarget(
                                         row: target.row, column: field.id,
                                         value: field.value, columnName: field.column.name,
-                                        isJSON: field.column.declaredType.lowercased().hasPrefix("json")
+                                        isJSON: CellTarget.isJSON(field.column.declaredType)
                                     )
                                 }
                             }
