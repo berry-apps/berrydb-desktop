@@ -28,6 +28,7 @@ private enum ChartSamples {
     ) async -> ResultChartModel {
         let model = ResultChartModel(columns: columns, rows: rows, isCutOff: isCutOff, pasteboard: .withUniqueName())
         change(&model.request)
+        model.start()
         await model.waitUntilLoaded()
         return model
     }
@@ -39,12 +40,40 @@ struct ResultChartViewTests {
     @Test func theFirstChartSuitsTheResult() {
         let rows: [[BerryValue]] = [[.text("an"), .int(1)], [.text("binh"), .int(2)]]
 
-        #expect(ResultChartModel.firstRequest(columnCount: 2, rows: rows) == .init(x: 0, y: 1))
-        // A customer with several orders gets their total.
-        #expect(ResultChartModel.firstRequest(columnCount: 2, rows: rows + rows) == .init(x: 0, y: 1, combine: .sum))
-        #expect(ResultChartModel.firstRequest(columnCount: 2, rows: [[.int(1), .text("an")]]) == .init(x: 1, y: 0))
+        #expect(ResultChartModel.firstRequest(columnCount: 2, rows: rows) == .init(x: 0, y: 1, combine: .sum))
+        // Counts by year: both columns are numbers, and the year is the axis.
+        let years: [[BerryValue]] = [[.int(2023), .int(40)], [.int(2024), .int(55)]]
+        #expect(ResultChartModel.firstRequest(columnCount: 2, rows: years) == .init(x: 0, y: 1, combine: .sum))
+        let orders: [[BerryValue]] = [[.int(1), .text("an"), .double(12.5)]]
+        #expect(ResultChartModel.firstRequest(columnCount: 3, rows: orders) == .init(x: 0, y: 2, combine: .sum))
+        #expect(ResultChartModel.firstRequest(columnCount: 2, rows: [[.int(1), .text("an")]]) == .init(x: 1, y: 0, combine: .sum))
         #expect(ResultChartModel.firstRequest(columnCount: 2, rows: [[.text("a"), .text("b")]]) == .init(x: 0, y: 1, combine: .count))
         #expect(ResultChartModel.firstRequest(columnCount: 1, rows: [[.int(1)]]) == .init(kind: .histogram, x: 0, y: 0))
+    }
+
+    /// A view makes its model again whenever its parent is drawn, so making
+    /// one must not read the rows.
+    @Test func theRowsAreReadWhenTheSheetAppears() async {
+        let model = ResultChartModel(columns: ChartSamples.columns, rows: ChartSamples.orders, isCutOff: false, pasteboard: .withUniqueName())
+        #expect(!model.isLoading)
+
+        model.start()
+        #expect(model.isLoading)
+        await model.waitUntilLoaded()
+        #expect(model.chart?.points.count == 12)
+    }
+
+    /// Bars of one X value stand one on another, which is their sum.
+    @Test func barsAlwaysCombineTheirRows() async {
+        let model = await ChartSamples.model { $0 = .init(kind: .scatter, x: 0, y: 2) }
+        #expect(model.request.combine == .none)
+
+        model.request.kind = .bar
+        #expect(model.request.combine == .sum)
+        model.request.combine = .none
+        #expect(model.request.combine == .sum)
+        await model.waitUntilLoaded()
+        #expect(model.chart?.points.count == 12)
     }
 
     /// The sheet is there before the chart: the rows are read on another
@@ -62,6 +91,7 @@ struct ResultChartViewTests {
         #expect(!model.isLoading)
         #expect(chart.pointCount == 100_000)
         #expect(chart.points.count == ResultChart.pointLimit)
+        #expect(chart.points.last?.position == 99_999)
     }
 
     @Test func aChangedRequestGivesAnotherChart() async throws {
@@ -139,6 +169,8 @@ struct ResultChartViewTests {
 @Suite("Result chart pictures", .enabled(if: ViewSnapshot.folder != nil), .serialized)
 struct ResultChartPictures {
     private static let size = CGSize(width: 760, height: 560)
+    /// The smallest size the sheet takes.
+    private static let smallest = CGSize(width: 640, height: 520)
 
     private func write(_ name: String, _ model: ResultChartModel, size: CGSize = size, looks: [ViewSnapshot.Look] = [.light]) async throws {
         try await ViewSnapshot.write(name, size: size, looks: looks, settle: .milliseconds(400), VisualizeResultView(model: model, onClose: {}))
@@ -170,7 +202,32 @@ struct ResultChartPictures {
             try writePicture("chart-\(kind.rawValue)-split", model)
         }
         try await write("chart-bar-plain", await ChartSamples.model())
-        try await write("chart-line-narrow", await ChartSamples.model { $0.kind = .line }, size: CGSize(width: 640, height: 520))
+        try await write("chart-line-narrow", await ChartSamples.model { $0.kind = .line }, size: Self.smallest)
+        try await write("chart-bar-split-narrow", await ChartSamples.model(isCutOff: true) { $0.split = 1 }, size: Self.smallest)
+    }
+
+    /// Thirteen groups without their colours, times and long names under
+    /// bars at the smallest size of the sheet, and totals of nine digits.
+    @Test func manyGroupsLongNamesAndLargeTotals() async throws {
+        var groups: [[BerryValue]] = []
+        for group in 0 ..< 14 {
+            for x in 0 ..< 6 { groups.append([.int(Int64(x)), .text("group \(group)"), .double(Double(group * 3 + x)), .null]) }
+        }
+        for kind in [ResultChart.Kind.scatter, .line, .bar] {
+            let model = await ChartSamples.model(groups) { $0 = .init(kind: kind, x: 0, y: 2, split: 1, combine: kind == .bar ? .sum : .none) }
+            try await write("chart-13-groups-\(kind.rawValue)", model, size: Self.smallest)
+            try writePicture("chart-13-groups-\(kind.rawValue)", model)
+        }
+        let start = Date(timeIntervalSince1970: 1_704_067_200)
+        func bars(_ count: Int, _ x: (Int) -> BerryValue) -> [[BerryValue]] {
+            (0 ..< count).map { [x($0), .text("s"), .double(Double($0 % 7 + 1) * 150_000_000), .null] }
+        }
+        let times = bars(30) { .timestamp(start.addingTimeInterval(Double($0) * 5_400), hasTimezone: false) }
+        try await write("chart-times-under-bars", await ChartSamples.model(times), size: Self.smallest)
+        let months = bars(12) { .timestamp(start.addingTimeInterval(Double($0) * 86_400 * 31), hasTimezone: true) }
+        try await write("chart-months-under-bars", await ChartSamples.model(months), size: Self.smallest)
+        let names = bars(9) { .text("Công ty Trách nhiệm hữu hạn Thương mại và Dịch vụ số \($0 + 1)") }
+        try await write("chart-long-names-under-bars", await ChartSamples.model(names), size: Self.smallest)
     }
 
     @Test func statesWithoutAChart() async throws {
@@ -187,14 +244,11 @@ struct ResultChartPictures {
         }
         let clock = ContinuousClock()
         let start = clock.now
-        let scatter = await ChartSamples.model(rows, isCutOff: true) { $0.kind = .scatter }
+        let scatter = await ChartSamples.model(rows, isCutOff: true) { $0 = .init(kind: .scatter, x: 0, y: 2) }
         let reading = clock.now - start
         try await write("chart-100000-scatter", scatter)
         let drawing = clock.now - start - reading
-        let split = await ChartSamples.model(rows) { request in
-            request.kind = .line
-            request.split = 1
-        }
+        let split = await ChartSamples.model(rows) { $0 = .init(kind: .line, x: 0, y: 2, split: 1) }
         try await write("chart-100000-line-groups", split)
         try writePicture("chart-100000-line-groups", split)
         let folder = try #require(ViewSnapshot.folder)

@@ -671,7 +671,7 @@
 "Line" = "Đường";
 "Scatter" = "Phân tán";
 "Histogram" = "Tần suất";
-"Every row" = "Từng dòng";
+"Every row" = "Không gộp";
 "Sum" = "Tổng";
 "Average" = "Trung bình";
 "Minimum" = "Nhỏ nhất";
@@ -690,7 +690,7 @@
 "1 row without a value left out" = "Bỏ qua 1 dòng không có giá trị";
 "%lld rows without a value left out" = "Bỏ qua %lld dòng không có giá trị";
 "%lld of %lld points drawn, evenly spaced" = "Vẽ %1$lld trên %2$lld điểm, cách đều nhau";
-"The %lld smallest groups are drawn as one, Other" = "%lld nhóm nhỏ nhất được vẽ chung thành một nhóm, Khác";
+"The %lld smallest groups are drawn as one, Other" = "%lld nhóm nhỏ nhất được gộp thành nhóm “Khác”";
 "Bar chart" = "Biểu đồ cột";
 "Line chart" = "Biểu đồ đường";
 "Scatter chart" = "Biểu đồ phân tán";
@@ -701,7 +701,7 @@
 "Combine" = "Gộp dòng";
 "Value" = "Giá trị";
 "Save as PNG…" = "Lưu thành PNG…";
-"Picture copied." = "Đã chép ảnh.";
+"Picture copied." = "Đã sao chép ảnh.";
 "The picture could not be made." = "Không tạo được ảnh.";
 "Picture saved." = "Đã lưu ảnh.";
 "Drawing the chart…" = "Đang vẽ biểu đồ…";

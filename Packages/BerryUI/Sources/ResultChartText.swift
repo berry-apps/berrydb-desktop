@@ -74,8 +74,8 @@ enum ResultChartText {
         case .histogram: L("Histogram")
         }
         var sentences = [kind, title(request, columns: columns), L("\(chart.points.count) points")]
-        if let lowest = chart.points.map(\.y).min(), let highest = chart.points.map(\.y).max() {
-            sentences.append(L("Values from \(value(lowest)) to \(value(highest))"))
+        if let range = chart.valueRange {
+            sentences.append(L("Values from \(value(range.lowerBound)) to \(value(range.upperBound))"))
         }
         if !chart.series.isEmpty {
             sentences.append(L("Groups: \(chart.series.joined(separator: ", "))"))
@@ -91,6 +91,34 @@ enum ResultChartText {
     }
 
     static func value(_ number: Double) -> String { number.formatted() }
+
+    /// How the axis names a moment, by the seconds between the first point
+    /// and the last. The X values are read as UTC, so the names are in UTC
+    /// too: in the time zone of the Mac, a day of the result would stand
+    /// under the name of the day before or of the same day, depending on
+    /// where the Mac is. A month carries its year, since the picture is
+    /// read without the query.
+    static func axisFormat(span: Double, locale: Locale = .autoupdatingCurrent) -> Date.FormatStyle {
+        let style = Date.FormatStyle(locale: locale, calendar: utc, timeZone: .gmt)
+        let day = 86_400.0
+        return if span <= 2 * day {
+            style.day().month(.abbreviated).hour().minute()
+        } else if span <= 183 * day {
+            style.day().month(.abbreviated)
+        } else if span <= 1100 * day {
+            style.month(.abbreviated).year()
+        } else {
+            style.year()
+        }
+    }
+
+    /// The calendar of the axis of dates, which puts its lines at the start
+    /// of a day, a month or a year.
+    static let utc: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }()
 
     private static func name(of column: Int, in columns: [String]) -> String {
         column < columns.count ? columns[column] : ""

@@ -70,7 +70,7 @@ struct ResultChartTests {
     }
 
     @Test func everyRowIsAPointWhenNothingIsCombined() throws {
-        let made = try chart(Request(x: 0, y: 1), [
+        let made = try chart(Request(kind: .scatter, x: 0, y: 1), [
             [.text("US"), .int(120)], [.text("VN"), .double(45.5)], [.text("US"), .decimal("30.25")],
         ])
 
@@ -81,6 +81,35 @@ struct ResultChartTests {
         #expect(made.categories == ["US", "VN"])
         #expect(made.series.isEmpty)
         #expect(made.scale == .category)
+    }
+
+    /// Bars of one X value are drawn one on another, so a bar is the sum
+    /// of its rows whether that was asked for or not, and none of the rows
+    /// may be left out to stay within the number of marks.
+    @Test(.timeLimit(.minutes(1)))
+    func aBarStandsForAllItsRowsHoweverManyThereAre() throws {
+        let rows: [[BerryValue]] = (0 ..< 100_000).map { [.text("status \($0 % 5)"), .int(10)] }
+
+        let made = try chart(Request(x: 0, y: 1), rows)
+        #expect(made.points.map(\.label) == (0 ..< 5).map { "status \($0)" })
+        #expect(made.points.map(\.y) == Array(repeating: 200_000, count: 5))
+        #expect(ResultChartText.notices(for: made, isCutOff: false).isEmpty)
+    }
+
+    /// More bars than can be drawn: whole X values go, with all their
+    /// groups, and each bar that is drawn has its full height.
+    @Test(.timeLimit(.minutes(1)))
+    func barsThatAreLeftOutGoWithAllTheirGroups() throws {
+        let rows: [[BerryValue]] = (0 ..< 30_000).map { [.int(Int64($0 / 6)), .int(1), .text("g\($0 % 3)")] }
+
+        let made = try chart(Request(x: 0, y: 1, split: 2, combine: .sum), rows)
+        #expect(made.pointCount == 15_000)
+        #expect(made.points.count <= ResultChart.pointLimit)
+        #expect(made.points.count > ResultChart.pointLimit / 2)
+        #expect(made.points.allSatisfy { $0.y == 2 })
+        let groupsOfBar = Dictionary(grouping: made.points, by: \.position).mapValues { $0.map(\.series).sorted() }
+        #expect(groupsOfBar.values.allSatisfy { $0 == [0, 1, 2] })
+        #expect(groupsOfBar[0] != nil && groupsOfBar[4999] != nil)
     }
 
     // MARK: Rows without a value
@@ -141,6 +170,68 @@ struct ResultChartTests {
         #expect(made.points.map(\.y) == [1, 2])
     }
 
+    /// The X values are read as UTC, so the axis names them in UTC. In the
+    /// time zone of the Mac, the first moment would stand under the day
+    /// before on a Mac west of Greenwich and the second under the day after
+    /// on one east of it. Where the lines of the axis stand is up to Swift
+    /// Charts and shows in a picture only.
+    @Test func theAxisNamesMomentsInUTC() throws {
+        let made = try chart(Request(kind: .line, x: 0, y: 1), [
+            [.date(DateComponents(year: 2024, month: 2, day: 4)), .int(1)], [.text("2024-02-04T23:30:00Z"), .int(2)],
+        ])
+        let english = Locale(identifier: "en_US")
+        let day = 86_400.0
+        for point in made.points {
+            let moment = Date(timeIntervalSince1970: point.position)
+            #expect(moment.formatted(ResultChartText.axisFormat(span: 27 * day, locale: english)) == "Feb 4")
+            #expect(moment.formatted(ResultChartText.axisFormat(span: day, locale: english)).hasPrefix("Feb 4"))
+            #expect(moment.formatted(ResultChartText.axisFormat(span: 400 * day, locale: english)) == "Feb 2024")
+            #expect(moment.formatted(ResultChartText.axisFormat(span: 4000 * day, locale: english)) == "2024")
+        }
+        #expect(made.points.count == 2)
+        #expect(ResultChartText.utc.timeZone == .gmt)
+    }
+
+    /// Keys of 64 bits and long decimals differ beyond what a `Double`
+    /// holds. Read as numbers, neighbours would be one X value with one sum.
+    @Test func numbersADoubleCannotHoldStayApartOnTheXAxis() throws {
+        let keys = try chart(Request(x: 0, y: 1, combine: .sum), (0 ..< 4).map { [.int(1_234_567_890_123_456_789 + Int64($0)), .int(1)] })
+        #expect(keys.scale == .category)
+        #expect(keys.points.map(\.label) == (0 ..< 4).map { String(1_234_567_890_123_456_789 + $0) })
+        #expect(keys.points.map(\.y) == [1, 1, 1, 1])
+
+        let decimals = try chart(
+            Request(kind: .line, x: 0, y: 1, combine: .sum), (0 ..< 3).map { [.decimal("0.1234567890123456789\($0)"), .int(1)] }
+        )
+        #expect(decimals.scale == .category)
+        #expect(decimals.points.count == 3)
+
+        // An average as PostgreSQL returns it, and the same long number twice.
+        let apart = try chart(Request(kind: .line, x: 0, y: 1), [
+            [.int(1 << 53), .int(1)], [.decimal("3.5000000000000000"), .int(1)], [.decimal("4.2500000000000000"), .int(1)],
+            [.int(1_234_567_890_123_456_789), .int(1)], [.int(1_234_567_890_123_456_789), .int(1)],
+        ])
+        #expect(apart.scale == .number)
+    }
+
+    /// Under a bar a time is a name. PostgreSQL returns the months of
+    /// `date_trunc` as timestamps, far too long to stand side by side.
+    @Test func aTimeUnderABarIsWrittenAsItsDay() throws {
+        func moment(_ day: Int, _ seconds: Double = 0) -> BerryValue {
+            .timestamp(Date(timeIntervalSince1970: 1_704_067_200 + Double(day) * 86_400 + seconds), hasTimezone: true)
+        }
+        let months = try chart(Request(x: 0, y: 1), [[moment(31), .int(2)], [moment(0), .int(1)], [moment(60), .int(3)]])
+        #expect(months.categories == ["2024-01-01", "2024-02-01", "2024-03-01"])
+        #expect(months.points.map(\.y) == [1, 2, 3])
+
+        let hours = try chart(Request(x: 0, y: 1), [[moment(0, 5_400), .int(1)], [moment(1), .int(2)]])
+        #expect(hours.categories == ["2024-01-01 01:30:00", "2024-01-02 00:00:00"])
+
+        // What the result already shows as a month or a day stays as it is.
+        let texts = try chart(Request(x: 0, y: 1), [[.text("2024-02"), .int(1)], [.text("2024-01"), .int(2)]])
+        #expect(texts.categories == ["2024-01", "2024-02"])
+    }
+
     @Test(arguments: ["2024-13-01", "2024-02-30", "2024", "20240301", "2024-03-01T25:00", "2024-03-01 10:00:00 pm", "March 2024", "2024-03-01T10:00+"])
     func textThatIsNoDateKeepsTheOrderOfTheResult(text: String) throws {
         #expect(ResultChart.instant(ofISO: text) == nil)
@@ -180,6 +271,23 @@ struct ResultChartTests {
         #expect(ResultChartText.label(of: made.points[1], in: made) == "g9, x: 10")
     }
 
+    /// "Other" is an everyday name for a group. Marks of one name are drawn
+    /// as one group, so the group that holds the smallest ones takes
+    /// another name then.
+    @Test func aGroupOfTheResultNamedOtherStaysApartFromTheSmallestGroups() throws {
+        var rows: [[BerryValue]] = []
+        for group in 0 ..< 14 {
+            for _ in 0 ..< (group == 0 ? 20 : 15 - group) { rows.append([.int(1), .int(1), .text(group == 0 ? "Other" : "g\(group)")]) }
+        }
+
+        let made = try chart(Request(x: 0, y: 1, split: 2, combine: .average), rows)
+        #expect(made.series.count == ResultChart.seriesLimit)
+        #expect(Set(made.series).count == ResultChart.seriesLimit)
+        #expect(made.series.first == "Other")
+        #expect(made.series.last == "Other (3)")
+        #expect(made.points.map(\.y) == Array(repeating: 1, count: ResultChart.seriesLimit))
+    }
+
     @Test func aGroupWithoutANameIsCalledNULL() throws {
         let made = try chart(Request(x: 0, y: 1, split: 2), [[.int(1), .int(1), .null], [.int(2), .int(1), .text("a")]])
 
@@ -198,6 +306,16 @@ struct ResultChartTests {
         #expect(ResultChartText.title(Request(kind: .histogram, x: 0, y: 0), columns: ["age"]) == "Histogram of age")
     }
 
+    /// The distance between the largest numbers a `Double` holds is
+    /// infinite, and an index made from it would end the app.
+    @Test func aHistogramOfTheLargestNumbersHasItsClasses() throws {
+        let made = try chart(Request(kind: .histogram, x: 0, y: 0), [[.double(-1.7e308)], [.double(0)], [.double(1.7e308)]])
+
+        #expect(made.points.map(\.y) == [1, 1, 1])
+        #expect(made.categories.allSatisfy { $0.count < 30 })
+        #expect(Set(made.categories).count == 3)
+    }
+
     @Test func aHistogramOfOneValueHasOneClass() throws {
         let made = try chart(Request(kind: .histogram, x: 0, y: 0), [[.int(5)], [.int(5)]])
 
@@ -214,12 +332,18 @@ struct ResultChartTests {
 
         let every = try chart(Request(kind: .scatter, x: 0, y: 1, split: 2), rows)
         #expect(every.pointCount == 100_000)
-        #expect(every.points.count == ResultChart.pointLimit)
+        // Each group keeps its share, from its first point to its last.
+        for series in every.series.indices {
+            let own = every.points.filter { $0.series == series }
+            #expect(own.count == 166)
+            #expect(own.first?.position == Double(series))
+        }
+        #expect(every.points.count == 166 * ResultChart.seriesLimit)
         #expect(every.points.first?.position == 0)
         #expect(every.points.last?.position == 99_999)
         #expect(every.series.count == ResultChart.seriesLimit)
         #expect(ResultChartText.notices(for: every, isCutOff: false) == [
-            "\(2000.formatted()) of \(100_000.formatted()) points drawn, evenly spaced", "The 29 smallest groups are drawn as one, Other",
+            "\(1992.formatted()) of \(100_000.formatted()) points drawn, evenly spaced", "The 29 smallest groups are drawn as one, Other",
         ])
 
         let summed = try chart(Request(kind: .bar, x: 2, y: 1, combine: .sum), rows)

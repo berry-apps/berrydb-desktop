@@ -6,7 +6,8 @@ import Foundation
 /// each, so it runs off the main actor, and what it returns is small: a view
 /// with a mark for each of 100,000 rows would not move any more, so at most
 /// `pointLimit` points are drawn and the chart says when that leaves some
-/// out.
+/// out. What is left out is whole points: a point that is drawn always
+/// stands for all the rows it combines.
 struct ResultChart: Equatable, Sendable {
     enum Kind: String, CaseIterable, Identifiable, Sendable {
         case bar, line, scatter, histogram
@@ -31,6 +32,14 @@ struct ResultChart: Equatable, Sendable {
         var y: Int
         var split: Int?
         var combine = Combine.none
+
+        /// A bar stands for all rows of its X value, and bars of one X value
+        /// are drawn one on another, so a bar chart always combines rows.
+        var normalized: Request {
+            var request = self
+            if kind == .bar, combine == .none { request.combine = .sum }
+            return request
+        }
     }
 
     enum Scale: Equatable, Sendable {
@@ -52,7 +61,8 @@ struct ResultChart: Equatable, Sendable {
     /// an accessibility element, so the time to draw grows with their
     /// number, and a plot a few hundred points wide shows no more of them.
     static let pointLimit = 2000
-    /// Groups a legend can still tell apart by symbol and line pattern.
+    /// Groups a legend can still tell apart without colour: `ResultChartCard`
+    /// has that many symbols and line patterns.
     static let seriesLimit = 12
 
     let scale: Scale
@@ -66,6 +76,8 @@ struct ResultChart: Equatable, Sendable {
     let categories: [String]
     /// The points before any were left out to stay within `pointLimit`.
     let pointCount: Int
+    /// The lowest and the highest value among all of them.
+    let valueRange: ClosedRange<Double>?
     /// The rows that were read.
     let rowCount: Int
     /// The rows among them without a value to draw.
@@ -75,7 +87,7 @@ struct ResultChart: Equatable, Sendable {
 
     /// Nil when the task that asked was cancelled.
     static func make(_ request: Request, rows: [[BerryValue]]) -> ResultChart? {
-        var builder = Builder(request: request, rows: rows)
+        var builder = Builder(request: request.normalized, rows: rows)
         return request.kind == .histogram ? builder.histogram() : builder.chart()
     }
 
@@ -234,16 +246,43 @@ private struct Builder {
         var moved = Array(repeating: kept.count, count: seriesNames.count)
         for (place, index) in kept.enumerated() { moved[index] = place }
         foldedSeriesCount = seriesNames.count - kept.count
-        seriesNames = kept.map { seriesNames[$0] } + [L("Other")]
+        let names = kept.map { seriesNames[$0] }
+        // A group of the result can have this very name, and marks of one
+        // name are drawn as one group.
+        var other = L("Other")
+        if names.contains(other) { other += " (\(foldedSeriesCount))" }
+        while names.contains(other) { other += "*" }
+        seriesNames = names + [other]
         for index in samples.indices { samples[index].series = moved[samples[index].series] }
     }
 
+    /// The number in full when a `Double` may not hold it: an integer
+    /// beyond 53 bits, a decimal of more than 15 digits.
+    private func exact(_ value: BerryValue) -> Decimal? {
+        switch value {
+        case .int(let number) where number.magnitude > 1 << 53: Decimal(number)
+        case .decimal(let text) where text.utf8.count > 15: Decimal(string: text)
+        default: nil
+        }
+    }
+
+    /// Keys of 64 bits and long decimals can differ only beyond what a
+    /// `Double` holds. Two of them that become one `Double` would be one X
+    /// value with one sum, so a column with such a pair is an axis of
+    /// categories. An average of sixteen decimal places stays a number.
     private func scale() -> ResultChart.Scale {
         var (hasValue, allNumbers, allDates) = (false, true, true)
+        var long: [Double: Decimal] = [:]
         for row in rows {
             guard let x = value(request.x, of: row) else { continue }
             hasValue = true
-            if allNumbers, number(x) == nil { allNumbers = false }
+            if allNumbers {
+                if let double = number(x) {
+                    if let exact = exact(x), let other = long.updateValue(exact, forKey: double), other != exact { allNumbers = false }
+                } else {
+                    allNumbers = false
+                }
+            }
             if allDates, ResultChart.instant(of: x) == nil { allDates = false }
             if !allNumbers, !allDates { return .category }
         }
@@ -312,26 +351,55 @@ private struct Builder {
         // Rows of one X value stay in the order of the result.
         samples.sort { ($0.position, $0.row) < ($1.position, $1.row) }
 
-        let drawn = Self.thinned(samples)
+        let drawn = thinned(samples)
+        // Under a bar a time is a name. Where the result shows it in a form
+        // longer than a day, which does not fit there, it is written as its
+        // day, with the time only when one of them has a time.
+        var time = Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day()
+        if drawn.contains(where: { $0.position.truncatingRemainder(dividingBy: 86_400) != 0 }) {
+            time = time.dateTimeSeparator(.space).time(includingFractionalSeconds: false)
+        }
         let points = drawn.map { sample in
-            ResultChart.Point(
-                label: rows[sample.row][request.x].displayString ?? "", position: sample.position, y: sample.y, series: sample.series
-            )
+            var label = rows[sample.row][request.x].displayString ?? ""
+            if scale == .date, request.kind == .bar, label.count > 10 {
+                label = Date(timeIntervalSince1970: sample.position).formatted(time)
+            }
+            return ResultChart.Point(label: label, position: sample.position, y: sample.y, series: sample.series)
         }
         var seen = Set<String>()
+        let values = samples.map(\.y)
         return ResultChart(
             scale: scale, series: request.split == nil ? [] : seriesNames, points: points,
-            categories: points.map(\.label).filter { seen.insert($0).inserted }, pointCount: samples.count, rowCount: rows.count,
+            categories: points.map(\.label).filter { seen.insert($0).inserted }, pointCount: samples.count,
+            valueRange: values.min().flatMap { lowest in values.max().map { lowest ... $0 } }, rowCount: rows.count,
             rowsLeftOut: leftOut, foldedSeriesCount: foldedSeriesCount
         )
     }
 
-    /// Every n-th sample, first and last included, when there are more than
-    /// can be drawn.
-    private static func thinned(_ samples: [Sample]) -> [Sample] {
+    /// The points to draw when there are more than `pointLimit`, each as it
+    /// is. Of a bar chart whole X values are left out, since the bars of one
+    /// X value belong together. Of lines and points each group keeps an
+    /// equal share, spread evenly from its first point to its last: every
+    /// n-th point of all of them together falls into step with the order of
+    /// the groups and leaves a group without points over long stretches.
+    private func thinned(_ samples: [Sample]) -> [Sample] {
         let limit = ResultChart.pointLimit
         guard samples.count > limit else { return samples }
-        return (0 ..< limit).map { samples[$0 * (samples.count - 1) / (limit - 1)] }
+        let seriesCount = max(1, seriesNames.count)
+        func spread<Element>(_ elements: [Element], over count: Int) -> [Element] {
+            guard elements.count > count, count > 1 else { return elements }
+            return (0 ..< count).map { elements[$0 * (elements.count - 1) / (count - 1)] }
+        }
+        if request.kind == .bar {
+            var positions: [Double] = []
+            for sample in samples where positions.last != sample.position { positions.append(sample.position) }
+            let kept = Set(spread(positions, over: max(2, limit / seriesCount)))
+            return samples.filter { kept.contains($0.position) }
+        }
+        var groups = Array(repeating: [Sample](), count: seriesCount)
+        for sample in samples { groups[sample.series].append(sample) }
+        let share = max(2, limit / max(1, groups.filter { !$0.isEmpty }.count))
+        return groups.flatMap { spread($0, over: share) }.sorted { ($0.position, $0.row) < ($1.position, $1.row) }
     }
 
     /// The values of the Y column counted in classes of equal width. Their
@@ -351,20 +419,33 @@ private struct Builder {
         foldSeries(&samples)
         guard let lowest = samples.map(\.y).min(), let highest = samples.map(\.y).max() else {
             return ResultChart(
-                scale: .category, series: [], points: [], categories: [], pointCount: 0, rowCount: rows.count, rowsLeftOut: leftOut,
-                foldedSeriesCount: 0
+                scale: .category, series: [], points: [], categories: [], pointCount: 0, valueRange: nil, rowCount: rows.count,
+                rowsLeftOut: leftOut, foldedSeriesCount: 0
             )
         }
         let classCount = lowest == highest ? 1 : min(50, Int(log2(Double(samples.count)).rounded(.up)) + 1)
-        let width = (highest - lowest) / Double(classCount)
+        // The distance between the largest numbers a `Double` holds is not
+        // one of them, so where a difference is infinite each side is
+        // divided first.
+        var width = (highest - lowest) / Double(classCount)
+        if !width.isFinite { width = highest / Double(classCount) - lowest / Double(classCount) }
         let seriesCount = max(1, seriesNames.count)
         var counts = Array(repeating: Array(repeating: 0, count: seriesCount), count: classCount)
         for sample in samples {
-            let place = width > 0 ? min(classCount - 1, Int((sample.y - lowest) / width)) : 0
-            counts[place][sample.series] += 1
+            var steps = width > 0 ? (sample.y - lowest) / width : 0
+            if !steps.isFinite { steps = sample.y / width - lowest / width }
+            counts[min(classCount - 1, max(0, Int(steps)))][sample.series] += 1
         }
-        let edges = (0 ... classCount).map { lowest + width * Double($0) }
-        var texts = edges.map { $0.formatted(.number.precision(.significantDigits(1 ... 4))) }
+        let edges = (0 ... classCount).map { place in
+            let edge = lowest + width * Double(place)
+            let part = Double(place) / Double(classCount)
+            return edge.isFinite ? edge : lowest * (1 - part) + highest * part
+        }
+        // Written in full, the largest number a `Double` holds has 309
+        // digits, so edges beyond fifteen get an exponent.
+        let style = FloatingPointFormatStyle<Double>.number.precision(.significantDigits(1 ... 4))
+        let isHuge = max(abs(lowest), abs(highest)) >= 1e15
+        var texts = edges.map { $0.formatted(isHuge ? style.notation(.scientific) : style) }
         if Set(texts).count < texts.count { texts = edges.map { String($0) } }
         let categories = (0 ..< classCount).map { "\(texts[$0]) – \(texts[$0 + 1])" }
         var points: [ResultChart.Point] = []
@@ -375,9 +456,11 @@ private struct Builder {
                 points.append(.init(label: categories[place], position: Double(place), y: Double(counts[place][series]), series: series))
             }
         }
+        let heights = points.map(\.y)
         return ResultChart(
             scale: .category, series: request.split == nil ? [] : seriesNames, points: points, categories: categories,
-            pointCount: points.count, rowCount: rows.count, rowsLeftOut: leftOut, foldedSeriesCount: foldedSeriesCount
+            pointCount: points.count, valueRange: heights.min().flatMap { lowest in heights.max().map { lowest ... $0 } },
+            rowCount: rows.count, rowsLeftOut: leftOut, foldedSeriesCount: foldedSeriesCount
         )
     }
 }
