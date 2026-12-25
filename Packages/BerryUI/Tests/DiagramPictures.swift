@@ -96,6 +96,9 @@ struct DiagramPictures {
             let losses = TextLoss.Kind.allCases.map { TextLoss(kind: $0, subjects: ["orders", "customers"]) }
             let lossy = DiagramFileContent(picture: contents[0].picture, texts: [.mermaid: WrittenDiagram(text: "", losses: losses)])
             try await write("every-loss", [lossy]) { $0.format = .mermaid }
+            let parents = (1...9).map { TableRef(name: "referenced_table_\($0)") }
+            let incomplete = DiagramFileContent(picture: contents[0].picture, statements: contents[0].statements, missingParents: parents)
+            try await write("many-parents", [incomplete]) { $0.format = .sql }
 
             // The files, to be looked at beside the tab.
             guard let folder = ViewSnapshot.folder else { return }
