@@ -107,6 +107,7 @@ struct TableDesignerSheet: View {
             schedulePreviewRefresh()
             // A column put back and removed again is asked for again.
             draft.acknowledgedDrops.formIntersection(alteration.droppedColumns)
+            draft.acknowledgedConversions.formIntersection(alteration.convertedColumns)
         }
         .onDisappear { previewTask?.cancel() }
     }
@@ -420,7 +421,8 @@ struct TableDesignerSheet: View {
             // own checkbox.
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if alteration.blocked.isEmpty, alteration.droppedColumns.isEmpty, previewInsights.isEmpty {
+                    if alteration.blocked.isEmpty, alteration.droppedColumns.isEmpty, alteration.convertedColumns.isEmpty,
+                       previewInsights.isEmpty {
                         Text(L("No notices for these edits."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -431,6 +433,11 @@ struct TableDesignerSheet: View {
                     }
                     ForEach(alteration.droppedColumns, id: \.self) { column in
                         dropToggle(column)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 6)
+                    }
+                    ForEach(alteration.convertedColumns, id: \.self) { column in
+                        conversionToggle(column)
                             .padding(.horizontal, 10)
                             .padding(.top, 6)
                     }
@@ -473,18 +480,24 @@ struct TableDesignerSheet: View {
     }
 
     private func dropToggle(_ column: String) -> some View {
-        Toggle(isOn: Binding(
-            get: { draft.acknowledgedDrops.contains(column) },
-            set: { isOn in
-                if isOn {
-                    draft.acknowledgedDrops.insert(column)
-                } else {
-                    draft.acknowledgedDrops.remove(column)
-                }
-            }
-        )) {
+        tick(column, in: $draft.acknowledgedDrops) {
             Text(L("Delete column \"\(column)\" and its data")).foregroundStyle(.red)
         }
+    }
+
+    private func conversionToggle(_ column: String) -> some View {
+        tick(column, in: $draft.acknowledgedConversions) {
+            Text(L("Convert the values of column \"\(column)\"")).foregroundStyle(.orange)
+        }
+    }
+
+    private func tick(_ column: String, in ticked: Binding<Set<String>>, @ViewBuilder label: () -> some View) -> some View {
+        Toggle(isOn: Binding(
+            get: { ticked.wrappedValue.contains(column) },
+            set: { isOn in
+                if isOn { ticked.wrappedValue.insert(column) } else { ticked.wrappedValue.remove(column) }
+            }
+        ), label: label)
         .toggleStyle(.checkbox)
         .font(.caption)
     }
@@ -503,6 +516,8 @@ struct TableDesignerSheet: View {
                 .foregroundStyle(.orange)
         } else if isNarrow, let column = alteration.droppedColumns.first(where: { !draft.acknowledgedDrops.contains($0) }) {
             dropToggle(column)
+        } else if isNarrow, let column = alteration.convertedColumns.first(where: { !draft.acknowledgedConversions.contains($0) }) {
+            conversionToggle(column)
         } else if let reviewError {
             Label(reviewError, systemImage: "xmark.octagon.fill")
                 .font(.caption)
@@ -548,7 +563,9 @@ struct TableDesignerSheet: View {
     private var canReview: Bool {
         guard design.isValid else { return false }
         if editingExisting != nil, !hasStatements(design) { return false }
-        return alteration.allowsApply(acknowledging: draft.acknowledgedDrops)
+        return alteration.allowsApply(
+            acknowledging: draft.acknowledgedDrops, conversions: draft.acknowledgedConversions
+        )
     }
 
     private func splitList(_ text: String) -> [String] {

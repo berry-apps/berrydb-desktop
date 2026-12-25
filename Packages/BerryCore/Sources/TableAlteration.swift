@@ -51,7 +51,7 @@ public struct TableAlteration {
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
         return try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval, check: { [original] in
             let ref = original.ref
-            let current = TableDesign(detail: try await session.introspector.tableDetail(ref))
+            let current = try await TableDesign.load(ref, from: session.introspector)
             guard current.hasSameDefinition(as: original) else { throw TableChangedError(table: ref) }
         })
     }

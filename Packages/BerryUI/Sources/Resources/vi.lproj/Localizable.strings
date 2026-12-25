@@ -848,7 +848,6 @@
 "This database can't add a foreign key to an existing table." = "Database này không thêm được khóa ngoại vào bảng đã có.";
 "Changing the foreign key on \"%@\" isn't supported yet." = "Chưa hỗ trợ sửa khóa ngoại trên \"%@\".";
 "Removing the foreign key on \"%@\" isn't supported yet." = "Chưa hỗ trợ xoá khóa ngoại trên \"%@\".";
-"A changed index is dropped and built again from the columns and uniqueness shown here. Anything else it has, such as a filter, a sort order or an expression, is lost." = "Index được sửa sẽ bị xoá và tạo lại từ các cột và thuộc tính duy nhất hiển thị ở đây. Mọi thuộc tính khác của nó, như bộ lọc, thứ tự sắp xếp hoặc biểu thức, sẽ mất.";
 "This database can't undo these statements together. If one fails, the ones before it stay applied." = "Database này không hoàn tác được các câu lệnh này cùng nhau. Nếu một câu thất bại, các câu trước đó vẫn được áp dụng.";
 "The table \"%@\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it." = "Bảng \"%@\" đã thay đổi kể từ khi được mở ở đây, nên chưa có gì được áp dụng. Hãy đóng tab này và mở lại bảng để sửa.";
 "Client certificate (optional)" = "Chứng chỉ client (tùy chọn)";
@@ -2217,3 +2216,12 @@
 "Rules" = "Quy tắc";
 "No constraints, indexes or column details." = "Không có ràng buộc, index hay chi tiết cột.";
 "Not read yet. Refresh the schema to read constraints, indexes and column details." = "Chưa đọc. Làm mới schema để đọc ràng buộc, index và chi tiết cột.";
+"A changed index is dropped and built again from the columns and uniqueness shown here. A comment or storage setting it has is lost." = "Index đã đổi sẽ bị xoá rồi tạo lại từ các cột và thuộc tính duy nhất hiện ở đây. Ghi chú hoặc thiết lập lưu trữ của index sẽ mất.";
+"Index \"%@\" has more than its columns, such as a filter, a sort order or an expression, or it couldn't be read. Building it again here would lose that." = "Index \"%@\" không chỉ có các cột, chẳng hạn còn có bộ lọc, thứ tự sắp xếp hoặc biểu thức, hoặc không đọc được. Tạo lại tại đây sẽ làm mất phần đó.";
+"Column \"%@\" needs a type." = "Cột \"%@\" cần có kiểu dữ liệu.";
+"The server computes column \"%@\", so its type, NULL rule and default can't be changed here." = "Máy chủ tự tính cột \"%@\", nên không đổi được kiểu, quy tắc NULL và giá trị mặc định của cột tại đây.";
+"The server did not give the whole definition of column \"%@\", so a change could lose a part of it." = "Máy chủ không cho đọc đủ định nghĩa của cột \"%@\", nên thay đổi có thể làm mất một phần định nghĩa.";
+"Column \"%@\" can't be changed here without changing more than its definition: %@." = "Không đổi được cột \"%1$@\" tại đây mà không làm thay đổi thêm phần khác: %2$@.";
+"A check of column \"%@\" uses its name. Apply the new name first, then the other changes." = "Một ràng buộc CHECK của cột \"%@\" dùng tên cột. Hãy áp dụng tên mới trước, rồi mới đến các thay đổi khác.";
+"The server converts the values of a changed column and may lock the table while it does. A value that doesn't fit is refused, or on some servers cut or replaced." = "Máy chủ chuyển đổi giá trị của cột được sửa và có thể khoá bảng trong lúc đó. Giá trị không vừa sẽ bị từ chối, hoặc bị cắt hay thay thế trên một số máy chủ.";
+"Convert the values of column \"%@\"" = "Chuyển đổi giá trị của cột \"%@\"";

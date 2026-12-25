@@ -170,3 +170,33 @@ extension MySQLIntrospector: TableRulesReading {
         }
     }
 }
+
+extension MySQLIntrospector: ColumnDefinitionReading {
+    public func columnDefinitions(of table: TableRef) async throws -> [ColumnDefinition] {
+        let sql = try await ddl(of: SchemaObject(kind: .table, name: table.name, database: table.database ?? defaultDatabase))
+        let settings = try await connection.queryAll("SELECT @@SESSION.sql_mode, @@SESSION.explicit_defaults_for_timestamp").first
+        return Self.columnDefinitions(
+            in: sql, readsBackslashes: settings?.text(0)?.contains("NO_BACKSLASH_ESCAPES") != true,
+            timestampsAreImplicit: settings?.integer(1) == 0
+        )
+    }
+
+    /// SHOW CREATE TABLE doubles a backslash in a text also for a session that
+    /// would then read it as two (observed with MariaDB 13.1), so such a
+    /// column cannot be given back there.
+    static func columnDefinitions(in sql: String, readsBackslashes: Bool, timestampsAreImplicit: Bool) -> [ColumnDefinition] {
+        (CreateTableText(sql, quotesNames: true)?.columns ?? []).map { column in
+            var definition = ColumnDefinition(
+                name: column.name, type: column.type, isNullable: column.isNullable, defaultValue: column.defaultValue
+            )
+            definition.text = column
+            definition.timestampsAreImplicit = timestampsAreImplicit
+            if column.has(.generated) {
+                definition.obstacle = .generated
+            } else if !readsBackslashes, column.definition.contains("\\") {
+                definition.obstacle = .attribute("NO_BACKSLASH_ESCAPES")
+            }
+            return definition
+        }
+    }
+}

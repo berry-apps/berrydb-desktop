@@ -345,7 +345,7 @@ struct TableAlterationTests {
             }
         }
 
-        #expect(error.edits.map(\.reason) == [.typeChanged])
+        #expect(error.edits.map(\.reason) == [.columnUnreadable])
         #expect(connection.statements.isEmpty)
     }
 }

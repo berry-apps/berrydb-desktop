@@ -11,17 +11,25 @@ public struct SchemaChangePlan: Sendable, Equatable {
     /// The indexes that `changes` drops and creates again with another
     /// definition, by the name they had.
     public var rebuiltIndexes: Set<String>
+    /// The columns whose values the server converts, by the name they get. A
+    /// change known to keep every value is not among them.
+    public var convertedColumns: Set<String>
 
-    public init(changes: [SchemaChange] = [], blocked: [BlockedEdit] = [], rebuiltIndexes: Set<String> = []) {
+    public init(
+        changes: [SchemaChange] = [], blocked: [BlockedEdit] = [], rebuiltIndexes: Set<String> = [],
+        convertedColumns: Set<String> = []
+    ) {
         self.changes = changes
         self.blocked = blocked
         self.rebuiltIndexes = rebuiltIndexes
+        self.convertedColumns = convertedColumns
     }
 
     /// The risks of one change of this plan by itself.
     func risks(of change: SchemaChange) -> Set<ChangeRisk> {
         switch change {
         case .dropColumn(_, let column): [.dataLoss(column: column.name)]
+        case .alterColumn(_, _, let column) where convertedColumns.contains(column.name): [.valuesConverted(column: column.name)]
         case .dropTable(_, let table): Set(table.columns.map { .dataLoss(column: $0.name) })
         case .dropIndex(_, let index) where rebuiltIndexes.contains(index.name): [.indexRebuild]
         default: []
@@ -48,13 +56,25 @@ public struct BlockedEdit: Sendable, Equatable, Identifiable {
         case tableMoved
         /// A name or another required field is empty.
         case incomplete
+        /// The engine changes a column only by building its table again.
         case typeChanged
         case nullabilityChanged
         case defaultChanged
+        case typeMissing
+        case columnIsGenerated
+        /// The definition the statement has to repeat was not read.
+        case columnUnreadable
+        /// The column has an attribute, or the session a setting, with which
+        /// the statement would change more than was asked for.
+        case columnHas(String)
+        /// Its own check names the column by the name it is losing.
+        case checkNamesColumn
         case primaryKeyChanged
         /// Columns or indexes that take each other's names, listed by the
         /// names they had.
         case renameCycle([String])
+        /// The index would lose what the designer does not show of it.
+        case indexHasMore
         /// The engine cannot rename an index.
         case indexRenamed
         /// The index or foreign key uses a column that the edit removes.
@@ -133,6 +153,10 @@ extension BlockedEdit {
             case .nullabilityChanged: column.isNullable = before.isNullable
             case .defaultChanged: column.defaultValue = before.defaultValue
             case .primaryKeyChanged: column.isPrimaryKey = before.isPrimaryKey
+            case .typeMissing, .columnIsGenerated, .columnUnreadable, .columnHas, .checkNamesColumn:
+                column.type = before.type
+                column.isNullable = before.isNullable
+                column.defaultValue = before.defaultValue
             default: column.name = before.name
             }
         }

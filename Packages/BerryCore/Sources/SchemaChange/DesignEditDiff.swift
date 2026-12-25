@@ -48,6 +48,7 @@ private struct Comparison {
     /// keeps the one it had.
     private let finalNames: [UUID: String]
     private var blocked: [BlockedEdit] = []
+    private var converted: Set<String> = []
 
     init(original: TableDesign, edited: TableDesign, driver: DriverID) {
         self.original = original
@@ -68,7 +69,8 @@ private struct Comparison {
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql),
     /// and are renamed after them, because on PostgreSQL an index removed
     /// with its column keeps its name until the column is gone. New indexes
-    /// come after the renames, by the final column names.
+    /// come after the renames, by the final column names. A column is changed
+    /// between the two, under its new name.
     mutating func plan() -> SchemaChangePlan {
         if edited.name != original.name || edited.database != original.database {
             block(.table, original.name, .tableMoved)
@@ -77,9 +79,9 @@ private struct Comparison {
         let indexes = compareIndexes()
         let addedKeys = compareForeignKeys()
         return SchemaChangePlan(
-            changes: indexes.dropped + columns.dropped + indexes.renamed + columns.renamed + columns.added
-                + indexes.created + addedKeys,
-            blocked: blocked, rebuiltIndexes: indexes.rebuilt
+            changes: indexes.dropped + columns.dropped + indexes.renamed + columns.renamed + columns.altered
+                + columns.added + indexes.created + addedKeys,
+            blocked: blocked, rebuiltIndexes: indexes.rebuilt, convertedColumns: converted
         )
     }
 
@@ -89,9 +91,12 @@ private struct Comparison {
 
     // MARK: Columns
 
-    private mutating func compareColumns() -> (dropped: [SchemaChange], renamed: [SchemaChange], added: [SchemaChange]) {
+    private mutating func compareColumns() -> (
+        dropped: [SchemaChange], renamed: [SchemaChange], altered: [SchemaChange], added: [SchemaChange]
+    ) {
         let originals = Dictionary(original.columns.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var added: [SchemaChange] = []
+        var altered: [SchemaChange] = []
         var renames: [Rename] = []
         for column in edited.columns {
             let subject = BlockedEdit.Subject.column(column.id)
@@ -107,13 +112,13 @@ private struct Comparison {
             }
             if column.name.isBlank {
                 block(subject, before.name, .incomplete)
-            } else if column.name != before.name {
-                renames.append(Rename(id: column.id, from: before.name, to: column.name))
             }
-            if column.type != before.type { block(subject, before.name, .typeChanged) }
-            if column.isNullable != before.isNullable { block(subject, before.name, .nullabilityChanged) }
-            if ColumnSpec(column).defaultValue != ColumnSpec(before).defaultValue {
-                block(subject, before.name, .defaultChanged)
+            let change = alteration(from: before, to: column)
+            // Its own statement renames the column as well.
+            let isRenamedWithIt = driver == .mysql && change != nil
+            if let change { altered.append(change) }
+            if !column.name.isBlank, column.name != before.name, !isRenamedWithIt {
+                renames.append(Rename(id: column.id, from: before.name, to: column.name))
             }
             if column.isPrimaryKey != before.isPrimaryKey { block(subject, before.name, .primaryKeyChanged) }
         }
@@ -128,7 +133,58 @@ private struct Comparison {
         } else if let first = cyclic.first {
             block(.column(first.id), first.from, .renameCycle(cyclic.map(\.from)))
         }
-        return (dropped, ordered.map { .renameColumn(table, from: $0.from, to: $0.to) }, added)
+        return (dropped, ordered.map { .renameColumn(table, from: $0.from, to: $0.to) }, altered, added)
+    }
+
+    /// The change of a column's type, NULL rule and default, or nil when they
+    /// are the same or the change is blocked.
+    private mutating func alteration(from before: ColumnDesign, to column: ColumnDesign) -> SchemaChange? {
+        var old = ColumnSpec(before)
+        let new = ColumnSpec(column)
+        let isRetyped = old.type != new.type
+        guard isRetyped || old.isNullable != new.isNullable || old.defaultValue != new.defaultValue else { return nil }
+        let subject = BlockedEdit.Subject.column(column.id)
+        if driver == .sqlite || driver == .libsql {
+            if isRetyped { block(subject, before.name, .typeChanged) }
+            if old.isNullable != new.isNullable { block(subject, before.name, .nullabilityChanged) }
+            if old.defaultValue != new.defaultValue { block(subject, before.name, .defaultChanged) }
+            return nil
+        }
+        if let reason = obstacle(from: old, to: new) {
+            block(subject, before.name, reason)
+            return nil
+        }
+        guard !new.name.isBlank else { return nil }
+        // The rename has run by then.
+        if driver != .mysql { old.name = new.name }
+        let keepsValues = driver == .postgres && ColumnTypeRules.isWidening(from: old.type, to: new.type)
+        // PostgreSQL and SQL Server refuse NOT NULL while there is a NULL.
+        // MySQL does so only in strict mode, and stores 0 or '' otherwise
+        // (https://dev.mysql.com/doc/refman/8.4/en/sql-mode.html#sql-mode-strict).
+        let replacesNull = driver == .mysql && old.isNullable && !new.isNullable
+        if (isRetyped && !keepsValues) || replacesNull { converted.insert(new.name) }
+        return .alterColumn(table, from: old, to: new)
+    }
+
+    private func obstacle(from old: ColumnSpec, to new: ColumnSpec) -> BlockedEdit.Reason? {
+        guard let definition = old.definition else { return .columnUnreadable }
+        switch definition.obstacle {
+        case .generated: return .columnIsGenerated
+        case .unreadable: return .columnUnreadable
+        case .attribute(let name): return .columnHas(name)
+        case nil: break
+        }
+        if new.type.isBlank { return .typeMissing }
+        if definition.timestampsAreImplicit, ColumnTypeRules.base(new.type) == "timestamp", !new.isNullable, new.defaultValue == nil {
+            return .columnHas("explicit_defaults_for_timestamp = OFF")
+        }
+        // MariaDB writes the check of a column into it, and RENAME COLUMN
+        // follows the name there while CHANGE takes the text as it is.
+        let checks = (definition.text?.clauses ?? []).filter { $0.kind == .other("CHECK") }
+        let namesItself = checks.contains { check in
+            CatalogToken.all(in: check.text).contains { $0.name.lowercased() == old.name.lowercased() }
+        }
+        return old.name != new.name && namesItself ? .checkNamesColumn : nil
     }
 
     /// `renames` in an order where each new name is free by the time it is
@@ -218,6 +274,8 @@ private struct Comparison {
             guard isRedefined || index.name != beforeSpec.name else { continue }
             if isPrimaryKey(beforeSpec) {
                 block(subject, beforeSpec.name, .primaryKeyChanged)
+            } else if isRedefined, before?.hasMore == true {
+                block(subject, beforeSpec.name, .indexHasMore)
             } else if isRedefined {
                 dropped.append(.dropIndex(table, beforeSpec))
                 created.append(.createIndex(table, target))
@@ -349,9 +407,19 @@ extension ColumnSpec {
     init(_ column: ColumnDesign) {
         let hasDefault = column.defaultValue.map { !$0.isBlank } ?? false
         self.init(
-            name: column.name, type: column.type, isNullable: column.isNullable,
-            defaultValue: hasDefault ? column.defaultValue : nil, isPrimaryKey: column.isPrimaryKey
+            name: column.name, type: column.type.trimmingCharacters(in: .whitespaces), isNullable: column.isNullable,
+            defaultValue: hasDefault ? column.defaultValue : nil, isPrimaryKey: column.isPrimaryKey,
+            definition: column.definition
         )
+    }
+}
+
+extension TableRules.Index {
+    /// Whether its name, columns and uniqueness are all of it.
+    var isPlain: Bool {
+        let isUsual = method.map { ["BTREE", "NONCLUSTERED"].contains($0.uppercased()) } ?? true
+        let hasPlainParts = parts.allSatisfy { $0.isExpression != true && $0.options == nil }
+        return isUsual && hasPlainParts && included == nil && filter == nil && isValid != false && unknown == nil
     }
 }
 

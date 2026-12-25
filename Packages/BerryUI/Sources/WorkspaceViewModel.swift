@@ -2844,8 +2844,7 @@ public final class WorkspaceViewModel {
     public func tableDesign(of object: SchemaObject) async -> TableDesign? {
         guard let catalog else { return nil }
         let ref = object.ref
-        guard let detail = try? await catalog.tableDetail(ref) else { return nil }
-        var design = TableDesign(detail: detail)
+        guard var design = try? await catalog.tableDesign(ref) else { return nil }
         design.catalog = object.catalog
         return design
     }

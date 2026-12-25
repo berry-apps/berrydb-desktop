@@ -52,12 +52,16 @@ extension DriverID {
 
 protocol StatementPerChangeEmitter: SchemaChangeEmitter {
     func sql(for change: SchemaChange, dialect: any SQLDialect) throws -> String
+    /// For a change that takes more than one statement.
+    func sqls(for change: SchemaChange, dialect: any SQLDialect) throws -> [String]
 }
 
 extension StatementPerChangeEmitter {
+    func sqls(for change: SchemaChange, dialect: any SQLDialect) throws -> [String] { [try sql(for: change, dialect: dialect)] }
+
     func statements(for plan: SchemaChangePlan, dialect: any SQLDialect) throws -> [PlannedStatement] {
-        let statements = try plan.changes.map { change in
-            PlannedStatement(sql: try sql(for: change, dialect: dialect), risks: plan.risks(of: change))
+        let statements = try plan.changes.flatMap { change in
+            try sqls(for: change, dialect: dialect).map { PlannedStatement(sql: $0, risks: plan.risks(of: change)) }
         }
         return statements.markingNonTransactional(dialect)
     }

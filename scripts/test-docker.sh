@@ -112,6 +112,9 @@ Client tools sign in with a password read from a file
 CSV file into DynamoDB
 CSV file into libSQL
 CSV file into MySQL and MariaDB
+Change of a column on MySQL
+Change of a column on Postgres
+Change of a column on SQL Server
 Diagram loading on libSQL
 Diagram loading on MySQL and MariaDB
 Diagram loading on Postgres

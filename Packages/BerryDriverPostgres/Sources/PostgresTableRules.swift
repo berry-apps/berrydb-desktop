@@ -161,3 +161,19 @@ extension PostgresCatalogReader {
         return indexes
     }
 }
+
+extension PostgresIntrospector: ColumnDefinitionReading {
+    public func columnDefinitions(of table: TableRef) async throws -> [ColumnDefinition] {
+        guard let oid = try await PostgresCatalogReader.oid(of: table, on: connection) else { return [] }
+        return try await PostgresCatalogReader(connection: connection, relations: [oid]).columns().map { column in
+            let isGenerated = !column.generated.isEmpty
+            var definition = ColumnDefinition(
+                name: column.name, type: column.type, isNullable: !column.isNotNull,
+                defaultValue: isGenerated ? nil : column.expression
+            )
+            definition.collation = column.collation
+            definition.obstacle = isGenerated ? .generated : nil
+            return definition
+        }
+    }
+}

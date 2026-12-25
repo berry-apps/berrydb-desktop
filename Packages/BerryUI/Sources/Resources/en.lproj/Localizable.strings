@@ -848,7 +848,6 @@
 "This database can't add a foreign key to an existing table." = "This database can't add a foreign key to an existing table.";
 "Changing the foreign key on \"%@\" isn't supported yet." = "Changing the foreign key on \"%@\" isn't supported yet.";
 "Removing the foreign key on \"%@\" isn't supported yet." = "Removing the foreign key on \"%@\" isn't supported yet.";
-"A changed index is dropped and built again from the columns and uniqueness shown here. Anything else it has, such as a filter, a sort order or an expression, is lost." = "A changed index is dropped and built again from the columns and uniqueness shown here. Anything else it has, such as a filter, a sort order or an expression, is lost.";
 "This database can't undo these statements together. If one fails, the ones before it stay applied." = "This database can't undo these statements together. If one fails, the ones before it stay applied.";
 "The table \"%@\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it." = "The table \"%@\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it.";
 "Client certificate (optional)" = "Client certificate (optional)";
@@ -2217,3 +2216,12 @@
 "Rules" = "Rules";
 "No constraints, indexes or column details." = "No constraints, indexes or column details.";
 "Not read yet. Refresh the schema to read constraints, indexes and column details." = "Not read yet. Refresh the schema to read constraints, indexes and column details.";
+"A changed index is dropped and built again from the columns and uniqueness shown here. A comment or storage setting it has is lost." = "A changed index is dropped and built again from the columns and uniqueness shown here. A comment or storage setting it has is lost.";
+"Index \"%@\" has more than its columns, such as a filter, a sort order or an expression, or it couldn't be read. Building it again here would lose that." = "Index \"%@\" has more than its columns, such as a filter, a sort order or an expression, or it couldn't be read. Building it again here would lose that.";
+"Column \"%@\" needs a type." = "Column \"%@\" needs a type.";
+"The server computes column \"%@\", so its type, NULL rule and default can't be changed here." = "The server computes column \"%@\", so its type, NULL rule and default can't be changed here.";
+"The server did not give the whole definition of column \"%@\", so a change could lose a part of it." = "The server did not give the whole definition of column \"%@\", so a change could lose a part of it.";
+"Column \"%@\" can't be changed here without changing more than its definition: %@." = "Column \"%@\" can't be changed here without changing more than its definition: %@.";
+"A check of column \"%@\" uses its name. Apply the new name first, then the other changes." = "A check of column \"%@\" uses its name. Apply the new name first, then the other changes.";
+"The server converts the values of a changed column and may lock the table while it does. A value that doesn't fit is refused, or on some servers cut or replaced." = "The server converts the values of a changed column and may lock the table while it does. A value that doesn't fit is refused, or on some servers cut or replaced.";
+"Convert the values of column \"%@\"" = "Convert the values of column \"%@\"";

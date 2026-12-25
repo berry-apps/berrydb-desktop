@@ -20,6 +20,9 @@ struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
             return "ALTER TABLE \(table) DROP COLUMN \(dialect.quoteIdentifier(column.name))"
         case .renameColumn(_, let from, let to):
             return rename(from, to: to, kind: "COLUMN", of: table, dialect: dialect)
+        case .alterColumn:
+            // More than one statement, written by `sqls(for:dialect:)`.
+            throw SchemaChangeNotExpressible(change: change)
         case .createIndex(let table, let spec):
             return createIndex(spec, on: table, dialect: dialect)
         case .dropIndex(_, let spec):
@@ -35,6 +38,39 @@ struct SQLServerSchemaChangeEmitter: StatementPerChangeEmitter {
             guard let name = key.constraintName else { throw SchemaChangeNotExpressible(change: change) }
             return "ALTER TABLE \(table) DROP CONSTRAINT \(dialect.quoteIdentifier(name))"
         }
+    }
+
+    /// A default is a constraint of its own, which no statement changes. It
+    /// also keeps ALTER COLUMN from giving the column another type, though not
+    /// another length
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql).
+    func sqls(for change: SchemaChange, dialect: any SQLDialect) throws -> [String] {
+        guard case .alterColumn(let ref, let old, let new) = change else { return [try sql(for: change, dialect: dialect)] }
+        let definition = old.definition
+        let alter = "ALTER TABLE \(dialect.qualifiedName(of: ref))"
+        let column = dialect.quoteIdentifier(new.name)
+        let isRetyped = old.type != new.type
+        let hasNewBase = ColumnTypeRules.base(old.type) != ColumnTypeRules.base(new.type)
+        let movesDefault = old.defaultValue != new.defaultValue || (isRetyped && hasNewBase)
+        var sqls: [String] = []
+        if movesDefault, old.defaultValue != nil {
+            guard let name = definition?.defaultConstraint else { throw SchemaChangeNotExpressible(change: change) }
+            sqls.append("\(alter) DROP CONSTRAINT \(dialect.quoteIdentifier(name))")
+        }
+        if isRetyped || old.isNullable != new.isNullable {
+            // Both the collation and the NULL rule fall back to those of the
+            // database when they are left out.
+            let takesCollation = ColumnTypeRules.isCharacterType(new.type) && !ColumnTypeRules.namesCollation(new.type)
+            let collation = definition?.collation.flatMap { takesCollation ? " COLLATE \($0)" : nil } ?? ""
+            sqls.append("\(alter) ALTER COLUMN \(column) \(new.type)\(collation) \(new.isNullable ? "NULL" : "NOT NULL")")
+        }
+        if movesDefault, let value = new.defaultValue {
+            // A name the server made up is made up again.
+            let name = definition?.isDefaultNamedByServer == false ? definition?.defaultConstraint : nil
+            let constraint = name.map { "CONSTRAINT \(dialect.quoteIdentifier($0)) " } ?? ""
+            sqls.append("\(alter) ADD \(constraint)DEFAULT \(value) FOR \(column)")
+        }
+        return sqls
     }
 
     /// The first argument is a path whose parts are quoted as identifiers,

@@ -9,6 +9,9 @@ public struct ColumnDesign: Sendable, Equatable, Identifiable {
     public var isPrimaryKey: Bool
     /// Raw SQL default fragment (e.g. `0`, `'x'`, `CURRENT_TIMESTAMP`), or nil.
     public var defaultValue: String?
+    /// The column as it was read from its server; nil for a new one. An edit
+    /// leaves it as it is.
+    public var definition: ColumnDefinition?
 
     public init(
         id: UUID = UUID(),
@@ -32,6 +35,9 @@ public struct IndexDesign: Sendable, Equatable, Identifiable {
     public var name: String
     public var columns: [String]
     public var isUnique: Bool
+    /// An existing index has, or may have, more than the designer shows, such
+    /// as a filter. Built again from what is shown, it would lose that.
+    public var hasMore = false
 
     public init(id: UUID = UUID(), name: String = "", columns: [String] = [], isUnique: Bool = false) {
         self.id = id
@@ -132,6 +138,42 @@ public struct TableDesign: Sendable, Equatable {
             },
             catalog: detail.ref.catalog
         )
+    }
+
+    /// The table as it is now, with what its changes have to know. Every
+    /// comparison of two reads of one table goes through this.
+    static func load(_ ref: TableRef, from introspector: any Introspector) async throws -> TableDesign {
+        var design = TableDesign(detail: try await introspector.tableDetail(ref))
+        if let reader = introspector as? any ColumnDefinitionReading {
+            design.take(try await orNil { try await reader.columnDefinitions(of: ref) } ?? [])
+        }
+        if let reader = introspector as? any TableRulesReading {
+            let rules = try await orNil { try await reader.rulesWithoutKeys(of: [ref])[ref] } ?? nil
+            for index in design.indexes.indices {
+                let name = design.indexes[index].name
+                design.indexes[index].hasMore = rules?.indexes.first { $0.name == name }?.isPlain != true
+            }
+        }
+        return design
+    }
+
+    /// Nil when the server refuses the query. The design then opens without
+    /// what it asked for, and the edits that need it are blocked.
+    private static func orNil<Value>(_ read: () async throws -> Value) async throws -> Value? {
+        do { return try await read() } catch DriverError.queryFailed { return nil }
+    }
+
+    /// The type and the default become the server's own text: some
+    /// introspection queries leave out a length or the quotes of a default.
+    mutating func take(_ definitions: [ColumnDefinition]) {
+        let byName = Dictionary(definitions.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        for index in columns.indices {
+            guard let definition = byName[columns[index].name] else { continue }
+            columns[index].definition = definition
+            columns[index].type = definition.type
+            columns[index].isNullable = definition.isNullable
+            columns[index].defaultValue = definition.defaultValue
+        }
     }
 
     var ref: TableRef { TableRef(database: database, name: name, catalog: catalog) }

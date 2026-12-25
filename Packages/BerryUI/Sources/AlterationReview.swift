@@ -8,10 +8,13 @@ struct AlterationReview: Equatable {
     var blocked: [BlockedEdit] = []
     /// Columns whose values are deleted, by the name they have in the table.
     var droppedColumns: [String] = []
+    /// Columns whose values are converted, by the name they get.
+    var convertedColumns: [String] = []
 
-    /// Whether Apply may run once the columns in `acknowledged` are ticked.
-    func allowsApply(acknowledging acknowledged: Set<String>) -> Bool {
-        blocked.isEmpty && acknowledged.isSuperset(of: droppedColumns)
+    /// Whether Apply may run once the columns in `acknowledged` and in
+    /// `conversions` are ticked.
+    func allowsApply(acknowledging acknowledged: Set<String>, conversions: Set<String> = []) -> Bool {
+        blocked.isEmpty && acknowledged.isSuperset(of: droppedColumns) && conversions.isSuperset(of: convertedColumns)
     }
 }
 
@@ -21,7 +24,8 @@ extension AlterationReview {
             blocked: plan.blocked,
             droppedColumns: plan.changes.compactMap { change in
                 if case .dropColumn(_, let column) = change { column.name } else { nil }
-            }
+            },
+            convertedColumns: plan.convertedColumns.sorted()
         )
     }
 }
@@ -59,11 +63,23 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
         return text("Changing whether column \"\(name)\" allows NULL isn't supported yet.")
     case .defaultChanged:
         return text("Changing the default of column \"\(name)\" isn't supported yet.")
+    case .typeMissing:
+        return text("Column \"\(name)\" needs a type.")
+    case .columnIsGenerated:
+        return text("The server computes column \"\(name)\", so its type, NULL rule and default can't be changed here.")
+    case .columnUnreadable:
+        return text("The server did not give the whole definition of column \"\(name)\", so a change could lose a part of it.")
+    case .columnHas(let attribute):
+        return text("Column \"\(name)\" can't be changed here without changing more than its definition: \(attribute).")
+    case .checkNamesColumn:
+        return text("A check of column \"\(name)\" uses its name. Apply the new name first, then the other changes.")
     case .primaryKeyChanged:
         return text("Changing the primary key (\"\(name)\") isn't supported yet.")
     case .renameCycle(let names):
         let list = names.joined(separator: ", ")
         return text("These take each other's names, which can't be done in one step here: \(list). Rename one of them to a free name first.")
+    case .indexHasMore:
+        return text("Index \"\(name)\" has more than its columns, such as a filter, a sort order or an expression, or it couldn't be read. Building it again here would lose that.")
     case .indexRenamed:
         return text("This database can't rename index \"\(name)\". Remove it and add an index with the new name.")
     case .usesRemovedColumn(let column):
@@ -85,9 +101,15 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
 func alterationWarnings(for statements: [PlannedStatement], bundle: Bundle = berryModuleBundle) -> [String] {
     let risks = statements.reduce(into: Set<ChangeRisk>()) { $0.formUnion($1.risks) }
     var warnings: [String] = []
+    if risks.contains(where: { if case .valuesConverted = $0 { true } else { false } }) {
+        warnings.append(String(
+            localized: "The server converts the values of a changed column and may lock the table while it does. A value that doesn't fit is refused, or on some servers cut or replaced.",
+            bundle: bundle
+        ))
+    }
     if risks.contains(.indexRebuild) {
         warnings.append(String(
-            localized: "A changed index is dropped and built again from the columns and uniqueness shown here. Anything else it has, such as a filter, a sort order or an expression, is lost.",
+            localized: "A changed index is dropped and built again from the columns and uniqueness shown here. A comment or storage setting it has is lost.",
             bundle: bundle
         ))
     }

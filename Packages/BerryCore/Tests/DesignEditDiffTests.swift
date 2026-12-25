@@ -144,9 +144,14 @@ struct DesignEditDiffTests {
 
     @Test(arguments: sqlEngines)
     func typeChangeIsBlockedNotWarned(driver: DriverID) {
-        #expect(blockedReasons(driver) { $0.columns[2].type = "varchar(9)" } == [.typeChanged])
-        #expect(blockedReasons(driver) { $0.columns[2].isNullable = false } == [.nullabilityChanged])
-        #expect(blockedReasons(driver) { $0.columns[2].defaultValue = "'x'" } == [.defaultChanged])
+        // The other engines have statements for these, and need the whole
+        // definition of the column, which `original` does not hold.
+        let hasNoStatement = driver == .sqlite || driver == .libsql
+        #expect(blockedReasons(driver) { $0.columns[2].type = "varchar(9)" } == [hasNoStatement ? .typeChanged : .columnUnreadable])
+        #expect(blockedReasons(driver) { $0.columns[2].isNullable = false }
+            == [hasNoStatement ? .nullabilityChanged : .columnUnreadable])
+        #expect(blockedReasons(driver) { $0.columns[2].defaultValue = "'x'" }
+            == [hasNoStatement ? .defaultChanged : .columnUnreadable])
         #expect(blockedReasons(driver) { $0.columns[2].isPrimaryKey = true } == [.primaryKeyChanged])
         #expect(plan(driver) { $0.columns[2].defaultValue = " " } == SchemaChangePlan())
     }
@@ -216,6 +221,35 @@ struct DesignEditDiffTests {
     @Test(arguments: [DriverID.sqlite, .libsql])
     func sqliteIndexRenameIsBlocked(driver: DriverID) {
         #expect(blockedReasons(driver) { $0.indexes[0].name = "idx_b" } == [.indexRenamed])
+    }
+
+    /// A partial index, for example. Its name and its removal are safe.
+    @Test(arguments: sqlEngines)
+    func anIndexWithMoreThanItsColumnsIsNotBuiltAgain(driver: DriverID) {
+        var table = original
+        table.indexes[0].hasMore = true
+        func plan(_ edit: (inout TableDesign) -> Void) -> SchemaChangePlan {
+            var edited = table
+            edit(&edited)
+            return DesignEditDiff.plan(original: table, edited: edited, driver: driver)
+        }
+        #expect(plan { $0.indexes[0].isUnique = true } == SchemaChangePlan(blocked: [
+            BlockedEdit(subject: .index(table.indexes[0].id), name: "idx_a", reason: .indexHasMore),
+        ]))
+        #expect(plan { $0.indexes = [] }.blocked.isEmpty)
+        #expect(plan { $0.columns[1].name = "client_id" }.blocked.isEmpty)
+    }
+
+    @Test func onlyAnOrdinaryIndexIsPlain() {
+        let plain = TableRules.Index(name: "i", method: "btree", isUnique: true, parts: [.init("a"), .init("b")])
+        #expect(plain.isPlain)
+        var others = [plain, plain, plain, plain, plain]
+        others[0].method = "gin"
+        others[1].filter = "(a > 1)"
+        others[2].included = ["c"]
+        others[3].parts[1].options = "DESC"
+        others[4].unknown = ["filter"]
+        #expect(others.allSatisfy { !$0.isPlain })
     }
 
     /// Rows added to the form and not filled in used to be left out of the

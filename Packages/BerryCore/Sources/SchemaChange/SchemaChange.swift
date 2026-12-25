@@ -8,15 +8,20 @@ public struct ColumnSpec: Sendable, Hashable {
     /// Raw SQL default fragment, or nil.
     public var defaultValue: String?
     public var isPrimaryKey: Bool
+    /// What the server said about the column when it was read; nil for a new
+    /// one.
+    public var definition: ColumnDefinition?
 
     public init(
-        name: String, type: String, isNullable: Bool = true, defaultValue: String? = nil, isPrimaryKey: Bool = false
+        name: String, type: String, isNullable: Bool = true, defaultValue: String? = nil, isPrimaryKey: Bool = false,
+        definition: ColumnDefinition? = nil
     ) {
         self.name = name
         self.type = type
         self.isNullable = isNullable
         self.defaultValue = defaultValue
         self.isPrimaryKey = isPrimaryKey
+        self.definition = definition
     }
 }
 
@@ -85,6 +90,10 @@ public enum SchemaChange: Sendable, Hashable {
     case addColumn(TableRef, ColumnSpec)
     case dropColumn(TableRef, ColumnSpec)
     case renameColumn(TableRef, from: String, to: String)
+    /// Another type, NULL rule or default, and on MySQL and MariaDB another
+    /// name with it, since one ALTER TABLE cannot rename a column and change
+    /// it under the new name.
+    case alterColumn(TableRef, from: ColumnSpec, to: ColumnSpec)
     case createIndex(TableRef, IndexSpec)
     case dropIndex(TableRef, IndexSpec)
     case renameIndex(TableRef, from: String, to: String)
@@ -95,6 +104,7 @@ public enum SchemaChange: Sendable, Hashable {
         switch self {
         case .createTable(let table, _), .dropTable(let table, _),
              .addColumn(let table, _), .dropColumn(let table, _), .renameColumn(let table, _, _),
+             .alterColumn(let table, _, _),
              .createIndex(let table, _), .dropIndex(let table, _), .renameIndex(let table, _, _),
              .addForeignKey(let table, _), .dropForeignKey(let table, _):
             table
@@ -111,6 +121,7 @@ public enum SchemaChange: Sendable, Hashable {
         case .addColumn(let table, let column): .dropColumn(table, column)
         case .dropColumn(let table, let column): .addColumn(table, column)
         case .renameColumn(let table, let from, let to): .renameColumn(table, from: to, to: from)
+        case .alterColumn(let table, let from, let to): .alterColumn(table, from: to, to: from)
         case .createIndex(let table, let index): .dropIndex(table, index)
         case .dropIndex(let table, let index): .createIndex(table, index)
         case .renameIndex(let table, let from, let to): .renameIndex(table, from: to, to: from)
@@ -124,6 +135,9 @@ public enum SchemaChange: Sendable, Hashable {
 public enum ChangeRisk: Sendable, Hashable {
     /// The values of the column are deleted with it.
     case dataLoss(column: String)
+    /// The values of the column are converted to another type, or to one
+    /// that is not NULL.
+    case valuesConverted(column: String)
     /// An existing index is dropped and built again.
     case indexRebuild
     /// The statement is one of several that the engine does not undo

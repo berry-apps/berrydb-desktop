@@ -1,0 +1,60 @@
+import BerryDriverKit
+
+/// What the emitters and the diff have to know about a type that is written
+/// as text.
+enum ColumnTypeRules {
+    /// The first word, in lower case: `varchar` for `VARCHAR(50)`.
+    static func base(_ type: String) -> String {
+        CatalogToken.all(in: type).first.map { $0.name.lowercased() } ?? ""
+    }
+
+    static func isCharacterType(_ type: String) -> Bool {
+        [
+            "char", "nchar", "varchar", "nvarchar", "character", "national", "bpchar", "text", "ntext", "tinytext", "mediumtext",
+            "longtext", "enum", "set", "sysname", "name", "citext",
+        ].contains(base(type))
+    }
+
+    /// The type names a collation or a character set of its own.
+    static func namesCollation(_ type: String) -> Bool {
+        // `character varying` begins with a word of CHARACTER SET.
+        let words = CatalogToken.all(in: type).dropFirst()
+        return words.contains { $0.isWord("COLLATE") || $0.isWord("CHARACTER") || $0.isWord("CHARSET") }
+    }
+
+    /// Whether PostgreSQL keeps every value of `old` as it is in `new`. The
+    /// names are those of
+    /// https://www.postgresql.org/docs/current/datatype.html.
+    static func isWidening(from old: String, to new: String) -> Bool {
+        let old = PostgresType(old), new = PostgresType(new)
+        let integers = ["smallint", "integer", "bigint"]
+        if let before = integers.firstIndex(of: old.name), let after = integers.firstIndex(of: new.name) {
+            return before <= after && old.isPlain && new.isPlain
+        }
+        guard old.name == "varchar", old.isPlain, new.isPlain else { return old.isPlain && old == new }
+        if new.name == "text" { return new.length == nil }
+        guard new.name == "varchar" else { return false }
+        return new.length.map { length in old.length.map { $0 <= length } ?? false } ?? true
+    }
+
+    private struct PostgresType: Equatable {
+        let name: String
+        let length: Int?
+        /// Nothing follows the length, such as `[]`.
+        let isPlain: Bool
+
+        init(_ type: String) {
+            var words = CatalogToken.all(in: type.lowercased()).map(\.text)
+            if words.starts(with: ["character", "varying"]) { words.replaceSubrange(0..<2, with: ["varchar"]) }
+            let first = words.first ?? ""
+            name = ["int2": "smallint", "int": "integer", "int4": "integer", "int8": "bigint"][first] ?? first
+            if words.count == 4, words[1] == "(", words[3] == ")" {
+                length = Int(words[2])
+                isPlain = length != nil
+            } else {
+                length = nil
+                isPlain = words.count == 1
+            }
+        }
+    }
+}

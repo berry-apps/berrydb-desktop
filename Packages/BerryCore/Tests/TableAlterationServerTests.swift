@@ -29,7 +29,7 @@ struct AlterationFixture: Sendable {
     }
 
     func alter(_ table: TableRef, _ edit: (inout TableDesign) throws -> Void) async throws {
-        let original = TableDesign(detail: try await detail(table))
+        let original = try await TableDesign.load(table, from: session.connection.introspector)
         var edited = original
         try edit(&edited)
         try await TableAlteration(original: original, edited: edited, driver: session.config.driver).apply(on: session)
@@ -602,6 +602,161 @@ struct LibSQLTableAlterationTests {
             #expect(after.indexes.map(\.columns) == [["code"]])
             #expect(after.foreignKeys.map(\.column) == ["code"])
             #expect(try await fixture.rows("SELECT code FROM \(table.name)") == [[.int(7)]])
+        }
+    }
+}
+
+// MARK: - Changes of a column
+
+extension AlterationFixture {
+    fileprivate func design(_ table: TableRef) async throws -> TableDesign {
+        try await TableDesign.load(table, from: session.connection.introspector)
+    }
+
+    fileprivate func change(_ column: String, of table: TableRef, _ edit: (inout ColumnDesign) -> Void) async throws {
+        try await alter(table) { design in
+            let index = try #require(design.columns.firstIndex { $0.name == column })
+            edit(&design.columns[index])
+        }
+    }
+
+    /// The change is refused with `reason` and nothing is sent.
+    fileprivate func expectBlocked(
+        _ column: String, of table: TableRef, _ reason: BlockedEdit.Reason, _ edit: (inout ColumnDesign) -> Void
+    ) async throws {
+        let error = try await #require(throws: BlockedEditsError.self) { try await change(column, of: table, edit) }
+        #expect(error.edits.map(\.reason) == [reason])
+    }
+}
+
+@Suite("Change of a column on Postgres", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty))
+struct PostgresColumnChangeTests {
+    @Test(arguments: TestServer.postgresFamily)
+    func onlyTheEditedPartChanges(server: TestServer) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let schema = AlterationFixture.uniqueName("berry_change")
+        let table = TableRef(database: schema, name: "t")
+        try await AlterationFixture.run(config(.postgres, server), setup: [
+            "CREATE SCHEMA \(schema)",
+            """
+            CREATE TABLE \(schema).t (
+                id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, code varchar(50) COLLATE "C" NOT NULL DEFAULT 'x', n text DEFAULT '7',
+                seen int, base int DEFAULT 1, doubled int GENERATED ALWAYS AS (base * 2) STORED)
+            """,
+            "COMMENT ON COLUMN \(schema).t.code IS 'kept'",
+            "INSERT INTO \(schema).t (code, n) VALUES ('a', '12')",
+            "CREATE VIEW \(schema).v AS SELECT seen FROM \(schema).t",
+        ], cleanup: ["DROP SCHEMA \(schema) CASCADE"]) { fixture in
+            let before = try await fixture.design(table)
+            #expect(before.columns.map(\.type) == ["integer", "character varying(50)", "text", "integer", "integer", "integer"])
+            #expect(before.columns[1].defaultValue == "'x'::character varying")
+
+            try await fixture.change("code", of: table) { ($0.name, $0.type) = ("sku", "varchar(80)") }
+            try await fixture.change("id", of: table) { $0.type = "bigint" }
+            let after = try await fixture.design(table)
+            #expect(after.columns[1].type == "character varying(80)" && after.columns[1].defaultValue == before.columns[1].defaultValue)
+            #expect(!after.columns[1].isNullable && after.columns[1].definition?.collation == before.columns[1].definition?.collation)
+            #expect(try await fixture.rows("""
+            SELECT col_description('\(schema).t'::regclass, 2),
+                   (SELECT attidentity::text FROM pg_attribute WHERE attrelid = '\(schema).t'::regclass AND attnum = 1)
+            """) == [[.text("kept"), .text("a")]])
+
+            // The server converts no text to a number by itself, and says so.
+            await #expect(throws: DriverError.self) { try await fixture.change("n", of: table) { $0.type = "integer" } }
+            #expect(try await fixture.rows("SELECT n FROM \(schema).t") == [[.text("12")]])
+            await #expect(throws: DriverError.self) { try await fixture.change("seen", of: table) { $0.type = "text" } }
+            #expect(try await fixture.rows("SELECT count(*) FROM \(schema).v") == [[.int(1)]])
+            await #expect(throws: DriverError.self) { try await fixture.change("seen", of: table) { $0.isNullable = false } }
+            try await fixture.expectBlocked("doubled", of: table, .columnIsGenerated) { $0.type = "bigint" }
+            #expect(try await fixture.design(table).hasSameDefinition(as: after))
+        }
+    }
+}
+
+@Suite("Change of a column on MySQL", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
+struct MySQLColumnChangeTests {
+    @Test(arguments: TestServer.mysqlFamily)
+    func onlyTheEditedPartChanges(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let table = TableRef(database: server.database, name: AlterationFixture.uniqueName("berry_change"))
+        let name = "`\(table.name)`"
+        try await AlterationFixture.run(config(.mysql, server), setup: [
+            """
+            CREATE TABLE \(name) (
+                id int NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                code varchar(50) CHARACTER SET latin1 COLLATE latin1_bin NOT NULL DEFAULT 'it''s\\\\' COMMENT 'a ''b'', (c)',
+                n varchar(9), seen timestamp NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
+                base int DEFAULT 1, doubled int AS (base * 2) STORED, INDEX idx_code (code)
+            ) ENGINE = InnoDB
+            """,
+            "INSERT INTO \(name) (code, n) VALUES ('a', 'word')",
+        ], cleanup: ["DROP TABLE IF EXISTS \(name)"]) { fixture in
+            /// Each column as the server writes it, without the type.
+            func rest(_ design: TableDesign) -> [[String]] {
+                design.columns.map { $0.definition?.text?.clauses.map(\.text) ?? [] }
+            }
+            let before = try await fixture.design(table)
+            #expect(before.columns[1].type == "varchar(50)" && before.columns[1].defaultValue == #"'it''s\\'"#)
+
+            try await fixture.change("id", of: table) { $0.type = "bigint" }
+            try await fixture.change("code", of: table) { ($0.name, $0.type) = ("sku", "varchar(80)") }
+            try await fixture.change("seen", of: table) { $0.type = "datetime" }
+            let after = try await fixture.design(table)
+            #expect(after.columns.map(\.name) == ["id", "sku", "n", "seen", "base", "doubled"])
+            #expect(after.columns[1].type == "varchar(80)" && after.columns[0].type.hasPrefix("bigint"))
+            #expect(rest(after)[0...2] == rest(before)[0...2])
+            #expect(after.columns[3].definition?.text?.has(.onUpdate) == true)
+            #expect(after.indexes.first { $0.name == "idx_code" }?.columns == ["sku"])
+
+            await #expect(throws: DriverError.self) { try await fixture.change("n", of: table) { $0.type = "int" } }
+            #expect(try await fixture.rows("SELECT n FROM \(name)") == [[.text("word")]])
+            try await fixture.expectBlocked("doubled", of: table, .columnIsGenerated) { $0.isNullable = false }
+            #expect(try await fixture.design(table).hasSameDefinition(as: after))
+
+            // The doubled backslash of the default would be read as two.
+            try await fixture.rows("SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')")
+            try await fixture.expectBlocked("sku", of: table, .columnHas("NO_BACKSLASH_ESCAPES")) { $0.type = "varchar(90)" }
+        }
+    }
+}
+
+/// `.serialized` for the reason of `SQLServerTableAlterationTests`.
+@Suite("Change of a column on SQL Server", .serialized, .enabled(if: !TestServer.sqlServerFamily.isEmpty))
+struct SQLServerColumnChangeTests {
+    @Test(arguments: TestServer.sqlServerFamily)
+    func onlyTheEditedPartChanges(server: TestServer) async throws {
+        DriverRegistry.register(SQLServerDriver.self)
+        let table = TableRef(database: "dbo", name: AlterationFixture.uniqueName("berry_change"))
+        let name = "dbo.[\(table.name)]"
+        try await AlterationFixture.run(config(.sqlserver, server), setup: [
+            """
+            CREATE TABLE \(name) (
+                id INT IDENTITY(5, 2), code VARCHAR(50) COLLATE Latin1_General_BIN NOT NULL CONSTRAINT [df_\(table.name)] DEFAULT 'x',
+                n VARCHAR(9) DEFAULT '7', base INT NOT NULL PRIMARY KEY DEFAULT 1, doubled AS (base * 2), few INT SPARSE)
+            """,
+            "INSERT INTO \(name) (code, n) VALUES ('a', 'word')",
+        ], cleanup: ["DROP TABLE IF EXISTS \(name)"]) { fixture in
+            let before = try await fixture.design(table)
+            #expect(before.columns.map(\.type)[0...2] == ["int", "varchar(50)", "varchar(9)"])
+
+            try await fixture.change("code", of: table) { ($0.name, $0.type) = ("sku", "varchar(80)") }
+            try await fixture.change("id", of: table) { $0.type = "bigint" }
+            try await fixture.change("sku", of: table) { $0.defaultValue = "'y'" }
+            let after = try await fixture.design(table)
+            let sku = after.columns[1]
+            #expect(sku.type == "varchar(80)" && !sku.isNullable && sku.defaultValue == "('y')")
+            #expect(sku.definition?.collation == "Latin1_General_BIN")
+            #expect(sku.definition?.defaultConstraint == "df_\(table.name)" && sku.definition?.isDefaultNamedByServer == false)
+            #expect(try await fixture.rows("SELECT COLUMNPROPERTY(OBJECT_ID('\(name)'), 'id', 'IsIdentity')") == [[.int(1)]])
+
+            // The default is dropped first here and is back after the refusal.
+            await #expect(throws: DriverError.self) { try await fixture.change("n", of: table) { $0.type = "int" } }
+            #expect(try await fixture.rows("SELECT n FROM \(name)") == [[.text("word")]])
+            // Its key and the computed column are in the way and stay.
+            await #expect(throws: DriverError.self) { try await fixture.change("base", of: table) { $0.type = "bigint" } }
+            try await fixture.expectBlocked("doubled", of: table, .columnIsGenerated) { $0.type = "bigint" }
+            try await fixture.expectBlocked("few", of: table, .columnHas("SPARSE")) { $0.type = "bigint" }
+            #expect(try await fixture.design(table).hasSameDefinition(as: after))
         }
     }
 }

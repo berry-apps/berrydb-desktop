@@ -101,3 +101,35 @@ extension SQLServerIntrospector: TableRulesReading {
         return rules
     }
 }
+
+extension SQLServerIntrospector: ColumnDefinitionReading {
+    public func columnDefinitions(of table: TableRef) async throws -> [ColumnDefinition] {
+        try await catalog(of: [table])?.columns.map(Self.definition) ?? []
+    }
+
+    /// ALTER COLUMN refuses some of these attributes and resets others
+    /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql).
+    static func definition(of column: SQLServerCatalog.Column) -> ColumnDefinition {
+        var definition = ColumnDefinition(
+            name: column.name, type: column.type, isNullable: column.isNullable, defaultValue: column.defaultValue
+        )
+        definition.collation = column.collation
+        definition.defaultConstraint = column.defaultConstraint
+        definition.isDefaultNamedByServer = column.defaultName == nil
+        var attributes = column.otherAttributes
+        if column.isSparse { attributes.append("SPARSE") }
+        if column.isRowGUID { attributes.append("ROWGUIDCOL") }
+        if column.isColumnSet { attributes.append("COLUMN_SET") }
+        if column.baseType == "timestamp" { attributes.append("rowversion") }
+        // A default object of its own, made by CREATE DEFAULT.
+        if column.hasDefault, column.defaultConstraint == nil { attributes.append("sp_bindefault") }
+        if column.computed != nil {
+            definition.obstacle = .generated
+        } else if let first = attributes.first {
+            definition.obstacle = .attribute(first)
+        } else if column.hasDefault, column.defaultValue == nil {
+            definition.obstacle = .unreadable
+        }
+        return definition
+    }
+}

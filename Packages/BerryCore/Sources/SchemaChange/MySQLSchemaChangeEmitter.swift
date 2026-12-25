@@ -65,6 +65,11 @@ struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
             return "DROP COLUMN \(dialect.quoteIdentifier(column.name))"
         case .renameColumn(_, let from, let to):
             return "RENAME COLUMN \(dialect.quoteIdentifier(from)) TO \(dialect.quoteIdentifier(to))"
+        case .alterColumn(_, let old, let new):
+            guard let definition = Self.definition(from: old, to: new) else { throw SchemaChangeNotExpressible(change: change) }
+            let name = dialect.quoteIdentifier(new.name)
+            guard old.name != new.name else { return "MODIFY COLUMN \(name) \(definition)" }
+            return "CHANGE COLUMN \(dialect.quoteIdentifier(old.name)) \(name) \(definition)"
         case .createIndex(_, let spec):
             let unique = spec.isUnique ? "UNIQUE " : ""
             return "ADD \(unique)INDEX \(dialect.quoteIdentifier(spec.name)) \(columnList(spec, dialect: dialect))"
@@ -78,5 +83,21 @@ struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
             guard let name = key.constraintName else { throw SchemaChangeNotExpressible(change: change) }
             return "DROP FOREIGN KEY \(dialect.quoteIdentifier(name))"
         }
+    }
+
+    /// MODIFY and CHANGE describe the column anew: "attributes present in the
+    /// original definition but not specified for the new definition are not
+    /// carried forward" (https://dev.mysql.com/doc/refman/8.4/en/alter-table.html).
+    /// So the server's own text goes back with only the changed parts in it.
+    private static func definition(from old: ColumnSpec, to new: ColumnSpec) -> String? {
+        guard let read = old.definition, var text = read.text else { return nil }
+        if text.type != new.type {
+            text.type = new.type
+            // `int CHARACTER SET latin1` is a syntax error.
+            if !ColumnTypeRules.isCharacterType(new.type) || ColumnTypeRules.namesCollation(new.type) { text.removeCharacterSet() }
+        }
+        if text.isNullable != new.isNullable || (new.isNullable && read.timestampsAreImplicit) { text.setNullable(new.isNullable) }
+        if text.defaultValue != new.defaultValue { text.setDefault(new.defaultValue) }
+        return text.definition
     }
 }
