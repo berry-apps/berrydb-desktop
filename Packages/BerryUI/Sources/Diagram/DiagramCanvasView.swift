@@ -481,9 +481,9 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         return true
     }
 
-    private enum ZoomCommand { case zoomIn, zoomOut, actualSize, fit }
+    enum ZoomCommand { case zoomIn, zoomOut, actualSize, fit }
 
-    private static func zoomCommand(of event: NSEvent) -> ZoomCommand? {
+    static func zoomCommand(of event: NSEvent) -> ZoomCommand? {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         guard modifiers == .command || modifiers == [.command, .shift] else { return nil }
         switch event.charactersIgnoringModifiers {

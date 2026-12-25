@@ -13,7 +13,8 @@ struct EditorLine: Equatable {
     var maxY: CGFloat { minY + height }
 }
 
-/// A text view with line numbers beside it and the Go to Line box above it.
+/// A text view with line numbers beside it, and the Find bar and the Go to
+/// Line box above it.
 ///
 /// Everything here reads the text layout TextKit 2 already made for what is
 /// on screen. `NSTextView.layoutManager` must not be touched: reading it once
@@ -25,6 +26,9 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     let scrollView = NSScrollView()
     let gutter: EditorGutterView
     private(set) var goToLineBox: GoToLineBox?
+    /// There while the Find bar is open.
+    private(set) var finder: EditorFinder?
+    var lastFind = LastFind.shared
     private(set) var lineStarts = LineStartIndex()
     /// Between an edit and the layout that follows it, the text layout does
     /// not describe the text.
@@ -40,9 +44,15 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     }
     private var errorTips: [(view: NSView, place: NSRect, tag: NSView.ToolTipTag)] = []
 
-    init(textView: RunnableTextView, gutter: EditorGutterView = EditorGutterView()) {
+    private let settings: EditorSettings
+    /// The tab whose text size is shown. A text without a tab has its own.
+    private var tabID = UUID()
+    private var style: EditorStyle?
+
+    init(textView: RunnableTextView, gutter: EditorGutterView = EditorGutterView(), settings: EditorSettings = .shared) {
         self.textView = textView
         self.gutter = gutter
+        self.settings = settings
         super.init(frame: .zero)
         lineStarts = LineStartIndex(textView.string as NSString)
         scrollView.documentView = textView
@@ -58,12 +68,19 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
             self?.isAwaitingLayout = false
             self?.updateLines()
         }
+        textView.onEscape = { [weak self] in
+            guard let self, finder != nil else { return false }
+            closeFind()
+            return true
+        }
         textView.onFontChange = { [weak self] in
             guard let self else { return }
             gutter.textFont = self.textView.font
             gutter.fit(lineCount: lineStarts.lineCount)
             needsLayout = true
         }
+        applyStyle()
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged), name: EditorSettings.didChange, object: settings)
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(
             self, selector: #selector(textDidScroll),
@@ -80,8 +97,10 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
         super.layout()
         let width = gutter.isHidden ? 0 : min(gutter.width, bounds.width)
         let place = scrollView.frame.minX == width ? nil : placeOnScreen()
-        gutter.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
-        scrollView.frame = NSRect(x: width, y: 0, width: bounds.width - width, height: bounds.height)
+        let barHeight = min(finder?.bar.fittingSize.height ?? 0, bounds.height)
+        finder?.bar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barHeight)
+        gutter.frame = NSRect(x: 0, y: barHeight, width: width, height: bounds.height - barHeight)
+        scrollView.frame = NSRect(x: width, y: barHeight, width: bounds.width - width, height: bounds.height - barHeight)
         if let place { restore(place) }
         goToLineBox?.place(in: scrollView.frame)
     }
@@ -116,18 +135,67 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
         scrollView.layoutSubtreeIfNeeded()
     }
 
+    // MARK: Font and layout
+
+    @objc private func settingsChanged() {
+        guard settings.style(in: tabID) != style else { return }
+        let place = placeOnScreen()
+        applyStyle()
+        layoutSubtreeIfNeeded()
+        if let place { restore(place) }
+    }
+
+    /// Takes the text size of a tab over.
+    func show(tabID: UUID?) {
+        self.tabID = tabID ?? UUID()
+        applyStyle()
+    }
+
+    private func applyStyle() {
+        let new = settings.style(in: tabID)
+        guard new != style else { return }
+        let wrapped = style?.wrapsLines ?? true
+        style = new
+        textView.set(new)
+        if new.wrapsLines != wrapped { setWrapping(new.wrapsLines) }
+    }
+
+    private func setWrapping(_ wraps: Bool) {
+        let unlimited: CGFloat = 10_000_000
+        scrollView.hasHorizontalScroller = !wraps
+        textView.maxSize = NSSize(width: unlimited, height: unlimited)
+        textView.isHorizontallyResizable = !wraps
+        textView.textContainer?.widthTracksTextView = wraps
+        let width = scrollView.contentSize.width
+        textView.textContainer?.size = NSSize(width: wraps ? max(width - 2 * textView.textContainerInset.width, 0) : unlimited, height: unlimited)
+        guard wraps else { return }
+        textView.setFrameSize(NSSize(width: width, height: textView.frame.height))
+        textView.scroll(NSPoint(x: 0, y: textView.visibleRect.minY))
+    }
+
+    /// Before the menu, whose key is only the plus sign and not the equals
+    /// sign on the same key.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard (window?.firstResponder as? NSView)?.isDescendant(of: self) == true, let command = DiagramCanvasView.zoomCommand(of: event), command != .fit,
+              !ShortcutStore.shared.isTaken(StoredShortcut(event)) else { return super.performKeyEquivalent(with: event) }
+        settings.zoom(command, in: tabID)
+        return true
+    }
+
     @objc private func textDidScroll() {
         gutter.needsDisplay = true
         // Not here: until the layout that follows a jump, the lines are
         // counted from where the text was, through all those in between.
-        if errorMark != nil { textView.needsLayout = true }
+        if errorMark != nil || finder != nil { textView.needsLayout = true }
     }
 
     // MARK: Lines
 
     /// The text view holds the text of another tab from now on.
-    func startOver() {
+    func startOver(tabID: UUID?) {
+        show(tabID: tabID)
         gutter.fit(lineCount: lineStarts.lineCount, isAnotherText: true)
+        finder?.startOver()
         needsLayout = true
         // Moves the keyboard focus, which must not change while SwiftUI
         // updates its views.
@@ -144,6 +212,7 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
         guard editedMask.contains(.editedCharacters) else { return }
         // `mutableString` reads the characters in place; `string` can copy them.
         lineStarts.textChanged(in: editedRange, changeInLength: delta, of: textStorage.mutableString)
+        finder?.textChanged(in: editedRange, changeInLength: delta)
         isAwaitingLayout = true
         textView.needsLayout = true
         if gutter.fit(lineCount: lineStarts.lineCount) { needsLayout = true }
@@ -158,10 +227,12 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
         return first...lineStarts.line(at: NSMaxRange(selection) - 1)
     }
 
-    /// Draws the numbers and the band of the current line again if either
-    /// changed. Costs as much as there are lines on screen.
+    /// Draws the numbers, the band of the current line and what is found
+    /// again if it changed. Costs as much as there are lines on screen.
     func updateLines() {
-        guard !isAwaitingLayout, !gutter.isHidden else { return }
+        guard !isAwaitingLayout else { return }
+        highlightMatches()
+        guard !gutter.isHidden else { return }
         let lines = visibleLines()
         let current = currentLines
         let hasCaret = textView.selectedRange().length == 0
@@ -226,26 +297,51 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
         }
     }
 
-    // MARK: The place of an error
+    // MARK: Places in the text
 
-    /// Underlines the place where it is on screen and gives the message to a
-    /// pointer over it and over the signs beside `marked`. Asking the layout
-    /// for the segments of the place would lay out all of a long line.
-    private func underlineError(beside marked: [EditorLine]) {
-        var rows: [NSRect] = []
-        if let place = errorMark?.place {
-            let visible = textView.visibleRect
-            forEachVisibleFragment { fragment, frame, location in
-                for row in fragment.textLineFragments {
-                    let bounds = row.typographicBounds.offsetBy(dx: frame.minX, dy: frame.minY)
-                    let inRow = NSRange(location: location + row.characterRange.location, length: row.characterRange.length)
-                    let part = NSIntersectionRange(inRow, place)
-                    guard part.length > 0, bounds.maxY > visible.minY, bounds.minY < visible.maxY else { continue }
+    /// Goes through the rows on screen with the part of the text in each.
+    /// Asking the layout for the segments of a place would lay out all of a
+    /// long line.
+    private func forEachVisibleRow(_ body: (NSRange, _ frame: (NSRange) -> NSRect) -> Void) {
+        let visible = textView.visibleRect
+        forEachVisibleFragment { fragment, frame, location in
+            for row in fragment.textLineFragments {
+                let bounds = row.typographicBounds.offsetBy(dx: frame.minX, dy: frame.minY)
+                guard bounds.maxY > visible.minY, bounds.minY < visible.maxY else { continue }
+                let inRow = NSRange(location: location + row.characterRange.location, length: row.characterRange.length)
+                body(inRow) { part in
                     let left = row.locationForCharacter(at: part.location - location).x
                     let right = part.upperBound == inRow.upperBound
                         ? bounds.width : row.locationForCharacter(at: part.upperBound - location).x
-                    rows.append(NSRect(x: bounds.minX + min(left, right), y: bounds.minY, width: abs(right - left), height: bounds.height))
+                    return NSRect(x: bounds.minX + min(left, right), y: bounds.minY, width: abs(right - left), height: bounds.height)
                 }
+            }
+        }
+    }
+
+    private func highlightMatches() {
+        var highlights: [FindHighlight] = []
+        if let finder {
+            forEachVisibleRow { row, frame in
+                for (place, kind) in finder.highlights(from: row.location, to: row.upperBound + 1) {
+                    let part = NSIntersectionRange(row, place)
+                    if part.length > 0 { highlights.append(FindHighlight(frame: frame(part), kind: kind)) }
+                }
+            }
+        }
+        textView.findHighlights = highlights
+    }
+
+    // MARK: The place of an error
+
+    /// Underlines the place where it is on screen and gives the message to a
+    /// pointer over it and over the signs beside `marked`.
+    private func underlineError(beside marked: [EditorLine]) {
+        var rows: [NSRect] = []
+        if let place = errorMark?.place {
+            forEachVisibleRow { row, frame in
+                let part = NSIntersectionRange(row, place)
+                if part.length > 0 { rows.append(frame(part)) }
             }
         }
         textView.errorUnderlines = rows.map { NSRect(x: $0.minX, y: $0.maxY - 2, width: $0.width, height: 2) }
@@ -289,6 +385,51 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
         updateLines()
     }
 
+    // MARK: Find
+
+    func perform(_ command: EditorCommand) {
+        switch command {
+        case .find: showFind()
+        case .replace: showFind(replacing: true)
+        case .larger: settings.zoom(.zoomIn, in: tabID)
+        case .smaller: settings.zoom(.zoomOut, in: tabID)
+        case .actualSize: settings.zoom(.actualSize, in: tabID)
+        case .next, .previous:
+            // Without a bar, it opens with what was searched for last.
+            if finder == nil { showFind(takingKeyboard: lastFind.query.text.isEmpty) }
+            finder?.go(command == .next ? .forward : .back)
+        case .useSelection:
+            let selected = textView.selectedRange()
+            guard selected.length > 0 else { return NSSound.beep() }
+            showFind(takingKeyboard: false)
+            finder?.bar.find((textView.string as NSString).substring(with: selected))
+        }
+    }
+
+    private func showFind(replacing: Bool = false, takingKeyboard: Bool = true) {
+        let finder = finder ?? EditorFinder(self)
+        if self.finder == nil {
+            self.finder = finder
+            addSubview(finder.bar)
+            updateLines()
+        }
+        if replacing { finder.bar.isReplacing = true }
+        needsLayout = true
+        guard takingKeyboard else { return }
+        layoutSubtreeIfNeeded()
+        finder.bar.takeKeyboard()
+    }
+
+    /// Takes the bar away and gives the keyboard back to the text, where the
+    /// caret stands at the last match.
+    func closeFind() {
+        finder?.close()
+        finder = nil
+        needsLayout = true
+        updateLines()
+        window?.makeFirstResponder(textView)
+    }
+
     // MARK: Go to Line
 
     func showGoToLine() {
@@ -325,10 +466,14 @@ final class NumberedEditorView: NSView, @preconcurrency NSTextStorageDelegate {
     }
 
     /// Selects nothing, because Run would then send only the selection.
-    private func putCaret(at location: Int) {
-        let place = NSRange(location: location, length: 0)
-        textView.setSelectedRange(place)
-        guard !isOnScreen(lineStarts.line(at: location)) else { return }
+    func putCaret(at location: Int, showing length: Int = 0) {
+        textView.setSelectedRange(NSRange(location: location, length: 0))
+        let place = NSRange(location: location, length: length)
+        guard !isOnScreen(lineStarts.line(at: location)) else {
+            // A line that does not wrap can go on beside what is shown.
+            if style?.wrapsLines == false { textView.scrollRangeToVisible(place) }
+            return
+        }
         textView.scrollRangeToVisible(place)
         layoutSubtreeIfNeeded()
         textView.centerSelectionInVisibleArea(nil)

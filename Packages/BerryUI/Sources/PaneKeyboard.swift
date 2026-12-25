@@ -13,6 +13,15 @@ struct PaneKeyboard: NSViewRepresentable {
     let pane: String
     @Binding var focusedPane: String
 
+    /// The query editor of the focused pane, or of a window without panes.
+    /// Not the sample in Settings, which is only looked at.
+    static func editor(in window: NSWindow) -> NumberedEditorView? {
+        let pane = window.contentView?.firstView { ($0 as? PaneView)?.isFocused == true } as? PaneView
+        return window.contentView?.firstView {
+            ($0 as? NumberedEditorView)?.textView.isEditable == true && pane?.contains($0) != false
+        } as? NumberedEditorView
+    }
+
     func makeNSView(context: Context) -> PaneView { PaneView() }
 
     func updateNSView(_ view: PaneView, context: Context) {
@@ -32,7 +41,7 @@ struct PaneKeyboard: NSViewRepresentable {
                 DispatchQueue.main.async { [weak self] in self?.handOver() }
             }
         }
-        private var isFocused: Bool { focusedPane.wrappedValue == pane }
+        fileprivate var isFocused: Bool { focusedPane.wrappedValue == pane }
         private var observation: NSKeyValueObservation?
 
         override func viewDidMoveToWindow() {
@@ -54,7 +63,7 @@ struct PaneKeyboard: NSViewRepresentable {
 
         /// By its place in the window: SwiftUI puts the views of all panes
         /// side by side.
-        private func contains(_ view: NSView) -> Bool {
+        fileprivate func contains(_ view: NSView) -> Bool {
             let visible = view.shownRectInWindow
             return !visible.isEmpty && convert(bounds, to: nil).insetBy(dx: -1, dy: -1).contains(visible)
         }

@@ -90,7 +90,7 @@ public enum BerryTheme {
     }
 }
 
-private extension NSColor {
+extension NSColor {
     convenience init(rgb: Int) {
         self.init(
             srgbRed: CGFloat((rgb >> 16) & 0xFF) / 255,
