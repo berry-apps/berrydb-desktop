@@ -227,10 +227,9 @@ struct AIPanelView: View {
 
     // MARK: - Chat
 
-    /// True while any card with a `.keyboardShortcut(.defaultAction)` primary
-    /// action (approval/MCP-approval/report-draft/clarification/report/
-    /// confirmed-report) is showing above the composer — see the Send
-    /// button's own `.keyboardShortcut` below for why this matters.
+    /// True while a card is showing above the composer that takes Return —
+    /// see the Send button's own `.keyboardShortcut` below for why this
+    /// matters.
     private var hasCompetingReturnShortcutCard: Bool {
         controller.pendingApproval != nil
             || controller.pendingMCPApproval != nil
@@ -245,10 +244,10 @@ struct AIPanelView: View {
             transcript
             if let approval = controller.pendingApproval {
                 Divider()
-                approvalCard(approval)
+                approvalCard(approval).id(approval.id)
             } else if let mcp = controller.pendingMCPApproval {
                 Divider()
-                mcpApprovalCard(mcp)
+                mcpApprovalCard(mcp).id(mcp.id)
             } else if let reportDraft = controller.pendingReportDraft {
                 Divider()
                 reportDraftCard(reportDraft)
@@ -675,7 +674,13 @@ struct AIPanelView: View {
     static let runAllSafeHelp = "Run this and every other read-only statement in this turn without asking again. Other statements still need your approval."
 
     private func approvalCard(_ approval: AIPanelController.PendingApproval) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        // Off until the name matches, so a typo is corrected in the card; the
+        // write gate compares the text again.
+        let isApprovable = approval.expectedTypedName.map { $0 == approvalTypedName } ?? true
+        let approve = {
+            controller.resolveApproval(true, typed: approval.expectedTypedName == nil ? nil : approvalTypedName)
+        }
+        return VStack(alignment: .leading, spacing: 8) {
             Label(approval.title(), systemImage: approval.planOnly ? "text.magnifyingglass" : "play.rectangle")
                 .font(.subheadline.weight(.semibold))
             if let note = dangerNote(approval.warnedLevel) {
@@ -701,6 +706,7 @@ struct AIPanelView: View {
             if let name = approval.expectedTypedName {
                 TextField(L("Type “\(name)” to confirm."), text: $approvalTypedName)
                     .textFieldStyle(.roundedBorder)
+                    .onSubmit { if isApprovable { approve() } }
             }
             HStack {
                 Spacer()
@@ -715,21 +721,17 @@ struct AIPanelView: View {
                     }
                     .help(L(String.LocalizationValue(Self.runAllSafeHelp)))
                 }
-                Button(approval.planOnly ? L("Explain") : approval.isDangerous ? L("Run anyway") : L("Run")) {
-                    controller.resolveApproval(true, typed: approval.expectedTypedName == nil ? nil : approvalTypedName)
-                }
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-                .tint(approval.isDangerous ? .red : .accentColor)
-                // Stays off until the name matches, so a typo is corrected
-                // in the card; the write gate compares the text again.
-                .disabled(approval.expectedTypedName.map { $0 != approvalTypedName } ?? false)
+                Button(approval.planOnly ? L("Explain") : approval.isDangerous ? L("Run anyway") : L("Run"), action: approve)
+                    .buttonStyle(.borderedProminent)
+                    .tint(approval.isDangerous ? .red : .accentColor)
+                    .disabled(!isApprovable)
             }
         }
         // A card is one statement: text typed for the previous one must
         // not carry over to the next.
-        .onChange(of: approval.id, initial: true) { approvalTypedName = "" }
+        .onAppear { approvalTypedName = "" }
         .bentoCard()
+        .modifier(ReturnInCard(isEnabled: isApprovable, action: approve))
         .padding(.horizontal, BerryTheme.Space.md)
         .padding(.bottom, BerryTheme.Space.sm)
     }
@@ -754,11 +756,11 @@ struct AIPanelView: View {
                     .keyboardShortcut(.cancelAction)
                 Button(L("Trust server")) { controller.resolveMCPApproval(true, trustServer: true) }
                 Button(L("Run")) { controller.resolveMCPApproval(true) }
-                    .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
             }
         }
         .bentoCard()
+        .modifier(ReturnInCard { controller.resolveMCPApproval(true) })
         .padding(.horizontal, BerryTheme.Space.md)
         .padding(.bottom, BerryTheme.Space.sm)
     }
@@ -1267,15 +1269,15 @@ struct AIPanelView: View {
                 // acceptHighlightedMention() first when either is showing,
                 // before this would ever reach the network.
                 //
-                // Only bound while no interaction card is showing: every
-                // approval/report/clarification card below also binds its
-                // primary action to `.keyboardShortcut(.defaultAction)` (the
-                // same physical Return key), and SwiftUI doesn't define which
-                // of two live shortcuts for the same key wins — pressing
-                // Return while typing a new message could silently trigger
-                // "Run"/"Confirm Report"/"Answer" instead of sending. The
-                // TextField's .onSubmit above still covers Return in that
-                // state; only the extra shortcut fallback is withheld.
+                // Only bound while no interaction card is showing. The report
+                // and clarification cards bind their primary action to
+                // `.keyboardShortcut(.defaultAction)` (the same physical
+                // Return key), and SwiftUI doesn't define which of two live
+                // shortcuts for the same key wins. An approval card takes
+                // Return while it has the keyboard, which a shortcut would
+                // take first. The TextField's .onSubmit above still covers
+                // Return in that state; only the extra shortcut fallback is
+                // withheld.
                 .keyboardShortcut(hasCompetingReturnShortcutCard ? nil : KeyboardShortcut(.return, modifiers: []))
                 .disabled(controller.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -2752,5 +2754,32 @@ struct ScrollViewTracker: NSViewRepresentable {
         deinit {
             NotificationCenter.default.removeObserver(self)
         }
+    }
+}
+
+/// Lets Return approve what a card asks for, only while the card itself has
+/// the keyboard. A default button would take the key from the whole window,
+/// so that a line break in the editor could approve a write.
+private struct ReturnInCard: ViewModifier {
+    var isEnabled = true
+    let action: () -> Void
+    @FocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            // The workspace shows no focus rings, and here the focus decides
+            // what Return does.
+            .overlay {
+                if isFocused {
+                    RoundedRectangle(cornerRadius: BerryTheme.Radius.bento).strokeBorder(BerryTheme.accent, lineWidth: 2)
+                }
+            }
+            .focusable(interactions: .edit)
+            .focused($isFocused)
+            .onKeyPress(.return, phases: .down) { _ in
+                guard isEnabled else { return .ignored }
+                action()
+                return .handled
+            }
     }
 }
