@@ -43,6 +43,7 @@ struct ReadOnlyModeTests {
         (.postgres, "EXPLAIN DELETE FROM t"),
         (.mysql, "EXPLAIN SELECT id FROM t WHERE name = REPLACE(name, 'a', 'b')"),
         (.mysql, "EXPLAIN SELECT INSERT(name, 1, 1, 'b') FROM t FOR UPDATE"),
+        (.mysql, "EXPLAIN SELECT t.update, t.delete FROM t"),
         (.postgres, "BEGIN"),
         (.postgres, "COMMIT"),
         (.postgres, "ROLLBACK TO a"),
@@ -249,6 +250,25 @@ struct ReadOnlyModeTests {
         #expect(approval != nil)
         session.tightenProtection(by: ConnectionProtection(isReadOnly: true))
         #expect(await refusal(QueryService.execute(sql, on: session, authorization: approval)) == .change)
+        #expect(connection.log.calls.isEmpty)
+    }
+
+    /// It needed no question when it was started, and none was asked while it
+    /// waited behind another. Nobody can answer here, so it is not sent.
+    @Test func aStricterLevelCountsForAStatementThatWaits() async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = session(connection, protection: ConnectionProtection(confirmation: .never))
+        let before = try await session.gate.enter(.statement, alone: false)
+        let waiting = Task {
+            for try await _ in QueryService.execute("DELETE FROM t WHERE id = 1", on: session) {}
+        }
+        try await session.gate.untilQueued(1)
+        session.tightenProtection(by: ConnectionProtection(confirmation: .everyWrite))
+        before.leave()
+        do {
+            try await waiting.value
+            Issue.record("not refused")
+        } catch DriverError.cancelled {}
         #expect(connection.log.calls.isEmpty)
     }
 

@@ -33,7 +33,9 @@ package enum ReadOnlyMode {
         SQLLexer.lex(sql, driver: .mysql).statements.contains { statement in
             let tokens = statement.tokens
             func word(_ index: Int) -> String? {
-                guard tokens.indices.contains(index), tokens[index].kind == .word, tokens[index].depth == 0 else { return nil }
+                guard tokens.indices.contains(index), tokens[index].kind == .word, tokens[index].depth == 0,
+                      // The column `t.update`.
+                      index == 0 || tokens[index - 1].kind != .punctuation(".") else { return nil }
                 return tokens[index].text(in: sql).uppercased()
             }
             guard let lead = word(0), ["EXPLAIN", "DESCRIBE", "DESC"].contains(lead) else { return false }

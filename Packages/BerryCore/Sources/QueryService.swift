@@ -373,6 +373,7 @@ public enum QueryService {
 
                 // The run can be stopped before this task starts, or while
                 // the question is open.
+                var asked = policy(for: session)
                 guard await isApproved(approvalSQL, on: session, authorization: authorization), !Task.isCancelled else {
                     report(run.cancellation())
                     continuation.finish(throwing: DriverError.cancelled)
@@ -402,6 +403,14 @@ public enum QueryService {
                     try await check?()
                     // The mode may have been turned on while this waited.
                     if let refusal = readOnlyRefusal(of: sql, on: session) { throw DriverError.refusedReadOnly(refusal) }
+                    // And so may a stricter level, for which it was not asked.
+                    while case let now = policy(for: session), !now.isMet(by: asked) {
+                        asked = now
+                        guard await isApproved(approvalSQL, on: session, authorization: authorization), !Task.isCancelled else {
+                            report(run.cancellation())
+                            throw DriverError.cancelled
+                        }
+                    }
                     // Sent for a reader that is gone, the statement would be
                     // cancelled on the server, which on PostgreSQL aborts
                     // the user's transaction.
