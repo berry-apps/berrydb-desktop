@@ -323,17 +323,38 @@ struct MySQLCancelRetryTests {
         }
     }
 
-    @Test func aRefusedSecondConnectionLeavesTheNextStopFree() async throws {
+    /// A server at its connection limit refuses the cancel's login until
+    /// another session ends. One Stop is enough: the cancel makes its
+    /// connection again while the statement runs.
+    @Test func aRefusedSecondConnectionIsMadeAgain() async throws {
         try await withConnection { stub, connection in
+            let statement = run(connection.execute(Self.long))
+            try await stub.wait { $0.executed == [Self.long] }
+            try await stub.refuseLogins(2)
+            connection.cancelCurrentQuery()
+
+            try await expectCancelled(statement)
+            let seen = try await stub.observed()
+            #expect(seen.logins == 4)
+            #expect(seen.killed == 1)
+            #expect(connection.cancelsSent == 1)
+        }
+    }
+
+    /// A cancel whose connection is refused until its limit ends there, and
+    /// Stop works again after that.
+    @Test func aSecondConnectionRefusedUntilTheLimitLeavesTheNextStopFree() async throws {
+        try await withConnection { stub, connection in
+            connection.limitCancelsForTesting(to: .milliseconds(300))
             let statement = run(connection.execute(Self.long))
             try await stub.wait { $0.executed == [Self.long] }
             try await stub.refuseLogins(1)
             connection.cancelCurrentQuery()
             try await stub.wait { $0.logins == 2 }
+            connection.limitCancelsForTesting(to: hangLimit)
 
-            // The refusal reaches the driver a moment after the stub has
-            // counted the login, and until then a Stop belongs to the first
-            // cancel.
+            // The first cancel ends a moment after its limit, and until
+            // then a Stop belongs to it.
             let deadline = ContinuousClock.now + hangLimit
             while connection.cancelsSent < 2, ContinuousClock.now < deadline {
                 connection.cancelCurrentQuery()

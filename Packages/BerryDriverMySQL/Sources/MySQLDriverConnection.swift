@@ -1035,6 +1035,11 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// How long a cancel waits before it asks the server again.
     private static let cancelInterval: UInt64 = 200_000_000
 
+    /// How long a cancel waits before it makes its connection again. Longer
+    /// than `cancelInterval`: each try is a whole login, and the usual
+    /// refusal comes from a server that is at its connection limit.
+    private static let cancelConnectInterval: UInt64 = 1_000_000_000
+
     /// Sends `KILL QUERY` on a second connection until the statement ends.
     /// `KILL QUERY <connection id>` ends whatever the connection runs
     /// when the server reads it, and MySQL has no form that names the
@@ -1062,17 +1067,30 @@ public actor MySQLDriverConnection: StatementBoundingConnection, ServerSessionId
     /// ends, the connection closes, the second connection is lost or
     /// `cancelLimit` passes.
     ///
+    /// The second connection can be refused, as by a server at
+    /// max_connections (error 1040,
+    /// https://dev.mysql.com/doc/refman/8.4/en/too-many-connections.html),
+    /// which accepts it once another session ends. A cancel given up there
+    /// would leave the statement running with nothing shown, so the
+    /// connection is made again within the same bounds.
+    ///
     /// A statement sent without the connection's turn, such as a catalog
     /// read, may wait behind the cancelled one in MySQLNIO's queue. A KILL
     /// that is on its way when the cancelled one ends can reach it instead.
     private nonisolated func sendCancel(to target: (connectionID: UInt64, owner: StatementTurn)) {
         let cancelBox = cancelBox
         Task {
-            guard let companion = try? await Self.makeRawConnection(cancelBox.config) else {
+            let deadline = ContinuousClock.now + cancelBox.cancelLimit
+            var made: MySQLConnection?
+            while made == nil, cancelBox.isRunning(target.owner), ContinuousClock.now < deadline {
+                let left = deadline - ContinuousClock.now
+                made = try? await Self.makeRawConnection(cancelBox.config, within: min(Self.connectTimeout, left))
+                if made == nil { try? await Task.sleep(nanoseconds: Self.cancelConnectInterval) }
+            }
+            guard let companion = made else {
                 cancelBox.cancelFinished(for: target.owner)
                 return
             }
-            let deadline = ContinuousClock.now + cancelBox.cancelLimit
             while cancelBox.isRunning(target.owner), !companion.isClosed, ContinuousClock.now < deadline {
                 if await Self.runsAStatement(target.connectionID, on: companion), cancelBox.startKill(for: target.owner) {
                     _ = try? await Self.ask(Self.killQuery(connectionID: target.connectionID), on: companion)
