@@ -232,8 +232,25 @@ struct SchemaHistoryModelTests {
         #expect(model.detail?.groups.groups.map(\.id.name) == ["orders"])
     }
 
+    /// "No changes" of an object that is not recorded would read as "watched
+    /// and unchanged".
+    @Test func anObjectThatIsNotRecordedIsToldFromOneWithoutChanges() async {
+        let customers = SchemaObjectKey(database: "shop", name: "customers", kind: "table")
+        let model = SchemaHistoryModel(object: customers, marks: { object in
+            object == nil ? [mark(3)] : []
+        }, entries: { _, _, _ in ([], nil) }, recorded: { [orders] in [orders] })
+        await model.loadMarks()
+        #expect(model.shown.marks.isEmpty && !model.shown.isRecorded)
+        model.show(only: orders)
+        await model.marksLoad?.value
+        #expect(model.shown.marks.isEmpty && model.shown.isRecorded)
+        model.show(only: nil)
+        await model.marksLoad?.value
+        #expect(model.shown.marks.count == 1 && model.shown.isRecorded)
+    }
+
     /// What was asked for before the filter changed arrives after it.
-    @Test func aLatePageOfTheWholeChangeIsDropped() async {
+    @Test(.timeLimit(.minutes(1))) func aLatePageOfTheWholeChangeIsDropped() async throws {
         let (marksGate, pageGate) = (Gate(), Gate())
         let customers = SchemaObjectKey(database: "shop", name: "customers", kind: "table")
         let asked = Shared(false)
@@ -253,7 +270,7 @@ struct SchemaHistoryModelTests {
         model.show(only: customers)
         let late = model.marksLoad
         // Until then the task has not read which table it is for.
-        while !asked.value { await Task.yield() }
+        while !asked.value { try await Task.sleep(for: .milliseconds(1)) }
         model.show(only: orders)
         await model.marksLoad?.value
         await model.detailLoad?.value

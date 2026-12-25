@@ -18,6 +18,8 @@ public actor SchemaCatalog {
     /// `listedDatabase` of the first list, before the user ran anything: the
     /// profile's own database.
     private var profileDatabase: String??
+    /// Whether the last list was of the profile's own database.
+    public var listsProfileDatabase: Bool { listedDatabase == (profileDatabase ?? listedDatabase) }
     /// Digital Twin seed: every refresh feeds the snapshot sink.
     private let snapshotSink: (any SchemaSnapshotSink)?
 
@@ -36,11 +38,10 @@ public actor SchemaCatalog {
         let (objects, database) = try await list()
         cachedObjects = objects
         listedDatabase = database
-        let profileDatabase = profileDatabase ?? database
-        self.profileDatabase = .some(profileDatabase)
+        profileDatabase = .some(profileDatabase ?? database)
         // A profile's snapshots are compared with each other, so another
         // database's objects would read as a change of the whole schema.
-        if database == profileDatabase {
+        if listsProfileDatabase {
             snapshotSink?.recordSnapshot(profileID: session.profileID, objects: objects)
         }
         return objects

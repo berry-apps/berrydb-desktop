@@ -709,7 +709,10 @@
 "Name of a table or view" = "Tên bảng hoặc view";
 "Show only the changes of %@" = "Chỉ xem thay đổi của %@";
 "No recorded changes of %@" = "Chưa ghi nhận thay đổi nào của %@";
-"The history of this connection starts on %@. Details of old changes are not kept." = "Lịch sử của kết nối này bắt đầu từ %@. Chi tiết của các thay đổi cũ không được giữ lại.";
+"The history of this connection starts on %@." = "Lịch sử của kết nối này bắt đầu từ %@.";
+"Details of old changes are not kept, so some can be missing here." = "Chi tiết của các thay đổi cũ không được giữ lại, nên ở đây có thể thiếu một số thay đổi.";
+"%@ is not recorded" = "%@ không được ghi lại";
+"The history of this connection does not hold it. “Schemas to Index…” in the context menu of the connection sets which schemas are recorded." = "Lịch sử của kết nối này không có đối tượng này. Mục “Schema cần lập chỉ mục…” trong menu ngữ cảnh của kết nối quy định những schema nào được ghi lại.";
 "Show Changes in Time Machine" = "Xem thay đổi trong Time Machine";
 "1 schema change since %@" = "1 thay đổi schema kể từ %@";
 "First recorded check: %lld objects" = "Lần kiểm tra đầu tiên được ghi: %lld đối tượng";
@@ -2071,6 +2074,7 @@
 "Print…" = "In…";
 "Print the whole diagram on one page" = "In toàn bộ sơ đồ trên một trang";
 "“%@” was not printed." = "Chưa in được “%@”.";
+"Its window was not on the screen." = "Cửa sổ của sơ đồ không còn trên màn hình.";
 "the positions of the tables" = "vị trí của các bảng";
 "There was not enough memory to draw the diagram." = "Không đủ bộ nhớ để vẽ sơ đồ.";
 "Sharp at any size, with text that can be searched" = "Nét ở mọi cỡ, chữ tìm và chép được";

@@ -69,13 +69,14 @@ struct SchemaHistoryPictures {
 
     private func write(
         _ name: String, size: CGSize = wide, marks: [SchemaChangeRecord], openAt: Int64? = nil, only object: SchemaObjectKey? = nil,
-        touching: [SchemaChangeRecord] = [],
+        touching: [SchemaChangeRecord] = [], isRecorded: Bool = true,
         entries: @escaping @MainActor (Int64, String?) async throws -> SchemaHistoryModel.Page
     ) async throws {
         try await ViewSnapshot.write(name, size: size, settle: .milliseconds(400), TimeMachineView(
             graphChangedAt: nil, start: openAt.map { .init(changeID: $0, serial: 1) }, object: .constant(object),
             marks: { $0 == nil ? marks : touching }, entries: { id, _, cursor in try await entries(id, cursor) },
-            reveal: { changed in changed.name == "import_log" ? nil : {} }, onClose: {}
+            reveal: { changed in changed.name == "import_log" ? nil : {} },
+            recorded: { isRecorded ? [object].compactMap(\.self) : [] }, onClose: {}
         ))
     }
 
@@ -114,6 +115,7 @@ struct SchemaHistoryPictures {
         try await write("history-one-table-narrow", size: Self.narrow, marks: marks, only: long, touching: touching) { _, _ in (Array(all.prefix(1)), nil) }
         for (name, size) in [("history-one-table-unchanged", Self.wide), ("history-one-table-unchanged-narrow", Self.narrow)] {
             try await write(name, size: size, marks: marks, only: long) { _, _ in ([], nil) }
+            try await write(name + "-not-recorded", size: size, marks: marks, only: long, isRecorded: false) { _, _ in ([], nil) }
         }
         let choices = [("archive", "customer", "table"), ("shop", "customer", "table"), ("shop", "open_orders", "view"), ("shop", "orders", "table")]
         try await ViewSnapshot.write("history-picker", size: CGSize(width: 320, height: 200), settle: .milliseconds(300), SchemaObjectPicker(load: {

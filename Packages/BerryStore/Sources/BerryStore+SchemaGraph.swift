@@ -798,8 +798,10 @@ extension BerryStore {
         }
     }
 
-    /// Five seeks per change in the indexes that list its entries, so the cost
-    /// grows with the number of changes and not with what they hold.
+    /// Five seeks per change in the indexes that list its entries, and the
+    /// same again for one that is listed: SQLite counts once for the condition
+    /// and once for the result. The cost grows with the number of changes and
+    /// not with what they hold.
     static let changeMarksOfOneSQL: String = {
         let object = "AND database = ?2 AND name = ?3 AND kind = ?4"
         let introduced = "schema_object INDEXED BY schema_object_change WHERE profileID = ?1 AND changeID = c.id \(object)"

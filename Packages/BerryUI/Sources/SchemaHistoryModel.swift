@@ -35,8 +35,9 @@ final class SchemaHistoryModel {
     private(set) var marks: Marks = .loading
     /// The marks to choose from, newest first. Of one `object`, those that
     /// touched it, with the counts of what they did to it. Not the first
-    /// record: what the first check found is not a change.
-    private(set) var shown: (marks: [SchemaChangeRecord], object: SchemaObjectKey?) = ([], nil)
+    /// record: what the first check found is not a change. `isRecorded` tells
+    /// an object that did not change from one that is not in the history.
+    private(set) var shown: (marks: [SchemaChangeRecord], object: SchemaObjectKey?, isRecorded: Bool) = ([], nil, true)
     private(set) var detail: Detail?
     var selectedID: Int64? {
         didSet { if selectedID != oldValue { loadDetail() } }
@@ -46,6 +47,8 @@ final class SchemaHistoryModel {
     typealias ReadEntries = @MainActor (_ changeID: Int64, _ only: SchemaObjectKey?, _ cursor: String?) async throws -> Page
     @ObservationIgnored private let readMarks: ReadMarks
     @ObservationIgnored private let readEntries: ReadEntries
+    typealias ReadRecorded = @MainActor () async throws -> [SchemaObjectKey]
+    @ObservationIgnored private let readRecorded: ReadRecorded
     /// The change to open at, until the marks that hold it have loaded.
     @ObservationIgnored private var startID: Int64?
     /// The table or view asked for, or nil for all. `shown` follows once its
@@ -54,11 +57,15 @@ final class SchemaHistoryModel {
     @ObservationIgnored private(set) var marksLoad: Task<Void, Never>?
     @ObservationIgnored private(set) var detailLoad: Task<Void, Never>?
 
-    init(startID: Int64? = nil, object: SchemaObjectKey? = nil, marks: @escaping ReadMarks, entries: @escaping ReadEntries) {
+    init(
+        startID: Int64? = nil, object: SchemaObjectKey? = nil, marks: @escaping ReadMarks, entries: @escaping ReadEntries,
+        recorded: @escaping ReadRecorded = { [] }
+    ) {
         self.startID = startID
         self.object = object
         readMarks = marks
         readEntries = entries
+        readRecorded = recorded
     }
 
     /// Opens at `id` once it is among the marks; right away when it already
@@ -84,13 +91,16 @@ final class SchemaHistoryModel {
         do {
             let loaded = try await readMarks(nil)
             var shown = loaded
+            var isRecorded = true
             if let object {
                 let first = Self.firstRecord(in: loaded)
-                shown = try await readMarks(object).filter { $0.id != first }
+                let touching = try await readMarks(object)
+                shown = touching.filter { $0.id != first }
+                if touching.isEmpty { isRecorded = try await readRecorded().contains(object) }
             }
             guard !Task.isCancelled, object == self.object else { return }
             marks = .loaded(loaded)
-            self.shown = (shown, object)
+            self.shown = (shown, object, isRecorded)
             select()
             if let detail, detail.object != object { loadDetail() }
         } catch {

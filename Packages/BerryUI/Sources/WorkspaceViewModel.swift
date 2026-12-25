@@ -240,7 +240,7 @@ public final class WorkspaceViewModel {
 
     public internal(set) var session: Session?
     public private(set) var activeProfileID: UUID?
-    public private(set) var catalog: SchemaCatalog?
+    public internal(set) var catalog: SchemaCatalog?
  /// Manual transaction control for the editor — reset per session
     /// because a transaction is scoped to one physical connection.
     public private(set) var transaction = TransactionController()
@@ -248,6 +248,7 @@ public final class WorkspaceViewModel {
     /// The database `objects` was listed in, on a connection that can change
     /// its current one; nil on any other.
     public private(set) var listedDatabase: String?
+    private var listsProfileDatabase = true
     public var selectedObjectIDs: Set<String> = [] {
         didSet {
             selectedObjectID = selectedObjectIDs.first
@@ -2137,6 +2138,7 @@ public final class WorkspaceViewModel {
     private func readObjects(of catalog: SchemaCatalog) async throws {
         let listed = try await catalog.objects(forceRefresh: true)
         let database = await catalog.listedDatabase
+        let isProfileDatabase = await catalog.listsProfileDatabase
         guard self.catalog === catalog else { return }
         if database != listedDatabase {
             // Columns kept for completion belong to the other database.
@@ -2147,6 +2149,7 @@ public final class WorkspaceViewModel {
         }
         objects = listed
         listedDatabase = database
+        listsProfileDatabase = isProfileDatabase
     }
 
     /// Lists the objects again when the connection is in another database
@@ -2256,6 +2259,15 @@ public final class WorkspaceViewModel {
         timelineStartSerial += 1
         timelineStart = TimelineStart(changeID: changeID, serial: timelineStartSerial)
     }
+
+    /// Whether the history can be that of `object`. It is recorded for saved
+    /// connections, in the profile's own database. After a `USE` a list of
+    /// names without their database holds other tables of the same names.
+    func canHaveHistory(_ object: SchemaObject) -> Bool {
+        intelligenceEntitled && session?.profileID != nil && isOfProfileDatabase(object)
+    }
+
+    private func isOfProfileDatabase(_ object: SchemaObject) -> Bool { object.catalog == nil || listsProfileDatabase }
 
     /// Opens the schema history of one table or view.
     func openSchemaHistory(of object: SchemaObject) {
@@ -2782,9 +2794,9 @@ public final class WorkspaceViewModel {
     }
 
     /// The object of the sidebar that a schema change is about, or nil when
-    /// the database no longer lists it.
+    /// the database no longer lists it, or another database is listed.
     func listedObject(_ changed: SchemaObjectKey) -> SchemaObject? {
-        objects.first { SchemaObjectKey($0) == changed }
+        objects.first { SchemaObjectKey($0) == changed && isOfProfileDatabase($0) }
     }
 
     // MARK: - Tabs

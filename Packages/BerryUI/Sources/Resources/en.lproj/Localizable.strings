@@ -709,7 +709,10 @@
 "Name of a table or view" = "Name of a table or view";
 "Show only the changes of %@" = "Show only the changes of %@";
 "No recorded changes of %@" = "No recorded changes of %@";
-"The history of this connection starts on %@. Details of old changes are not kept." = "The history of this connection starts on %@. Details of old changes are not kept.";
+"The history of this connection starts on %@." = "The history of this connection starts on %@.";
+"Details of old changes are not kept, so some can be missing here." = "Details of old changes are not kept, so some can be missing here.";
+"%@ is not recorded" = "%@ is not recorded";
+"The history of this connection does not hold it. “Schemas to Index…” in the context menu of the connection sets which schemas are recorded." = "The history of this connection does not hold it. “Schemas to Index…” in the context menu of the connection sets which schemas are recorded.";
 "Show Changes in Time Machine" = "Show Changes in Time Machine";
 "1 schema change since %@" = "1 schema change since %@";
 "First recorded check: %lld objects" = "First recorded check: %lld objects";
@@ -2071,6 +2074,7 @@
 "Print…" = "Print…";
 "Print the whole diagram on one page" = "Print the whole diagram on one page";
 "“%@” was not printed." = "“%@” was not printed.";
+"Its window was not on the screen." = "Its window was not on the screen.";
 "the positions of the tables" = "the positions of the tables";
 "There was not enough memory to draw the diagram." = "There was not enough memory to draw the diagram.";
 "Sharp at any size, with text that can be searched" = "Sharp at any size, with text that can be searched";

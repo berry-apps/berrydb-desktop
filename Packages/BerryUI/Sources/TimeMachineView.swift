@@ -21,7 +21,7 @@ struct TimeMachineView: View {
     /// object list of the connection does not hold it.
     let reveal: (SchemaObjectKey) -> (() -> Void)?
     /// The tables and views to choose from.
-    let recorded: @MainActor () async throws -> [SchemaObjectKey]
+    let recorded: SchemaHistoryModel.ReadRecorded
     let onClose: () -> Void
 
     @State private var model: SchemaHistoryModel
@@ -33,7 +33,7 @@ struct TimeMachineView: View {
         marks: @escaping SchemaHistoryModel.ReadMarks,
         entries: @escaping SchemaHistoryModel.ReadEntries,
         reveal: @escaping (SchemaObjectKey) -> (() -> Void)?,
-        recorded: @escaping @MainActor () async throws -> [SchemaObjectKey] = { [] },
+        recorded: @escaping SchemaHistoryModel.ReadRecorded = { [] },
         onClose: @escaping () -> Void
     ) {
         self.graphChangedAt = graphChangedAt
@@ -44,7 +44,7 @@ struct TimeMachineView: View {
         self.recorded = recorded
         self.onClose = onClose
         _model = State(initialValue: SchemaHistoryModel(
-            startID: start?.changeID, object: object.wrappedValue, marks: marks, entries: entries
+            startID: start?.changeID, object: object.wrappedValue, marks: marks, entries: entries, recorded: recorded
         ))
     }
 
@@ -114,12 +114,18 @@ struct TimeMachineView: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case let .loaded(marks) where model.shown.marks.isEmpty:
+            let name = model.shown.object?.qualifiedName ?? ""
             ContentUnavailableView {
-                Label(L("No recorded changes of \(model.shown.object?.qualifiedName ?? "")"), systemImage: "line.3.horizontal.decrease.circle")
+                Label(
+                    model.shown.isRecorded ? L("No recorded changes of \(name)") : L("\(name) is not recorded"),
+                    systemImage: "line.3.horizontal.decrease.circle"
+                )
             } description: {
-                if let oldest = marks.last {
+                if !model.shown.isRecorded {
+                    Text(L("The history of this connection does not hold it. “Schemas to Index…” in the context menu of the connection sets which schemas are recorded."))
+                } else if let oldest = marks.last {
                     let start = oldest.at.formatted(date: .long, time: .shortened)
-                    Text(L("The history of this connection starts on \(start). Details of old changes are not kept."))
+                    Text(L("The history of this connection starts on \(start).") + " " + Self.oldChanges)
                 }
             } actions: {
                 Button(L("Show All Changes")) { object = nil }
@@ -138,6 +144,8 @@ struct TimeMachineView: View {
     private func isSample(_ mark: SchemaChangeRecord, among marks: [SchemaChangeRecord]) -> Bool {
         SampleDatabase.seededHistoryEnd(of: marks).map { mark.at < $0 } ?? false
     }
+
+    private static var oldChanges: String { L("Details of old changes are not kept, so some can be missing here.") }
 
     private func summary(of mark: SchemaChangeRecord, among marks: [SchemaChangeRecord]) -> String {
         if let object = model.shown.object { return SchemaChangeText.summary(of: mark, only: object) }
@@ -169,6 +177,11 @@ struct TimeMachineView: View {
             }
         }
         .accessibilityLabel(L("Recorded schema changes"))
+        .safeAreaInset(edge: .bottom) {
+            if model.shown.object != nil {
+                note(Self.oldChanges).padding(BerryTheme.Space.md).frame(maxWidth: .infinity, alignment: .leading).background(.bar)
+            }
+        }
         .frame(minWidth: 200, idealWidth: 240, maxWidth: 280)
     }
 

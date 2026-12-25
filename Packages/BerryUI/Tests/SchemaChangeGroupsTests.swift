@@ -194,7 +194,10 @@ struct SchemaChangeGroupsTests {
             "Not in the object list of this connection.",
             "Another window is connected to this sample as “%@”. Disconnect it there, then reset the sample.", "Show in the sidebar", "Reveal %@",
             "All Tables and Views", "Show the changes of one table or view", "Show All Changes", "Name of a table or view",
-            "Show only the changes of %@", "No recorded changes of %@", "The history of this connection starts on %@. Details of old changes are not kept.",
+            "Show only the changes of %@", "No recorded changes of %@", "The history of this connection starts on %@.",
+            "Details of old changes are not kept, so some can be missing here.",
+            "%@ is not recorded",
+            "The history of this connection does not hold it. “Schemas to Index…” in the context menu of the connection sets which schemas are recorded.",
             "Show Changes in Time Machine",
         ] {
             let missing = "\u{0}missing"

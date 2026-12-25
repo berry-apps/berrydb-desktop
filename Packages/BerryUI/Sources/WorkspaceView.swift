@@ -1839,8 +1839,7 @@ public struct WorkspaceView: View {
             Button(L("Show DDL")) { ddlObject = object }
             if object.kind.isRelational {
                 Button(L("Quick Info…")) { statsObject = object }
-                // Only what is recorded has a history.
-                if viewModel.intelligenceEntitled, viewModel.session?.profileID != nil {
+                if viewModel.canHaveHistory(object) {
                     Button(L("Show Changes in Time Machine")) { viewModel.openSchemaHistory(of: object) }
                 }
             }
