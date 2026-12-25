@@ -17,6 +17,7 @@ struct PlanResultView: View {
     /// What the user chose; nil leaves it to the width.
     @State private var showsDetails: Bool?
     @State private var selected: PlanOutline.Item?
+    @State private var target: PlanOutlineView.Target?
 
     init(
         plan: PlanResult, buffer: ResultBuffer, failurePlace: ErrorExcerpt? = nil, goToFailure: (() -> Void)? = nil,
@@ -55,6 +56,13 @@ struct PlanResultView: View {
                         if showsOriginal {
                             original
                         } else {
+                            if outline.findings.hasNumbers {
+                                PlanFindingsView(outline: outline, engine: plan.engineName, limit: geometry.size.height * 0.4) { step in
+                                    target = .init(step: step, request: (target?.request ?? 0) + 1)
+                                }
+                                .id(ObjectIdentifier(outline))
+                                Divider()
+                            }
                             // Another plan has other columns and selects a
                             // step of its own.
                             steps(outline, showsDetails: showsDetails, width: geometry.size.width)
@@ -80,7 +88,7 @@ struct PlanResultView: View {
             let isNarrow = RowInspectorState.usesOverlay(width: width)
             let details = PlanStepDetails(item: selected, basis: basis, planAttributes: outline.attributes) { self.showsDetails = false }
             HSplitView {
-                PlanOutlineView(outline: outline, engineName: plan.engineName) { selected = $0 }
+                PlanOutlineView(outline: outline, engineName: plan.engineName, onSelect: { selected = $0 }, target: target)
                     .frame(minWidth: 160, maxWidth: .infinity, maxHeight: .infinity)
                 if showsDetails && !isNarrow {
                     // A split view gives a new pane as much as it takes, so

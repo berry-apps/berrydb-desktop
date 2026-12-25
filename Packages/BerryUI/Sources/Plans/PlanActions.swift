@@ -96,8 +96,15 @@ extension PlanResult {
             columns: columns.map { ColumnMeta(name: $0.title(in: outline, engineName: engineName), declaredType: "") },
             rows: outline.items.map { item in columns.map { .text(Self.cell($0, item)) } }
         )
-        let paragraphs = [words.headline, words.notes.joined(separator: " "), words.advice ?? "", source, table]
+        let paragraphs = [words.headline, words.notes.joined(separator: " "), words.advice ?? "", source, Self.findings(outline, engine: engineName), table]
         return paragraphs.filter { !$0.isEmpty }.joined(separator: "\n\n") + "\n"
+    }
+
+    private static func findings(_ outline: PlanOutline, engine: String) -> String {
+        outline.findings.list.map { finding in
+            let text = PlanFindingText(finding, in: outline, engine: engine)
+            return "- " + [text.subject.map { "\($0):" }, text.observation, text.direction].compactMap(\.self).joined(separator: " ")
+        }.joined(separator: "\n")
     }
 
     private static func cell(_ column: PlanOutlineView.Column, _ item: PlanOutline.Item) -> String {

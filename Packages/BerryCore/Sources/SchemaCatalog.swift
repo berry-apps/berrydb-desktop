@@ -105,8 +105,9 @@ public actor SchemaCatalog {
     /// quick-info panel — not cached (unlike `objects`/`tableDetail`
     /// via the catalog's normal flow): row count/size are meant to be
     /// refreshed on demand, not stale from the last schema load.
-    public func tableStats(_ ref: TableRef) async throws -> TableStats {
-        try await read(ref.catalog) { try await $0.tableStats(ref) }
+    /// `quietly` as in `tableDetail`.
+    public func tableStats(_ ref: TableRef, quietly: Bool = false) async throws -> TableStats {
+        try await read(ref.catalog, quietly: quietly) { try await $0.tableStats(ref) }
     }
 
     /// `quietly` as in `tableDetail`.

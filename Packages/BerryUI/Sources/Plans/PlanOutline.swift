@@ -77,9 +77,13 @@ final class PlanOutline: Sendable {
     let attributes: [PlanAttribute]
     /// The step to look at first.
     let start: Item?
+    /// What can make the statement slow. Their steps are positions in
+    /// `items`.
+    let findings: PlanFindings
 
     /// `marksHeaviest` is false for a plan in which no step is worth it.
-    init(_ graph: PlanGraph, marksHeaviest: Bool = false) {
+    init(_ graph: PlanGraph, marksHeaviest: Bool = false, findings: PlanFindings = PlanFindings()) {
+        self.findings = findings
         let weights = graph.weights.weights
         basis = weights?.basis ?? (graph.steps.contains { $0.estimate != nil } ? .cost : nil)
         hasShares = weights != nil && graph.steps.count > 1

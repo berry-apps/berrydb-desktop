@@ -87,6 +87,22 @@ enum PostgresPlanWorkload {
             name: "large-sort", settings: ["SET work_mem = '256kB'"], sql: "SELECT * FROM orders ORDER BY note",
             slowStep: "Sort"
         ),
+        // The server has no statistics on the expression and expects 500 rows
+        // of the 50,000.
+        Statement(name: "wrong-count", sql: "SELECT * FROM orders WHERE id % 2 = 0 ORDER BY note"),
+        Statement(
+            name: "hash-in-parts", settings: ["SET work_mem = '256kB'", "SET enable_mergejoin = off"],
+            sql: "SELECT count(*) FROM orders a JOIN orders b ON b.note = a.note"
+        ),
+        Statement(
+            name: "groups-on-disk", settings: ["SET work_mem = '256kB'", "SET enable_sort = off"],
+            sql: "SELECT note, count(*) FROM orders GROUP BY note"
+        ),
+        // Every order of the joins is compared, and each table has 40 rows.
+        Statement(
+            name: "many-joins", settings: ["SET join_collapse_limit = 11", "SET geqo = off"],
+            sql: "SELECT count(*) FROM small_table t0" + (1...10).map { " JOIN small_table t\($0) ON t\($0).id = t0.id" }.joined()
+        ),
         // 2,000 lookups of 50 rows each.
         Statement(
             name: "nested-loop-lookups", settings: noOtherJoin + ["SET enable_memoize = off"],

@@ -14,6 +14,14 @@ struct PlanOutlineView: NSViewRepresentable {
     /// Called with the step the details are about: the selected one, or the
     /// last one of several.
     var onSelect: (PlanOutline.Item?) -> Void = { _ in }
+    /// The step to go to, which another part of the tab asked for.
+    var target: Target?
+
+    struct Target: Equatable {
+        var step: Int
+        /// Tells a second request for the same step from the first.
+        var request: Int
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -62,6 +70,7 @@ struct PlanOutlineView: NSViewRepresentable {
         guard let view = scrollView.documentView as? NSOutlineView else { return }
         context.coordinator.onSelect = onSelect
         context.coordinator.show(outline, in: view)
+        if let target { context.coordinator.go(to: target, in: view) }
     }
 
     private func help(for column: Column) -> String? {
@@ -227,6 +236,25 @@ struct PlanOutlineView: NSViewRepresentable {
             // details to show for it.
             guard outline.basis != nil, let start = outline.start else { return }
             let row = view.row(forItem: start)
+            guard row >= 0 else { return }
+            view.selectRowIndexes([row], byExtendingSelection: false)
+            view.scrollRowToVisible(row)
+        }
+
+        private var lastTarget: Target?
+
+        func go(to target: Target, in view: NSOutlineView) {
+            guard target != lastTarget, let outline, outline.items.indices.contains(target.step) else { return }
+            lastTarget = target
+            let item = outline.items[target.step]
+            // A row exists only when everything above it is open.
+            var above: [PlanOutline.Item] = [], next = item.step.parent
+            while let id = next {
+                above.append(outline.items[id])
+                next = outline.items[id].step.parent
+            }
+            for parent in above.reversed() { view.expandItem(parent) }
+            let row = view.row(forItem: item)
             guard row >= 0 else { return }
             view.selectRowIndexes([row], byExtendingSelection: false)
             view.scrollRowToVisible(row)
