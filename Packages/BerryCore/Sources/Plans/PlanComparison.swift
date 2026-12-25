@@ -10,6 +10,8 @@ public struct PlanComparison: Sendable, Equatable {
         case replaced
         case added
         case removed
+        /// The row limit that running the statement added to one of them.
+        case rowLimit
     }
 
     /// Positions in the steps of the two plans. One is nil for a step that
@@ -38,7 +40,7 @@ public struct PlanComparison: Sendable, Equatable {
     /// plan leave only the reads of tables to compare.
     public var comparesReadsOnly = false
 
-    public var hasSameSteps: Bool { rows.allSatisfy { $0.change == .same } }
+    public var hasSameSteps: Bool { rows.allSatisfy { [.same, .rowLimit].contains($0.change) } }
 
     /// Whether the totals are as good as equal. Nil without totals.
     public var isWithinNoise: Bool? {
@@ -61,17 +63,23 @@ public struct PlanComparison: Sendable, Equatable {
     /// aligned, which takes the product of both numbers.
     private static let largest = 4_000_000
 
-    /// Nil when the plans are too large.
-    public static func make(before: PlanGraph, after: PlanGraph) -> PlanComparison? {
+    /// Nil when the plans are too large. `addedLimits` tells which of them has
+    /// a row limit that its statement does not name.
+    public static func make(
+        before: PlanGraph, after: PlanGraph, addedLimits: (before: Bool, after: Bool) = (false, false)
+    ) -> PlanComparison? {
         let forms = [before, after].map { graph in graph.steps.contains { $0.value("access_type") != nil && $0.value("operation") != nil } }
         let readsOnly = forms[0] != forms[1]
-        func steps(_ graph: PlanGraph) -> [Step] {
+        func steps(_ graph: PlanGraph, without limit: Int?) -> [Step] {
             graph.steps.compactMap { step in
-                if readsOnly, step.object?.kind != .table { return nil }
-                return Step(step, isReadOnly: readsOnly)
+                if step.id == limit || readsOnly && step.object?.kind != .table { return nil }
+                return Step(step, depth: limit.map { step.id > $0 } == true ? step.depth - 1 : step.depth, isReadOnly: readsOnly)
             }
         }
-        guard let rows = align(steps(before), steps(after)) else { return nil }
+        let limits: (Int?, Int?) = addedLimits.before == addedLimits.after || readsOnly
+            ? (nil, nil) : (addedLimits.before ? before.outerLimit : nil, addedLimits.after ? after.outerLimit : nil)
+        guard var rows = align(steps(before, without: limits.0), steps(after, without: limits.1)) else { return nil }
+        if limits != (nil, nil) { rows.insert(Row(before: limits.0, after: limits.1, change: .rowLimit), at: limits.0 ?? limits.1 ?? 0) }
         return PlanComparison(rows: rows, total: total(before, after), comparesReadsOnly: readsOnly)
     }
 
@@ -99,9 +107,9 @@ public struct PlanComparison: Sendable, Equatable {
         let object: String?
         let index: PlanIndex?
 
-        init(_ step: PlanStep, isReadOnly: Bool) {
+        init(_ step: PlanStep, depth: Int, isReadOnly: Bool) {
             id = step.id
-            depth = step.depth
+            self.depth = depth
             operation = step.operation
             // MySQL writes the condition into the name of the step.
             name = isReadOnly ? "" : step.value("access_type") ?? step.nativeName
@@ -175,6 +183,12 @@ public struct PlanComparison: Sendable, Equatable {
 }
 
 extension PlanGraph {
+    /// The step that limits the rows of the whole statement, below nothing but
+    /// steps with one step under them.
+    fileprivate var outerLimit: Int? {
+        steps.first { $0.operation == .limit }.flatMap { $0.depth == $0.id ? $0.id : nil }
+    }
+
     /// The tables the plan reads or changes, each once.
     public var tables: [PlanObject] {
         var names: Set<String> = []

@@ -627,10 +627,7 @@ public actor TransactionScopeRunner {
         guard let rollback = transactions.rollback else { return nil }
         let failed = if case .rollbackOnly = phase { true } else { false }
         phase = .ended(committed: false)
-        // SQL Server can have ended the transaction with the error, and then
-        // refuses ROLLBACK with error 3903
-        // (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-3000-to-3999).
-        if failed, await number(transactions.stateQuery) == 0 {
+        if failed, await transactions.hasEnded(asking: { execute($0, on: ownSession, recordHistory: false) }) {
             tracker.recordServerTransactionState(.none, sessionID: session.id)
             return nil
         }
@@ -821,19 +818,37 @@ public actor TransactionScopeRunner {
     /// no such query or it gave none.
     private func number(_ query: String?) async -> Int64? {
         guard let query else { return nil }
-        let events = execute(query, on: ownSession, recordHistory: false)
-        return await Task { () -> Int64? in
-            var number: Int64?
-            do {
-                for try await event in events {
-                    if case .rows(let rows) = event, case .int(let value)? = rows.first?.first { number = value }
-                }
-            } catch {
-                return nil
-            }
-            return number
-        }.value
+        return await firstNumber(of: execute(query, on: ownSession, recordHistory: false))
     }
+}
+
+extension TransactionDialect {
+    /// Whether the server ended the transaction by itself. SQL Server can do
+    /// that with an error, and then refuses ROLLBACK with error 3903
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/errors-events/database-engine-events-and-errors-3000-to-3999).
+    /// False on an engine that has no question for it, and without an answer.
+    func hasEnded(
+        isolation: isolated (any Actor)? = #isolation, asking ask: (String) -> AsyncThrowingStream<ResultEvent, any Error>
+    ) async -> Bool {
+        guard let stateQuery else { return false }
+        return await firstNumber(of: ask(stateQuery)) == 0
+    }
+}
+
+/// The number that `events` begin with. Nil when they hold none or fail. Read
+/// in a task that the caller's cancellation does not reach.
+func firstNumber(of events: AsyncThrowingStream<ResultEvent, any Error>) async -> Int64? {
+    await Task { () -> Int64? in
+        var number: Int64?
+        do {
+            for try await event in events {
+                if number == nil, case .rows(let rows) = event, case .int(let value)? = rows.first?.first { number = value }
+            }
+        } catch {
+            return nil
+        }
+        return number
+    }.value
 }
 
 extension Error {

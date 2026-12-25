@@ -123,6 +123,8 @@ package enum SQLReadProof {
         "WAIT_UNTIL_SQL_THREAD_AFTER_GTIDS",
         // Native code and files outside the database.
         "LOAD_EXTENSION", "WRITEFILE", "READFILE",
+        // Shell commands, https://github.com/mysqludf/lib_mysqludf_sys.
+        "SYS_EXEC", "SYS_EVAL", "SYS_SET",
     ]
 
     /// Functions of common extensions and engine plugins that delete rows,
@@ -368,28 +370,42 @@ package enum SQLReadProof {
         return true
     }
 
-    /// Whether `sql` calls a function that acts outside the statement, or is
-    /// text of which that is not certain. `besidesNextValue` leaves out taking
-    /// the next value of a sequence, which only skips a number.
-    static func mayActOutside(_ sql: String, besidesNextValue: Bool = false) -> Bool {
-        guard let tokens = sqlTokens(sql) else { return true }
-        return tokens.indices.contains { index in
-            if case .word(let word) = tokens[index], sequenceAdvanceFunctions.contains(word) {
-                return !(besidesNextValue && word == "NEXTVAL")
+    /// Whether `reading`, text as its own engine reads it, calls a function
+    /// that acts outside the statement. Unlike in a proof, a quoted name counts
+    /// by what it says. `besidesNextValue` leaves out taking the next value of
+    /// a sequence, which only skips a number.
+    static func mayActOutside(_ reading: SQLLexResult, besidesNextValue: Bool = false) -> Bool {
+        reading.statements.contains { statement in
+            let tokens = statement.tokens
+            func name(_ index: Int) -> String? {
+                guard tokens.indices.contains(index) else { return nil }
+                switch tokens[index].kind {
+                case .word: return tokens[index].text(in: reading.text).uppercased()
+                // MySQL takes text in double quotes for a name under ANSI_QUOTES.
+                case .quotedIdentifier, .string:
+                    return SQLStatementClassifier.unquoted(tokens[index].text(in: reading.text)).uppercased()
+                default: return nil
+                }
             }
-            return tokens[index] == .punctuation("(") && !listsColumns(tokens, open: index)
-                && callsSideEffectFunction(tokens, open: index)
+            return tokens.indices.contains { index in
+                if tokens[index].kind == .word, let word = name(index), sequenceAdvanceFunctions.contains(word) {
+                    return !(besidesNextValue && word == "NEXTVAL")
+                }
+                guard tokens[index].kind == .punctuation("("), let called = name(index - 1) else { return false }
+                // `U&"\0061"` names its characters by number.
+                if index >= 3, tokens[index - 2].kind == .punctuation("&"), name(index - 3) == "U" { return true }
+                return isSideEffectFunction(called) && !listsColumns(open: index, name: name, isDot: { tokens[$0].kind == .punctuation(".") })
+            }
         }
     }
 
     /// The `(` at `open` follows the table that INTO names, as in
     /// `INTO "app"."orders" (`, and lists its columns. Only SQL Server takes
-    /// a function there (https://learn.microsoft.com/en-us/sql/t-sql/statements/insert-transact-sql),
-    /// and nothing is claimed of a write it was made to end.
-    private static func listsColumns(_ tokens: [ProofToken], open: Int) -> Bool {
-        var name = open - 1
-        while name >= 2, tokens[name].isName, tokens[name - 1] == .punctuation(".") { name -= 2 }
-        return name >= 1 && tokens[name].isName && tokens[name - 1] == .word("INTO")
+    /// a function there (https://learn.microsoft.com/en-us/sql/t-sql/statements/insert-transact-sql).
+    private static func listsColumns(open: Int, name: (Int) -> String?, isDot: (Int) -> Bool) -> Bool {
+        var first = open - 1
+        while first >= 2, isDot(first - 1), name(first - 2) != nil { first -= 2 }
+        return name(first - 1) == "INTO"
     }
 
     /// Scalar reads made while proving `sql`. Classification runs on the
@@ -404,8 +420,6 @@ package enum SQLReadProof {
         case punctuation(Unicode.Scalar)
         case quoted
         case number
-
-        var isName: Bool { if case .word = self { true } else { self == .quoted } }
     }
 
     /// Tokens outside literals and comments, or nil when the text uses a

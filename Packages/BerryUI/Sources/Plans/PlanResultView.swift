@@ -44,7 +44,8 @@ struct PlanResultView: View {
         case .failed(let message):
             QueryErrorView(
                 failure: buffer.failure ?? QueryFailure(message: message), place: failurePlace, goToPlace: goToFailure,
-                title: plan.failureTitle(for: message), notes: failureNotes
+                title: plan.failureTitle(for: message),
+                notes: failureNotes + (plan.leftNoChanges ? [L("The statement left no changes.")] : [])
             )
         case .complete:
             switch plan.reading {
@@ -55,13 +56,20 @@ struct PlanResultView: View {
                     // The table comes first; with less room its words are cut.
                     let showsDetails = self.showsDetails ?? (geometry.size.width >= 800)
                     VStack(alignment: .leading, spacing: 0) {
+                        if let warning = plan.warning {
+                            MeasurementWarning(notice: warning)
+                            Divider()
+                        }
                         header(PlanSummaryText(summary, engine: plan.engineName), outline, showsDetails: showsDetails)
                         Divider()
                         if showsOriginal {
                             original
                         } else {
                             if outline.findings.hasNumbers {
-                                PlanFindingsView(outline: outline, engine: plan.engineName, limit: geometry.size.height * 0.4) { step in
+                                PlanFindingsView(
+                                    outline: outline, engine: plan.engineName, canBeMeasured: plan.canBeMeasured,
+                                    limit: geometry.size.height * 0.4
+                                ) { step in
                                     target = .init(step: step, request: (target?.request ?? 0) + 1)
                                 }
                                 .id(ObjectIdentifier(outline))
@@ -220,7 +228,7 @@ private struct PlanHeaderPadding: ViewModifier {
 
 /// Shown from the second on, so that a plan that comes at once does not
 /// flash a message first.
-private struct PlanWaitingView: View {
+struct PlanWaitingView: View {
     let since: Date
     let work: PlanResult.Work
     let onStop: () -> Void
@@ -234,7 +242,13 @@ private struct PlanWaitingView: View {
                     Text(verbatim: text(Self.text(seconds)))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
-                    Button(L("Stop"), action: onStop).disabled(work == .undoing)
+                    if work == .undoing(isWrite: true) {
+                        Text(L("This can take as long as the statement itself ran. The rows stay locked until then."))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    Button(isUndoing ? L("Stop Waiting") : L("Stop"), action: onStop)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -242,11 +256,13 @@ private struct PlanWaitingView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private var isUndoing: Bool { if case .undoing = work { true } else { false } }
+
     private func text(_ time: String) -> String {
         switch work {
         case .planning: L("Waiting for the plan… \(time)")
         case .measuring: L("Running and measuring… \(time)")
-        case .undoing: L("Stopping and rolling back… \(time)")
+        case .undoing(let isWrite): isWrite ? L("Undoing the changes… \(time)") : L("Ending the statement… \(time)")
         }
     }
 

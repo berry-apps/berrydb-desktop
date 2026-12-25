@@ -8,9 +8,18 @@ struct MeasurementSheet: View {
     let session: Session
     let onStart: (Duration) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var seconds = Int(StatementMeasurement.defaultLimit.components.seconds)
+    /// Bound as text: a field with a number keeps what is typed to itself until
+    /// it loses the focus, which a click on a button does not take.
+    @State private var typed = String(StatementMeasurement.defaultLimit.components.seconds)
 
     private static let longest = 3_600
+
+    /// The time limit that `typed` says. Nil when it is none.
+    static func limit(_ typed: String) -> Int? {
+        Int(typed.trimmingCharacters(in: .whitespaces)).flatMap { (1...longest).contains($0) ? $0 : nil }
+    }
+
+    private var seconds: Binding<Int> { Binding { Self.limit(typed) ?? 1 } set: { typed = String($0) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -45,20 +54,21 @@ struct MeasurementSheet: View {
     private var footer: some View {
         HStack(spacing: BerryTheme.Space.sm) {
             Text(L("Time limit in seconds:"))
-            TextField(L("Time limit in seconds:"), value: $seconds, format: .number)
+            TextField(L("Time limit in seconds:"), text: $typed)
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
                 .multilineTextAlignment(.trailing)
                 .frame(width: 64)
-            Stepper(L("Time limit in seconds:"), value: $seconds, in: 1...Self.longest, step: 10).labelsHidden()
+            Stepper(L("Time limit in seconds:"), value: seconds, in: 1...Self.longest, step: 10).labelsHidden()
             Spacer()
             Button(L("Cancel"), role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
             Button(L("Run and Measure")) {
+                guard let limit = Self.limit(typed) else { return }
                 dismiss()
-                onStart(.seconds(seconds))
+                onStart(.seconds(limit))
             }
             .keyboardShortcut(.defaultAction)
-            .disabled(!(1...Self.longest).contains(seconds))
+            .disabled(Self.limit(typed) == nil)
         }
         .padding(BerryTheme.Space.md)
     }

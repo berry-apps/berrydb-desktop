@@ -27,13 +27,21 @@ struct PlanResult {
     var reading: Reading?
     /// The plan to save and to compare, once it was read.
     var kept: KeptPlan?
+    /// What is not known about the changes of the statement that was measured.
+    var warning: MeasurementNotice?
+    /// Whether the statement failed while it was measured, and changed
+    /// nothing.
+    var leftNoChanges = false
+    /// Whether measuring the statement is offered here.
+    var canBeMeasured = false
 
-    enum Work {
+    enum Work: Equatable {
         case planning
         /// The statement itself runs.
         case measuring
-        /// It was told to end.
-        case undoing
+        /// It is over, or was told to end, and the server puts back what it
+        /// changed.
+        case undoing(isWrite: Bool)
     }
 
     /// A plan that was read, with everything a view needs of it, so that

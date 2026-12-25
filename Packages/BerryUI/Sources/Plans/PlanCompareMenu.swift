@@ -53,7 +53,7 @@ struct PlanCompareMenu: View {
         .sheet(item: $request) { PlanComparisonView(request: $0, library: library) }
     }
 
-    private func look() { saves = library.saves(like: shown) }
+    private func look() { saves = library.saves(of: shown.plan) }
 
     private func compare(_ place: ComparedPlan.Place, _ load: () throws(KeptPlan.Problem) -> ComparedPlan) {
         request = PlanComparisonRequest(shown: shown, other: Result(catching: load), otherPlace: place)

@@ -39,8 +39,10 @@ public struct KeptPlan: Codable, Sendable, Equatable {
     }
 
     public var engine: Engine
-    /// Nil for a file, which does not name it.
+    /// As the user wrote it. Nil for a file, which does not name it.
     public var statement: String?
+    /// The row limit that running the statement added, and that the plan has.
+    public var addedRowLimit: Int?
     public var serverVersion: String?
     public var database: String?
     public var takenAt: Date?
@@ -48,11 +50,12 @@ public struct KeptPlan: Codable, Sendable, Equatable {
     private var rows: [[String?]]
 
     public init(
-        _ plan: RawPlan, engine: Engine, statement: String?, serverVersion: String? = nil, database: String? = nil,
-        takenAt: Date? = nil
+        _ plan: RawPlan, engine: Engine, statement: String?, addedRowLimit: Int? = nil, serverVersion: String? = nil,
+        database: String? = nil, takenAt: Date? = nil
     ) {
         self.engine = engine
         self.statement = statement
+        self.addedRowLimit = addedRowLimit
         self.serverVersion = serverVersion
         self.database = database
         self.takenAt = takenAt

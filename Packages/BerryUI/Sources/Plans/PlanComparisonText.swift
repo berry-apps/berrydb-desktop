@@ -30,6 +30,13 @@ struct PlanComparisonReading: Sendable {
         return QueryReplayRecord.hash(of: first) != QueryReplayRecord.hash(of: second)
     }
 
+    /// Set when one plan has a row limit that the other does not have, or
+    /// another one.
+    var rowLimits: (before: Int?, after: Int?)? {
+        let limits = (before.source.plan.addedRowLimit, after.source.plan.addedRowLimit)
+        return limits.0 == limits.1 ? nil : limits
+    }
+
     var namesNoStatement: Bool { before.source.plan.statement == nil || after.source.plan.statement == nil }
 
     /// Not on the main actor: a plan can have thousands of steps.
@@ -40,7 +47,9 @@ struct PlanComparisonReading: Sendable {
             do throws(KeptPlan.Problem) { return try source.plan.read(objects: objects) } catch { throw .plan(source.place, error) }
         }
         let first = try read(before), second = try read(after)
-        guard let comparison = PlanComparison.make(before: first.graph, after: second.graph) else { throw .tooLarge }
+        let limits = (before.plan.addedRowLimit != nil, after.plan.addedRowLimit != nil)
+        guard let comparison = PlanComparison.make(before: first.graph, after: second.graph, addedLimits: limits)
+        else { throw .tooLarge }
         var tables = first.graph.tables
         tables += second.graph.tables.filter { table in !tables.contains { $0.name == table.name && $0.schema == table.schema } }
         return Self(
@@ -83,6 +92,16 @@ struct PlanComparisonText {
         return (change, numbers + " " + steps)
     }
 
+    /// How the texts that the two plans are of differ beside the query itself.
+    func rowLimits(_ limits: (before: Int?, after: Int?)) -> String {
+        switch limits {
+        case (let first?, let second?): text("The row limit differs: \(first) rows before, \(second) rows after.")
+        case (let limit?, nil), (nil, let limit?):
+            text("One of the plans has the limit of \(limit) rows that running the query adds. The other has no limit.")
+        case (nil, nil): ""
+        }
+    }
+
     /// Nil when there was nothing before.
     private func percent(_ before: Double, _ after: Double) -> String? {
         guard before > 0 else { return nil }
@@ -98,7 +117,24 @@ struct PlanComparisonText {
         case .replaced: text("Replaced")
         case .added: text("Added")
         case .removed: text("Removed")
+        case .rowLimit: text("Row limit")
         }
+    }
+
+    /// A line of the comparison with its numbers, for VoiceOver.
+    func spoken(_ row: PlanComparison.Row, in reading: PlanComparisonReading) -> String {
+        func side(_ title: String, _ step: Int?, _ outline: PlanOutline) -> String? {
+            guard let item = step.map({ outline.items[$0] }) else { return nil }
+            var parts = ["\(title): \(item.text.action) \(item.targetWithIndex)"]
+            if let numbers = item.numbers {
+                parts.append("\(text("Rows")) \(numbers.rows)")
+                parts.append("\(outline.basis == .time ? text("Time") : text("Cost")) \(numbers.amount)")
+            }
+            return parts.joined(separator: ", ")
+        }
+        let mark = row.change == .same ? text("Unchanged") : label(row.change)
+        let sides = [side(text("Before"), row.before, reading.before.outline), side(text("After"), row.after, reading.after.outline)]
+        return ([mark] + sides.compactMap(\.self)).joined(separator: ". ")
     }
 
     static func symbol(_ change: PlanComparison.Change) -> String {
@@ -107,6 +143,7 @@ struct PlanComparisonText {
         case .replaced: "arrow.triangle.swap"
         case .added: "plus"
         case .removed: "minus"
+        case .rowLimit: "text.line.last.and.arrowtriangle.forward"
         }
     }
 
@@ -154,5 +191,13 @@ struct PlanComparisonText {
         case .tooLarge: text("This plan is too large to show as steps.")
         case .noSteps: text("This plan has no steps.")
         }
+    }
+}
+
+extension PlanOutline.Item {
+    /// The index tells two reads of one table apart.
+    var targetWithIndex: String {
+        guard case .named(let index, _) = step.object?.index, !text.action.contains(index) else { return text.target }
+        return text.target + " (\(index))"
     }
 }
