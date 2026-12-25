@@ -94,7 +94,10 @@ struct BackupManagerView: View {
                 restoreRequest = RestoreRequest(file: nil)
             }
             toolButton(L("Delete"), "trash", enabled: selectedFile != nil) {
-                if let file = selectedFile { viewModel.deleteBackup(file); selection = nil }
+                do {
+                    if let file = selectedFile { try viewModel.deleteBackup(file) }
+                    (selection, status) = (nil, nil)
+                } catch { status = error.localizedDescription }
             }
             toolButton(L("Show in Finder"), "folder", enabled: selectedFile != nil) {
                 if let file = selectedFile { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
