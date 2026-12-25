@@ -41,7 +41,8 @@ struct ReadOnlyModeTests {
         (.postgres, "WITH a AS (SELECT 1) SELECT * FROM a"),
         (.postgres, "EXPLAIN SELECT * FROM t"),
         (.postgres, "EXPLAIN DELETE FROM t"),
-        (.mysql, "EXPLAIN DELETE FROM t"),
+        (.mysql, "EXPLAIN SELECT id FROM t WHERE name = REPLACE(name, 'a', 'b')"),
+        (.mysql, "EXPLAIN SELECT INSERT(name, 1, 1, 'b') FROM t FOR UPDATE"),
         (.postgres, "BEGIN"),
         (.postgres, "COMMIT"),
         (.postgres, "ROLLBACK TO a"),
@@ -53,6 +54,18 @@ struct ReadOnlyModeTests {
         (.mysql, "SELECT @@transaction_read_only"),
         (.sqlite, "PRAGMA table_info(t)"),
         (.sqlserver, "SELECT TOP 1 * FROM t"),
+        (.sqlserver, "WITH a AS (SELECT 1 AS n) SELECT * FROM a"),
+        (.sqlserver, "BEGIN TRAN"),
+        (.sqlserver, "SAVE TRANSACTION a"),
+        (.sqlserver, "ROLLBACK TRAN a"),
+        (.sqlserver, "COMMIT"),
+        (.sqlserver, "SET NOCOUNT ON"),
+        (.sqlserver, "USE shop"),
+        (.sqlserver, "DECLARE @a INT"),
+        (.sqlserver, "OPEN c"),
+        (.sqlserver, "FETCH NEXT FROM c"),
+        (.sqlserver, "CLOSE c"),
+        (.sqlserver, "DEALLOCATE c"),
         (.libsql, "SELECT 1"),
     ] as [(DriverID, String)])
     func readsAndTransactionsRun(driver: DriverID, sql: String) {
@@ -90,6 +103,29 @@ struct ReadOnlyModeTests {
     ] as [(DriverID, String, ReadOnlyRefusal)])
     func whatChangesSomethingInAnotherWayIsRefused(driver: DriverID, sql: String, refusal: ReadOnlyRefusal) {
         #expect(ReadOnlyMode.refusal(of: sql, driver: driver) == refusal)
+    }
+
+    /// T-SQL has no such statements. A server runs a word it does not know,
+    /// at the start of a batch, as a call of the procedure of that name.
+    @Test(arguments: [
+        "Release 5", "Savepoint 1", "Abort", "Upsert 1", "Start Transaction", "Discard 1", "Listen a", "Unlisten a",
+        "Prepare a", "Move 1, 2", "Show a", "Analyze a", "Explain 1", "Pragma a", "Describe a", "Table a", "Frobnicate",
+    ])
+    func aWordThatIsNoTransactSQLStatementIsUnknown(sql: String) {
+        #expect(ReadOnlyMode.refusal(of: sql, driver: .sqlserver) == .unrecognized)
+        let everyWrite = ProtectionPolicy(ConnectionProtection(confirmation: .everyWrite), softDeletionConfirms: false)
+        let operations = DangerGuard.classify(sql, driver: .sqlserver)
+        #expect(ProtectionGate.level(for: [operations], policy: everyWrite, target: Self.target(.sqlserver)) == .confirm(.unrecognized))
+    }
+
+    /// MySQL 8.4.13 and MariaDB 11.8.10 answer these with error 1792 in a
+    /// read-only transaction.
+    @Test(arguments: [
+        "EXPLAIN DELETE FROM t", "EXPLAIN FORMAT=JSON UPDATE t SET a = 1", "DESC INSERT INTO t VALUES (1)",
+        "SELECT 1; EXPLAIN REPLACE INTO t VALUES (1)",
+    ])
+    func thePlanOfAWriteIsRefusedWhereTheServerMakesNone(sql: String) {
+        #expect(ReadOnlyMode.refusal(of: sql, driver: .mysql) == .planOfWrite)
     }
 
     @Test(arguments: [

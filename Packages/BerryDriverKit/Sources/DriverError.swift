@@ -237,6 +237,11 @@ extension DriverError: LocalizedError {
                 localized: "This connection is read-only. Scripts, backups and files of rows cannot be brought in.",
                 bundle: driverKitModuleBundle
             )
+        case .refusedReadOnly(.planOfWrite):
+            return String(
+                localized: "This connection is read-only. MySQL and MariaDB make no plan there for a statement that writes, so it was not sent.",
+                bundle: driverKitModuleBundle
+            )
         }
     }
 }
