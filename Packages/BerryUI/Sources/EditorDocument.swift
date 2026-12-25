@@ -329,7 +329,7 @@ public final class EditorDocument: Identifiable {
     /// cut into statements.
     private func statementToPlan(on session: Session) -> (Script, StatementSplitter.Statement)? {
         do {
-            let script = try script(for: .current(selection: nil), driver: session.config.driver)
+            let script = try self.script(for: .current(selection: nil), driver: session.config.driver)
             return script.statements.first.map { (script, $0) }
         } catch {
             show(error, on: session, origin: .plan)

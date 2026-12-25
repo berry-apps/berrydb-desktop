@@ -193,7 +193,8 @@ struct MeasuredPlanTests {
         let graph = try MeasuredPlanFixture("parallel", "mssql2022").read().graph
         #expect(graph.weights == .noNumbers && graph.executionTime == 1_095)
         let scans = graph.steps.filter { $0.nativeName == "Clustered Index Scan" }
-        #expect(scans.first?.measured?.rows == 100_000 && scans.first?.measured?.runs == 1)
+        let first = try #require(scans.first?.measured)
+        #expect(first.rows == 100_000 && first.runs == 1)
         #expect(try graph.step("Table Spool").measured?.runs == 1_994)
     }
 

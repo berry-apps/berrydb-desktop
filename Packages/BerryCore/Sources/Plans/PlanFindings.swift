@@ -152,7 +152,7 @@ public struct PlanFindings: Sendable, Equatable {
             affected[step.id] += shares[step.id]
             guard let parent = step.parent else { continue }
             if graph.steps[parent].operation == .nestedLoop, step.role == .outer {
-                affected[step.id] += graph.steps.filter { $0.parent == parent && $0.role == .inner }.reduce(0) { $0 + below[$1.id] }
+                for other in graph.steps where other.parent == parent && other.role == .inner { affected[step.id] += below[other.id] }
             }
             if errors[parent] == errors[step.id] { isOrigin[parent] = false }
         }
@@ -286,7 +286,7 @@ public struct PlanFindings: Sendable, Equatable {
 
     private static func spills(in graph: PlanGraph) -> [PlanFinding] {
         graph.steps.compactMap { step in
-            guard matters(step.id, in: graph) || isBuiltFor(step, in: graph), let spill = spill(of: step) else { return nil }
+            guard matters(step.id, in: graph) || isBuiltFor(step, in: graph), let spill = Self.spill(of: step) else { return nil }
             return PlanFinding(observation: .spill(spill), step: step.id, weight: graph.shares?[step.id] ?? 1)
         }
     }

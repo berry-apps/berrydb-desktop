@@ -1,5 +1,6 @@
 import BerryDriverKit
 import BerryDriverTestKit
+import BerryGraph
 import BerryStore
 import Foundation
 import SwiftUI
@@ -55,15 +56,17 @@ struct PlanComparisonViewTests {
     }
 
     private func reading(_ before: KeptPlan, _ after: KeptPlan) async throws -> PlanComparisonReading {
-        try await PlanComparisonReading.make(
-            ComparedPlan(plan: before, place: .tab("Query 1")), ComparedPlan(plan: after, place: .shown), objects: []
-        )
+        try await reading(ComparedPlan(plan: before, place: .tab("Query 1")), ComparedPlan(plan: after, place: .shown))
+    }
+
+    private func reading(_ before: ComparedPlan, _ after: ComparedPlan) async throws -> PlanComparisonReading {
+        try await PlanComparisonReading.make(before, after, objects: [])
     }
 
     // MARK: Words
 
     @Test func anIndexIsMarkedAsTheChange() async throws {
-        let reading = try await reading(plan(), plan("Index Scan", cost: 180, at: 60))
+        let reading = try await self.reading(plan(), plan("Index Scan", cost: 180, at: 60))
         #expect(reading.comparison.rows.map(\.change) == [.same, .same, .replaced, .same])
         let verdict = PlanComparisonText().verdict(reading.comparison)
         #expect(verdict.title == "93% lower cost")
@@ -88,7 +91,7 @@ struct PlanComparisonViewTests {
     }
 
     @Test func anEstimateAndAMeasurementSayWhyThereIsNoDifference() async throws {
-        let reading = try await reading(plan(), plan(milliseconds: 20))
+        let reading = try await self.reading(plan(), plan(milliseconds: 20))
         let verdict = PlanComparisonText().verdict(reading.comparison)
         #expect(verdict.title == "Both plans have the same steps.")
         #expect(verdict.detail?.contains("An estimate has no times") == true)
@@ -159,7 +162,7 @@ struct PlanComparisonViewTests {
     }
 
     @Test func aPlanThatNeverRanIsSavedAndFoundAgain() throws {
-        let library = library(try BerryStore(path: ":memory:"))
+        let library = self.library(try BerryStore(path: ":memory:"))
         #expect(library.save(plan(), isMeasured: false, milliseconds: nil, note: "before") == .saved(comparison: nil, plan: .estimated))
         #expect(library.save(plan(milliseconds: 20, at: 5), isMeasured: true, milliseconds: 20, note: nil) == .saved(comparison: nil, plan: .actual))
         let saves = library.saves(of: plan("Index Scan"))
@@ -190,7 +193,7 @@ struct PlanComparisonViewTests {
     /// Opened from the file of the store again, as after a restart.
     @Test func savesOutliveTheAppAndCanBeDeleted() async throws {
         let path = NSTemporaryDirectory() + "berry-plans-\(UUID().uuidString).sqlite"
-        let library = library(try BerryStore(path: path))
+        let library = self.library(try BerryStore(path: path))
         _ = library.save(plan(), isMeasured: false, milliseconds: nil, note: "before")
         let damaged = QueryReplaySnapshotRecord(
             profileID: UUID(), queryHash: "x", sql: "SELECT 2", ts: Date(timeIntervalSince1970: 1), durationMS: 1, keptPlan: "{\"engine\""
@@ -226,6 +229,61 @@ struct PlanComparisonViewTests {
         #expect(model.records.isEmpty && model.shown == nil)
     }
 
+    /// The plan of a run is of the text that was sent, with the limit of the
+    /// tab, and the save is found by the text in the tab.
+    @Test func savedRunsWithARowLimitAreOfOneQuery() throws {
+        let library = self.library(try BerryStore(path: ":memory:"))
+        for second in [0.0, 60] {
+            let sent = plan(milliseconds: 20, statement: Self.sql + " LIMIT 500", at: second)
+            try library.store?.saveQueryReplaySnapshot(QueryReplaySnapshotRecord(
+                profileID: #require(library.profileID), queryHash: QueryReplayRecord.hash(of: Self.sql), sql: Self.sql,
+                ts: #require(sent.takenAt), durationMS: 20, planKind: .actual, keptPlan: #require(sent.stored)
+            ))
+        }
+        let saves = library.saves(of: plan())
+        #expect(saves.count == 2)
+        #expect(try library.saves(like: library.load(saves[0])) == saves)
+    }
+
+    /// The checks before the first save and between the two see `orders`
+    /// without an index and then with one.
+    private func recordAnIndex(in store: BerryStore, _ profileID: UUID) throws {
+        for (second, indexes) in [(-60.0, []), (40_000, [IndexInfo(name: "orders_customer_id", isUnique: false, columns: ["customer_id"])])] {
+            let now = Date(timeIntervalSince1970: 1_790_000_000 + second)
+            let id = ColumnInfo(name: "customer_id", declaredType: "int", isNullable: true, defaultValue: nil, isPrimaryKey: false)
+            let detail = TableDetail(ref: TableRef(database: "shop", name: "orders"), columns: [id], indexes: indexes, foreignKeys: [])
+            let definition = SchemaDefinition(detail: detail)
+            let listed = SchemaListedObject(database: "shop", name: "orders", kind: "table", fingerprint: nil)
+            let listing = try store.applySchemaListing(profileID: profileID, objects: [listed], relations: nil, now: now)
+            let write = SchemaDetailWrite(
+                database: "shop", name: "orders", kind: "table", fingerprint: nil, definitionHash: definition.hash,
+                definition: try definition.json(), columnText: definition.columnText, indexText: definition.indexText
+            )
+            _ = try store.applySchemaDetails(profileID: profileID, details: [write], now: now, changeID: listing.changeID)
+            try store.updateSchemaGraphState(profileID: profileID) { $0.lastCheckedAt = now }
+        }
+    }
+
+    /// Two saves of the same query with an index created between them.
+    private func savesAroundAnIndex(_ library: PlanLibrary) throws -> (before: ComparedPlan, after: ComparedPlan) {
+        try recordAnIndex(in: #require(library.store), #require(library.profileID))
+        _ = library.save(plan(milliseconds: 186), isMeasured: true, milliseconds: 186, note: "before the index")
+        _ = library.save(plan("Index Scan", cost: 180, milliseconds: 4.2, at: 90_000), isMeasured: true, milliseconds: 4.2, note: nil)
+        let saves = library.saves(of: plan())
+        return (try library.load(#require(saves.last)), try library.load(#require(saves.first)))
+    }
+
+    @Test func whatChangedInTheSchemaBetweenTwoSaves() async throws {
+        let library = self.library(try BerryStore(path: ":memory:"))
+        let saves = try savesAroundAnIndex(library)
+        let tables = try await self.reading(saves.before, saves.after).tables
+        let changes = try #require(await library.schemaChanges(between: saves.before, and: saves.after, tables: tables))
+        #expect(changes.isWhole && changes.entries.map(\.name) == ["orders"])
+        let shown = ComparedPlan(plan: saves.after.plan, place: .shown)
+        let unsaved = await library.schemaChanges(between: saves.before, and: shown, tables: tables)
+        #expect(unsaved?.entries == nil)
+    }
+
     // MARK: In an editor tab
 
     /// The version is asked for beside the session, once the plan is there.
@@ -250,9 +308,8 @@ struct PlanComparisonViewTests {
 
     @Test(.enabled(if: ViewSnapshot.folder != nil))
     func pictures() async throws {
-        let store = try BerryStore(path: ":memory:"), library = library(store)
-        _ = library.save(plan(milliseconds: 186), isMeasured: true, milliseconds: 186, note: "before the index")
-        let saved = try library.load(#require(library.saves(of: plan()).first))
+        let store = try BerryStore(path: ":memory:"), library = self.library(store)
+        let saves = try savesAroundAnIndex(library), saved = saves.before
         let after = ComparedPlan(plan: plan("Index Scan", cost: 180, milliseconds: 4.2, at: 90_000), place: .shown)
         func write(_ name: String, _ shown: ComparedPlan, _ other: Result<ComparedPlan, KeptPlan.Problem>, width: CGFloat = 1_040) async throws {
             let request = PlanComparisonRequest(shown: shown, other: other, otherPlace: .file("plan.json"))
@@ -267,9 +324,10 @@ struct PlanComparisonViewTests {
         try await write("same", after, .success(ComparedPlan(
             plan: plan("Index Scan", cost: 180, milliseconds: 4.5, at: 80_000), place: .file("plan.json")
         )))
+        try await write("schema-changes", saves.after, .success(saved))
         try await write("damaged", after, .failure(.damaged))
 
-        let record = try #require(library.saves(of: plan()).first)
+        let record = try #require(library.saves(of: plan()).last)
         let model = SavedPlansModel { store }
         model.load()
         try await ViewSnapshot.write("saved-plans-list", size: NSSize(width: 1_100, height: 560), settle: .milliseconds(600), SavedPlansView(model: model))
