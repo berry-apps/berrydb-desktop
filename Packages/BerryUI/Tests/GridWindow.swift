@@ -25,7 +25,7 @@ enum GridWindow {
     }
 
     static func tab(of grid: TableTabState) -> TableTabView {
-        TableTabView(state: grid, session: nil, isProduction: false, confirmReread: { $0() })
+        TableTabView(state: grid, session: nil, confirmReread: { $0() })
     }
 
     static func table(in view: NSView?) -> GridTableView? {

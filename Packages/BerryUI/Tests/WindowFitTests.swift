@@ -128,7 +128,7 @@ struct WindowFitTests {
     /// Two lines instead of a letter in each: the width of a pane beside the
     /// assistant, with what an open transaction adds.
     @Test func aToolbarWrapsBetweenItsButtons() {
-        let bar = QueryTabToolbar(canRun: true, isRunning: false, isProduction: false, onRun: {}, onStop: {}, trailing: {
+        let bar = QueryTabToolbar(canRun: true, isRunning: false, onRun: {}, onStop: {}, trailing: {
             ForEach(["LIMIT 1000", "Commit", "Rollback", "Auto-commit"], id: \.self) { Button($0) {}.frame(minHeight: 24) }
         })
         let host = NSHostingController(rootView: bar)
