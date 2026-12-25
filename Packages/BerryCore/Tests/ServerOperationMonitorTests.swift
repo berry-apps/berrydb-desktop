@@ -1,5 +1,6 @@
 import BerryDriverKit
 import Foundation
+import os
 import Testing
 
 @testable import BerryCore
@@ -115,6 +116,22 @@ struct ServerOperationMonitorTests {
         let listing = try await monitor.listing()
         #expect(try await Self.stop(Self.operation(), on: monitor, listedIn: listing, presenter: Prompter(answer: .declined)) == .declined)
         #expect(try await Self.stop(Self.operation(), on: monitor, listedIn: listing, presenter: nil) == .declined)
+        #expect(await server.stopped.isEmpty)
+    }
+
+    /// The mode is on from the start, or is turned on while the question is
+    /// open.
+    @Test(arguments: [false, true])
+    func nothingIsStoppedInReadOnlyMode(isTurnedOnLater: Bool) async throws {
+        let server = Server([Self.operation()])
+        let (monitor, _) = Self.monitor([server])
+        let listing = try await monitor.listing()
+        let isReadOnly = OSAllocatedUnfairLock(initialState: !isTurnedOnLater)
+        let outcome = try await Self.stop(
+            Self.operation(), on: monitor, listedIn: listing, presenter: Prompter { isReadOnly.withLock { $0 = true } },
+            policy: { ProtectionPolicy(ConnectionProtection(isReadOnly: isReadOnly.withLock { $0 }), softDeletionConfirms: true) }
+        )
+        #expect(outcome == .declined)
         #expect(await server.stopped.isEmpty)
     }
 

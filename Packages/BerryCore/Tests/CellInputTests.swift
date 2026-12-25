@@ -179,7 +179,7 @@ struct CellInputTests {
         ("numeric", .postgres, ["1e400", "Infinity", String(repeating: "9", count: 60), "1e-16383"], ["x", "1e-16384", "1e131072", "1e-9223372036854775808"]),
         ("real", .postgres, ["1e38", "-Infinity"], ["1e39", "1e-50"]), ("double precision", .postgres, ["1e308", "0.0"], ["1e309", "1e-400"]),
         ("float", .mysql, ["1e38"], ["1e39"]), ("float", .sqlserver, ["1e308"], ["1e309", "NaN"]),
-        ("double unsigned", .mysql, ["0", "-0", "1.5"], ["-1.5"]), 
+        ("double unsigned", .mysql, ["0", "-0", "1.5"], ["-1.5"]),
         // The second one is 1.23 as the driver reads it.
         ("float(5,2)", .mysql, ["999.99", "1.2300000190734863"], ["1000", "1.231", "999.995"]), ("double(5,2)", .mysql, ["1.23"], ["1.231"]),
         ("smallmoney", .sqlserver, ["214748.3647", "-214748.3648"], ["214748.3648"]), ("year", .mysql, ["1901", "2155"], ["24", "0", "2156"]),
