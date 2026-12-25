@@ -129,6 +129,31 @@ struct BackupRoundTripServerTests {
         }
     }
 
+    /// The two forms of `café` are one word for Swift and two tables for the
+    /// server.
+    @Test(arguments: [(DriverID.postgres, TestServer.postgresFamily, "public"), (.mysql, TestServer.mysqlFamily, nil)].flatMap { driver, servers, schema in
+        servers.map { StructureTarget(driver: driver, server: $0, schema: schema) }
+    })
+    func tablesWhoseNamesOnlyLookTheSameBothComeBack(_ target: StructureTarget) async throws {
+        let (one, other) = target.driver == .mysql ? ("`caf\u{E9}`", "`cafe\u{301}`") : ("\"caf\u{E9}\"", "\"cafe\u{301}\"")
+        try await BackupRoundTrip.run(
+            target.driver, target.server, setup: [
+                "CREATE TABLE \(one) (id int NOT NULL PRIMARY KEY, a_first int)", "CREATE TABLE \(other) (id int NOT NULL PRIMARY KEY, a_second int)",
+                "INSERT INTO \(one) VALUES (1, 3)", "INSERT INTO \(other) VALUES (2, 8)",
+            ],
+            copy: { source, empty in
+                let tables = ["caf\u{E9}", "cafe\u{301}"].map { SchemaObject(kind: .table, name: $0, database: target.schema ?? source.config.database) }
+                let made = try await BackupService.structure(of: tables, in: source)
+                #expect(made.sql.contains("a_first") && made.sql.contains("a_second"))
+                return try await BackupRoundTrip.backUpAndRestore(tables, from: source, into: empty)
+            }
+        ) { trip in
+            let first = try await trip.target("SELECT id, a_first FROM \(one)")
+            let second = try await trip.target("SELECT id, a_second FROM \(other)")
+            #expect(first == [[.int(1), .int(3)]] && second == [[.int(2), .int(8)]])
+        }
+    }
+
     struct StructureTarget: Sendable, CustomTestStringConvertible {
         let driver: DriverID
         let server: TestServer

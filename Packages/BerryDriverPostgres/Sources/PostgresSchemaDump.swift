@@ -364,11 +364,11 @@ struct PostgresDumpBuilder {
             dump.leftOut += catalog.others
         } else {
             let members = Dictionary(
-                catalog.members.map { (TableRef(database: $0.schema, name: $0.name), $0) }, uniquingKeysWith: { first, _ in first }
+                catalog.members.map { (TableRef(database: $0.schema, name: $0.name).spelledOut, $0) }, uniquingKeysWith: { first, _ in first }
             )
             (selected, triggers) = select(objects, members: members)
             extensions = Set(selected.flatMap { extensionsNeeded[$0] ?? [] })
-                .union(objects.compactMap { members[Self.ref(of: $0)]?.extensionID })
+                .union(objects.compactMap { members[Self.key(of: $0)]?.extensionID })
         }
         writeSettings()
         writeSchemasAndExtensions(selected, extensions: extensions, wholeDatabase: wholeDatabase)
@@ -378,8 +378,8 @@ struct PostgresDumpBuilder {
 
     // MARK: Selection
 
-    private static func ref(of object: SchemaObject) -> TableRef {
-        TableRef(database: object.database ?? "public", name: object.name)
+    private static func key(of object: SchemaObject) -> String {
+        TableRef(database: object.database ?? "public", name: object.name).spelledOut
     }
 
     /// The chosen objects, the partitions of a chosen table, and the types,
@@ -388,27 +388,27 @@ struct PostgresDumpBuilder {
     /// needs a table or a view that was not chosen is still written, since
     /// the database it is restored into may have that one.
     private mutating func select(
-        _ objects: [SchemaObject], members: [TableRef: PostgresCatalog.Member]
+        _ objects: [SchemaObject], members: [String: PostgresCatalog.Member]
     ) -> (Set<String>, [PostgresCatalog.Trigger]) {
-        var relationIDs: [TableRef: Int64] = [:]
-        for relation in catalog.relations { relationIDs[TableRef(database: relation.schema, name: relation.name)] = relation.oid }
-        var routineIDs: [TableRef: Int64] = [:]
-        for routine in catalog.routines { routineIDs[TableRef(database: routine.schema, name: routine.signature)] = routine.oid }
+        var relationIDs: [String: Int64] = [:]
+        for relation in catalog.relations { relationIDs[TableRef(database: relation.schema, name: relation.name).spelledOut] = relation.oid }
+        var routineIDs: [String: Int64] = [:]
+        for routine in catalog.routines { routineIDs[TableRef(database: routine.schema, name: routine.signature).spelledOut] = routine.oid }
         var chosen = Set<String>()
         var triggers: [PostgresCatalog.Trigger] = []
         for object in objects {
-            let ref = Self.ref(of: object)
-            if object.kind != .trigger, let member = members[ref] {
+            let key = Self.key(of: object)
+            if object.kind != .trigger, let member = members[key] {
                 if let type = member.type { chosen.insert(Self.resolved("t\(type)", aliases)) }
                 continue
             }
             switch object.kind {
             case .table, .view:
-                if let oid = relationIDs[ref] { chosen.insert("r\(oid)") } else { missing(object) }
+                if let oid = relationIDs[key] { chosen.insert("r\(oid)") } else { missing(object) }
             case .function, .procedure:
-                if let oid = routineIDs[ref] { chosen.insert("f\(oid)") } else { missing(object) }
+                if let oid = routineIDs[key] { chosen.insert("f\(oid)") } else { missing(object) }
             case .trigger:
-                let found = catalog.triggers.filter { $0.name == object.name && relations[$0.relation]?.schema == ref.database }
+                let found = catalog.triggers.filter { $0.name == object.name && relations[$0.relation]?.schema == object.database ?? "public" }
                 if found.isEmpty { missing(object) }
                 triggers += found
                 let functions = Set(found.map(\.function))

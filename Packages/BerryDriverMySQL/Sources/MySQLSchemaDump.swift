@@ -14,13 +14,15 @@ extension MySQLIntrospector: SchemaDumping {
             "SELECT TABLE_NAME, TABLE_TYPE, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = \(MySQLStringLiteral.render(schema))"
         )
         // MariaDB lists a sequence among the tables.
-        let sequences = Set(kinds.filter { $0.text(1) == "SEQUENCE" }.compactMap { $0.text(0) })
-        let remote = Set(kinds.filter { Self.mayHoldPassword(engine: $0.text(2)) }.compactMap { $0.text(0) })
-        let known = Set(kinds.compactMap { $0.text(0) })
-        let tables = objects.filter { $0.kind == .table && known.contains($0.name) }.map(\.name)
-            .filter { !sequences.contains($0) && !remote.contains($0) }
-        let parents = try await foreignKeyParents(of: Set(tables), in: schema)
-        let needs = Dictionary(grouping: parents.filter { $0.schema == schema }, by: \.table).mapValues { Set($0.map(\.parent)) }
+        let sequences = Set(kinds.filter { $0.text(1) == "SEQUENCE" }.compactMap { $0.text(0)?.spelledOut })
+        let remote = Set(kinds.filter { Self.mayHoldPassword(engine: $0.text(2)) }.compactMap { $0.text(0)?.spelledOut })
+        let known = Set(kinds.compactMap { $0.text(0)?.spelledOut })
+        let writable = known.subtracting(sequences).subtracting(remote)
+        let tables = objects.filter { $0.kind == .table && writable.contains($0.name.spelledOut) }.map(\.name)
+        let chosen = Set(tables.map(\.spelledOut))
+        let parents = try await foreignKeyParents(of: chosen, in: schema)
+        let needs = Dictionary(grouping: parents.filter { $0.schema == schema }, by: \.table.spelledOut)
+            .mapValues { Set($0.map(\.parent.spelledOut)) }
         var dump = SchemaDump()
         dump.opening = Self.opening(ansiQuotes: try await usesANSIQuotes())
         dump.closing = Self.closing
@@ -28,14 +30,14 @@ extension MySQLIntrospector: SchemaDumping {
         var views: [(name: String, sql: String)] = []
         for object in objects {
             switch object.kind {
-            case .table where sequences.contains(object.name):
+            case .table where sequences.contains(object.name.spelledOut):
                 dump.beforeRows.insert(
                     .init(kind: "SEQUENCE", name: object.name, statements: [try await sequenceDDL(object.name, in: schema)]), at: 0
                 )
                 dump.sequences.append(TableRef(database: schema, name: object.name))
-            case .table where remote.contains(object.name):
+            case .table where remote.contains(object.name.spelledOut):
                 dump.leftOut.append(.init(kind: "table", name: object.name, reason: .mayHoldSecret))
-            case .table where !known.contains(object.name):
+            case .table where !known.contains(object.name.spelledOut):
                 dump.leftOut.append(.init(kind: "table", name: object.name, reason: .notFound))
             case .table:
                 dump.beforeRows.append(.init(kind: "TABLE", name: object.name, statements: [try await ddl(of: object)]))
@@ -46,9 +48,9 @@ extension MySQLIntrospector: SchemaDumping {
         }
         // A sequence stays ahead of the table that takes its values from it.
         dump.beforeRows = dump.beforeRows.filter { $0.kind == "SEQUENCE" }
-            + DependencyOrder.sorted(dump.beforeRows.filter { $0.kind == "TABLE" }, by: \.name, needs: needs)
-        dump.rows = try await rows(of: DependencyOrder.sorted(tables, needs: needs), in: schema)
-        let missing = parents.filter { $0.schema != schema || !tables.contains($0.parent) }
+            + DependencyOrder.sorted(dump.beforeRows.filter { $0.kind == "TABLE" }, by: \.name.spelledOut, needs: needs)
+        dump.rows = try await rows(of: DependencyOrder.sorted(tables, by: \.spelledOut, needs: needs), in: schema)
+        let missing = parents.filter { $0.schema != schema || !chosen.contains($0.parent.spelledOut) }
             .map { (name: $0.schema == schema ? $0.parent : "\($0.schema).\($0.parent)", table: $0.table) }
         dump.leftOut += missing.map { .init(kind: "table", name: $0.name, reason: .needs($0.table)) }
         // The file is for one database.
@@ -161,12 +163,13 @@ extension MySQLIntrospector: SchemaDumping {
     /// view only adds an order nobody needs.
     static func inOrder(_ views: [(name: String, sql: String)]) -> [SchemaDump.Entry] {
         let dialect = MySQLDialect()
-        let sql = Dictionary(views.map { ($0.name, $0.sql) }, uniquingKeysWith: { first, _ in first })
-        let needs = sql.mapValues { text in
-            Set(sql.keys.filter { text.contains(dialect.quoteIdentifier($0)) || text.contains("\"\($0)\"") })
+        let needs = Dictionary(grouping: views, by: \.name.spelledOut).mapValues { named in
+            Set(views.map(\.name).filter { name in
+                named.contains { $0.sql.contains(dialect.quoteIdentifier(name)) || $0.sql.contains("\"\(name)\"") }
+            }.map(\.spelledOut))
         }
-        return DependencyOrder.sorted(views.map(\.name), needs: needs).map {
-            .init(kind: "VIEW", name: $0, statements: [sql[$0] ?? ""])
+        return DependencyOrder.sorted(views, by: \.name.spelledOut, needs: needs).map {
+            .init(kind: "VIEW", name: $0.name, statements: [$0.sql])
         }
     }
 
@@ -198,17 +201,17 @@ extension MySQLIntrospector: SchemaDumping {
         for row in columns {
             guard let table = row.text(0), let column = row.text(1) else { continue }
             if row.integer(2) == 1 {
-                generated[table, default: []].insert(column)
+                generated[table.spelledOut, default: []].insert(column)
             } else {
-                written[table, default: []].append(Self.selected(dialect.quoteIdentifier(column), type: row.text(3) ?? ""))
+                written[table.spelledOut, default: []].append(Self.selected(dialect.quoteIdentifier(column), type: row.text(3) ?? ""))
             }
         }
         return tables.compactMap { table in
-            guard let list = written[table]?.joined(separator: ", ") else { return nil }
+            guard let list = written[table.spelledOut]?.joined(separator: ", ") else { return nil }
             return SchemaDump.Rows(
                 name: table, table: TableRef(name: table),
                 query: "SELECT \(list) FROM \(dialect.qualifiedName(of: TableRef(database: schema, name: table)))",
-                rules: TableInsertRules(generatedColumns: generated[table] ?? [])
+                rules: TableInsertRules(generatedColumns: generated[table.spelledOut] ?? [])
             )
         }
     }
@@ -225,7 +228,7 @@ extension MySQLIntrospector: SchemaDumping {
             ORDER BY TABLE_NAME, REFERENCED_TABLE_NAME
             """
         ).compactMap { row in
-            guard let table = row.text(0), tables.contains(table), let other = row.text(1), let parent = row.text(2) else { return nil }
+            guard let table = row.text(0), tables.contains(table.spelledOut), let other = row.text(1), let parent = row.text(2) else { return nil }
             return (table, other, parent)
         }
     }

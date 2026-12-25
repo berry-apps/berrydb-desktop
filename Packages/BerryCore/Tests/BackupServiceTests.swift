@@ -213,6 +213,42 @@ struct BackupServiceTests {
             == ["customers", "orders", "items", "of_order"].map { [.text($0)] })
     }
 
+    /// `String` takes two Unicode forms of a word for one, and SQLite keeps
+    /// them as two tables.
+    @Test func tablesWhoseNamesOnlyLookTheSameBothComeBack() async throws {
+        let (one, other) = ("caf\u{E9}", "cafe\u{301}")
+        let (source, sp) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: sp) }
+        for sql in [
+            "CREATE TABLE menus (id INTEGER PRIMARY KEY, one INTEGER REFERENCES \"\(one)\", other INTEGER REFERENCES \"\(other)\")",
+            "CREATE TABLE \"\(one)\" (id INTEGER PRIMARY KEY AUTOINCREMENT, first TEXT)",
+            "CREATE TABLE \"\(other)\" (id INTEGER PRIMARY KEY AUTOINCREMENT, second TEXT)",
+            "INSERT INTO \"\(one)\" VALUES (3, 'one')", "INSERT INTO \"\(other)\" VALUES (8, 'other')",
+        ] { try await exec(sql, on: source) }
+
+        let dump = tempURL()
+        defer { try? FileManager.default.removeItem(at: dump) }
+        try await BackupService.backupSQL(session: source, to: dump)
+        let (target, tp) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: tp) }
+        #expect(try await SQLScriptRunner.run(dump, on: target, options: .restore(on: target)).isComplete)
+        // By their bytes: the two names are equal here, too.
+        #expect(try await exec("SELECT hex(name) FROM sqlite_master WHERE sql LIKE '%AUTOINCREMENT%' ORDER BY 1", on: target)
+            == [[.text("63616665CC81")], [.text("636166C3A9")]])
+        #expect(try await exec("SELECT id, first FROM \"\(one)\"", on: target) == [[.int(3), .text("one")]])
+        #expect(try await exec("SELECT id, second FROM \"\(other)\"", on: target) == [[.int(8), .text("other")]])
+        #expect(try await exec("SELECT hex(name), seq FROM sqlite_sequence ORDER BY 1", on: target)
+            == [[.text("63616665CC81"), .int(8)], [.text("636166C3A9"), .int(3)]])
+
+        func structure(_ names: String...) async throws -> BackupService.Structure {
+            try await BackupService.structure(of: names.map { SchemaObject(kind: .table, name: $0) }, in: source)
+        }
+        let alone = try await structure(one)
+        #expect(alone.sql.contains("first") && !alone.sql.contains("second"))
+        let referring = try await structure("menus")
+        #expect(referring.leftOut.count == 2 && referring.sql.components(separatedBy: "-- Not in this file: ").count == 3)
+    }
+
     @Test func dataOnlyOmitsStructure() async throws {
         let (source, sp) = try await makeSession()
         defer { try? FileManager.default.removeItem(atPath: sp) }

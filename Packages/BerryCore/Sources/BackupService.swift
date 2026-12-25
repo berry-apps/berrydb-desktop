@@ -114,13 +114,13 @@ public enum BackupService {
     /// What a file with these options should hold and does not. A file with
     /// rows only leaves the structure out by choice.
     private static func missing(from dump: SchemaDump, options: SQLBackupOptions) -> [SchemaDump.LeftOut] {
-        var seen = Set<SchemaDump.LeftOut>()
+        var seen = Set<String>()
         return dump.leftOut.filter {
             let isPart = switch $0.reason {
             case .hiddenRows, .unknownPosition: options.includeData
             default: options.includeStructure
             }
-            return isPart ? seen.insert($0).inserted : false
+            return isPart ? seen.insert(line("", $0).spelledOut).inserted : false
         }
     }
 

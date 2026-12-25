@@ -304,11 +304,11 @@ struct SQLServerDumpBuilder {
     /// they need. A table, view or procedure they need and that was not
     /// chosen is named.
     private mutating func select(_ chosen: [SchemaObject]) -> Set<String> {
-        var ids: [TableRef: Int64] = [:]
-        for object in catalog.objects { ids[TableRef(database: object.schema, name: object.name)] = object.id }
+        var ids: [String: Int64] = [:]
+        for object in catalog.objects { ids[TableRef(database: object.schema, name: object.name).spelledOut] = object.id }
         var selected = Set<String>()
         for object in chosen {
-            if let id = ids[TableRef(database: object.database ?? "dbo", name: object.name)] {
+            if let id = ids[TableRef(database: object.database ?? "dbo", name: object.name).spelledOut] {
                 selected.insert("o\(id)")
             } else {
                 dump.leftOut.append(.init(kind: object.kind.rawValue, name: object.qualifiedName, reason: .notFound))

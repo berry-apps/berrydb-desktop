@@ -212,10 +212,11 @@ public enum DependencyOrder {
         return result
     }
 
-    /// The same for things that `id` tells apart.
+    /// The same for things that `id` names. Those with one id stay together,
+    /// so that none is lost.
     public static func sorted<Item, ID: Hashable>(_ items: [Item], by id: (Item) -> ID, needs: [ID: Set<ID>]) -> [Item] {
-        let known = Dictionary(items.map { (id($0), $0) }, uniquingKeysWith: { first, _ in first })
-        return sorted(items.map(id), needs: needs).compactMap { known[$0] }
+        let named = Dictionary(grouping: items, by: id)
+        return sorted(items.map(id), needs: needs).flatMap { named[$0] ?? [] }
     }
 
     /// `items` and everything they need, directly or not.
