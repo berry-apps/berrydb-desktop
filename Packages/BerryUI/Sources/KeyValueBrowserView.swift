@@ -123,7 +123,7 @@ struct KeyValueBrowserView: View {
 
     private var databasePicker: some View {
         HStack {
-            Image(systemName: "memorychip")
+            Image(systemName: "memorychip").accessibilityHidden(true)
             Text(L("Keys")).font(.headline)
             if capabilities.numberedDatabases {
                 Picker(L("Database"), selection: $currentDatabase) {
@@ -208,6 +208,7 @@ struct KeyValueBrowserView: View {
                                 Image(systemName: "trash")
                             }
                             .buttonStyle(.borderless)
+                            .iconName(L("Delete"), spoken: L("Delete \(entry.key)"))
                             .disabled(deletingKey != nil)
                         }
                     }
@@ -432,6 +433,7 @@ private struct HashEditor: View {
                                 Task { await apply(.hashFieldDelete(key: key, field: field.name)) }
                             } label: { Image(systemName: "trash") }
                             .buttonStyle(.borderless)
+                            .iconName(L("Delete"), spoken: L("Delete \(field.name)"))
                         }
                     }
                 }
@@ -478,6 +480,7 @@ private struct ListEditor: View {
                                 Task { await apply(.listRemove(key: key, index: index, value: item)) }
                             } label: { Image(systemName: "trash") }
                             .buttonStyle(.borderless)
+                            .iconName(L("Delete"), spoken: L("Delete \(item)"))
                         }
                     }
                 }
@@ -563,6 +566,7 @@ private struct SortedSetEditor: View {
                                 Task { await apply(.sortedSetRemove(key: key, member: member.member)) }
                             } label: { Image(systemName: "trash") }
                             .buttonStyle(.borderless)
+                            .iconName(L("Delete"), spoken: L("Delete \(member.member)"))
                         }
                     }
                 }

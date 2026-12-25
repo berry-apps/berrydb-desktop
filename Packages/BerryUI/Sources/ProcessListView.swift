@@ -109,7 +109,7 @@ struct ProcessListView: View {
     @ViewBuilder
     private var filters: some View {
         HStack(spacing: 4) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            Image(systemName: "magnifyingglass").accessibilityHidden(true).foregroundStyle(.secondary)
             TextField(L("Search sessions"), text: $model.options.search).textFieldStyle(.plain)
         }
         .padding(.horizontal, 6)
@@ -196,7 +196,7 @@ struct ProcessListView: View {
     ) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: BerryTheme.Space.sm) {
-                Image(systemName: symbol).foregroundStyle(color)
+                Image(systemName: symbol).accessibilityHidden(true).foregroundStyle(color)
                 Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 actions().controlSize(.small)

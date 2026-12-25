@@ -134,7 +134,7 @@ struct TableDesignerSheet: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(systemName: "tablecells.badge.ellipsis")
+            Image(systemName: "tablecells.badge.ellipsis").accessibilityHidden(true)
             Text(editingExisting == nil ? L("New Table") : L("Edit Table")).font(.headline)
             Spacer()
             if availableSchemas.count > 1 {
@@ -217,7 +217,7 @@ struct TableDesignerSheet: View {
             }
             .buttonStyle(.borderless)
             .foregroundStyle(.red)
-            .accessibilityLabel(L("Remove"))
+            .iconName(L("Remove"), spoken: L("Remove column \(column.wrappedValue.name)"))
         }
     }
 
@@ -239,6 +239,7 @@ struct TableDesignerSheet: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .iconName(L("Choose a type"))
             .frame(width: 18)
         }
     }
@@ -272,6 +273,7 @@ struct TableDesignerSheet: View {
                         Image(systemName: "minus.circle")
                     }
                     .buttonStyle(.borderless)
+                    .iconName(L("Remove"), spoken: L("Remove index \(index.name)"))
                     .foregroundStyle(.red)
                 }
             }
@@ -301,12 +303,13 @@ struct TableDesignerSheet: View {
                             Image(systemName: "minus.circle")
                         }
                         .buttonStyle(.borderless)
+                        .iconName(L("Remove"), spoken: L("Remove foreign key on \(fk.column)"))
                         .foregroundStyle(.red)
                     }
                     // A line of its own: with the schema it would not fit
                     // beside the column in the pane of an existing table.
                     HStack(spacing: 6) {
-                        Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                        Image(systemName: "arrow.right").accessibilityHidden(true).foregroundStyle(.secondary)
                         referencedTableFields($fk)
                         // Referenced column from that table's columns (fetched).
                         suggestField(L("ref column"), text: $fk.referencedColumn, width: 110,
@@ -390,6 +393,7 @@ struct TableDesignerSheet: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .iconName(L("Choose from a list"))
             .frame(width: 16)
         }
     }
@@ -411,7 +415,7 @@ struct TableDesignerSheet: View {
         let alteration = self.alteration
         return VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Image(systemName: "checklist")
+                Image(systemName: "checklist").accessibilityHidden(true)
                 Text(L("Notices")).font(.headline)
             }
             .padding(10)

@@ -47,7 +47,7 @@ struct ElasticsearchQueryTabView: View {
                     }
                     .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
                     .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
-                    .help(L("Save query"))
+                    .iconName(L("Save query"))
                 }
             }
         )

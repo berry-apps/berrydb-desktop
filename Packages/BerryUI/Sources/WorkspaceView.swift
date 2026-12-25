@@ -718,7 +718,7 @@ public struct WorkspaceView: View {
                 Image(systemName: "plus.square.on.square")
             }
             .disabled(viewModel.session == nil && viewModel.dataSourceSession == nil)
-            .help(L("New SQL/Query Tab"))
+            .iconName(L("New SQL/Query Tab"))
 
             Button {
                 viewModel.openTool(.history)
@@ -726,7 +726,7 @@ public struct WorkspaceView: View {
                 Image(systemName: "clock.arrow.circlepath")
             }
             .disabled(viewModel.session == nil && viewModel.dataSourceSession == nil)
-            .help(L("History"))
+            .iconName(L("History"))
 
             Button {
                 viewModel.openTool(.savedQueries)
@@ -734,7 +734,7 @@ public struct WorkspaceView: View {
                 Image(systemName: "bookmark")
             }
             .disabled(viewModel.session == nil && viewModel.dataSourceSession == nil)
-            .help(L("Saved Queries"))
+            .iconName(L("Saved Queries"))
 
             if viewModel.session != nil {
                 Button {
@@ -742,7 +742,7 @@ public struct WorkspaceView: View {
                 } label: {
                     Image(systemName: "tablecells.badge.ellipsis")
                 }
-                .help(L("New Table…"))
+                .iconName(L("New Table…"))
             }
 
             if viewModel.dataSourceSession != nil {
@@ -751,7 +751,7 @@ public struct WorkspaceView: View {
                 } label: {
                     Image(systemName: "folder.badge.plus")
                 }
-                .help(L("New Collection…"))
+                .iconName(L("New Collection…"))
             }
         }
 
@@ -773,7 +773,8 @@ public struct WorkspaceView: View {
             .buttonStyle(.borderedProminent)
             .tint(showAIPanel ? BerryTheme.accent : Color(nsColor: .controlColor))
             .disabled(viewModel.session == nil && viewModel.dataSourceSession == nil)
-            .help(showAIPanel ? L("Close AI Assistant") : L("AI Assistant"))
+            .iconName(showAIPanel ? L("Close AI Assistant") : L("AI Assistant"))
+            .accessibilityAddTraits(showAIPanel ? .isSelected : [])
 
             // Insights / Graph Explorer / Time Machine / Backup: previously
             // menu-bar-only entry points, added here in the AI icon cluster
@@ -787,7 +788,7 @@ public struct WorkspaceView: View {
                     Image(systemName: "lightbulb")
                 }
                 .disabled(viewModel.session == nil)
-                .help(L("Insights"))
+                .iconName(L("Insights"))
 
                 Button {
                     viewModel.openTool(.graphExplorer)
@@ -795,7 +796,7 @@ public struct WorkspaceView: View {
                     Image(systemName: "point.3.connected.trianglepath.dotted")
                 }
                 .disabled(viewModel.session == nil)
-                .help(L("Graph Explorer"))
+                .iconName(L("Graph Explorer"))
 
                 Button {
                     viewModel.openTool(.timeline)
@@ -803,7 +804,7 @@ public struct WorkspaceView: View {
                     Image(systemName: "clock.arrow.2.circlepath")
                 }
                 .disabled(viewModel.session == nil)
-                .help(L("Time Machine"))
+                .iconName(L("Time Machine"))
             }
 
             Button {
@@ -812,7 +813,7 @@ public struct WorkspaceView: View {
                 Image(systemName: "externaldrive")
             }
             .disabled(viewModel.session == nil && viewModel.dataSourceSession == nil)
-            .help(L("Backup"))
+            .iconName(L("Backup"))
 
             Button {
                 showLicense = true
@@ -936,7 +937,7 @@ public struct WorkspaceView: View {
                     sidebarTab = tab
                 } label: {
                     HStack(spacing: 3) {
-                        Image(systemName: tab.systemImage)
+                        Image(systemName: tab.systemImage).accessibilityHidden(true)
                             .font(.system(size: 10, weight: .medium))
                         Text(tab.title)
                             .font(.system(size: 10.5, weight: sidebarTab == tab ? .semibold : .regular))
@@ -955,6 +956,7 @@ public struct WorkspaceView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(sidebarTab == tab ? .isSelected : [])
             }
 
             if viewModel.session != nil || viewModel.dataSourceSession != nil {
@@ -1002,7 +1004,8 @@ public struct WorkspaceView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help(tab.title)
+                .iconName(tab.title)
+                .accessibilityAddTraits(sidebarTab == tab ? .isSelected : [])
             }
             Spacer()
         }
@@ -1083,7 +1086,7 @@ public struct WorkspaceView: View {
                         objectTypeFilter = filter
                     } label: {
                         HStack(spacing: 3) {
-                            Image(systemName: filter.systemImage)
+                            Image(systemName: filter.systemImage).accessibilityHidden(true)
                                 .font(.system(size: 10))
                             Text(filter.title)
                                 .font(.system(size: 10, weight: objectTypeFilter == filter ? .semibold : .regular))
@@ -1099,6 +1102,7 @@ public struct WorkspaceView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(objectTypeFilter == filter ? .isSelected : [])
                 }
             }
             .padding(.horizontal, 8)
@@ -1111,7 +1115,7 @@ public struct WorkspaceView: View {
             if viewModel.session == nil && viewModel.dataSourceSession == nil && viewModel.keyValueSession == nil {
                 VStack(spacing: 12) {
                     Spacer()
-                    Image(systemName: "cylinder.split.1x2")
+                    Image(systemName: "cylinder.split.1x2").accessibilityHidden(true)
                         .font(.system(size: 32))
                         .foregroundStyle(.tertiary)
                     Text(L("No Active Connection"))
@@ -1320,10 +1324,10 @@ public struct WorkspaceView: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
                         .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(.tertiary)
-                    Image(systemName: "folder")
+                    Image(systemName: "folder").accessibilityHidden(true)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                     Text(group.name ?? "")
@@ -1336,6 +1340,7 @@ public struct WorkspaceView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? L("Shown") : L("Hidden"))
         }
         .padding(.horizontal, 4)
         .padding(.vertical, 3)
@@ -1373,7 +1378,7 @@ public struct WorkspaceView: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: binding.wrappedValue ? "chevron.down" : "chevron.right")
+                        Image(systemName: binding.wrappedValue ? "chevron.down" : "chevron.right").accessibilityHidden(true)
                             .font(.system(size: 8, weight: .semibold))
                             .foregroundStyle(.tertiary)
                         Text(title)
@@ -1384,6 +1389,7 @@ public struct WorkspaceView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityValue(binding.wrappedValue ? L("Shown") : L("Hidden"))
             } else {
                 Text(title)
                     .font(BerryTheme.Typeface.sidebarSection)
@@ -1399,7 +1405,7 @@ public struct WorkspaceView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help(L("New"))
+                .iconName(L("New"), spoken: L("New: \(title)"))
             }
         }
         .padding(.top, paddingTop)
@@ -1410,7 +1416,7 @@ public struct WorkspaceView: View {
  /// Inline filter over the table/view lists.
     private var objectFilterField: some View {
         HStack(spacing: 5) {
-            Image(systemName: "magnifyingglass")
+            Image(systemName: "magnifyingglass").accessibilityHidden(true)
                 .font(.caption)
                 .foregroundStyle(.secondary)
             TextField(L("Filter tables"), text: $objectSearch)
@@ -1475,7 +1481,7 @@ public struct WorkspaceView: View {
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: isKindExpanded(kind) ? "chevron.down" : "chevron.right")
+                    Image(systemName: isKindExpanded(kind) ? "chevron.down" : "chevron.right").accessibilityHidden(true)
                         .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(.tertiary)
                     Text(title)
@@ -1486,6 +1492,7 @@ public struct WorkspaceView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(isKindExpanded(kind) ? L("Shown") : L("Hidden"))
 
             if let onAdd {
                 Button {
@@ -1496,7 +1503,7 @@ public struct WorkspaceView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help(L("New"))
+                .iconName(L("New"), spoken: L("New: \(title)"))
             }
         }
         .padding(.horizontal, 4)
@@ -1666,13 +1673,15 @@ public struct WorkspaceView: View {
     private func profileRow(_ profile: ConnectionProfile, group: WorkspaceViewModel.ConnectionGroup, index: Int) -> some View {
         let isSelected = viewModel.activeProfileID == profile.id
         return HStack(spacing: 6) {
-            Image(systemName: profile.driver == .sqlite ? "internaldrive" : "cylinder.split.1x2")
+            Image(systemName: profile.driver == .sqlite ? "internaldrive" : "cylinder.split.1x2").accessibilityHidden(true)
                 .foregroundStyle(isSelected ? .green : .secondary)
                 .font(.system(size: 12))
                 .frame(width: 18)
             Text(profile.name)
                 .font(BerryTheme.Typeface.sidebarRow)
                 .fontWeight(isSelected ? .semibold : .regular)
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { confirmConnect(to: profile) }
             Spacer()
             if viewModel.profilesNeedingSchemaScope.contains(profile.id) {
                 Button {
@@ -1754,7 +1763,7 @@ public struct WorkspaceView: View {
     private func objectRow(_ object: SchemaObject, icon: String) -> some View {
         let isSelected = viewModel.selectedObjectIDs.contains(object.id)
         return HStack(spacing: 6) {
-            Image(systemName: icon)
+            Image(systemName: icon).accessibilityHidden(true)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                 .frame(width: 18)
@@ -1881,7 +1890,7 @@ public struct WorkspaceView: View {
     private func collectionRow(_ ref: CollectionRef, kind: DataSourceKind) -> some View {
         let isSelected = viewModel.selectedObjectIDs.contains(ref.id)
         return HStack(spacing: 6) {
-            Image(systemName: kind == .vector ? "point.3.filled.connected.trianglepath.dotted" : "tray.full")
+            Image(systemName: kind == .vector ? "point.3.filled.connected.trianglepath.dotted" : "tray.full").accessibilityHidden(true)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                 .frame(width: 18)
@@ -2379,8 +2388,8 @@ public struct WorkspaceView: View {
         .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
         .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels, isActive: isActive))
         .disabled(!enabled)
-        .help(title)
-        .accessibilityLabel(title)
+        .iconName(title)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
     /// Whether `kind`'s tab is the focused group's active tab — the header
@@ -2535,11 +2544,13 @@ public struct WorkspaceView: View {
     private func tabChip(_ tab: WorkspaceTab, group: EditorGroup) -> some View {
         let isActive = group.activeTabID == tab.id
         return HStack(alignment: .center, spacing: 4) {
-            Image(systemName: tab.systemImage)
+            Image(systemName: tab.systemImage).accessibilityHidden(true)
                 .font(.caption)
             Text(tab.title)
                 .font(.callout)
                 .lineLimit(1)
+                .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { viewModel.focusTab(tab.id, inGroup: group.id) }
             Button {
                 viewModel.confirmingUnsavedWork(in: [tab], before: .closingTabs) {
                     viewModel.closeTab(id: tab.id, inGroup: group.id)
@@ -2553,8 +2564,7 @@ public struct WorkspaceView: View {
             .buttonStyle(.plain)
             .hoverHighlight(cornerRadius: 4)
             .opacity(isActive ? 0.85 : 0.45)
-            .help(L("Close Tab"))
-            .accessibilityLabel(L("Close Tab"))
+            .iconName(L("Close Tab"), spoken: L("Close tab \(tab.title)"))
         }
         .frame(height: 24)
         .padding(.leading, 9)

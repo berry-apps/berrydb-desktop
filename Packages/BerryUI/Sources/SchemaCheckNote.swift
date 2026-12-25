@@ -79,7 +79,7 @@ struct SchemaCheckLine: View {
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.xs) {
                         label
-                        Image(systemName: "chevron.right").imageScale(.small)
+                        Image(systemName: "chevron.right").imageScale(.small).accessibilityHidden(true)
                     }
                     .foregroundStyle(.tint)
                     .contentShape(Rectangle())

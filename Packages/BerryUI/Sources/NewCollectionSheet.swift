@@ -32,7 +32,7 @@ struct NewCollectionSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Image(systemName: "folder.badge.plus")
+                Image(systemName: "folder.badge.plus").accessibilityHidden(true)
                 Text(L("New Collection")).font(.headline)
             }
 

@@ -42,17 +42,17 @@ struct DataSourceStatusBar: View {
                     Text(BufferStatusBar.format(stats.duration)).foregroundStyle(.secondary)
                 }
                 if let missing = buffer.stats?.missing?.localizedDescription {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true).foregroundStyle(.orange)
                     Text(missing).lineLimit(1).textSelection(.enabled).help(missing)
                 }
             case .cancelled:
                 Text(L("Stopped — kept \(buffer.itemCount) received items"))
             case .failed(let message):
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true).foregroundStyle(.red)
                 Text(message).lineLimit(1).textSelection(.enabled).help(message)
             }
             if let writeError {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true).foregroundStyle(.red)
                 Text(writeError).lineLimit(1).textSelection(.enabled).help(writeError)
             }
             Spacer()

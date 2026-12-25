@@ -397,7 +397,7 @@ struct EditorTabView: View {
                 if let buffer {
                     statusDot(buffer)
                 } else if let icon {
-                    Image(systemName: icon).font(.caption2).foregroundStyle(tint)
+                    Image(systemName: icon).font(.caption2).accessibilityHidden(true).foregroundStyle(tint)
                 }
                 Text(label).font(.caption).lineLimit(1)
             }
@@ -421,7 +421,7 @@ struct EditorTabView: View {
             document.pane.subTab = tab
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: icon).font(.caption2)
+                Image(systemName: icon).font(.caption2).accessibilityHidden(true)
                     .foregroundStyle(selected ? Color.accentColor : .secondary)
                 Text(label).font(.caption).lineLimit(1)
             }
@@ -433,6 +433,7 @@ struct EditorTabView: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     /// Data | Info toggle plus the grid actions, contextual to a result tab.
@@ -447,7 +448,7 @@ struct EditorTabView: View {
                     Button { result.editing.addInsertRow() } label: {
                         Image(systemName: "plus.rectangle.on.rectangle")
                     }
-                    .buttonStyle(.iconAction).help(L("Add Row"))
+                    .buttonStyle(.iconAction).iconName(L("Add Row"))
                     .disabled(result.buffer.isAppending)
                 }
                 if planTree(for: result) != nil {
@@ -455,12 +456,12 @@ struct EditorTabView: View {
                         Image(systemName: document.pane.showsPlanGrid ? "arrow.triangle.branch" : "tablecells")
                     }
                     .buttonStyle(.iconAction)
-                    .help(document.pane.showsPlanGrid ? L("Show Plan Tree") : L("Show Grid"))
+                    .iconName(document.pane.showsPlanGrid ? L("Show Plan Tree") : L("Show Grid"))
                 }
                 Button { showExport = true } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
-                .buttonStyle(.iconAction).help(L("Export…"))
+                .buttonStyle(.iconAction).iconName(L("Export…"))
                 .disabled(result.buffer.rowCount == 0)
                 .sheet(isPresented: $showExport) {
                     ExportSheet(source: result.exportSource(session: session, sheetName: document.title))
@@ -468,7 +469,7 @@ struct EditorTabView: View {
                 Button { showVisualize = true } label: {
                     Image(systemName: "chart.bar")
                 }
-                .buttonStyle(.iconAction).help(L("Visualize Result"))
+                .buttonStyle(.iconAction).iconName(L("Visualize Result"))
                 .disabled(result.buffer.rowCount == 0)
                 .sheet(isPresented: $showVisualize) {
                     VisualizeResultView(
@@ -774,13 +775,13 @@ struct EditorTabView: View {
     }
 
     private func statusDot(_ buffer: ResultBuffer) -> some View {
-        let color: Color = switch buffer.state {
-        case .running: .blue
-        case .complete: .green
-        case .cancelled: .orange
-        case .failed: .red
+        let (color, state): (Color, String) = switch buffer.state {
+        case .running: (.blue, L("Running…"))
+        case .complete: (.green, L("Done"))
+        case .cancelled: (.orange, L("Stopped"))
+        case .failed: (.red, L("Failed"))
         }
-        return Circle().fill(color).frame(width: 6, height: 6)
+        return Circle().fill(color).frame(width: 6, height: 6).accessibilityLabel(state)
     }
 
     /// Query execution rule: a non-empty selection runs only the

@@ -67,7 +67,7 @@ struct QueryResultContainerView<HeaderActions: View, Content: View>: View {
     private func tabLine(showsActions: Bool, isNarrow: Bool) -> some View {
         HStack(spacing: 6) {
             HStack(spacing: 4) {
-                Image(systemName: "tablecells")
+                Image(systemName: "tablecells").accessibilityHidden(true)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Text(L("Results"))
@@ -88,7 +88,7 @@ struct QueryResultContainerView<HeaderActions: View, Content: View>: View {
             .frame(minWidth: 0, idealWidth: 120, maxWidth: .infinity)
             if !isNarrow {
                 Spacer(minLength: 8)
-                Image(systemName: "line.3.horizontal")
+                Image(systemName: "line.3.horizontal").accessibilityHidden(true)
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(.tertiary)
                     .frame(width: 20, height: 16)
@@ -111,7 +111,7 @@ struct QueryResultContainerView<HeaderActions: View, Content: View>: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(isCollapsed ? L("Expand results") : L("Collapse results"))
+            .iconName(isCollapsed ? L("Expand results") : L("Collapse results"))
         }
     }
 }

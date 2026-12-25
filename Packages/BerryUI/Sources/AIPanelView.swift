@@ -54,7 +54,7 @@ struct AIPanelView: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            Image(systemName: "sparkles")
+            Image(systemName: "sparkles").accessibilityHidden(true)
                 .font(.callout)
                 .foregroundStyle(.tint)
             Text(verbatim: "BerryDB Assistant")
@@ -103,8 +103,8 @@ struct AIPanelView: View {
         .buttonStyle(.borderless)
         .focusEffectDisabled()
         .disabled(!controller.canLeaveThread)
-        .help(L("Conversation history"))
-        .accessibilityLabel(L("Conversation history"))
+        .iconName(L("Conversation history"))
+        .accessibilityAddTraits(showHistory ? .isSelected : [])
     }
 
     private var settingsMenu: some View {
@@ -168,7 +168,7 @@ struct AIPanelView: View {
 
     private var unlicensed: some View {
         VStack(spacing: 12) {
-            Image(systemName: "sparkles").font(.largeTitle).foregroundStyle(.tint)
+            Image(systemName: "sparkles").accessibilityHidden(true).font(.largeTitle).foregroundStyle(.tint)
             Text(LicenseWording.aiGateTitle()).font(.headline)
             Text(L("BerryDB itself is free — start a free trial to use the AI assistant, billed as pay-as-you-go credit."))
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -179,7 +179,7 @@ struct AIPanelView: View {
 
     private var disabledForConnection: some View {
         VStack(spacing: 12) {
-            Image(systemName: "sparkles.slash").font(.largeTitle).foregroundStyle(.secondary)
+            Image(systemName: "sparkles.slash").accessibilityHidden(true).font(.largeTitle).foregroundStyle(.secondary)
             Text(L("AI is off for this connection")).font(.headline)
             if controller.isProduction {
                 Text(L("This connection is labelled production, so AI is off by default."))
@@ -1373,7 +1373,7 @@ struct AIPanelView: View {
                             .buttonStyle(.plain)
                             .focusable(false)
                             .focusEffectDisabled()
-                            .help(L("Remove from queue"))
+                            .iconName(L("Remove from queue"), spoken: L("Remove from queue: \(preview)"))
                         }
                     }
                 }
@@ -1696,7 +1696,7 @@ struct TurnView: View {
                         .focusEffectDisabled()
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
-                        .help(L("Edit Message"))
+                        .iconName(L("Edit Message"))
                     }
                     CopyButton(text: turn.text, help: L("Copy message"))
                     Text(L("You"))
@@ -1747,7 +1747,7 @@ struct TurnView: View {
         case .assistant:
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 4) {
-                    Image(systemName: "sparkles")
+                    Image(systemName: "sparkles").accessibilityHidden(true)
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(BerryTheme.accent)
                     Text(L("Assistant"))
@@ -2002,6 +2002,7 @@ struct TurnView: View {
             Button { onSelectSibling(ids[max(0, currentIndex - 1)]) } label: {
                 Image(systemName: "chevron.left")
             }
+            .iconName(L("Previous version"))
             .disabled(currentIndex == 0)
 
             Text("\(currentIndex + 1)/\(ids.count)")
@@ -2010,6 +2011,7 @@ struct TurnView: View {
             Button { onSelectSibling(ids[min(ids.count - 1, currentIndex + 1)]) } label: {
                 Image(systemName: "chevron.right")
             }
+            .iconName(L("Next version"))
             .disabled(currentIndex == ids.count - 1)
         }
         .buttonStyle(.borderless)

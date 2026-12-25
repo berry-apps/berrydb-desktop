@@ -69,7 +69,7 @@ struct BufferStatusBar: View {
                 case .cancelled:
                     Text(stopText(of: buffer) ?? "").lineLimit(1).help(stopText(of: buffer) ?? "")
                 case .failed(let message):
-                    Image(systemName: "exclamationmark.triangle.fill")
+                    Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true)
                         .foregroundStyle(.red)
                     Text(message)
                         .lineLimit(1)
@@ -90,7 +90,7 @@ struct BufferStatusBar: View {
             // 2. Read-only reason
             if let reason = readOnlyReason, !canEdit {
                 HStack(spacing: 4) {
-                    Image(systemName: "lock.fill").font(.caption2)
+                    Image(systemName: "lock.fill").accessibilityHidden(true).font(.caption2)
                     Text(reason)
                 }
                 .foregroundStyle(.secondary)
@@ -99,7 +99,7 @@ struct BufferStatusBar: View {
             // 3. Apply Error (Inline)
             if let error = applyError {
                 HStack(spacing: 4) {
-                    Image(systemName: "exclamationmark.triangle.fill").font(.caption2)
+                    Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true).font(.caption2)
                     Text(error)
                         .lineLimit(1)
                         .textSelection(.enabled)

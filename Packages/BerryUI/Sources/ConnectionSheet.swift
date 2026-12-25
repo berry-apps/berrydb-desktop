@@ -250,7 +250,7 @@ public struct ConnectionSheet: View {
                         step = .configure
                     } label: {
                         VStack(spacing: 8) {
-                            Image(systemName: systemImage(for: id))
+                            Image(systemName: systemImage(for: id)).accessibilityHidden(true)
                                 .font(.title2)
                                 .frame(height: 26)
                             Text(displayName(for: id))
@@ -298,9 +298,9 @@ public struct ConnectionSheet: View {
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
-                .help(L("Change connection type"))
+                .iconName(L("Change connection type"))
             }
-            Image(systemName: systemImage(for: driverID))
+            Image(systemName: systemImage(for: driverID)).accessibilityHidden(true)
                 .foregroundStyle(.secondary)
             Text(displayName(for: driverID)).fontWeight(.medium)
             Spacer()
@@ -1073,6 +1073,7 @@ public struct ConnectionSheet: View {
                 HStack(spacing: 6) {
                     Image(systemName: result.passed ? "checkmark.circle.fill" : "xmark.circle.fill")
                         .foregroundStyle(result.passed ? .green : .red)
+                    .accessibilityLabel(result.passed ? L("Passed") : L("Failed"))
                     Text(stepLabel(result.step))
                     Spacer()
                     Text(verbatim: String(format: "%.0f ms", result.seconds * 1000))
