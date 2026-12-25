@@ -1213,7 +1213,7 @@ public final class BerryStore: Sendable {
                 t.column("updatedAt", .datetime).notNull()
             }
         }
-        migrator.registerMigration("v43-query-replay-kept-plan") { db in
+        migrator.registerMigration("v53-query-replay-kept-plan") { db in
             // The plan as the server sent it, which `planJSON` is not, so
             // that it can be read again and compared. Older saves have none.
             try db.alter(table: "query_replay") { t in
