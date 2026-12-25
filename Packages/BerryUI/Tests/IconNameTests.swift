@@ -114,9 +114,9 @@ struct IconNameTests {
         )
         let diagram = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName())
         let places: [(String, AnyView, automatic: Bool)] = [
-            (L("Run"), AnyView(QueryTabToolbar(canRun: true, isRunning: false, isProduction: false, onRun: {}, onStop: {})), false),
-            (L("Export…"), AnyView(TableTabView(state: table, session: nil, isProduction: false, confirmReread: { $0() })), true),
-            (L("Print…"), AnyView(DiagramTabView(state: diagram, isProduction: false, isConnectionLost: false, onTable: { _, _ in })), true),
+            (L("Run"), AnyView(QueryTabToolbar(canRun: true, isRunning: false, onRun: {}, onStop: {})), false),
+            (L("Export…"), AnyView(TableTabView(state: table, session: nil, confirmReread: { $0() })), true),
+            (L("Print…"), AnyView(DiagramTabView(state: diagram, isConnectionLost: false, onTable: { _, _ in })), true),
         ]
         for (name, view, automatic) in places {
             let shown = try await elements(in: view.defaultAppStorage(defaults), size: CGSize(width: 900, height: 400)) {
