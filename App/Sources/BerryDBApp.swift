@@ -1,4 +1,5 @@
 import AppKit
+import BerryAppGroup
 import BerryCore
 import BerryDriverBootstrap
 import BerryLicense
@@ -135,6 +136,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // applicationWillTerminate.
             ClientPasswordFile.removeFilesLeftByEarlierRuns()
         }
+
+        CrashReports.shared.start(in: DataDirectory.current())
 
         // Binding the socket blocks, so it runs off the main thread. A
         // failure, such as another instance of the app already serving the

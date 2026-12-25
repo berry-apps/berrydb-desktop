@@ -823,6 +823,13 @@
 "⌘R runs every statement in the editor" = "⌘R runs every statement in the editor";
 "⌘R runs every statement in the script" = "⌘R runs every statement in the script";
 "Show Button Labels" = "Show Button Labels";
+"Offer Details After a Crash" = "Offer Details After a Crash";
+"macOS records where the app stopped. BerryDB shows it at the next start and sends nothing." = "macOS records where the app stopped. BerryDB shows it at the next start and sends nothing.";
+"BerryDB quit unexpectedly the last time." = "BerryDB quit unexpectedly the last time.";
+"Deletes the details of the crash." = "Deletes the details of the crash.";
+"Crash Details" = "Crash Details";
+"This is all that BerryDB kept of the crash. It has no SQL, results, connections or passwords, and nothing is sent. Copy or save it to add it to a bug report." = "This is all that BerryDB kept of the crash. It has no SQL, results, connections or passwords, and nothing is sent. Copy or save it to add it to a bug report.";
+"Save…" = "Save…";
 "Remove from queue: %@" = "Remove from queue: %@";
 "Previous version" = "Previous version";
 "Next version" = "Next version";
