@@ -121,7 +121,9 @@ struct SavedDiagramRows: View {
                         .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary).frame(width: 18)
                     Text(verbatim: diagram.name).font(BerryTheme.Typeface.sidebarRow).lineLimit(1).layoutPriority(1)
                     Spacer(minLength: 4)
-                    Text(verbatim: diagram.database).font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+                    if diagram.database != viewModel.sessionDatabase {
+                        Text(verbatim: diagram.database).font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+                    }
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)

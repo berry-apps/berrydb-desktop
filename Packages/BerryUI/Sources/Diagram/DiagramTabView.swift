@@ -76,6 +76,13 @@ struct DiagramTabView: View {
                 }
                 Divider()
             }
+            if state.keepingHint == true, onKeep != nil {
+                noticeRow(L("Save the diagram to move its tables."), isWarning: false) {
+                    Button(L("Save Diagram…")) { startNaming() }.disabled(!state.canKeep)
+                    Button(L("Not Now")) { state.keepingHint = false }
+                }
+                Divider()
+            }
             if let path = state.path {
                 DiagramPathBar(state: state, path: path) {
                     state.closePath()
@@ -146,7 +153,7 @@ struct DiagramTabView: View {
     private var canvas: some View {
         DiagramCanvas(
             state: state, controls: controls, onReload: canReload ? { state.load() } : nil,
-            onAdd: canReload && state.canChange ? { state.add($0) } : nil, onTable: onTable
+            onAdd: canReload && state.canChange ? { state.add($0) } : nil, canKeep: onKeep != nil && state.canKeep, onTable: onTable
         )
         // Two diagrams of one pane are shown in the same place, and the
         // second would get the canvas of the first with its picture and
@@ -154,7 +161,7 @@ struct DiagramTabView: View {
         .id(ObjectIdentifier(state))
         .overlay { DiagramNoteView(controls: controls) }
         .overlay(alignment: .bottomTrailing) {
-            if showsOverview, let drawing = state.drawing { DiagramOverview(drawing: drawing, controls: controls) }
+            if showsOverview, !controls.isNarrow, let drawing = state.drawing { DiagramOverview(drawing: drawing, controls: controls) }
         }
     }
 
@@ -196,7 +203,7 @@ struct DiagramTabView: View {
                 .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabels))
                 .disabled(state.reading == nil || state.hasGroups)
                 .help(Text(L("Find Tables and Columns")) + Text(verbatim: "  ⌘F"))
-            Button { state.toggleLikely() } label: { Label(L("Likely"), systemImage: "point.topleft.down.to.point.bottomright.curvepath") }
+            Button { state.toggleLikely() } label: { Label(L("Likely Relationships"), systemImage: "point.topleft.down.to.point.bottomright.curvepath") }
                 .buttonStyle(IconButtonStyle(showsLabel: showsLabels, isActive: state.showsLikely))
                 .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabels))
                 .disabled(!state.canChange)
@@ -207,17 +214,19 @@ struct DiagramTabView: View {
                 headerButton(L("Undo"), "arrow.uturn.backward", "⌘Z", showsLabels: showsLabels) { state.undo() }.disabled(!state.canEdit || state.done.isEmpty)
                 headerButton(L("Redo"), "arrow.uturn.forward", "⇧⌘Z", showsLabels: showsLabels) { state.redo() }.disabled(!state.canEdit || state.undone.isEmpty)
             } else if onKeep != nil {
-                headerButton(L("Save Diagram…"), "square.and.arrow.down.on.square", nil, showsLabels: showsLabels) {
-                    newName = state.name
-                    isNaming = true
-                }
-                .disabled(!state.canKeep)
+                headerButton(L("Save Diagram…"), "square.and.arrow.down.on.square", nil, showsLabels: showsLabels) { startNaming() }
+                    .disabled(!state.canKeep)
             }
             Spacer()
         }
         .padding(.horizontal, 6)
         .frame(height: 24)
         .background(.bar)
+    }
+
+    private func startNaming() {
+        newName = state.name
+        isNaming = true
     }
 
     private func headerButton(_ title: String, _ image: String, _ keys: String?, showsLabels: Bool, action: @escaping () -> Void) -> some View {
@@ -275,6 +284,7 @@ struct DiagramTabView: View {
                 .buttonStyle(.plain)
                 .help(showsOverview ? L("Hide Overview") : L("Show Overview"))
                 .accessibilityHidden(true)
+                .disabled(controls.isNarrow)
                 .layoutPriority(2)
             zoomButtons
         }

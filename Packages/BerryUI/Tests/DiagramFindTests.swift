@@ -38,8 +38,10 @@ struct DiagramFindTests {
 
         func canvas() throws -> DiagramCanvasView {
             window.contentView?.layoutSubtreeIfNeeded()
-            func find(_ view: NSView) -> DiagramCanvasView? {
-                (view as? DiagramCanvasView) ?? view.subviews.lazy.compactMap(find).first
+            @MainActor func find(_ view: NSView) -> DiagramCanvasView? {
+                if let canvas = view as? DiagramCanvasView { return canvas }
+                for inner in view.subviews { if let canvas = find(inner) { return canvas } }
+                return nil
             }
             return try #require(window.contentView.flatMap(find))
         }

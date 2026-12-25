@@ -25,12 +25,12 @@ struct DiagramKeptTests {
     }
 
     private func open(
-        _ kept: KeptDiagram = shop, on server: Server = .shop(), shelf: Shelf = Shelf(), otherDatabase: String? = nil
+        _ kept: KeptDiagram = shop, on server: Server = .shop(), shelf: Shelf = Shelf(), id: UUID = UUID(), otherDatabase: String? = nil
     ) async throws -> DiagramTabState {
-        let subject = DiagramSubject.saved(UUID(), kept.refs, name: "Shop", catalog: kept.catalog)
+        let subject = DiagramSubject.saved(id, kept.refs, name: "Shop", catalog: kept.catalog)
         let loader = DiagramLoader(subject, session: server.session(), reader: DiagramReader(connections: Server.connections()))
         let state = DiagramTabState(loader: loader, database: kept.database, driver: .postgres, pasteboard: .withUniqueName())
-        var keeper = DiagramKeeper(id: UUID(), name: "Shop") { kept in
+        var keeper = DiagramKeeper(id: id, name: "Shop") { kept in
             // As the store does.
             shelf.kept = try JSONDecoder().decode(KeptDiagram.self, from: JSONEncoder().encode(kept))
             shelf.writes += 1
@@ -109,7 +109,7 @@ struct DiagramKeptTests {
         state.write()
         let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(shelf.kept)) as? [String: Any])
         #expect(Set(json.keys).isSubset(of: [
-            "database", "catalog", "tables", "known", "board", "expanded", "showsLikely", "hiddenLikely", "viewport",
+            "format", "database", "catalog", "tables", "known", "board", "expanded", "showsLikely", "hiddenLikely", "viewport",
         ]))
         #expect(Set((json["board"] as? [String: Any] ?? [:]).keys) == ["places", "routes", "areas", "notes", "columns"])
     }
@@ -124,7 +124,105 @@ struct DiagramKeptTests {
         #expect(shelf.writes == writes)
     }
 
+    // MARK: Two windows
+
+    /// One moves a table and the other only looks elsewhere.
+    @Test func aWindowThatScrollsKeepsWhatAnotherOneMoved() async throws {
+        let shelf = Shelf(), id = UUID(), orders = Self.id("orders")
+        let first = try await open(shelf: shelf, id: id)
+        first.write()
+        let second = try await open(try #require(shelf.kept), shelf: shelf, id: id)
+        second.write()
+        let writes = shelf.writes
+        second.viewport = DiagramViewport(zoom: 0.5, center: CGPoint(x: 10, y: 20))
+        #expect(second.writing?.isCancelled != false && shelf.writes == writes)
+
+        first.move([.table(orders)], by: CGVector(dx: 400, dy: 300))
+        let place = try #require(first.board?.places[orders])
+        // It closes before the other one has written.
+        second.cancel()
+        #expect(shelf.kept?.board.places[orders] == place && shelf.kept?.viewport?.zoom == 0.5)
+        try await Server.wait { first.unshown == nil }
+        first.cancel()
+        #expect(shelf.kept?.board.places[orders] == place)
+    }
+
+    @Test func bothWindowsShowTheSameArrangement() async throws {
+        let shelf = Shelf(), id = UUID(), orders = Self.id("orders")
+        let first = try await open(shelf: shelf, id: id)
+        first.write()
+        let second = try await open(try #require(shelf.kept), shelf: shelf, id: id)
+        let start = places(first)
+        try await change(first) { first.move([.table(orders)], by: CGVector(dx: 400, dy: 300)) }
+        try await change(first) { first.toggleColumns(of: Self.id("customers")) }
+        first.write()
+        let writes = shelf.writes
+        try await Server.wait { second.unshown == nil && !second.isAdopting }
+        #expect(places(second) == places(first) && places(second) != start)
+        #expect(second.expanded == first.expanded)
+        // It does not write what it was told.
+        second.write()
+        #expect(shelf.writes == writes)
+
+        try await change(second) { second.undo() }
+        try await change(second) { second.undo() }
+        second.write()
+        try await Server.wait { first.unshown == nil && !first.isAdopting }
+        #expect(places(first) == start && places(second) == start)
+    }
+
+    @Test func aChangeThatComesWhileATabIsReadIsShownAfterwards() async throws {
+        let shelf = Shelf(), id = UUID(), orders = Self.id("orders"), server = Server.shop()
+        let first = try await open(shelf: shelf, id: id)
+        first.write()
+        let second = try await open(try #require(shelf.kept), on: server, shelf: shelf, id: id)
+        server.ignore([.details])
+        second.load()
+        #expect(second.isReading)
+        try await change(first) { first.move([.table(orders)], by: CGVector(dx: 400, dy: 300)) }
+        first.write()
+        #expect(second.missed != nil)
+        server.answer()
+        try await Server.wait { second.missed == nil && second.unshown == nil && !second.isAdopting && !second.isReading }
+        #expect(places(second) == places(first))
+    }
+
     // MARK: Undo
+
+    /// The step back is taken before the new arrangement is on the screen.
+    @Test func undoAtOnceTakesBackAnArrangement() async throws {
+        let state = try await open()
+        try await change(state) { state.move([.table(Self.id("orders"))], by: CGVector(dx: 900, dy: 700)) }
+        let before = places(state)
+        try await change(state) {
+            state.edit(arranging: .all)
+            state.undo()
+        }
+        #expect(places(state) == before)
+        try await change(state) { state.redo() }
+        #expect(places(state) != before)
+    }
+
+    /// An open card pushes it down, and it moves from where it is seen.
+    @Test func aTableThatMadeRoomMovesWithThePointer() async throws {
+        let (orders, customers) = (Self.id("orders"), Self.id("customers"))
+        let tables = Server.shopTables.map {
+            $0.ref.name == "customers" ? Server.table("customers", columns: ["id"] + (1...30).map { "field_\($0)" }) : $0
+        }
+        var kept = Self.shop
+        kept.board.places = [customers: .zero, orders: CGPoint(x: 0, y: 240), Self.id("addresses"): CGPoint(x: 2_000, y: 0)]
+        let note = DiagramBoard.Note(text: "a", table: nil, place: CGPoint(x: 0, y: 600))
+        kept.board.notes = [note]
+        let state = try await open(kept, on: DiagramServer(tables: tables, keys: Server.shopKeys))
+        try await change(state) { state.toggleColumns(of: customers) }
+        let pushed = try #require(places(state)[orders])
+        #expect(pushed.y > 240)
+        func corner() -> CGRect? { state.drawing.flatMap { $0.scene.frame(ofNote: note.id)?.offsetBy(dx: -$0.offset.dx, dy: -$0.offset.dy) } }
+        let mark = try #require(corner())
+        try await change(state) { state.move([.table(orders), .note(note.id)], by: CGVector(dx: 700, dy: 10)) }
+        #expect(places(state)[orders] == CGPoint(x: pushed.x + 700, y: pushed.y + 10))
+        #expect(corner()?.origin == CGPoint(x: mark.minX + 700, y: mark.minY + 10))
+    }
 
     @Test func everyChangeCanBeUndoneAndDoneAgain() async throws {
         let server = Server.shop()
@@ -246,17 +344,22 @@ struct DiagramKeptTests {
     // MARK: The canvas
 
     /// A tab in a window that is not on the screen.
-    private func canvas(of state: DiagramTabState) async throws -> (NSWindow, DiagramCanvasView) {
+    private func canvas(of state: DiagramTabState, onKeep: ((String) -> Void)? = nil) async throws -> (NSWindow, DiagramCanvasView) {
         let size = CGSize(width: 900, height: 600)
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: DiagramTabView(
-            state: state, isProduction: false, isConnectionLost: false, onTable: { _, _ in }
+            state: state, isProduction: false, isConnectionLost: false, onKeep: onKeep, onTable: { _, _ in }
         ).frame(width: size.width, height: size.height))
-        func find(_ view: NSView) -> DiagramCanvasView? { (view as? DiagramCanvasView) ?? view.subviews.lazy.compactMap(find).first }
+        @MainActor func find(_ view: NSView) -> DiagramCanvasView? {
+            if let canvas = view as? DiagramCanvasView { return canvas }
+            for inner in view.subviews { if let canvas = find(inner) { return canvas } }
+            return nil
+        }
         try await Server.wait {
             window.contentView?.layoutSubtreeIfNeeded()
-            return window.contentView.flatMap(find)?.editor != nil
+            guard let canvas = window.contentView.flatMap(find) else { return false }
+            return canvas.drawing != nil && (canvas.editor != nil || !state.isKept)
         }
         return (window, try #require(window.contentView.flatMap(find)))
     }
@@ -302,7 +405,7 @@ struct DiagramKeptTests {
     @Test func draggingMovesWhatIsUnderThePointer() async throws {
         let state = try await open()
         try await change(state) { state.edit { $0.add(.init(title: "A", color: 0, tables: [Self.id("orders"), Self.id("customers")])) } }
-        let (window, canvas) = try await canvas(of: state)
+        let (window, canvas) = try await self.canvas(of: state)
         defer { window.contentView = nil }
         let area = try #require(state.board?.areas.first?.id)
         let before = places(state)
@@ -315,9 +418,28 @@ struct DiagramKeptTests {
         }
     }
 
+    /// Nothing moves on a diagram without a name, and it says why once.
+    @Test func draggingATableOffersToKeepTheDiagram() async throws {
+        let loader = DiagramLoader(.table(Server.object("orders")), session: Server.shop().session(), reader: DiagramReader(connections: Server.connections()))
+        let state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName())
+        state.load()
+        try await Server.wait { state.canKeep }
+        let (window, canvas) = try await self.canvas(of: state, onKeep: { _ in })
+        defer { window.contentView = nil }
+        let (before, frame) = (places(state), try #require(state.drawing?.frame(of: Self.id("orders"))))
+        try drag(canvas, from: CGPoint(x: 1, y: 1), by: CGVector(dx: 30, dy: 20))
+        #expect(state.keepingHint == nil)
+        let title = CGPoint(x: frame.minX + 20, y: frame.minY + 10)
+        try drag(canvas, from: title, by: CGVector(dx: 30, dy: 20))
+        #expect(state.keepingHint == true && places(state) == before)
+        state.keepingHint = false
+        try drag(canvas, from: title, by: CGVector(dx: 30, dy: 20))
+        #expect(state.keepingHint == false)
+    }
+
     @Test func theMenuHasWhatTheMouseDoes() async throws {
         let state = try await open()
-        let (window, canvas) = try await canvas(of: state)
+        let (window, canvas) = try await self.canvas(of: state)
         defer { window.contentView = nil }
         let orders = DiagramTarget.table(Self.id("orders"))
         canvas.choose([Self.id("orders"), Self.id("customers")])
@@ -336,7 +458,7 @@ struct DiagramKeptTests {
     @Test func aLinkOpensOnlyWithAClick() async throws {
         let state = try await open()
         try await change(state) { state.put(.init(text: "[docs](https://example.com/a)", table: nil, place: CGPoint(x: -300, y: 0))) }
-        let (window, canvas) = try await canvas(of: state)
+        let (window, canvas) = try await self.canvas(of: state)
         defer { window.contentView = nil }
         var opened: [URL] = []
         canvas.openLink = { opened.append($0) }
@@ -357,7 +479,7 @@ struct DiagramKeptTests {
             board.add(.init(title: "Sales", color: 0, tables: [Self.id("orders")]))
             board.notes = [.init(text: "Archived", table: Self.id("orders"), place: .zero)]
         } }
-        let (window, canvas) = try await canvas(of: state)
+        let (window, canvas) = try await self.canvas(of: state)
         defer { window.contentView = nil }
         let labels = (canvas.accessibilityChildren() ?? []).compactMap { ($0 as? DiagramElement)?.accessibilityLabel() }
         #expect(labels.contains("group Sales, orders") && labels.contains("note on orders, Archived"))
@@ -383,6 +505,8 @@ struct DiagramKeptTests {
         #expect(vm.savedDiagrams.map(\.name) == ["Orders"])
         let kept = try state()
         #expect(kept !== opened && kept.name == "Orders")
+        // It takes the place of the one without a name.
+        #expect(!vm.tabs.contains { $0.id == WorkspaceTab.diagram(opened).id })
         try await Server.wait { kept.canChange }
         #expect(kept.drawing?.frames == opened.drawing?.frames)
         let orders = DiagramNodeID(TableRef(name: "orders"))
@@ -408,6 +532,14 @@ struct DiagramKeptTests {
 
         vm.duplicateDiagram(try #require(vm.savedDiagrams.first))
         #expect(vm.savedDiagrams.map(\.name) == ["All orders", "All orders copy"])
+        // One that a newer app wrote is not opened, and not changed.
+        let copy = try #require(vm.savedDiagrams.last)
+        var newer = try #require(again.kept())
+        newer.format = KeptDiagram.format + 1
+        try vm.store?.updateDiagram(id: copy.id, database: newer.database, content: JSONEncoder().encode(newer))
+        vm.openSavedDiagram(copy.id)
+        #expect(vm.quickActionError == DiagramText.unreadable(copy.name))
+        #expect(!vm.tabs.contains { $0.id == WorkspaceTab.diagramID(ofSaved: copy.id) })
         vm.deleteDiagram(id.id)
         #expect(vm.savedDiagrams.map(\.name) == ["All orders copy"])
         #expect(!vm.tabs.contains { $0.id == WorkspaceTab.diagramID(ofSaved: id.id) })

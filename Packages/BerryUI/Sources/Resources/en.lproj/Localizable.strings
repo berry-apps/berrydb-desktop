@@ -2252,7 +2252,7 @@
 "Hide Likely Relationship" = "Hide Likely Relationship";
 "Hide Likely Relationships" = "Hide Likely Relationships";
 "Show Likely Relationships" = "Show Likely Relationships";
-"Likely" = "Likely";
+"Likely Relationships" = "Likely Relationships";
 "Show Hidden" = "Show Hidden";
 "1 likely relationship" = "1 likely relationship";
 "%lld likely relationships" = "%lld likely relationships";
@@ -2298,6 +2298,7 @@
 "Purple" = "Purple";
 "Gray" = "Gray";
 "Rename…" = "Rename…";
+"Save the diagram to move its tables." = "Save the diagram to move its tables.";
 "Rename Diagram" = "Rename Diagram";
 "Its arrangement, groups and notes are lost. The tables in the database are not changed." = "Its arrangement, groups and notes are lost. The tables in the database are not changed.";
 "Delete the diagram “%@”?" = "Delete the diagram “%@”?";

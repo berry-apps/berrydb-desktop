@@ -13,7 +13,7 @@ extension DiagramFonts {
         case .footnote: NSFont.systemFont(ofSize: 11)
         case .note: NSFont.systemFont(ofSize: 12)
         case .noteStrong: NSFont.systemFont(ofSize: 12, weight: .semibold)
-        case .noteEmphasis: NSFontManager.shared.convert(.systemFont(ofSize: 12), toHaveTrait: .italicFontMask)
+        case .noteEmphasis: NSFont(descriptor: NSFont.systemFont(ofSize: 12).fontDescriptor.withSymbolicTraits(.italic), size: 12) ?? .systemFont(ofSize: 12)
         case .noteCode: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         }
         return font as CTFont

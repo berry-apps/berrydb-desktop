@@ -10,6 +10,11 @@ struct KeptDiagram: Codable, Equatable, Sendable {
         let name: String
     }
 
+    /// Counts up when an older app could not write back all that is here.
+    static let format = 1
+
+    /// Nil in what was written before it was counted.
+    var format: Int? = KeptDiagram.format
     var database: String
     /// Nil where a connection has one database, and where `Table.schema` says
     /// which one it is.
@@ -25,6 +30,13 @@ struct KeptDiagram: Codable, Equatable, Sendable {
     var hiddenLikely: Set<String> = []
     /// Counted from the same corner as the places on the board.
     var viewport: DiagramViewport?
+
+    /// Whether nothing differs but the part that is looked at.
+    func isArranged(like other: KeptDiagram?) -> Bool {
+        var seen = self
+        seen.viewport = other?.viewport
+        return seen == other
+    }
 
     var refs: [TableRef] { tables.map { TableRef(database: $0.schema, name: $0.name) } }
 }
@@ -53,6 +65,18 @@ struct DiagramStepBack {
     let reading: DiagramReading
     let board: DiagramBoard
     let expanded: Set<DiagramNodeID>
+    /// What was still being laid out then.
+    let arrangement: DiagramArrangement?
+}
+
+/// What the tabs of one kept diagram have in common. Each window has one of
+/// its own, with its own connection and the part that it looks at.
+struct DiagramShared {
+    let step: DiagramStepBack
+    var database: String
+    let known: [String: Set<String>]
+    let done: [DiagramStepBack]
+    let undone: [DiagramStepBack]
 }
 
 /// Which tables are laid out again.
@@ -111,26 +135,62 @@ extension DiagramTabState {
 
     // MARK: Writing
 
-    /// Soon, and not with every step of a scroll.
+    static func tabs(of id: UUID) -> [DiagramTabState] { openTabs.allObjects.filter { $0.keeper?.id == id } }
+
+    private var twins: [DiagramTabState] { keeper.map { Self.tabs(of: $0.id).filter { $0 !== self } } ?? [] }
+
+    private var hasChange: Bool { kept().map { !$0.isArranged(like: written) } ?? false }
+
+    /// Soon, and not with every step of a change. Not for a scroll.
     func writeSoon() {
         guard isKept, isComplete else { return }
         writing?.cancel()
         writing = Task {
             try? await Task.sleep(nanoseconds: Duration.milliseconds(500).nanoseconds)
-            if !Task.isCancelled { write() }
+            if !Task.isCancelled, hasChange { save() }
         }
     }
 
     /// Now, for a tab or a window that closes.
     func write() {
         writing?.cancel()
-        guard let keeper, let kept = kept(), kept != written else { return }
+        // The part that this window looks at goes with what another one
+        // changed a moment ago.
+        if !hasChange { for twin in twins where twin.hasChange { twin.save() } }
+        save()
+    }
+
+    private func save() {
+        guard let keeper, missed == nil, let kept = kept(), kept != written, let step = stepBack else { return }
         do {
             try keeper.save(kept)
+            let hadChange = !kept.isArranged(like: written)
             written = kept
+            guard hadChange else { return }
+            let shared = DiagramShared(step: step, database: database, known: known, done: done, undone: undone)
+            for twin in twins { twin.adopt(shared) }
         } catch {
             announce(DiagramText.notWritten(error.localizedDescription), for: Self.errorDuration)
         }
+    }
+
+    /// Shows what another window changed.
+    private func adopt(_ other: DiagramShared) {
+        guard isComplete, !isReading, drawing != nil, let newest else { return missed = other }
+        guard other.database == database else {
+            keeper?.otherDatabase = database
+            database = other.database
+            return
+        }
+        (board, expanded, known, done, undone) = (other.step.board, other.step.expanded, other.known, other.done, other.undone)
+        showChange(other.step.reading.updated(from: newest), arranging: other.step.arrangement, keepsPending: false)
+        isAdopting = true
+    }
+
+    func adoptMissed() {
+        guard let other = missed, isComplete, !isReading else { return }
+        missed = nil
+        adopt(other)
     }
 
     // MARK: Undo
@@ -138,13 +198,14 @@ extension DiagramTabState {
     /// Has to come before each change that can be undone.
     func remember() {
         guard let step = stepBack else { return }
+        isAdopting = false
         undone = []
         done = (done + [step]).suffix(Self.undoLimit)
     }
 
     private var stepBack: DiagramStepBack? {
         guard let board, let newest else { return nil }
-        return DiagramStepBack(reading: newest, board: board, expanded: expanded)
+        return DiagramStepBack(reading: newest, board: board, expanded: expanded, arrangement: unshown?.arrangement)
     }
 
     func undo() { go(back: \.done, keeping: \.undone) }
@@ -155,8 +216,8 @@ extension DiagramTabState {
     ) {
         guard canEdit, let now = stepBack, let step = self[keyPath: steps].popLast() else { return }
         self[keyPath: others].append(now)
-        (board, expanded) = (step.board, step.expanded)
-        showChange(step.reading.updated(from: now.reading))
+        (board, expanded, isAdopting) = (step.board, step.expanded, false)
+        showChange(step.reading.updated(from: now.reading), arranging: step.arrangement, keepsPending: false)
     }
 
     // MARK: Changing
@@ -171,10 +232,13 @@ extension DiagramTabState {
         showChange(newest, arranging: arrangement, focus: focus)
     }
 
-    private func showChange(_ reading: DiagramReading, arranging arrangement: DiagramArrangement? = nil, focus: DiagramTarget? = nil) {
+    /// - Parameter keepsPending: whether an arrangement that is not on the
+    ///   screen yet still has to be laid out.
+    private func showChange(
+        _ reading: DiagramReading, arranging arrangement: DiagramArrangement? = nil, focus: DiagramTarget? = nil, keepsPending: Bool = true
+    ) {
         guard let earlier = drawing else { return }
-        // One that is not on the screen yet still has to be laid out.
-        let (pending, finish) = (unshown?.arrangement, unshown?.finish)
+        let (pending, finish) = (keepsPending ? unshown?.arrangement : nil, unshown?.finish)
         show(reading, after: earlier, focus: focus, arranging: arrangement ?? pending) { [self] drawing in
             if let finish { finish(drawing) } else { viewport = viewport.map { drawing.viewport($0, after: earlier) } }
         }
@@ -183,16 +247,17 @@ extension DiagramTabState {
     /// Moves tables, areas with their tables, and notes. A note goes with its
     /// table without being named.
     func move(_ targets: Set<DiagramTarget>, by distance: CGVector) {
+        let drawing = drawing
         edit { board in
             let tables = Self.tables(in: targets, on: board)
-            for table in tables {
-                board.places[table]?.x += distance.dx
-                board.places[table]?.y += distance.dy
+            func moved(_ place: CGPoint, _ target: DiagramTarget) -> CGPoint {
+                let shift = drawing?.shift(of: target, from: place) ?? .zero
+                return CGPoint(x: place.x + shift.dx + distance.dx, y: place.y + shift.dy + distance.dy)
             }
+            for table in tables { board.places[table] = board.places[table].map { moved($0, .table(table)) } }
             for index in board.notes.indices where targets.contains(.note(board.notes[index].id)) {
                 if let table = board.notes[index].table, tables.contains(table) { continue }
-                board.notes[index].place.x += distance.dx
-                board.notes[index].place.y += distance.dy
+                board.notes[index].place = moved(board.notes[index].place, .note(board.notes[index].id))
             }
         }
     }
@@ -304,6 +369,23 @@ extension DiagramDrawing {
         // It lists more columns than the others, and is one of them then.
         if let root, scene.isExpanded(root) != true { board.columns[root] = Set(scene.lines(of: root).columns.map(\.name)) }
         return board
+    }
+
+    /// How far a card or a note is from its place, because an open card needs
+    /// the room. Zero when it was given another place since.
+    func shift(of target: DiagramTarget, from place: CGPoint) -> CGVector {
+        let (corner, before): (CGPoint?, CGPoint?)
+        switch target {
+        case .table(let id): (corner, before) = (frames[id]?.origin, board?.places[id])
+        case .note(let id):
+            let note = board?.notes.first { $0.id == id }
+            let start = note?.table.flatMap { frame(of: $0)?.origin } ?? CGPoint(x: offset.dx, y: offset.dy)
+            corner = scene.frame(ofNote: id).map { CGPoint(x: $0.minX - start.x, y: $0.minY - start.y) }
+            before = note?.place
+        case .area, .keys: return .zero
+        }
+        guard let corner, before == place else { return .zero }
+        return CGVector(dx: corner.x - place.x, dy: corner.y - place.y)
     }
 
     /// Where the cards are on the board.
