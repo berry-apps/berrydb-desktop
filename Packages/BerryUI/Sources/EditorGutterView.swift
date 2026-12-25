@@ -220,7 +220,8 @@ class EditorGutterView: NSView {
     }
 }
 
-/// The colors of the numbers and of the line that holds the caret.
+/// The colors of the numbers, of the line that holds the caret and of what is
+/// found.
 enum EditorColors {
     static let lineNumber = NSColor(name: nil) { appearance in
         let names: [NSAppearance.Name] = [
@@ -239,4 +240,7 @@ enum EditorColors {
             ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.07)
             : NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.045)
     }
+    static let match = NSColor.systemYellow.withAlphaComponent(0.35)
+    static let currentMatch = NSColor.systemOrange.withAlphaComponent(0.45)
+    static let findScope = NSColor.systemBlue.withAlphaComponent(0.10)
 }

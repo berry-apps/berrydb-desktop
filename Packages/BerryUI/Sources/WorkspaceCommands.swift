@@ -62,6 +62,8 @@ public struct WorkspaceMenuActions {
     /// both. `focusedTabIsEditor` above stays editor-only and
     /// keeps gating Format/Toggle Comment, which Mongo shell doesn't have.
     public var focusedTabIsQueryable: Bool
+    /// True for every tab with a query editor, whatever its language.
+    public var focusedTabHasEditor: Bool
     public var saveCommand: SaveCommand
 
     // Commands.
@@ -128,6 +130,7 @@ public struct WorkspaceMenuActions {
         userManagementSupported: Bool,
         focusedTabIsEditor: Bool,
         focusedTabIsQueryable: Bool,
+        focusedTabHasEditor: Bool = false,
         saveCommand: SaveCommand,
         newConnection: @escaping () -> Void,
         openSampleDatabase: @escaping () -> Void,
@@ -175,6 +178,7 @@ public struct WorkspaceMenuActions {
         self.userManagementSupported = userManagementSupported
         self.focusedTabIsEditor = focusedTabIsEditor
         self.focusedTabIsQueryable = focusedTabIsQueryable
+        self.focusedTabHasEditor = focusedTabHasEditor
         self.saveCommand = saveCommand
         self.newConnection = newConnection
         self.openSampleDatabase = openSampleDatabase
@@ -258,6 +262,17 @@ public struct WorkspaceCommands: Commands {
         return ShortcutStore.shared.keyboardShortcut(for: action)
     }
 
+    /// A tab in a window of its own publishes no `actions`, but can have an
+    /// editor.
+    private func editorCommands(_ commands: [EditorCommand]) -> some View {
+        _ = shortcutsRev
+        return ForEach(commands) { command in
+            Button(command.title) { command.send() }
+                .keyboardShortcut(command.keyboardShortcut)
+                .disabled(actions?.focusedTabHasEditor == false)
+        }
+    }
+
     public var body: some Commands {
         CommandGroup(replacing: .appInfo) {
             Button(L("About BerryDB")) { showAbout() }
@@ -288,6 +303,10 @@ public struct WorkspaceCommands: Commands {
                 Button(L("Import Data from an Earlier Version…")) { importLegacyData() }
             }
             Divider()
+        }
+
+        CommandGroup(after: .textEditing) {
+            Menu(L("Find")) { editorCommands([.find, .replace, .next, .previous, .useSelection]) }
         }
 
         CommandMenu(L("Query")) {

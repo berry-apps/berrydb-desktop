@@ -95,7 +95,7 @@ struct LineStartIndex {
     }
 }
 
-private extension Array {
+extension Array {
     /// The index of the first element that fits, or `count`. Those that fit
     /// must stand behind those that do not.
     func partitioningIndex(where fits: (Element) -> Bool) -> Int {

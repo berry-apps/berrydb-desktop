@@ -1,0 +1,255 @@
+import AppKit
+
+/// Finds and replaces text in one query editor, from when its bar opens until
+/// it closes.
+@MainActor
+final class EditorFinder {
+    /// What a bar starts with that is opened next, in any editor.
+    static var last = (query: FindQuery(), replacement: "")
+
+    let bar = FindBar()
+    private weak var editor: NumberedEditorView?
+    /// In the order of the text. Moved with every edit until the text has
+    /// been searched again.
+    private(set) var matches: [NSRange] = []
+    private(set) var current: Int?
+    /// The only part of the text that is searched, if not all of it.
+    private(set) var scope: NSRange?
+    /// What was selected last. Going to a match takes the selection away.
+    private var selection: NSRange?
+    private var query = last.query
+    private var isInvalid = false
+    /// How many places Replace All changed, until the next step.
+    private var replaced: Int?
+    private var work: Task<Void, Never>?
+    /// What to do once the text has been searched.
+    private var next: Step?
+    /// Whether what is shown is out of date.
+    var isSearching: Bool { work != nil }
+
+    enum Step { case forward, back }
+
+    init(_ editor: NumberedEditorView) {
+        self.editor = editor
+        bar.finder = self
+        bar.set(query, replacement: Self.last.replacement)
+        selectionChanged()
+        search()
+    }
+
+    // MARK: Searching
+
+    func queryChanged() {
+        guard bar.query != query else { return }
+        query = bar.query
+        Self.last.query = query
+        replaced = nil
+        current = nil
+        next = query.text.isEmpty ? nil : .forward
+        search()
+    }
+
+    /// Reads the text off the main thread, `delay` nanoseconds from now.
+    private func search(delay: UInt64 = 0) {
+        let query = query, scope = scope
+        work?.cancel()
+        work = nil
+        guard !query.text.isEmpty else {
+            (matches, current, isInvalid) = ([], nil, false)
+            return show()
+        }
+        run(delay: delay, { text in Result { try query.matches(in: text, within: scope) } }) { finder, found in
+            let place = finder.current.map { finder.matches[$0] }
+            finder.matches = (try? found.get()) ?? []
+            if case .failure = found { finder.isInvalid = true } else { finder.isInvalid = false }
+            finder.current = place.flatMap { place in
+                let index = finder.index(from: place.location)
+                return finder.matches.indices.contains(index) && finder.matches[index] == place ? index : nil
+            }
+            if let next = finder.next { finder.go(next) } else { finder.show() }
+        }
+    }
+
+    /// Hands the text as it is now to `read` on another thread, and what
+    /// comes of it to `finish`, unless the text or the query has changed
+    /// since: that starts another search, which cancels this one.
+    private func run<Value: Sendable>(
+        delay: UInt64 = 0, _ read: @escaping @Sendable (String) -> Value, _ finish: @escaping @MainActor (EditorFinder, Value) -> Void
+    ) {
+        work = Task { [weak self] in
+            if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
+            guard !Task.isCancelled, let text = self?.editor?.textView.string else { return }
+            let reading = Task.detached(priority: .userInitiated) { read(text) }
+            let value = await withTaskCancellationHandler { await reading.value } onCancel: { reading.cancel() }
+            guard !Task.isCancelled, let self else { return }
+            work = nil
+            finish(self, value)
+        }
+    }
+
+    /// Takes over an edit as `NSTextStorage` reports it. A pause in the
+    /// typing starts the search: one for each key would never end in a long
+    /// text.
+    func textChanged(in edited: NSRange, changeInLength delta: Int) {
+        let oldEnd = edited.upperBound - delta
+        func moved(_ range: NSRange) -> NSRange {
+            let start = range.location >= oldEnd ? range.location + delta : min(range.location, edited.location)
+            let end = range.upperBound >= oldEnd ? range.upperBound + delta : min(range.upperBound, edited.location)
+            return NSRange(location: start, length: max(0, end - start))
+        }
+        let first = matches.partitioningIndex { $0.upperBound > edited.location }
+        let last = max(first, matches.partitioningIndex { $0.location >= oldEnd })
+        current = current.flatMap { $0 < first ? $0 : $0 >= last ? $0 - (last - first) : nil }
+        matches.removeSubrange(first..<last)
+        for index in first..<matches.count { matches[index].location += delta }
+        scope = scope.map(moved)
+        selection = selection.map(moved)
+        (next, replaced) = (nil, nil)
+        search(delay: 150_000_000)
+    }
+
+    /// The editor shows the text of another tab.
+    func startOver() {
+        (matches, current, scope, selection, replaced, next) = ([], nil, nil, nil, nil, nil)
+        search()
+    }
+
+    func close() {
+        work?.cancel()
+        bar.removeFromSuperview()
+    }
+
+    // MARK: The part that is searched
+
+    func selectionChanged() {
+        guard let selected = editor?.textView.selectedRange() else { return }
+        if selected.length > 0 { selection = selected }
+        bar.offersSelection = scope != nil || selection.map { $0.length > 0 } == true
+    }
+
+    func searchSelection(_ isOn: Bool) {
+        scope = isOn ? selection : nil
+        replaced = nil
+        // From here on the scope is marked, not selected.
+        if let scope { editor?.textView.setSelectedRange(NSRange(location: scope.location, length: 0)) }
+        current = nil
+        search()
+    }
+
+    // MARK: Going from match to match
+
+    /// The first match that starts at `location` or behind it.
+    private func index(from location: Int) -> Int { matches.partitioningIndex { $0.location >= location } }
+
+    /// Goes to a match and around at the ends of the text.
+    func go(_ step: Step) {
+        guard !isSearching else { return next = step }
+        next = nil
+        replaced = nil
+        guard let editor, !matches.isEmpty else { return show(announcing: true) }
+        editor.textView.endComposition()
+        let caret = editor.textView.selectedRange().location
+        // The caret stands in front of the current match until it is moved.
+        let isThere = current.map { matches[$0].location == caret } ?? false
+        let index = switch step {
+        case .forward: isThere ? current! + 1 : index(from: caret)
+        case .back: (isThere ? current! : index(from: caret)) - 1
+        }
+        let count = matches.count
+        current = (index + count) % count
+        // Not selected: Run sends only the selection when there is one.
+        editor.putCaret(at: matches[current!].location)
+        show(announcing: true)
+    }
+
+    // MARK: Replacing
+
+    func replacementChanged() { Self.last.replacement = bar.replacement }
+
+    /// Replaces the current match and goes to the next one.
+    func replace() {
+        guard let editor, let current else { return go(.forward) }
+        let place = matches[current]
+        guard let new = try? query.replacement(at: place, in: editor.textView.string, with: bar.replacement) else {
+            next = .forward
+            return search()
+        }
+        editor.textView.replace(place, with: new, caret: place.location + (new as NSString).length)
+        // The matches behind it have moved with the edit, so there is no need
+        // to wait for the search that the edit has started.
+        if !matches.isEmpty {
+            let index = index(from: place.location + (new as NSString).length) % matches.count
+            self.current = index
+            editor.putCaret(at: matches[index].location)
+        }
+        show(announcing: true)
+    }
+
+    /// Puts the text together off the main thread and into the editor in one
+    /// piece, which makes it one step of undo however many places there are.
+    func replaceAll() {
+        guard let editor, !query.text.isEmpty else { return }
+        editor.textView.endComposition()
+        let query = query, scope = scope, replacement = bar.replacement, caret = editor.textView.selectedRange().location
+        work?.cancel()
+        run({ text in Result { try query.replacingAll(in: text, within: scope, with: replacement, caret: caret) } }) { finder, result in
+            guard case .success(let new?) = result else { return finder.search() }
+            finder.editor?.textView.replace(new.range, with: new.text, caret: new.caret)
+            finder.current = nil
+            finder.replaced = new.count
+            finder.show(announcing: true)
+        }
+    }
+
+    // MARK: Showing
+
+    private var status: String {
+        if query.text.isEmpty { return "" }
+        if isInvalid { return L("Invalid expression") }
+        if let replaced { return replaced == 1 ? L("1 replaced") : L("\(replaced) replaced") }
+        if matches.isEmpty { return isSearching ? "" : L("No matches") }
+        if let current { return L("\((current + 1).formatted()) of \(matches.count.formatted())") }
+        return matches.count == 1 ? L("1 match") : L("\(matches.count.formatted()) matches")
+    }
+
+    private func show(announcing: Bool = false) {
+        let isNews = bar.show(status, isInvalid: isInvalid, canStep: !matches.isEmpty)
+        editor?.updateLines()
+        // The keyboard stays in the bar, so VoiceOver says nothing by itself.
+        guard announcing || isNews && matches.isEmpty, !status.isEmpty, let window = bar.window else { return }
+        NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
+            .announcement: status, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+        ])
+    }
+
+    /// The matches that can be on screen are drawn between `first` and
+    /// `last`, places in the text.
+    func highlights(from first: Int, to last: Int) -> [(place: NSRange, kind: FindHighlight.Kind)] {
+        let start = matches.partitioningIndex { $0.upperBound >= first }, end = max(start, index(from: last))
+        return (scope.map { [($0, .scope)] } ?? []) + (start..<end).map { (matches[$0], $0 == current ? .current : .match) }
+    }
+}
+
+/// A place in the text that is marked behind it, one for each row.
+struct FindHighlight: Equatable {
+    enum Kind { case scope, match, current }
+    let frame: NSRect
+    let kind: Kind
+
+    /// The current match has an outline too: the color alone would not tell
+    /// it from the others for everybody.
+    func draw() {
+        if kind == .scope {
+            EditorColors.findScope.setFill()
+            return frame.fill(using: .sourceOver)
+        }
+        let isStrong = kind == .current
+        let shape = NSBezierPath(roundedRect: frame.insetBy(dx: 0.5, dy: 1), xRadius: 2, yRadius: 2)
+        (isStrong ? EditorColors.currentMatch : EditorColors.match).setFill()
+        shape.fill()
+        guard isStrong else { return }
+        NSColor.labelColor.setStroke()
+        shape.lineWidth = 1
+        shape.stroke()
+    }
+}

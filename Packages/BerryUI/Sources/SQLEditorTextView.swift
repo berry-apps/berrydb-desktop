@@ -321,6 +321,7 @@ struct SQLEditorTextView: NSViewRepresentable {
 
         private func reportSelection() {
             guard let textView else { return }
+            editor?.finder?.selectionChanged()
             editor?.updateLines()
             var selection = textView.selectedRange()
             // The part an input method works on is not one the user selected.
@@ -458,6 +459,15 @@ final class RunnableTextView: NSTextView {
             for line in oldValue + errorUnderlines { setNeedsDisplay(line) }
         }
     }
+    /// What was found, marked behind the text for the same reason.
+    var findHighlights: [FindHighlight] = [] {
+        didSet {
+            guard findHighlights != oldValue else { return }
+            for highlight in oldValue + findHighlights { setNeedsDisplay(highlight.frame) }
+        }
+    }
+    /// Escape, when no suggestions are open. Returns whether it did anything.
+    var onEscape: (() -> Bool)?
     /// What VoiceOver reads at the place of an error.
     var errorNote: (range: NSRange, text: String)?
 
@@ -495,6 +505,7 @@ final class RunnableTextView: NSTextView {
             EditorColors.currentLine.setFill()
             currentLineBand.intersection(rect).fill(using: .sourceOver)
         }
+        for highlight in findHighlights where highlight.frame.intersects(rect) { highlight.draw() }
         NSColor.systemRed.setFill()
         for line in errorUnderlines where line.intersects(rect) { line.fill() }
     }
@@ -565,7 +576,19 @@ final class RunnableTextView: NSTextView {
             default: break
             }
         }
+        if event.keyCode == 53, !hasMarkedText(), onEscape?() == true { return }
         super.keyDown(with: event)
+    }
+
+    /// Replaces a part of the text the way typing does, as one step of undo.
+    func replace(_ range: NSRange, with new: String, caret: Int) {
+        breakUndoCoalescing()
+        guard shouldChangeText(in: range, replacementString: new) else { return }
+        // Nobody typed, so no suggestions.
+        didAcceptCompletion = true
+        replaceCharacters(in: range, with: new)
+        didChangeText()
+        setSelectedRange(NSRange(location: caret, length: 0))
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

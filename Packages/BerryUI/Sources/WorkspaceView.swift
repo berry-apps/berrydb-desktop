@@ -842,6 +842,12 @@ public struct WorkspaceView: View {
                 default: return false
                 }
             }(),
+            focusedTabHasEditor: {
+                switch viewModel.activeTab {
+                case .editor, .mongoShell, .qdrantQuery, .elasticsearchQuery: return true
+                default: return false
+                }
+            }(),
             saveCommand: SaveCommand(activeTab: viewModel.activeTab, hasSession: viewModel.session != nil),
             newConnection: { connectionSheetTarget = .new },
             openSampleDatabase: { openSampleDatabase() },

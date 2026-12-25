@@ -124,6 +124,14 @@ public final class ShortcutStore {
         shortcut(for: action).keyboardShortcut ?? action.defaultShortcut.keyboardShortcut!
     }
 
+    /// Whether a command that can be given another key has this one.
+    func isTaken(_ shortcut: StoredShortcut) -> Bool {
+        ShortcutAction.allCases.contains {
+            let other = self.shortcut(for: $0)
+            return other.key == shortcut.key && other.eventModifiers == shortcut.eventModifiers
+        }
+    }
+
     public func isCustomized(_ action: ShortcutAction) -> Bool {
         overrides[action.rawValue] != nil
     }
