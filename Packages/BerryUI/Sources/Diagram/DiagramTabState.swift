@@ -187,7 +187,7 @@ public final class DiagramTabState {
         if addition == nil { joins = nil }
         message = nil
         // With a change that is still being laid out.
-        var choice = (unshown?.reading ?? reading)?.choice ?? DiagramChoice()
+        var choice = choiceLeft ?? (unshown?.reading ?? reading)?.choice ?? DiagramChoice()
         if case .tables(let tables, _)? = addition { choice.add(tables) }
         if addition == .takenOff { choice.putBack() }
         if case .path(let tables, _, let earlier)? = addition {

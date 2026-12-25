@@ -77,6 +77,30 @@ struct DiagramKeptTests {
         #expect(shown.zoom == 0.8 && shown.center.x - nowOffset.dx == 300 - offset.dx && shown.center.y - nowOffset.dy == 200 - offset.dy)
     }
 
+    @Test func aWrongGuessStaysHiddenWhenTheDiagramIsOpenedAgain() async throws {
+        let shelf = Shelf(), server = Server(tables: Server.shopTables, keys: [])
+        let state = try await open(on: server, shelf: shelf)
+        try await change(state) { state.toggleLikely() }
+        let guesses = try #require(state.reading?.model.guesses)
+        let wrong = try #require(guesses.first)
+        #expect(guesses.count == 3)
+        try await change(state) { state.hideLikely([wrong.id]) }
+        state.cancel()
+
+        let again = try await open(try #require(shelf.kept), on: server)
+        #expect(again.showsLikely && again.reading?.likely?.hiddenCount == 1)
+        #expect(again.reading?.model.guesses.map(\.id) == guesses.dropFirst().map(\.id))
+        #expect(again.reading?.model.relationships.isEmpty == true)
+        again.write()
+        #expect(shelf.kept?.showsLikely == true && shelf.kept?.hiddenLikely == [wrong.id])
+
+        let elsewhere = try await open(try #require(shelf.kept), on: server, otherDatabase: "archive")
+        #expect(elsewhere.reading?.likely == nil)
+        elsewhere.readFromOtherDatabase()
+        try await Server.wait { elsewhere.isComplete && elsewhere.unshown == nil }
+        #expect(elsewhere.showsLikely && elsewhere.reading?.likely?.hiddenCount == 1)
+    }
+
     /// Names and the person's own texts, and nothing else of the database.
     @Test func onlyNamesPlacesAndTextsAreKept() async throws {
         let shelf = Shelf()
@@ -253,6 +277,26 @@ struct DiagramKeptTests {
             default: canvas.mouseUp(with: event)
             }
         }
+    }
+
+    /// Its place below the table would cover the name of the group there.
+    @Test func aNewNoteCoversNoTableAndNoNameOfAGroup() async throws {
+        let state = try await open()
+        let orders = Self.id("orders"), customers = Self.id("customers")
+        try await change(state) { state.edit { $0.add(.init(title: "A", color: 0, tables: [customers])) } }
+        let area = try #require(state.board?.areas.first?.id)
+        let drawing = try #require(state.drawing)
+        let table = try #require(drawing.frame(of: orders)), old = try #require(drawing.scene.frame(ofArea: area))
+        let below = CGVector(dx: table.minX - old.minX, dy: table.maxY + DiagramBoard.noteGap + 40 - old.minY)
+        try await change(state) { state.move([.area(area)], by: below) }
+
+        let now = try #require(state.drawing), frame = try #require(now.frame(of: orders))
+        let name = try #require(now.scene.frame(ofArea: area))
+        func rect(_ place: CGPoint) -> CGRect { CGRect(x: frame.minX + place.x, y: frame.minY + place.y, width: 180, height: 54) }
+        let under = rect(CGPoint(x: 0, y: frame.height + DiagramBoard.noteGap))
+        #expect(under.intersects(name) && !now.cards.contains { $0.frame.intersects(under) })
+        let note = rect(state.newNote(at: .zero, about: orders).place)
+        #expect(!note.intersects(name) && !now.cards.contains { $0.frame.intersects(note) })
     }
 
     @Test func draggingMovesWhatIsUnderThePointer() async throws {
