@@ -29,20 +29,10 @@ struct ProcessListView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Divider()
-            // A low pane has room for one of the two bars that name the moment.
-            if !model.history.moments.isEmpty, !isLow || model.past == nil {
-                ActivityChart(model: model, isLow: isLow)
-                Divider()
-            }
-            notices
-            content.frame(maxWidth: .infinity, minHeight: 28, maxHeight: .infinity)
-            if let entry = model.selected {
-                Divider()
-                SessionDetailView(model: model, entry: entry)
-                    .frame(maxHeight: detailHeight(of: entry))
-                    .layoutPriority(1)
+            if let plan = model.plan {
+                SessionPlanView(plan: plan) { model.closePlan() }
+            } else {
+                sessions
             }
             Divider()
             footer
@@ -52,6 +42,25 @@ struct ProcessListView: View {
         .background(WindowSightObserver { model.isAway = $0 })
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }
+    }
+
+    @ViewBuilder
+    private var sessions: some View {
+        header
+        Divider()
+        // A low pane has room for one of the two bars that name the moment.
+        if !model.history.moments.isEmpty, !isLow || model.past == nil {
+            ActivityChart(model: model, isLow: isLow)
+            Divider()
+        }
+        notices
+        content.frame(maxWidth: .infinity, minHeight: 28, maxHeight: .infinity)
+        if let entry = model.selected {
+            Divider()
+            SessionDetailView(model: model, entry: entry)
+                .frame(maxHeight: detailHeight(of: entry))
+                .layoutPriority(1)
+        }
     }
 
     private func detailHeight(of entry: SessionEntry) -> CGFloat {
@@ -303,6 +312,12 @@ struct ProcessListView: View {
                 Task { await model.send(action, to: session) }
             }
         }
+        if model.showsPlans {
+            items.insert(SessionOutlineView.MenuItem(title: L("Show Plan"), isEnabled: model.canShowPlan(of: session)) {
+                model.selection = session.key
+                model.showPlan(of: session)
+            }, at: 0)
+        }
         items.append(SessionOutlineView.MenuItem(title: L("Copy Statement"), isEnabled: !entry.statement.isEmpty) {
             GridCopy.write(entry.statement, formulaProtected: false)
         })
@@ -313,7 +328,7 @@ struct ProcessListView: View {
 
     private var footer: some View {
         HStack(spacing: BerryTheme.Space.sm) {
-            if let listing = model.listing {
+            if model.plan == nil, let listing = model.listing {
                 let isBlocking = model.options.scope == .blocking
                 Text(isBlocking ? ProcessListText.blocked(model.blocking) : ProcessListText.summary(of: model.arrangement))
                     .lineLimit(1).truncationMode(.tail)

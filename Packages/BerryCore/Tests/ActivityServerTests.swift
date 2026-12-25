@@ -310,6 +310,52 @@ private struct ActivityScene {
         }
     }
 
+    // MARK: Plans
+
+    /// The plan of what a client runs, read while the user's own connection
+    /// is busy, and that it has none any more once the client is gone.
+    /// `run` runs for longer than a test and `statement` is its text.
+    func planOfARunningStatement(
+        in config: ConnectionConfig? = nil, _ statement: String, own: String, names table: String,
+        run: @escaping @Sendable (any DriverConnection) async throws -> Void
+    ) async throws -> RunningPlan {
+        let client = try await Self.connect(config ?? self.config)
+        let session = setup.session
+        let busy = Task { try await ProcessMonitorScenario.rows(QueryService.execute(own, on: session, autoLimit: nil)) }
+        let running = Task { try await run(client) }
+        let router = PlanRouter()
+        var result: Result<RunningPlan, any Error>
+        do {
+            let mainID = try id(of: session.connection)
+            _ = try await listing(mainID) { $0.runsStatement && $0.query.contains(own) }
+            let (shown, target) = try await listing(id(of: client)) { $0.runsStatement && $0.query.contains(statement) }
+            let source = try #require(session.dialect.activity?.plan)
+            #expect(ServerActivityMonitor.mayHavePlan(target, from: source, driver: session.config.driver))
+            let plan = try await setup.monitor.plan(of: target, listedIn: shown, on: session, through: router)
+            let after = try await setup.monitor.listing(for: session).sessions
+            #expect(after.first { $0.id == mainID }?.query.contains(own) == true, "the plan waited for the user's statement")
+            guard case .plan? = PlanReader.read(plan.raw, statement: target.query, objects: [], driver: session.config.driver) else {
+                throw ConformanceFailure("\(plan.raw)")
+            }
+            #expect(plan.raw.rows.first?.first?.displayString?.contains(table) == true, "\(plan.raw.rows)")
+
+            let ended = try await setup.monitor.send(
+                .endSession, to: target, listedIn: shown, on: session, presenter: RecordingPrompter(.typeExpectedName)
+            )
+            #expect(ended == .sent)
+            _ = await running.result
+            await #expect(throws: RunningPlanError.finished) {
+                _ = try await setup.monitor.plan(of: target, listedIn: shown, on: session, through: router)
+            }
+            result = .success(plan)
+        } catch { result = .failure(error) }
+        session.connection.cancelCurrentQuery()
+        _ = await busy.result
+        await client.close()
+        await router.closeAll()
+        return try result.get()
+    }
+
     // MARK: Blocking
 
     /// A session of the limited login itself waits for one it may not see.
@@ -529,6 +575,58 @@ struct ActivityPostgresTests {
     }
 }
 
+extension ActivityPostgresTests {
+    /// The table is only in the other database, so that a plan made
+    /// anywhere else fails. The server lists a placeholder and not its
+    /// value.
+    @Test(arguments: TestServer.postgresFamily)
+    func aStatementOfAnotherDatabaseIsEstimatedThere(server: TestServer) async throws {
+        try await ActivityScene.run(server, .postgres) { scene in
+            let other = scene.config.withDatabase("\(scene.name)_b")
+            let admin = try await ActivityScene.connect(scene.config)
+            var failure: (any Error)?
+            do {
+                try await ActivityScene.execute("CREATE DATABASE \(scene.name)_b", on: admin)
+                let maker = try await ActivityScene.connect(other)
+                try await ActivityScene.execute("CREATE TABLE only_here AS SELECT 1 AS id", on: maker)
+                await maker.close()
+                let statement = "SELECT pg_sleep(60) FROM only_here WHERE id = $1"
+                let plan = try await scene.planOfARunningStatement(
+                    in: other, statement, own: "SELECT pg_sleep(61)", names: "only_here"
+                ) { client in
+                    let client = try #require(client as? any ReadOnlyExecuting)
+                    try await client.prepareReadOnly()
+                    for try await _ in client.executeReadOnly(statement, parameters: [.int(1)], timeout: .seconds(90)) {}
+                }
+                #expect(plan.kind == .estimate(withoutValues: true))
+            } catch { failure = error }
+            try? await ActivityScene.execute("DROP DATABASE IF EXISTS \(scene.name)_b WITH (FORCE)", on: admin)
+            await admin.close()
+            if let failure { throw failure }
+        }
+    }
+
+    /// The part that is listed would be a statement of its own.
+    @Test(arguments: TestServer.postgresFamily)
+    func aStatementThatWasCutOffHasNoPlan(server: TestServer) async throws {
+        try await ActivityScene.run(server, .postgres) { scene in
+            try await scene.withClients(1) { clients in
+                let statement = "SELECT pg_sleep(60), '\(String(repeating: "é", count: 40))' AS a -- \(String(repeating: "é", count: 2_000))\n, 1"
+                let running = Task { try await ActivityScene.execute(statement, on: clients[0]) }
+                let (shown, target) = try await scene.listing(scene.id(of: clients[0])) { $0.runsStatement && $0.query.contains("pg_sleep(60)") }
+                #expect(target.query.utf8.count < statement.utf8.count)
+                let router = PlanRouter()
+                await #expect(throws: RunningPlanError.cutOff) {
+                    _ = try await scene.setup.monitor.plan(of: target, listedIn: shown, on: scene.setup.session, through: router)
+                }
+                await router.closeAll()
+                clients[0].cancelCurrentQuery()
+                _ = await running.result
+            }
+        }
+    }
+}
+
 @Suite("Activity on MySQL and MariaDB", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
 struct ActivityMySQLTests {
     @Test(arguments: TestServer.mysqlFamily)
@@ -544,6 +642,17 @@ struct ActivityMySQLTests {
     @Test(arguments: TestServer.mysqlFamily)
     func agesDoNotFollowTheTimeZoneOfTheSession(server: TestServer) async throws {
         try await ActivityScene.run(server, .mysql) { try await $0.agesDoNotFollowTheTimeZoneOfTheSession() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func thePlanARunningStatementUsesIsRead(server: TestServer) async throws {
+        try await ActivityScene.run(server, .mysql) { scene in
+            let statement = "SELECT id, SLEEP(60) FROM t WHERE v = 0"
+            let plan = try await scene.planOfARunningStatement(statement, own: "SELECT SLEEP(61)", names: "\"t\"") {
+                try await ActivityScene.execute(statement, on: $0)
+            }
+            #expect(plan.kind == .inUse)
+        }
     }
 
     /// Only the sessions of the same user are listed without PROCESS.
@@ -625,6 +734,24 @@ struct ActivitySQLServerTests {
         let login = "berry_low_\(UUID().uuidString.prefix(8).lowercased())"
         try await ActivityScene.run(server, .sqlserver, as: login) {
             try await $0.namesWhatTheLoginLacks(view: "VIEW SERVER STATE", end: nil, grant: "GRANT VIEW SERVER STATE TO [\(login)];")
+        }
+    }
+
+    /// The statement waits for a row, which keeps it running. It is the
+    /// second of its batch.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func thePlanARunningStatementUsesIsRead(server: TestServer) async throws {
+        try await ActivityScene.run(server, .sqlserver) { scene in
+            try await scene.withClients(1) { clients in
+                try await ActivityScene.execute(scene.begin(), on: clients[0])
+                try await ActivityScene.execute("UPDATE t SET v = 1 WHERE id = 1", on: clients[0])
+                let statement = "DECLARE @a int = 0; SELECT * FROM t WHERE v >= @a"
+                let plan = try await scene.planOfARunningStatement(statement, own: "WAITFOR DELAY '00:01:01'", names: "[t]") {
+                    try await ActivityScene.execute(statement, on: $0)
+                }
+                #expect(plan.kind == .inUse)
+                #expect(plan.raw.rows.first?.first?.displayString?.contains("DECLARE") == false)
+            }
         }
     }
 

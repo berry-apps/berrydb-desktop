@@ -236,6 +236,27 @@ public struct PlanRouter: Sendable {
         }
     }
 
+    /// The plan of a statement that another client's session runs in
+    /// `database`, made on the read-only connection to that database or not
+    /// at all. What the user's own session holds does not matter here: the
+    /// statement is not one of its own.
+    ///
+    /// Throws as `captureInBackground` does, and nobody is asked to approve
+    /// anything here either.
+    func capture(_ steps: PlanSteps, inDatabase database: String, on session: Session) async throws -> RawPlan {
+        guard !steps.switchesSession, !Self.mayRunStatement(steps.plan, driver: session.config.driver) else {
+            throw SidePlanRefused.statement
+        }
+        do {
+            return try await captureReadOnly(
+                steps, on: session, in: Surroundings(database: database), timeout: Self.asideTimeout,
+                authorization: nil, isBackground: true
+            )
+        } catch {
+            throw Self.asRefusal(error)
+        }
+    }
+
     /// The request that has the server run `text` and measure it. Nil where
     /// the statement must not run a second time.
     private static func measuredSteps(for text: String, on session: Session) -> PlanSteps? {

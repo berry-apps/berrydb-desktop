@@ -48,6 +48,14 @@ struct SessionDetailView: View {
     private var header: some View {
         WrappingBar(spacing: BerryTheme.Space.sm) {
             title.fixedSize()
+            if model.showsPlans, !isEnded, !entry.isConcealed, session.state != .background {
+                let isPossible = model.canShowPlan(of: session)
+                Button(L("Show Plan")) { model.showPlan(of: session) }
+                    .disabled(!isPossible)
+                    .help(isPossible || !session.runsStatement
+                        ? L("See how the server carries out the statement this session runs")
+                        : L("Only statements such as SELECT, INSERT, UPDATE and DELETE have a plan."))
+            }
             if let privilege = session.missingPrivilege, ProcessListText.canAct(on: session), !isEnded {
                 Text(ProcessListText.missing(privilege)).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

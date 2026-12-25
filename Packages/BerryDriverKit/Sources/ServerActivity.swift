@@ -357,6 +357,34 @@ public enum SessionAction: Sendable, Hashable {
     case endSession
 }
 
+/// How an engine tells the plan of a statement that another session runs.
+/// `PlanReader.read` reads the answer.
+public enum RunningPlanSource: Sendable {
+    /// The server gives the plan the statement is carried out with.
+    public struct InUse: Sendable {
+        public let sql: @Sendable (_ id: String) -> String?
+        public let format: PlanFormat
+        /// The privilege it takes, and the errors that say so.
+        public let privilege: String
+        public let refusals: Set<Int32>
+
+        public init(format: PlanFormat, privilege: String, refusals: Set<Int32>, sql: @escaping @Sendable (_ id: String) -> String?) {
+            self.sql = sql
+            self.format = format
+            self.privilege = privilege
+            self.refusals = refusals
+        }
+    }
+
+    case inUse(InUse)
+    /// The engine keeps that plan to the session, and plans the same text
+    /// anew for others. The statement has one row for the session:
+    /// `is_whole` is 1 when the listed text was not cut off, and
+    /// `plans_placeholders` is 1 when the server plans a statement without
+    /// the values of its placeholders.
+    case estimate(check: @Sendable (_ id: String) -> String?)
+}
+
 /// What an engine is asked besides its list of sessions
 /// (`SQLDialect.processListSQL()`). Its statements only read and name their
 /// columns alike on every engine.
@@ -392,13 +420,16 @@ public struct ActivitySQL: Sendable {
     public let grant: @Sendable (_ privilege: String, _ login: String) -> String?
     /// The least time between two reads of a list that refreshes by itself.
     public let refreshFloor: Duration
+    public let plan: RunningPlanSource?
 
     public init(
         access: String, limited: LimitedList? = nil, progress: [String] = [],
         lockWaits: [LockWaitSource] = [], cancel: (@Sendable (_ id: String) -> String?)? = nil,
-        refreshFloor: Duration = .zero, grant: @escaping @Sendable (_ privilege: String, _ login: String) -> String?
+        refreshFloor: Duration = .zero, plan: RunningPlanSource? = nil,
+        grant: @escaping @Sendable (_ privilege: String, _ login: String) -> String?
     ) {
         self.refreshFloor = refreshFloor
+        self.plan = plan
         self.access = access
         self.limited = limited
         self.progress = progress
@@ -521,7 +552,7 @@ public struct DialectActivityProvider: ActivityProvider {
 }
 
 /// One row of an activity statement, read by column name.
-struct ActivityRecord {
+package struct ActivityRecord {
     fileprivate let positions: [String: Int]
     fileprivate let values: [BerryValue]
 
@@ -529,9 +560,9 @@ struct ActivityRecord {
         positions[column].flatMap { $0 < values.count ? values[$0] : nil }
     }
 
-    func text(_ column: String) -> String? { value(column)?.displayString }
+    package func text(_ column: String) -> String? { value(column)?.displayString }
 
-    func number(_ column: String) -> Double? {
+    package func number(_ column: String) -> Double? {
         switch value(column) {
         case .bool(let value)?: value ? 1 : 0
         case .int(let value)?: Double(value)
@@ -543,7 +574,7 @@ struct ActivityRecord {
 }
 
 extension ActivityRows {
-    var records: [ActivityRecord] {
+    package var records: [ActivityRecord] {
         let positions = Dictionary(columns.enumerated().map { ($1.lowercased(), $0) }) { first, _ in first }
         return rows.map { ActivityRecord(positions: positions, values: $0) }
     }

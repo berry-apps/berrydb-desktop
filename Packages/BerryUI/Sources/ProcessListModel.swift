@@ -35,6 +35,7 @@ final class ProcessListModel {
     typealias Load = @MainActor (_ earlier: ServerActivityListing?) async throws -> ServerActivityListing
     typealias Send = @MainActor (SessionAction, SessionSnapshot, ServerActivityListing) async throws -> SessionActionOutcome
     typealias Pause = @Sendable (Duration) async throws -> Void
+    typealias OpenPlan = @MainActor (SessionSnapshot, ServerActivityListing) -> SessionPlan?
 
     /// A list with what is made of it, away from the main thread.
     struct Reading: Sendable {
@@ -92,6 +93,9 @@ final class ProcessListModel {
     /// no more.
     private(set) var ended: SessionEntry?
 
+    /// On show in place of the list.
+    private(set) var plan: SessionPlan?
+
     private(set) var history = SessionHistory()
     private(set) var interval: RefreshInterval
     private(set) var isPaused = false
@@ -128,13 +132,18 @@ final class ProcessListModel {
     @ObservationIgnored private let send: Send
     @ObservationIgnored private let pause: Pause
     @ObservationIgnored let activity: ActivitySQL?
+    @ObservationIgnored private let driver: DriverID?
+    @ObservationIgnored private let openPlan: OpenPlan?
 
     init(
-        activity: ActivitySQL?, interval: RefreshInterval = .off, load: @escaping Load, send: @escaping Send,
+        activity: ActivitySQL?, driver: DriverID? = nil, interval: RefreshInterval = .off, load: @escaping Load, send: @escaping Send,
+        openPlan: OpenPlan? = nil,
         pause: @escaping Pause = { try await Task.sleep(for: $0) },
         clock: @escaping () -> ContinuousClock.Instant = { .now }, onIntervalChange: @escaping (RefreshInterval) -> Void = { _ in }
     ) {
         self.activity = activity
+        self.driver = driver
+        self.openPlan = openPlan
         let floor = activity?.refreshFloor ?? .zero
         self.interval = interval == .off || interval.duration >= floor
             ? interval : RefreshInterval.allCases.first { $0 != .off && $0.duration >= floor } ?? .thirtySeconds
@@ -405,6 +414,10 @@ final class ProcessListModel {
     /// then empties a search, as it does in a search field, and the tab stays
     /// then.
     func closes(onEscape: Bool) -> Bool {
+        if onEscape, plan != nil {
+            closePlan()
+            return false
+        }
         if onEscape, past != nil {
             showNow()
             return false
@@ -412,6 +425,28 @@ final class ProcessListModel {
         guard onEscape, options.scope != .blocking, !options.search.isEmpty else { return true }
         options.search = ""
         return false
+    }
+
+    // MARK: Plans
+
+    var showsPlans: Bool { openPlan != nil && activity?.plan != nil }
+
+    /// Whether the plan of what `session` runs can be asked for.
+    func canShowPlan(of session: SessionSnapshot) -> Bool {
+        guard openPlan != nil, let source = activity?.plan, let driver else { return false }
+        guard past == nil, state == .loaded, ended?.session.key != session.key else { return false }
+        return ServerActivityMonitor.mayHavePlan(session, from: source, driver: driver)
+    }
+
+    func showPlan(of session: SessionSnapshot) {
+        guard canShowPlan(of: session), let openPlan, let listing = now?.listing else { return }
+        plan?.stop()
+        plan = openPlan(session, listing)
+    }
+
+    func closePlan() {
+        plan?.stop()
+        plan = nil
     }
 
     // MARK: Actions

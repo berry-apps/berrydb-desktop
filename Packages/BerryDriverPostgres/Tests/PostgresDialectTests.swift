@@ -33,6 +33,8 @@ struct PostgresDialectTests {
             plan: "EXPLAIN (ANALYZE, VERBOSE, BUFFERS, SETTINGS, FORMAT JSON) SELECT 1", format: .postgresJSON,
             kind: .actual
         ))
+        let withPlaceholders = PlanRequest(statement: "SELECT $1", kind: .estimated, detail: .structured, lacksValues: true)
+        #expect(try PostgresDriver.dialect.planSteps(for: withPlaceholders).plan == "EXPLAIN (GENERIC_PLAN, VERBOSE, FORMAT JSON) SELECT $1")
     }
 
     @Test func spellsTransactionStatements() {

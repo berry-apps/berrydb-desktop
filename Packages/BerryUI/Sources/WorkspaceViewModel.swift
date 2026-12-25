@@ -3213,8 +3213,12 @@ public final class WorkspaceViewModel {
     var processes: ProcessListModel?
 
     private func makeProcessList() -> ProcessListModel {
-        ProcessListModel(
-            activity: session?.dialect.activity, interval: .saved,
+        var openPlan: ProcessListModel.OpenPlan?
+        if let session {
+            openPlan = { [weak self] target, listing in self?.plan(of: target, listedIn: listing, on: session) }
+        }
+        return ProcessListModel(
+            activity: session?.dialect.activity, driver: session?.config.driver, interval: .saved,
             load: { [weak self] earlier in
                 guard let self else { throw DriverError.notConnected }
                 return try await self.serverActivity(following: earlier)
@@ -3223,13 +3227,28 @@ public final class WorkspaceViewModel {
                 guard let self else { throw DriverError.notConnected }
                 return try await self.send(action, to: target, listedIn: listing)
             },
-            onIntervalChange: { RefreshInterval.saved = $0 }
+            openPlan: openPlan, onIntervalChange: { RefreshInterval.saved = $0 }
         )
+    }
+
+    /// The plan of what `target` runs. The statement is somebody else's, so
+    /// it goes neither into the history nor into the action log, which the
+    /// assistant can read.
+    private func plan(of target: SessionSnapshot, listedIn listing: ServerActivityListing, on session: Session) -> SessionPlan {
+        let isListed = target.database == listedDatabase ?? session.config.database
+        return SessionPlan(
+            of: target, result: PlanResult(statement: ProcessListText.statement(of: target), session: session),
+            objects: isListed ? objects : [], driver: session.config.driver
+        ) { [monitorConnections, planRouter] in
+            try await ServerActivityMonitor(connections: monitorConnections)
+                .plan(of: target, listedIn: listing, on: session, through: planRouter)
+        }
     }
 
     /// Stops the looks the Processes tab takes at the server, and forgets
     /// what it showed.
     private func closeProcessList() {
+        processes?.closePlan()
         processes?.close()
         processes = nil
     }
