@@ -341,6 +341,50 @@ struct MySQLCancelRetryTests {
         }
     }
 
+    /// Error 1045, a refused login, fails the same way each time, and each
+    /// try counts against an account with FAILED_LOGIN_ATTEMPTS
+    /// (https://dev.mysql.com/doc/refman/8.4/en/password-management.html#failed-login-tracking).
+    /// The cancel ends there, and the next Stop makes one login of its own.
+    @Test func aRefusedLoginIsNotMadeAgain() async throws {
+        try await withConnection { stub, connection in
+            let statement = run(connection.execute(Self.long))
+            try await stub.wait { $0.executed == [Self.long] }
+            try await stub.refuseLogins(1, code: 1045)
+            connection.cancelCurrentQuery()
+            try await stub.wait { $0.logins == 2 }
+
+            // Until the refusal has reached the driver, a Stop belongs to
+            // the first cancel.
+            while try await stub.observed().killed == 0, connection.cancelsSent < 2 {
+                connection.cancelCurrentQuery()
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+
+            try await expectCancelled(statement)
+            #expect(connection.cancelsSent == 2)
+            #expect(try await stub.observed().logins == 3)
+        }
+    }
+
+    /// A close waits for a cancel to end its statement, but not for one that
+    /// has no connection to send the KILL on.
+    @Test func aCloseDoesNotWaitForACancelWhoseConnectionWasRefused() async throws {
+        let box = MySQLCancelBox(config: ConnectionConfig(driver: .mysql, name: "box", host: "127.0.0.1", port: 1))
+        let turn = StatementTurn()
+        box.connectionID = 7
+        box.started(by: turn)
+        #expect(box.startCancel() != nil)
+
+        box.cancelConnection(refused: true)
+        try await within(.seconds(30)) { await box.cancelSettled(within: .seconds(600)) }
+
+        box.cancelConnection(refused: false)
+        let started = ContinuousClock.now
+        await box.cancelSettled(within: .milliseconds(300))
+        #expect(ContinuousClock.now - started >= .milliseconds(300))
+        withExtendedLifetime(turn) {}
+    }
+
     /// A cancel whose connection is refused until its limit ends there, and
     /// Stop works again after that.
     @Test func aSecondConnectionRefusedUntilTheLimitLeavesTheNextStopFree() async throws {
