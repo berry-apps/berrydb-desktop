@@ -90,8 +90,8 @@ public struct SQLServerIntrospector: ValueTypeReading {
     }
 
     /// The base type of an alias type, and the digits a type keeps, which
-    /// `tableDetail` does not name. A type of the common language runtime has
-    /// no base type.
+    /// `tableDetail` does not name. A column whose base type has no name is
+    /// left out.
     public func valueTypes(in table: TableRef) async throws -> [String: ColumnValueType] {
         let rows = try await queryAll(
             """

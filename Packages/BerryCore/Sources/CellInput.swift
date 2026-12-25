@@ -155,7 +155,8 @@ public enum CellInput: Equatable, Sendable {
         // The calendar has no years before the first one.
         let time = rest.hasSuffix(" BC") ? rest.dropLast(3) : rest
         if time.first == "T" || time.first == " " { return new + time }
-        return time.first == ":" && old.count <= 2 ? new + " " + old + time : nil
+        guard time.first == ":", old.count <= 2 else { return nil }
+        return "\(new) \(old)\(time)"
     }
 }
 
@@ -199,7 +200,7 @@ public struct NumberLimit: Equatable, Sendable {
         // the point can stand between thousands, and SQL Server reads `1,5`
         // as 15.
         case "money" where driver == .postgres:
-            kind = numbers.first.map { .decimal(scale: $0) } ?? .open
+            if let scale = numbers.first { kind = .decimal(scale: scale) } else { kind = .open }
             range = nil
         case "money" where driver == .sqlserver, "smallmoney" where driver == .sqlserver:
             let largest = Decimal(name == "money" ? Int64.max : Int64(Int32.max)) / 10_000

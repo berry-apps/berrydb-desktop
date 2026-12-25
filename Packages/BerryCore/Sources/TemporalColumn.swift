@@ -160,8 +160,8 @@ public struct TemporalColumn: Equatable, Sendable {
         switch precision {
         case .digits(let digits): if fraction.count > digits { throw .tooPrecise(digits) }
         case .ticks:
-            let isTick = fraction.count < 3 || (fraction.count == 3 && ["3", "7"].contains(fraction.last))
-            if !isTick { throw .betweenTicks }
+            if fraction.count > 3 { throw .betweenTicks }
+            if fraction.count == 3, !fraction.hasSuffix("3"), !fraction.hasSuffix("7") { throw .betweenTicks }
         case .minutes: if second > 0 || !fraction.isEmpty { throw .tooPreciseForMinutes }
         }
         let whole = String(format: "%@%02d:%02d:%02d", groups[4] ?? "", hour, minute, second)
