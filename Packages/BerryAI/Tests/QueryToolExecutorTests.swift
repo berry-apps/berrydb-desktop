@@ -1731,6 +1731,8 @@ struct QueryToolExecutorTests {
         /// false hides the tab entirely (readActiveTab returns nil) — the
         /// "no open tab" shape run_sql's ad-hoc path handles.
         var hasActiveTab = true
+        /// What the model gets instead of `text`.
+        var textForModel: String?
 
         init(tabID: String, tabTitle: String, text: String = "") {
             self.tabID = tabID
@@ -1741,7 +1743,7 @@ struct QueryToolExecutorTests {
         func snapshot() -> ActiveTabSnapshot? {
             guard hasActiveTab else { return nil }
             return ActiveTabSnapshot(
-                tabID: tabID, tabTitle: tabTitle, text: text,
+                tabID: tabID, tabTitle: tabTitle, text: textForModel ?? text,
                 cursorLocation: 0, selectedRange: NSRange(location: 0, length: 0)
             )
         }
@@ -1788,6 +1790,19 @@ struct QueryToolExecutorTests {
         #expect(host.artifactID == artifactID) // linked back to the tab
         let version = try #require(try store.latestArtifactVersion(artifactID: artifactID))
         #expect(version.payload == "SELECT 1")
+    }
+
+    /// The model can get less than the tab has. The user opens the version.
+    @Test(arguments: ["create_debug_tab", "propose_sql"])
+    func anArtifactKeepsWhatWasWrittenNotWhatTheModelReads(tool: String) async throws {
+        let store = try BerryStore(path: ":memory:"), host = FakeTabHost(tabID: "editor:tab-1", tabTitle: "One")
+        host.textForModel = "SELECT 'VALUE_1'"
+        let executor = makeArtifactExecutor(
+            session: try await makeSession(), gate: ScriptedGate(false), store: store, profileID: UUID(), host: host
+        )
+        _ = await executor.execute(AIToolCall(id: "c", name: tool, args: ["sql": "SELECT 1"]))
+        let artifactID = try #require(host.artifactID)
+        #expect(try store.artifactVersions(artifactID: artifactID).map(\.payload) == ["SELECT 1"])
     }
 
     @Test func runningSQLOnALinkedTabAppendsAVersionInsteadOfANewArtifact() async throws {
