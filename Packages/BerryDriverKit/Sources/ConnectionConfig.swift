@@ -175,9 +175,12 @@ public struct ConnectionConfig: Sendable {
     /// parameter and shows it in `pg_stat_activity`
     /// (https://www.postgresql.org/docs/current/runtime-config-logging.html#GUC-APPLICATION-NAME),
     /// SQL Server as the program name, and MongoDB as the client's
-    /// application name when `mongoAppName` is nil.
+    /// application name when `mongoAppName` is nil. The MySQL driver puts it
+    /// in a comment before each statement, except `mainApplicationName`.
     /// Nil leaves the driver's default. Other drivers ignore it.
     public let applicationName: String?
+    /// The name of the connection the user's own statements run on.
+    public static let mainApplicationName = "BerryDB"
     /// True when `host`/`port` are the local end of an SSH tunnel (set by
     /// `replacingEndpoint`). A driver that learns other addresses from the
     /// server, such as a Mongo secondary naming its primary, must not dial
