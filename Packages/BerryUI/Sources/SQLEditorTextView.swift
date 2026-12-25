@@ -23,6 +23,9 @@ struct SQLEditorTextView: NSViewRepresentable {
     var driver: DriverID?
     /// Reports after each Format why the text was left alone, or nil.
     var onFormat: ((SQLFormatter.Refusal?) -> Void)?
+    /// Opens a diagram of the tables in the statement at the caret. Nil
+    /// without a connection that has diagrams.
+    var onShowTables: (() -> Void)?
  /// One-shot ⌘/ trigger — toggles line comments on the selection.
     var commentToggleRequestID: Int = 0
     /// Opens the Go to Line box when this value changes.
@@ -213,6 +216,17 @@ struct SQLEditorTextView: NSViewRepresentable {
         }
 
         func undoManager(for view: NSTextView) -> UndoManager? { undoManager }
+
+        func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
+            guard let show = parent.onShowTables else { return menu }
+            menu.insertItem(ActionMenuItem(L("Show Tables as Diagram"), key: "", isEnabled: true) { [weak view] in
+                // The click that opened the menu is where the statement is.
+                if let view, view.selectedRange().length == 0 { view.setSelectedRange(NSRange(location: charIndex, length: 0)) }
+                show()
+            }, at: 0)
+            menu.insertItem(.separator(), at: 1)
+            return menu
+        }
 
         /// Shows the document of `view`, whose earlier requests are done.
         func takeOver(_ view: SQLEditorTextView) {

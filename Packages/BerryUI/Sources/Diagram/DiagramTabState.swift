@@ -9,11 +9,14 @@ enum DiagramAddition: Equatable {
     case tables([TableRef], nextTo: DiagramNodeID)
     case children(of: DiagramNodeID)
     case takenOff
+    /// The tables of a path that are not on the diagram, which had `choice`
+    /// before a path was shown.
+    case path([TableRef], keys: [String], choice: DiagramChoice)
 
     var table: DiagramNodeID? {
         switch self {
         case .tables(_, let table), .children(let table): table
-        case .takenOff: nil
+        case .takenOff, .path: nil
         }
     }
 }
@@ -50,7 +53,17 @@ public final class DiagramTabState {
 
     /// What a person scrolled or zoomed to. Nil before that.
     @ObservationIgnored var viewport: DiagramViewport?
-    @ObservationIgnored var selection: DiagramTarget?
+    var selection: DiagramTarget? {
+        didSet { if selection != oldValue { finder.follow(selection) } }
+    }
+    let finder = DiagramFinder()
+    /// The chain of keys that is shown between two tables.
+    var path: DiagramShownPath?
+    /// Names in the statement that the diagram was opened from that are none
+    /// of the listed tables.
+    private(set) var unknownNames: [String] = []
+    /// Set to select it on a canvas that is on the screen already.
+    var wanted: DiagramTarget?
     /// The tables whose cards a person opened to all of their columns.
     @ObservationIgnored private var expanded: Set<DiagramNodeID> = []
     /// Set to give the keyboard to a canvas that is on the screen already.
@@ -60,7 +73,7 @@ public final class DiagramTabState {
     /// being read. Most diagrams are there sooner, and a card that comes and
     /// goes before them would only flicker.
     private let patience: Duration
-    private let pasteboard: NSPasteboard
+    let pasteboard: NSPasteboard
     private let picture: @Sendable (DiagramDrawing) -> Picture
     @ObservationIgnored private var waiting: Task<Void, Never>?
     @ObservationIgnored private var arranging: Task<Void, Never>?
@@ -69,6 +82,7 @@ public final class DiagramTabState {
     /// What the last reading was for. Nil when it was for all of the diagram.
     @ObservationIgnored private var addition: DiagramAddition?
     @ObservationIgnored private var copying: Task<Void, Never>?
+    @ObservationIgnored var searching: Task<Void, Never>?
     private var saving: Task<Void, Never>?
     @ObservationIgnored private var announcing: Task<Void, Never>?
 
@@ -123,6 +137,14 @@ public final class DiagramTabState {
         load()
     }
 
+    /// Reads the tables of a statement in place of those of another one.
+    func load(_ subject: DiagramSubject, without names: [String]) {
+        unknownNames = names
+        path = nil
+        reading?.choice = DiagramChoice()
+        load(subject)
+    }
+
     /// Reads the diagram with more tables. What a person added is read again
     /// with the rest from then on.
     func add(_ addition: DiagramAddition) {
@@ -140,6 +162,10 @@ public final class DiagramTabState {
         var choice = (unshown?.reading ?? reading)?.choice ?? DiagramChoice()
         if case .tables(let tables, _)? = addition { choice.add(tables) }
         if addition == .takenOff { choice.putBack() }
+        if case .path(let tables, _, let earlier)? = addition {
+            choice = earlier
+            choice.add(tables)
+        }
         let parent: DiagramNodeID? = if case .children(let id)? = addition { id } else { nil }
         let isOpen = isComplete && reading?.tablesToChoose.isEmpty == true
         loader.start(
@@ -190,8 +216,10 @@ public final class DiagramTabState {
             let known = Set((self.reading?.model.tables ?? []).map(\.id))
             let new = reading.model.tables.map(\.id).filter { !known.contains($0) }
             focus = (new.count == 1 ? new[0] : addition.table).map { .table($0) }
+            if case .path(_, let keys, _) = addition { focus = .keys(keys) }
             text = addition.table.flatMap(ref).map { DiagramText.added(new.count, further: reading.furtherChildCount, to: $0.name, on: driver) }
                 ?? DiagramText.putBack(new.count)
+            if case .path = addition, let path { text = DiagramText.shown(path) }
         }
         show(reading, after: earlier, anchor: addition?.table, focus: focus) { [self] drawing in
             endProgress()
@@ -219,24 +247,27 @@ public final class DiagramTabState {
     }
 
     /// Opens the card of a table to all of its columns, or folds it.
-    func toggleColumns(of table: DiagramNodeID) {
+    /// - Parameter column: one to go to on the open card.
+    func toggleColumns(of table: DiagramNodeID, showing column: String? = nil) {
         expanded.formSymmetricDifference([table])
+        let focus = column.map { _ in DiagramTarget.table(table) }
         if let unshown {
-            show(unshown.reading, after: isComplete ? drawing : nil, anchor: table, finish: unshown.finish)
+            show(unshown.reading, after: isComplete ? drawing : nil, anchor: table, focus: focus, column: column, finish: unshown.finish)
         } else if let reading {
-            show(reading, after: drawing, anchor: table)
+            show(reading, after: drawing, anchor: table, focus: focus, column: column)
         }
     }
 
     private func show(
         _ reading: DiagramReading, after earlier: DiagramDrawing?, anchor: DiagramNodeID? = nil, focus: DiagramTarget? = nil,
-        finish: @escaping (DiagramDrawing) -> Void = { _ in }
+        column: String? = nil, finish: @escaping (DiagramDrawing) -> Void = { _ in }
     ) {
         arranging?.cancel()
         unshown = (reading, finish)
         arranging = Task {
-            guard let drawing = await Self.drawing(of: reading, expanded: expanded, after: earlier, anchor: anchor, focus: focus),
+            guard var drawing = await Self.drawing(of: reading, expanded: expanded, after: earlier, anchor: anchor, focus: focus),
                   !Task.isCancelled else { return }
+            drawing.focusedColumn = column
             unshown = nil
             finish(drawing)
             self.reading = reading
@@ -263,6 +294,8 @@ public final class DiagramTabState {
         waiting?.cancel()
         arranging?.cancel()
         copying?.cancel()
+        searching?.cancel()
+        finder.cancel()
         saving?.cancel()
         announcing?.cancel()
         unshown = nil
@@ -271,7 +304,7 @@ public final class DiagramTabState {
 
     // MARK: Messages
 
-    private func announce(_ text: String, for duration: Duration) {
+    func announce(_ text: String, for duration: Duration) {
         message = text
         NSAccessibility.announce(text)
         announcing?.cancel()

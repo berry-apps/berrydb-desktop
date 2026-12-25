@@ -111,6 +111,9 @@ public struct WorkspaceMenuActions {
     /// Opens the diagram of the table at hand, or of the only schema. Nil
     /// when there is neither.
     public var openDiagram: (() -> Void)?
+    /// Opens a diagram of the tables in the statement at the caret. Nil when
+    /// no editor with a connection that has diagrams is in front.
+    public var showTablesAsDiagram: (() -> Void)?
     /// Nil when no diagram is in front.
     public var printDiagram: (() -> Void)?
  /// Global command palette (⌘K): fuzzy-search and run a workspace
@@ -165,6 +168,7 @@ public struct WorkspaceMenuActions {
         restoreDump: @escaping () -> Void = {},
         goToTable: @escaping () -> Void,
         openDiagram: (() -> Void)? = nil,
+        showTablesAsDiagram: (() -> Void)? = nil,
         printDiagram: (() -> Void)? = nil,
         commandPalette: @escaping () -> Void,
         importLegacyData: (() -> Void)? = nil
@@ -213,6 +217,7 @@ public struct WorkspaceMenuActions {
         self.restoreDump = restoreDump
         self.goToTable = goToTable
         self.openDiagram = openDiagram
+        self.showTablesAsDiagram = showTablesAsDiagram
         self.printDiagram = printDiagram
         self.commandPalette = commandPalette
         self.importLegacyData = importLegacyData
@@ -325,6 +330,8 @@ public struct WorkspaceCommands: Commands {
             Button(L("Toggle Comment")) { actions?.toggleComment() }
                 .keyboardShortcut(combo(.toggleComment))
                 .disabled(actions?.focusedTabIsEditor != true)
+            Button(L("Show Tables as Diagram")) { actions?.showTablesAsDiagram?() }
+                .disabled(actions?.showTablesAsDiagram == nil)
             Button(L("Go to Line…")) { actions?.goToLine() }
                 .keyboardShortcut(combo(.goToLine))
                 .disabled(actions?.focusedTabIsEditor != true)

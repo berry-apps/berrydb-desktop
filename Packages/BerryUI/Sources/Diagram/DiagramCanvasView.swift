@@ -32,6 +32,12 @@ struct DiagramCanvas: NSViewRepresentable {
         view.canvas.onRemove = state.canChange ? { state.remove($0) } : nil
         view.canvas.onToggleColumns = { state.toggleColumns(of: $0) }
         view.canvas.onSelect = { state.selection = $0 }
+        view.canvas.onFind = { state.finder.open() }
+        view.canvas.onStep = { [controls] isBack in
+            if let item = state.finder.step(isBack: isBack) { controls.show(item, of: state) }
+        }
+        view.canvas.onShowPath = state.canChange ? { state.finder.choosePathEnd(from: $0) } : nil
+        view.canvas.mark(state.finder.marks)
         view.canvas.onNote = { [controls] in controls.note = $0 }
         view.canvas.onCopy = state.canCopy ? { state.copy(as: $0) } : nil
         view.canvas.onExport = state.canExport ? { state.export() } : nil
@@ -42,8 +48,13 @@ struct DiagramCanvas: NSViewRepresentable {
             state.viewport = viewport
             // Not for each step of a scroll: the buttons are drawn again.
             if controls.zoom != zoom { controls.zoom = zoom }
+            controls.updateVisible()
         }
         if let drawing = state.drawing { view.show(drawing, restoring: state.viewport, selecting: state.selection) }
+        if let wanted = state.wanted {
+            view.canvas.go(to: wanted)
+            DispatchQueue.main.async { state.wanted = nil }
+        }
         if state.wantsFocus {
             view.canvas.takeFocus()
             DispatchQueue.main.async { state.wantsFocus = false }
@@ -58,6 +69,31 @@ final class DiagramCanvasControls {
     fileprivate(set) var zoom: CGFloat = 1
     fileprivate(set) var note: PlacedDiagramNote?
     @ObservationIgnored fileprivate(set) weak var view: DiagramScrollView?
+    /// The part of the scene that is shown.
+    private(set) var visible = CGRect.zero
+
+    fileprivate func updateVisible() {
+        guard let view, view.contentView.bounds != visible else { return }
+        visible = view.contentView.bounds
+    }
+
+    /// Selects on the canvas what a line of the list stands for, and brings
+    /// it into view. A card that leaves the column out is opened first.
+    func show(_ item: DiagramOutlineItem, of state: DiagramTabState) {
+        guard let canvas = view?.canvas else { return }
+        switch item {
+        case .table(let id): canvas.go(to: .table(id))
+        case .key(let id, _): canvas.go(to: .keys([id]))
+        case .column(let name, let id):
+            if canvas.drawing?.scene.lines(of: id).columns.contains(where: { $0.name == name }) == false,
+               canvas.drawing?.scene.isExpanded(id) == false {
+                state.toggleColumns(of: id, showing: name)
+            } else {
+                canvas.go(to: .table(id), column: name)
+            }
+        case .absent: break
+        }
+    }
 }
 
 /// Scrolls and zooms the canvas. Its magnification is the only place that
@@ -132,7 +168,7 @@ final class DiagramScrollView: NSScrollView {
         }
         clip.isCentering = kept == nil && !isReturning
         takeAim()
-        if let focus, drawing.contains(focus) { canvas.go(to: focus) }
+        if let focus, drawing.contains(focus) { canvas.go(to: focus, column: drawing.focusedColumn) }
         if !isReturning, !drawing.isReloaded { fadeIn() }
     }
 
@@ -192,6 +228,23 @@ final class DiagramScrollView: NSScrollView {
             x: max(min(visible.minX, wanted.minX), min(wanted.maxX - visible.width, wanted.minX)),
             y: max(min(visible.minY, wanted.minY), min(wanted.maxY - visible.height, wanted.minY))
         ))
+    }
+
+    /// Shows all of an area, from farther away when it is larger than the
+    /// window, but not from where a column has no name.
+    func revealAll(_ area: CGRect) {
+        let visible = contentView.bounds
+        let wanted = area.insetBy(dx: -DiagramPicture.margin, dy: -DiagramPicture.margin)
+        let share = min(visible.width / max(wanted.width, 1), visible.height / max(wanted.height, 1))
+        if share < 1 { zoom(to: max(magnification * share, DiagramScene.namesOnlyZoom), around: CGPoint(x: area.midX, y: area.midY)) }
+        reveal(area)
+    }
+
+    /// Puts a point of the scene into the middle, as far as the canvas goes.
+    func center(on point: CGPoint) {
+        let size = contentView.bounds.size
+        personMoved()
+        scroll(to: CGPoint(x: point.x - size.width / 2, y: point.y - size.height / 2))
     }
 
     /// Zooms and scrolls in one step, so that nothing is drawn in between.
@@ -375,6 +428,11 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     var onRemove: ((DiagramNodeID) -> Void)?
     var onToggleColumns: (DiagramNodeID) -> Void = { _ in }
     var onSelect: (DiagramTarget?) -> Void = { _ in }
+    var onFind: () -> Void = {}
+    /// Goes to the next match of the search, or the one before.
+    var onStep: (_ isBack: Bool) -> Void = { _ in }
+    /// Nil while no path can be looked for.
+    var onShowPath: ((DiagramNodeID) -> Void)?
     var onNote: (PlacedDiagramNote?) -> Void = { _ in }
 
     /// What the pointer is over and what is selected.
@@ -626,6 +684,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
                 menu.items.last?.submenu = moreTables
             }
             addPutBack()
+            add(L("Show Path To…"), isEnabled: onShowPath != nil) { [onShowPath] in onShowPath?(id) }
             menu.addItem(.separator())
             add(L("Copy Name")) { GridCopy.write(table?.ref.name ?? "", formulaProtected: false) }
             add(L("Show DDL"), isEnabled: isRead) { [onTable] in onTable(.showDDL, id) }
@@ -724,13 +783,29 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
         go(to: target)
     }
 
+    /// Marks what a search found.
+    func mark(_ found: [DiagramNodeID: Set<String>]) {
+        guard aids.found != found else { return }
+        aids.found = found
+        needsDisplay = true
+    }
+
     /// Selects it, scrolls there, and says what a line means.
-    func go(to target: DiagramTarget, on trail: DiagramTrail? = nil) {
+    /// - Parameter column: of a table, the one to show, close enough to read.
+    func go(to target: DiagramTarget, column: String? = nil, on trail: DiagramTrail? = nil) {
         select(target)
         self.trail = trail
         switch target {
         case .table(let id):
             if let frame = drawing?.frame(of: id) { scrollView?.reveal(frame) }
+            guard let column, let row = drawing?.scene.lines(of: id).columns.first(where: { $0.name == column })?.area else { break }
+            if zoom < DiagramScene.everythingZoom {
+                scrollView?.zoom(to: DiagramScene.everythingZoom, around: CGPoint(x: row.midX, y: row.midY))
+            }
+            scrollView?.reveal(row)
+        case .keys(let ids) where ids.count > 1:
+            guard let area = drawing?.scene.area(of: target), !area.isNull else { break }
+            scrollView?.revealAll(area)
         case .keys(let ids):
             guard let place = ids.first.flatMap({ drawing?.scene.place(ofKey: $0) }) else { break }
             scrollView?.reveal(place.area)
@@ -738,6 +813,8 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
             scrollView?.reveal(CGRect(origin: place.start, size: .zero))
             say(target, at: place.start)
         }
+        // The list beside the canvas keeps the keyboard, and VoiceOver in it.
+        guard window?.firstResponder === self else { return }
         NSAccessibility.post(element: elements?.first { $0.target == target } ?? self, notification: .focusedUIElementChanged)
     }
 
@@ -835,7 +912,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     }
 }
 
-private final class ActionMenuItem: NSMenuItem {
+final class ActionMenuItem: NSMenuItem {
     private let perform: () -> Void
 
     init(_ title: String, key: String, isEnabled: Bool, _ perform: @escaping () -> Void) {

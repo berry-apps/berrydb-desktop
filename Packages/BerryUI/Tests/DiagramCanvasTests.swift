@@ -408,10 +408,12 @@ struct DiagramCanvasTests {
         let view = canvas.scroll.canvas
         func titles(_ target: DiagramTarget?) -> [String] { view.menu(for: target).items.filter { !$0.isSeparatorItem }.map(\.title) }
         // The diagram of the root is this one.
-        #expect(titles(.table(Self.orders)) == ["Open Data", "Add Tables It Refers To", "Add Tables That Refer to It", "Copy Name", "Show DDL"])
+        #expect(titles(.table(Self.orders)) == [
+            "Open Data", "Add Tables It Refers To", "Add Tables That Refer to It", "Show Path To…", "Copy Name", "Show DDL",
+        ])
         #expect(titles(.table(Self.id("addresses"))) == [
             "Open Data", "Open Diagram", "Show All Columns", "Add Tables It Refers To", "Add Tables That Refer to It",
-            "Remove from Diagram", "Copy Name", "Show DDL",
+            "Remove from Diagram", "Show Path To…", "Copy Name", "Show DDL",
         ])
         #expect(titles(.keys([Self.ordersKey])) == ["Go to orders", "Go to customers"])
 
@@ -423,7 +425,7 @@ struct DiagramCanvasTests {
         var toggled = 0
         view.onToggleColumns = { _ in toggled += 1 }
         let menu = view.menu(for: .table(Self.id("addresses")))
-        for index in [0, 1, 2, 9] { menu.performActionForItem(at: index) }
+        for index in [0, 1, 2, 10] { menu.performActionForItem(at: index) }
         #expect(actions == [.openData, .openDiagram, .showDDL] && toggled == 1)
 
         view.menu(for: .keys([Self.ordersKey])).performActionForItem(at: 1)

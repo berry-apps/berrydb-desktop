@@ -12,10 +12,13 @@ public enum DiagramTarget: Sendable, Hashable {
 public struct DiagramAids: Sendable, Equatable {
     public var pointed: DiagramTarget?
     public var selected: DiagramTarget?
+    /// What a search found: tables, with those of their columns that it found.
+    public var found: [DiagramNodeID: Set<String>]
 
-    public init(pointed: DiagramTarget? = nil, selected: DiagramTarget? = nil) {
+    public init(pointed: DiagramTarget? = nil, selected: DiagramTarget? = nil, found: [DiagramNodeID: Set<String>] = [:]) {
         self.pointed = pointed
         self.selected = selected
+        self.found = found
     }
 }
 

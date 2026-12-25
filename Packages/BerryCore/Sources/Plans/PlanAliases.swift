@@ -157,7 +157,7 @@ struct PlanNames: Sendable {
 }
 
 /// Finds what a statement reads and writes, with the alias of each.
-private struct SourceParser {
+struct SourceParser {
     struct Source {
         enum Kind {
             case object(schema: String?)
@@ -169,6 +169,8 @@ private struct SourceParser {
         var kind: Kind
         var name: String
         var alias: String?
+        /// All parts of the name as it is written, the last one being `name`.
+        var path: [String] = []
     }
 
     /// What is open between two parentheses.
@@ -178,6 +180,9 @@ private struct SourceParser {
         var commonTables: Set<String> = []
         /// Whether an alias after the closing parenthesis names a result.
         var isSource = false
+        /// Whether a FROM belongs to a function, as in
+        /// `extract(year FROM ordered_at)`.
+        var isExpression = false
     }
 
     private(set) var sources: [Source] = []
@@ -208,13 +213,15 @@ private struct SourceParser {
         }
     }
 
-    private mutating func add(_ kind: Source.Kind, name: String, alias: String?) {
-        sources.append(Source(kind: kind, name: name, alias: alias))
+    private mutating func add(_ kind: Source.Kind, name: String, alias: String?, path: [String] = []) {
+        sources.append(Source(kind: kind, name: name, alias: alias, path: path))
     }
 
     private mutating func open() {
         var frame = Frame()
-        let isQuery = ["SELECT", "WITH", "VALUES"].contains(word(at: position + 1) ?? "")
+        let first = word(at: position + 1) ?? ""
+        let isQuery = ["SELECT", "WITH", "VALUES"].contains(first)
+        frame.isExpression = !isQuery && !["INSERT", "UPDATE", "DELETE", "MERGE"].contains(first) && !isPunctuation("(", at: position + 1)
         if frames[frames.count - 1].expectsSource {
             frames[frames.count - 1].expectsSource = false
             frame.isSource = true
@@ -241,7 +248,7 @@ private struct SourceParser {
         switch word {
         case "FROM":
             // `a IS DISTINCT FROM b` compares.
-            if self.word(at: position - 1) != "DISTINCT" {
+            if self.word(at: position - 1) != "DISTINCT", !frames[top].isExpression {
                 frames[top].isInFrom = true
                 frames[top].expectsSource = true
             }
@@ -308,7 +315,7 @@ private struct SourceParser {
         }
         let isCommonTable = parts.count == 1 && frames.contains { $0.commonTables.contains(name.lowercased()) }
         let kind = isCommonTable ? Source.Kind.commonTable : .object(schema: parts.count > 1 ? parts[0] : nil)
-        add(kind, name: name, alias: readAlias())
+        add(kind, name: name, alias: readAlias(), path: parts)
     }
 
     private mutating func readAlias() -> String? {

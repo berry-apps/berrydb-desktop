@@ -612,6 +612,11 @@ public final class EditorDocument: Identifiable {
         }
     }
 
+    /// The selected text, or the statement at the caret.
+    func currentStatement(driver: DriverID?) throws -> String {
+        try script(for: .current(selection: selectedRange), driver: driver).sql.joined(separator: ";\n")
+    }
+
     private func script(for mode: RunMode, driver: DriverID?) throws -> Script {
         do {
             let statements = switch mode {

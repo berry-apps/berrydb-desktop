@@ -22,6 +22,8 @@ struct EditorTabView: View {
  /// Debounced session persistence — wired to the view model.
     var onPersist: (() -> Void)?
     var onRefreshSchema: (() -> Void)?
+    /// Opens a diagram of the tables in the statement at the caret.
+    var onShowTables: (() -> Void)?
     /// The database `objects` was listed in, on a connection that can change
     /// its current one.
     var listedDatabase: String?
@@ -211,6 +213,7 @@ struct EditorTabView: View {
                 // The editor formats while SwiftUI updates it, when state
                 // must not change.
                 onFormat: { refusal in DispatchQueue.main.async { document.formatRefusal = refusal } },
+                onShowTables: onShowTables,
                 commentToggleRequestID: document.commentToggleRequestID,
                 goToLineRequestID: document.goToLineRequestID,
                 errorMark: document.errorMark,
