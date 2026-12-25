@@ -56,6 +56,22 @@ struct BackupServiceTests {
         ])
     }
 
+    @Test func aConnectionInReadOnlyModeIsBackedUp() async throws {
+        let (source, path) = try await makeSession()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        try await exec("CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT)", on: source)
+        try await exec("INSERT INTO people VALUES (1, 'An')", on: source)
+        var config = source.config
+        config.isReadOnly = true
+        let mode = try await ConnectionManager().open(config)
+        await #expect(throws: DriverError.self) { try await exec("DELETE FROM people WHERE id = 1", on: mode) }
+
+        let dump = tempURL()
+        defer { try? FileManager.default.removeItem(at: dump) }
+        #expect(try await BackupService.backupSQL(session: mode, to: dump).objectCount == 1)
+        #expect(try String(contentsOf: dump, encoding: .utf8).contains("'An'"))
+    }
+
     /// The database file is damaged past its first pages, so the backup starts
     /// and then fails while it reads the rows.
     @Test func aFailedBackupLeavesTheEarlierFile() async throws {

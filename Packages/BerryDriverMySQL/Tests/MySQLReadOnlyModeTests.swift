@@ -98,7 +98,8 @@ struct MySQLReadOnlyModeTests {
             #expect(read == "7")
             let plan = try await run("EXPLAIN SELECT * FROM \(table)", on: mode)
             #expect(plan != nil)
-            // Both servers refuse even the plan of a write.
+            // Even the plan of a write is refused (observed on MySQL 8.4.13 and
+            // MariaDB 11.8.10).
             await expectRefusal("EXPLAIN DELETE FROM \(table)", on: mode)
         }
     }
