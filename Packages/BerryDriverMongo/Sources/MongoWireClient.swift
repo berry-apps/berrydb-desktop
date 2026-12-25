@@ -82,7 +82,7 @@ actor MongoWireClient {
         self.throughSSHTunnel = config.throughSSHTunnel
         self.tlsConfig = config
         self.transportFactory = transportFactory
-        let authDatabase = (config.database?.isEmpty == false) ? config.database! : "admin"
+        let authDatabase = [config.mongoAuthDatabase, config.database].compactMap(\.self).first { !$0.isEmpty } ?? "admin"
         self.authDatabase = authDatabase
         self.credentials = try Self.credentials(config: config, authDatabase: authDatabase)
         self.password = config.password ?? ""
@@ -120,7 +120,11 @@ actor MongoWireClient {
                 try await authenticate(credentials, mechanism: MongoHandshake.mechanism(for: credentials, reply: reply))
             } catch {
                 await transport.close()
-                throw error
+                guard case DataSourceError.queryFailed(let reason) = error else { throw error }
+                throw DataSourceError.connectionFailed(
+                    "The server refused the sign-in with the authentication database “\(authDatabase)”, "
+                        + "which has to be the one that holds the user. \(reason)"
+                )
             }
         }
         isConnected = true
@@ -722,7 +726,9 @@ actor MongoWireClient {
     /// admin command, roles come back as `{role, db}` pairs; role names only
     /// are kept (v1: every role is scoped to the connection's own working
  /// database).
-    func usersInfo(database: String) async throws -> [DataSourceUserInfo] {
+    /// With `roleDatabase`, a role of any other database is listed as
+    /// `role@database`.
+    func usersInfo(database: String, roleDatabase: String? = nil) async throws -> [DataSourceUserInfo] {
         let reply = try await runCommand(.object([("usersInfo", .int(1))]), database: database)
         guard case .array(let users)? = reply["users"] else { return [] }
         return users.compactMap { doc -> DataSourceUserInfo? in
@@ -731,22 +737,28 @@ actor MongoWireClient {
             if case .array(let roleDocs)? = doc["roles"] {
                 roles = roleDocs.compactMap { roleDoc -> String? in
                     guard case .string(let role)? = roleDoc["role"] else { return nil }
-                    return role
+                    guard let roleDatabase, case .string(let owner)? = roleDoc["db"], owner != roleDatabase else { return role }
+                    return "\(role)@\(owner)"
                 }
             }
             return DataSourceUserInfo(username: username, roles: roles)
         }
     }
 
-    /// `roles` are plain role-name strings — MongoDB defaults each role's
-    /// `db` to the command's own database when given this shape, so no
-    /// `{role, db}` document wrapping is needed for the v1 single-database
-    /// scope.
-    func createUser(database: String, username: String, password: String, roles: [String]) async throws {
+    /// A role given as a plain name belongs to the database the command runs
+    /// in (https://www.mongodb.com/docs/manual/reference/command/createUser/#roles),
+    /// so an account kept elsewhere than its roles names `roleDatabase`.
+    func createUser(
+        database: String, username: String, password: String, roles: [String], roleDatabase: String? = nil
+    ) async throws {
+        let roleDocuments = roles.map { role -> BerryDocument in
+            guard let roleDatabase else { return .string(role) }
+            return .object([("role", .string(role)), ("db", .string(roleDatabase))])
+        }
         _ = try await runCommand(.object([
             ("createUser", .string(username)),
             ("pwd", .string(password)),
-            ("roles", .array(roles.map { .string($0) })),
+            ("roles", .array(roleDocuments)),
         ]), database: database)
     }
 

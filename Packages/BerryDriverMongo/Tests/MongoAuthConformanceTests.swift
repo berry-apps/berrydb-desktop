@@ -108,6 +108,102 @@ struct MongoAuthConformanceTests {
         }
     }
 
+    // MARK: - Authentication database
+
+    private func open(
+        _ server: TestServer, as name: String? = nil, database: String, authDatabase: String?
+    ) async throws -> MongoConnection {
+        let connection = try MongoConnection(config: ConnectionConfig(
+            driver: .mongodb, name: server.label, host: server.host, port: server.port,
+            username: name ?? server.username, password: name == nil ? server.password : Self.password,
+            database: database, tlsMode: .disable, mongoAuthDatabase: authDatabase
+        ))
+        try await connection.open()
+        return connection
+    }
+
+    /// Runs `body` with a user that may read and write `database` and is
+    /// kept in `accounts`.
+    private func withUser(
+        _ server: TestServer, keptIn accounts: String, for database: String, _ body: (String) async throws -> Void
+    ) async throws {
+        let name = "berry_auth_\(UUID().uuidString.prefix(8))"
+        let root = try MongoWireClient(config: config(server, username: server.username, password: server.password))
+        try await root.connect()
+        try await root.createUser(
+            database: accounts, username: name, password: Self.password, roles: ["readWrite"], roleDatabase: database
+        )
+        let outcome: Result<Void, any Error>
+        do {
+            outcome = .success(try await body(name))
+        } catch {
+            outcome = .failure(error)
+        }
+        try? await root.dropUser(database: accounts, username: name)
+        _ = try? await root.runCommand(.object([("dropDatabase", .int(1))]), database: database)
+        await root.close()
+        try outcome.get()
+    }
+
+    @Test(arguments: TestServer.mongoFamily)
+    func aUserKeptInAdminWorksInAnotherDatabase(server: TestServer) async throws {
+        let shop = "berry_shop_\(UUID().uuidString.prefix(8))"
+        try await withUser(server, keptIn: "admin", for: shop) { name in
+            let connection = try await open(server, as: name, database: shop, authDatabase: "admin")
+            let written = try await connection.write(.insert(collection: "orders", document: .object([("_id", .int(1))])))
+            #expect(written.affectedCount == 1)
+            #expect(try await connection.listCollections().map(\.name) == ["orders"])
+            await connection.close()
+
+            // The refusal says where the user was looked for.
+            let error = await #expect(throws: DataSourceError.self) {
+                try await open(server, as: name, database: shop, authDatabase: nil).close()
+            }
+            let message = try #require(error?.localizedDescription)
+            #expect(message.contains("“\(shop)”") && message.contains("Authentication failed"))
+            #expect(!message.contains(Self.password))
+        }
+    }
+
+    @Test(arguments: TestServer.mongoFamily)
+    func aUserKeptInTheWorkingDatabaseNeedsNoOther(server: TestServer) async throws {
+        let shop = "berry_shop_\(UUID().uuidString.prefix(8))"
+        try await withUser(server, keptIn: shop, for: shop) { name in
+            for authDatabase in [nil, shop] as [String?] {
+                let connection = try await open(server, as: name, database: shop, authDatabase: authDatabase)
+                #expect(try await connection.listCollections().isEmpty)
+                await connection.close()
+            }
+            let error = await #expect(throws: DataSourceError.self) {
+                try await open(server, as: name, database: shop, authDatabase: "admin").close()
+            }
+            #expect(error?.localizedDescription.contains("“admin”") == true)
+        }
+    }
+
+    /// The account the app creates is kept where the connection signs in,
+    /// and its role is for the working database.
+    @Test(arguments: TestServer.mongoFamily)
+    func aUserCreatedThroughTheConnectionSignsInTheSameWay(server: TestServer) async throws {
+        let shop = "berry_shop_\(UUID().uuidString.prefix(8))"
+        let name = "berry_auth_\(UUID().uuidString.prefix(8))"
+        let owner = try await open(server, database: shop, authDatabase: "admin")
+        try await owner.createUser(username: name, password: Self.password, roles: ["read"])
+        do {
+            let users = try await owner.listUsers()
+            #expect(users.first { $0.username == name }?.roles == ["read"])
+            #expect(users.first { $0.username == server.username }?.roles == ["root@admin"])
+            let reader = try await open(server, as: name, database: shop, authDatabase: "admin")
+            #expect(try await reader.listCollections().isEmpty)
+            await reader.close()
+        } catch {
+            Issue.record(error)
+        }
+        try await owner.dropUser(username: name)
+        #expect(try await owner.listUsers().contains { $0.username == name } == false)
+        await owner.close()
+    }
+
     /// An unknown user fails like a wrong password: neither shows up as a
     /// failed handshake or as a server that could not be found.
     @Test(arguments: TestServer.mongoFamily)

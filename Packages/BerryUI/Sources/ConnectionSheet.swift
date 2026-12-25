@@ -65,6 +65,7 @@ public struct ConnectionSheet: View {
     /// A `MongoAuthMechanism` name, or empty to negotiate one.
     @State private var mongoAuthMechanism: String
     @State private var mongoAppName: String
+    @State private var mongoAuthDatabase: String
     @State private var elasticsearchAuthMode: ElasticsearchAuthMode
     @State private var elasticsearchAPIKey: String
     @State private var sshEnabled: Bool
@@ -143,6 +144,7 @@ public struct ConnectionSheet: View {
         _mongoReplicaSetName = State(initialValue: profile?.mongoReplicaSet ?? "")
         _mongoAuthMechanism = State(initialValue: profile?.mongoAuthMechanism ?? "")
         _mongoAppName = State(initialValue: profile?.mongoAppName ?? "")
+        _mongoAuthDatabase = State(initialValue: profile?.mongoAuthDatabase ?? "")
         // Never pre-filled (like `password` above) — "empty means keep
         // stored". The MODE, unlike the secret, is a real persisted profile
         // field (`elasticsearchAPIKeyEnabled`, same pattern as `sshEnabled`),
@@ -471,6 +473,13 @@ public struct ConnectionSheet: View {
                                 // 2+. All reads/writes still go to the primary the
                                 // driver finds at connect time — no secondary routing.
                                 if driverID == .mongodb {
+                                    TextField(L("Authentication database (optional)"), text: $mongoAuthDatabase)
+                                    Label(
+                                        L("The database that holds the user, often “admin”. Leave empty to use the database above."),
+                                        systemImage: "info.circle"
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                     Picker(L("Authentication mechanism"), selection: $mongoAuthMechanism) {
                                         Text(L("Automatic")).tag("")
                                         ForEach(Self.mongoAuthMechanismNames(including: mongoAuthMechanism), id: \.self) { name in
@@ -931,6 +940,9 @@ public struct ConnectionSheet: View {
             if let parsedUsername = fields.username { username = parsedUsername }
             if let parsedPassword = fields.password { password = parsedPassword }
             if let parsedDatabase = fields.database { database = parsedDatabase }
+            // A URI with a user also says where the user is kept, if only by
+            // leaving `authSource` out.
+            if fields.username != nil || fields.authDatabase != nil { mongoAuthDatabase = fields.authDatabase ?? "" }
             if let parsedTLSMode = fields.tlsMode { tlsMode = parsedTLSMode }
             if !fields.additionalHosts.isEmpty { mongoAdditionalHosts = fields.additionalHosts.joined(separator: ", ") }
             if let parsedReplicaSet = fields.replicaSet { mongoReplicaSetName = parsedReplicaSet }
@@ -1007,8 +1019,10 @@ public struct ConnectionSheet: View {
         profile.mongoAdditionalHosts = (driverID == .mongodb && !trimmedAdditionalHosts.isEmpty) ? trimmedAdditionalHosts : nil
         profile.mongoReplicaSet = (driverID == .mongodb && !trimmedReplicaSet.isEmpty) ? trimmedReplicaSet : nil
         let trimmedAppName = mongoAppName.trimmingCharacters(in: .whitespaces)
+        let trimmedAuthDatabase = mongoAuthDatabase.trimmingCharacters(in: .whitespaces)
         profile.mongoAuthMechanism = (driverID == .mongodb && !mongoAuthMechanism.isEmpty) ? mongoAuthMechanism : nil
         profile.mongoAppName = (driverID == .mongodb && !trimmedAppName.isEmpty) ? trimmedAppName : nil
+        profile.mongoAuthDatabase = (driverID == .mongodb && !trimmedAuthDatabase.isEmpty) ? trimmedAuthDatabase : nil
         profile.elasticsearchAPIKeyEnabled = driverID == .elasticsearch && elasticsearchAuthMode == .apiKey
         let allowsSSH = !isFileBased && driverID != .libsql && sshEnabled
         profile.sshEnabled = allowsSSH

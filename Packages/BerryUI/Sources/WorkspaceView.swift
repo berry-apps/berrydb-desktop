@@ -2830,7 +2830,9 @@ public struct WorkspaceView: View {
                     onLoad: { try await viewModel.loadDataSourceUsers() },
                     onDrop: { username in await viewModel.dropDataSourceUser(username: username) },
                     preview: { username, roles in
-                        DataSourceUserCommandPreview.render(username: username, roles: roles)
+                        DataSourceUserCommandPreview.render(
+                            username: username, roles: roles, scope: viewModel.dataSourceSession?.connection.accountScope
+                        )
                     },
                     onCreate: { username, password, roles in
                         await viewModel.createDataSourceUser(username: username, password: password, roles: roles)

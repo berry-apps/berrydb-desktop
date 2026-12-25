@@ -61,15 +61,20 @@ enum DataSourceWriteGate {
 
     /// The password is not part of the operation: the gate, its dialog and
     /// the approval itself see only the masked command.
-    static func createUserOperations(username: String, roles: [String]) -> [ClassifiedOperation] {
+    static func createUserOperations(
+        username: String, roles: [String], on session: DataSourceSession
+    ) -> [ClassifiedOperation] {
         DataSourceDangerGuard.classifyCreateUser(
-            display: DataSourceUserCommandPreview.render(username: username, roles: roles)
+            display: DataSourceUserCommandPreview.render(
+                username: username, roles: roles, scope: session.connection.accountScope
+            )
         )
     }
 
-    static func dropUserOperations(username: String) -> [ClassifiedOperation] {
+    static func dropUserOperations(username: String, on session: DataSourceSession) -> [ClassifiedOperation] {
         DataSourceDangerGuard.classifyDropUser(
-            username: username, display: DataSourceUserCommandPreview.renderDrop(username: username)
+            username: username,
+            display: DataSourceUserCommandPreview.renderDrop(username: username, scope: session.connection.accountScope)
         )
     }
 
@@ -171,14 +176,14 @@ enum DataSourceWriteGate {
         username: String, password: String, roles: [String],
         on session: DataSourceSession, authorization: WriteAuthorization
     ) async throws {
-        try spend(authorization, on: createUserOperations(username: username, roles: roles), session: session)
+        try spend(authorization, on: createUserOperations(username: username, roles: roles, on: session), session: session)
         try await session.connection.createUser(username: username, password: password, roles: roles)
     }
 
     static func dropUser(
         username: String, on session: DataSourceSession, authorization: WriteAuthorization
     ) async throws {
-        try spend(authorization, on: dropUserOperations(username: username), session: session)
+        try spend(authorization, on: dropUserOperations(username: username, on: session), session: session)
         try await session.connection.dropUser(username: username)
     }
 
@@ -244,7 +249,7 @@ enum DataSourceWriteGate {
         username: String, password: String, roles: [String],
         on session: DataSourceSession, presenter: (any WritePrompter)?
     ) async -> String? {
-        let operations = createUserOperations(username: username, roles: roles)
+        let operations = createUserOperations(username: username, roles: roles, on: session)
         guard let authorization = await authorize(operations, on: session, presenter: presenter) else {
             return WriteNotApprovedError().localizedDescription
         }
@@ -263,7 +268,7 @@ enum DataSourceWriteGate {
         username: String, on session: DataSourceSession, presenter: (any WritePrompter)?
     ) async -> String? {
         guard let authorization = await authorize(
-            dropUserOperations(username: username), on: session, presenter: presenter
+            dropUserOperations(username: username, on: session), on: session, presenter: presenter
         ) else {
             return WriteNotApprovedError().localizedDescription
         }
