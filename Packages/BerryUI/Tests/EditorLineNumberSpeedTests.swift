@@ -101,13 +101,13 @@ struct EditorLineNumberSpeedTests {
     @Test(.enabled(if: benchEnabled)) func aMarkedStatementInFiftyThousandLines() throws {
         let length = Self.script.utf16.count
         let whole = try #require(ErrorMark(
-            .init(sql: Self.script, range: NSRange(location: 0, length: length)), place: nil, among: [], in: Self.script,
+            .init(sql: Self.script, range: NSRange(location: 0, length: length)), place: NSRange(location: 0, length: length), among: [], in: Self.script,
             driver: .sqlite
         ))
         let plain = EditorHost(Self.script, width: 900, height: 700), marked = EditorHost(Self.script, width: 900, height: 700)
         marked.editor.errorMark = whole
         marked.layOut()
-        #expect(marked.textView.errorLines.count > 20)
+        #expect(marked.textView.errorUnderlines.count > 20)
         var scrolled: [[Double]] = [[], []], typed: [[Double]] = [[], []]
         for step in 0..<200 {
             for (index, host) in [plain, marked].enumerated() {

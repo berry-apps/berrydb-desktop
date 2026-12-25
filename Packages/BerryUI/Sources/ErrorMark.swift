@@ -7,15 +7,17 @@ import Foundation
 /// gone after one that can have changed this one.
 struct ErrorMark: Equatable {
     private(set) var statement: NSRange
-    /// The word or the line the server named, or the whole statement when it
-    /// named none.
-    private(set) var place: NSRange
-    /// Where the statement before ends and the one after starts. What is
-    /// written in between can become a part of this one.
+    /// The word or the line the server named, if it named one.
+    private(set) var place: NSRange?
+    /// Where the statement before ends, and the end of the `;` of this one
+    /// or, without a `;`, where the next one starts. What is written in
+    /// between can become a part of this one.
     private var previousEnd: Int?
     private var nextStart: Int?
-    /// Shown at the place. Without the passwords of the statement.
+    /// Without the passwords of the statement.
     var message = ""
+    /// Where the message belongs.
+    var target: NSRange { place ?? statement }
 
     /// `all` are the statements of `text`. Nil when `source` has no word to
     /// mark.
@@ -30,9 +32,12 @@ struct ErrorMark: Equatable {
         else { return nil }
         let start = source.range.location + first.utf16Offset(in: written)
         statement = NSRange(location: start, length: source.range.upperBound - start)
-        self.place = place ?? statement
+        self.place = place
         previousEnd = all.last { $0.range.upperBound <= start }?.range.upperBound
-        nextStart = all.first { $0.range.location >= statement.upperBound }?.range.location
+        let rest = NSRange(location: statement.upperBound, length: whole.length - statement.upperBound)
+        let next = whole.rangeOfCharacter(from: .whitespacesAndNewlines.inverted, range: rest)
+        nextStart = next.length > 0 && whole.substring(with: next) == ";"
+            ? next.upperBound : all.first { $0.range.location >= statement.upperBound }?.range.location
     }
 
     /// The mark in `new`, which was `old` before an edit.
@@ -73,7 +78,7 @@ struct ErrorMark: Equatable {
     private func shifted(by change: Int) -> ErrorMark {
         var mark = self
         mark.statement.location += change
-        mark.place.location += change
+        mark.place?.location += change
         mark.previousEnd? += change
         mark.nextStart? += change
         return mark

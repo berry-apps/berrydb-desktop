@@ -452,10 +452,10 @@ final class RunnableTextView: NSTextView {
     /// The lines drawn under the place of an error, one for each row. Drawn
     /// like the band: an attribute of the text would be colored again with
     /// it and could be undone.
-    var errorLines: [NSRect] = [] {
+    var errorUnderlines: [NSRect] = [] {
         didSet {
-            guard errorLines != oldValue else { return }
-            for line in oldValue + errorLines { setNeedsDisplay(line) }
+            guard errorUnderlines != oldValue else { return }
+            for line in oldValue + errorUnderlines { setNeedsDisplay(line) }
         }
     }
     /// What VoiceOver reads at the place of an error.
@@ -496,7 +496,7 @@ final class RunnableTextView: NSTextView {
             currentLineBand.intersection(rect).fill(using: .sourceOver)
         }
         NSColor.systemRed.setFill()
-        for line in errorLines where line.intersects(rect) { line.fill() }
+        for line in errorUnderlines where line.intersects(rect) { line.fill() }
     }
 
     override func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {

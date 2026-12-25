@@ -11,6 +11,10 @@ public struct QueryFailure: Sendable, Equatable {
     /// message.
     public private(set) var fields: ServerErrorFields?
     public private(set) var isConnectionLost = false
+    /// Whether the server found the statement itself wrong. It did not when
+    /// it stopped it, and only its own errors have fields: a lost connection
+    /// and what the app or a library refuses have none.
+    public var isAboutStatement: Bool { fields?.isStop == false }
 
     public init(message: String) { self.message = message }
 

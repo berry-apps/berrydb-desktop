@@ -30,12 +30,13 @@ class EditorGutterView: NSView {
     private(set) var current = 1...1
     /// Whether the band of the current line goes on behind its number.
     private var hasBand = false
-    /// The lines of the failed statement and the one with the place.
-    struct ErrorLines: Equatable {
+    /// The lines of the failed statement, and the one with the place or its
+    /// first.
+    struct ErrorSpan: Equatable {
         let statement: ClosedRange<Int>
         let place: Int
     }
-    private(set) var error: ErrorLines?
+    private(set) var error: ErrorSpan?
     /// The sign the error has in the results pane.
     private static let errorSign = NSImage(systemSymbolName: "xmark.octagon.fill", accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(pointSize: 10, weight: .regular).applying(.init(paletteColors: [.white, .systemRed])))
@@ -81,7 +82,7 @@ class EditorGutterView: NSView {
         return true
     }
 
-    func show(_ lines: [EditorLine], current: ClosedRange<Int>, band: Bool, error: ErrorLines?) {
+    func show(_ lines: [EditorLine], current: ClosedRange<Int>, band: Bool, error: ErrorSpan?) {
         guard lines != self.lines || current != self.current || band != hasBand || error != self.error else { return }
         self.error = error
         self.lines = lines

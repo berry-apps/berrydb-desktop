@@ -89,10 +89,9 @@ public final class EditorDocument: Identifiable {
     @ObservationIgnored private(set) var failedText: String?
     /// Where the failed statement stands in `text`, until it is edited.
     private var mark: ErrorMark?
-    /// What the editor marks. Nothing while the results are closed, which is
-    /// how an error is put away without a change to its statement.
+    /// What the editor marks.
     var errorMark: ErrorMark? {
-        guard !pane.isCollapsed, var mark, let failure = failedResult?.failure else { return nil }
+        guard var mark, let failure = failedResult?.failure else { return nil }
         mark.message = String(failure.message.prefix(1_000))
         return mark
     }
@@ -486,7 +485,7 @@ public final class EditorDocument: Identifiable {
             ErrorExcerpt($0, of: statement, sent: sent, in: script.text, driver: session.config.driver)
         }
         failedText = failurePlace.map { _ in script.text }
-        guard let failure = failedResult?.failure, !failure.isConnectionLost else { return }
+        guard failedResult?.failure?.isAboutStatement == true else { return }
         // The text can have been edited while the statement ran.
         mark = ErrorMark(
             statement, place: failurePlace?.range, among: script.surroundings(session.config.driver), in: script.text,

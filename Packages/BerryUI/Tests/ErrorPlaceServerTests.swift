@@ -47,10 +47,12 @@ private struct ErrorOnServer {
 private enum Ending: CaseIterable { case stop, lostConnection }
 
 /// What is marked after `wait` was ended. `id` reads the number of the
-/// connection, and `kill` ends the one with it.
+/// connection, `running` has a row while the one with it waits, and `kill`
+/// ends that one.
 @MainActor
 private func expectNoMark(
-    _ driver: any DatabaseDriver.Type, _ server: TestServer, _ ending: Ending, id: String, wait: String, kill: (String) -> String
+    _ driver: any DatabaseDriver.Type, _ server: TestServer, _ ending: Ending, id: String, wait: String,
+    running: @escaping @Sendable (String) -> String, kill: (String) -> String
 ) async throws {
     DriverRegistry.register(driver)
     let manager = ConnectionManager()
@@ -64,12 +66,16 @@ private func expectNoMark(
     let document = EditorDocument(title: "End", text: "SELECT \(id);\n\(wait)")
     document.run(.all, on: session)
     try? await until { await document.results.count == 2 }
-    try await Task.sleep(nanoseconds: 300_000_000)
-    let number = document.results.first?.buffer.rows.first?.first?.displayString ?? ""
+    let number = document.results.first?.buffer.rows.first?.first?.displayString ?? "", observer = other.connection
+    let query = running(number)
+    try await until { (try? await rows(query, on: observer))?.isEmpty == false }
     switch ending {
     case .stop: document.cancel()
     case .lostConnection:
-        EditorDocument(title: "Kill", text: kill(number)).run(.all, on: other, presenter: GateTestPrompter(.approve))
+        let killer = EditorDocument(title: "Kill", text: kill(number))
+        killer.run(.all, on: other, presenter: GateTestPrompter(.approve))
+        try? await until { await !killer.isRunning }
+        #expect(killer.results.map(\.buffer.state) == [.complete], "\(kill(number)): \(String(describing: killer.failedResult?.failure))")
     }
     try? await until { await !document.isRunning }
     for session in [session, other] { await manager.close(session.id) }
@@ -133,7 +139,7 @@ struct PostgresErrorPlaceServerTests {
             """)
         #expect(error.failure.fields?.internalQuery?.contains("nmae") == true)
         #expect(error.place.isEmpty)
-        #expect(error.marks == ["SELECT pg_temp.f()", "SELECT pg_temp.f()"])
+        #expect(error.marks == ["SELECT pg_temp.f()"])
     }
 
     @Test(arguments: TestServer.postgresFamily)
@@ -146,13 +152,16 @@ struct PostgresErrorPlaceServerTests {
         let limited = try await ErrorOnServer(PostgresDriver.self, server, "SELECT 'é😀';\nSELECT * FROM pg_class WHERE")
         #expect(limited.marks == ["SELECT * FROM pg_class WHERE", "WHERE"])
         let divided = try await ErrorOnServer(PostgresDriver.self, server, "SELECT 1; SELECT 1 / 0")
-        #expect(divided.marks == ["SELECT 1 / 0", "SELECT 1 / 0"])
+        #expect(divided.marks == ["SELECT 1 / 0"])
+        let late = try await ErrorOnServer(PostgresDriver.self, server, "SET statement_timeout = 50; SELECT pg_sleep(30)")
+        #expect(late.failure.code == "57014" && late.marks.isEmpty)
     }
 
     @Test(arguments: TestServer.postgresFamily, Ending.allCases)
     fileprivate func aStoppedStatementAndALostConnectionAreNotMarked(server: TestServer, ending: Ending) async throws {
         try await expectNoMark(
-            PostgresDriver.self, server, ending, id: "pg_backend_pid()", wait: "SELECT pg_sleep(30)"
+            PostgresDriver.self, server, ending, id: "pg_backend_pid()", wait: "SELECT pg_sleep(30)",
+            running: { "SELECT pid FROM pg_stat_activity WHERE pid = \($0) AND state = 'active' AND query LIKE '%pg_sleep%'" }
         ) { "SELECT pg_terminate_backend(\($0))" }
     }
 }
@@ -184,12 +193,12 @@ struct MySQLErrorPlaceServerTests {
             CALL \(made)();
             """)
         #expect(inside.place.isEmpty && inside.failure.code == "1064", "\(inside.place) \(inside.failure)")
-        #expect(inside.marks == ["CALL \(made)()", "CALL \(made)()"], "\(inside.marks)")
+        #expect(inside.marks == ["CALL \(made)()"], "\(inside.marks)")
         _ = try? await error("DROP PROCEDURE \(made); SELECT * FROM custmers")
 
         let duplicate = try await error(table + "INSERT INTO people VALUES (1, 'a'), (1, 'b')")
         #expect(duplicate.place.isEmpty && duplicate.failure.code == "1062" && duplicate.failure.fields?.sqlState == "23000")
-        #expect(duplicate.marks == ["INSERT INTO people VALUES (1, 'a'), (1, 'b')", "INSERT INTO people VALUES (1, 'a'), (1, 'b')"])
+        #expect(duplicate.marks == ["INSERT INTO people VALUES (1, 'a'), (1, 'b')"])
     }
 
     @Test(arguments: TestServer.mysqlFamily)
@@ -203,10 +212,15 @@ struct MySQLErrorPlaceServerTests {
         #expect(line.marks == ["SELECT 0,\n  \(same), \(same),\n  3", "\(same), \(same),"], "\(line.marks)")
     }
 
-    @Test(arguments: TestServer.mysqlFamily, Ending.allCases)
+    /// Not a lost connection: when one ends during a prepared statement,
+    /// mysql-nio 1.10.0 stops a debug build ("Statement not closed",
+    /// `MySQLQueryCommand`). Add it once a release no longer asserts there.
+    /// `MySQLLostConnectionLiveTests` has the error it gives.
+    @Test(arguments: TestServer.mysqlFamily, [Ending.stop])
     fileprivate func aStoppedStatementAndALostConnectionAreNotMarked(server: TestServer, ending: Ending) async throws {
         try await expectNoMark(
-            MySQLDriver.self, server, ending, id: "CONNECTION_ID()", wait: "SELECT SLEEP(30)"
+            MySQLDriver.self, server, ending, id: "CONNECTION_ID()", wait: "SELECT SLEEP(30)",
+            running: { "SELECT ID FROM information_schema.PROCESSLIST WHERE ID = \($0) AND INFO LIKE '%SLEEP%'" }
         ) { "KILL \($0)" }
     }
 }
@@ -250,14 +264,15 @@ struct SQLServerErrorPlaceServerTests {
         for script in ["SELECT 1;\n\nEXEC (N'SELECT 1 / 0')", "EXEC sp_executesql N'\n\nSELECT nmae FROM sys.objects'"] {
             let inner = try await error(script)
             #expect(inner.place.isEmpty && inner.failure.fields?.procedure == nil, "\(inner.place) \(inner.failure)")
-            #expect(inner.marks.first == inner.marks.last && inner.marks.first?.hasPrefix("EXEC") == true, "\(inner.marks)")
+            #expect(inner.marks.count == 1 && inner.marks.first?.hasPrefix("EXEC") == true, "\(inner.marks)")
         }
     }
 
     @Test(arguments: TestServer.sqlServerFamily, Ending.allCases)
     fileprivate func aStoppedStatementAndALostConnectionAreNotMarked(server: TestServer, ending: Ending) async throws {
         try await expectNoMark(
-            SQLServerDriver.self, server, ending, id: "@@SPID", wait: "WAITFOR DELAY '00:00:30'"
+            SQLServerDriver.self, server, ending, id: "@@SPID", wait: "WAITFOR DELAY '00:00:30'",
+            running: { "SELECT session_id FROM sys.dm_exec_requests WHERE session_id = \($0) AND wait_type = 'WAITFOR'" }
         ) { "KILL \($0)" }
     }
 
