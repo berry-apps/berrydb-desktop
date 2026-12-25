@@ -2253,3 +2253,18 @@
 "New row" = "Dòng mới";
 "Marked for deletion" = "Đánh dấu để xóa";
 "Changed" = "Đã thay đổi";
+
+/* The input of a cell */
+"Without a time zone" = "Không có múi giờ";
+"With a time zone. Times are shown and entered in UTC; add an offset such as +07:00 for another one." = "Có múi giờ. Giờ được hiển thị và nhập theo UTC; thêm độ lệch như +07:00 để dùng múi giờ khác.";
+"Stored with a time zone. Times are in the time zone of the connection." = "Lưu kèm múi giờ. Giờ hiển thị theo múi giờ của kết nối.";
+"With a time zone, written as an offset such as +07:00" = "Có múi giờ, viết dưới dạng độ lệch như +07:00";
+"Today" = "Hôm nay";
+"Hours, minutes and seconds, such as 14:30:00" = "Giờ, phút và giây, ví dụ 14:30:00";
+"Year, month and day, such as 2025-01-31" = "Năm, tháng và ngày, ví dụ 2025-01-31";
+"“%@” is not a whole number, which this column needs" = "“%@” không phải số nguyên, trong khi cột này cần số nguyên";
+"“%@” is too large for this column" = "“%@” quá lớn đối với cột này";
+"“%@” is outside the range of this column, %@ to %@" = "“%@” nằm ngoài phạm vi của cột này, từ %@ đến %@";
+"%@, current value" = "%@, giá trị hiện tại";
+"The calendar cannot show this value. It can be edited as text." = "Lịch không hiển thị được giá trị này. Có thể sửa dưới dạng văn bản.";
+"Press Return to choose a value" = "Nhấn Return để chọn giá trị";

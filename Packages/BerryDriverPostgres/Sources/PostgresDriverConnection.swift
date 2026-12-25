@@ -305,14 +305,53 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         }
     }
 
+    /// Reads the types of the database along with the backend, which saves the
+    /// connection a round trip. A server that only speaks the protocol of
+    /// PostgreSQL may not have those catalogs.
     private func refreshBackendPID() async {
         do {
-            let rows = try await send("SELECT pg_backend_pid()")
-            for try await pid in rows.decode(Int32.self) {
+            let rows = try await send(PostgresQuery(unsafeSQL: "SELECT pg_backend_pid(), \(Self.textTypesSQL)"))
+            for try await (pid, types) in rows.decode((Int32, String).self) {
                 cancelBox.backendPID = pid
+                takeTextTypes(types)
             }
         } catch {
-            cancelBox.backendPID = nil
+            do {
+                for try await pid in try await send("SELECT pg_backend_pid()").decode(Int32.self) { cancelBox.backendPID = pid }
+            } catch {
+                cancelBox.backendPID = nil
+            }
+        }
+    }
+
+    /// The types made in the database whose binary form is their text:
+    /// `enum_send` and `citextsend` write the characters and nothing else
+    /// (PostgreSQL's `src/backend/utils/adt/enum.c`,
+    /// `contrib/citext/citext--1.4.sql`).
+    private var textTypes: Set<UInt32> = []
+    /// Types that were looked up and are not among them.
+    private var otherTypes: Set<UInt32> = []
+    /// The first number of a type that is not built in (`FirstNormalObjectId`
+    /// in PostgreSQL's `src/include/access/transam.h`).
+    private static let firstOwnType: UInt32 = 16384
+
+    private static let textTypesSQL = """
+        array_to_string(ARRAY(SELECT enumtypid::int8 FROM pg_catalog.pg_enum \
+        UNION SELECT oid::int8 FROM pg_catalog.pg_type WHERE typname = 'citext' AND typtype = 'b'), ',')
+        """
+
+    private func takeTextTypes(_ list: String) { textTypes = Set(list.split(separator: ",").compactMap { UInt32($0) }) }
+
+    /// Reads the types again once a result has one that was made after the
+    /// connection was opened. The next result shows its values.
+    private func lookUp(_ types: Set<UInt32>) async {
+        let new = types.filter { $0 >= Self.firstOwnType }.subtracting(textTypes).subtracting(otherTypes)
+        guard !new.isEmpty, let rows = try? await send(PostgresQuery(unsafeSQL: "SELECT \(Self.textTypesSQL)")) else { return }
+        do {
+            for try await list in rows.decode(String.self) { takeTextTypes(list) }
+            otherTypes.formUnion(new.subtracting(textTypes))
+        } catch {
+            // The transaction can have failed. The next result asks again.
         }
     }
 
@@ -463,12 +502,13 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let sent = cast?.sql ?? read.sql
         var hasHandedOnRows = false
         do {
-            try await recorded(sent, of: read.statement, limit: read.limit) {
+            let types = try await recorded(sent, of: read.statement, limit: read.limit) {
                 try await streamRows(
                     sent, parameters: read.parameters, columns: cast?.columns, into: read.continuation,
                     hasHandedOnRows: &hasHandedOnRows
                 )
             }
+            await lookUp(types)
             return nil
         } catch DriverError.queryFailed(let message, let code, var fields?) {
             // A place in the text that was sent is none in the user's.
@@ -520,13 +560,15 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
 
     /// Streams the rows of `sql` into `continuation` in batches, leaving the
     /// stream open for the caller to complete. `columns` are those to name
-    /// when they are not the ones of `sql`.
+    /// when they are not the ones of `sql`. Returns the types of the columns.
     private func streamRows(
         _ sql: String, parameters: [SQLParameter], columns: [ColumnMeta]?,
         into continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation, hasHandedOnRows: inout Bool
-    ) async throws {
+    ) async throws -> Set<UInt32> {
         let rows = try await send(PostgresQuery(unsafeSQL: sql, binds: Self.bindings(for: parameters)))
         var sentColumns = false
+        var types: Set<UInt32> = []
+        let textTypes = textTypes
         var batch: [[BerryValue]] = []
         batch.reserveCapacity(Self.batchSize)
 
@@ -534,11 +576,12 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             let cells = Array(row)
             if !sentColumns {
                 sentColumns = true
+                types = Set(cells.map(\.dataType.rawValue))
                 continuation.yield(.columns(columns ?? cells.map {
                     ColumnMeta(name: $0.columnName, declaredType: String(describing: $0.dataType))
                 }))
             }
-            batch.append(cells.map(Self.berryValue(from:)))
+            batch.append(cells.map { Self.berryValue(from: $0, textTypes: textTypes) })
             if batch.count >= Self.batchSize {
                 continuation.yield(.rows(batch))
                 hasHandedOnRows = true
@@ -547,6 +590,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             }
         }
         if !batch.isEmpty { continuation.yield(.rows(batch)) }
+        return types
     }
 
     /// The command tag of a statement that returns no rows. PostgresNIO
@@ -637,7 +681,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
 
  // MARK: - Value mapping (no information loss)
 
-    static func berryValue(from cell: PostgresCell) -> BerryValue {
+    static func berryValue(from cell: PostgresCell, textTypes: Set<UInt32> = []) -> BerryValue {
         guard cell.bytes != nil else { return .null }
         do {
             switch cell.dataType {
@@ -664,14 +708,17 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
             case .date:
                 return dateValue(from: cell)
             case .timestamp:
-                return .timestamp(try cell.decode(Date.self), hasTimezone: false)
+                return try timestampText(from: cell).map(BerryValue.text) ?? .timestamp(cell.decode(Date.self), hasTimezone: false)
             case .timestamptz:
-                return .timestamp(try cell.decode(Date.self), hasTimezone: true)
+                return try timestampText(from: cell).map(BerryValue.text) ?? .timestamp(cell.decode(Date.self), hasTimezone: true)
+            case .time, .timetz:
+                return timeText(from: cell).map(BerryValue.text) ?? unknownValue(from: cell)
             case .json, .jsonb:
                 return .json(try cell.decode(String.self))
             case .bit, .varbit:
                 return bitDigits(from: cell).map(BerryValue.text) ?? unknownValue(from: cell)
             default:
+                if textTypes.contains(cell.dataType.rawValue) { return .text(try cell.decode(String.self)) }
                 return unknownValue(from: cell)
             }
         } catch {
@@ -764,8 +811,15 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         }
         if days == .max { return .text("infinity") }
         if days == .min { return .text("-infinity") }
+        let (year, month, day) = civil(days: Int64(days))
+        if year < 1 { return .text(String(format: "%04lld-%02lld-%02lld BC", 1 - year, month, day)) }
+        return .date(DateComponents(year: Int(year), month: Int(month), day: Int(day)))
+    }
+
+    /// The day of a count of days from 2000-01-01, by the algorithm above.
+    private static func civil(days: Int64) -> (year: Int64, month: Int64, day: Int64) {
         // Days from 0000-03-01, where the algorithm's 400-year eras start.
-        let z = Int64(days) + 730_425
+        let z = days + 730_425
         let era = (z >= 0 ? z : z - 146_096) / 146_097
         let dayOfEra = z - era * 146_097
         let yearOfEra = (dayOfEra - dayOfEra / 1_460 + dayOfEra / 36_524 - dayOfEra / 146_096) / 365
@@ -773,9 +827,52 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         let shiftedMonth = (5 * dayOfYear + 2) / 153
         let day = dayOfYear - (153 * shiftedMonth + 2) / 5 + 1
         let month = shiftedMonth < 10 ? shiftedMonth + 3 : shiftedMonth - 9
-        let year = yearOfEra + era * 400 + (month <= 2 ? 1 : 0)
-        if year < 1 { return .text(String(format: "%04lld-%02lld-%02lld BC", 1 - year, month, day)) }
-        return .date(DateComponents(year: Int(year), month: Int(month), day: Int(day)))
+        return (yearOfEra + era * 400 + (month <= 2 ? 1 : 0), month, day)
+    }
+
+    /// The text of a timestamp that a `Date` does not hold: the infinities,
+    /// which are the largest and the smallest count (`DT_NOEND` and
+    /// `DT_NOBEGIN` in PostgreSQL's `src/include/datatype/timestamp.h`), and a
+    /// time so far from 1970 that a `Double` of its seconds loses the
+    /// microseconds. Written as `BerryValue.displayString` writes the others.
+    /// The wire has the microseconds from 2000-01-01, for `timestamptz` in UTC
+    /// (`timestamp_send` in `src/backend/utils/adt/timestamp.c`).
+    private static func timestampText(from cell: PostgresCell) -> String? {
+        guard cell.format == .binary, var bytes = cell.bytes, bytes.readableBytes == 8, let count = bytes.readInteger(as: Int64.self)
+        else { return nil }
+        if count == .max { return "infinity" }
+        if count == .min { return "-infinity" }
+        let second: Int64 = 1_000_000, dayLength = 86_400 * second
+        // 2^32 seconds from 1970, where `displayString` begins to round.
+        let distance = abs(count / second + 946_684_800)
+        guard distance >= 4_294_967_296 else { return nil }
+        let days = count / dayLength - (count % dayLength < 0 ? 1 : 0), rest = count - days * dayLength
+        let (year, month, day) = civil(days: days)
+        let date = String(format: "%04lld-%02lld-%02lld", year < 1 ? 1 - year : year, month, day)
+        let clock = clockText(rest)
+        return year < 1 ? "\(date) \(clock)\(cell.dataType == .timestamptz ? "+00" : "") BC" : "\(date)T\(clock)Z"
+    }
+
+    /// `HH:MM:SS`, with a fraction when there is one.
+    private static func clockText(_ microseconds: Int64) -> String {
+        let seconds = microseconds / 1_000_000, fraction = microseconds % 1_000_000
+        let text = String(format: "%02lld:%02lld:%02lld", seconds / 3600, seconds / 60 % 60, seconds % 60)
+        guard fraction > 0 else { return text }
+        return text + (fraction % 1000 == 0 ? String(format: ".%03lld", fraction / 1000) : String(format: ".%06lld", fraction))
+    }
+
+    /// A `time` is sent as the microseconds of the day, and a `timetz` as that
+    /// and the seconds its zone is west of UTC (`time_send` and `timetz_send`
+    /// in PostgreSQL's `src/backend/utils/adt/date.c`).
+    private static func timeText(from cell: PostgresCell) -> String? {
+        guard cell.format == .binary, var bytes = cell.bytes, let count = bytes.readInteger(as: Int64.self) else { return nil }
+        let text = clockText(count)
+        guard cell.dataType == .timetz else { return text }
+        guard let west = bytes.readInteger(as: Int32.self) else { return nil }
+        let east = abs(west)
+        var zone = String(format: "%@%02d:%02d", west > 0 ? "-" : "+", east / 3600, east / 60 % 60)
+        if east % 60 != 0 { zone += String(format: ":%02d", east % 60) }
+        return text + zone
     }
 
     private static func unknownValue(from cell: PostgresCell) -> BerryValue {
@@ -994,7 +1091,7 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
                     let rows = try await send(PostgresQuery(unsafeSQL: sql))
                     var result: [[BerryValue]] = []
                     for try await row in rows {
-                        result.append(Array(row).map(Self.berryValue(from:)))
+                        result.append(Array(row).map { Self.berryValue(from: $0) })
                     }
                     return result
                 }
@@ -1300,7 +1397,7 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
     private func firstText(_ sql: String) async throws -> String? {
         var first: String?
         for try await row in try await send(PostgresQuery(unsafeSQL: sql)) {
-            if first == nil, case .text(let text)? = Array(row).first.map(Self.berryValue(from:)) {
+            if first == nil, case .text(let text)? = Array(row).first.map { Self.berryValue(from: $0) } {
                 first = text
             }
         }

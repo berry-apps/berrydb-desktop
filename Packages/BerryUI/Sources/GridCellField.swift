@@ -30,6 +30,10 @@ final class EditableCellField: NSTextField {
     /// Whether the text is a word for a value that is none, such as `NULL`.
     private var isPlaceholder = false
     private(set) var marks = GridCellMarks()
+    /// The value is chosen or typed in an input that opens at the cell.
+    var hasInput = false {
+        didSet { setAccessibilityHelp(hasInput ? L("Press Return to choose a value") : nil) }
+    }
     private var signs: GridCellSigns?
 
     /// At least 4.5 to 1 against both row colors and against a selected row of

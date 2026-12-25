@@ -137,6 +137,25 @@ public actor SchemaCatalog {
         }
     }
 
+    /// How the values of each column are entered, by the column's name in
+    /// lower case. Without the values of an enumerated type, which can fail to
+    /// be read, its column is entered as text.
+    public func columnInputs(of detail: TableDetail) async -> [String: ColumnInput] {
+        let driver = driver
+        var values: [String: [String]] = [:]
+        let hasNamedType = detail.columns.contains { CellInput.mayHaveListedValues($0.declaredType) }
+        if driver == .postgres, hasNamedType {
+            values = (try? await read(detail.ref.catalog) {
+                try await ($0 as? any EnumeratedTypeListing)?.enumeratedValues(in: detail.ref) ?? [:]
+            }) ?? [:]
+        }
+        let inputs = detail.columns.map { column in
+            let input = CellInput(catalogType: column.declaredType, driver: driver, values: values[column.name])
+            return (column.name.lowercased(), ColumnInput(input: input, isNullable: column.isNullable))
+        }
+        return Dictionary(inputs) { first, _ in first }
+    }
+
     private func read<Value: Sendable>(
         _ database: String?, quietly: Bool = false, _ body: @Sendable (any Introspector) async throws -> Value
     ) async throws -> Value {

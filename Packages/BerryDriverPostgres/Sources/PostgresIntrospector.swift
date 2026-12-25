@@ -4,7 +4,7 @@ import Foundation
 /// Introspection via pg_catalog — faster and more accurate than
 /// information_schema. For Postgres, SchemaObject's
 /// `database` field means SCHEMA (namespace).
-public struct PostgresIntrospector: Introspector, CatalogReadScoping {
+public struct PostgresIntrospector: EnumeratedTypeListing, CatalogReadScoping {
     let connection: PostgresDriverConnection
     private let dialect = PostgresDialect()
 
@@ -91,6 +91,28 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
         }
 
         return result
+    }
+
+    /// Also of a domain over an enumerated type.
+    public func enumeratedValues(in table: TableRef) async throws -> [String: [String]] {
+        let name = dialect.stringLiteral(dialect.quoteIdentifier(table.database ?? "public") + "." + dialect.quoteIdentifier(table.name))
+        let rows = try await connection.queryAll(
+            """
+            SELECT a.attname, to_json(ARRAY(
+                       SELECT e.enumlabel::text FROM pg_enum e WHERE e.enumtypid = v.oid ORDER BY e.enumsortorder
+                   ))::text
+            FROM pg_attribute a
+            JOIN pg_type t ON t.oid = a.atttypid
+            JOIN pg_type v ON v.oid = CASE WHEN t.typtype = 'd' THEN t.typbasetype ELSE t.oid END
+            WHERE a.attrelid = \(name)::regclass AND a.attnum > 0 AND NOT a.attisdropped AND v.typtype = 'e'
+            """
+        )
+        var values: [String: [String]] = [:]
+        for row in rows {
+            guard case .text(let column) = row[0], case .text(let json) = row[1] else { continue }
+            values[column] = try JSONDecoder().decode([String].self, from: Data(json.utf8))
+        }
+        return values
     }
 
     public func tableDetail(_ ref: TableRef) async throws -> TableDetail {

@@ -1,0 +1,91 @@
+import AppKit
+import SwiftUI
+
+/// Shows the input of a cell beside it. Return stages the answer, Tab stages
+/// it and goes to the next cell, Escape leaves the cell as it was, and a click
+/// elsewhere stages what was typed, as it does for a text cell.
+@MainActor
+final class CellInputPopover: NSObject, NSPopoverDelegate {
+    enum End { case accepted, cancelled, next, previous }
+
+    /// The one that is open. Only one can have the keyboard.
+    private(set) static var open: CellInputPopover?
+
+    let model: CellInputModel
+    private let popover = NSPopover()
+    private let onEnd: (End) -> Void
+    private weak var owner: NSWindow?
+    private var monitor: Any?
+    private var end: End?
+
+    init(_ model: CellInputModel, onEnd: @escaping (End) -> Void) {
+        self.model = model
+        self.onEnd = onEnd
+    }
+
+    func show(at place: NSRect, of view: NSView) {
+        owner = view.window
+        let content = CellInputView(model: model, accept: { [weak self] in self?.accept(.accepted) }, take: { [weak self] answer in
+            guard let self, model.take(answer) else { return }
+            close(.accepted)
+        })
+        popover.contentViewController = NSHostingController(rootView: content)
+        popover.behavior = .transient
+        popover.delegate = self
+        Self.open = self
+        popover.show(relativeTo: place, of: view, preferredEdge: .maxY)
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let key = event.keyCode, isShifted = event.modifierFlags.contains(.shift), number = event.windowNumber
+            let isHandled = MainActor.assumeIsolated {
+                guard let self, let window = self.popover.contentViewController?.view.window, window.windowNumber == number
+                else { return false }
+                // An input method takes these keys for the text it composes.
+                if (window.firstResponder as? NSTextView)?.hasMarkedText() == true { return false }
+                return self.handle(key, isShifted: isShifted)
+            }
+            return isHandled ? nil : event
+        }
+    }
+
+    /// Whether the input is that of a grid in `window`, or in `window` itself.
+    func belongs(to window: NSWindow) -> Bool {
+        owner === window || popover.contentViewController?.view.window === window
+    }
+
+    func handle(_ keyCode: UInt16, isShifted: Bool = false) -> Bool {
+        switch keyCode {
+        case 36, 76: accept(.accepted)
+        case 48: accept(isShifted ? .previous : .next)
+        case 53: close(.cancelled)
+        case 125 where model.isList: model.move(by: 1)
+        case 126 where model.isList: model.move(by: -1)
+        default: return false
+        }
+        return true
+    }
+
+    private func accept(_ end: End) {
+        if model.accept() { close(end) }
+    }
+
+    func close(_ end: End) {
+        self.end = end
+        popover.close()
+        // A popover that is not on the screen tells nobody that it closed.
+        ended()
+    }
+
+    func popoverShouldClose(_ popover: NSPopover) -> Bool { end != nil || model.finish() }
+
+    func popoverDidClose(_ notification: Notification) { ended() }
+
+    private func ended() {
+        guard let monitor else { return }
+        NSEvent.removeMonitor(monitor)
+        self.monitor = nil
+        // It can also go with its view, without having been asked.
+        if end == nil { _ = model.finish() }
+        if Self.open === self { Self.open = nil }
+        onEnd(end ?? .accepted)
+    }
+}

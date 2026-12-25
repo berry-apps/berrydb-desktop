@@ -2253,3 +2253,18 @@
 "New row" = "New row";
 "Marked for deletion" = "Marked for deletion";
 "Changed" = "Changed";
+
+/* The input of a cell */
+"Without a time zone" = "Without a time zone";
+"With a time zone. Times are shown and entered in UTC; add an offset such as +07:00 for another one." = "With a time zone. Times are shown and entered in UTC; add an offset such as +07:00 for another one.";
+"Stored with a time zone. Times are in the time zone of the connection." = "Stored with a time zone. Times are in the time zone of the connection.";
+"With a time zone, written as an offset such as +07:00" = "With a time zone, written as an offset such as +07:00";
+"Today" = "Today";
+"Hours, minutes and seconds, such as 14:30:00" = "Hours, minutes and seconds, such as 14:30:00";
+"Year, month and day, such as 2025-01-31" = "Year, month and day, such as 2025-01-31";
+"“%@” is not a whole number, which this column needs" = "“%@” is not a whole number, which this column needs";
+"“%@” is too large for this column" = "“%@” is too large for this column";
+"“%@” is outside the range of this column, %@ to %@" = "“%@” is outside the range of this column, %@ to %@";
+"%@, current value" = "%@, current value";
+"The calendar cannot show this value. It can be edited as text." = "The calendar cannot show this value. It can be edited as text.";
+"Press Return to choose a value" = "Press Return to choose a value";

@@ -507,15 +507,20 @@ extension GridOnServer {
         }
     }
 
-    /// Refused with the server's error, and neither cut nor stored as NULL.
+    /// A number is refused where it is typed, and a text with the server's
+    /// error. Neither is cut nor stored as NULL.
     func aValueThatDoesNotFitIsRefused() async throws {
         try await withTable("_f", "n INT NULL, note VARCHAR(5) NULL") { table in
             try await behindTheGrid("INSERT INTO \(table) VALUES (1, 1, 'fits')")
             let grid = try await open(table)
             for (column, text) in [(1, "99999999999"), (2, "too long")] {
                 grid.stageEdit(row: 0, column: column, text: text)
-                await grid.save(on: session)
-                #expect(grid.applyError != nil, "\(text)")
+                if column == 1 {
+                    #expect(grid.pendingCount == 0 && grid.editError != nil, "\(text)")
+                } else {
+                    await grid.save(on: session)
+                    #expect(grid.applyError != nil, "\(text)")
+                }
                 grid.discard()
 
                 var row = ["3", "3", "fits"]
@@ -753,11 +758,11 @@ struct GridSavePostgresTests {
             .init("timestamp", "'2024-03-10 23:30:00.123457'", "2024-03-01"),
             .init("timestamptz", "'1901-12-31 23:59:59.999999+00'", "2024-03-01", compared: false),
             .init("timestamptz", "'2037-12-31 23:59:59.999999+00'", "2024-03-01"),
-            .init("timestamp", "'infinity'", "2024-03-01", compared: false),
-            .init("timestamp", "'9999-12-31 23:59:59.999999'", "2024-03-01", compared: false),
+            .init("timestamp", "'infinity'", "2024-03-01"),
+            .init("timestamp", "'9999-12-31 23:59:59.999999'", "2024-03-01"),
             .init("json", #"'{"b": 1, "a":  2}'"#, "{}", compared: false),
             .init("jsonb", #"'{"b": 1.50, "a":  2}'"#, "{}"),
-            .init("bytea", "'\\x00ff'", "0x78", compared: false), .init("time", "'10:00:00.5'", "11:00", compared: false),
+            .init("bytea", "'\\x00ff'", "0x78", compared: false), .init("time", "'10:00:00.5'", "11:00"),
             .init("integer[]", "'{1,2}'", "{3}", compared: false),
         ]
         try await GridOnServer.with(spelling, server) { try await $0.noTypeGivesAFalseConflict(columns) }
