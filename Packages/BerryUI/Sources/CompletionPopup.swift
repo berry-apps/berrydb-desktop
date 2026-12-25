@@ -125,7 +125,7 @@ private struct CompletionListView: View {
 
     private func row(_ item: CompletionItem, selected: Bool) -> some View {
         HStack(spacing: 7) {
-            Image(systemName: item.icon)
+            Image(systemName: item.icon).accessibilityHidden(true)
                 .font(.system(size: 11))
                 .frame(width: 16)
                 .foregroundStyle(selected ? .white : .secondary)

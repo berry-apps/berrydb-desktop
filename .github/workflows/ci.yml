@@ -47,6 +47,8 @@ on:
       - "scripts/test-check-bundled-library-versions.sh"
       - "scripts/check-embed-source.sh"
       - "scripts/test-check-embed-source.sh"
+      - "scripts/check-ui-texts.py"
+      - "scripts/test_check_ui_texts.py"
       - "Makefile"
       - "scripts/test-docker.sh"
       - "scripts/test-test-docker.sh"
@@ -113,6 +115,8 @@ on:
       - "scripts/test-check-bundled-library-versions.sh"
       - "scripts/check-embed-source.sh"
       - "scripts/test-check-embed-source.sh"
+      - "scripts/check-ui-texts.py"
+      - "scripts/test_check_ui_texts.py"
       - "scripts/check-comment-hygiene.sh"
       - "scripts/test-check-comment-hygiene.sh"
       - "scripts/check-size.sh"
@@ -310,6 +314,13 @@ jobs:
         run: |
           scripts/test-check-comment-hygiene.sh
           scripts/check-comment-hygiene.sh "origin/${{ github.base_ref }}"
+
+      - name: Names of icon buttons
+        # A button that shows only an icon has no name for VoiceOver and Voice
+        # Control unless the code gives it one, and nothing else notices.
+        run: |
+          python3 -I scripts/test_check_ui_texts.py
+          python3 -I scripts/check-ui-texts.py
 
       - name: Bundle size and Docker runner tests
         # They took 145 s and 115 s on the macos-15 runner and run at the same

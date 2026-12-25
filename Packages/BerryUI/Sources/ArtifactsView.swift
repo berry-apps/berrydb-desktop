@@ -92,7 +92,7 @@ struct ArtifactsView: View {
 
     private var header: some View {
         HStack {
-            Image(systemName: "shippingbox")
+            Image(systemName: "shippingbox").accessibilityHidden(true)
             Text(L("Artifacts")).font(.headline)
             Spacer()
             TextField(L("Search artifacts"), text: $search)
@@ -121,7 +121,7 @@ struct ArtifactsView: View {
 
     private func row(_ artifact: Artifact) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: artifact.kind.systemImage)
+            Image(systemName: artifact.kind.systemImage).accessibilityHidden(true)
                 .foregroundStyle(.secondary)
                 .padding(.top, 3)
             VStack(alignment: .leading, spacing: 3) {
@@ -139,6 +139,7 @@ struct ArtifactsView: View {
             }
             .buttonStyle(.borderless)
             .help(artifact.kind.isKnown ? L("Open") : L("Created by a newer version"))
+            .accessibilityLabel(L("Open artifact \(artifact.title)"))
             .disabled(!artifact.kind.isKnown)
             Button(role: .destructive) {
                 onDelete(artifact.id)
@@ -147,7 +148,7 @@ struct ArtifactsView: View {
                 Image(systemName: "trash")
             }
             .buttonStyle(.borderless)
-            .help(L("Delete"))
+            .iconName(L("Delete"), spoken: L("Delete artifact \(artifact.title)"))
         }
         .padding(.vertical, 2)
     }

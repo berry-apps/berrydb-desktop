@@ -55,7 +55,7 @@ struct DataSourceBackupSheet: View {
                 ForEach(collections, id: \.self) { collection in
                     Toggle(isOn: binding(for: collection)) {
                         HStack(spacing: 6) {
-                            Image(systemName: session.kind == .vector ? "point.3.filled.connected.trianglepath.dotted" : "tray.full")
+                            Image(systemName: session.kind == .vector ? "point.3.filled.connected.trianglepath.dotted" : "tray.full").accessibilityHidden(true)
                                 .foregroundStyle(.secondary).frame(width: 16)
                             Text(collection)
                         }

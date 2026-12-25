@@ -20,7 +20,7 @@ struct ArtifactMentionSuggestionsView: View {
                         onSelect(item)
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: item.iconName).frame(width: 16)
+                            Image(systemName: item.iconName).accessibilityHidden(true).frame(width: 16)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(item.name)
                                 // An artifact's last-updated time — same-titled

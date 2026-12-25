@@ -193,6 +193,10 @@ public struct ShortcutSettingsView: View {
                                 .frame(minWidth: 76)
                         }
                         .tint(recordingAction == action ? .orange : nil)
+                        .accessibilityLabel(L("Shortcut of \(action.title)"))
+                        .accessibilityValue(
+                            recordingAction == action ? L("Press keys…") : ShortcutStore.shared.shortcut(for: action).display
+                        )
                         Button {
                             ShortcutStore.shared.reset(action)
                             revision += 0 // @AppStorage already bumped by the store
@@ -201,7 +205,7 @@ public struct ShortcutSettingsView: View {
                         }
                         .buttonStyle(.borderless)
                         .disabled(!ShortcutStore.shared.isCustomized(action))
-                        .help(L("Reset to default"))
+                        .iconName(L("Reset to default"), spoken: L("Reset the shortcut of \(action.title)"))
                     }
                 }
             }

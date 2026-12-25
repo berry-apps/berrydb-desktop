@@ -150,7 +150,7 @@ struct BackupManagerView: View {
             List(selection: $selection) {
                 ForEach(viewModel.backupFiles) { file in
                     HStack(spacing: 8) {
-                        Image(systemName: file.isBundle ? "shippingbox" : "doc.text")
+                        Image(systemName: file.isBundle ? "shippingbox" : "doc.text").accessibilityHidden(true)
                             .foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(file.name).font(.callout)

@@ -34,7 +34,7 @@ public struct AboutSheetView: View {
                         .frame(width: 64, height: 64)
                         .shadow(color: .black.opacity(0.15), radius: 4, x: 0, y: 2)
                 } else {
-                    Image(systemName: "cylinder.split.1x2.fill")
+                    Image(systemName: "cylinder.split.1x2.fill").accessibilityHidden(true)
                         .font(.system(size: 48))
                         .foregroundStyle(BerryTheme.accent)
                 }

@@ -17,7 +17,7 @@ struct DDLSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "curlybraces")
+                Image(systemName: "curlybraces").accessibilityHidden(true)
                     .foregroundStyle(.secondary)
                 Text(object.name).font(.headline)
                 Spacer()

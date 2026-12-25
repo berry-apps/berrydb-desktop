@@ -60,7 +60,7 @@ struct UserManagementView: View {
 
     private var header: some View {
         HStack {
-            Image(systemName: "person.2")
+            Image(systemName: "person.2").accessibilityHidden(true)
             Text(L("Users")).font(.headline)
             Spacer()
             Button {

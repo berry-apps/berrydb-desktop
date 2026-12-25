@@ -23,7 +23,7 @@ struct HistoryView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Image(systemName: "clock.arrow.circlepath")
+                Image(systemName: "clock.arrow.circlepath").accessibilityHidden(true)
                 Text(L("History")).font(.headline)
                 Spacer()
                 TextField(L("Search history"), text: $search)
@@ -110,7 +110,7 @@ struct HistoryView: View {
                 Image(systemName: "arrow.down.doc")
             }
             .buttonStyle(.borderless)
-            .help(L("Insert into new SQL tab"))
+            .iconName(L("Insert into new SQL tab"), spoken: L("Insert into new SQL tab: \(entry.sql)"))
         }
         .padding(.vertical, 2)
     }

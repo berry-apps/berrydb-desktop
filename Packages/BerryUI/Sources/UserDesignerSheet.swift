@@ -51,7 +51,7 @@ struct UserDesignerSheet: View {
 
     private var header: some View {
         HStack {
-            Image(systemName: "person.badge.plus")
+            Image(systemName: "person.badge.plus").accessibilityHidden(true)
             Text(L("New User")).font(.headline)
         }
         .padding(10)
@@ -82,7 +82,7 @@ struct UserDesignerSheet: View {
                     Image(systemName: "plus.circle")
                 }
                 .buttonStyle(.borderless)
-                .help(L("Add grant"))
+                .iconName(L("Add grant"))
             }
             ForEach($design.grants) { $grant in
                 HStack {
@@ -106,6 +106,7 @@ struct UserDesignerSheet: View {
                         Image(systemName: "minus.circle")
                     }
                     .buttonStyle(.borderless)
+                    .iconName(L("Remove"), spoken: L("Remove grant \(grantOptions.first { $0.id == grant.privilege }?.label ?? "")"))
                 }
             }
             if !highPrivileges.isEmpty {

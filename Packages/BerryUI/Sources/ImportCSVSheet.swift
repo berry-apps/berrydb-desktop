@@ -19,7 +19,7 @@ struct ImportCSVSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Image(systemName: "square.and.arrow.down")
+                Image(systemName: "square.and.arrow.down").accessibilityHidden(true)
                 Text(L("Import CSV")).font(.headline)
                 Spacer()
             }

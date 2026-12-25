@@ -210,7 +210,7 @@ struct LicenseView: View {
 
     private var header: some View {
         HStack {
-            Image(systemName: LicenseWording.sheetSystemImage())
+            Image(systemName: LicenseWording.sheetSystemImage()).accessibilityHidden(true)
             Text(LicenseWording.sheetTitle()).font(.headline)
             Spacer()
             if isAppleIntelligenceActive {

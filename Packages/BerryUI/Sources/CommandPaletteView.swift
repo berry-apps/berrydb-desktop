@@ -30,7 +30,7 @@ struct CommandPaletteView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                Image(systemName: "magnifyingglass").accessibilityHidden(true).foregroundStyle(.secondary)
                 TextField(L("Type a command…"), text: $query)
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
