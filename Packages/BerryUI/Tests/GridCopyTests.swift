@@ -86,7 +86,9 @@ struct GridCopyTests {
         GridCopy.write(text, formulaProtected: false, to: pasteboard)
         let foreign = try #require(GridCopy.pasteText(from: pasteboard))
         staging.pasteRows(foreign.text, removingFormulaProtection: foreign.formulaProtected)
-        #expect(staging.newRows.count == 1 && staging.editError?.contains("id") == true)
+        #expect(staging.newRows.count == 1)
+        let problem = try #require(staging.editError)
+        #expect(problem.contains("id"))
     }
 
     /// The viewer shows a time as the input does, without the `Z` of the grid.

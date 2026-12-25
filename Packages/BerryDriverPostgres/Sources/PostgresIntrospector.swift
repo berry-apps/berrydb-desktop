@@ -128,7 +128,9 @@ public struct PostgresIntrospector: ValueTypeReading, CatalogReadScoping {
     /// (https://www.postgresql.org/docs/current/datatype-money.html).
     private func moneyDigits() async throws -> String {
         let kept = "SELECT count(*) FROM generate_series(1, 6) AS place WHERE (10::numeric ^ -place)::money <> 0::money"
-        return try await connection.queryAll(kept).first?.first?.displayString.map { "(\($0))" } ?? ""
+        let rows = try await connection.queryAll(kept)
+        guard let digits = rows.first?.first?.displayString else { return "" }
+        return "(\(digits))"
     }
 
     public func tableDetail(_ ref: TableRef) async throws -> TableDetail {

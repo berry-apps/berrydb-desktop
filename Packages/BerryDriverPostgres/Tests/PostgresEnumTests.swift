@@ -88,7 +88,8 @@ struct PostgresEnumServerTests {
             let introspector = try #require(connection.introspector as? any ValueTypeReading)
             let values = ["first", "sad", "it's", "a, b"]
             let types = try await introspector.valueTypes(in: ref)
-            #expect(types["Mood"]?.labels == values && types["f"]?.labels == values && types["f"]?.name == types["Mood"]?.name)
+            for name in ["Mood", "f"] { #expect(types[name]?.labels == values) }
+            #expect(types["f"]?.name == types["Mood"]?.name)
             #expect(types["x"] == ColumnValueType(name: "text"))
             let prices = try await introspector.valueTypes(in: TableRef(database: schema, name: "prices"))
             #expect(prices.mapValues(\.name) == ["id": "integer", "d": "numeric(5,2)", "m": "money(2)"])
