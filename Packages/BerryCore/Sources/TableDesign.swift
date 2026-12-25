@@ -48,15 +48,35 @@ public struct IndexDesign: Sendable, Equatable, Identifiable {
 }
 
 public struct ForeignKeyDesign: Sendable, Equatable, Identifiable {
+    /// A column of the table and the one it refers to.
+    public struct Pair: Sendable, Hashable {
+        public var column: String
+        public var referencedColumn: String
+
+        public init(column: String = "", referencedColumn: String = "") {
+            self.column = column
+            self.referencedColumn = referencedColumn
+        }
+    }
+
     public var id = UUID()
-    public var column: String
+    /// The name of the constraint, nil when the server is to choose one or
+    /// did not give it.
+    public var constraintName: String?
+    /// In the key's own order, and never empty.
+    public var pairs: [Pair]
     /// Nil means the schema of the table that holds the key.
     public var referencedSchema: String?
     public var referencedTable: String
-    public var referencedColumn: String
     /// Nil when the key was read from a table and its action was not.
     public var onDelete: ForeignKeyAction?
     public var onUpdate: ForeignKeyAction?
+    /// As in `ForeignKeyConstraint`.
+    public var match: String?
+    public var attributes: String?
+    /// What an existing key is that no statement of this app makes again, in
+    /// the words of SQL.
+    public var obstacle: String?
 
     public init(
         id: UUID = UUID(),
@@ -68,15 +88,51 @@ public struct ForeignKeyDesign: Sendable, Equatable, Identifiable {
         onUpdate: ForeignKeyAction? = .noAction
     ) {
         self.id = id
-        self.column = column
+        pairs = [Pair(column: column, referencedColumn: referencedColumn)]
         self.referencedSchema = referencedSchema
         self.referencedTable = referencedTable
-        self.referencedColumn = referencedColumn
         self.onDelete = onDelete
         self.onUpdate = onUpdate
     }
 
-    var isComplete: Bool { ![column, referencedTable, referencedColumn].contains(where: \.isBlank) }
+    init(_ key: ForeignKeyConstraint) {
+        self.init(
+            referencedSchema: key.target.database, referencedTable: key.target.name, onDelete: key.onDelete, onUpdate: key.onUpdate
+        )
+        constraintName = key.name
+        if !key.pairs.isEmpty {
+            pairs = key.pairs.map { Pair(column: $0.column, referencedColumn: $0.referencedColumn ?? "") }
+        }
+        match = key.match
+        attributes = key.attributes
+        if key.matchesPeriod {
+            obstacle = "PERIOD"
+        } else if let columns = key.onDeleteColumns {
+            obstacle = "ON DELETE \(key.onDelete?.rawValue ?? "") (\(columns.joined(separator: ", ")))"
+        } else if key.isEnforced == false {
+            obstacle = "NOT ENFORCED"
+        } else if key.isValidated == false {
+            obstacle = "NOT VALID"
+        }
+    }
+
+    /// The first pair, which is the whole of most keys.
+    public var column: String {
+        get { pairs.first?.column ?? "" }
+        set { if pairs.isEmpty { pairs = [Pair(column: newValue)] } else { pairs[0].column = newValue } }
+    }
+
+    public var referencedColumn: String {
+        get { pairs.first?.referencedColumn ?? "" }
+        set { if pairs.isEmpty { pairs = [Pair(referencedColumn: newValue)] } else { pairs[0].referencedColumn = newValue } }
+    }
+
+    var isComplete: Bool {
+        !referencedTable.isBlank && !pairs.isEmpty && pairs.allSatisfy { !$0.column.isBlank && !$0.referencedColumn.isBlank }
+    }
+
+    /// What the key is called on screen.
+    var title: String { pairs.map(\.column).joined(separator: ", ") }
 }
 
 /// A table definition as the table designer edits it. For a new table it
@@ -148,6 +204,11 @@ public struct TableDesign: Sendable, Equatable {
             design.take(try await orNil { try await reader.columnDefinitions(of: ref) } ?? [])
         }
         if let reader = introspector as? any TableRulesReading {
+            // A key as a whole and with its name, which `tableDetail` leaves
+            // out.
+            if let keys = try await orNil({ try await reader.foreignKeyConstraints(.from([ref])) }) {
+                design.foreignKeys = keys.map { ForeignKeyDesign($0) }
+            }
             let rules = try await orNil { try await reader.rulesWithoutKeys(of: [ref])[ref] } ?? nil
             for index in design.indexes.indices {
                 let name = design.indexes[index].name
@@ -240,7 +301,7 @@ public struct TableDesign: Sendable, Equatable {
         func isComplete(_ index: IndexDesign) -> Bool { !index.name.isBlank && !IndexSpec(index).columns.isEmpty }
 
         let spec = TableSpec(
-            columns: named.map(ColumnSpec.init), foreignKeys: foreignKeys.filter(\.isComplete).map(ForeignKeySpec.init)
+            columns: named.map(ColumnSpec.init), foreignKeys: foreignKeys.filter(\.isComplete).map { ForeignKeySpec($0) }
         )
         let unnamed = columns.filter(\.name.isBlank).map {
             BlockedEdit(subject: .column($0.id), name: "", reason: .incomplete)
@@ -249,7 +310,7 @@ public struct TableDesign: Sendable, Equatable {
             BlockedEdit(subject: .index($0.id), name: $0.name, reason: .incomplete)
         }
         let unfinishedKeys = foreignKeys.filter { !$0.isComplete }.map {
-            BlockedEdit(subject: .foreignKey($0.id), name: $0.column, reason: .incomplete)
+            BlockedEdit(subject: .foreignKey($0.id), name: $0.title, reason: .incomplete)
         }
         var changes: [SchemaChange] = [.createTable(ref, spec)]
         for index in indexes where isComplete(index) { changes.append(.createIndex(ref, IndexSpec(index))) }

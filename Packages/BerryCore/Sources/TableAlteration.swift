@@ -29,6 +29,22 @@ public struct TableAlteration {
         try plannedStatements(dialect: dialect).map(\.sql)
     }
 
+    /// The statements that add again the keys which the first `applied`
+    /// statements dropped for a later one to add in another form, by the
+    /// names tables and columns have by then.
+    private func restoring(_ planned: [PlannedStatement], applied: Int, dialect: any SQLDialect) throws -> [String] {
+        func name(_ change: SchemaChange) -> String? {
+            if case .addForeignKey(_, let key) = change { key.constraintName } else { nil }
+        }
+        let done = planned.prefix(applied).flatMap(\.changes)
+        let missing = Set(planned.dropFirst(applied).flatMap(\.changes).compactMap(name))
+        let lost = done.enumerated().compactMap { place, change -> SchemaChange? in
+            guard case .dropForeignKey(_, let key) = change, let name = key.constraintName, missing.contains(name) else { return nil }
+            return done.dropFirst(place + 1).reduce(change.inverse) { $0.renamed(by: $1) }
+        }
+        return try driver.schemaChangeEmitter?.statements(for: SchemaChangePlan(changes: lost), dialect: dialect).map(\.sql) ?? []
+    }
+
     /// Runs the alteration through the single SQL path, in one transaction
     /// where the engine undoes schema changes with it. Elsewhere a failure
     /// after the first statement is a `PartialApplyError` naming what stays
@@ -46,13 +62,19 @@ public struct TableAlteration {
         let blocked = plan.blocked
         guard blocked.isEmpty else { throw BlockedEditsError(edits: blocked) }
         let session = session.requiring(database: original.catalog)
-        let sqls = try statements(dialect: session.dialect)
+        let planned = try plannedStatements(dialect: session.dialect)
+        let sqls = planned.map(\.sql)
         guard !sqls.isEmpty else { return 0 }
         let approval = try await QueryService.authorization(for: sqls, on: session, given: authorization)
-        return try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval, check: { [original] in
-            let ref = original.ref
-            let current = try await TableDesign.load(ref, from: session.introspector)
-            guard current.hasSameDefinition(as: original) else { throw TableChangedError(table: ref) }
-        })
+        do {
+            return try await TransactionScope.run(sqls, on: session, changesSchema: true, authorization: approval, check: { [original] in
+                let ref = original.ref
+                let current = try await TableDesign.load(ref, from: session.introspector)
+                guard current.hasSameDefinition(as: original) else { throw TableChangedError(table: ref) }
+            })
+        } catch var partial as PartialApplyError {
+            partial.restoring = (try? restoring(planned, applied: partial.applied.count, dialect: session.dialect)) ?? []
+            throw partial
+        }
     }
 }

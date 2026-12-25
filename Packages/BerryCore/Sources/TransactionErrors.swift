@@ -48,6 +48,9 @@ public struct PartialApplyError: LocalizedError, Sendable {
     /// Whether the failed statement can be applied all the same, see
     /// `Session.mayHaveApplied`.
     public let failedMayBeApplied: Bool
+    /// The statements that bring back what the applied ones removed for a
+    /// later one to replace.
+    public var restoring: [String] = []
 
     public var errorDescription: String? {
         "\(applied.count) of \(total) statements were applied and stay in the database. The next one failed: \(failedAt.message)"

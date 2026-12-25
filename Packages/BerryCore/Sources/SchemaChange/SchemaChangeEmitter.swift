@@ -4,11 +4,19 @@ import Foundation
 /// A statement ready to run, and what it can cost.
 public struct PlannedStatement: Sendable, Equatable {
     public let sql: String
-    public let risks: Set<ChangeRisk>
+    public var risks: Set<ChangeRisk>
+    /// What the statement does, in the order of its clauses.
+    public let changes: [SchemaChange]
 
-    public init(sql: String, risks: Set<ChangeRisk> = []) {
+    public init(sql: String, risks: Set<ChangeRisk> = [], changes: [SchemaChange] = []) {
         self.sql = sql
         self.risks = risks
+        self.changes = changes
+    }
+
+    /// Whether both run the same and say the same about it.
+    public static func == (left: PlannedStatement, right: PlannedStatement) -> Bool {
+        left.sql == right.sql && left.risks == right.risks
     }
 }
 
@@ -61,7 +69,7 @@ extension StatementPerChangeEmitter {
 
     func statements(for plan: SchemaChangePlan, dialect: any SQLDialect) throws -> [PlannedStatement] {
         let statements = try plan.changes.flatMap { change in
-            try sqls(for: change, dialect: dialect).map { PlannedStatement(sql: $0, risks: plan.risks(of: change)) }
+            try sqls(for: change, dialect: dialect).map { PlannedStatement(sql: $0, risks: plan.risks(of: change), changes: [change]) }
         }
         return statements.markingNonTransactional(dialect)
     }
@@ -73,7 +81,11 @@ extension [PlannedStatement] {
     /// Statements the engine commits one by one cannot be undone together.
     func markingNonTransactional(_ dialect: any SQLDialect) -> [PlannedStatement] {
         guard count > 1, dialect.transactions.ddl != .transactional else { return self }
-        return map { PlannedStatement(sql: $0.sql, risks: $0.risks.union([.nonTransactional])) }
+        return map { statement in
+            var statement = statement
+            statement.risks.insert(.nonTransactional)
+            return statement
+        }
     }
 }
 
@@ -145,9 +157,12 @@ func foreignKey(
     if leavingOutOwnSchema, schema == table.database ?? table.catalog { schema = nil }
     let referenced = TableRef(database: schema, name: key.referencedTable)
     let constraint = key.constraintName.map { "CONSTRAINT \(dialect.quoteIdentifier($0)) " } ?? ""
-    return constraint + "FOREIGN KEY (\(dialect.quoteIdentifier(key.column)))"
-        + " REFERENCES \(dialect.qualifiedName(of: referenced)) (\(dialect.quoteIdentifier(key.referencedColumn)))"
+    func list(_ columns: [String]) -> String { columns.map(dialect.quoteIdentifier).joined(separator: ", ") }
+    return constraint + "FOREIGN KEY (\(list(key.pairs.map(\.column))))"
+        + " REFERENCES \(dialect.qualifiedName(of: referenced)) (\(list(key.pairs.map(\.referencedColumn))))"
+        + (key.match.map { " \($0)" } ?? "")
         + referentialAction("ON DELETE", key.onDelete) + referentialAction("ON UPDATE", key.onUpdate)
+        + (key.attributes.map { " \($0)" } ?? "")
 }
 
 /// NO ACTION is what a key without the clause has. An action that was not

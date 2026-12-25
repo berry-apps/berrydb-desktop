@@ -187,11 +187,13 @@ struct DesignEditDiffTests {
 
     @Test(arguments: sqlEngines)
     func foreignKeyRedefinitionIsBlocked(driver: DriverID) {
-        #expect(blockedReasons(driver) { $0.foreignKeys[0].referencedTable = "people" } == [.foreignKeyChanged])
-        #expect(blockedReasons(driver) { $0.foreignKeys[0].referencedColumn = "code" } == [.foreignKeyChanged])
-        #expect(blockedReasons(driver) { $0.foreignKeys[0].column = "code" } == [.foreignKeyChanged])
-        #expect(blockedReasons(driver) { $0.foreignKeys[0].onDelete = .cascade } == [.foreignKeyChanged])
-        #expect(blockedReasons(driver) { $0.foreignKeys[0].onUpdate = .setNull } == [.foreignKeyChanged])
+        // The other engines need the name of the key, which this one lacks.
+        let reason: BlockedEdit.Reason = driver == .sqlite || driver == .libsql ? .foreignKeyChanged : .foreignKeyUnread
+        #expect(blockedReasons(driver) { $0.foreignKeys[0].referencedTable = "people" } == [reason])
+        #expect(blockedReasons(driver) { $0.foreignKeys[0].referencedColumn = "code" } == [reason])
+        #expect(blockedReasons(driver) { $0.foreignKeys[0].column = "code" } == [reason])
+        #expect(blockedReasons(driver) { $0.foreignKeys[0].onDelete = .cascade } == [reason])
+        #expect(blockedReasons(driver) { $0.foreignKeys[0].onUpdate = .setNull } == [reason])
     }
 
     /// A key read with the name of its own schema and one that leaves it out
@@ -207,7 +209,8 @@ struct DesignEditDiffTests {
 
     @Test(arguments: sqlEngines)
     func droppedForeignKeyIsBlocked(driver: DriverID) {
-        #expect(blockedReasons(driver) { $0.foreignKeys = [] } == [.foreignKeyRemoved])
+        let reason: BlockedEdit.Reason = driver == .sqlite || driver == .libsql ? .foreignKeyRemoved : .foreignKeyUnread
+        #expect(blockedReasons(driver) { $0.foreignKeys = [] } == [reason])
     }
 
     @Test(arguments: [DriverID.sqlite, .libsql])
@@ -317,32 +320,21 @@ struct DesignEditDiffTests {
         ])
     }
 
-    /// PostgreSQL drops both with the column; the other engines need the
-    /// constraint's name first.
-    @Test func removingAColumnWithItsKeyAndIndex() {
-        func remove(_ design: inout TableDesign) {
-            design.columns.remove(at: 1)
-            design.foreignKeys = []
-            design.indexes = []
-        }
-        #expect(plan(.postgres, remove) == SchemaChangePlan(
-            changes: [.dropColumn(Self.table, ColumnSpec(name: "customer_id", type: "int"))]
-        ))
-        #expect(plan(.sqlserver, remove).blocked.map(\.reason) == [.foreignKeyRemoved])
-    }
-
-    /// Both pairs could be one constraint, which would go as a whole.
-    @Test func aKeyThatMayHaveMoreColumnsStaysBlocked() {
+    /// The key goes first, by its name. PostgreSQL drops the index with the
+    /// column.
+    @Test(arguments: [DriverID.postgres, .mysql, .sqlserver])
+    func removingAColumnWithItsKeyAndIndex(driver: DriverID) {
         var table = original
-        table.indexes = []
-        table.foreignKeys.append(ForeignKeyDesign(
-            column: "code", referencedSchema: "crm", referencedTable: "customers", referencedColumn: "code"
-        ))
+        table.foreignKeys[0].constraintName = "fk"
         var edited = table
         edited.columns.remove(at: 1)
-        edited.foreignKeys.remove(at: 0)
-        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: .postgres).blocked.map(\.reason)
-            == [.foreignKeyRemoved])
+        edited.foreignKeys = []
+        edited.indexes = []
+        let dropIndex = SchemaChange.dropIndex(Self.table, IndexSpec(name: "idx_a", columns: ["customer_id", "code"]))
+        #expect(DesignEditDiff.plan(original: table, edited: edited, driver: driver) == SchemaChangePlan(
+            changes: [.dropForeignKey(Self.table, ForeignKeySpec(table.foreignKeys[0]))] + (driver == .postgres ? [] : [dropIndex])
+                + [.dropColumn(Self.table, ColumnSpec(name: "customer_id", type: "int"))]
+        ))
     }
 
     // MARK: Inverses

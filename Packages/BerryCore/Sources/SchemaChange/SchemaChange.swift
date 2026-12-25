@@ -38,31 +38,43 @@ public struct IndexSpec: Sendable, Hashable {
     }
 }
 
-/// A foreign key of one column as a schema change describes it.
+/// A foreign key as a schema change describes it.
 public struct ForeignKeySpec: Sendable, Hashable {
-    /// Nil when the name is not known, as for a key read by an introspector,
-    /// or when the server is to choose one.
+    /// Nil when the name is not known or when the server is to choose one.
     public var constraintName: String?
-    public var column: String
+    /// In the key's own order.
+    public var pairs: [ForeignKeyDesign.Pair]
     /// Nil means the schema of the table that holds the key.
     public var referencedSchema: String?
     public var referencedTable: String
-    public var referencedColumn: String
     /// Nil when the key was read from a table and its action was not.
     public var onDelete: ForeignKeyAction?
     public var onUpdate: ForeignKeyAction?
+    /// As in `ForeignKeyConstraint`.
+    public var match: String?
+    public var attributes: String?
 
+    /// A key of one column.
     public init(
         constraintName: String? = nil, column: String, referencedSchema: String? = nil, referencedTable: String,
         referencedColumn: String, onDelete: ForeignKeyAction? = .noAction, onUpdate: ForeignKeyAction? = .noAction
     ) {
         self.constraintName = constraintName
-        self.column = column
+        pairs = [.init(column: column, referencedColumn: referencedColumn)]
         self.referencedSchema = referencedSchema
         self.referencedTable = referencedTable
-        self.referencedColumn = referencedColumn
         self.onDelete = onDelete
         self.onUpdate = onUpdate
+    }
+
+    init(_ key: ForeignKeyDesign) {
+        self.init(
+            constraintName: key.constraintName, column: "", referencedSchema: key.referencedSchema,
+            referencedTable: key.referencedTable, referencedColumn: "", onDelete: key.onDelete, onUpdate: key.onUpdate
+        )
+        pairs = key.pairs
+        match = key.match
+        attributes = key.attributes
     }
 }
 
@@ -131,6 +143,26 @@ public enum SchemaChange: Sendable, Hashable {
     }
 }
 
+extension SchemaChange {
+    /// A key to add, by the names its columns have after `change`; any other
+    /// change as it is.
+    func renamed(by change: SchemaChange) -> SchemaChange {
+        guard case .addForeignKey(let table, var key) = self else { return self }
+        let names: (from: String, to: String)
+        switch change {
+        case .renameColumn(_, let from, let to): names = (from, to)
+        case .alterColumn(_, let from, let to): names = (from.name, to.name)
+        default: return self
+        }
+        let isParent = change.table == TableRef(database: key.referencedSchema ?? table.database, name: key.referencedTable)
+        for place in key.pairs.indices {
+            if change.table == table, key.pairs[place].column == names.from { key.pairs[place].column = names.to }
+            if isParent, key.pairs[place].referencedColumn == names.from { key.pairs[place].referencedColumn = names.to }
+        }
+        return .addForeignKey(table, key)
+    }
+}
+
 /// What a statement can cost beyond the change it makes.
 public enum ChangeRisk: Sendable, Hashable {
     /// The values of the column are deleted with it.
@@ -138,6 +170,9 @@ public enum ChangeRisk: Sendable, Hashable {
     /// The values of the column are converted to another type, or to one
     /// that is not NULL.
     case valuesConverted(column: String)
+    /// The old key is gone before the new one is there, and stays gone when
+    /// the server refuses the new one.
+    case foreignKeyGap
     /// An existing index is dropped and built again.
     case indexRebuild
     /// The statement is one of several that the engine does not undo

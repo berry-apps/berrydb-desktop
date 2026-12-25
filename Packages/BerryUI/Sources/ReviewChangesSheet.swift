@@ -90,7 +90,7 @@ struct ReviewChangesSheet: View {
                 Label(error, systemImage: "xmark.octagon.fill")
                     .foregroundStyle(.red)
                     .textSelection(.enabled)
-                    .lineLimit(4)
+                    .lineLimit(8)
                     .help(error)
             }
             HStack(spacing: 10) {

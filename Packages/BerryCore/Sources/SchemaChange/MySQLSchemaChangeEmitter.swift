@@ -4,6 +4,12 @@ import BerryDriverKit
 /// TABLE with several clauses is applied as a whole or not at all on InnoDB
 /// (https://dev.mysql.com/doc/refman/8.4/en/atomic-ddl.html). So all changes
 /// of an existing table become the clauses of one statement.
+///
+/// A key that is dropped and added again under its name is the exception: one
+/// statement cannot do both (error 1826 on MySQL 8.4 and 26.10, errno 121 on
+/// MariaDB 11.8). Such keys are dropped in a statement of their own, and the
+/// next one does all the rest, so a refusal leaves the table without those
+/// keys and otherwise as it was.
 struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
     /// A new table and its indexes are statements of their own, in the form
     /// the other engines take, and changes are not collected past a CREATE or
@@ -14,40 +20,56 @@ struct MySQLSchemaChangeEmitter: SchemaChangeEmitter {
         var altered: [TableRef] = []
         var clauses: [TableRef: [String]] = [:]
         var risks: [TableRef: Set<ChangeRisk>] = [:]
+        var changes: [TableRef: [SchemaChange]] = [:]
         func finishAlterations() {
             statements += altered.map { table in
                 let list = clauses[table] ?? []
                 let separator = list.count > 1 ? "\n  " : " "
                 return PlannedStatement(
                     sql: "ALTER TABLE \(dialect.qualifiedName(of: table))\(separator)" + list.joined(separator: ",\n  "),
-                    risks: risks[table] ?? []
+                    risks: risks[table] ?? [], changes: changes[table] ?? []
                 )
             }
             altered = []
             clauses = [:]
             risks = [:]
+            changes = [:]
         }
+        let added = Set(plan.changes.compactMap { change -> KeyName? in
+            if case .addForeignKey(let table, let key) = change { KeyName(table: table, name: key.constraintName) } else { nil }
+        })
         for change in plan.changes {
             switch change {
+            case .dropForeignKey(let table, let key) where added.contains(KeyName(table: table, name: key.constraintName)):
+                statements.append(PlannedStatement(
+                    sql: "ALTER TABLE \(dialect.qualifiedName(of: table)) \(try clause(for: change, dialect: dialect))",
+                    risks: [.foreignKeyGap], changes: [change]
+                ))
             case .createTable(let table, let spec):
                 finishAlterations()
                 created.insert(table)
                 statements.append(PlannedStatement(
-                    sql: createTable(spec, named: table, dialect: dialect, leavingOutOwnSchema: true)
+                    sql: createTable(spec, named: table, dialect: dialect, leavingOutOwnSchema: true), changes: [change]
                 ))
             case .dropTable(let table, _):
                 finishAlterations()
                 statements.append(PlannedStatement(sql: dropTable(table, dialect: dialect), risks: plan.risks(of: change)))
             case .createIndex(let table, let spec) where created.contains(table) && clauses[table] == nil:
-                statements.append(PlannedStatement(sql: createIndex(spec, on: table, dialect: dialect)))
+                statements.append(PlannedStatement(sql: createIndex(spec, on: table, dialect: dialect), changes: [change]))
             default:
                 if clauses[change.table] == nil { altered.append(change.table) }
                 clauses[change.table, default: []].append(try clause(for: change, dialect: dialect))
                 risks[change.table, default: []].formUnion(plan.risks(of: change))
+                changes[change.table, default: []].append(change)
             }
         }
         finishAlterations()
         return statements.markingNonTransactional(dialect)
+    }
+
+    private struct KeyName: Hashable {
+        let table: TableRef
+        let name: String?
     }
 
     /// https://dev.mysql.com/doc/refman/8.4/en/alter-table.html. A server

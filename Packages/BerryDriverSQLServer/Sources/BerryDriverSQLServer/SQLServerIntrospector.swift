@@ -389,7 +389,7 @@ public struct SQLServerIntrospector: Introspector {
             """
             SELECT fk.object_id, fk.name, ss.name, so.name, sc.name, rs.name, ro.name, rc.name,
                    CAST(fk.delete_referential_action AS INT), CAST(fk.update_referential_action AS INT),
-                   fk.is_disabled, fk.is_not_trusted
+                   fk.is_disabled, fk.is_not_trusted, CASE WHEN fk.is_not_for_replication = 1 THEN 'NOT FOR REPLICATION' END
             FROM \(source)
             JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
             JOIN sys.objects so ON so.object_id = fk.parent_object_id
@@ -414,7 +414,7 @@ public struct SQLServerIntrospector: Introspector {
                 target: row.text(6).map { TableRef(database: row.text(5), name: $0) } ?? ForeignKeyConstraint.unknownTarget,
                 name: name, ordinal: 0, pairs: pairs,
                 onDelete: Self.foreignKeyAction(row[8]), onUpdate: Self.foreignKeyAction(row[9]),
-                isEnforced: !row.flag(10), isValidated: !row.flag(11)
+                isEnforced: !row.flag(10), isValidated: !row.flag(11), attributes: row.text(12)
             ))
             pairs = []
         }

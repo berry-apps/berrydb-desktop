@@ -291,6 +291,14 @@ struct TableDesignerSheet: View {
             }
             ForEach($draft.design.foreignKeys) { $fk in
                 VStack(alignment: .leading, spacing: 4) {
+                    if let name = fk.constraintName {
+                        Text(name)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(name)
+                    }
                     HStack(spacing: 6) {
                         // FK column is one of THIS table's columns.
                         suggestField(L("column"), text: $fk.column, width: 100,
@@ -318,17 +326,53 @@ struct TableDesignerSheet: View {
                                 refColumnCache[table] = await columnsProvider(table)
                             }
                     }
+                    ForEach(Array(fk.pairs.indices.dropFirst()), id: \.self) { place in
+                        furtherPair(place, of: $fk)
+                    }
                     HStack(spacing: 6) {
                         Text(L("ON DELETE")).font(.caption2).foregroundStyle(.secondary)
                         actionPicker($fk.onDelete)
                         Text(L("ON UPDATE")).font(.caption2).foregroundStyle(.secondary)
                         actionPicker($fk.onUpdate)
-                        Spacer()
+                        Spacer(minLength: 0)
+                        Button {
+                            fk.pairs.append(.init())
+                        } label: {
+                            Image(systemName: "plus.square.on.square")
+                        }
+                        .buttonStyle(.borderless)
+                        .help(L("Add a column pair to this key"))
+                        .accessibilityLabel(L("Add a column pair to this key"))
                     }
                 }
                 .padding(6)
                 .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
             }
+        }
+    }
+
+    /// A key of several columns has one row more for each. The position comes
+    /// from the row that was drawn, so it is checked against the key.
+    private func furtherPair(_ place: Int, of key: Binding<ForeignKeyDesign>) -> some View {
+        func field(_ part: WritableKeyPath<ForeignKeyDesign.Pair, String>) -> Binding<String> {
+            Binding(
+                get: { key.wrappedValue.pairs.indices.contains(place) ? key.wrappedValue.pairs[place][keyPath: part] : "" },
+                set: { if key.wrappedValue.pairs.indices.contains(place) { key.wrappedValue.pairs[place][keyPath: part] = $0 } }
+            )
+        }
+        return HStack(spacing: 6) {
+            suggestField(L("column"), text: field(\.column), width: 100, options: design.columns.map(\.name).filter { !$0.isEmpty })
+            Image(systemName: "arrow.right").foregroundStyle(.secondary)
+            suggestField(L("ref column"), text: field(\.referencedColumn), width: 110,
+                         options: refColumnCache[referencedTable(of: key.wrappedValue)] ?? [])
+            Button {
+                if key.wrappedValue.pairs.indices.contains(place) { key.wrappedValue.pairs.remove(at: place) }
+            } label: {
+                Image(systemName: "minus.square")
+            }
+            .buttonStyle(.borderless)
+            .help(L("Remove this column pair"))
+            .accessibilityLabel(L("Remove this column pair"))
         }
     }
 
@@ -402,7 +446,7 @@ struct TableDesignerSheet: View {
             }
         }
         .labelsHidden()
-        .frame(minWidth: 80, maxWidth: 130)
+        .frame(minWidth: 80, maxWidth: 150)
     }
 
     // MARK: - Notices + footer

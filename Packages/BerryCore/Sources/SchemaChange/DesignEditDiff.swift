@@ -63,7 +63,9 @@ private struct Comparison {
     }
 
     /// Drops run first and by the names the table has now, so a column or an
-    /// index can take the name of one the same edit removes. Indexes go
+    /// index can take the name of one the same edit removes. Foreign keys go
+    /// before the indexes and columns they use, those that are added again
+    /// before the ones that are not, and are added last. Indexes go
     /// before columns, because SQL Server refuses to drop a column an index
     /// uses
     /// (https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql),
@@ -77,10 +79,10 @@ private struct Comparison {
         }
         let columns = compareColumns()
         let indexes = compareIndexes()
-        let addedKeys = compareForeignKeys()
+        let keys = compareForeignKeys()
         return SchemaChangePlan(
-            changes: indexes.dropped + columns.dropped + indexes.renamed + columns.renamed + columns.altered
-                + columns.added + indexes.created + addedKeys,
+            changes: keys.dropped + indexes.dropped + columns.dropped + indexes.renamed + columns.renamed + columns.altered
+                + columns.added + indexes.created + keys.added,
             blocked: blocked, rebuiltIndexes: indexes.rebuilt, convertedColumns: converted
         )
     }
@@ -320,45 +322,67 @@ private struct Comparison {
 
     // MARK: Foreign keys
 
-    private mutating func compareForeignKeys() -> [SchemaChange] {
+    /// No engine changes the columns or the rules of a key, so a changed one
+    /// is dropped and added again under its name.
+    private mutating func compareForeignKeys() -> (dropped: [SchemaChange], added: [SchemaChange]) {
         let originals = Dictionary(original.foreignKeys.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let isFixed = driver == .sqlite || driver == .libsql
+        var replaced: [SchemaChange] = []
         var added: [SchemaChange] = []
         for key in edited.foreignKeys {
             let subject = BlockedEdit.Subject.foreignKey(key.id)
             let before = originals[key.id]
-            let column = reference(key.column, unchanged: key.column == before?.column)
-            let pointsToItself = referencesItself(key)
-            let referenced: ColumnReference = pointsToItself
-                ? reference(key.referencedColumn, unchanged: key.referencedColumn == before?.referencedColumn)
-                : .unknown(key.referencedColumn)
-            if let removed = removedColumn(in: [column, referenced]) {
-                block(subject, before?.column ?? key.column, .usesRemovedColumn(removed))
+            let columns = references(key.pairs.map(\.column), before: before?.pairs.map(\.column))
+            let referenced = referencesItself(key)
+                ? references(key.pairs.map(\.referencedColumn), before: before?.pairs.map(\.referencedColumn))
+                : key.pairs.map { .unknown($0.referencedColumn) }
+            if let removed = removedColumn(in: columns + referenced) {
+                block(subject, before?.title ?? key.title, .usesRemovedColumn(removed))
                 continue
             }
             if let before {
-                let referencedBefore: ColumnReference = referencesItself(before)
-                    ? originalReference(before.referencedColumn) : .unknown(before.referencedColumn)
-                let isSame = column == originalReference(before.column) && referenced == referencedBefore
-                    && key.referencedTable == before.referencedTable && referencedSchema(key) == referencedSchema(before)
-                    && key.onDelete == before.onDelete && key.onUpdate == before.onUpdate
-                if !isSame { block(subject, before.column, .foreignKeyChanged) }
+                let referencedBefore = before.pairs.map {
+                    referencesItself(before) ? originalReference($0.referencedColumn) : .unknown($0.referencedColumn)
+                }
+                let leadsToTheSame = key.referencedTable == before.referencedTable
+                    && referencedSchema(key) == referencedSchema(before) && referenced == referencedBefore
+                let hasSameRules = key.onDelete == before.onDelete && key.onUpdate == before.onUpdate
+                if leadsToTheSame, hasSameRules, columns == before.pairs.map({ originalReference($0.column) }) { continue }
+            }
+            if let before, let reason = isFixed ? .foreignKeyChanged : Self.obstacle(toReplacing: before) {
+                block(subject, before.title, reason)
             } else if !key.isComplete {
-                block(subject, key.column, .incomplete)
-            } else if driver == .sqlite || driver == .libsql {
-                block(subject, key.column, .foreignKeyAdded)
+                block(subject, before?.title ?? key.title, .incomplete)
+            } else if before == nil, isFixed {
+                block(subject, key.title, .foreignKeyAdded)
             } else {
-                added.append(.addForeignKey(table, ForeignKeySpec(
-                    column: finalName(column), referencedSchema: key.referencedSchema,
-                    referencedTable: key.referencedTable, referencedColumn: finalName(referenced),
-                    onDelete: key.onDelete, onUpdate: key.onUpdate
-                )))
+                if let before { replaced.append(.dropForeignKey(table, ForeignKeySpec(before))) }
+                var spec = ForeignKeySpec(key)
+                spec.pairs = zip(columns, referenced).map { .init(column: finalName($0), referencedColumn: finalName($1)) }
+                added.append(.addForeignKey(table, spec))
             }
         }
         let kept = Set(edited.foreignKeys.map(\.id))
-        for key in original.foreignKeys where !kept.contains(key.id) && !isDroppedWithItsColumn(key) {
-            block(.foreignKey(key.id), key.column, .foreignKeyRemoved)
+        var removed: [SchemaChange] = []
+        for key in original.foreignKeys where !kept.contains(key.id) {
+            if isFixed {
+                block(.foreignKey(key.id), key.title, .foreignKeyRemoved)
+            } else if key.isUnread {
+                block(.foreignKey(key.id), key.title, .foreignKeyUnread)
+            } else {
+                removed.append(.dropForeignKey(table, ForeignKeySpec(key)))
+            }
         }
-        return added
+        return (replaced + removed, added)
+    }
+
+    private func references(_ names: [String], before: [String]?) -> [ColumnReference] {
+        names.map { reference($0, unchanged: names == before) }
+    }
+
+    /// Why the key cannot be made again with all it has.
+    private static func obstacle(toReplacing key: ForeignKeyDesign) -> BlockedEdit.Reason? {
+        key.isUnread ? .foreignKeyUnread : key.obstacle.map { .foreignKeyHas($0) }
     }
 
     private func referencesItself(_ key: ForeignKeyDesign) -> Bool {
@@ -366,19 +390,12 @@ private struct Comparison {
     }
 
     private func referencedSchema(_ key: ForeignKeyDesign) -> String? { key.referencedSchema ?? original.database }
+}
 
-    /// PostgreSQL drops the constraints of a column with it
-    /// (https://www.postgresql.org/docs/current/sql-altertable.html), the
-    /// whole of one that has more columns. Each pair of such a key is listed
-    /// apart, without the constraint's name, so a key still listed for
-    /// another column of the same table may be part of this one.
-    private func isDroppedWithItsColumn(_ key: ForeignKeyDesign) -> Bool {
-        guard driver == .postgres, isRemoved(key.column) else { return false }
-        return !edited.foreignKeys.contains {
-            $0.referencedTable == key.referencedTable && referencedSchema($0) == referencedSchema(key)
-                && $0.referencedColumn != key.referencedColumn
-        }
-    }
+extension ForeignKeyDesign {
+    /// The server did not give the name, the target or a rule of an existing
+    /// key.
+    fileprivate var isUnread: Bool { constraintName == nil || onDelete == nil || onUpdate == nil || referencedTable.isEmpty }
 }
 
 /// Looks columns up by name: the exact one first, since PostgreSQL tells
@@ -429,15 +446,6 @@ extension IndexSpec {
     }
 }
 
-extension ForeignKeySpec {
-    init(_ key: ForeignKeyDesign) {
-        self.init(
-            column: key.column, referencedSchema: key.referencedSchema, referencedTable: key.referencedTable,
-            referencedColumn: key.referencedColumn, onDelete: key.onDelete, onUpdate: key.onUpdate
-        )
-    }
-}
-
 extension TableDesign {
     /// Whether both describe the same table, whatever the ids. Indexes and
     /// foreign keys are compared without their order, which not every
@@ -449,6 +457,6 @@ extension TableDesign {
         return name == other.name && database == other.database
             && columns.map(ColumnSpec.init) == other.columns.map(ColumnSpec.init)
             && count(indexes.map(IndexSpec.init)) == count(other.indexes.map(IndexSpec.init))
-            && count(foreignKeys.map(ForeignKeySpec.init)) == count(other.foreignKeys.map(ForeignKeySpec.init))
+            && count(foreignKeys.map { ForeignKeySpec($0) }) == count(other.foreignKeys.map { ForeignKeySpec($0) })
     }
 }

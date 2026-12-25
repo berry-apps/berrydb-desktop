@@ -84,15 +84,19 @@ func blockedEditMessage(_ edit: BlockedEdit, bundle: Bundle = berryModuleBundle)
         return text("This database can't rename index \"\(name)\". Remove it and add an index with the new name.")
     case .usesRemovedColumn(let column):
         return switch edit.subject {
-        case .foreignKey: text("The foreign key on \"\(name)\" uses column \"\(column)\", which is being removed.")
+        case .foreignKey: text("The foreign key on \"\(name)\" uses column \"\(column)\", which is being removed. Remove the whole key too, or change its columns.")
         case .table, .column, .index: text("Index \"\(name)\" uses column \"\(column)\", which is being removed. Remove or change the index too.")
         }
     case .foreignKeyAdded:
         return text("This database can't add a foreign key to an existing table.")
     case .foreignKeyChanged:
-        return text("Changing the foreign key on \"\(name)\" isn't supported yet.")
+        return text("This database can't change the foreign key on \"\(name)\" of an existing table.")
     case .foreignKeyRemoved:
-        return text("Removing the foreign key on \"\(name)\" isn't supported yet.")
+        return text("This database can't remove the foreign key on \"\(name)\" from an existing table.")
+    case .foreignKeyUnread:
+        return text("The server did not give the name, the target or a rule of the foreign key on \"\(name)\", so it can't be changed or removed here.")
+    case .foreignKeyHas(let attribute):
+        return text("The foreign key on \"\(name)\" can't be added again as it is: \(attribute). It can be removed.")
     }
 }
 
@@ -104,6 +108,12 @@ func alterationWarnings(for statements: [PlannedStatement], bundle: Bundle = ber
     if risks.contains(where: { if case .valuesConverted = $0 { true } else { false } }) {
         warnings.append(String(
             localized: "The server converts the values of a changed column and may lock the table while it does. A value that doesn't fit is refused, or on some servers cut or replaced.",
+            bundle: bundle
+        ))
+    }
+    if risks.contains(.foreignKeyGap) {
+        warnings.append(String(
+            localized: "The old foreign key is removed before the new one is added. If the server refuses the new one, the old one stays removed, and the message then holds the statement that brings it back.",
             bundle: bundle
         ))
     }

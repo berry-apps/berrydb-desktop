@@ -48,6 +48,33 @@ struct TableDesignerPictures {
         )
     }
 
+    /// A key of two columns that changed what it does on delete, and a key
+    /// that cannot be changed.
+    private static func keys() -> TableDesignDraft {
+        var pair = ForeignKeyDesign(column: "shop_id", referencedTable: "customers", referencedColumn: "shop_id")
+        pair.constraintName = "orders_customer_of_the_same_shop_fkey"
+        pair.pairs.append(.init(column: "customer_id", referencedColumn: "id"))
+        var unread = ForeignKeyDesign(column: "carrier_id", referencedTable: "carriers", referencedColumn: "id")
+        unread.onDelete = nil
+        let original = TableDesign(
+            name: "orders", database: "shop",
+            columns: [read("shop_id", "bigint"), read("customer_id", "bigint"), read("carrier_id", "bigint")],
+            foreignKeys: [pair, unread]
+        )
+        let draft = TableDesignDraft(original)
+        draft.design.foreignKeys[0].onDelete = .cascade
+        draft.design.foreignKeys[1].onUpdate = .cascade
+        return draft
+    }
+
+    @Test func picturesOfKeys() async throws {
+        for driver in [DriverID.postgres, .mysql] {
+            let name = "designer-keys-\(driver.rawValue)"
+            try await ViewSnapshot.write(name, size: CGSize(width: 1_000, height: 620), designer(Self.keys(), driver: driver))
+            try await ViewSnapshot.write("\(name)-narrow", size: CGSize(width: 480, height: 420), designer(Self.keys(), driver: driver))
+        }
+    }
+
     @Test func pictures() async throws {
         for isBlocked in [false, true] {
             let name = isBlocked ? "designer-blocked" : "designer-columns"

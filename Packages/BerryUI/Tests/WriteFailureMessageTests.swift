@@ -48,6 +48,14 @@ struct WriteFailureMessageTests {
         #expect(firstLine.contains("Duplicate column"))
     }
 
+    @Test func offersTheStatementThatBringsAKeyBack() throws {
+        var error = partial(applied: ["ALTER TABLE t DROP FOREIGN KEY k"], total: 2)
+        error.restoring = ["ALTER TABLE t ADD CONSTRAINT k FOREIGN KEY (a) REFERENCES p (id)"]
+        let lines = writeFailureMessage(error, bundle: try vietnamese()).components(separatedBy: "\n")
+        #expect(lines.first?.contains("Duplicate column") == true)
+        #expect(lines.last == error.restoring[0] + ";")
+    }
+
     /// The designers' sheets have a fixed height.
     @Test func shortensALongList() throws {
         let statements = (1...9).map { "ALTER TABLE t ADD c\($0) VARCHAR(\(String(repeating: "9", count: 400)))" }

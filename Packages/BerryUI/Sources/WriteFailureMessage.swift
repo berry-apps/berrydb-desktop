@@ -26,6 +26,14 @@ func writeFailureMessage(
             localized: "\(partial.applied.count) of \(partial.total) statements were applied and stay in the database. The next one failed: \(reason)\nApplied:\n\(list)",
             bundle: bundle
         )
+        if !partial.restoring.isEmpty {
+            // First, since the sheet shows the start of a long message.
+            let restoring = partial.restoring.map { $0 + ";" }.joined(separator: "\n")
+            return String(
+                localized: "The old foreign key is gone and the new one was not added: \(reason)\nTo bring the old one back, run:\n\(restoring)",
+                bundle: bundle
+            )
+        }
         return namingTheRest ? message + "\n" + notApplied(partial, bundle: bundle) : message
     case is TransactionControlRefused:
         // Only a script holds such a statement, so this names the sheet's

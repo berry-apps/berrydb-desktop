@@ -81,10 +81,13 @@ public struct BlockedEdit: Sendable, Equatable, Identifiable {
         case usesRemovedColumn(String)
         /// The engine cannot add a foreign key to an existing table.
         case foreignKeyAdded
-        /// Changing or removing a foreign key takes its constraint name,
-        /// which introspection does not read.
+        /// The engine changes a key only by building its table again.
         case foreignKeyChanged
         case foreignKeyRemoved
+        /// The name, the target or a rule of the key was not read.
+        case foreignKeyUnread
+        /// The key has something that no statement of this app gives back.
+        case foreignKeyHas(String)
     }
 
     public let subject: Subject

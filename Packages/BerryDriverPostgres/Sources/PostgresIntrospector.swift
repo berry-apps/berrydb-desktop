@@ -481,7 +481,9 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                    ) END,
                    COALESCE((all_columns.value ->> 'conenforced')::boolean, TRUE) AND NOT switched_off.value,
                    CASE WHEN con.convalidated AND switched_off.value THEN NULL ELSE con.convalidated END,
-                   COALESCE((all_columns.value ->> 'conperiod')::boolean, FALSE)
+                   COALESCE((all_columns.value ->> 'conperiod')::boolean, FALSE),
+                   CASE WHEN con.confmatchtype = 'f' THEN 'MATCH FULL' END,
+                   CASE WHEN con.condeferred THEN 'DEFERRABLE INITIALLY DEFERRED' WHEN con.condeferrable THEN 'DEFERRABLE' END
             FROM pg_constraint con
             LEFT JOIN pg_constraint up ON up.oid = con.conparentid
             JOIN pg_class sc ON sc.oid = con.conrelid
@@ -508,7 +510,8 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                 pairs: zip(columns, referenced).map { .init(column: $0, referencedColumn: $1) },
                 onDelete: Self.foreignKeyAction(row[7]), onDeleteColumns: try Self.names(row[9]),
                 onUpdate: Self.foreignKeyAction(row[8]),
-                isEnforced: row.flag(10), isValidated: row[11].isNull ? nil : row.flag(11), matchesPeriod: row.flag(12)
+                isEnforced: row.flag(10), isValidated: row[11].isNull ? nil : row.flag(11), matchesPeriod: row.flag(12),
+                match: row.text(13), attributes: row.text(14)
             )
         }
     }

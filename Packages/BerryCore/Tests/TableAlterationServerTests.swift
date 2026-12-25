@@ -760,3 +760,102 @@ struct SQLServerColumnChangeTests {
         }
     }
 }
+
+// MARK: - Changes of a foreign key
+
+extension AlterationFixture {
+    fileprivate func keys(_ table: TableRef) async throws -> [ForeignKeyConstraint] {
+        try await session.connection.introspector.foreignKeyConstraints(.from([table]))
+    }
+
+    /// `child` has the key `name` on two columns to `parent`, whose key is
+    /// (`tenant`, `id`), and a row that breaks a key from `id` to `parent.id`.
+    fileprivate func expectKeyChanges(_ name: String, child: TableRef, isUndone: Bool) async throws {
+        try await alter(child) { $0.foreignKeys[0].onDelete = .noAction }
+        let changed = try #require(try await keys(child).first)
+        #expect(changed.name == name && changed.onDelete != .cascade)
+        #expect(changed.pairs.map(\.column) == ["tenant", "parent"])
+        #expect(changed.pairs.map(\.referencedColumn) == ["tenant", "id"])
+
+        let refused = try await #require(throws: (any Error).self) {
+            try await alter(child) { $0.foreignKeys[0].pairs[1].column = "stray" }
+        }
+        if isUndone {
+            #expect(!(refused is PartialApplyError))
+            #expect(try await keys(child) == [changed])
+        } else {
+            let partial = try #require(refused as? PartialApplyError)
+            #expect(try await keys(child).isEmpty)
+            #expect(partial.applied.count == 1 && partial.restoring.count == 1)
+            for sql in partial.restoring { try await rows(sql) }
+            #expect(try await keys(child) == [changed])
+        }
+
+        try await alter(child) { design in
+            design.foreignKeys = []
+            design.columns.removeAll { $0.name == "stray" }
+        }
+        #expect(try await keys(child).isEmpty)
+    }
+}
+
+extension PostgresColumnChangeTests {
+    @Test(arguments: TestServer.postgresFamily)
+    func aKeyIsReplacedAndRemoved(server: TestServer) async throws {
+        DriverRegistry.register(PostgresDriver.self)
+        let schema = AlterationFixture.uniqueName("berry_keys")
+        try await AlterationFixture.run(config(.postgres, server), setup: [
+            "CREATE SCHEMA \(schema)",
+            "CREATE TABLE \(schema).p (tenant int, id int, PRIMARY KEY (tenant, id))", "INSERT INTO \(schema).p VALUES (1, 2)",
+            """
+            CREATE TABLE \(schema).c (id int PRIMARY KEY, tenant int, parent int, stray int, CONSTRAINT "Fk 1" FOREIGN KEY (tenant, parent)
+                REFERENCES \(schema).p (tenant, id) MATCH FULL ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED)
+            """,
+            "INSERT INTO \(schema).c VALUES (1, 1, 2, 9)",
+        ], cleanup: ["DROP SCHEMA \(schema) CASCADE"]) { fixture in
+            let child = TableRef(database: schema, name: "c")
+            #expect(try await fixture.keys(child).map(\.match) == ["MATCH FULL"])
+            try await fixture.alter(child) { $0.foreignKeys[0].onUpdate = .cascade }
+            let key = try #require(try await fixture.keys(child).first)
+            #expect(key.match == "MATCH FULL" && key.attributes == "DEFERRABLE INITIALLY DEFERRED" && key.onDelete == .cascade)
+            try await fixture.expectKeyChanges("Fk 1", child: child, isUndone: true)
+        }
+    }
+}
+
+extension MySQLColumnChangeTests {
+    @Test(arguments: TestServer.mysqlFamily)
+    func aKeyIsReplacedAndRemoved(server: TestServer) async throws {
+        DriverRegistry.register(MySQLDriver.self)
+        let name = AlterationFixture.uniqueName("berry_keys")
+        try await AlterationFixture.run(config(.mysql, server), setup: [
+            "CREATE TABLE \(name)_p (tenant int, id int, PRIMARY KEY (tenant, id)) ENGINE = InnoDB",
+            "INSERT INTO \(name)_p VALUES (1, 2)",
+            """
+            CREATE TABLE \(name) (id int PRIMARY KEY, tenant int, parent int, stray int, CONSTRAINT \(name)_fk FOREIGN KEY (tenant, parent)
+                REFERENCES \(name)_p (tenant, id) ON DELETE CASCADE) ENGINE = InnoDB
+            """,
+            "INSERT INTO \(name) VALUES (1, 1, 2, 9)",
+        ], cleanup: ["DROP TABLE IF EXISTS \(name)", "DROP TABLE IF EXISTS \(name)_p"]) { fixture in
+            try await fixture.expectKeyChanges("\(name)_fk", child: TableRef(database: server.database, name: name), isUndone: false)
+        }
+    }
+}
+
+extension SQLServerColumnChangeTests {
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aKeyIsReplacedAndRemoved(server: TestServer) async throws {
+        DriverRegistry.register(SQLServerDriver.self)
+        let name = AlterationFixture.uniqueName("berry_keys")
+        try await AlterationFixture.run(config(.sqlserver, server), setup: [
+            "CREATE TABLE dbo.\(name)_p (tenant int, id int, PRIMARY KEY (tenant, id))", "INSERT INTO dbo.\(name)_p VALUES (1, 2)",
+            """
+            CREATE TABLE dbo.\(name) (id int PRIMARY KEY, tenant int, parent int, stray int, CONSTRAINT [\(name) fk] FOREIGN KEY (tenant, parent)
+                REFERENCES dbo.\(name)_p (tenant, id) ON DELETE CASCADE)
+            """,
+            "INSERT INTO dbo.\(name) VALUES (1, 1, 2, 9)",
+        ], cleanup: ["DROP TABLE IF EXISTS dbo.\(name)", "DROP TABLE IF EXISTS dbo.\(name)_p"]) { fixture in
+            try await fixture.expectKeyChanges("\(name) fk", child: TableRef(database: "dbo", name: name), isUndone: true)
+        }
+    }
+}

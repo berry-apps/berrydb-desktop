@@ -843,11 +843,8 @@
 "Changing the primary key (\"%@\") isn't supported yet." = "Changing the primary key (\"%@\") isn't supported yet.";
 "These take each other's names, which can't be done in one step here: %@. Rename one of them to a free name first." = "These take each other's names, which can't be done in one step here: %@. Rename one of them to a free name first.";
 "This database can't rename index \"%@\". Remove it and add an index with the new name." = "This database can't rename index \"%@\". Remove it and add an index with the new name.";
-"The foreign key on \"%@\" uses column \"%@\", which is being removed." = "The foreign key on \"%@\" uses column \"%@\", which is being removed.";
 "Index \"%@\" uses column \"%@\", which is being removed. Remove or change the index too." = "Index \"%@\" uses column \"%@\", which is being removed. Remove or change the index too.";
 "This database can't add a foreign key to an existing table." = "This database can't add a foreign key to an existing table.";
-"Changing the foreign key on \"%@\" isn't supported yet." = "Changing the foreign key on \"%@\" isn't supported yet.";
-"Removing the foreign key on \"%@\" isn't supported yet." = "Removing the foreign key on \"%@\" isn't supported yet.";
 "This database can't undo these statements together. If one fails, the ones before it stay applied." = "This database can't undo these statements together. If one fails, the ones before it stay applied.";
 "The table \"%@\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it." = "The table \"%@\" has changed since it was opened here, so nothing was applied. Close this tab and open the table again to edit it.";
 "Client certificate (optional)" = "Client certificate (optional)";
@@ -2225,3 +2222,12 @@
 "A check of column \"%@\" uses its name. Apply the new name first, then the other changes." = "A check of column \"%@\" uses its name. Apply the new name first, then the other changes.";
 "The server converts the values of a changed column and may lock the table while it does. A value that doesn't fit is refused, or on some servers cut or replaced." = "The server converts the values of a changed column and may lock the table while it does. A value that doesn't fit is refused, or on some servers cut or replaced.";
 "Convert the values of column \"%@\"" = "Convert the values of column \"%@\"";
+"The foreign key on \"%@\" uses column \"%@\", which is being removed. Remove the whole key too, or change its columns." = "The foreign key on \"%@\" uses column \"%@\", which is being removed. Remove the whole key too, or change its columns.";
+"This database can't change the foreign key on \"%@\" of an existing table." = "This database can't change the foreign key on \"%@\" of an existing table.";
+"This database can't remove the foreign key on \"%@\" from an existing table." = "This database can't remove the foreign key on \"%@\" from an existing table.";
+"The server did not give the name, the target or a rule of the foreign key on \"%@\", so it can't be changed or removed here." = "The server did not give the name, the target or a rule of the foreign key on \"%@\", so it can't be changed or removed here.";
+"The foreign key on \"%@\" can't be added again as it is: %@. It can be removed." = "The foreign key on \"%@\" can't be added again as it is: %@. It can be removed.";
+"The old foreign key is removed before the new one is added. If the server refuses the new one, the old one stays removed, and the message then holds the statement that brings it back." = "The old foreign key is removed before the new one is added. If the server refuses the new one, the old one stays removed, and the message then holds the statement that brings it back.";
+"The old foreign key is gone and the new one was not added: %@\nTo bring the old one back, run:\n%@" = "The old foreign key is gone and the new one was not added: %@\nTo bring the old one back, run:\n%@";
+"Add a column pair to this key" = "Add a column pair to this key";
+"Remove this column pair" = "Remove this column pair";
