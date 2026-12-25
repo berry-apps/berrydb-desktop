@@ -1,0 +1,274 @@
+import BerryDriverKit
+import BerryDriverSQLite
+import Foundation
+import Testing
+
+@testable import BerryUI
+
+@Suite("The data of a result chart")
+struct ResultChartTests {
+    private typealias Request = ResultChart.Request
+
+    private func chart(_ request: ResultChart.Request, _ rows: [[BerryValue]]) throws -> ResultChart {
+        try #require(ResultChart.make(request, rows: rows))
+    }
+
+    private func rows(_ sql: String, on connection: any DriverConnection) async throws -> [[BerryValue]] {
+        var rows: [[BerryValue]] = []
+        for try await event in connection.execute(sql) {
+            if case .rows(let batch) = event { rows += batch }
+        }
+        return rows
+    }
+
+    // MARK: Combining rows
+
+    /// Each way of combining gives what the database gives for the same
+    /// rows. A customer whose rows all lack an amount has no point, where
+    /// SQL returns a row with NULL or 0 for it.
+    @Test(arguments: [
+        (ResultChart.Combine.sum, "SUM"), (.average, "AVG"), (.minimum, "MIN"), (.maximum, "MAX"), (.count, "COUNT"),
+    ])
+    func combiningMatchesTheSameCalculationInSQL(combine: ResultChart.Combine, function: String) async throws {
+        let path = NSTemporaryDirectory() + "berry-chart-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let connection = try await SQLiteDriver().connect(.sqlite(path: path))
+        for sql in [
+            "CREATE TABLE sales (customer TEXT, status TEXT, amount NUMERIC)",
+            """
+            INSERT INTO sales VALUES ('an', 'paid', 10), ('binh', 'paid', 2.5), ('an', 'open', 4), ('an', 'paid', 7.25),
+            ('chi', 'open', NULL), ('binh', 'open', -3), ('binh', 'paid', NULL), ('dung', 'paid', 100), ('an', 'paid', 0.5),
+            ('dung', 'open', 1), (NULL, 'paid', 9)
+            """,
+        ] {
+            _ = try await rows(sql, on: connection)
+        }
+        let loaded = try await rows("SELECT customer, status, amount FROM sales", on: connection)
+
+        let whole = try chart(Request(x: 0, y: 2, combine: combine), loaded)
+        let expected = try await rows(
+            "SELECT customer, \(function)(amount) FROM sales WHERE customer IS NOT NULL GROUP BY customer HAVING COUNT(amount) > 0",
+            on: connection
+        )
+        #expect(Dictionary(uniqueKeysWithValues: whole.points.map { ($0.label, $0.y) })
+            == Dictionary(uniqueKeysWithValues: expected.map { ($0[0].displayString ?? "", $0[1].numericValue ?? .nan) }))
+        #expect(whole.points.count == 3)
+        #expect(whole.rowsLeftOut == 3)
+
+        let split = try chart(Request(x: 0, y: 2, split: 1, combine: combine), loaded)
+        let expectedSplit = try await rows(
+            """
+            SELECT customer || '/' || status, \(function)(amount) FROM sales WHERE customer IS NOT NULL
+            GROUP BY customer, status HAVING COUNT(amount) > 0
+            """,
+            on: connection
+        )
+        #expect(Dictionary(uniqueKeysWithValues: split.points.map { ("\($0.label)/\(split.series[$0.series])", $0.y) })
+            == Dictionary(uniqueKeysWithValues: expectedSplit.map { ($0[0].displayString ?? "", $0[1].numericValue ?? .nan) }))
+        #expect(split.series == ["paid", "open"])
+    }
+
+    @Test func everyRowIsAPointWhenNothingIsCombined() throws {
+        let made = try chart(Request(x: 0, y: 1), [
+            [.text("US"), .int(120)], [.text("VN"), .double(45.5)], [.text("US"), .decimal("30.25")],
+        ])
+
+        #expect(made.points == [
+            .init(label: "US", position: 0, y: 120, series: 0), .init(label: "US", position: 0, y: 30.25, series: 0),
+            .init(label: "VN", position: 1, y: 45.5, series: 0),
+        ])
+        #expect(made.categories == ["US", "VN"])
+        #expect(made.series.isEmpty)
+        #expect(made.scale == .category)
+    }
+
+    // MARK: Rows without a value
+
+    @Test func rowsWithoutAValueAreLeftOutAndCounted() throws {
+        let rows: [[BerryValue]] = [
+            [.text("US"), .int(120)], [.text("VN"), .text("not a number")], [.text("FR"), .null], [.null, .int(5)], [.text("DE")],
+            [.text("JP"), .double(.nan)],
+        ]
+
+        let made = try chart(Request(x: 0, y: 1), rows)
+        #expect(made.points.map(\.label) == ["US"])
+        #expect(made.rowsLeftOut == 5)
+        #expect(made.rowCount == 6)
+        #expect(ResultChartText.notices(for: made, isCutOff: false) == ["5 rows without a value left out"])
+
+        // A count takes any value, as COUNT(column) does.
+        let counted = try chart(Request(x: 0, y: 1, combine: .count), rows)
+        #expect(counted.points.map(\.label) == ["US", "VN", "JP"])
+        #expect(counted.rowsLeftOut == 3)
+    }
+
+    @Test func aResultCutOffByTheRowLimitSaysSo() throws {
+        let made = try chart(Request(x: 0, y: 1), (1 ... 300).map { [.int(Int64($0)), .int(Int64($0))] } + [[.int(7), .null]])
+
+        #expect(ResultChartText.notices(for: made, isCutOff: true) == [
+            "Based on the first 301 rows", "1 row without a value left out",
+        ])
+        #expect(ResultChartText.notices(for: made, isCutOff: false) == ["1 row without a value left out"])
+        let summary = ResultChartText.summary(of: made, request: Request(x: 0, y: 1), columns: ["id", "total"], isCutOff: true)
+        #expect(summary == "Bar chart. total by id. 300 points. Values from 1 to 300. Based on the first 301 rows. 1 row without a value left out.")
+    }
+
+    // MARK: The X axis
+
+    /// The texts are in an order that neither the result nor an
+    /// alphabetical sort has: the last one names an earlier time than the
+    /// two before it, through its offset.
+    @Test func datesSortByTimeAlsoAsISOText() throws {
+        let made = try chart(Request(kind: .line, x: 0, y: 1), [
+            [.text("2024-03-01 08:30:00"), .int(4)], [.text("2024-03"), .int(2)], [.text("2023-12-31T23:59:59.5Z"), .int(1)],
+            [.text("2024-03-01T09:00:00+07:00"), .int(3)], [.text("2024-03-01T08:30:00.25-0100"), .int(5)],
+        ])
+
+        #expect(made.scale == .date)
+        #expect(made.points.map(\.y) == [1, 2, 3, 4, 5])
+        #expect(made.points.map(\.position) == [1_704_067_199.5, 1_709_251_200, 1_709_258_400, 1_709_281_800, 1_709_285_400.25])
+        #expect(made.categories.first == "2023-12-31T23:59:59.5Z")
+    }
+
+    @Test func daysAndTimestampsSortByTime() throws {
+        let later = Date(timeIntervalSince1970: 1_709_300_000)
+        let made = try chart(Request(x: 0, y: 1), [
+            [.timestamp(later, hasTimezone: true), .int(2)], [.date(DateComponents(year: 2024, month: 3, day: 1)), .int(1)],
+        ])
+
+        #expect(made.scale == .date)
+        #expect(made.points.map(\.y) == [1, 2])
+    }
+
+    @Test(arguments: ["2024-13-01", "2024-02-30", "2024", "20240301", "2024-03-01T25:00", "2024-03-01 10:00:00 pm", "March 2024", "2024-03-01T10:00+"])
+    func textThatIsNoDateKeepsTheOrderOfTheResult(text: String) throws {
+        #expect(ResultChart.instant(ofISO: text) == nil)
+        let made = try chart(Request(x: 0, y: 1), [[.text("2024-03-01"), .int(1)], [.text(text), .int(2)], [.text("2023-01-01"), .int(3)]])
+
+        #expect(made.scale == .category)
+        #expect(made.points.map(\.y) == [1, 2, 3])
+    }
+
+    @Test func numbersOnTheXAxisSortByValue() throws {
+        let made = try chart(Request(kind: .scatter, x: 0, y: 1), [
+            [.int(10), .int(1)], [.decimal("2.5"), .int(2)], [.double(-1), .int(3)],
+        ])
+
+        #expect(made.scale == .number)
+        #expect(made.points.map(\.position) == [-1, 2.5, 10])
+        #expect(made.categories == ["-1.0", "2.5", "10"])
+    }
+
+    // MARK: Groups
+
+    @Test func theSmallestGroupsAreDrawnAsOne() throws {
+        var rows: [[BerryValue]] = []
+        for group in 0 ..< 20 {
+            // Group 0 has one row, group 19 has twenty.
+            rows += Array(repeating: [.text("x"), .int(1), .text("g\(group)")], count: group + 1)
+        }
+
+        let made = try chart(Request(x: 0, y: 1, split: 2, combine: .sum), rows)
+
+        #expect(made.series == (9 ... 19).map { "g\($0)" } + ["Other"])
+        #expect(made.foldedSeriesCount == 9)
+        // The group of the rest starts with the first row of the result.
+        #expect(made.points.first == .init(label: "x", position: 0, y: 45, series: 11))
+        #expect(made.points.map(\.y).reduce(0, +) == 210)
+        #expect(ResultChartText.notices(for: made, isCutOff: false) == ["The 9 smallest groups are drawn as one, Other"])
+        #expect(ResultChartText.label(of: made.points[1], in: made) == "g9, x: 10")
+    }
+
+    @Test func aGroupWithoutANameIsCalledNULL() throws {
+        let made = try chart(Request(x: 0, y: 1, split: 2), [[.int(1), .int(1), .null], [.int(2), .int(1), .text("a")]])
+
+        #expect(made.series == ["NULL", "a"])
+    }
+
+    // MARK: Histogram
+
+    @Test func aHistogramCountsTheValuesInClassesOfEqualWidth() throws {
+        let values: [BerryValue] = [.int(0), .int(1), .int(2), .int(9), .int(10), .double(10), .int(20), .int(40), .null, .text("x")]
+        let made = try chart(Request(kind: .histogram, x: 0, y: 0), values.map { [$0] })
+
+        #expect(made.categories == ["0 – 10", "10 – 20", "20 – 30", "30 – 40"])
+        #expect(made.points.map(\.y) == [4, 2, 1, 1])
+        #expect(made.rowsLeftOut == 2)
+        #expect(ResultChartText.title(Request(kind: .histogram, x: 0, y: 0), columns: ["age"]) == "Histogram of age")
+    }
+
+    @Test func aHistogramOfOneValueHasOneClass() throws {
+        let made = try chart(Request(kind: .histogram, x: 0, y: 0), [[.int(5)], [.int(5)]])
+
+        #expect(made.points.map(\.y) == [2])
+    }
+
+    // MARK: Large results
+
+    /// A mark for every row would make the window stand still, so only some
+    /// of the points are drawn, and the chart says so.
+    @Test(.timeLimit(.minutes(1)))
+    func aHundredThousandRowsBecomeAChartThatCanBeDrawn() throws {
+        let rows: [[BerryValue]] = (0 ..< 100_000).map { [.int(Int64($0)), .double(Double($0 % 977)), .text("g\($0 % 40)")] }
+
+        let every = try chart(Request(kind: .scatter, x: 0, y: 1, split: 2), rows)
+        #expect(every.pointCount == 100_000)
+        #expect(every.points.count == ResultChart.pointLimit)
+        #expect(every.points.first?.position == 0)
+        #expect(every.points.last?.position == 99_999)
+        #expect(every.series.count == ResultChart.seriesLimit)
+        #expect(ResultChartText.notices(for: every, isCutOff: false) == [
+            "\(2000.formatted()) of \(100_000.formatted()) points drawn, evenly spaced", "The 29 smallest groups are drawn as one, Other",
+        ])
+
+        let summed = try chart(Request(kind: .bar, x: 2, y: 1, combine: .sum), rows)
+        #expect(summed.points.count == 40)
+        #expect(summed.points.map(\.y).reduce(0, +) == rows.reduce(0) { $0 + ($1[1].numericValue ?? 0) })
+    }
+
+    @Test func aCancelledTaskGetsNoChart() async {
+        let rows: [[BerryValue]] = (0 ..< 20_000).map { [.int(Int64($0)), .int(1)] }
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return ResultChart.make(Request(x: 0, y: 1), rows: rows)
+        }
+
+        #expect(await task.value == nil)
+    }
+
+    // MARK: Words
+
+    @Test func theTitleNamesWhatIsDrawn() {
+        let columns = ["month", "status", "total"]
+
+        #expect(ResultChartText.title(Request(x: 0, y: 2), columns: columns) == "total by month")
+        #expect(ResultChartText.title(Request(x: 0, y: 2, split: 1, combine: .sum), columns: columns) == "Sum of total by month, split by status")
+        #expect(ResultChartText.title(Request(x: 0, y: 2, combine: .count), columns: columns) == "Count of total by month")
+    }
+
+    @Test(arguments: ["en", "vi"])
+    func theTextsAreTranslated(language: String) throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Resources/\(language).lproj/Localizable.strings")
+        let strings = try #require(NSDictionary(contentsOf: file) as? [String: String])
+        for key in [
+            "Bar", "Line", "Scatter", "Histogram", "Every row", "Sum", "Average", "Minimum", "Maximum", "Count", "Rows", "Other",
+            "Sum of %@", "Average of %@", "Minimum of %@", "Maximum of %@", "Count of %@", "Histogram of %@", "%@ by %@",
+            "%@, split by %@", "Based on the first %lld rows", "1 row without a value left out",
+            "%lld rows without a value left out", "%lld of %lld points drawn, evenly spaced",
+            "The %lld smallest groups are drawn as one, Other", "Bar chart", "Line chart", "Scatter chart", "%lld points",
+            "Values from %@ to %@", "Groups: %@", "Split by", "Combine", "None", "Value", "Copy as Picture", "Save as PNG…",
+            "Picture copied.", "The picture could not be made.", "Picture saved.", "Drawing the chart…",
+            "Nothing to draw", "No row has a value in the chosen columns. Choose other columns, or Count to count rows.",
+            "This result has no rows to draw.",
+            "Excel workbook (.xlsx)", "Numbers and dates that a spreadsheet cannot hold exactly were written as text in: %@",
+            "The result has %lld columns, and a sheet holds 16,384. Nothing was written. Export as CSV or JSON instead.",
+            "The result has more rows than the 1,048,575 that fit on a sheet under the column names. No file was kept. Export as CSV or JSON instead.",
+            "Row %lld of “%@” holds %lld characters, and a cell holds 32,767. No file was kept. Export as CSV or JSON instead.",
+            "The result is larger than the 4 GB a workbook can be. No file was kept. Export as CSV or JSON instead.",
+        ] {
+            #expect(strings[key] != nil, "\(key)")
+        }
+    }
+}
