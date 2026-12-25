@@ -25,9 +25,7 @@ struct ReviewChangesSheet: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(L("Review Changes")).font(.headline)
-                if model.session.isProduction {
-                    ProductionBadge().accessibilityLabel(L("PRODUCTION"))
-                }
+                if let label = model.session.protection.label { EnvironmentBadge(label: label) }
                 Spacer()
                 if let summary = model.summary {
                     Text(verbatim: summary).font(.callout)

@@ -1175,6 +1175,13 @@ public final class BerryStore: Sendable {
                 t.add(column: "planKind", .text)
             }
         }
+        migrator.registerMigration("v43-environment-name") { db in
+            // The name of a custom environment label. Existing rows keep
+            // `envColor`, so a production connection stays one.
+            try db.alter(table: "connection_profile") { t in
+                t.add(column: "environmentName", .text)
+            }
+        }
         migrator.registerMigration("v47-saved-diagrams") { db in
             try db.create(table: "saved_diagram") { t in
                 t.primaryKey("id", .blob)
@@ -1569,7 +1576,7 @@ public final class BerryStore: Sendable {
                     MCPAccessIntegrity.tag(
                         try MCPAccessIntegrity.profilePayload(
                             projectID: project.id, access: normalizedAccess, profile: profile,
-                            production: Self.isProductionLabeled(profile)
+                            production: profile.isProduction
                         ),
                         key: sealingKey
                     )
@@ -1902,12 +1909,6 @@ public final class BerryStore: Sendable {
             tag: row.integrityTag, projectID: projectID, access: access, profile: profile, key: key
         ) else { return nil }
         return (verified.payload, verified.production, access.liveReadUntil)
-    }
-
-    /// The label the connection editor writes for a production connection;
-    /// any other value, or none, is not production.
-    private static func isProductionLabeled(_ profile: ConnectionProfile) -> Bool {
-        profile.envColor == "production"
     }
 
     private static func makeMCPProject(record: MCPProjectRecord, db: Database) throws -> MCPProject {

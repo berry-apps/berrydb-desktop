@@ -460,7 +460,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         var endpoint = profile
         endpoint.name = ""
         endpoint.groupName = nil
-        endpoint.envColor = nil
+        endpoint.environment = nil
         endpoint.sortOrder = 0
         endpoint.createdAt = .distantPast
         endpoint.historyEnabled = false
@@ -587,7 +587,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
             password: password, sshPassword: sshPassword, sshPassphrase: sshPassphrase,
             jumpHostSecrets: SSHJumpHostSecret.decode(jumpHostSecrets)
         )
-        let isProduction = profile.envColor == "production"
+        let isProduction = profile.isProduction
         return try await withOwnConnection(
             open: {
                 try await manager.open(
@@ -776,7 +776,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         // `Int` cannot hold. It would throw only after the key below had been
         // replaced, leaving every project sealed under a key that is gone and
         // so turning every project's live reads off.
-        for profile in draft.profileIDs.compactMap({ savedProfiles[$0] }) where profile.envColor == "production" {
+        for profile in draft.profileIDs.compactMap({ savedProfiles[$0] }) where profile.isProduction {
             guard let access = draft.access[profile.id], access.liveRead, let until = access.liveReadUntil else {
                 continue
             }
@@ -938,7 +938,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         let group = profile.groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return ConnectionRowDetail(
             text: group.isEmpty ? profile.driverID : "\(profile.driverID) · \(group)",
-            isProduction: profile.envColor == "production"
+            isProduction: profile.isProduction
         )
     }
 
@@ -1169,11 +1169,11 @@ public final class MCPProjectsSettingsModel: ObservableObject {
             // only guard, and on a production database that is too thin for an
             // admin role. A failed check proves nothing either way, so it keeps
             // the acknowledgment path below.
-            if Self.needsPrivilegeCheck(profile), profile.envColor == "production",
+            if Self.needsPrivilegeCheck(profile), profile.isProduction,
                case .writableRole = privilegeState {
                 return L("Live reads cannot be turned on for \(profile.name): its database user can write, and this connection is labelled production. Use a SELECT-only role or a read replica.")
             }
-            if profile.envColor == "production", !draft.acknowledged.contains(.production(profile.id)) {
+            if profile.isProduction, !draft.acknowledged.contains(.production(profile.id)) {
                 if profile.driver == .dynamodb {
                     return L("Live reads on \(profile.name) need your confirmation that you reviewed its redacted attributes and accept reads on this production database.")
                 }
@@ -1195,7 +1195,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
         // confirmation as turning the reads on, but no privilege check: the
         // reads stay as they were.
         for profile in draft.profileIDs.compactMap({ profiles[$0] })
-        where profile.envColor == "production"
+        where profile.isProduction
             && Self.renewsProductionConsent(profile.id, in: draft, editing: editing)
             && !draft.acknowledged.contains(.production(profile.id)) {
             if profile.driver == .dynamodb {
@@ -1221,7 +1221,7 @@ public final class MCPProjectsSettingsModel: ObservableObject {
             // Only a production consent expires. The default keeps a consent
             // bounded even when the picker was never touched; an expiry in a
             // draft for any other profile is dropped.
-            let expires = access.liveRead && profiles[id]?.envColor == "production"
+            let expires = access.liveRead && profiles[id]?.isProduction == true
             let until = expires ? access.liveReadUntil ?? now().addingTimeInterval(Self.defaultSeconds) : nil
             return MCPProfileAccess(
                 profileID: id, liveRead: access.liveRead, redactedColumns: access.redactedColumns,

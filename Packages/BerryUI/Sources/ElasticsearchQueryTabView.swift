@@ -10,7 +10,6 @@ import SwiftUI
 struct ElasticsearchQueryTabView: View {
     @Bindable var state: ElasticsearchQueryTabState
     let session: DataSourceSession?
-    let isProduction: Bool
     let collections: [String]
     let onApplyWrites: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
     var onRefreshSchema: (() -> Void)? = nil
@@ -37,7 +36,6 @@ struct ElasticsearchQueryTabView: View {
         QueryTabToolbar(
             canRun: session != nil && !state.isRunning,
             isRunning: state.isRunning,
-            isProduction: isProduction,
             onRun: run,
             onStop: { state.cancel() },
             leading: {
@@ -81,7 +79,7 @@ struct ElasticsearchQueryTabView: View {
             VStack(spacing: 0) {
                 DocumentGridView(buffer: state.buffer)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                DataSourceStatusBar(buffer: state.buffer, showsProductionBadge: isProduction)
+                DataSourceStatusBar(buffer: state.buffer)
             }
         }
     }

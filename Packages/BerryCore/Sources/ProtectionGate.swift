@@ -18,15 +18,21 @@ public struct ProtectionPolicy: Equatable, Sendable {
         case confirmEveryWrite
     }
 
-    public let environment: Environment
+    public let protection: ConnectionProtection
     /// The user's switch for the soft deletion confirms. It lowers only
     /// those, and only off production.
     public let softDeletionConfirms: Bool
 
     public init(isProduction: Bool, softDeletionConfirms: Bool) {
-        environment = isProduction ? .production : .unlabelled
+        self.init(ConnectionProtection(isProduction: isProduction), softDeletionConfirms: softDeletionConfirms)
+    }
+
+    public init(_ protection: ConnectionProtection, softDeletionConfirms: Bool) {
+        self.protection = protection
         self.softDeletionConfirms = softDeletionConfirms
     }
+
+    public var environment: Environment { protection.isProduction ? .production : .unlabelled }
 
     var writeGate: WriteGate {
         environment == .production ? .confirmEveryWrite : .confirmDestructive
@@ -241,7 +247,8 @@ public struct WritePrompt: Sendable {
     public let scriptName: String?
     public let byteCount: Int64?
     public let target: WriteTarget
-    public let isProduction: Bool
+    public let protection: ConnectionProtection
+    public var isProduction: Bool { protection.isProduction }
     /// The tool and its flags, when a client tool runs the file.
     public internal(set) var externalTool: ExternalToolRun?
     /// What reading ahead in the file found; nil when nothing was counted.
@@ -417,7 +424,7 @@ extension ProtectionGate {
         }
         var prompt = WritePrompt(
             level: level, operations: operations, scriptName: scriptName, byteCount: byteCount,
-            target: target, isProduction: policy.isProduction
+            target: target, protection: policy.protection
         )
         prompt.externalTool = externalTool
         prompt.estimate = estimate
@@ -471,7 +478,7 @@ extension ProtectionGate {
         guard let presenter, let ask = ask(for: operation, policy: policy) else { return nil }
         var prompt = WritePrompt(
             level: ask.level(target: target), operations: [operation], scriptName: nil, byteCount: nil,
-            target: target, isProduction: policy.isProduction
+            target: target, protection: policy.protection
         )
         prompt.session = session
         prompt.sessionAction = action

@@ -1,4 +1,6 @@
+import BerryCore
 import BerryKeyValueKit
+import BerryDriverKit
 import BerryTunnel
 import Foundation
 
@@ -11,8 +13,7 @@ public struct KeyValueSession: Sendable, Identifiable {
     public let id: UUID
     /// Saved profile this session was opened from — mirrors `Session.profileID`.
     public let profileID: UUID?
- /// Production label — read from the profile at connect time.
-    public let isProduction: Bool
+    private let liveProtection: LiveProtection
     public let connection: any KeyValueConnection
     public let capabilities: KeyValueCapabilities
     public let driverDisplayName: String
@@ -29,7 +30,8 @@ public struct KeyValueSession: Sendable, Identifiable {
     public init(
         id: UUID = UUID(),
         profileID: UUID?,
-        isProduction: Bool,
+        isProduction: Bool = false,
+        protection: ConnectionProtection? = nil,
         connection: any KeyValueConnection,
         capabilities: KeyValueCapabilities,
         driverDisplayName: String,
@@ -39,7 +41,7 @@ public struct KeyValueSession: Sendable, Identifiable {
     ) {
         self.id = id
         self.profileID = profileID
-        self.isProduction = isProduction
+        liveProtection = LiveProtection(protection ?? ConnectionProtection(isProduction: isProduction))
         self.connection = connection
         self.capabilities = capabilities
         self.driverDisplayName = driverDisplayName
@@ -47,4 +49,10 @@ public struct KeyValueSession: Sendable, Identifiable {
         self.database = database
         self.tunnel = tunnel
     }
+
+    public var protection: ConnectionProtection { liveProtection.current }
+    public var isProduction: Bool { protection.isProduction }
+
+    /// Takes over what became stricter in the saved connection.
+    public func tightenProtection(by saved: ConnectionProtection) { liveProtection.tighten(by: saved) }
 }

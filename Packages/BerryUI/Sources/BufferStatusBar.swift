@@ -6,7 +6,6 @@ import SwiftUI
 /// It merges status, readonly reason, errors, and pending changes actions into a single compact line.
 struct BufferStatusBar: View {
     let buffer: ResultBuffer
-    var showsProductionBadge = false
 
     // Optional parameters for inline pending-changes management
     var pendingCount: Int = 0
@@ -34,9 +33,7 @@ struct BufferStatusBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            if showsProductionBadge {
-                ProductionBadge()
-            }
+            WindowEnvironmentBadge()
 
             // 1. Buffer State (rowCount, duration, loading indicator, etc.)
             HStack(spacing: 8) {
@@ -238,18 +235,6 @@ struct BufferStatusBar: View {
             + Double(duration.components.attoseconds) / 1e18
         return seconds < 1 ? String(format: "%.0f ms", seconds * 1000)
                            : String(format: "%.2f s", seconds)
-    }
-}
-
-/// Persistent visual warning for production connections.
-struct ProductionBadge: View {
-    var body: some View {
-        Text(verbatim: "PROD")
-            .font(.system(size: 9, weight: .bold))
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1)
-            .background(.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 3))
-            .foregroundStyle(.white)
     }
 }
 

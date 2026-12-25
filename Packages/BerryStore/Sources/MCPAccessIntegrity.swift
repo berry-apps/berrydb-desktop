@@ -89,9 +89,9 @@ enum MCPAccessIntegrity {
     /// process that can write the store file cannot redirect a live-read
     /// profile to a server it controls and receive those credentials.
     /// Display-only fields (`name`, `groupName`, `sortOrder`, `createdAt`,
-    /// `historyEnabled`) are deliberately left out, as is `envColor`: the
-    /// production label it carries is sealed as `ProfilePayload.production`
-    /// instead.
+    /// `historyEnabled`) are deliberately left out, as are `envColor` and
+    /// `environmentName`: of the label they hold, whether it is production is
+    /// sealed as `ProfilePayload.production` instead.
     private struct EndpointFingerprint: Encodable {
         let driverID: String
         let filePath: String?

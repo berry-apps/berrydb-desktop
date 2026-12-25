@@ -208,6 +208,8 @@ public struct WorkspaceView: View {
         // here previously left native tabs blank.
         .navigationTitle(viewModel.connectionTitle)
         .environment(viewModel)
+        .navigationSubtitle(viewModel.openProtection?.label?.title ?? "")
+        .environment(\.connectionEnvironment, viewModel.openProtection?.label)
         // Each window owns its workspace; when the window closes, its AI turn,
         // schema passes, drains and catalog connections stop with it.
         .background(WindowCloseObserver(
@@ -1318,12 +1320,7 @@ public struct WorkspaceView: View {
             }
             .font(BerryTheme.Typeface.sidebarRow)
             .padding(.horizontal, 8)
-            if session.isProduction {
-                Label(L("Production"), systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 8)
-            }
+            WindowEnvironmentBadge().padding(.horizontal, 8)
             Text(L("Redis has no table/collection tree — browse and search keys directly in the main panel (Scan)."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -1695,7 +1692,10 @@ public struct WorkspaceView: View {
             Text(profile.name)
                 .font(BerryTheme.Typeface.sidebarRow)
                 .fontWeight(isSelected ? .semibold : .regular)
-            Spacer()
+                .lineLimit(1)
+                .help(profile.name)
+                .accessibilityLabel(profile.environment.map { "\(profile.name), \($0.title)" } ?? profile.name)
+            Spacer(minLength: 4)
             if viewModel.profilesNeedingSchemaScope.contains(profile.id) {
                 Button {
                     schemaScope = viewModel.schemaScopeModel(profileID: profile.id)
@@ -1708,8 +1708,8 @@ public struct WorkspaceView: View {
                 .help(L("More than 20,000 tables — pick the schemas to index"))
                 .accessibilityLabel(L("More than 20,000 tables — pick the schemas to index"))
             }
-            if profile.envColor == "production" {
-                ProductionBadge()
+            if let label = profile.environment {
+                EnvironmentBadge(label: label).accessibilityHidden(true)
             }
         }
         .padding(.horizontal, 8)
@@ -2289,6 +2289,7 @@ public struct WorkspaceView: View {
  /// ever hidden behind an extra click. Icon-only with hover tooltips.
     private var actionHeaderBar: some View {
         HStack(spacing: 3) {
+            WindowEnvironmentBadge(connectionName: viewModel.connectionTitle).padding(.trailing, 4)
             headerButton(L("New SQL Tab"), "plus.square.on.square",
                          // Enabled for any SQL or data-source session, mirroring
                          // `canOpenQueryTab` in `menuActions` above so this header
@@ -2629,7 +2630,6 @@ public struct WorkspaceView: View {
             TableTabView(
                 state: state,
                 session: viewModel.session,
-                isProduction: viewModel.isProductionSession,
                 onOpenReference: { fk, value in viewModel.jumpToReference(fk, value: value, from: state.object) },
                 confirmReread: { viewModel.confirmingReread(of: .table(state), then: $0) },
                 onOpenDiagram: { viewModel.openDiagram(of: state.object) }
@@ -2644,7 +2644,6 @@ public struct WorkspaceView: View {
             EditorTabView(
                 document: document,
                 session: viewModel.session,
-                isProduction: viewModel.isProductionSession,
                 objects: viewModel.objects,
                 catalog: viewModel.catalog,
                 transaction: viewModel.transaction,
@@ -2676,7 +2675,6 @@ public struct WorkspaceView: View {
             CollectionTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
                 onWrite: { changes in await viewModel.applyCollectionWrites(changes) }
             )
             .id(ObjectIdentifier(state))
@@ -2684,7 +2682,6 @@ public struct WorkspaceView: View {
             MongoShellTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
                 onRefreshSchema: { viewModel.refreshSchema() }
@@ -2693,7 +2690,6 @@ public struct WorkspaceView: View {
             QdrantQueryTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
                 onRefreshSchema: { viewModel.refreshSchema() },
@@ -2703,7 +2699,6 @@ public struct WorkspaceView: View {
             ElasticsearchQueryTabView(
                 state: state,
                 session: viewModel.dataSourceSession,
-                isProduction: viewModel.isProductionSession,
                 collections: viewModel.collections.map(\.name),
                 onApplyWrites: { changes in await viewModel.applyDataSourceWrites(changes) },
                 onRefreshSchema: { viewModel.refreshSchema() },

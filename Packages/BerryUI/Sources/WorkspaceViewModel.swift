@@ -876,10 +876,16 @@ public final class WorkspaceViewModel {
         return "BerryDB"
     }
 
-    public var isProductionSession: Bool {
-        guard let activeProfileID else { return false }
-        return profiles.first { $0.id == activeProfileID }?.envColor == "production"
+    /// The protection of the open connection, nil without one. The sessions
+    /// hold it outside of what a view observes, so what the saved connection
+    /// adds to it is read from `profiles`.
+    var openProtection: ConnectionProtection? {
+        let open = session?.protection ?? dataSourceSession?.protection ?? keyValueSession?.protection
+        guard let saved = profiles.first(where: { $0.id == activeProfileID })?.protection else { return open }
+        return open?.tightened(by: saved)
     }
+
+    public var isProductionSession: Bool { openProtection?.isProduction ?? false }
 
     /// The tab object for a given id.
     public func tab(for id: String) -> WorkspaceTab? {
@@ -1098,7 +1104,11 @@ public final class WorkspaceViewModel {
                 // A later successful save retires the earlier Keychain warning.
                 storeError = nil
             }
+            // A window that has the connection open has to hear of a stricter
+            // setting, and no window may write its older copy of the profile
+            // back when it reorders its list.
             reloadProfiles()
+            for workspace in Self.openWorkspaces.allObjects where workspace !== self { workspace.reloadProfiles() }
         } catch {
             storeError = error.localizedDescription
         }
@@ -1213,6 +1223,10 @@ public final class WorkspaceViewModel {
 
     private func reloadProfiles() {
         profiles = (try? store?.allProfiles()) ?? profiles
+        guard let saved = profiles.first(where: { $0.id == activeProfileID })?.protection else { return }
+        session?.tightenProtection(by: saved)
+        dataSourceSession?.tightenProtection(by: saved)
+        keyValueSession?.tightenProtection(by: saved)
     }
 
     /// A file a saved profile connects with that can no longer be opened. The
@@ -1372,7 +1386,7 @@ public final class WorkspaceViewModel {
         await open(
             config: config,
             profileID: profile.id,
-            isProduction: profile.envColor == "production",
+            protection: profile.protection,
             recordHistory: profile.historyEnabled,
             alreadyBegun: true
         )
@@ -1648,7 +1662,7 @@ public final class WorkspaceViewModel {
     private func open(
         config: ConnectionConfig,
         profileID: UUID?,
-        isProduction: Bool = false,
+        protection: ConnectionProtection? = nil,
         recordHistory: Bool = true,
         alreadyBegun: Bool = false
     ) async {
@@ -1676,7 +1690,7 @@ public final class WorkspaceViewModel {
                 keyValueSession = nil
             }
             var newSession = try await connectionManager.open(
-                config, profileID: profileID, isProduction: isProduction,
+                config, profileID: profileID, protection: protection,
                 recordHistory: recordHistory, progress: sshProgressHandler()
             )
             newSession.onDatabaseChanged = { [weak self] in
@@ -4756,7 +4770,7 @@ public final class WorkspaceViewModel {
                 let connection = try await driverType.init().connect(effectiveConfig)
                 dataSourceSession = DataSourceSession(
                     profileID: profile.id,
-                    isProduction: profile.envColor == "production",
+                    protection: profile.protection,
                     connection: connection,
                     kind: driverType.kind,
                     capabilities: driverType.capabilities,
@@ -4847,7 +4861,7 @@ public final class WorkspaceViewModel {
                 let connection = try await driverType.init().connect(effectiveConfig)
                 keyValueSession = KeyValueSession(
                     profileID: profile.id,
-                    isProduction: profile.envColor == "production",
+                    protection: profile.protection,
                     connection: connection,
                     capabilities: driverType.capabilities,
                     driverDisplayName: driverType.displayName,

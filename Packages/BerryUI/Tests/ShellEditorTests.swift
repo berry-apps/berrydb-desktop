@@ -16,20 +16,20 @@ private final class Tab {
         case .mongo:
             let state = MongoShellTabState(title: "Shell", text: text)
             view = AnyView(MongoShellTabView(
-                state: state, session: nil, isProduction: false, collections: [], onApplyWrites: Self.refuse
+                state: state, session: nil, collections: [], onApplyWrites: Self.refuse
             ))
             (self.text, setText) = ({ state.text }, { state.text = $0 })
         case .qdrant:
             let state = QdrantQueryTabState(title: "Q", rawJSON: text)
             state.mode = .json
             view = AnyView(QdrantQueryTabView(
-                state: state, session: nil, isProduction: false, collections: [], onApplyWrites: Self.refuse
+                state: state, session: nil, collections: [], onApplyWrites: Self.refuse
             ))
             (self.text, setText) = ({ state.rawJSON }, { state.rawJSON = $0 })
         case .elasticsearch:
             let state = ElasticsearchQueryTabState(title: "E", rawJSON: text)
             view = AnyView(ElasticsearchQueryTabView(
-                state: state, session: nil, isProduction: false, collections: [], onApplyWrites: Self.refuse
+                state: state, session: nil, collections: [], onApplyWrites: Self.refuse
             ))
             (self.text, setText) = ({ state.rawJSON }, { state.rawJSON = $0 })
         }

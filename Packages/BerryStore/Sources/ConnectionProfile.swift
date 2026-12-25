@@ -9,8 +9,12 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     public var driverID: String
     public var name: String
     public var groupName: String?
- /// Environment label: "production" triggers a stricter DangerGuard.
+    /// The environment label, read and written through `environment`:
+    /// "production", "staging", "development", or the colour of the custom
+    /// label `environmentName` names. Only "production" was ever written
+    /// before the other labels existed.
     public var envColor: String?
+    public var environmentName: String?
     public var sortOrder: Int
 
     // SQLite
@@ -138,6 +142,37 @@ public struct ConnectionProfile: Identifiable, Hashable, Codable, Sendable {
     }
 
     public var driver: DriverID? { DriverID(rawValue: driverID) }
+
+    /// Nil also for a stored value that is none of the known ones.
+    public var environment: EnvironmentLabel? {
+        get {
+            switch envColor {
+            case "production": return .production
+            case "staging": return .staging
+            case "development": return .development
+            default:
+                guard let color = envColor.flatMap(EnvironmentLabel.Color.init(rawValue:)),
+                      let name = environmentName.flatMap(EnvironmentLabel.customName) else { return nil }
+                return .custom(name: name, color: color)
+            }
+        }
+        set {
+            environmentName = nil
+            switch newValue {
+            case .production: envColor = "production"
+            case .staging: envColor = "staging"
+            case .development: envColor = "development"
+            case .custom(let name, let color):
+                envColor = color.rawValue
+                environmentName = name
+            case nil: envColor = nil
+            }
+        }
+    }
+
+    public var protection: ConnectionProtection { ConnectionProtection(label: environment) }
+
+    public var isProduction: Bool { protection.isProduction }
 
     /// Assemble the runtime config — secrets are passed separately from the
  /// Keychain, in RAM.

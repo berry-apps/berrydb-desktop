@@ -10,7 +10,6 @@ import SwiftUI
 struct CollectionTabView: View {
     @Bindable var state: CollectionTabState
     let session: DataSourceSession?
-    let isProduction: Bool
     let onWrite: ([DataSourceChangeSet]) async -> DataSourceBatchOutcome
 
     @State private var viewerTarget: DocumentTarget?
@@ -105,7 +104,7 @@ struct CollectionTabView: View {
 
     private var statusBar: some View {
         DataSourceStatusBar(
-            buffer: state.buffer, showsProductionBadge: isProduction, writeError: state.writeError, isBrowsing: true
+            buffer: state.buffer, writeError: state.writeError, isBrowsing: true
         )
     }
 }

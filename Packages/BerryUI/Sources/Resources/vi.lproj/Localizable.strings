@@ -62,7 +62,6 @@
 "Group (optional)" = "Nhóm (tùy chọn)";
 "e.g. Production, Staging" = "vd. Production, Staging";
 "New connection" = "Kết nối mới";
-"Production environment (warn on writes)" = "Môi trường production (cảnh báo khi ghi)";
 "Log queries to history" = "Ghi câu lệnh vào lịch sử";
 "File" = "File";
 "File path" = "Đường dẫn file";
@@ -2205,6 +2204,35 @@
 "The server did not answer the full list, so open transactions and waits for a row are not known: %@" = "Server không trả về danh sách đầy đủ, nên không biết transaction nào đang mở và phiên nào chờ khóa dòng: %@";
 "The last ones were free again when the list was read at %@." = "Khi danh sách được đọc lúc %@, các phiên bị chặn gần nhất đã hết bị chặn.";
 "Sessions that wait for a lock appear here, below the one they wait for." = "Phiên đang chờ khóa hiện ở đây, bên dưới phiên mà phiên đó chờ.";
+/* Environment of a connection */
+"Environment" = "Môi trường";
+"Label" = "Nhãn";
+"Development" = "Phát triển";
+"Staging" = "Staging";
+"Production" = "Production";
+"Custom…" = "Tự đặt…";
+"Color" = "Màu";
+"Shown as" = "Hiển thị";
+"e.g. Customer Test" = "vd. Khách hàng thử nghiệm";
+"Pink" = "Hồng";
+"Brown" = "Nâu";
+"Every write asks first, and nothing is read in the background." = "Mọi lệnh ghi đều hỏi trước, và không đọc gì ở chế độ nền.";
+"The server's certificate is not checked." = "Chứng chỉ của máy chủ không được kiểm tra.";
+"Verify Certificate and Test" = "Kiểm tra chứng chỉ và thử kết nối";
+"The TLS setting was not changed. With a private certificate authority, choose its file in the TLS tab." = "Thiết lập TLS không thay đổi. Nếu dùng nơi cấp chứng chỉ riêng, chọn file của nơi đó trong thẻ TLS.";
+"Make this connection less strict?" = "Nới lỏng bảo vệ cho kết nối này?";
+"Make Less Strict" = "Nới lỏng";
+"In a window that is connected, this counts from the next connect." = "Trong cửa sổ đang kết nối, thay đổi có hiệu lực từ lần kết nối sau.";
+"Writes run without a question. Only statements that delete or drop something still ask." = "Lệnh ghi chạy mà không hỏi. Chỉ lệnh xoá dữ liệu hoặc xoá đối tượng còn hỏi.";
+"DROP and TRUNCATE ask for a click, no longer for the name." = "DROP và TRUNCATE chỉ cần một lần bấm, không còn phải gõ tên.";
+"The assistant may run statements that only read without asking, if that is turned on for it." = "Trợ lý có thể chạy lệnh chỉ đọc mà không hỏi, nếu tuỳ chọn đó đang bật.";
+"The schema and query plans may be read in the background." = "Cấu trúc và kế hoạch truy vấn có thể được đọc ở chế độ nền.";
+"Coding agents with live reads get more rows and more time for each read." = "Tác tử lập trình có quyền đọc trực tiếp được nhiều dòng và nhiều thời gian hơn cho mỗi lần đọc.";
+"Label this connection Production?" = "Gắn nhãn Production cho kết nối này?";
+"Its group is called Production. With the label, every write asks first and names what it changes." = "Nhóm của kết nối tên là Production. Khi có nhãn, mọi lệnh ghi đều hỏi trước và nêu rõ thay đổi.";
+"Label as Production" = "Gắn nhãn Production";
+"Save Without Label" = "Lưu không gắn nhãn";
+
 "Expected %@ rows in each run, got %@ on average." = "Dự kiến %1$@ dòng mỗi lần chạy, thực tế trung bình %2$@.";
 "Expected %@ rows, got %@." = "Dự kiến %1$@ dòng, thực tế %2$@.";
 "The server chose this plan by a wrong count. Updating the statistics of the tables can help." = "Server chọn kế hoạch này theo một con số sai. Cập nhật thống kê của các bảng có thể giúp ích.";

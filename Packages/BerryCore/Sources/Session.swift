@@ -9,8 +9,7 @@ public struct Session: Sendable, Identifiable {
     /// Saved profile this session was opened from (nil for quick-open) —
  /// used by history and snapshots.
     public let profileID: UUID?
- /// Production label — tightens DangerGuard.
-    public let isProduction: Bool
+    let liveProtection: LiveProtection
     public let config: ConnectionConfig
     public let connection: any DriverConnection
     public let capabilities: Capabilities
@@ -32,6 +31,31 @@ public struct Session: Sendable, Identifiable {
     public let gate = SessionGate()
     /// One for the connection, like `gate`.
     public let serverVersion = ServerVersion()
+
+    /// `isProduction` stands for a `protection` with that label and nothing
+    /// else.
+    init(
+        id: UUID, profileID: UUID?, isProduction: Bool = false, protection: ConnectionProtection? = nil,
+        config: ConnectionConfig, connection: any DriverConnection, capabilities: Capabilities,
+        dialect: any SQLDialect, driverDisplayName: String, tunnel: SSHTunnel?, recordHistory: Bool
+    ) {
+        self.id = id
+        self.profileID = profileID
+        liveProtection = LiveProtection(protection ?? ConnectionProtection(isProduction: isProduction))
+        self.config = config
+        self.connection = connection
+        self.capabilities = capabilities
+        self.dialect = dialect
+        self.driverDisplayName = driverDisplayName
+        self.tunnel = tunnel
+        self.recordHistory = recordHistory
+    }
+
+    public var protection: ConnectionProtection { liveProtection.current }
+    public var isProduction: Bool { protection.isProduction }
+
+    /// Takes over what became stricter in the saved connection.
+    public func tightenProtection(by saved: ConnectionProtection) { liveProtection.tighten(by: saved) }
 
     /// This session bound to `database`, or as it is when nil.
     public func requiring(database: String?) -> Session {
@@ -282,6 +306,7 @@ public actor ConnectionManager {
         _ config: ConnectionConfig,
         profileID: UUID? = nil,
         isProduction: Bool = false,
+        protection: ConnectionProtection? = nil,
         recordHistory: Bool = true,
         role: OwnSessionRole = .main,
         progress: (@Sendable (SSHTunnelProgress) -> Void)? = nil
@@ -307,6 +332,7 @@ public actor ConnectionManager {
             id: sessionID,
             profileID: profileID,
             isProduction: isProduction,
+            protection: protection,
             config: config,
             connection: connection,
             capabilities: driverType.capabilities,

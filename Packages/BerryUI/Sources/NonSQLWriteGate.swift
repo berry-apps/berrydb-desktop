@@ -19,7 +19,7 @@ struct WriteNotApprovedError: LocalizedError, Equatable {
 /// `createUser` or `dropUser` on its own.
 enum DataSourceWriteGate {
     static func policy(for session: DataSourceSession) -> ProtectionPolicy {
-        ProtectionPolicy(isProduction: session.isProduction, softDeletionConfirms: QueryService.confirmsDataDeletion)
+        ProtectionPolicy(session.protection, softDeletionConfirms: QueryService.confirmsDataDeletion)
     }
 
     /// These sessions keep no database name, so a typed confirmation that
@@ -78,7 +78,7 @@ enum DataSourceWriteGate {
     static func level(for operations: [ClassifiedOperation], on session: DataSourceSession) -> DangerLevel {
         ProtectionGate.level(
             for: operations.map { [$0] },
-            policy: ProtectionPolicy(isProduction: session.isProduction, softDeletionConfirms: true),
+            policy: ProtectionPolicy(session.protection, softDeletionConfirms: true),
             target: target(for: session)
         )
     }
@@ -284,7 +284,7 @@ enum DataSourceWriteGate {
 /// `DataSourceWriteGate`.
 enum KeyValueWriteGate {
     static func policy(for session: KeyValueSession) -> ProtectionPolicy {
-        ProtectionPolicy(isProduction: session.isProduction, softDeletionConfirms: QueryService.confirmsDataDeletion)
+        ProtectionPolicy(session.protection, softDeletionConfirms: QueryService.confirmsDataDeletion)
     }
 
     /// A typed confirmation that names no single key asks for the

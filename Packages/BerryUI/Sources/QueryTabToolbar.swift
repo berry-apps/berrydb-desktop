@@ -10,7 +10,6 @@ import SwiftUI
 struct QueryTabToolbar<Leading: View, Trailing: View>: View {
     let canRun: Bool
     let isRunning: Bool
-    let isProduction: Bool
     let onRun: () -> Void
     let onStop: () -> Void
     @ViewBuilder var leading: () -> Leading
@@ -21,7 +20,6 @@ struct QueryTabToolbar<Leading: View, Trailing: View>: View {
     init(
         canRun: Bool,
         isRunning: Bool,
-        isProduction: Bool,
         onRun: @escaping () -> Void,
         onStop: @escaping () -> Void,
         @ViewBuilder leading: @escaping () -> Leading = { EmptyView() },
@@ -29,7 +27,6 @@ struct QueryTabToolbar<Leading: View, Trailing: View>: View {
     ) {
         self.canRun = canRun
         self.isRunning = isRunning
-        self.isProduction = isProduction
         self.onRun = onRun
         self.onStop = onStop
         self.leading = leading
@@ -40,7 +37,7 @@ struct QueryTabToolbar<Leading: View, Trailing: View>: View {
         WrappingBar {
             HStack(spacing: 3) { execution }
             trailing()
-            if isProduction { ProductionBadge() }
+            WindowEnvironmentBadge()
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)

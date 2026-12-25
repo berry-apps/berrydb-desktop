@@ -485,7 +485,7 @@ struct PlanResultViewTests {
         try await until { await !document.isRunning }
         try await ViewSnapshot.write(
             "plan-editor-tab", size: NSSize(width: 700, height: 520),
-            EditorTabView(document: document, session: session, isProduction: false, objects: Self.objects, confirmReread: { $0() })
+            EditorTabView(document: document, session: session, objects: Self.objects, confirmReread: { $0() })
         )
     }
 

@@ -9,7 +9,6 @@ import SwiftUI
 struct TableTabView: View {
     @Bindable var state: TableTabState
     let session: Session?
-    let isProduction: Bool
  /// FK jump: open the referenced row in another table tab.
     var onOpenReference: ((ForeignKeyInfo, BerryValue) -> Void)?
     /// Runs a read that replaces the rows, after a question when changes are
@@ -33,7 +32,6 @@ struct TableTabView: View {
             grid
             BufferStatusBar(
                 buffer: state.buffer,
-                showsProductionBadge: isProduction,
                 pendingCount: state.pendingCount,
                 isApplying: state.isApplying,
                 applyError: state.editError ?? state.applyError,
