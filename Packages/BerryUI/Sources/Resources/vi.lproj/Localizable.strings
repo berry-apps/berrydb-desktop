@@ -2231,3 +2231,13 @@
 "Nothing was run. Line %@: %@ takes no parameters in a %@ statement. Write the value into the statement." = "Chưa chạy gì. Dòng %@: %@ không nhận tham số trong câu lệnh %@. Hãy viết giá trị vào câu lệnh.";
 "Nothing was run. Line %@: SQL Server would drop this temporary table as soon as a statement with parameters ends. Create the table first, and fill it with INSERT." = "Chưa chạy gì. Dòng %@: SQL Server sẽ xoá bảng tạm này ngay khi câu lệnh có tham số kết thúc. Hãy tạo bảng trước rồi thêm dữ liệu bằng INSERT.";
 "Date only" = "Chỉ có ngày";
+"Not formatted: a routine or a trigger keeps the layout it is written in." = "Chưa định dạng: hàm, thủ tục hoặc trigger giữ nguyên bố cục đã viết.";
+"The other statements were formatted." = "Các câu lệnh khác đã được định dạng.";
+"Indent" = "Thụt lề";
+"%lld spaces" = "%lld dấu cách";
+"Keywords" = "Từ khoá";
+"In capitals" = "Viết hoa";
+"As typed" = "Như đã gõ";
+"Commas" = "Dấu phẩy";
+"At the end of a line" = "Ở cuối dòng";
+"At the start of a line" = "Ở đầu dòng";

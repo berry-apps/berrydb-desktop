@@ -149,7 +149,7 @@ public final class EditorDocument: Identifiable {
     public var formatRequestID: Int = 0
     /// Why the last Format left the text as it was. Shown above the editor
     /// until the text changes, another Format works or it is closed.
-    var formatRefusal: SQLFormatter.Refusal?
+    var formatNotice: FormatNotice?
  /// One-shot ⌘/ trigger: the editor view toggles line comments on
     /// the current selection when this changes.
     public var commentToggleRequestID: Int = 0

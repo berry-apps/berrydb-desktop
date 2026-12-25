@@ -22,7 +22,7 @@ struct SQLEditorTextView: NSViewRepresentable {
     /// connection is open.
     var driver: DriverID?
     /// Reports after each Format why the text was left alone, or nil.
-    var onFormat: ((SQLFormatter.Refusal?) -> Void)?
+    var onFormat: ((FormatNotice?) -> Void)?
  /// One-shot ⌘/ trigger — toggles line comments on the selection.
     var commentToggleRequestID: Int = 0
     /// Opens the Go to Line box when this value changes.
@@ -252,15 +252,15 @@ struct SQLEditorTextView: NSViewRepresentable {
             let selection = textView.selectedRange()
             let hasSelection = selection.length > 0
             let outcome = SQLFormatter.format(
-                textView.string, driver: parent.driver, selection: hasSelection ? selection : nil
+                textView.string, driver: parent.driver, selection: hasSelection ? selection : nil, style: parent.settings.format
             )
             let formatted: String
             switch outcome {
-            case .formatted(let text):
+            case .formatted(let text, let reason):
                 formatted = text
-                parent.onFormat?(nil)
-            case .unchanged(let refusal):
-                parent.onFormat?(refusal)
+                parent.onFormat?(reason.map { FormatNotice(reason: $0, othersFormatted: true) })
+            case .unchanged(let reason):
+                parent.onFormat?(FormatNotice(reason: reason, othersFormatted: false))
                 return
             }
             let target = hasSelection ? selection : NSRange(location: 0, length: (textView.string as NSString).length)

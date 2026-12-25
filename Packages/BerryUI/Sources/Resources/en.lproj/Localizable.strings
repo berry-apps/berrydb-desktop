@@ -2231,3 +2231,13 @@
 "Nothing was run. Line %@: %@ takes no parameters in a %@ statement. Write the value into the statement." = "Nothing was run. Line %@: %@ takes no parameters in a %@ statement. Write the value into the statement.";
 "Nothing was run. Line %@: SQL Server would drop this temporary table as soon as a statement with parameters ends. Create the table first, and fill it with INSERT." = "Nothing was run. Line %@: SQL Server would drop this temporary table as soon as a statement with parameters ends. Create the table first, and fill it with INSERT.";
 "Date only" = "Date only";
+"Not formatted: a routine or a trigger keeps the layout it is written in." = "Not formatted: a routine or a trigger keeps the layout it is written in.";
+"The other statements were formatted." = "The other statements were formatted.";
+"Indent" = "Indent";
+"%lld spaces" = "%lld spaces";
+"Keywords" = "Keywords";
+"In capitals" = "In capitals";
+"As typed" = "As typed";
+"Commas" = "Commas";
+"At the end of a line" = "At the end of a line";
+"At the start of a line" = "At the start of a line";

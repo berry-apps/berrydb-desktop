@@ -13,7 +13,7 @@ struct SQLEditorFormatTests {
     @MainActor
     private final class Editor {
         var text: String
-        private(set) var reports: [SQLFormatter.Refusal?] = []
+        private(set) var reports: [FormatNotice?] = []
         let textView = NSTextView()
         private var coordinator: SQLEditorTextView.Coordinator?
 
@@ -64,6 +64,25 @@ struct SQLEditorFormatTests {
         }
     }
 
+    @Test func formatIsOneUndoStep() throws {
+        let sql = "select a,b from t where a=1 and b=2;\nselect  1"
+        let editor = EditorHost(sql)
+        editor.coordinator.performFormat()
+        #expect(editor.text != sql)
+        try #require(editor.textView.undoManager).undo()
+        #expect(editor.text == sql)
+        #expect(editor.textView.string == sql)
+        #expect(editor.textView.undoManager?.canUndo == false)
+    }
+
+    @Test func aStatementLeftAsItIsIsReportedWithTheOthersFormatted() {
+        let routine = "create function f() returns int as $$ select  1 $$ language sql"
+        let editor = Editor("select  1;\n\(routine);", driver: .postgres)
+        editor.format()
+        #expect(editor.text == "SELECT 1;\n\(routine);")
+        #expect(editor.reports == [FormatNotice(reason: .routine, othersFormatted: true)])
+    }
+
     @Test func leavesTheTextAloneWhenItCannotBeFormatted() {
         let sql = "select  'a from t"
         let editor = Editor(sql, driver: .postgres)
@@ -77,7 +96,7 @@ struct SQLEditorFormatTests {
         editor.format()
         editor.textView.string = "select 'a' from t"
         editor.format()
-        #expect(editor.reports == [.unterminated, nil])
+        #expect(editor.reports == [FormatNotice(reason: .unterminated, othersFormatted: false), nil])
     }
 
     /// Leaving a tab drops its editor view and coming back makes a new one,
@@ -102,13 +121,13 @@ struct SQLEditorFormatTests {
         func texts(_ language: String) throws -> [String] {
             let path = try #require(berryModuleBundle.path(forResource: language, ofType: "lproj"))
             let bundle = try #require(Bundle(path: path))
-            return [.unterminated, .backslash, .meaningWouldChange].map {
+            return [.unterminated, .backslash, .meaningWouldChange, .routine].map {
                 formatRefusalText($0, driver: .postgres, bundle: bundle)
             } + [formatRefusalText(.meaningWouldChange, driver: nil, bundle: bundle)]
         }
         let english = try texts("en"), vietnamese = try texts("vi")
-        #expect(Set(english).count == 4)
-        #expect(Set(vietnamese).count == 4)
+        #expect(Set(english).count == 5)
+        #expect(Set(vietnamese).count == 5)
         #expect(Set(english).isDisjoint(with: vietnamese))
     }
 }

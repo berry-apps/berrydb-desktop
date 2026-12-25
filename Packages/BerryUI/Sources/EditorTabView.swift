@@ -73,11 +73,11 @@ struct EditorTabView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: document.text) {
-            document.formatRefusal = nil
+            document.formatNotice = nil
             warmReferencedColumns()
             schedulePersist()
         }
-        .onChange(of: session?.config.driver) { document.formatRefusal = nil }
+        .onChange(of: session?.config.driver) { document.formatNotice = nil }
         .onDisappear {
             warmTask?.cancel()
             persistTask?.cancel()
@@ -165,9 +165,8 @@ struct EditorTabView: View {
                     }
                     .buttonStyle(IconButtonStyle(showsLabel: showButtonLabels))
                     .labelStyle(IconOrTitledLabelStyle(showsTitle: showButtonLabels))
-                    .keyboardShortcut("l", modifiers: [.command, .shift])
                     .disabled(document.text.isEmpty)
-                    .help(Text(L("Format")) + Text(verbatim: "  ⇧⌘L"))
+                    .help(Text(L("Format")) + Text(verbatim: "  " + ShortcutStore.shared.shortcut(for: .format).display))
                 },
                 trailing: {
                     if session == nil || document.isDetached {
@@ -192,8 +191,8 @@ struct EditorTabView: View {
                 }
             )
             Divider()
-            if let refusal = document.formatRefusal {
-                FormatRefusalNotice(refusal: refusal, driver: session?.config.driver) { document.formatRefusal = nil }
+            if let notice = document.formatNotice {
+                FormatRefusalNotice(notice: notice, driver: session?.config.driver) { document.formatNotice = nil }
                 Divider()
             }
 
@@ -210,7 +209,7 @@ struct EditorTabView: View {
                 driver: session?.config.driver,
                 // The editor formats while SwiftUI updates it, when state
                 // must not change.
-                onFormat: { refusal in DispatchQueue.main.async { document.formatRefusal = refusal } },
+                onFormat: { notice in DispatchQueue.main.async { document.formatNotice = notice } },
                 commentToggleRequestID: document.commentToggleRequestID,
                 goToLineRequestID: document.goToLineRequestID,
                 errorMark: document.errorMark,
