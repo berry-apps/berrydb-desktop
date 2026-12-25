@@ -35,6 +35,7 @@ struct DiagramCanvas: NSViewRepresentable {
         view.canvas.onNote = { [controls] in controls.note = $0 }
         view.canvas.onCopy = state.canCopy ? { state.copy(as: $0) } : nil
         view.canvas.onExport = state.canExport ? { state.export() } : nil
+        view.canvas.onPrint = state.canExport ? { state.print() } : nil
         view.canvas.copyFormats = state.copyFormats
         view.canvas.setAccessibilityLabel(state.summary)
         view.onViewport = { [controls] viewport, zoom in
@@ -363,6 +364,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     /// Nil while there is no finished diagram to copy.
     var onCopy: ((DiagramCopyFormat) -> Void)?
     var onExport: (() -> Void)?
+    var onPrint: (() -> Void)?
     var copyFormats = DiagramCopyFormat.allCases
     var onReload: (() -> Void)?
     /// Nil while nothing can be read.
@@ -643,6 +645,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
                 add(format.title, key: format == .picture ? "c" : "", isEnabled: onCopy != nil) { [onCopy] in onCopy?(format) }
             }
             add(L("Export…"), isEnabled: onExport != nil) { [onExport] in onExport?() }
+            add(L("Print…"), isEnabled: onPrint != nil) { [onPrint] in onPrint?() }
             menu.addItem(.separator())
             add(L("Zoom to Fit"), key: "9", isEnabled: drawing != nil) { [weak self] in self?.scrollView?.zoomToFit() }
             add(L("Reload"), key: "r", isEnabled: onReload != nil) { [onReload] in onReload?() }

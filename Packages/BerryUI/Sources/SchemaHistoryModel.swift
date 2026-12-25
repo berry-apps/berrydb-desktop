@@ -22,6 +22,8 @@ final class SchemaHistoryModel {
     /// What the selected change did, as far as it has been read.
     struct Detail {
         let markID: Int64
+        /// The table or view it was read for, or nil for all of the change.
+        let object: SchemaObjectKey?
         var groups = SchemaChangeGroups()
         var isLoading = true
         var failure: String?
@@ -31,25 +33,39 @@ final class SchemaHistoryModel {
     }
 
     private(set) var marks: Marks = .loading
+    /// The marks to choose from, newest first. Of one `object`, those that
+    /// touched it, with the counts of what they did to it. Not the first
+    /// record: what the first check found is not a change. `isRecorded` tells
+    /// an object that did not change from one that is not in the history.
+    private(set) var shown: (marks: [SchemaChangeRecord], object: SchemaObjectKey?, isRecorded: Bool) = ([], nil, true)
     private(set) var detail: Detail?
     var selectedID: Int64? {
         didSet { if selectedID != oldValue { loadDetail() } }
     }
 
-    @ObservationIgnored private let readMarks: @MainActor () async throws -> [SchemaChangeRecord]
-    @ObservationIgnored private let readEntries: @MainActor (Int64, String?) async throws -> Page
+    typealias ReadMarks = @MainActor (_ of: SchemaObjectKey?) async throws -> [SchemaChangeRecord]
+    typealias ReadEntries = @MainActor (_ changeID: Int64, _ only: SchemaObjectKey?, _ cursor: String?) async throws -> Page
+    @ObservationIgnored private let readMarks: ReadMarks
+    @ObservationIgnored private let readEntries: ReadEntries
+    typealias ReadRecorded = @MainActor () async throws -> [SchemaObjectKey]
+    @ObservationIgnored private let readRecorded: ReadRecorded
     /// The change to open at, until the marks that hold it have loaded.
     @ObservationIgnored private var startID: Int64?
+    /// The table or view asked for, or nil for all. `shown` follows once its
+    /// marks are read.
+    @ObservationIgnored private var object: SchemaObjectKey?
+    @ObservationIgnored private(set) var marksLoad: Task<Void, Never>?
     @ObservationIgnored private(set) var detailLoad: Task<Void, Never>?
 
     init(
-        startID: Int64? = nil,
-        marks: @escaping @MainActor () async throws -> [SchemaChangeRecord],
-        entries: @escaping @MainActor (Int64, String?) async throws -> Page
+        startID: Int64? = nil, object: SchemaObjectKey? = nil, marks: @escaping ReadMarks, entries: @escaping ReadEntries,
+        recorded: @escaping ReadRecorded = { [] }
     ) {
         self.startID = startID
+        self.object = object
         readMarks = marks
         readEntries = entries
+        readRecorded = recorded
     }
 
     /// Opens at `id` once it is among the marks; right away when it already
@@ -57,25 +73,48 @@ final class SchemaHistoryModel {
     func open(at id: Int64?) {
         guard let id else { return }
         startID = id
-        if case let .loaded(loaded) = marks { select(in: loaded) }
+        if case .loaded = marks { select() }
+    }
+
+    /// Shows the changes of one table or view, or of all. What was shown
+    /// before stays until they are read.
+    func show(only object: SchemaObjectKey?) {
+        guard object != self.object else { return }
+        self.object = object
+        marksLoad = Task { await loadMarks() }
     }
 
     /// Reads the marks again. The selection stays when its mark is still
     /// listed; otherwise the newest mark is selected.
     func loadMarks() async {
+        let object = self.object
         do {
-            let loaded = try await readMarks()
-            guard !Task.isCancelled else { return }
+            let loaded = try await readMarks(nil)
+            var shown = loaded
+            var isRecorded = true
+            if let object {
+                let first = Self.firstRecord(in: loaded)
+                let touching = try await readMarks(object)
+                shown = touching.filter { $0.id != first }
+                if touching.isEmpty { isRecorded = try await readRecorded().contains(object) }
+            }
+            guard !Task.isCancelled, object == self.object else { return }
             marks = .loaded(loaded)
-            select(in: loaded)
+            self.shown = (shown, object, isRecorded)
+            select()
+            if let detail, detail.object != object { loadDetail() }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, object == self.object else { return }
             marks = .failed(error.localizedDescription)
         }
     }
 
-    private func select(in loaded: [SchemaChangeRecord]) {
-        let ids = loaded.compactMap(\.id)
+    /// The mark of what the first check found, told by its place among all
+    /// marks: the oldest one, unless it did more than add.
+    static func firstRecord(in marks: [SchemaChangeRecord]) -> Int64? { marks.last.flatMap { $0.addsOnly ? $0.id : nil } }
+
+    private func select() {
+        let ids = shown.marks.compactMap(\.id)
         if let startID, ids.contains(startID) {
             self.startID = nil
             selectedID = startID
@@ -94,17 +133,17 @@ final class SchemaHistoryModel {
             detailLoad = nil
             return
         }
-        if case let .loaded(loaded) = marks, let oldest = loaded.last, oldest.id == markID, oldest.addsOnly {
-            detail = Detail(markID: markID, isLoading: false, isFirstRecord: true)
+        if case let .loaded(loaded) = marks, Self.firstRecord(in: loaded) == markID {
+            detail = Detail(markID: markID, object: object, isLoading: false, isFirstRecord: true)
             detailLoad = nil
             return
         }
-        detail = Detail(markID: markID)
-        detailLoad = Task { [weak self, readEntries] in
+        detail = Detail(markID: markID, object: object)
+        detailLoad = Task { [weak self, readEntries, object] in
             var cursor: String?
             do {
                 repeat {
-                    let page = try await readEntries(markID, cursor)
+                    let page = try await readEntries(markID, object, cursor)
                     guard !Task.isCancelled, let self, self.detail?.markID == markID else { return }
                     cursor = page.next
                     self.detail?.groups.append(page.entries)

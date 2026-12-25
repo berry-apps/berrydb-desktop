@@ -113,6 +113,8 @@ struct DiagramTabView: View {
             .help(Text(L("Copy as Picture")) + Text(verbatim: "  ⌘C"))
             DiagramExportButton(showsLabel: showButtonLabels, onExport: { state.export() }, promise: { state.promise() })
                 .disabled(!state.canExport)
+            DiagramPrintButton(showsLabel: showButtonLabels) { state.print() }
+                .disabled(!state.canExport)
             Spacer()
         }
         .padding(.horizontal, 6)

@@ -111,6 +111,8 @@ public struct WorkspaceMenuActions {
     /// Opens the diagram of the table at hand, or of the only schema. Nil
     /// when there is neither.
     public var openDiagram: (() -> Void)?
+    /// Nil when no diagram is in front.
+    public var printDiagram: (() -> Void)?
  /// Global command palette (⌘K): fuzzy-search and run a workspace
     /// action from anywhere.
     public var commandPalette: () -> Void
@@ -163,6 +165,7 @@ public struct WorkspaceMenuActions {
         restoreDump: @escaping () -> Void = {},
         goToTable: @escaping () -> Void,
         openDiagram: (() -> Void)? = nil,
+        printDiagram: (() -> Void)? = nil,
         commandPalette: @escaping () -> Void,
         importLegacyData: (() -> Void)? = nil
     ) {
@@ -210,6 +213,7 @@ public struct WorkspaceMenuActions {
         self.restoreDump = restoreDump
         self.goToTable = goToTable
         self.openDiagram = openDiagram
+        self.printDiagram = printDiagram
         self.commandPalette = commandPalette
         self.importLegacyData = importLegacyData
     }
@@ -297,6 +301,12 @@ public struct WorkspaceCommands: Commands {
                 Button(L("Import Data from an Earlier Version…")) { importLegacyData() }
             }
             Divider()
+        }
+
+        // Without ⌘P, which goes to a table.
+        CommandGroup(replacing: .printItem) {
+            Button(L("Print…")) { actions?.printDiagram?() }
+                .disabled(actions?.printDiagram == nil)
         }
 
         CommandGroup(after: .textEditing) {

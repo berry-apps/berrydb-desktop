@@ -240,7 +240,7 @@ public final class WorkspaceViewModel {
 
     public internal(set) var session: Session?
     public private(set) var activeProfileID: UUID?
-    public private(set) var catalog: SchemaCatalog?
+    public internal(set) var catalog: SchemaCatalog?
  /// Manual transaction control for the editor — reset per session
     /// because a transaction is scoped to one physical connection.
     public private(set) var transaction = TransactionController()
@@ -248,6 +248,7 @@ public final class WorkspaceViewModel {
     /// The database `objects` was listed in, on a connection that can change
     /// its current one; nil on any other.
     public private(set) var listedDatabase: String?
+    private var listsProfileDatabase = true
     public var selectedObjectIDs: Set<String> = [] {
         didSet {
             selectedObjectID = selectedObjectIDs.first
@@ -480,7 +481,7 @@ public final class WorkspaceViewModel {
     /// What the schema check of this session found, for the line above the
     /// object list. Nil while the first pass runs, and on a connection whose
     /// schema is not recorded.
-    public private(set) var schemaCheck: SchemaCheckNote?
+    public internal(set) var schemaCheck: SchemaCheckNote?
     /// The session the line is about and the last check before it began,
     /// which is nil on a connection never checked before.
     @ObservationIgnored private var schemaBaseline: (sessionID: UUID, checkedAt: Date?)?
@@ -488,6 +489,9 @@ public final class WorkspaceViewModel {
     /// every request, so asking for the same change twice opens it twice.
     public private(set) var timelineStart: TimelineStart?
     @ObservationIgnored private var timelineStartSerial = 0
+    /// The one table or view whose changes the schema history shows, or nil
+    /// for all. Kept here, so it is still there when its tab is shown again.
+    var timelineObject: SchemaObjectKey?
 
     public struct TimelineStart: Equatable, Sendable {
         public let changeID: Int64
@@ -1813,7 +1817,7 @@ public final class WorkspaceViewModel {
     /// that connect may still replace the session; the notice shows it if
     /// the connect returns without doing so. The end of the tunnel the
     /// connect itself opened gets the alert once the connect is over.
-    public private(set) var tunnelEnd: TunnelEnd?
+    public internal(set) var tunnelEnd: TunnelEnd?
     /// Whether the alert about `tunnelEnd` is up. It waits while a connect
     /// runs: the alert's Reconnect starts a connect through
     /// `beginConnect()`, which refuses one while another runs.
@@ -2134,6 +2138,7 @@ public final class WorkspaceViewModel {
     private func readObjects(of catalog: SchemaCatalog) async throws {
         let listed = try await catalog.objects(forceRefresh: true)
         let database = await catalog.listedDatabase
+        let isProfileDatabase = await catalog.listsProfileDatabase
         guard self.catalog === catalog else { return }
         if database != listedDatabase {
             // Columns kept for completion belong to the other database.
@@ -2144,6 +2149,7 @@ public final class WorkspaceViewModel {
         }
         objects = listed
         listedDatabase = database
+        listsProfileDatabase = isProfileDatabase
     }
 
     /// Lists the objects again when the connection is in another database
@@ -2249,8 +2255,24 @@ public final class WorkspaceViewModel {
     /// Opens the schema history at one recorded change.
     public func openSchemaHistory(at changeID: Int64) {
         openTool(.timeline)
+        timelineObject = nil
         timelineStartSerial += 1
         timelineStart = TimelineStart(changeID: changeID, serial: timelineStartSerial)
+    }
+
+    /// Whether the history can be that of `object`. It is recorded for saved
+    /// connections, in the profile's own database. After a `USE` a list of
+    /// names without their database holds other tables of the same names.
+    func canHaveHistory(_ object: SchemaObject) -> Bool {
+        intelligenceEntitled && session?.profileID != nil && isOfProfileDatabase(object)
+    }
+
+    private func isOfProfileDatabase(_ object: SchemaObject) -> Bool { object.catalog == nil || listsProfileDatabase }
+
+    /// Opens the schema history of one table or view.
+    func openSchemaHistory(of object: SchemaObject) {
+        openTool(.timeline)
+        timelineObject = SchemaObjectKey(object)
     }
 
     /// Reads the profile's change time and hint off the main actor and
@@ -2396,6 +2418,7 @@ public final class WorkspaceViewModel {
         schemaCheck = nil
         schemaBaseline = nil
         timelineStart = nil
+        timelineObject = nil
         if let profileID { embeddingDrains.cancel(profileID: profileID, ownedBy: workspaceID) }
         let coordinator = harvestCoordinator
         let connections = metadataConnections
@@ -2737,11 +2760,20 @@ public final class WorkspaceViewModel {
     /// The schema history's marks: the passes that changed the stored schema,
     /// newest first, each with what it added, changed and removed. A failed
     /// read is thrown, so the screen can say so instead of showing a history
-    /// without changes.
-    public func timelineSnapshots() async throws -> [SchemaChangeRecord] {
+    /// without changes. Of one `object`, only those that touched it.
+    public func timelineSnapshots(of object: SchemaObjectKey? = nil) async throws -> [SchemaChangeRecord] {
         guard let profileID = activeProfileID, let store else { return [] }
         return try await Task.detached(priority: .userInitiated) {
-            try GraphReader(store: store).changeMarks(profileID: profileID)
+            try GraphReader(store: store).changeMarks(profileID: profileID, of: object)
+        }.value
+    }
+
+    /// The tables and views to choose from for the history of one, also those
+    /// that were removed.
+    func recordedObjects() async throws -> [SchemaObjectKey] {
+        guard let profileID = activeProfileID, let store else { return [] }
+        return try await Task.detached(priority: .userInitiated) {
+            try GraphReader(store: store).recordedObjects(profileID: profileID)
         }.value
     }
 
@@ -2750,21 +2782,21 @@ public final class WorkspaceViewModel {
     /// before, which is nil after the last one. Definitions are read, and
     /// compared, only for the entries of the page.
     public func timelineEntries(
-        of changeID: Int64, from cursor: String?
+        of changeID: Int64, only object: SchemaObjectKey? = nil, from cursor: String?
     ) async throws -> (entries: [GraphReader.ChangeEntry], next: String?) {
         guard let profileID = activeProfileID, let store else { return ([], nil) }
         return try await Task.detached(priority: .userInitiated) {
             let page = try GraphReader(store: store).changes(
-                profileID: profileID, of: changeID, from: cursor, limit: GraphReader.maximumPageSize
+                profileID: profileID, of: changeID, only: object, from: cursor, limit: GraphReader.maximumPageSize
             )
             return (page.entries, page.nextSince)
         }.value
     }
 
     /// The object of the sidebar that a schema change is about, or nil when
-    /// the database no longer lists it.
-    func listedObject(_ changed: SchemaChangeGroup.ID) -> SchemaObject? {
-        objects.first(where: changed.names)
+    /// the database no longer lists it, or another database is listed.
+    func listedObject(_ changed: SchemaObjectKey) -> SchemaObject? {
+        objects.first { SchemaObjectKey($0) == changed && isOfProfileDatabase($0) }
     }
 
     // MARK: - Tabs
@@ -3178,7 +3210,7 @@ public final class WorkspaceViewModel {
     /// not in the view: only the tab in front has a view, and the sessions
     /// an action was sent to are followed and remembered across a change of
     /// tabs.
-    private(set) var processes: ProcessListModel?
+    var processes: ProcessListModel?
 
     private func makeProcessList() -> ProcessListModel {
         ProcessListModel(
@@ -3509,6 +3541,7 @@ public final class WorkspaceViewModel {
         // change, not where the line above the object list last sent it.
         if kind == .timeline { timelineStart = nil }
         if !tabs.contains(where: { $0.id == tabID }) {
+            if kind == .timeline { timelineObject = nil }
             if kind == .newTable { newTableDraft = TableDesignDraft(startOfNewTable, createsTable: true) }
             if kind == .importCSV { csvImport = ImportCSVModel(driver: session?.config.driver) }
             if kind == .processes { processes = makeProcessList() }

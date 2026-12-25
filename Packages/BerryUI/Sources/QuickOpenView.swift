@@ -17,6 +17,8 @@ struct QuickOpenView: View {
     /// Lists nothing before something is typed, and leaves the keyboard where
     /// it is.
     var isCompact = false
+    /// Two tables of one name are told apart by it, also in the search.
+    var showsSchema = false
     let onSelect: (QuickOpenItem) -> Void
     let onCancel: () -> Void
 
@@ -25,7 +27,8 @@ struct QuickOpenView: View {
     @FocusState private var searchFocused: Bool
 
     private var items: [QuickOpenItem] {
-        isCompact && query.isEmpty ? [] : QuickOpenItem.filter(objects: objects, collections: collections, query: query)
+        if isCompact, query.isEmpty { return [] }
+        return QuickOpenItem.filter(objects: objects, collections: collections, query: query, matchesSchema: showsSchema)
     }
 
     var body: some View {
@@ -77,6 +80,9 @@ struct QuickOpenView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: item.iconName).frame(width: 16)
                                 Text(item.name)
+                                if showsSchema, case .object(let object) = item, let schema = object.database {
+                                    Text(schema).font(.caption).foregroundStyle(.secondary)
+                                }
                                 Spacer(minLength: 0)
                             }
                             .padding(.horizontal, 10)

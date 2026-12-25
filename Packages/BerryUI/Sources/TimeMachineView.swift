@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerryGraph
 import BerryStore
 import SwiftUI
@@ -12,35 +13,46 @@ struct TimeMachineView: View {
     let graphChangedAt: Date?
     /// The change to open at, when the history was opened for one.
     let start: WorkspaceViewModel.TimelineStart?
+    /// The one table or view whose changes are shown, or nil for all.
+    @Binding var object: SchemaObjectKey?
     /// What is said while no change is recorded.
     let emptyText: String
     /// The action that opens an object in the sidebar, or nil when the
     /// object list of the connection does not hold it.
-    let reveal: (SchemaChangeGroup.ID) -> (() -> Void)?
+    let reveal: (SchemaObjectKey) -> (() -> Void)?
+    /// The tables and views to choose from.
+    let recorded: SchemaHistoryModel.ReadRecorded
     let onClose: () -> Void
 
     @State private var model: SchemaHistoryModel
+    @State private var isChoosing = false
 
     init(
-        graphChangedAt: Date?, start: WorkspaceViewModel.TimelineStart? = nil,
+        graphChangedAt: Date?, start: WorkspaceViewModel.TimelineStart? = nil, object: Binding<SchemaObjectKey?> = .constant(nil),
         emptyText: String = SchemaChangeText.emptyHistory,
-        marks: @escaping @MainActor () async throws -> [SchemaChangeRecord],
-        entries: @escaping @MainActor (Int64, String?) async throws -> SchemaHistoryModel.Page,
-        reveal: @escaping (SchemaChangeGroup.ID) -> (() -> Void)?,
+        marks: @escaping SchemaHistoryModel.ReadMarks,
+        entries: @escaping SchemaHistoryModel.ReadEntries,
+        reveal: @escaping (SchemaObjectKey) -> (() -> Void)?,
+        recorded: @escaping SchemaHistoryModel.ReadRecorded = { [] },
         onClose: @escaping () -> Void
     ) {
         self.graphChangedAt = graphChangedAt
         self.start = start
+        _object = object
         self.emptyText = emptyText
         self.reveal = reveal
+        self.recorded = recorded
         self.onClose = onClose
-        _model = State(initialValue: SchemaHistoryModel(startID: start?.changeID, marks: marks, entries: entries))
+        _model = State(initialValue: SchemaHistoryModel(
+            startID: start?.changeID, object: object.wrappedValue, marks: marks, entries: entries, recorded: recorded
+        ))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(L("Time Machine")).font(.headline)
+                filter.padding(.leading, BerryTheme.Space.sm)
                 Spacer()
                 Button(L("Close")) { onClose() }
             }
@@ -50,6 +62,34 @@ struct TimeMachineView: View {
         }
         .task(id: graphChangedAt) { await model.loadMarks() }
         .onChange(of: start) { _, start in model.open(at: start?.changeID) }
+        .onChange(of: object) { _, object in model.show(only: object) }
+    }
+
+    /// Says which changes are shown, and chooses others.
+    private var filter: some View {
+        HStack(spacing: BerryTheme.Space.xs) {
+            Button { isChoosing = true } label: {
+                Label(
+                    object?.qualifiedName ?? L("All Tables and Views"),
+                    systemImage: object == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill"
+                )
+                .lineLimit(1)
+                .truncationMode(.middle)
+            }
+            .help(L("Show the changes of one table or view"))
+            .popover(isPresented: $isChoosing, arrowEdge: .bottom) {
+                SchemaObjectPicker(load: recorded) { chosen in
+                    if let chosen { object = chosen }
+                    isChoosing = false
+                }
+            }
+            if object != nil {
+                Button { object = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.borderless)
+                    .help(L("Show All Changes"))
+                    .accessibilityLabel(L("Show All Changes"))
+            }
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -73,12 +113,31 @@ struct TimeMachineView: View {
                 description: Text(emptyText)
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case let .loaded(marks) where model.shown.marks.isEmpty:
+            let name = model.shown.object?.qualifiedName ?? ""
+            ContentUnavailableView {
+                Label(
+                    model.shown.isRecorded ? L("No recorded changes of \(name)") : L("\(name) is not recorded"),
+                    systemImage: "line.3.horizontal.decrease.circle"
+                )
+            } description: {
+                if !model.shown.isRecorded {
+                    Text(L("The history of this connection does not hold it. “Schemas to Index…” in the context menu of the connection sets which schemas are recorded."))
+                } else if let oldest = marks.last {
+                    let start = oldest.at.formatted(date: .long, time: .shortened)
+                    Text(L("The history of this connection starts on \(start).") + " " + Self.oldChanges)
+                }
+            } actions: {
+                Button(L("Show All Changes")) { object = nil }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case let .loaded(marks):
             HStack(spacing: 0) {
                 markPicker(marks)
                 Divider()
                 detail(marks)
             }
+            .scrollsSideways(under: 560)
         }
     }
 
@@ -87,9 +146,17 @@ struct TimeMachineView: View {
         SampleDatabase.seededHistoryEnd(of: marks).map { mark.at < $0 } ?? false
     }
 
+    private static var oldChanges: String { L("Details of old changes are not kept, so some can be missing here.") }
+
+    private func summary(of mark: SchemaChangeRecord, among marks: [SchemaChangeRecord]) -> String {
+        if let object = model.shown.object { return SchemaChangeText.summary(of: mark, only: object) }
+        let first = SchemaHistoryModel.firstRecord(in: marks)
+        return SchemaChangeText.summary(of: mark, isFirstRecord: mark.id == first)
+    }
+
     private func markPicker(_ marks: [SchemaChangeRecord]) -> some View {
         List(selection: $model.selectedID) {
-            ForEach(marks, id: \.id) { mark in
+            ForEach(model.shown.marks, id: \.id) { mark in
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: BerryTheme.Space.xs) {
                         Text(mark.at, format: .dateTime.year().month().day().hour().minute())
@@ -102,7 +169,7 @@ struct TimeMachineView: View {
                                 .background(.quaternary, in: Capsule())
                         }
                     }
-                    Text(SchemaChangeText.summary(of: mark, isFirstRecord: mark.id == marks.last?.id && mark.addsOnly))
+                    Text(summary(of: mark, among: marks))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -111,6 +178,11 @@ struct TimeMachineView: View {
             }
         }
         .accessibilityLabel(L("Recorded schema changes"))
+        .safeAreaInset(edge: .bottom) {
+            if model.shown.object != nil {
+                note(Self.oldChanges).padding(BerryTheme.Space.md).frame(maxWidth: .infinity, alignment: .leading).background(.bar)
+            }
+        }
         .frame(minWidth: 200, idealWidth: 240, maxWidth: 280)
     }
 
@@ -188,6 +260,12 @@ struct TimeMachineView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)
                 Spacer()
+                if object == nil {
+                    Button { object = group.id } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
+                        .buttonStyle(.borderless)
+                        .help(L("Show only the changes of \(group.id.qualifiedName)"))
+                        .accessibilityLabel(L("Show only the changes of \(group.id.qualifiedName)"))
+                }
                 Button {
                     open?()
                 } label: {
@@ -239,5 +317,39 @@ struct TimeMachineView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(SchemaChangeText.spoken(row))
+    }
+}
+
+/// Finds one table or view by name among those of the history.
+struct SchemaObjectPicker: View {
+    let load: @MainActor () async throws -> [SchemaObjectKey]
+    /// With nil when nothing was chosen.
+    let onChoose: (SchemaObjectKey?) -> Void
+    @State private var objects: Result<[SchemaObject], any Error>?
+
+    var body: some View {
+        Group {
+            switch objects {
+            case let .success(objects):
+                QuickOpenView(
+                    objects: objects, collections: [], prompt: L("Name of a table or view"), showsSchema: true,
+                    onSelect: { if case let .object(object) = $0 { onChoose(SchemaObjectKey(object)) } }, onCancel: { onChoose(nil) }
+                )
+            case let .failure(error):
+                Text(L("The recorded changes could not be read") + "\n" + error.localizedDescription).foregroundStyle(.secondary).padding()
+            case nil:
+                ProgressView().controlSize(.small).padding()
+            }
+        }
+        .frame(width: 320)
+        .task {
+            do {
+                objects = .success(try await load().map {
+                    SchemaObject(kind: SchemaObjectKind(rawValue: $0.kind) ?? .table, name: $0.name, database: $0.database)
+                })
+            } catch {
+                objects = .failure(error)
+            }
+        }
     }
 }

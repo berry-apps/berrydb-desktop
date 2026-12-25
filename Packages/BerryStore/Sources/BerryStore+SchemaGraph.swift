@@ -787,6 +787,58 @@ extension BerryStore {
         }
     }
 
+    /// The changes that touched one object, newest first, with the counts of
+    /// that object alone: its own version, and the foreign keys it holds.
+    public func schemaChangeMarks(profileID: UUID, of object: SchemaObjectKey) throws -> [SchemaChangeRecord] {
+        try read { db in
+            try SchemaChangeRecord.fetchAll(
+                db, sql: Self.changeMarksOfOneSQL,
+                arguments: [profileID, SchemaNamespace.stored(object.database), object.name, object.kind]
+            )
+        }
+    }
+
+    /// Five seeks per change in the indexes that list its entries, and the
+    /// same again for one that is listed: SQLite counts once for the condition
+    /// and once for the result. The cost grows with the number of changes and
+    /// not with what they hold.
+    static let changeMarksOfOneSQL: String = {
+        let object = "AND database = ?2 AND name = ?3 AND kind = ?4"
+        let introduced = "schema_object INDEXED BY schema_object_change WHERE profileID = ?1 AND changeID = c.id \(object)"
+        let source = "AND srcDatabase = ?2 AND srcName = ?3 AND ?4 = 'table'"
+        return """
+            SELECT * FROM (
+                SELECT c.id, c.profileID, c.at,
+                    (SELECT COUNT(*) FROM \(introduced) AND previousID IS NULL) AS added,
+                    (SELECT COUNT(*) FROM \(introduced) AND previousID IS NOT NULL) AS changed,
+                    (SELECT COUNT(*) FROM schema_object INDEXED BY schema_object_dropped_change
+                     WHERE profileID = ?1 AND removedByChangeID = c.id AND replaced = 0 \(object)) AS removed,
+                    (SELECT COUNT(*) FROM schema_relation INDEXED BY schema_relation_change
+                     WHERE profileID = ?1 AND changeID = c.id \(source)) AS relationsAdded,
+                    (SELECT COUNT(*) FROM schema_relation INDEXED BY schema_relation_removed_change
+                     WHERE profileID = ?1 AND removedByChangeID = c.id \(source)) AS relationsRemoved
+                FROM schema_change c INDEXED BY schema_change_profile WHERE c.profileID = ?1
+            )
+            WHERE added + changed + removed + relationsAdded + relationsRemoved > 0
+            ORDER BY at DESC, id DESC
+            """
+    }()
+
+    static let recordedObjectsSQL = """
+        SELECT DISTINCT database, name, kind FROM schema_object INDEXED BY schema_object_change
+        WHERE profileID = ? ORDER BY name, database, kind
+        """
+
+    /// Every table and view that the kept history names, also those that were
+    /// removed, by name. Read from an index: the rows hold the definitions.
+    public func recordedSchemaObjects(profileID: UUID) throws -> [SchemaObjectKey] {
+        try read { db in
+            try Row.fetchAll(db, sql: Self.recordedObjectsSQL, arguments: [profileID]).map {
+                SchemaObjectKey(database: SchemaNamespace.read($0[0]), name: $0[1], kind: $0[2])
+            }
+        }
+    }
+
     /// One page of a change's object entries, at most `limit`, starting at
     /// the entry `from` names, or at the change's start after skipping
     /// `skipping` entries when it is nil. The entries are the versions the
@@ -797,16 +849,18 @@ extension BerryStore {
     /// reads is an entry, and SQLite merges the halves and stops at the
     /// limit: a page reads what it returns however large the change is.
     /// Skipping is a walk over the skipped entries, for a cursor whose entry
-    /// retention deleted.
+    /// retention deleted. With `object`, the entries are those of that object
+    /// alone, and so is what `skipping` counts.
     public func schemaObjectChangeEntries(
-        profileID: UUID, changeID: Int64, from: SchemaObjectChangePosition?, skipping: Int = 0, limit: Int
+        profileID: UUID, changeID: Int64, of object: SchemaObjectKey? = nil, from: SchemaObjectChangePosition?, skipping: Int = 0, limit: Int
     ) throws -> [SchemaObjectChangeEntry] {
         var arguments: [(any DatabaseValueConvertible)?] = [profileID, changeID]
         if let from { arguments += [SchemaNamespace.stored(from.database), from.name, from.kind, from.id] }
         arguments += [limit, skipping]
+        if let object { arguments += [SchemaNamespace.stored(object.database), object.name, object.kind] }
         return try read { db in
             try Row.fetchAll(
-                db.cachedStatement(sql: Self.objectChangeEntriesSQL(from: from.map(\.introduced))),
+                db.cachedStatement(sql: Self.objectChangeEntriesSQL(from: from.map(\.introduced), ofOne: object != nil)),
                 arguments: StatementArguments(arguments)
             ).map {
                 SchemaObjectChangeEntry(
@@ -823,9 +877,10 @@ extension BerryStore {
     /// entry `from` names or after skipping `skipping` entries: the relations
     /// it added merged with the ones it closed, in the order
     /// `SchemaRelationChangePosition` describes, read like
-    /// `schemaObjectChangeEntries`.
+    /// `schemaObjectChangeEntries`. The relations of an `object` are those it
+    /// is the source of.
     public func schemaRelationChangeEntries(
-        profileID: UUID, changeID: Int64, from: SchemaRelationChangePosition?, skipping: Int = 0, limit: Int
+        profileID: UUID, changeID: Int64, of object: SchemaObjectKey? = nil, from: SchemaRelationChangePosition?, skipping: Int = 0, limit: Int
     ) throws -> [SchemaRelationChangePosition] {
         var arguments: [(any DatabaseValueConvertible)?] = [profileID, changeID]
         if let from {
@@ -836,9 +891,10 @@ extension BerryStore {
             ]
         }
         arguments += [limit, skipping]
+        if let object { arguments += [SchemaNamespace.stored(object.database), object.name] }
         return try read { db in
             try Row.fetchAll(
-                db.cachedStatement(sql: Self.relationChangeEntriesSQL(from: from.map(\.introduced))),
+                db.cachedStatement(sql: Self.relationChangeEntriesSQL(from: from.map(\.introduced), ofOne: object != nil)),
                 arguments: StatementArguments(arguments)
             ).map(Self.relationChangePosition)
         }
@@ -895,38 +951,44 @@ extension BerryStore {
     // from a closed one the introduced half starts past it; a row a change
     // both added and closed is then listed once on each side, whatever the
     // page size.
+    //
+    // For one object, the `+` keeps the keyset out of the index. Without it,
+    // SQLite 3.43 (macOS 15) seeks by the keyset instead of by the object and
+    // reads on through the entries of every later object.
 
-    static func objectChangeEntriesSQL(from introduced: Bool?) -> String {
-        let keyset = changeKeyset(key: "(database, name, kind, id)", values: "(?3, ?4, ?5, ?6)", from: introduced)
-        let page = introduced == nil ? "LIMIT ?3 OFFSET ?4" : "LIMIT ?7 OFFSET ?8"
+    static func objectChangeEntriesSQL(from introduced: Bool?, ofOne: Bool = false) -> String {
+        let keyset = changeKeyset(key: "(\(ofOne ? "+" : "")database, name, kind, id)", values: "(?3, ?4, ?5, ?6)", from: introduced)
+        let next = introduced == nil ? 3 : 7
+        let one = ofOne ? "AND database = ?\(next + 2) AND name = ?\(next + 3) AND kind = ?\(next + 4)" : ""
         return """
             SELECT id, previousID, database, name, kind, 1 AS introduced
             FROM schema_object INDEXED BY schema_object_change
-            WHERE profileID = ?1 AND changeID = ?2 \(keyset.introduced)
+            WHERE profileID = ?1 AND changeID = ?2 \(one) \(keyset.introduced)
             UNION ALL
             SELECT id, previousID, database, name, kind, 0 AS introduced
             FROM schema_object INDEXED BY schema_object_dropped_change
-            WHERE profileID = ?1 AND removedByChangeID = ?2 AND replaced = 0 \(keyset.closed)
+            WHERE profileID = ?1 AND removedByChangeID = ?2 AND replaced = 0 \(one) \(keyset.closed)
             ORDER BY database, name, kind, id, introduced DESC
-            \(page)
+            LIMIT ?\(next) OFFSET ?\(next + 1)
             """
     }
 
-    static func relationChangeEntriesSQL(from introduced: Bool?) -> String {
-        let key = "(srcDatabase, srcName, srcColumn, dstDatabase, dstName, dstColumn, id)"
+    static func relationChangeEntriesSQL(from introduced: Bool?, ofOne: Bool = false) -> String {
+        let key = "(\(ofOne ? "+" : "")srcDatabase, srcName, srcColumn, dstDatabase, dstName, dstColumn, id)"
         let keyset = changeKeyset(key: key, values: "(?3, ?4, ?5, ?6, ?7, ?8, ?9)", from: introduced)
-        let page = introduced == nil ? "LIMIT ?3 OFFSET ?4" : "LIMIT ?10 OFFSET ?11"
+        let next = introduced == nil ? 3 : 10
+        let one = ofOne ? "AND srcDatabase = ?\(next + 2) AND srcName = ?\(next + 3)" : ""
         let columns = "id, srcDatabase, srcName, srcColumn, dstDatabase, dstName, dstColumn"
         return """
             SELECT \(columns), 1 AS introduced
             FROM schema_relation INDEXED BY schema_relation_change
-            WHERE profileID = ?1 AND changeID = ?2 \(keyset.introduced)
+            WHERE profileID = ?1 AND changeID = ?2 \(one) \(keyset.introduced)
             UNION ALL
             SELECT \(columns), 0 AS introduced
             FROM schema_relation INDEXED BY schema_relation_removed_change
-            WHERE profileID = ?1 AND removedByChangeID = ?2 \(keyset.closed)
+            WHERE profileID = ?1 AND removedByChangeID = ?2 \(one) \(keyset.closed)
             ORDER BY srcDatabase, srcName, srcColumn, dstDatabase, dstName, dstColumn, id, introduced DESC
-            \(page)
+            LIMIT ?\(next) OFFSET ?\(next + 1)
             """
     }
 

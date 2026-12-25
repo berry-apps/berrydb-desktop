@@ -176,7 +176,11 @@ struct CurrentDatabaseTests {
         #expect(await catalog.hasMoved())
         #expect(try await catalog.objects(forceRefresh: true).allSatisfy { $0.catalog == "b" })
         #expect(await catalog.listedDatabase == "b")
+        #expect(await !catalog.listsProfileDatabase)
         #expect(await !catalog.hasMoved())
+        await connection.use("a")
+        _ = try await catalog.objects(forceRefresh: true)
+        #expect(await catalog.listsProfileDatabase)
     }
 
     /// Half of the names from each database would be a list of neither.

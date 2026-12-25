@@ -74,7 +74,7 @@ struct KeyValueBrowserView: View {
                 valueDetail
                     .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollsSideways(under: 600)
             .disabled(isSwitchingDatabase)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

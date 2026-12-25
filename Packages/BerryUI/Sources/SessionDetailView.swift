@@ -7,6 +7,8 @@ import SwiftUI
 struct SessionDetailView: View {
     let model: ProcessListModel
     let entry: SessionEntry
+    /// Too low a pane for the bar of progress beside what scrolls.
+    @State private var isLow = false
 
     private var session: SessionSnapshot { entry.session }
     private var isEnded: Bool { model.ended != nil }
@@ -15,9 +17,18 @@ struct SessionDetailView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
             header
-            if let progress = session.progress, !isEnded { bar(progress) }
+            // The buttons above must not act on something out of sight.
+            if !entry.statement.isEmpty {
+                Text(entry.statement.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+                    .font(.system(.callout, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(entry.statement)
+            }
+            if !isLow { progress }
             ScrollView {
                 VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
+                    if isLow { progress }
                     facts
                     statement
                 }
@@ -26,22 +37,14 @@ struct SessionDetailView: View {
         }
         .padding(BerryTheme.Space.md)
         .background(BerryTheme.panel)
+        .onGeometryChange(for: Bool.self) { $0.size.height < 205 } action: { isLow = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L("Details of session \(session.id.text)"))
     }
 
     private var header: some View {
-        HStack(spacing: BerryTheme.Space.sm) {
-            let look = ProcessListText.look(of: session.state)
-            Label {
-                Text(status.map(ProcessListText.label(for:)) ?? SessionColumn.state.text(of: entry)).font(.headline)
-            } icon: {
-                Image(systemName: status.map(ProcessListText.symbol(of:)) ?? look.symbol)
-                    .foregroundStyle(status == nil ? Color(nsColor: look.color) : .secondary)
-            }
-            Text(L("Session \(session.id.text)")).foregroundStyle(.secondary)
-            if status == .sending { ProgressView().controlSize(.small) }
-            Spacer()
+        WrappingBar(spacing: BerryTheme.Space.sm) {
+            title.fixedSize()
             if let privilege = session.missingPrivilege, ProcessListText.canAct(on: session), !isEnded {
                 Text(ProcessListText.missing(privilege)).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -55,11 +58,30 @@ struct SessionDetailView: View {
         }
     }
 
+    private var title: some View {
+        HStack(spacing: BerryTheme.Space.sm) {
+            let look = ProcessListText.look(of: session.state)
+            Label {
+                Text(status.map(ProcessListText.label(for:)) ?? SessionColumn.state.text(of: entry)).font(.headline)
+            } icon: {
+                Image(systemName: status.map(ProcessListText.symbol(of:)) ?? look.symbol)
+                    .foregroundStyle(status == nil ? Color(nsColor: look.color) : .secondary)
+            }
+            Text(L("Session \(session.id.text)")).foregroundStyle(.secondary)
+            if status == .sending { ProgressView().controlSize(.small) }
+        }
+    }
+
     private func button(_ action: SessionAction) -> some View {
         Button(ProcessListText.title(of: action), role: action == .endSession ? .destructive : nil) {
             Task { await model.send(action, to: session) }
         }
         .disabled(!model.canSend(action, to: session))
+    }
+
+    @ViewBuilder
+    private var progress: some View {
+        if let progress = session.progress, !isEnded { bar(progress) }
     }
 
     private func bar(_ progress: ActivityProgress) -> some View {

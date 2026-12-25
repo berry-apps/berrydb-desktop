@@ -27,11 +27,12 @@ struct ImportCSVSheet: View {
             Divider()
 
             HStack(alignment: .top, spacing: 0) {
-                optionsColumn
-                    .frame(width: 320, alignment: .leading)
+                ScrollView { optionsColumn }
+                    .frame(width: 320)
                 Divider()
                 mappingColumn
             }
+            .scrollsSideways(under: 560)
             // The result is about the file and the table it was started with.
             .disabled(model.isRunning)
             Divider()
@@ -118,9 +119,9 @@ struct ImportCSVSheet: View {
             } else if let rows = model.rows {
                 Text(L("\(rows.count) data rows")).font(.caption).foregroundStyle(.secondary)
             }
-            Spacer()
         }
         .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private static func label(of delimiter: Character) -> String {

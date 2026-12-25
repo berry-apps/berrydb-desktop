@@ -1,6 +1,7 @@
 import BerryDriverKit
 import BerryDriverSQLServer
 import BerryDriverTestKit
+import BerryStore
 import Foundation
 import Testing
 
@@ -12,12 +13,12 @@ import Testing
 @MainActor
 @Suite("Editing after USE")
 struct CurrentDatabaseEditingTests {
-    private func makeSession(objectNamesCarryDatabase: Bool = false) -> (Session, SwitchingConnection) {
+    private func makeSession(objectNamesCarryDatabase: Bool = false, profileID: UUID? = nil) -> (Session, SwitchingConnection) {
         let connection = SwitchingConnection(
             ["a": ["t"], "b": ["t", "only_b"]], current: "a", objectNamesCarryDatabase: objectNamesCarryDatabase
         )
         let session = Session(
-            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .sqlserver, name: "switching"),
+            id: UUID(), profileID: profileID, isProduction: false, config: ConnectionConfig(driver: .sqlserver, name: "switching"),
             connection: connection, capabilities: SQLServerDriver.capabilities, dialect: SQLServerDriver.dialect,
             driverDisplayName: "Switching", tunnel: nil, recordHistory: false
         )
@@ -183,5 +184,30 @@ struct CurrentDatabaseEditingTests {
             Issue.record("the grid read the other database")
             return
         }
+    }
+
+    /// The history is of the profile's own database. After a `USE` a table of
+    /// the same name is another one, unless its name says which it is.
+    @Test(arguments: [false, true])
+    func theHistoryIsNotOfferedForAnotherDatabasesTable(objectNamesCarryDatabase: Bool) async throws {
+        let (session, connection) = makeSession(objectNamesCarryDatabase: objectNamesCarryDatabase, profileID: UUID())
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        #expect(vm.intelligenceEntitled)
+        vm.session = session
+        vm.catalog = SchemaCatalog(session: session)
+        try await vm.refreshObjects()
+        let own = try #require(vm.objects.first { $0.name == "t" })
+        let key = SchemaObjectKey(own)
+        #expect(vm.canHaveHistory(own) && vm.listedObject(key) == own)
+
+        await connection.use("b")
+        try await vm.refreshObjects()
+        let other = try #require(vm.objects.first { $0.name == "t" })
+        #expect(vm.canHaveHistory(other) == objectNamesCarryDatabase)
+        #expect(vm.listedObject(key) == nil)
+
+        await connection.use("a")
+        try await vm.refreshObjects()
+        #expect(vm.canHaveHistory(own) && vm.listedObject(key) == own)
     }
 }

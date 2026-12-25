@@ -76,6 +76,11 @@ struct TableDesignerSheet: View {
         self.availableSchemas = availableSchemas
     }
 
+    /// What the form and the notices beside it need.
+    private nonisolated static let fullWidth: CGFloat = 640
+    /// The notices are out of sight until the pane is scrolled.
+    @State private var isNarrow = false
+
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -83,17 +88,19 @@ struct TableDesignerSheet: View {
             if let editingExisting {
                 HSplitView {
                     form
-                        .frame(minWidth: 460, idealWidth: 520)
+                        .frame(minWidth: 380, idealWidth: 520)
                     noticesPane(original: editingExisting)
-                        .frame(minWidth: 300, idealWidth: 340)
+                        .frame(minWidth: 240, idealWidth: 340)
                 }
+                .scrollsSideways(under: Self.fullWidth)
             } else {
-                form
+                form.scrollsSideways(under: 380)
             }
             Divider()
             footer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: Bool.self) { $0.size.width < Self.fullWidth } action: { isNarrow = $0 }
         .sheet(item: $reviewing) { ReviewChangesSheet(model: $0) }
         .onAppear { schedulePreviewRefresh() }
         .onChange(of: design) {
@@ -139,7 +146,7 @@ struct TableDesignerSheet: View {
                         Text(schema).tag(schema)
                     }
                 }
-                .frame(width: 140)
+                .frame(minWidth: 80, maxWidth: 140)
                 // Moving an existing table to another schema is not a change
                 // the designer makes.
                 .disabled(editingExisting != nil)
@@ -150,10 +157,11 @@ struct TableDesignerSheet: View {
                 TextField(L("table_name"), text: $draft.design.name)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
-                    .frame(width: 220)
+                    .frame(minWidth: 80, maxWidth: 220)
                     .disabled(editingExisting != nil) // rename is out of v1 scope
             }
         }
+        .lineLimit(1)
         .padding(10)
     }
 
@@ -187,7 +195,7 @@ struct TableDesignerSheet: View {
         HStack(spacing: 6) {
             TextField(L("name"), text: column.name)
                 .textFieldStyle(.roundedBorder)
-                .frame(width: 120)
+                .frame(minWidth: 80, maxWidth: 120)
             typeField(column.type)
             Toggle(L("Null"), isOn: column.isNullable)
                 .toggleStyle(.checkbox)
@@ -201,7 +209,7 @@ struct TableDesignerSheet: View {
             ))
             .textFieldStyle(.roundedBorder)
             .font(.system(.caption, design: .monospaced))
-            .frame(width: 90)
+            .frame(minWidth: 50, maxWidth: 90)
             Button {
                 design.columns.removeAll { $0.id == column.wrappedValue.id }
             } label: {
@@ -218,7 +226,7 @@ struct TableDesignerSheet: View {
             TextField(L("type"), text: type)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(.caption, design: .monospaced))
-                .frame(width: 110)
+                .frame(minWidth: 70, maxWidth: 110)
             // Fixed-size, indicator-less menu — the default borderless menu adds
  // its own arrow and stretches, breaking the row.
             Menu {
@@ -249,7 +257,7 @@ struct TableDesignerSheet: View {
                 HStack(spacing: 6) {
                     TextField(L("index_name"), text: $index.name)
                         .textFieldStyle(.roundedBorder)
-                        .frame(width: 130)
+                        .frame(minWidth: 80, maxWidth: 130)
                     TextField(L("columns (comma-separated)"), text: Binding(
                         get: { index.columns.joined(separator: ", ") },
                         set: { $index.columns.wrappedValue = splitList($0) }
@@ -334,13 +342,13 @@ struct TableDesignerSheet: View {
                 set: { key.wrappedValue.referencedSchema = $0.isEmpty ? nil : $0 }
             ))
             .textFieldStyle(.roundedBorder)
-            .frame(width: 90)
+            .frame(minWidth: 50, maxWidth: 90)
             .help(driver == .mysql ? L("ref database") : L("ref schema"))
         }
         HStack(spacing: 2) {
             TextField(L("ref table"), text: key.referencedTable)
                 .textFieldStyle(.roundedBorder)
-                .frame(width: 120)
+                .frame(minWidth: 70, maxWidth: 120)
             suggestions(design.referenceChoices(among: referenceableTables), title: referenceTitle) { table in
                 key.wrappedValue.referencedSchema = design.referencedSchema(for: table, driver: driver)
                 key.wrappedValue.referencedTable = table.name
@@ -362,7 +370,7 @@ struct TableDesignerSheet: View {
         HStack(spacing: 2) {
             TextField(placeholder, text: text)
                 .textFieldStyle(.roundedBorder)
-                .frame(width: width)
+                .frame(minWidth: 70, maxWidth: width)
             suggestions(options, title: { $0 }) { text.wrappedValue = $0 }
         }
     }
@@ -393,7 +401,7 @@ struct TableDesignerSheet: View {
             }
         }
         .labelsHidden()
-        .frame(width: 130)
+        .frame(minWidth: 80, maxWidth: 130)
     }
 
     // MARK: - Notices + footer
@@ -422,22 +430,9 @@ struct TableDesignerSheet: View {
                         blockedEditRow(edit, original: original)
                     }
                     ForEach(alteration.droppedColumns, id: \.self) { column in
-                        Toggle(isOn: Binding(
-                            get: { draft.acknowledgedDrops.contains(column) },
-                            set: { isOn in
-                                if isOn {
-                                    draft.acknowledgedDrops.insert(column)
-                                } else {
-                                    draft.acknowledgedDrops.remove(column)
-                                }
-                            }
-                        )) {
-                            Text(L("Delete column \"\(column)\" and its data")).foregroundStyle(.red)
-                        }
-                        .toggleStyle(.checkbox)
-                        .font(.caption)
-                        .padding(.horizontal, 10)
-                        .padding(.top, 6)
+                        dropToggle(column)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 6)
                     }
                     // AI Schema Review — findings this edit would introduce,
                     // compared against the currently harvested schema. Debounced via
@@ -477,23 +472,47 @@ struct TableDesignerSheet: View {
         .padding(.top, 6)
     }
 
-    private var footer: some View {
-        HStack(spacing: 10) {
-            if let first = design.validationErrors.first {
-                Label(designErrorMessage(first), systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            } else if editingExisting == nil, let edit = alteration.blocked.first {
-                // An existing table's are listed in the notices.
-                Label(blockedEditMessage(edit), systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            } else if let reviewError {
-                Label(reviewError, systemImage: "xmark.octagon.fill")
-                    .font(.caption)
-                    .foregroundStyle(.red)
+    private func dropToggle(_ column: String) -> some View {
+        Toggle(isOn: Binding(
+            get: { draft.acknowledgedDrops.contains(column) },
+            set: { isOn in
+                if isOn {
+                    draft.acknowledgedDrops.insert(column)
+                } else {
+                    draft.acknowledgedDrops.remove(column)
+                }
             }
-            Spacer()
+        )) {
+            Text(L("Delete column \"\(column)\" and its data")).foregroundStyle(.red)
+        }
+        .toggleStyle(.checkbox)
+        .font(.caption)
+    }
+
+    /// Why Review Changes is not to be had, or was refused.
+    @ViewBuilder
+    private var reason: some View {
+        if let first = design.validationErrors.first {
+            Label(designErrorMessage(first), systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        } else if editingExisting == nil || isNarrow, let edit = alteration.blocked.first {
+            // An existing table's are listed in the notices.
+            Label(blockedEditMessage(edit), systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        } else if isNarrow, let column = alteration.droppedColumns.first(where: { !draft.acknowledgedDrops.contains($0) }) {
+            dropToggle(column)
+        } else if let reviewError {
+            Label(reviewError, systemImage: "xmark.octagon.fill")
+                .font(.caption)
+                .foregroundStyle(.red)
+        }
+    }
+
+    private var footer: some View {
+        WrappingBar(spacing: 10) {
+            HStack(spacing: 0) { reason }
             Button(L("Cancel")) { onCancel() }
                 .keyboardShortcut(.cancelAction)
             Button(L("Review Changes…")) {

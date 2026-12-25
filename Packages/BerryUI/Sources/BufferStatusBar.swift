@@ -134,6 +134,7 @@ struct BufferStatusBar: View {
                     Text(Self.pendingText(count: pendingCount, progress: applyProgress))
                         .foregroundStyle(BerryTheme.accent)
                         .fontWeight(.medium)
+                        .fixedSize()
                     if let note = Self.oneByOneNote(pendingCount: pendingCount, savesOneByOne: savesOneByOne) {
                         Text(note.label)
                             .foregroundStyle(.secondary)

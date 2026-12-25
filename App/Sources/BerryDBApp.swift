@@ -30,7 +30,7 @@ struct BerryDBApp: App {
     var body: some Scene {
         WindowGroup {
             WorkspaceView(checkForUpdates: appStoreAwareCheckForUpdates)
-                .frame(minWidth: 900, minHeight: 560)
+                .frame(minWidth: WorkspaceView.minimumSize.width, minHeight: WorkspaceView.minimumSize.height)
                 .onOpenURL { url in
                     if url.pathExtension.lowercased() == "sql" {
                         WorkspaceViewModel.pendingOpenURLs.append(url)

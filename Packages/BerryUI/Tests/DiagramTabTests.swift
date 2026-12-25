@@ -486,9 +486,12 @@ struct DiagramTabTests {
         vm.select(try object("product_revenue"))
         #expect(vm.diagramTarget == nil)
         vm.select(try object("orders"))
+        #expect(vm.printDiagram == nil)
         vm.openDiagram(of: try #require(vm.diagramTarget))
         let state = try diagram(vm)
+        #expect(vm.printDiagram == nil)
         try await wait { state.reading != nil }
+        #expect(vm.printDiagram != nil)
 
         #expect(state.reading?.model.tables.map(\.ref.name) == ["orders", "addresses", "customers", "order_items", "payments", "shipments"])
         #expect(state.reading?.model.tables.allSatisfy { $0.state == .loaded } == true)
@@ -500,6 +503,8 @@ struct DiagramTabTests {
         let payments = try #require(state.reading?.model.tables.first { $0.ref.name == "payments" })
         vm.select(try #require(vm.table(payments.id, on: state)))
         #expect(vm.activeTab?.id == WorkspaceTab.tableID(of: try object("payments")))
+
+        #expect(vm.printDiagram == nil)
 
         // The screen without a tab offers it for the table still selected.
         vm.closeAllTabs()

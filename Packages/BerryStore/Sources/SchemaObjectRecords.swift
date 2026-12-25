@@ -234,6 +234,21 @@ struct StoredDefinition: DatabaseValueConvertible, Codable, Sendable, Hashable {
     }
 }
 
+/// A table or view, whichever version of it: two of one name in different
+/// schemas, or a table and a view of one name, are different objects.
+public struct SchemaObjectKey: Sendable, Hashable {
+    public let database: String?
+    public let name: String
+    /// `"table"` or `"view"`, as the history records it.
+    public let kind: String
+
+    public init(database: String?, name: String, kind: String) {
+        self.database = database
+        self.name = name
+        self.kind = kind
+    }
+}
+
 /// Where an entry of a change's object side sits: the object, the version,
 /// and whether the change introduced that version or closed it. Entries are
 /// ordered by namespace, name, kind and version id, an introduced version

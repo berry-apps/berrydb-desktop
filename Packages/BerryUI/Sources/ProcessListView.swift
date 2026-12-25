@@ -13,6 +13,9 @@ import SwiftUI
 struct ProcessListView: View {
     @Bindable private var model: ProcessListModel
     @State private var showsHelp = false
+    /// Beside another tab or the assistant the choice of sessions gets a line
+    /// of its own.
+    @State private var isNarrow = false
     private let onClose: () -> Void
 
     init(model: ProcessListModel, onClose: @escaping () -> Void) {
@@ -25,12 +28,13 @@ struct ProcessListView: View {
             header
             Divider()
             notices
-            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            content.frame(maxWidth: .infinity, minHeight: 28, maxHeight: .infinity)
             if let entry = model.selected {
                 Divider()
                 // A bar of progress takes a line off the statement below it.
                 SessionDetailView(model: model, entry: entry)
-                    .frame(height: entry.session.progress == nil || model.ended != nil ? 210 : 250)
+                    .frame(maxHeight: entry.session.progress == nil || model.ended != nil ? 210 : 250)
+                    .layoutPriority(1)
             }
             Divider()
             footer
@@ -42,38 +46,62 @@ struct ProcessListView: View {
     // MARK: Header
 
     private var header: some View {
-        HStack(spacing: BerryTheme.Space.sm) {
-            Picker(L("Show"), selection: $model.options.scope) {
-                ForEach(SessionScope.allCases, id: \.self) { scope in
-                    let blocked = model.blocking.blockedCount
-                    Text(scope == .blocking && blocked > 0 ? "\(scope.title) (\(blocked))" : scope.title)
+        // One layout or the other around the same views: the search field
+        // keeps the keyboard while the width changes.
+        let lines = isNarrow
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: BerryTheme.Space.xs))
+            : AnyLayout(HStackLayout(spacing: BerryTheme.Space.sm))
+        return lines {
+            HStack(spacing: BerryTheme.Space.sm) {
+                ViewThatFits(in: .horizontal) {
+                    scopes.pickerStyle(.segmented).fixedSize()
+                    scopes.pickerStyle(.menu).fixedSize()
                 }
+                if isNarrow { actions }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            if model.options.scope != .blocking { filters }
-            Spacer(minLength: 0)
-            if model.state == .loading { ProgressView().controlSize(.small) }
-            ReloadButton { model.reloadOnRequest() }
-                .fixedSize()
-                .disabled(model.state == .loading)
-            Button {
-                showsHelp = true
-            } label: {
-                Image(systemName: "questionmark.circle").accessibilityLabel(L("About this list"))
-            }
-            .buttonStyle(.borderless)
-            .help(L("About this list"))
-            .popover(isPresented: $showsHelp, arrowEdge: .bottom) {
-                Text(L("BerryDB's own sessions are marked and cannot be ended here. Behind a connection pooler in transaction mode a session's process ID can change between statements, so one of BerryDB's own sessions may appear unmarked. Ending any session asks for confirmation first."))
-                    .font(.callout)
-                    .frame(width: 320, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(12)
+            .layoutPriority(1)
+            HStack(spacing: BerryTheme.Space.sm) {
+                if model.options.scope != .blocking { filters }
+                if !isNarrow { actions }
             }
         }
         .padding(10)
+        // The width of the pane, not that of what does not fit it.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 480 } action: { isNarrow = $0 }
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        Spacer(minLength: 0)
+        if model.state == .loading { ProgressView().controlSize(.small) }
+        ReloadButton { model.reloadOnRequest() }
+            .fixedSize()
+            .disabled(model.state == .loading)
+        Button {
+            showsHelp = true
+        } label: {
+            Image(systemName: "questionmark.circle").accessibilityLabel(L("About this list"))
+        }
+        .buttonStyle(.borderless)
+        .help(L("About this list"))
+        .popover(isPresented: $showsHelp, arrowEdge: .bottom) {
+            Text(L("BerryDB's own sessions are marked and cannot be ended here. Behind a connection pooler in transaction mode a session's process ID can change between statements, so one of BerryDB's own sessions may appear unmarked. Ending any session asks for confirmation first."))
+                .font(.callout)
+                .frame(width: 320, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(12)
+        }
+    }
+
+    private var scopes: some View {
+        Picker(L("Show"), selection: $model.options.scope) {
+            ForEach(SessionScope.allCases, id: \.self) { scope in
+                let blocked = model.blocking.blockedCount
+                Text(scope == .blocking && blocked > 0 ? "\(scope.title) (\(blocked))" : scope.title)
+            }
+        }
+        .labelsHidden()
     }
 
     /// The tree is short and cut short by nothing: a hidden row would leave
@@ -85,7 +113,7 @@ struct ProcessListView: View {
             TextField(L("Search sessions"), text: $model.options.search).textFieldStyle(.plain)
         }
         .padding(.horizontal, 6)
-        .frame(minWidth: 90, idealWidth: 200, maxWidth: 260, minHeight: BerryTheme.Metric.control)
+        .frame(minWidth: 60, idealWidth: 200, maxWidth: 260, minHeight: BerryTheme.Metric.control)
         .background(BerryTheme.bento, in: RoundedRectangle(cornerRadius: BerryTheme.Radius.control))
         Menu {
             Picker(L("Group by"), selection: $model.options.grouping) {

@@ -36,6 +36,14 @@ extension WorkspaceViewModel {
         return object?.kind == .table ? object : nil
     }
 
+    /// Prints the diagram in front. Nil when there is none, or none to print
+    /// yet. The tab of a Mermaid diagram has a button of its own, which knows
+    /// when the drawing is there.
+    var printDiagram: (() -> Void)? {
+        guard case .diagram(let state) = activeTab, state.canExport else { return nil }
+        return { state.print() }
+    }
+
     private var selectedTable: SchemaObject? {
         guard selectedObjectIDs.count <= 1, let id = selectedObjectIDs.first ?? selectedObjectID else { return nil }
         return objects.first { $0.id == id }

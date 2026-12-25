@@ -1,0 +1,470 @@
+import AppKit
+import BerryDataSourceKit
+import BerryDriverKit
+import BerryDriverPostgres
+import BerryDriverSQLite
+import BerryDriverTestKit
+import BerryKeyValueKit
+import BerryStore
+import SwiftUI
+import Testing
+
+@testable import BerryCore
+@testable import BerryUI
+
+/// Every kind of tab in the smallest window a workspace can have. Content
+/// that needs more room than there is used to slide up under the toolbar and
+/// out at the bottom of the window, with its buttons.
+@MainActor
+@Suite("Content fits the window", .serialized, .timeLimit(.minutes(10)))
+struct WindowFitTests {
+    enum Layout: CaseIterable { case onePane, twoRows, twoColumns, withAssistant }
+
+    static let long = "Phép kiểm tra lược đồ chưa chạy xong vì máy chủ không trả lời yêu cầu đọc danh sách bảng, cột và khóa ngoại"
+    private static let day = Date(timeIntervalSince1970: 1_797_000_000)
+
+    /// What lies outside the window, under its toolbar or over another pane.
+    private func misfits(in window: NSWindow) -> [String] {
+        guard let root = window.contentView else { return ["no content"] }
+        let whole = root.convert(root.bounds, to: nil).insetBy(dx: -1, dy: -1)
+        let free = window.contentLayoutRect.insetBy(dx: -1, dy: -1)
+        var found: [String] = [], panes: [NSRect] = []
+        func text(_ rect: NSRect) -> String { NSStringFromRect(rect.integral) }
+        func holdsTabs(_ view: NSView) -> Bool {
+            view.subviews.contains { $0 is PaneKeyboard.PaneView || $0 is NSSplitView || holdsTabs($0) }
+        }
+        func check(_ view: NSView, isInsideSplit: Bool) {
+            // What scrolls may be larger than what shows it.
+            guard !view.isHidden, !(view is NSClipView) else { return }
+            let frame = view.convert(view.bounds, to: nil)
+            // The split views with the sidebar and with the assistant go on
+            // under the toolbar, and their parts keep clear of it themselves.
+            let isSplit = view is NSSplitView
+            if isSplit {
+                let isOutside = !isInsideSplit || holdsTabs(view), room = isOutside ? whole : free
+                if !room.contains(frame) {
+                    found.append("\(isOutside ? "the window's columns" : "a split view") at \(text(frame)) in \(text(room))")
+                }
+            }
+            if view is PaneKeyboard.PaneView {
+                if !free.contains(frame) { found.append("a pane at \(text(frame)) in \(text(free))") }
+                panes.append(frame)
+            }
+            for child in view.subviews { check(child, isInsideSplit: isInsideSplit || isSplit) }
+        }
+        check(root, isInsideSplit: false)
+        for (index, pane) in panes.enumerated() {
+            for other in panes[(index + 1)...] where !pane.insetBy(dx: 1, dy: 1).intersection(other).isEmpty {
+                found.append("a pane at \(text(pane)) over one at \(text(other))")
+            }
+        }
+        return found
+    }
+
+    /// Lets SwiftUI and AppKit answer each other until nothing moves.
+    private func settle(_ window: NSWindow, _ size: CGSize = WorkspaceView.minimumSize) async throws {
+        // Not of every view: some of them turn for as long as they are there.
+        func frames(_ view: NSView) -> [NSRect] {
+            let isPart = view is NSSplitView || view is NSScrollView || view is PaneKeyboard.PaneView
+            return (isPart ? [view.convert(view.bounds, to: nil)] : []) + view.subviews.flatMap(frames)
+        }
+        var last: [NSRect] = [], still = 0
+        for _ in 0..<2_000 where still < 5 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+            let now = window.contentView.map(frames) ?? []
+            still = now == last ? still + 1 : 0
+            last = now
+            // The toolbar gets its height while the window is laid out.
+            WorkspacePanes.resize(window, to: size)
+        }
+        if still < 5 { Issue.record("the window never got still") }
+    }
+
+    private func expectFit(_ name: String, _ window: NSWindow) async throws {
+        try await settle(window)
+        try save(name, window)
+        let found = misfits(in: window)
+        #expect(found.isEmpty, "\(name): \(found.joined(separator: "; "))")
+        #expect(window.contentLayoutRect.size == WorkspaceView.minimumSize)
+        // Nor does a part that needs more keep the window from getting small.
+        let least = window.contentMinSize
+        #expect(least.width <= window.frame.width && least.height <= window.frame.height, "\(name): the window stops at \(least)")
+    }
+
+    /// Only for a person to look at, as `ViewSnapshot` does.
+    private func save(_ name: String, _ window: NSWindow) throws {
+        guard let folder = ViewSnapshot.folder, let view = window.contentView?.superview else { return }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        try #require(bitmap.representation(using: .png, properties: [:])).write(to: folder.appendingPathComponent("fit-\(name).png"))
+    }
+
+    private func close(_ window: NSWindow) {
+        window.orderOut(nil)
+        window.contentViewController = nil
+        window.contentView = nil
+    }
+
+    /// Shows each of the open tabs in `layout`, in one window.
+    private func expectEachTabFits(_ vm: WorkspaceViewModel, _ layout: Layout, _ names: [String: String] = [:]) async throws {
+        var tabs = vm.tabs
+        if layout == .twoRows || layout == .twoColumns {
+            vm.newQueryTab()
+            let group = try #require(vm.groups.first), below = try #require(vm.activeTabID)
+            vm.dropTab("\(group.id)::\(below)", onto: group.id, zone: layout == .twoRows ? .bottom : .right)
+            tabs = vm.tabs.filter { $0.id != below }
+        }
+        let first = try #require(vm.groups.first)
+        let (_, window) = try WorkspacePanes.openSmallestWindow(vm, showsAIPanel: layout == .withAssistant)
+        defer { close(window) }
+        for (index, tab) in tabs.enumerated() {
+            vm.focusTab(tab.id, inGroup: first.id)
+            try await expectFit("\(layout)-\(names[tab.id] ?? "\(index)-\(tab.title.prefix(12))")".replacingOccurrences(of: "/", with: "-"), window)
+        }
+    }
+
+    /// Two lines instead of a letter in each: the width of a pane beside the
+    /// assistant, with what an open transaction adds.
+    @Test func aToolbarWrapsBetweenItsButtons() {
+        let bar = QueryTabToolbar(canRun: true, isRunning: false, isProduction: false, onRun: {}, onStop: {}, trailing: {
+            ForEach(["LIMIT 1000", "Commit", "Rollback", "Auto-commit"], id: \.self) { Button($0) {}.frame(minHeight: 24) }
+        })
+        let host = NSHostingController(rootView: bar)
+        let heights = [650.0, 322].map { host.sizeThatFits(in: CGSize(width: $0, height: 1_000)).height }
+        #expect(heights[1] > heights[0])
+        #expect(heights[1] < heights[0] * 2)
+    }
+
+    // MARK: SQL
+
+    private func withSample(_ body: (WorkspaceViewModel, Session) async throws -> Void) async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WindowFitTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        await vm.openSampleDatabase(dataDirectory: folder)
+        defer { vm.disconnect() }
+        // The check of the schema would put its own note over that of a test.
+        try await until { @MainActor in vm.schemaCheck != nil }
+        try await body(vm, try #require(vm.session))
+    }
+
+    private var manyColumns: TableDesign {
+        TableDesign(
+            name: "customers",
+            columns: (0..<40).map { ColumnDesign(name: "column_\($0)", type: "text") },
+            indexes: (0..<6).map { IndexDesign(name: "index_\($0)", columns: ["column_\($0)"]) }
+        )
+    }
+
+    /// What the report was about, in each state of the line above the object
+    /// list. The longest one wraps to the most lines.
+    @Test func theSidebarNeverMakesTheContentTallerThanTheWindow() async throws {
+        try await withSample { vm, _ in
+            vm.newEditorTab(text: "SELECT 1;")
+            vm.openAlterTable(manyColumns)
+            let notes: [SchemaCheckNote] = [
+                .unchanged(since: Self.day), .changed(count: 12, since: Self.day, firstChangeID: 1), .recorded,
+                .notChecked(.production), .notChecked(.failed(.connectionFailed)), .notChecked(.failed(nil)),
+            ]
+            let (_, window) = try WorkspacePanes.openSmallestWindow(vm)
+            defer { close(window) }
+            for (index, note) in notes.enumerated() {
+                vm.schemaCheck = note
+                for tab in vm.tabs {
+                    vm.focusTab(tab.id, inGroup: try #require(vm.groups.first).id)
+                    try await expectFit("sidebar-\(index)-\(tab.systemImage)", window)
+                }
+            }
+        }
+    }
+
+    @Test(arguments: [WorkspaceView.SidebarTab.connections, .objects], [NavigationSplitViewVisibility.all, .detailOnly])
+    func eachStateOfTheSidebarFits(tab: WorkspaceView.SidebarTab, columns: NavigationSplitViewVisibility) async throws {
+        try await withSample { vm, _ in
+            vm.schemaCheck = .unchanged(since: Self.day)
+            vm.newEditorTab(text: "SELECT 1;")
+            let (_, window) = try WorkspacePanes.openSmallestWindow(vm, sidebarTab: tab, columnVisibility: columns)
+            defer { close(window) }
+            try await expectFit("sidebar-\(tab.rawValue)-\(columns == .all ? "open" : "closed")", window)
+        }
+    }
+
+    /// Dragged as far as it goes, it leaves a tab the least width there is.
+    @Test(arguments: [false, true])
+    func theWidestSidebarLeavesRoomForTheTabs(showsAssistant: Bool) async throws {
+        try await withSample { vm, session in
+            vm.newEditorTab(text: "SELECT * FROM orders")
+            guard case .editor(let document)? = vm.activeTab else { throw DriverError.notConnected }
+            document.run(.all, on: session)
+            try await until { @MainActor in !document.isRunning }
+            vm.openAlterTable(manyColumns)
+            vm.openTool(.importCSV)
+            vm.schemaCheck = .unchanged(since: Self.day)
+            let (_, window) = try WorkspacePanes.openSmallestWindow(vm, showsAIPanel: showsAssistant)
+            defer { close(window) }
+            try await settle(window)
+            @MainActor func splitView(in view: NSView) -> NSSplitView? {
+                if let split = view as? NSSplitView { return split }
+                for subview in view.subviews {
+                    if let split = splitView(in: subview) { return split }
+                }
+                return nil
+            }
+            let columns = try #require(window.contentView.flatMap { splitView(in: $0) })
+            let width = columns.arrangedSubviews[0].frame.width
+            columns.setPosition(columns.bounds.width, ofDividerAt: 0)
+            #expect(columns.arrangedSubviews[0].frame.width > width)
+            for tab in vm.tabs {
+                vm.focusTab(tab.id, inGroup: try #require(vm.groups.first).id)
+                try await expectFit("widest-\(showsAssistant)-\(tab.systemImage)", window)
+            }
+        }
+    }
+
+    @Test(arguments: Layout.allCases)
+    func eachSQLTabFits(layout: Layout) async throws {
+        try await withSample { vm, session in
+            var names: [String: String] = [:]
+            @MainActor func open(_ name: String, _ text: String, _ act: @MainActor (EditorDocument) -> Void = { _ in }) async throws {
+                vm.newEditorTab(text: text, title: name)
+                guard case .editor(let document)? = vm.activeTab else { throw DriverError.notConnected }
+                act(document)
+                try await until { @MainActor in !document.isRunning }
+                names[WorkspaceTab.editor(document).id] = name
+            }
+            try await open("editor", "SELECT 1;")
+            try await open("results", "SELECT * FROM orders; SELECT * FROM customers") { $0.run(.all, on: session) }
+            try await open("error", "SELECT nmae FROM customers") { $0.run(.all, on: session) }
+            try await open("plan", "SELECT * FROM orders o JOIN customers c ON c.id = o.customer_id") {
+                $0.explain(on: session, through: vm.planRouter)
+            }
+            let table = try #require(vm.objects.first { $0.name == "customers" })
+            vm.select(table)
+            guard case .table(let state)? = vm.activeTab else { throw DriverError.notConnected }
+            try await until { @MainActor in state.canEdit && state.buffer.rowCount > 0 }
+            state.stageEdit(row: 0, column: 1, text: "changed")
+            #expect(state.pendingCount == 1)
+            vm.openDiagram(of: table)
+            vm.openAlterTable(manyColumns)
+            // Asks for a confirmation, which the footer shows in a narrow pane.
+            guard case .alterTable(let draft)? = vm.activeTab else { throw DriverError.notConnected }
+            draft.design.columns.removeLast()
+            vm.openMermaidDiagram(source: "graph TD; A-->B")
+            // SQLite has no sessions and no users.
+            for kind in WorkspaceToolKind.allCases where kind != .processes && kind != .users { vm.openTool(kind) }
+            for tab in vm.tabs {
+                switch tab {
+                case .table: names[tab.id] = "table"
+                case .diagram: names[tab.id] = "diagram"
+                case .alterTable: names[tab.id] = "alter"
+                case .mermaidDiagram: names[tab.id] = "mermaid"
+                case .tool(let kind): names[tab.id] = "tool-\(kind.rawValue)"
+                default: break
+                }
+            }
+            vm.schemaCheck = .unchanged(since: Self.day)
+            // The banner of an open transaction takes room in most of them.
+            #expect(await vm.transaction.begin(session: session))
+            vm.tunnelEnd = .init(profileID: UUID(), message: Self.long)
+            try await expectEachTabFits(vm, layout, names)
+        }
+    }
+
+    /// PostgreSQL has what SQLite does not: sessions and users.
+    @Test(arguments: Layout.allCases)
+    func theServerTabsFit(layout: Layout) async throws {
+        let held = HeldStatement("INSERT import")
+        let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)], hold: held.hold)
+        let session = Session(
+            id: UUID(), profileID: nil, isProduction: false, config: ConnectionConfig(driver: .postgres, name: "Shop", database: "shop"),
+            connection: connection,
+            capabilities: Capabilities(transactions: true, schemas: true, explain: true, processList: true, userManagement: true),
+            dialect: PostgresDialect(), driverDisplayName: "PostgreSQL", tunnel: nil, recordHistory: false
+        )
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        vm.session = session
+        vm.schemaCheck = .notChecked(.production)
+        for kind in [WorkspaceToolKind.processes, .users, .newTable] { vm.openTool(kind) }
+        let listed = ProcessListStateTests.session(4242, query: Array(repeating: "SELECT pg_sleep(600)", count: 30).joined(separator: "\n"), progress: 40)
+        let model = ProcessListModel(
+            activity: PostgresDialect().activity,
+            load: { ServerActivityListing(sessions: [listed], access: ActivityAccess(login: "alice"), lockWaits: nil, connectionID: UUID()) },
+            send: { _, _, _ in .sent }, pause: { _ in try await Task.sleep(for: .seconds(3_600)) }
+        )
+        // The widest title of that menu.
+        model.options.grouping = .application
+        model.appear()
+        await model.waitForLoad()
+        model.selection = listed.key
+        #expect(model.selected != nil)
+        vm.processes = model
+
+        // Something waits for the connection, which a banner says.
+        let running = Task {
+            let options = TransactionScope.Options(recordHistory: false, work: .csvImport)
+            _ = try await TransactionScope.run(on: session, options: options) { runner in
+                try await runner.run("INSERT import")
+                return (true, .commit)
+            }
+        }
+        try await until { connection.statements.contains("INSERT import") }
+        let waiting = Task { try await TransactionScope.run(["INSERT edit"], on: session) }
+        defer {
+            waiting.cancel()
+            running.cancel()
+            held.release()
+        }
+        try await until { session.gate.queuedCount == 1 }
+        try await expectEachTabFits(vm, layout, ["tool:processes": "processes", "tool:users": "users", "tool:newTable": "newTable"])
+    }
+
+    // MARK: Other databases
+
+    @Test(arguments: [DataSourceKind.document, .vector, .search], Layout.allCases)
+    func eachDocumentTabFits(kind: DataSourceKind, layout: Layout) async throws {
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        let driver = switch kind {
+        case .document: DriverID.mongodb
+        case .vector: DriverID.qdrant
+        case .search: DriverID.elasticsearch
+        }
+        // Other suites register drivers under these names as well. The view
+        // model looks it up before it waits for anything.
+        switch kind {
+        case .document: DataSourceRegistry.register(StubDocuments.self)
+        case .vector: DataSourceRegistry.register(StubVectors.self)
+        case .search: DataSourceRegistry.register(StubSearch.self)
+        }
+        await vm.connectDataSource(profile: ConnectionProfile(driverID: driver.rawValue, name: "shop"))
+        defer { vm.disconnect() }
+        let session = try #require(vm.dataSourceSession)
+
+        vm.openCollection(CollectionRef(name: "books"))
+        vm.newQueryTab()
+        for case .collection(let state) in vm.tabs { await state.buffer.waitUntilFinished() }
+        switch vm.activeTab {
+        case .mongoShell(let state)?:
+            vm.newQueryTab()
+            state.text = "db.books.find({});\ndb.books.find({ a: 1 })"
+            state.run(session: session, applyWrites: { await vm.applyDataSourceWrites($0) })
+            try await until { @MainActor in !state.isRunning }
+            #expect(state.results.count == 2)
+        case .qdrantQuery(let state)?:
+            state.mode = .form
+            vm.newQueryTab()
+            if case .qdrantQuery(let other)? = vm.activeTab { other.mode = .json }
+        default: break
+        }
+        vm.openTool(.users)
+        vm.openTool(.backup)
+        vm.openTool(.history)
+        vm.tunnelEnd = .init(profileID: UUID(), message: Self.long)
+        var names: [String: String] = [:]
+        for (index, tab) in vm.tabs.enumerated() { names[tab.id] = "\(kind)-\(index)-\(tab.systemImage)" }
+        try await expectEachTabFits(vm, layout, names)
+    }
+
+    @Test(arguments: [false, true])
+    func theRedisBrowserFits(showsAssistant: Bool) async throws {
+        KeyValueRegistry.register(StubKeys.self)
+        let vm = try WorkspaceViewModel(storePath: ":memory:")
+        await vm.connectKeyValue(profile: ConnectionProfile(driverID: StubKeys.id.rawValue, name: "cache"))
+        defer { vm.disconnect() }
+        try #require(vm.keyValueSession != nil)
+        vm.tunnelEnd = .init(profileID: UUID(), message: Self.long)
+        let (_, window) = try WorkspacePanes.openSmallestWindow(vm, showsAIPanel: showsAssistant)
+        defer { close(window) }
+        try await expectFit("redis-\(showsAssistant)", window)
+    }
+
+    // MARK: A tab in a window of its own
+
+    @Test func aDetachedTabFitsItsWindow() async throws {
+        try await withSample { vm, session in
+            vm.newEditorTab(text: "SELECT nmae FROM customers")
+            guard case .editor(let document)? = vm.activeTab else { throw DriverError.notConnected }
+            document.run(.all, on: session)
+            try await until { @MainActor in !document.isRunning }
+            vm.openAlterTable(manyColumns)
+            vm.select(try #require(vm.objects.first { $0.name == "customers" }))
+            #expect(await vm.transaction.begin(session: session))
+            let before = DetachedWorkspace.shared.viewModel
+            DetachedWorkspace.shared.viewModel = vm
+            defer { DetachedWorkspace.shared.viewModel = before }
+            for tab in vm.tabs {
+                let window = WorkspacePanes.openWindow(DetachedTabWindow(tabID: tab.id), size: DetachedTabWindow.minimumSize)
+                try await settle(window, DetachedTabWindow.minimumSize)
+                try save("detached-\(tab.systemImage)", window)
+                #expect(misfits(in: window).isEmpty, "\(tab.title): \(misfits(in: window))")
+                close(window)
+            }
+        }
+    }
+}
+
+// MARK: Servers that are not there
+
+private actor StubConnection: DataSourceConnection {
+    private struct Introspector: DataSourceIntrospector {
+        func collections() async throws -> [CollectionRef] { [] }
+        func inferredSchema(of collection: CollectionRef, sampleSize: Int) async throws -> [String: String] { [:] }
+    }
+
+    nonisolated let id = UUID()
+    func listCollections() async throws -> [CollectionRef] { [CollectionRef(name: "books"), CollectionRef(name: "films")] }
+    func createCollection(_ ref: CollectionRef, options: BerryDocument) async throws {}
+    nonisolated func query(_ request: DataSourceQuery) -> AsyncThrowingStream<DataSourceEvent, Error> {
+        AsyncThrowingStream {
+            $0.yield(.items((0..<60).map { .object([("_id", .int(Int64($0))), ("title", .string("A book"))]) }))
+            $0.yield(.complete(DataSourceStats(itemsReturned: 60, duration: .zero)))
+            $0.finish()
+        }
+    }
+    func write(_ change: DataSourceChangeSet) async throws -> DataSourceWriteResult { DataSourceWriteResult(affectedCount: 1) }
+    nonisolated func cancelCurrentQuery() {}
+    nonisolated var introspector: any DataSourceIntrospector { Introspector() }
+    func ping() async -> Bool { true }
+    func close() async {}
+}
+
+private struct StubDocuments: DataSourceDriver {
+    static let id = DriverID.mongodb, displayName = "MongoDB", kind = DataSourceKind.document
+    static let capabilities = DataSourceCapabilities(write: true, userManagement: true)
+    func connect(_ config: ConnectionConfig) async throws -> any DataSourceConnection { StubConnection() }
+}
+
+private struct StubVectors: DataSourceDriver {
+    static let id = DriverID.qdrant, displayName = "Qdrant", kind = DataSourceKind.vector
+    static let capabilities = DataSourceCapabilities(write: true, vectorSearch: true, userManagementInfo: true)
+    func connect(_ config: ConnectionConfig) async throws -> any DataSourceConnection { StubConnection() }
+}
+
+private struct StubSearch: DataSourceDriver {
+    static let id = DriverID.elasticsearch, displayName = "Elasticsearch", kind = DataSourceKind.search
+    static let capabilities = DataSourceCapabilities(write: true, userManagementInfo: true)
+    func connect(_ config: ConnectionConfig) async throws -> any DataSourceConnection { StubConnection() }
+}
+
+private actor StubKeyConnection: KeyValueConnection {
+    nonisolated let id = UUID()
+    func selectDatabase(_ index: Int) async throws {}
+    func scan(pattern: String, cursor: String?) async throws -> KeyValueScanPage {
+        KeyValueScanPage(entries: (0..<60).map { KeyValueEntry(key: "session:\($0)", type: .string) }, nextCursor: "60")
+    }
+    func get(_ key: String) async throws -> KeyValueValue { .string("value") }
+    func ttl(_ key: String) async throws -> TimeInterval? { nil }
+    func write(_ change: KeyValueChangeSet) async throws {}
+    nonisolated func cancelCurrentQuery() {}
+    func ping() async -> Bool { true }
+    func close() async {}
+}
+
+private struct StubKeys: KeyValueDriver {
+    static let id = DriverID.redis, displayName = "Redis"
+    static let capabilities = KeyValueCapabilities(write: true, ttl: true, numberedDatabases: true)
+    func connect(_ config: ConnectionConfig) async throws -> any KeyValueConnection { StubKeyConnection() }
+}

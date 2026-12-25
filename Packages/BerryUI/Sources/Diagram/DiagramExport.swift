@@ -153,12 +153,12 @@ final class DiagramExportOptions {
             return [L("With columns, keys, checks and indexes. Without triggers and rows."), DiagramText.incomplete(without: content.missingParents)]
                 .compactMap(\.self).joined(separator: " ")
         }
-        let missing = content.texts[format].map { DiagramText.notIncluded($0.losses, withColumns: true) } ?? []
+        let missing = content.texts[format].map { DiagramText.notIncluded($0.losses, ofFile: true) } ?? []
         return missing.isEmpty ? nil : missing.joined(separator: " ")
     }
 }
 
-/// Saves diagrams: those of tables, and those that the assistant drew.
+/// Saves and prints diagrams: those of tables, and those that the assistant drew.
 @MainActor
 @Observable
 final class DiagramExporter {
@@ -173,21 +173,47 @@ final class DiagramExporter {
     var notice: Notice?
     /// The name of the file that is being made.
     private(set) var file: String?
-    private(set) var isSaving = false
+    /// Whether a diagram is being saved or printed, its dialog included.
+    private(set) var isBusy = false
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let dialog: Dialog
+    typealias RunPrint = @MainActor (_ operation: NSPrintOperation, _ window: NSWindow?) async -> Bool
+    @ObservationIgnored private let runPrint: RunPrint
 
-    init(defaults: UserDefaults = .standard, dialog: @escaping Dialog = DiagramExportPanel.choose) {
+    init(
+        defaults: UserDefaults = .standard, dialog: @escaping Dialog = DiagramExportPanel.choose,
+        runPrint: @escaping RunPrint = DiagramPrint.run
+    ) {
         self.defaults = defaults
         self.dialog = dialog
+        self.runPrint = runPrint
     }
+
+    /// - Parameter window: the one of the click, which gets the dialog.
+    func print(_ picture: DiagramPicture, named name: String, on window: NSWindow?) async {
+        guard !isBusy else { return }
+        isBusy = true
+        defer { isBusy = false }
+        var problem: String?
+        if let pdf = await Self.pdf(of: picture), let operation = DiagramPrint.operation(for: pdf, named: name) {
+            guard !Task.isCancelled else { return }
+            if await !runPrint(operation, window) { problem = L("Its window was not on the screen.") }
+        } else {
+            problem = DiagramExportError.notDrawn.localizedDescription
+        }
+        guard let problem else { return }
+        notice = Notice(title: L("“\(name)” was not printed."), detail: problem)
+    }
+
+    /// Off the main actor: a large picture takes a while.
+    private nonisolated static func pdf(of picture: DiagramPicture) async -> Data? { picture.pdf() }
 
     /// Asks for the format and the place.
     /// - Returns: the name of the file. Nil when none was written, or when
     ///   `notice` says more about it.
     func save(_ contents: [DiagramFileContent], named name: String) async -> String? {
-        isSaving = true
-        defer { isSaving = false }
+        isBusy = true
+        defer { isBusy = false }
         let options = DiagramExportOptions(contents, defaults: defaults)
         guard let url = await dialog(options, name), options.problem == nil else { return nil }
         options.keep()
