@@ -259,6 +259,19 @@ struct StatementMeasurementTests {
 
     // MARK: The run
 
+    /// A rollback leaves things behind, such as the numbers a sequence gave,
+    /// and the server need not be in the mode itself.
+    @Test func aWriteIsNotMeasuredInReadOnlyMode() async throws {
+        let session = session()
+        session.tightenProtection(by: ConnectionProtection(isReadOnly: true))
+        let write = try await StatementMeasurement.prepare(Self.write, on: session)
+        #expect(await write.authorize(on: session, presenter: Answers(isApproved: true)) == nil)
+        let read = try await StatementMeasurement.prepare("SELECT 1", on: session)
+        let approval = await read.authorize(on: session, presenter: nil)
+        #expect(approval != nil)
+        approval?.finish()
+    }
+
     @Test func aWriteIsRolledBackOnItsOwnConnection() async throws {
         let own = RecordedConnection(matching: .contains, replies: [Self.plan])
         let main = RecordedConnection(matching: .contains)
