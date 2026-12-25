@@ -62,7 +62,7 @@ struct SchemaHistoryModelTests {
     @Test func theFirstPageIsShownWhileTheRestIsRead() async throws {
         let gate = Gate()
         let cursors = Shared<[String?]>([])
-        let model = SchemaHistoryModel(marks: { [mark(2), mark(1)] }, entries: { _, cursor in
+        let model = SchemaHistoryModel(marks: { _ in [mark(2), mark(1)] }, entries: { _, _, cursor in
             cursors.value.append(cursor)
             if cursor == nil { return (added("a", "b"), "page-2") }
             await gate.wait()
@@ -89,7 +89,7 @@ struct SchemaHistoryModelTests {
             id: 1, profileID: profile, at: Date(timeIntervalSince1970: 1_000),
             added: 14, changed: 0, removed: 0, relationsAdded: 9, relationsRemoved: 0
         )
-        let model = SchemaHistoryModel(marks: { [mark(2), first] }, entries: { _, _ in
+        let model = SchemaHistoryModel(marks: { _ in [mark(2), first] }, entries: { _, _, _ in
             reads.value += 1
             return (added("a"), nil)
         })
@@ -107,7 +107,7 @@ struct SchemaHistoryModelTests {
         #expect(reads.value == 1)
 
         // An oldest record that changed something is a change like any other.
-        let other = SchemaHistoryModel(marks: { [mark(2), mark(1)] }, entries: { _, _ in (added("a"), nil) })
+        let other = SchemaHistoryModel(marks: { _ in [mark(2), mark(1)] }, entries: { _, _, _ in (added("a"), nil) })
         await other.loadMarks()
         other.selectedID = 1
         await other.detailLoad?.value
@@ -117,10 +117,10 @@ struct SchemaHistoryModelTests {
 
     @Test func aFailedReadOfTheMarksIsShownAndReadAgain() async {
         let fails = Shared(true)
-        let model = SchemaHistoryModel(marks: {
+        let model = SchemaHistoryModel(marks: { _ in
             if fails.value { throw Unreadable() }
             return [mark(1)]
-        }, entries: { _, _ in ([], nil) })
+        }, entries: { _, _, _ in ([], nil) })
 
         await model.loadMarks()
         guard case .failed("the store is locked") = model.marks else {
@@ -141,7 +141,7 @@ struct SchemaHistoryModelTests {
     /// a failed read is a failure, and it can be read again.
     @Test func aFailedReadOfAChangeIsAFailureNotAnEmptyChange() async {
         let fails = Shared(true)
-        let model = SchemaHistoryModel(marks: { [mark(1)] }, entries: { _, _ in
+        let model = SchemaHistoryModel(marks: { _ in [mark(1)] }, entries: { _, _, _ in
             if fails.value { throw Unreadable() }
             return (added("a"), nil)
         })
@@ -160,7 +160,7 @@ struct SchemaHistoryModelTests {
 
     @Test func theHistoryOpensAtTheChangeItWasOpenedFor() async {
         let read = Shared<[Int64]>([])
-        let model = SchemaHistoryModel(startID: 2, marks: { [mark(3), mark(2), mark(1)] }, entries: { id, _ in
+        let model = SchemaHistoryModel(startID: 2, marks: { _ in [mark(3), mark(2), mark(1)] }, entries: { id, _, _ in
             read.value.append(id)
             return ([], nil)
         })
@@ -176,5 +176,98 @@ struct SchemaHistoryModelTests {
         await model.detailLoad?.value
         #expect(model.selectedID == 1)
         #expect(read.value == [2, 1])
+    }
+
+    // MARK: One table
+
+    private let orders = SchemaObjectKey(database: "shop", name: "orders", kind: "table")
+
+    @Test func aFilterLeavesOnlyTheChangesOfOneTable() async {
+        let asked = Shared<[String]>([])
+        let model = SchemaHistoryModel(marks: { object in
+            object == nil ? [mark(4), mark(3), mark(2)] : [mark(3), mark(2)]
+        }, entries: { id, object, _ in
+            asked.value.append("\(id) \(object?.name ?? "all")")
+            return (added("a"), nil)
+        })
+        await model.loadMarks()
+        await model.detailLoad?.value
+        #expect(model.selectedID == 4)
+
+        model.show(only: orders)
+        await model.marksLoad?.value
+        await model.detailLoad?.value
+        #expect(model.shown.marks.map(\.id) == [3, 2])
+        #expect(model.selectedID == 3)
+
+        // The change a person looks at stays, whole again.
+        model.show(only: nil)
+        await model.marksLoad?.value
+        await model.detailLoad?.value
+        #expect(model.shown.marks.map(\.id) == [4, 3, 2])
+        #expect(model.selectedID == 3)
+        #expect(asked.value == ["4 all", "3 orders", "3 all"])
+    }
+
+    /// The first check found the table; that is no change of it. An older
+    /// record of the filtered list is not taken for the first one.
+    @Test func theFirstRecordIsNoChangeOfTheTable() async {
+        let first = SchemaChangeRecord(
+            id: 1, profileID: profile, at: Date(timeIntervalSince1970: 1_000), added: 14, changed: 0, removed: 0, relationsAdded: 0, relationsRemoved: 0
+        )
+        var addition = mark(2, changed: 0)
+        addition.added = 1
+        let touching = Shared<[SchemaChangeRecord]>([first])
+        let model = SchemaHistoryModel(object: orders, marks: { [addition] object in
+            object == nil ? [mark(3), addition, first] : touching.value
+        }, entries: { _, _, _ in (added("orders"), nil) })
+        await model.loadMarks()
+        #expect(model.shown.marks.isEmpty && model.selectedID == nil && model.detail == nil)
+
+        touching.value = [addition]
+        await model.loadMarks()
+        await model.detailLoad?.value
+        #expect(model.shown.marks.map(\.id) == [2])
+        #expect(model.detail?.isFirstRecord == false)
+        #expect(model.detail?.groups.groups.map(\.id.name) == ["orders"])
+    }
+
+    /// What was asked for before the filter changed arrives after it.
+    @Test func aLatePageOfTheWholeChangeIsDropped() async {
+        let (marksGate, pageGate) = (Gate(), Gate())
+        let customers = SchemaObjectKey(database: "shop", name: "customers", kind: "table")
+        let model = SchemaHistoryModel(marks: { object in
+            if object == customers { await marksGate.wait() }
+            return object == customers ? [] : [mark(3), mark(2)]
+        }, entries: { _, object, _ in
+            if object == nil { await pageGate.wait() }
+            return (added(object == nil ? "everything" : "orders"), nil)
+        })
+        await model.loadMarks()
+        let whole = model.detailLoad
+        model.show(only: customers)
+        let late = model.marksLoad
+        model.show(only: orders)
+        await model.marksLoad?.value
+        await model.detailLoad?.value
+        pageGate.open()
+        marksGate.open()
+        await whole?.value
+        await late?.value
+        #expect(model.shown.marks.count == 2)
+        #expect(model.detail?.groups.groups.map(\.id.name) == ["orders"])
+    }
+
+    @Test func aRowOfOneTableSaysWhatHappenedToIt() {
+        func text(_ counts: [Int], _ kind: String = "table") -> String {
+            SchemaChangeText.summary(of: SchemaChangeRecord(
+                profileID: profile, at: Date(), added: counts[0], changed: counts[1], removed: counts[2],
+                relationsAdded: counts[3], relationsRemoved: counts[4]
+            ), only: SchemaObjectKey(database: nil, name: "orders", kind: kind))
+        }
+        #expect(text([0, 1, 0, 0, 0]) == "Table changed")
+        #expect(text([1, 0, 0, 2, 0]) == "Table added · Foreign keys added: 2")
+        #expect(text([0, 0, 1, 0, 0], "view") == "View removed")
+        #expect(text([0, 0, 0, 0, 1]) == "Foreign keys removed: 1")
     }
 }
