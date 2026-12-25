@@ -75,12 +75,30 @@ extension PostgresDialect {
             progress: [all, builds],
             lockWaits: [.init([Self.lockWaits(since: "w.waitstart"), Self.lockWaits(since: "NULL::timestamptz")])],
             cancel: { Self.isValidSessionID($0) ? "SELECT pg_cancel_backend(\($0))" : nil },
+            plan: .estimate { Self.isValidSessionID($0) ? Self.statementCheck(id: $0) : nil },
             grant: { privilege, login in
                 // Nothing less than a superuser reaches a superuser's
                 // session, and that is no privilege to hand out for it.
                 privilege == "superuser" ? nil : "GRANT \(privilege) TO \(PostgresDialect().quoteIdentifier(login));"
             }
         )
+    }
+
+    /// A statement is cut to `track_activity_query_size` bytes, of which one
+    /// ends the text, and before a character that does not fit whole
+    /// (`pgstat_clip_activity` in
+    /// https://github.com/postgres/postgres/blob/REL_16_STABLE/src/backend/utils/activity/backend_status.c).
+    /// A character has up to four bytes, so a text that is that much shorter
+    /// may have been cut as well. `plan_cache_mode`, which a plan without
+    /// values takes, is there from version 12 on
+    /// (https://www.postgresql.org/docs/12/release-12.html).
+    private static func statementCheck(id: String) -> String {
+        """
+        SELECT (octet_length(a.query) < s.setting::int - 4)::int AS is_whole,
+               (current_setting('server_version_num')::int >= 120000)::int AS plans_placeholders
+        FROM pg_stat_activity a, pg_settings s
+        WHERE a.pid = \(id) AND s.name = 'track_activity_query_size'
+        """
     }
 
     /// `pg_blocking_pids` also names those who wait further ahead, and says

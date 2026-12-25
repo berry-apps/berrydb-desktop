@@ -274,8 +274,8 @@ struct WindowFitTests {
     }
 
     /// PostgreSQL has what SQLite does not: sessions and users.
-    @Test(arguments: Layout.allCases)
-    func theServerTabsFit(layout: Layout) async throws {
+    @Test(arguments: Layout.allCases, [false, true])
+    func theServerTabsFit(layout: Layout, showsPlan: Bool) async throws {
         let held = HeldStatement("INSERT import")
         let connection = RecordedConnection(matching: .contains, replies: [.noTransactionIsOpen(.postgres)], hold: held.hold)
         let session = Session(
@@ -288,24 +288,31 @@ struct WindowFitTests {
         let vm = try WorkspaceViewModel(storePath: ":memory:")
         vm.session = session
         vm.schemaCheck = .notChecked(.production)
-        for kind in [WorkspaceToolKind.processes, .users, .newTable] { vm.openTool(kind) }
+        for kind in showsPlan ? [WorkspaceToolKind.processes] : [.processes, .users, .newTable] { vm.openTool(kind) }
         let listed = ProcessListStateTests.session(4242, query: Array(repeating: "SELECT pg_sleep(600)", count: 30).joined(separator: "\n"), progress: 40)
         let model = ProcessListModel(
-            activity: PostgresDialect().activity,
+            activity: PostgresDialect().activity, driver: .postgres,
             load: { _ in ServerActivityListing(sessions: [listed], access: ActivityAccess(login: "alice"), lockWaits: nil, connectionID: UUID()) },
-            send: { _, _, _ in .sent }, pause: { _ in try await Task.sleep(for: .seconds(3_600)) }
+            send: { _, _, _ in .sent }, openPlan: { target, _ in SessionPlanTests.plan(of: target, .success(.estimate(withoutValues: true))) },
+            pause: { _ in try await Task.sleep(for: .seconds(3_600)) }
         )
         // The widest title of that menu.
         model.options.grouping = .application
         model.appear()
         await model.waitForLoad()
         model.selection = listed.key
-        // An earlier moment has a notice above the list as well.
-        model.reload()
-        await model.waitForLoad()
-        model.show(try #require(model.history.moments.first))
-        await model.waitForPast()
-        #expect(model.selected != nil && model.past != nil)
+        if showsPlan {
+            model.showPlan(of: listed)
+            await model.plan?.waitUntilShown()
+            #expect(model.plan?.result.reading != nil)
+        } else {
+            // An earlier moment has a notice above the list as well.
+            model.reload()
+            await model.waitForLoad()
+            model.show(try #require(model.history.moments.first))
+            await model.waitForPast()
+            #expect(model.selected != nil && model.past != nil)
+        }
         vm.processes = model
 
         // Something waits for the connection, which a banner says.
@@ -324,7 +331,8 @@ struct WindowFitTests {
             held.release()
         }
         try await until { session.gate.queuedCount == 1 }
-        try await expectEachTabFits(vm, layout, ["tool:processes": "processes", "tool:users": "users", "tool:newTable": "newTable"])
+        let names = ["tool:processes": showsPlan ? "plan" : "processes", "tool:users": "users", "tool:newTable": "newTable"]
+        try await expectEachTabFits(vm, layout, names)
     }
 
     // MARK: Other databases

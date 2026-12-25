@@ -126,6 +126,11 @@ extension MySQLDialect {
                 ),
             ],
             cancel: { Self.isValidSessionID($0) ? "KILL QUERY \($0)" : nil },
+            // https://dev.mysql.com/doc/refman/8.4/en/explain-for-connection.html
+            // and https://mariadb.com/kb/en/explain/, from MariaDB 10.9 on.
+            plan: .inUse(.init(format: .mysqlJSON, privilege: "PROCESS", refusals: [1045, 1227]) {
+                Self.isValidSessionID($0) ? "EXPLAIN FORMAT=JSON FOR CONNECTION \($0)" : nil
+            }),
             grant: { privilege, login in
                 let parts = login.split(separator: "@", omittingEmptySubsequences: false)
                 guard let host = parts.last, parts.count > 1 else { return nil }

@@ -1435,14 +1435,20 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
             return
         }
         do {
-            let read = StatementRead(
-                sql: sql, parameters: parameters, statement: statement, limit: timeout, continuation: continuation
-            )
-            if let refusal = try await stream(read) {
-                // The refusal ended the transaction.
-                await finishTransaction(commit: false)
-                try await beginReadOnly(timeout: timeout)
-                if let again = try await stream(read, askingFirst: true, after: refusal) { throw again }
+            if parameters.isEmpty, sql.hasPrefix(PostgresDialect.genericPlan) {
+                try await recorded(sql, of: statement, limit: timeout) {
+                    try await streamGenericPlan(of: String(sql.dropFirst(PostgresDialect.genericPlan.count)), into: continuation)
+                }
+            } else {
+                let read = StatementRead(
+                    sql: sql, parameters: parameters, statement: statement, limit: timeout, continuation: continuation
+                )
+                if let refusal = try await stream(read) {
+                    // The refusal ended the transaction.
+                    await finishTransaction(commit: false)
+                    try await beginReadOnly(timeout: timeout)
+                    if let again = try await stream(read, askingFirst: true, after: refusal) { throw again }
+                }
             }
             await finishTransaction(commit: true)
             continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: clock.now - started)))
@@ -1457,6 +1463,29 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
         let preamble = Self.readOnlyPreamble(timeout: timeout)
         try await command(preamble[0])
         cancelBox.transactionPID = try await lastInt32(preamble[1])
+    }
+
+    /// The plan of `statement`, whose placeholders have no values.
+    ///
+    /// Not with `EXPLAIN (GENERIC_PLAN)`: PostgresNIO sends every text with
+    /// the extended protocol, where the server wants a value for each
+    /// placeholder of it, and then plans with that value in place of the
+    /// placeholder (verified against PostgreSQL 16.15). The plan of a prepared
+    /// statement under `force_generic_plan` does without
+    /// (https://www.postgresql.org/docs/current/runtime-config-query.html#GUC-PLAN-CACHE-MODE).
+    /// EXPLAIN without ANALYZE runs nothing.
+    private func streamGenericPlan(
+        of statement: String, into continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
+    ) async throws {
+        // Of one use, as a prepared statement outlives a rolled back
+        // transaction.
+        let name = "berrydb_plan_" + UUID().uuidString.prefix(8).lowercased()
+        try await command("SET LOCAL plan_cache_mode = force_generic_plan")
+        try await command("PREPARE \(name) AS \(statement)")
+        let count = try await lastInt32("SELECT cardinality(parameter_types) FROM pg_prepared_statements WHERE name = '\(name)'") ?? 0
+        let values = count > 0 ? "(\(Array(repeating: "NULL", count: Int(count)).joined(separator: ", ")))" : ""
+        try await streamRows("EXPLAIN (VERBOSE, FORMAT JSON) EXECUTE \(name)\(values)", parameters: [], into: continuation)
+        try await command("DEALLOCATE \(name)")
     }
 
     func holdAfterReadOnlyPreamble(_ hold: @escaping @Sendable () async -> Void) {

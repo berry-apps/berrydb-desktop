@@ -70,7 +70,7 @@ public enum SessionActionOutcome: Equatable, Sendable {
 /// one. Every statement goes through `QueryService` for the write gate,
 /// and none is written to the query history: they are the app's own.
 public struct ServerActivityMonitor: Sendable {
-    private let connections: MetadataConnections
+    let connections: MetadataConnections
     private let ownSessions: OwnServerSessions
 
     /// `connections` is a pool opened for `SideConnectionPurpose.monitor`.
@@ -82,6 +82,9 @@ public struct ServerActivityMonitor: Sendable {
     /// How long the server may take to say who waits for whom. The list is
     /// shown without it after that.
     var lockWaitBound: Duration = .seconds(5)
+
+    /// How long the plan of a running statement may take in all.
+    var planBound: Duration = .seconds(15)
 
     /// How long an answer about who waits for whom is good for, while the
     /// same sessions wait. The servers gather it from their lock tables,
@@ -95,7 +98,7 @@ public struct ServerActivityMonitor: Sendable {
         try await listing(for: session, following: earlier, withLockWaits: true)
     }
 
-    private func listing(
+    func listing(
         for session: Session, following earlier: ServerActivityListing? = nil, withLockWaits: Bool
     ) async throws -> ServerActivityListing {
         let connection = try await connections.connection(for: session)
@@ -202,7 +205,7 @@ public struct ServerActivityMonitor: Sendable {
 }
 
 /// Runs the monitor's statements on the monitor connection.
-private struct MonitorQuerying: ActivityQuerying {
+struct MonitorQuerying: ActivityQuerying {
     let session: Session
     let connection: any DriverConnection
 

@@ -265,7 +265,8 @@ struct SessionOutlineView: NSViewRepresentable {
         init(_ shown: SessionOutlineView) { self.shown = shown }
 
         func show(_ next: SessionOutlineView, in view: NSOutlineView) {
-            let changed = self.view == nil || next.content != shown.content || next.progress != shown.progress
+            let isNew = self.view == nil
+            let changed = isNew || next.content != shown.content || next.progress != shown.progress
                 || next.ended != shown.ended
             shown = next
             self.view = view
@@ -293,6 +294,9 @@ struct SessionOutlineView: NSViewRepresentable {
             }
             let rows = row.map { IndexSet(integer: $0) } ?? []
             if view.selectedRowIndexes != rows { view.selectRowIndexes(rows, byExtendingSelection: false) }
+            // A list that comes back after a plan was shown in its place. It
+            // has its size only once it is laid out.
+            if isNew, let row { Task { view.scrollRowToVisible(row) } }
         }
 
         /// The same rows with other words in them: only the cells that exist
