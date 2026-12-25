@@ -3,8 +3,24 @@ import BerryDriverKit
 import Foundation
 import Observation
 
+/// How far an action on a session is, as the server's list shows it.
+enum SessionActionProgress: Equatable {
+    /// From the click until the server took the request.
+    case sending
+    case underWay(SessionAction)
+    /// The session, or its statement, is still there after a short wait.
+    case still(SessionAction)
+    /// The server is taking back what the session changed, up to 1.
+    case undoing(Double?)
+    case cancelled
+    case ended
+    case unknown
+
+    var isFinal: Bool { self == .cancelled || self == .ended || self == .unknown }
+}
+
 /// What the Processes view shows: the server's sessions, or why they could
-/// not be read, and the outcome of ending one.
+/// not be read, and what became of an action on one.
 @MainActor
 @Observable
 final class ProcessListModel {
@@ -15,22 +31,30 @@ final class ProcessListModel {
     }
 
     typealias Load = @MainActor () async throws -> ServerActivityListing
-    typealias Terminate = @MainActor (SessionSnapshot, ServerActivityListing) async throws -> SessionTerminationOutcome
+    typealias Send = @MainActor (SessionAction, SessionSnapshot, ServerActivityListing) async throws -> SessionActionOutcome
+    typealias Pause = @Sendable (Duration) async throws -> Void
 
     private(set) var state: State = .loading
     private(set) var listing: ServerActivityListing?
-    /// Why the last attempt to end a session sent nothing or failed.
-    private(set) var terminationError: String?
-    /// The session being ended, from the click until the outcome.
-    private(set) var terminating: ServerSessionID?
+    /// Why the last action sent nothing or failed.
+    private(set) var actionError: String?
+    private(set) var progress: [ServerSessionKey: SessionActionProgress] = [:]
 
     @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var followed: [ServerSessionKey: SessionAction] = [:]
     @ObservationIgnored private let load: Load
-    @ObservationIgnored private let terminate: Terminate
+    @ObservationIgnored private let send: Send
+    @ObservationIgnored private let pause: Pause
+    @ObservationIgnored let activity: ActivitySQL?
 
-    init(load: @escaping Load, terminate: @escaping Terminate) {
+    init(
+        activity: ActivitySQL?, load: @escaping Load, send: @escaping Send,
+        pause: @escaping Pause = { try await Task.sleep(for: $0) }
+    ) {
+        self.activity = activity
         self.load = load
-        self.terminate = terminate
+        self.send = send
+        self.pause = pause
     }
 
     var sessions: [SessionSnapshot] { listing?.sessions ?? [] }
@@ -56,12 +80,13 @@ final class ProcessListModel {
         }
     }
 
-    /// Reload and Try Again. The outcome of an earlier kill describes the
+    /// Reload and Try Again. The outcome of an earlier action describes the
     /// list as it was, so it goes when the user asks for the list again.
-    /// The reload after a refused kill is not this one: its message says
+    /// The reload after a refused action is not this one: its message says
     /// why the list was read again.
     func reloadOnRequest() {
-        terminationError = nil
+        actionError = nil
+        progress = progress.filter { followed[$0.key] != nil }
         reload()
     }
 
@@ -70,29 +95,104 @@ final class ProcessListModel {
         await loadTask?.value
     }
 
-    func end(_ session: SessionSnapshot) async {
-        guard terminating == nil, let listing else { return }
-        terminating = session.id
-        terminationError = nil
-        defer { terminating = nil }
-        do {
-            if try await terminate(session, listing) == .terminated { reload() }
-        } catch let error as SessionTerminationError {
-            terminationError = Self.message(for: error)
-            if error == .sessionChanged { reload() }
-        } catch {
-            terminationError = error.localizedDescription
+    // MARK: Actions
+
+    /// The same request is never sent to a session twice, however long the
+    /// first one takes.
+    func canSend(_ action: SessionAction, to session: SessionSnapshot) -> Bool {
+        guard state == .loaded, !progress.values.contains(.sending), ProcessListText.canAct(on: session),
+              session.missingPrivilege == nil else { return false }
+        if action == .cancelStatement, activity?.cancel == nil || !session.runsStatement { return false }
+        return switch progress[session.key] {
+        case nil, .cancelled?: true
+        case .underWay(let sent)?, .still(let sent)?: sent != action
+        case .sending?, .undoing?, .ended?, .unknown?: false
         }
     }
 
-    static func message(for error: SessionTerminationError) -> String {
+    /// The statement an administrator runs to give the login what it lacks
+    /// to act on `session`.
+    func grantStatement(for privilege: String?) -> String? {
+        guard let privilege, let login = listing?.access.login else { return nil }
+        return activity?.grant(privilege, login)
+    }
+
+    /// Asks the server once and then follows the session in the list until
+    /// it shows the result.
+    func send(_ action: SessionAction, to session: SessionSnapshot) async {
+        guard canSend(action, to: session), let listing else { return }
+        let earlier = progress[session.key]
+        progress[session.key] = .sending
+        actionError = nil
+        do {
+            if try await send(action, session, listing) == .sent {
+                await follow(action, on: session)
+            } else {
+                progress[session.key] = earlier
+            }
+        } catch let error as SessionActionError {
+            progress[session.key] = error == .outcomeUnknown ? .unknown : earlier
+            actionError = Self.message(for: error)
+            if error == .sessionChanged { reload() }
+        } catch {
+            progress[session.key] = earlier
+            actionError = error.localizedDescription
+        }
+    }
+
+    /// The waits between two looks at the list: a few seconds closely, then
+    /// up to ten minutes, since a large transaction takes long to undo.
+    private static let pauses: [Duration] = [.milliseconds(500), .seconds(1), .seconds(1), .seconds(2)]
+        + Array(repeating: .seconds(5), count: 120)
+    private static let shortWait: Duration = .seconds(4)
+
+    private func follow(_ action: SessionAction, on session: SessionSnapshot) async {
+        let key = session.key
+        progress[key] = .underWay(action)
+        followed[key] = action
+        defer { if followed[key] == action { followed[key] = nil } }
+        var waited: Duration = .zero
+        for wait in Self.pauses {
+            do { try await pause(wait) } catch { return }
+            waited += wait
+            reload()
+            await waitForLoad()
+            // End Session was sent while a cancel was being followed.
+            guard followed[key] == action else { return }
+            guard state == .loaded else {
+                progress[key] = .unknown
+                return
+            }
+            progress[key] = Self.progress(
+                of: action, on: session, now: sessions.first { $0.key == key }, isLate: waited > Self.shortWait
+            )
+            if progress[key]?.isFinal == true { return }
+        }
+    }
+
+    /// Only the server's list says that a session ended or stopped its
+    /// statement; that it took the request does not.
+    static func progress(
+        of action: SessionAction, on session: SessionSnapshot, now: SessionSnapshot?, isLate: Bool
+    ) -> SessionActionProgress {
+        guard let now else { return .ended }
+        if now.state == .undoing { return .undoing(now.progress?.fraction) }
+        if action == .cancelStatement, !now.runsStatement || !session.describesSameActivity(as: now) { return .cancelled }
+        return isLate ? .still(action) : .underWay(action)
+    }
+
+    static func message(for error: SessionActionError) -> String {
         switch error {
         case .ownSession:
             L("This session belongs to BerryDB and cannot be ended here.")
+        case .serverProcess:
+            L("This is a process of the server itself and cannot be ended here.")
         case .unsupported:
             L("Cannot terminate this session")
         case .sessionChanged:
             L("The session ended or changed since the list was loaded, so nothing was sent. The list was reloaded.")
+        case .outcomeUnknown:
+            L("The connection dropped before the server answered, so it is not known whether this was carried out. Reload the list to see.")
         }
     }
 }

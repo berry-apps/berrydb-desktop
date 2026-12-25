@@ -105,9 +105,18 @@ public protocol SQLDialect: Sendable {
     /// one statement that has a plan: put behind an `EXPLAIN`, a second
     /// statement in the text would run.
     func planSteps(for request: PlanRequest) throws -> PlanSteps
- /// Process/activity list query — nil when unsupported. Columns are
-    /// normalized to: pid, user, db, state, query, seconds.
+    /// Lists the server's sessions, one row each; nil when unsupported.
+    /// Columns: `pid`, `user`, `db`, `state` in the engine's word, `query`,
+    /// `seconds` since the statement began. Where the engine has them also
+    /// `application`, `client`, `session_start`, `statement_start`,
+    /// `transaction_seconds`, `phase` (a word `SessionActivityState` reads,
+    /// where `state` alone does not tell), `wait`, `lock_wait` as 0 or 1,
+    /// `progress` in percent, and `end_needs`, the privilege the login
+    /// lacks to act on that session.
     func processListSQL() -> String?
+    /// What the sessions view asks and sends beyond that list. The default
+    /// is nil: the view then lists sessions and can end them.
+    var activity: ActivitySQL? { get }
  /// Statement that terminates a server session by id — nil when
     /// unsupported. `id` must be a server-provided numeric process id.
     func killSessionSQL(id: String) -> String?
@@ -221,6 +230,8 @@ extension SQLDialect {
     }
 
     public func processListSQL() -> String? { nil }
+
+    public var activity: ActivitySQL? { nil }
 
     public func killSessionSQL(id: String) -> String? { nil }
 

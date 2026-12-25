@@ -1,4 +1,6 @@
 import BerryDriverKit
+import BerryDriverPostgres
+import BerryDriverSQLServer
 import BerryDriverSQLite
 import Foundation
 import Testing
@@ -23,7 +25,7 @@ private actor Hold {
     }
 }
 
-/// What the model's reads and kills were asked for, and what they answer.
+/// What the model's reads and actions were asked for, and what they answer.
 @MainActor
 private final class Server {
     var loads = 0
@@ -31,25 +33,43 @@ private final class Server {
     var cancelledLoads = 0
     var hold: Hold?
     var sessions: [SessionSnapshot] = [ProcessListStateTests.session(4242)]
-    var terminated: [ServerSessionID] = []
-    var termination: Result<SessionTerminationOutcome, any Error> = .success(.terminated)
+    /// Lists to answer with one after the other, before `sessions`.
+    var next: [[SessionSnapshot]] = []
+    var sent: [SessionAction] = []
+    var outcome: Result<SessionActionOutcome, any Error> = .success(.sent)
+    var access = ActivityAccess(login: "alice", user: "alice")
+    var pauses = 0
+    var activity: ActivitySQL? = PostgresDialect().activity
 
     func load() async throws -> ServerActivityListing {
         loads += 1
         await hold?.pass()
         if Task.isCancelled { cancelledLoads += 1 }
         if let loadFailure { throw loadFailure }
-        return ServerActivityListing(sessions: sessions, connectionID: UUID())
+        if !next.isEmpty { sessions = next.removeFirst() }
+        return ServerActivityListing(sessions: sessions, access: access, connectionID: UUID())
     }
 
     func model() -> ProcessListModel {
         ProcessListModel(
+            activity: activity,
             load: { try await self.load() },
-            terminate: { session, _ in
-                self.terminated.append(session.id)
-                return try self.termination.get()
-            }
+            send: { action, _, _ in
+                self.sent.append(action)
+                return try self.outcome.get()
+            },
+            pause: { _ in await self.pause() }
         )
+    }
+
+    private func pause() { pauses += 1 }
+
+    /// A model that has read its first list.
+    func loadedModel() async -> ProcessListModel {
+        let model = model()
+        model.reload()
+        await model.waitForLoad()
+        return model
     }
 }
 
@@ -57,13 +77,15 @@ private final class Server {
 @Suite("Process list state")
 struct ProcessListStateTests {
     nonisolated static func session(
-        _ pid: Int64, state: String = "active", query: String = "SELECT pg_sleep(600)", role: OwnSessionRole? = nil
+        _ pid: Int64, state: String = "active", query: String = "SELECT pg_sleep(600)", start: String = "1766400000.25",
+        progress: Double? = nil, missing: String? = nil, role: OwnSessionRole? = nil
     ) -> SessionSnapshot {
         SessionSnapshot(
-            key: ServerSessionKey(id: ServerSessionID(pid), start: "1766400000.25"),
+            key: ServerSessionKey(id: ServerSessionID(pid), start: start),
             user: "alice", database: "shop", clientAddress: "10.0.0.5", application: "psql",
             state: SessionActivityState(rawState: state), rawState: state, query: query,
-            statementAge: .seconds(42), transactionAge: .seconds(90), ownRole: role
+            statementAge: .seconds(42), transactionAge: .seconds(90),
+            progress: ActivityProgress(percent: progress), missingPrivilege: missing, ownRole: role
         )
     }
 
@@ -121,78 +143,177 @@ struct ProcessListStateTests {
         #expect(server.loads == 2)
     }
 
-    @Test func endingASessionReloadsTheList() async {
+    // MARK: Following an action
+
+    /// That the server took the request does not end a session. Only its
+    /// list without the session does.
+    @Test func endedIsSaidOnceTheServerListsTheSessionNoMore() async {
         let server = Server()
-        let model = server.model()
-        model.reload()
-        await model.waitForLoad()
+        let model = await server.loadedModel()
         let target = model.sessions[0]
-        server.sessions = []
+        let undoing = Self.session(4242, state: "rollback", progress: 40)
+        server.next = [[target], [undoing], []]
 
-        await model.end(target)
-        await model.waitForLoad()
+        await model.send(.endSession, to: target)
 
-        #expect(server.terminated == [ServerSessionID(4242)])
-        #expect(model.terminationError == nil)
-        #expect(model.terminating == nil)
-        #expect(server.loads == 2)
-        #expect(model.state == .loaded)
-        #expect(model.sessions.isEmpty)
+        #expect(server.sent == [.endSession])
+        #expect(server.pauses == 3)
+        #expect(server.loads == 4)
+        #expect(model.progress[target.key] == .ended)
+        #expect(model.actionError == nil)
+    }
+
+    @Test func eachListSaysHowFarTheActionIs() {
+        let shown = Self.session(7)
+        func progress(_ action: SessionAction, _ now: SessionSnapshot?, late: Bool = false) -> SessionActionProgress {
+            ProcessListModel.progress(of: action, on: shown, now: now, isLate: late)
+        }
+        #expect(progress(.endSession, shown) == .underWay(.endSession))
+        #expect(progress(.endSession, shown, late: true) == .still(.endSession))
+        #expect(progress(.endSession, Self.session(7, state: "rollback", progress: 40), late: true) == .undoing(0.4))
+        #expect(progress(.endSession, nil) == .ended)
+        #expect(progress(.cancelStatement, shown, late: true) == .still(.cancelStatement))
+        #expect(progress(.cancelStatement, Self.session(7, state: "idle in transaction")) == .cancelled)
+        #expect(progress(.cancelStatement, Self.session(7, query: "SELECT 2")) == .cancelled)
+        // The session itself is gone as well.
+        #expect(progress(.cancelStatement, nil) == .ended)
+        #expect(ProcessListText.label(for: .undoing(0.4)).contains("40"))
+    }
+
+    /// The number of an ended session is given to the next one.
+    @Test func anotherSessionUnderTheSameNumberIsNotTheEndedOne() async {
+        let server = Server()
+        let model = await server.loadedModel()
+        let target = model.sessions[0]
+        let later = Self.session(4242, start: "1766400999.5")
+        server.next = [[later]]
+
+        await model.send(.endSession, to: target)
+
+        #expect(model.progress[target.key] == .ended)
+        #expect(model.progress[later.key] == nil)
+        #expect(model.canSend(.endSession, to: later))
+    }
+
+    /// The session outlives every look at the list. Nothing is sent again,
+    /// by the model or by another click, but a statement that does not stop
+    /// can still have its session ended.
+    @Test(arguments: [SessionAction.endSession, .cancelStatement])
+    func aSessionThatStaysIsStillEndingAndNothingIsSentTwice(action: SessionAction) async {
+        let server = Server()
+        let model = await server.loadedModel()
+        let target = model.sessions[0]
+
+        await model.send(action, to: target)
+        #expect(model.progress[target.key] == .still(action))
+        #expect(!model.canSend(action, to: target))
+        await model.send(action, to: target)
+
+        #expect(server.sent == [action])
+        #expect(model.canSend(.endSession, to: target) == (action == .cancelStatement))
+    }
+
+    @Test func aConnectionThatDropsLeavesTheResultUnknown() async {
+        // While the statement was sent.
+        let sending = Server()
+        sending.outcome = .failure(SessionActionError.outcomeUnknown)
+        let model = await sending.loadedModel()
+        await model.send(.endSession, to: model.sessions[0])
+        #expect(model.progress.values.first == .unknown)
+        #expect(model.actionError == ProcessListModel.message(for: .outcomeUnknown))
+        #expect(sending.loads == 1)
+        #expect(!model.canSend(.endSession, to: model.sessions[0]))
+
+        // While the session was followed.
+        let following = Server()
+        let other = await following.loadedModel()
+        following.loadFailure = DriverError.connectionLost("reset by peer")
+        await other.send(.endSession, to: other.sessions[0])
+        #expect(other.progress.values.first == .unknown)
+        #expect(following.sent.count == 1)
     }
 
     @Test func aDeclinedConfirmationChangesNothing() async {
         let server = Server()
-        server.termination = .success(.declined)
-        let model = server.model()
-        model.reload()
-        await model.waitForLoad()
+        server.outcome = .success(.declined)
+        let model = await server.loadedModel()
 
-        await model.end(model.sessions[0])
-        await model.waitForLoad()
+        await model.send(.endSession, to: model.sessions[0])
 
-        #expect(model.terminationError == nil)
+        #expect(model.actionError == nil)
+        #expect(model.progress.isEmpty)
         #expect(server.loads == 1)
     }
 
-    /// A kill that fails, or that was held back because the session changed,
-    /// says so; the second also reads the list again.
-    @Test func aFailedKillShowsItsError() async {
+    /// An action that fails, or that was held back because the session
+    /// changed, says so; the second also reads the list again.
+    @Test func aFailedActionShowsItsError() async {
         let server = Server()
-        server.termination = .failure(DriverError.queryFailed(message: "must be a superuser to terminate", code: nil))
-        let model = server.model()
-        model.reload()
-        await model.waitForLoad()
+        server.outcome = .failure(DriverError.queryFailed(message: "must be a superuser to terminate", code: nil))
+        let model = await server.loadedModel()
 
-        await model.end(model.sessions[0])
+        await model.send(.endSession, to: model.sessions[0])
         await model.waitForLoad()
-        #expect(model.terminationError?.contains("must be a superuser to terminate") == true)
+        #expect(model.actionError?.contains("must be a superuser to terminate") == true)
         #expect(model.state == .loaded)
+        #expect(model.progress.isEmpty)
         #expect(server.loads == 1)
 
-        server.termination = .failure(SessionTerminationError.sessionChanged)
-        await model.end(model.sessions[0])
+        server.outcome = .failure(SessionActionError.sessionChanged)
+        await model.send(.endSession, to: model.sessions[0])
         await model.waitForLoad()
-        #expect(model.terminationError == ProcessListModel.message(for: .sessionChanged))
+        #expect(model.actionError == ProcessListModel.message(for: .sessionChanged))
         #expect(server.loads == 2)
     }
 
-    /// Reload and Try Again drop the outcome of an earlier kill, which
+    /// Reload and Try Again drop the outcome of an earlier action, which
     /// describes the list as it was.
-    @Test func aReloadTheUserAsksForDropsAnEarlierKillError() async {
+    @Test func aReloadTheUserAsksForDropsAnEarlierOutcome() async {
         let server = Server()
-        server.termination = .failure(DriverError.queryFailed(message: "must be a superuser to terminate", code: nil))
-        let model = server.model()
-        model.reload()
-        await model.waitForLoad()
-        await model.end(model.sessions[0])
-        #expect(model.terminationError != nil)
+        server.outcome = .failure(SessionActionError.outcomeUnknown)
+        let model = await server.loadedModel()
+        await model.send(.endSession, to: model.sessions[0])
+        #expect(model.actionError != nil)
 
         model.reloadOnRequest()
         await model.waitForLoad()
 
-        #expect(model.terminationError == nil)
+        #expect(model.actionError == nil)
+        #expect(model.progress.isEmpty)
         #expect(server.loads == 2)
         #expect(model.state == .loaded)
+    }
+
+    // MARK: What is offered
+
+    /// Without the privilege nothing is sent, and the statement that gives
+    /// it is there to copy.
+    @Test func aMissingPrivilegeIsNamedAndNothingIsSent() async {
+        let server = Server()
+        server.sessions = [Self.session(1, missing: "pg_signal_backend"), Self.session(2, missing: "superuser")]
+        let model = await server.loadedModel()
+
+        for action in [SessionAction.cancelStatement, .endSession] {
+            await model.send(action, to: model.sessions[0])
+        }
+
+        #expect(server.sent.isEmpty)
+        #expect(ProcessListText.missing("pg_signal_backend").contains("pg_signal_backend"))
+        #expect(model.grantStatement(for: "pg_signal_backend") == "GRANT pg_signal_backend TO \"alice\";")
+        #expect(model.grantStatement(for: "superuser") == nil)
+    }
+
+    @Test func onlyWhatTheEngineAndTheSessionAllowIsOffered() async {
+        let server = Server()
+        server.sessions = [
+            Self.session(1), Self.session(2, state: "idle"), Self.session(3, state: "background"), Self.session(4, role: .main),
+        ]
+        func offered(_ model: ProcessListModel) -> [[SessionAction]] {
+            model.sessions.map { session in [.cancelStatement, .endSession].filter { model.canSend($0, to: session) } }
+        }
+        #expect(await offered(server.loadedModel()) == [[.cancelStatement, .endSession], [.endSession], [], []])
+        server.activity = SQLServerDialect().activity
+        #expect(await offered(server.loadedModel()) == [[.endSession], [.endSession], [], []])
     }
 
     /// A server lists another session's statement as it was typed. The row,
@@ -207,15 +328,15 @@ struct ProcessListStateTests {
         #expect(details.allSatisfy { !$0.contains("hunter2") })
     }
 
-    /// Kill is off for a session a connection of this process holds, and
-    /// stays on for one known only by the name it gave the server.
+    /// The actions are off for a session a connection of this process holds, and
+    /// stay on for one known only by the name it gave the server.
     @Test func ownSessionsAreLabelledAndOnlyThisProcessesAreProtected() {
-        #expect(ProcessListText.canEnd(Self.session(1)))
+        #expect(ProcessListText.canAct(on: Self.session(1)))
         for role in [OwnSessionRole.main, .metadata, .monitor, .plan, .diagram, .aiReadOnly, .privilegeCheck, .mcpRelay] {
-            #expect(!ProcessListText.canEnd(Self.session(1, role: role)), "\(role)")
+            #expect(!ProcessListText.canAct(on: Self.session(1, role: role)), "\(role)")
             #expect(ProcessListText.label(for: role).hasPrefix("BerryDB"))
         }
-        #expect(ProcessListText.canEnd(Self.session(1, role: .mcpHelper)))
+        #expect(ProcessListText.canAct(on: Self.session(1, role: .mcpHelper)))
         #expect(Set([OwnSessionRole.main, .metadata, .monitor, .plan, .diagram, .aiReadOnly, .privilegeCheck, .mcpRelay, .mcpHelper]
             .map(ProcessListText.label(for:))).count == 9)
     }
@@ -263,7 +384,26 @@ struct ProcessListStateTests {
             "State",
             "Query",
             "Sec",
-            "Kill",
+            "Actions",
+            "Cancel Statement",
+            "End Session",
+            "Keep Running",
+            "Copy Statement for the Administrator",
+            "Your login lacks %@, so it cannot act on this session.",
+            "Sending…",
+            "Cancelling",
+            "Ending",
+            "Still cancelling",
+            "Still ending",
+            "Undoing changes",
+            "Undoing changes, %@",
+            "Cancelled",
+            "Ended",
+            "Result unknown",
+            "This is a process of the server itself and cannot be ended here.",
+            "The connection dropped before the server answered, so it is not known whether this was carried out. Reload the list to see.",
+            "This cancels the statement of another database session. The session stays open.",
+            "Its open transaction will be undone. That can take a while, and its locks stay until it is done.",
             "%lld processes",
             "Close",
             "BerryDB (main connection)",
@@ -360,7 +500,10 @@ struct ProcessListPictures {
         let sessions = roles.enumerated().map { ProcessListStateTests.session(Int64(4_201 + $0), query: "SELECT 1", role: $1) }
         try await ViewSnapshot.write(
             "processes", size: CGSize(width: 700, height: 420), settle: .milliseconds(400),
-            ProcessListView(load: { ServerActivityListing(sessions: sessions, connectionID: UUID()) }, terminate: { _, _ in .declined }, onClose: {})
+            ProcessListView(
+                activity: PostgresDialect().activity,
+                load: { ServerActivityListing(sessions: sessions, connectionID: UUID()) }, send: { _, _, _ in .declined }, onClose: {}
+            )
         )
     }
 }

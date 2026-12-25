@@ -2,19 +2,23 @@ import BerryCore
 import BerryDriverKit
 import SwiftUI
 
-/// The server's sessions, with an action that ends one. The list and the
-/// statement that ends a session run on the session's monitor connection;
-/// ending one asks first, and the app's own sessions cannot be ended here.
+/// The server's sessions, with the actions that cancel a statement or end
+/// a session. The list and those statements run on the session's monitor
+/// connection, and the app's own sessions cannot be ended here.
 struct ProcessListView: View {
     @State private var model: ProcessListModel
     @State private var showsHelp = false
     private let onClose: () -> Void
 
     init(
-        load: @escaping ProcessListModel.Load, terminate: @escaping ProcessListModel.Terminate,
+        activity: ActivitySQL?, load: @escaping ProcessListModel.Load, send: @escaping ProcessListModel.Send,
         onClose: @escaping () -> Void
     ) {
-        _model = State(initialValue: ProcessListModel(load: load, terminate: terminate))
+        self.init(model: ProcessListModel(activity: activity, load: load, send: send), onClose: onClose)
+    }
+
+    init(model: ProcessListModel, onClose: @escaping () -> Void) {
+        _model = State(initialValue: model)
         self.onClose = onClose
     }
 
@@ -23,7 +27,7 @@ struct ProcessListView: View {
             header
             Divider()
             content
-            if let error = model.terminationError {
+            if let error = model.actionError {
                 Divider()
                 Label(error, systemImage: "xmark.octagon.fill")
                     .font(.caption).foregroundStyle(.red)
@@ -91,12 +95,7 @@ struct ProcessListView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     columnHeader
                     Divider()
-                    // Keyed by position: SQL Server lists one row per
-                    // request, and a session can run several at once, each
-                    // with its own `request_id`
-                    // (https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-requests-transact-sql),
-                    // so a session id can appear on more than one row.
-                    ForEach(Array(model.sessions.enumerated()), id: \.offset) { _, session in
+                    ForEach(model.sessions, id: \.key) { session in
                         row(session)
                         Divider()
                     }
@@ -126,7 +125,7 @@ struct ProcessListView: View {
             cell(session.id.text, width: 70).font(.system(.caption, design: .monospaced))
             cell(session.user, width: 90)
             cell(session.database, width: 90)
-            cell(session.rawState, width: 90)
+            cell(model.progress[session.key].map(ProcessListText.label(for:)) ?? session.rawState, width: 90)
             VStack(alignment: .leading, spacing: 1) {
                 if let role = session.ownRole {
                     Text(ProcessListText.label(for: role))
@@ -141,19 +140,18 @@ struct ProcessListView: View {
             .help(ProcessListText.details(of: session).joined(separator: "\n"))
             cell(session.statementAge.map { String($0.components.seconds) } ?? "", width: 44)
                 .font(.system(.caption, design: .monospaced))
-            Button(role: .destructive) {
-                Task { await model.end(session) }
-            } label: {
-                if model.terminating == session.id {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Text(L("Kill"))
+            if model.progress[session.key] == .sending {
+                ProgressView().controlSize(.mini).frame(width: 52)
+            } else {
+                Menu {
+                    SessionActionButtons(model: model, session: session)
+                } label: {
+                    Image(systemName: "ellipsis.circle").accessibilityLabel(L("Actions"))
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 52)
             }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.red)
-            .frame(width: 52)
-            .disabled(!ProcessListText.canEnd(session) || model.terminating != nil || model.state == .loading)
         }
         .font(.callout)
         .padding(.vertical, 3)
@@ -174,15 +172,76 @@ struct ProcessListView: View {
     }
 }
 
+/// Cancel Statement and End Session, and what an administrator can run when
+/// the login may do neither.
+struct SessionActionButtons: View {
+    let model: ProcessListModel
+    let session: SessionSnapshot
+
+    var body: some View {
+        if model.activity?.cancel != nil { button(.cancelStatement) }
+        button(.endSession)
+        if ProcessListText.canAct(on: session), let privilege = session.missingPrivilege {
+            Text(ProcessListText.missing(privilege))
+            if let grant = model.grantStatement(for: privilege) {
+                CopyTextButton(title: L("Copy Statement for the Administrator"), text: grant)
+            }
+        }
+    }
+
+    private func button(_ action: SessionAction) -> some View {
+        Button(ProcessListText.title(of: action), role: action == .endSession ? .destructive : nil) {
+            Task { await model.send(action, to: session) }
+        }
+        .disabled(!model.canSend(action, to: session))
+    }
+}
+
+struct CopyTextButton: View {
+    let title: String
+    let text: String
+
+    var body: some View {
+        Button(title, systemImage: "doc.on.doc") { GridCopy.write(text, formulaProtected: false) }
+            .help(text)
+    }
+}
+
 /// The words the Processes view and the confirmation that ends a session
 /// use for one session.
 enum ProcessListText {
-    /// False for a session a connection of this process holds. A session
-    /// known only by its application name can be ended: the name is sent by
-    /// the client, and it may belong to a copy of the app on another
-    /// machine.
-    static func canEnd(_ session: SessionSnapshot) -> Bool {
-        session.ownRole?.isHeldByThisProcess != true
+    /// False for a process of the server and for a session a connection of
+    /// this process holds. A session known only by its application name can
+    /// be ended: the name is sent by the client, and it may belong to a copy
+    /// of the app on another machine.
+    static func canAct(on session: SessionSnapshot) -> Bool {
+        session.ownRole?.isHeldByThisProcess != true && session.state != .background
+    }
+
+    static func title(of action: SessionAction) -> String {
+        switch action {
+        case .cancelStatement: L("Cancel Statement")
+        case .endSession: L("End Session")
+        }
+    }
+
+    static func missing(_ privilege: String) -> String {
+        L("Your login lacks \(privilege), so it cannot act on this session.")
+    }
+
+    static func label(for progress: SessionActionProgress) -> String {
+        switch progress {
+        case .sending: L("Sending…")
+        case .underWay(.cancelStatement): L("Cancelling")
+        case .underWay(.endSession): L("Ending")
+        case .still(.cancelStatement): L("Still cancelling")
+        case .still(.endSession): L("Still ending")
+        case .undoing(nil): L("Undoing changes")
+        case .undoing(let fraction?): L("Undoing changes, \(fraction.formatted(.percent.precision(.fractionLength(0))))")
+        case .cancelled: L("Cancelled")
+        case .ended: L("Ended")
+        case .unknown: L("Result unknown")
+        }
     }
 
     static func label(for role: OwnSessionRole) -> String {

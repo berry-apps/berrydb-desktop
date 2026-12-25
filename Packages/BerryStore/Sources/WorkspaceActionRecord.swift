@@ -8,7 +8,7 @@ import GRDB
 public struct WorkspaceActionRecord: Identifiable, Codable, Sendable {
     public var id: UUID
     public var profileID: UUID?
-    /// "tab_opened" | "tab_closed" | "pane_split" | "session_terminated" | "csv_import"
+    /// "tab_opened" | "tab_closed" | "pane_split" | "session_terminated" | "statement_cancelled" | "csv_import"
     public var kind: String
     public var description: String
     public var createdAt: Date

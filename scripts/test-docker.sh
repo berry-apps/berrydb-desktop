@@ -103,6 +103,9 @@ Elasticsearch family smoke|ElasticsearchFamilySmokeTests GET /|BERRYDB_TEST_ELAS
 # here, and the run fails until that is done.
 REQUIRED_SUITES="AI explain on MySQL
 AI explain on Postgres
+Activity on MySQL and MariaDB
+Activity on Postgres
+Activity on SQL Server
 Backup from libSQL
 Backup round trip
 Client tools sign in with a password read from a file

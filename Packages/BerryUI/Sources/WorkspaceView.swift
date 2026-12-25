@@ -2743,10 +2743,9 @@ public struct WorkspaceView: View {
             }
         case .processes:
             ProcessListView(
+                activity: viewModel.session?.dialect.activity,
                 load: { try await viewModel.serverActivity() },
-                terminate: { session, listing in
-                    try await viewModel.terminateServerSession(session, listedIn: listing)
-                },
+                send: { try await viewModel.send($0, to: $1, listedIn: $2) },
                 onClose: close
             )
         case .users:

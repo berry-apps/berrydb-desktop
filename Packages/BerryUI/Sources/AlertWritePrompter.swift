@@ -20,11 +20,20 @@ public struct AlertWritePrompter: WritePrompter {
         let message: String
         switch prompt.level {
         case .safe: return .approved(typed: nil)
-        case .confirm(let reason), .typedConfirm(_, let reason): message = Self.message(for: reason)
+        case .confirm(let reason), .typedConfirm(_, let reason):
+            message = prompt.sessionAction == .cancelStatement
+                ? L("This cancels the statement of another database session. The session stays open.")
+                : Self.message(for: reason)
         }
         var lines = [location(of: prompt)]
-        if let session = prompt.session { lines += ProcessListText.details(of: session) }
-        if let summary = effectSummary(prompt.operations) { lines.append(summary) }
+        if let session = prompt.session {
+            lines += ProcessListText.details(of: session)
+            if prompt.sessionAction == .endSession, session.transactionAge != nil {
+                lines.append(L("Its open transaction will be undone. That can take a while, and its locks stay until it is done."))
+            }
+        } else if let summary = effectSummary(prompt.operations) {
+            lines.append(summary)
+        }
         if let name = prompt.scriptName {
             let size = prompt.byteCount.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
             lines.append(size.map { "\(name) (\($0))" } ?? name)
@@ -34,7 +43,7 @@ public struct AlertWritePrompter: WritePrompter {
             message: message,
             details: lines.joined(separator: "\n"),
             statements: prompt.operations.map(\.display),
-            typedName: prompt.expectedTypedName,
+            typedName: prompt.expectedTypedName, action: prompt.sessionAction,
             critical: prompt.expectedTypedName != nil || prompt.isProduction
         ) else { return .declined }
         return .approved(typed: typed)
@@ -45,7 +54,7 @@ public struct AlertWritePrompter: WritePrompter {
     /// a typo does not throw away the whole run.
     @MainActor
     private static func ask(
-        message: String, details: String, statements: [String], typedName: String?, critical: Bool
+        message: String, details: String, statements: [String], typedName: String?, action: SessionAction?, critical: Bool
     ) -> String?? {
         let alert = NSAlert()
         alert.alertStyle = critical ? .critical : .warning
@@ -78,8 +87,10 @@ public struct AlertWritePrompter: WritePrompter {
             stack.frame = NSRect(origin: .zero, size: stack.fittingSize)
             alert.accessoryView = stack
         }
-        alert.addButton(withTitle: String(localized: "Run Statement", bundle: berryModuleBundle))
-        alert.addButton(withTitle: String(localized: "Cancel", bundle: berryModuleBundle))
+        alert.addButton(withTitle: action.map(ProcessListText.title(of:)) ?? L("Run Statement"))
+        // "Cancel" beside "Cancel Statement" would read as the same thing.
+        let decline = alert.addButton(withTitle: action == .cancelStatement ? L("Keep Running") : L("Cancel"))
+        decline.keyEquivalent = "\u{1b}"
         if typedName != nil { alert.window.initialFirstResponder = field }
 
         return withExtendedLifetime(expander) {

@@ -2945,22 +2945,23 @@ public final class WorkspaceViewModel {
         return try await ServerActivityMonitor(connections: monitorConnections).listing(for: session)
     }
 
-    /// Ends `target`, which `listing` showed, after the confirmation
-    /// `presenter` shows. The workspace action log gets the session's id,
-    /// user and database; the statement it ran belongs to another session
-    /// and stays out of the log, which the assistant can read.
-    func terminateServerSession(
-        _ target: SessionSnapshot, listedIn listing: ServerActivityListing,
+    /// Cancels or ends `target`, which `listing` showed, after the
+    /// confirmation `presenter` shows. The workspace action log gets the
+    /// session's id, user and database; the statement it ran belongs to
+    /// another session and stays out of the log, which the assistant can read.
+    func send(
+        _ action: SessionAction, to target: SessionSnapshot, listedIn listing: ServerActivityListing,
         presenter: (any WritePrompter)? = QueryService.writePrompter
-    ) async throws -> SessionTerminationOutcome {
+    ) async throws -> SessionActionOutcome {
         guard let session else { throw DriverError.notConnected }
         let outcome = try await ServerActivityMonitor(connections: monitorConnections)
-            .terminate(target, listedIn: listing, on: session, presenter: presenter)
-        if outcome == .terminated {
-            logWorkspaceAction(
-                "session_terminated",
-                description: "Ended server session \(target.id.text) (user \(target.user), database \(target.database))"
-            )
+            .send(action, to: target, listedIn: listing, on: session, presenter: presenter)
+        if outcome == .sent {
+            let place = "server session \(target.id.text) (user \(target.user), database \(target.database))"
+            switch action {
+            case .cancelStatement: logWorkspaceAction("statement_cancelled", description: "Cancelled the statement of \(place)")
+            case .endSession: logWorkspaceAction("session_terminated", description: "Ended \(place)")
+            }
         }
         return outcome
     }

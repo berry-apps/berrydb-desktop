@@ -1,6 +1,7 @@
 import BerryDriverKit
 import BerryDriverMySQL
 import BerryDriverPostgres
+import BerryDriverSQLServer
 import Foundation
 import Testing
 
@@ -22,10 +23,10 @@ struct ProcessKillTests {
     private static func row(
         pid: Int64 = 4242, user: String = "alice", database: String = "shop",
         query: String = "SELECT pg_sleep(600)", sessionStart: String? = "1766400000.25",
-        statementStart: Double = 1_766_400_100
+        statementStart: Double = 1_766_400_100, state: String = "active"
     ) -> [BerryValue] {
         [
-            .int(pid), .text(user), .text(database), .text("active"), .text(query), .int(30), .text("psql"),
+            .int(pid), .text(user), .text(database), .text(state), .text(query), .int(30), .text("psql"),
             .text("10.0.0.5"), sessionStart.map { .text($0) } ?? .null, .double(statementStart),
         ]
     }
@@ -43,10 +44,13 @@ struct ProcessKillTests {
 
     private static func fixture(
         driver: DriverID = .postgres, production: Bool = false, lists: [[[BerryValue]]],
-        bounds: Bool = false, purpose: SideConnectionPurpose = .monitor
+        bounds: Bool = false, purpose: SideConnectionPurpose = .monitor, login: String = "monitor"
     ) async -> Fixture {
         let dialect: any SQLDialect = driver == .mysql ? MySQLDialect() : PostgresDialect()
-        let script = MonitorScript(listStatement: dialect.processListSQL() ?? "", columns: columns, lists: lists, bounds: bounds)
+        let script = MonitorScript(
+            listStatement: dialect.processListSQL() ?? "", columns: columns, lists: lists, bounds: bounds,
+            accessStatement: dialect.activity?.access, login: login
+        )
         let main = MonitorScript(listStatement: "", columns: [], lists: [], bounds: false)
         let name = UUID().uuidString
         await MonitorScriptRegistry.shared.register(script, for: name)
@@ -66,7 +70,9 @@ struct ProcessKillTests {
     }
 
     private static func kills(_ statements: [String]) -> [String] {
-        statements.filter { $0.contains("pg_terminate_backend") || $0.hasPrefix("KILL") }
+        statements.filter {
+            $0.hasPrefix("SELECT pg_terminate_backend") || $0.hasPrefix("SELECT pg_cancel_backend") || $0.hasPrefix("KILL")
+        }
     }
 
     // MARK: The confirmation
@@ -79,27 +85,25 @@ struct ProcessKillTests {
 
         // A wrong number sends nothing.
         let mistyped = RecordingPrompter(.type("4243"))
-        let refused = try await fixture.monitor.terminate(
-            target, listedIn: listing, on: fixture.session, presenter: mistyped
+        let refused = try await fixture.monitor.send(.endSession, to: target, listedIn: listing, on: fixture.session, presenter: mistyped
         )
         #expect(refused == .declined)
         #expect(Self.kills(await fixture.script.executed).isEmpty)
         #expect(mistyped.prompts.count == 1)
 
         // Neither does a declined dialog, or no dialog at all.
-        let declined = try await fixture.monitor.terminate(
-            target, listedIn: listing, on: fixture.session, presenter: RecordingPrompter(.decline)
+        let declined = try await fixture.monitor.send(.endSession, to: target, listedIn: listing, on: fixture.session, presenter: RecordingPrompter(.decline)
         )
         #expect(declined == .declined)
-        let unasked = try await fixture.monitor.terminate(target, listedIn: listing, on: fixture.session, presenter: nil)
+        let unasked = try await fixture.monitor.send(.endSession, to: target, listedIn: listing, on: fixture.session, presenter: nil)
         #expect(unasked == .declined)
         #expect(Self.kills(await fixture.script.executed).isEmpty)
 
         // The session's own number sends the statement once, after one
         // dialog that names the session and the statement that ends it.
         let typed = RecordingPrompter(.typeExpectedName)
-        let outcome = try await fixture.monitor.terminate(target, listedIn: listing, on: fixture.session, presenter: typed)
-        #expect(outcome == .terminated)
+        let outcome = try await fixture.monitor.send(.endSession, to: target, listedIn: listing, on: fixture.session, presenter: typed)
+        #expect(outcome == .sent)
         #expect(Self.kills(await fixture.script.executed) == ["SELECT pg_terminate_backend(4242)"])
         #expect(typed.prompts.count == 1)
         let prompt = try #require(typed.prompts.first)
@@ -122,9 +126,9 @@ struct ProcessKillTests {
         let target = try #require(listing.sessions.first)
         let prompter = RecordingPrompter(.type(nil))
 
-        let outcome = try await fixture.monitor.terminate(target, listedIn: listing, on: fixture.session, presenter: prompter)
+        let outcome = try await fixture.monitor.send(.endSession, to: target, listedIn: listing, on: fixture.session, presenter: prompter)
 
-        #expect(outcome == .terminated)
+        #expect(outcome == .sent)
         #expect(prompter.prompts.map(\.level) == [.confirm(.terminateSession)])
         #expect(prompter.prompts.first?.session == target)
         #expect(Self.kills(await fixture.script.executed) == ["KILL 7"])
@@ -136,18 +140,18 @@ struct ProcessKillTests {
     /// `first` when it is shown and `second` when it is read again.
     private static func attempt(
         driver: DriverID = .postgres, first: [[BerryValue]], second: [[BerryValue]]
-    ) async throws -> (outcome: Result<SessionTerminationOutcome, SessionTerminationError>, kills: [String], prompts: Int) {
+    ) async throws -> (outcome: Result<SessionActionOutcome, SessionActionError>, kills: [String], prompts: Int) {
         let fixture = await fixture(driver: driver, lists: [first, second])
         defer { Task { await fixture.pool.closeAll() } }
         let listing = try await fixture.monitor.listing(for: fixture.session)
         let target = try #require(listing.sessions.first)
         let prompter = RecordingPrompter(.typeExpectedName)
-        let outcome: Result<SessionTerminationOutcome, SessionTerminationError>
+        let outcome: Result<SessionActionOutcome, SessionActionError>
         do {
             outcome = .success(
-                try await fixture.monitor.terminate(target, listedIn: listing, on: fixture.session, presenter: prompter)
+                try await fixture.monitor.send(.endSession, to: target, listedIn: listing, on: fixture.session, presenter: prompter)
             )
-        } catch let error as SessionTerminationError {
+        } catch let error as SessionActionError {
             outcome = .failure(error)
         }
         return (outcome, kills(await fixture.script.executed), prompter.prompts.count)
@@ -182,7 +186,7 @@ struct ProcessKillTests {
         #expect(gone.kills.isEmpty)
 
         let unchanged = try await Self.attempt(first: [Self.row()], second: [Self.row()])
-        #expect(unchanged.outcome == .success(.terminated))
+        #expect(unchanged.outcome == .success(.sent))
         #expect(unchanged.kills == ["SELECT pg_terminate_backend(4242)"])
     }
 
@@ -196,7 +200,7 @@ struct ProcessKillTests {
         }
 
         let running = try await Self.attempt(driver: .mysql, first: [row(1_766_400_100)], second: [row(1_766_400_101)])
-        #expect(running.outcome == .success(.terminated))
+        #expect(running.outcome == .success(.sent))
         #expect(running.kills == ["KILL 7"])
 
         let reset = try await Self.attempt(driver: .mysql, first: [row(1_766_400_100)], second: [row(1_766_400_130)])
@@ -214,8 +218,8 @@ struct ProcessKillTests {
         await fixture.pool.discard(sessionID: fixture.session.id)
         let prompter = RecordingPrompter(.typeExpectedName)
 
-        await #expect(throws: SessionTerminationError.sessionChanged) {
-            _ = try await fixture.monitor.terminate(target, listedIn: listing, on: fixture.session, presenter: prompter)
+        await #expect(throws: SessionActionError.sessionChanged) {
+            _ = try await fixture.monitor.send(.endSession, to: target, listedIn: listing, on: fixture.session, presenter: prompter)
         }
         #expect(prompter.prompts.isEmpty)
         #expect(Self.kills(await fixture.script.executed).isEmpty)
@@ -232,8 +236,8 @@ struct ProcessKillTests {
         )
         let prompter = RecordingPrompter(.typeExpectedName)
 
-        await #expect(throws: SessionTerminationError.ownSession) {
-            _ = try await fixture.monitor.terminate(own, listedIn: listing, on: fixture.session, presenter: prompter)
+        await #expect(throws: SessionActionError.ownSession) {
+            _ = try await fixture.monitor.send(.endSession, to: own, listedIn: listing, on: fixture.session, presenter: prompter)
         }
         #expect(prompter.prompts.isEmpty)
         #expect(Self.kills(await fixture.script.executed).isEmpty)
@@ -275,8 +279,8 @@ struct ProcessKillTests {
         // Listed before the app held it: the confirmation is shown, and the
         // read after it finds the session to be the app's own.
         let asked = RecordingPrompter(.typeExpectedName)
-        await #expect(throws: SessionTerminationError.ownSession) {
-            _ = try await fixture.monitor.terminate(unmarked, listedIn: before, on: fixture.session, presenter: asked)
+        await #expect(throws: SessionActionError.ownSession) {
+            _ = try await fixture.monitor.send(.endSession, to: unmarked, listedIn: before, on: fixture.session, presenter: asked)
         }
         #expect(asked.prompts.count == 1)
         #expect(Self.kills(await fixture.script.executed).isEmpty)
@@ -285,8 +289,8 @@ struct ProcessKillTests {
         let marked = try #require(after.sessions.first)
         #expect(marked.ownRole == .aiReadOnly)
         let unasked = RecordingPrompter(.typeExpectedName)
-        await #expect(throws: SessionTerminationError.ownSession) {
-            _ = try await fixture.monitor.terminate(marked, listedIn: after, on: fixture.session, presenter: unasked)
+        await #expect(throws: SessionActionError.ownSession) {
+            _ = try await fixture.monitor.send(.endSession, to: marked, listedIn: after, on: fixture.session, presenter: unasked)
         }
         #expect(unasked.prompts.isEmpty)
         #expect(Self.kills(await fixture.script.executed).isEmpty)
@@ -302,10 +306,136 @@ struct ProcessKillTests {
         let listing = try await fixture.monitor.listing(for: fixture.session)
         let target = try #require(listing.sessions.first)
 
-        await #expect(throws: SessionTerminationError.sessionChanged) {
-            _ = try await fixture.monitor.terminate(
-                target, listedIn: listing, on: fixture.session, presenter: RecordingPrompter(.typeExpectedName)
+        await #expect(throws: SessionActionError.sessionChanged) {
+            _ = try await fixture.monitor.send(.endSession, to: target, listedIn: listing, on: fixture.session, presenter: RecordingPrompter(.typeExpectedName)
             )
+        }
+    }
+
+    // MARK: Cancelling a statement
+
+    private static func cancel(
+        _ driver: DriverID = .postgres, production: Bool = false, lists: [[[BerryValue]]], login: String = "monitor",
+        prompter: RecordingPrompter?
+    ) async throws -> (outcome: Result<SessionActionOutcome, SessionActionError>, sent: [String]) {
+        let fixture = await fixture(driver: driver, production: production, lists: lists, login: login)
+        defer { Task { await fixture.pool.closeAll() } }
+        let listing = try await fixture.monitor.listing(for: fixture.session)
+        let target = try #require(listing.sessions.first)
+        let outcome: Result<SessionActionOutcome, SessionActionError>
+        do {
+            outcome = .success(
+                try await fixture.monitor.send(
+                    .cancelStatement, to: target, listedIn: listing, on: fixture.session, presenter: prompter
+                )
+            )
+        } catch let error as SessionActionError {
+            outcome = .failure(error)
+        }
+        return (outcome, kills(await fixture.script.executed))
+    }
+
+    /// The statement of somebody else is asked about, the login's own only
+    /// on production, where the session's number is typed.
+    @Test func cancellingSendsOneStatementAndAsksOnlyWhereItMatters() async throws {
+        let others = RecordingPrompter(.type(nil))
+        let cancelled = try await Self.cancel(lists: [[Self.row()]], prompter: others)
+        #expect(cancelled.outcome == .success(.sent))
+        #expect(cancelled.sent == ["SELECT pg_cancel_backend(4242)"])
+        #expect(others.prompts.map(\.level) == [.confirm(.terminateSession)])
+        #expect(others.prompts.first?.sessionAction == .cancelStatement)
+
+        let own = RecordingPrompter(.decline)
+        let row = Self.row(pid: 7, sessionStart: nil)
+        let unasked = try await Self.cancel(.mysql, lists: [[row]], login: "alice", prompter: own)
+        #expect(unasked.sent == ["KILL QUERY 7"])
+        #expect(own.prompts.isEmpty)
+
+        let mistyped = RecordingPrompter(.type("8"))
+        let refused = try await Self.cancel(.mysql, production: true, lists: [[row]], login: "alice", prompter: mistyped)
+        #expect(refused.outcome == .success(.declined))
+        #expect(refused.sent.isEmpty)
+        #expect(mistyped.prompts.map(\.level) == [.typedConfirm(objectName: "7", reason: .terminateSession)])
+        let typed = try await Self.cancel(
+            .mysql, production: true, lists: [[row]], login: "alice", prompter: RecordingPrompter(.typeExpectedName)
+        )
+        #expect(typed.sent == ["KILL QUERY 7"])
+    }
+
+    /// The session went idle or on to another statement while the
+    /// confirmation was open: a cancel now would hit nothing, or the wrong
+    /// statement.
+    @Test(arguments: [("SELECT pg_sleep(600)", "idle in transaction"), ("UPDATE accounts SET balance = 0", "active")])
+    func cancelRefusedOnceTheStatementIsOver(query: String, state: String) async throws {
+        let result = try await Self.cancel(
+            lists: [[Self.row()], [Self.row(query: query, state: state)]], prompter: RecordingPrompter(.typeExpectedName)
+        )
+        #expect(result.outcome == .failure(.sessionChanged))
+        #expect(result.sent.isEmpty)
+    }
+
+    @Test func anIdleSessionHasNothingToCancel() async throws {
+        let prompter = RecordingPrompter(.typeExpectedName)
+        let result = try await Self.cancel(lists: [[Self.row(state: "idle")]], prompter: prompter)
+        #expect(result.outcome == .failure(.sessionChanged))
+        #expect(result.sent.isEmpty)
+        #expect(prompter.prompts.isEmpty)
+    }
+
+    @Test func sqlServerCanOnlyEndASession() throws {
+        let provider = DialectActivityProvider(dialect: SQLServerDialect())
+        let session = SessionSnapshot(
+            key: ServerSessionKey(id: ServerSessionID(52), start: nil), user: "", database: "", state: .active, rawState: "", query: ""
+        )
+        #expect(provider.statement(for: .cancelStatement, on: session) == nil)
+        #expect(provider.statement(for: .endSession, on: session) == "KILL 52")
+    }
+
+    @Test(arguments: [SessionAction.cancelStatement, .endSession])
+    func aProcessOfTheServerIsLeftAlone(action: SessionAction) async throws {
+        let fixture = await Self.fixture(lists: [[Self.row(state: "background")]])
+        defer { Task { await fixture.pool.closeAll() } }
+        let listing = try await fixture.monitor.listing(for: fixture.session)
+        let prompter = RecordingPrompter(.typeExpectedName)
+        await #expect(throws: SessionActionError.serverProcess) {
+            _ = try await fixture.monitor.send(
+                action, to: #require(listing.sessions.first), listedIn: listing, on: fixture.session, presenter: prompter
+            )
+        }
+        #expect(prompter.prompts.isEmpty)
+        #expect(Self.kills(await fixture.script.executed).isEmpty)
+    }
+
+    /// A connection that drops after the statement was sent leaves open
+    /// whether the server carried it out. An answer of the server does not.
+    @Test func aLostAnswerIsUnknownAndNothingIsSentAgain() async throws {
+        let stopped: DriverError = .queryFailed(message: "timeout", code: nil, fields: {
+            var fields = ServerErrorFields()
+            fields.isStop = true
+            return fields
+        }())
+        let expected: [(DriverError, SessionActionError?)] = [
+            (.connectionLost("reset by peer"), .outcomeUnknown), (.notConnected, .outcomeUnknown), (stopped, .outcomeUnknown),
+            (.queryFailed(message: "Unknown thread id: 4242", code: 1094), .sessionChanged),
+            (.queryFailed(message: "must be a superuser", code: nil), nil),
+        ]
+        for (failure, wanted) in expected {
+            let fixture = await Self.fixture(lists: [[Self.row()]])
+            await fixture.script.failKill(with: failure)
+            let listing = try await fixture.monitor.listing(for: fixture.session)
+            let target = try #require(listing.sessions.first)
+            do {
+                _ = try await fixture.monitor.send(
+                    .endSession, to: target, listedIn: listing, on: fixture.session, presenter: RecordingPrompter(.typeExpectedName)
+                )
+                Issue.record("\(failure) was taken for success")
+            } catch let error as SessionActionError {
+                #expect(error == wanted, "\(failure)")
+            } catch {
+                #expect(wanted == nil && error.localizedDescription.contains("superuser"), "\(failure): \(error)")
+            }
+            #expect(Self.kills(await fixture.script.executed).count == 1)
+            await fixture.pool.closeAll()
         }
     }
 
@@ -345,10 +475,9 @@ struct ProcessKillTests {
             let ended = Self.kills(await fixture.script.executed).count
             let listing = try await fixture.monitor.listing(for: fixture.session)
             let target = try #require(listing.sessions.first)
-            let outcome = try await fixture.monitor.terminate(
-                target, listedIn: listing, on: fixture.session, presenter: RecordingPrompter(.typeExpectedName)
+            let outcome = try await fixture.monitor.send(.endSession, to: target, listedIn: listing, on: fixture.session, presenter: RecordingPrompter(.typeExpectedName)
             )
-            #expect(outcome == .terminated)
+            #expect(outcome == .sent)
             #expect(Self.kills(await fixture.script.executed).count == ended + 1)
         }
 
@@ -367,7 +496,7 @@ struct ProcessKillTests {
         _ = try await postgres.monitor.listing(for: postgres.session)
         let sent = await postgres.script.executed
         #expect(sent.first == "SET statement_timeout = '15000ms'")
-        #expect(sent.count == 2)
+        #expect(sent.count == 3)
         #expect(await postgres.pool.timeoutApplied(sessionID: postgres.session.id))
         #expect(await postgres.script.configs.map(\.applicationName) == ["BerryDB monitor"])
 
@@ -383,7 +512,7 @@ struct ProcessKillTests {
         defer { Task { await mysql.pool.closeAll() } }
         _ = try await mysql.monitor.listing(for: mysql.session)
         #expect(await mysql.script.bounds == [.seconds(15)])
-        #expect(await mysql.script.executed.count == 1)
+        #expect(await mysql.script.executed.count == 2)
 
         // An older MySQL server falls back to the session setting.
         let older = await Self.fixture(driver: .mysql, lists: [[Self.row(pid: 7, sessionStart: nil)]])
@@ -401,12 +530,20 @@ private actor MonitorScript {
     private var lists: [[[BerryValue]]]
     private var listFailure: (any Error)?
     private var killAnswer: BerryValue = .bool(true)
+    private var killFailure: DriverError?
+    private let accessStatement: String?
+    private let login: String
     let boundsAnswer: Bool
     private(set) var executed: [String] = []
     private(set) var bounds: [Duration] = []
     private(set) var configs: [ConnectionConfig] = []
 
-    init(listStatement: String, columns: [String], lists: [[[BerryValue]]], bounds: Bool) {
+    init(
+        listStatement: String, columns: [String], lists: [[[BerryValue]]], bounds: Bool, accessStatement: String? = nil,
+        login: String = ""
+    ) {
+        self.accessStatement = accessStatement
+        self.login = login
         self.listStatement = listStatement
         self.columns = columns
         self.lists = lists
@@ -416,6 +553,8 @@ private actor MonitorScript {
     func failList(with error: any Error) { listFailure = error }
 
     func answerKill(with value: BerryValue) { killAnswer = value }
+
+    func failKill(with error: DriverError) { killFailure = error }
 
     func connected(_ config: ConnectionConfig) { configs.append(config) }
 
@@ -432,7 +571,11 @@ private actor MonitorScript {
             if lists.count > 1 { lists.removeFirst() }
             return (columns, answer)
         }
-        if sql.contains("pg_terminate_backend") { return (["pg_terminate_backend"], [[killAnswer]]) }
+        if sql == accessStatement { return (["login", "user", "view_needs"], [[.text(login), .text(login), .null]]) }
+        if sql.hasPrefix("SELECT pg_") || sql.hasPrefix("KILL") {
+            if let killFailure { throw killFailure }
+            return (["answer"], [[killAnswer]])
+        }
         return nil
     }
 }
