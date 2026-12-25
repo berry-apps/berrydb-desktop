@@ -24,6 +24,29 @@ package enum ReadOnlyMode {
 
     package static func refusal(of sql: String, driver: DriverID?) -> ReadOnlyRefusal? {
         finding(in: sql, driver: driver) ?? refusal(of: DangerGuard.classify(sql, driver: driver))
+            ?? (driver == .mysql && asksForPlanOfWrite(sql) ? .planOfWrite : nil)
+    }
+
+    /// MySQL 8.4.13 and MariaDB 11.8.10 answer it with error 1792 in a
+    /// read-only transaction, which does not say what to do about it.
+    private static func asksForPlanOfWrite(_ sql: String) -> Bool {
+        SQLLexer.lex(sql, driver: .mysql).statements.contains { statement in
+            let tokens = statement.tokens
+            func word(_ index: Int) -> String? {
+                guard tokens.indices.contains(index), tokens[index].kind == .word, tokens[index].depth == 0 else { return nil }
+                return tokens[index].text(in: sql).uppercased()
+            }
+            guard let lead = word(0), ["EXPLAIN", "DESCRIBE", "DESC"].contains(lead) else { return false }
+            return tokens.indices.contains { index in
+                switch word(index) {
+                case "DELETE": true
+                case "UPDATE": word(index - 1) != "FOR"
+                // Both are also functions of a read.
+                case "INSERT", "REPLACE": index + 1 < tokens.count && tokens[index + 1].kind != .punctuation("(")
+                default: false
+                }
+            }
+        }
     }
 
     static func refusal(of request: WriteRequest) -> ReadOnlyRefusal? {

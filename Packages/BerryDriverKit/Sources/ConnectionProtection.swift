@@ -109,6 +109,9 @@ public enum ReadOnlyRefusal: Equatable, Sendable {
     /// A script, a backup or a file of rows, whose statements are not known
     /// before it runs.
     case file
+    /// The plan of a statement that writes, which MySQL and MariaDB do not
+    /// make in a read-only transaction.
+    case planOfWrite
 }
 
 extension DriverID {
