@@ -403,6 +403,8 @@ public final class AISession {
     /// notices and retypes it by hand.
     public private(set) var isWaitingForNetwork = false
     private var pendingNetworkRetryText: String?
+    /// The last answer that arrived whole.
+    private var completedAnswerID: UUID?
     /// Asked when connectivity returns, before the queued retry is sent. The
     /// retry goes to BerryDB's AI service, which may no longer be where this
     /// conversation's prompts go (the on-device model chosen meanwhile, AI
@@ -921,6 +923,51 @@ public final class AISession {
         await run(admitSend(text))
     }
 
+    /// A question that stands alone: the model gets nothing but its text, so
+    /// what the user was shown beforehand is all that is sent. It has no
+    /// tools, no earlier messages, and is not sent again by itself.
+    public struct StandaloneQuestion: Sendable {
+        fileprivate let text: String
+        /// What the conversation keeps, and sends along with later messages.
+        fileprivate let keptAs: String
+        fileprivate let assistantIndex: Int
+        fileprivate let assistantTurnID: UUID
+        /// Nil for BerryDB's AI service.
+        fileprivate let provider: (any LocalCompletionProvider)?
+    }
+
+    /// Nil while another turn runs or waits for an answer: a queued message
+    /// is sent like any other.
+    public func admitAlone(
+        _ text: String, keptAs: String, provider: (any LocalCompletionProvider)? = nil
+    ) -> StandaloneQuestion? {
+        guard activeInteraction == nil, pendingReportDraft == nil, !isTurnInProgress else { return nil }
+        if let provider {
+            dropNetworkRetry()
+            lastLocalProvider = provider
+        }
+        transcript.append(AITurn(role: .user, text: keptAs))
+        let (index, id) = beginTurn(stoppedAs: provider == nil ? .cloud(keptAs) : .onDevice(keptAs))
+        return StandaloneQuestion(text: text, keptAs: keptAs, assistantIndex: index, assistantTurnID: id, provider: provider)
+    }
+
+    /// The answer, and nil when it did not arrive whole.
+    public func run(_ question: StandaloneQuestion) async -> AITurn? {
+        if let provider = question.provider {
+            await runLocalTurn(
+                question.text, provider: provider, assistant: question.assistantIndex,
+                assistantTurnID: question.assistantTurnID, keptAs: question.keptAs
+            )
+        } else {
+            await runTurn(
+                question.text, assistant: question.assistantIndex, assistantTurnID: question.assistantTurnID,
+                keptAs: question.keptAs
+            )
+        }
+        guard lastError == nil, completedAnswerID == question.assistantTurnID else { return nil }
+        return transcript.last { $0.id == question.assistantTurnID && !$0.isStopped }
+    }
+
  /// Sync half of editing an already-sent message — mirrors
     /// `admitSend`'s split and must run on the same MainActor call stack as
     /// the Edit/Send action, for the same reason documented there. Truncates
@@ -1062,19 +1109,25 @@ public final class AISession {
     /// the normal, unsuppressed behavior.
     private func runTurn(
         _ trimmed: String, assistant: Int, assistantTurnID: UUID,
-        persist: Bool = true, contextOverride: AITurnContext? = nil
+        persist: Bool = true, contextOverride: AITurnContext? = nil, keptAs: String? = nil
     ) async {
         // Stopped before its first step.
         guard let turn = runningTurn, turn.assistantTurnID == assistantTurnID else { return await turnSaved() }
         _ = try? await perform(turn) { [self] in
-            await runTurn(turn, text: trimmed, assistant: assistant, persist: persist, contextOverride: contextOverride)
+            await runTurn(
+                turn, text: trimmed, assistant: assistant, persist: persist, contextOverride: contextOverride, keptAs: keptAs
+            )
         }
     }
 
     private func runTurn(
-        _ turn: RunningTurn, text trimmed: String, assistant: Int, persist: Bool, contextOverride: AITurnContext?
+        _ turn: RunningTurn, text trimmed: String, assistant: Int, persist: Bool, contextOverride: AITurnContext?,
+        keptAs: String?
     ) async {
         let assistantTurnID = turn.assistantTurnID
+        // Only a question that stands alone is kept as another text.
+        let isAlone = keptAs != nil
+        let contextOverride = isAlone ? AITurnContext(summary: "", recentMessages: []) : contextOverride
         do {
             // Independent of each other (resolveTools doesn't need the
             // thread, ensureThread doesn't need the tool list) — run them
@@ -1089,7 +1142,7 @@ public final class AISession {
             // callback by 32s) — no behavior change.
             let preStreamStart = Date()
             async let threadTask = ensureThread()
-            async let toolsTask = resolveTools(for: trimmed)
+            async let toolsTask = isAlone ? [] : resolveTools(for: trimmed)
             var thread = try await threadTask
             DiagnosticLog.default.event(
                 "runTurn: ensureThread done", detail: "elapsed=\(Int(-preStreamStart.timeIntervalSinceNow * 1000))ms"
@@ -1135,7 +1188,7 @@ public final class AISession {
                 return
             }
             let finished = finishedTurn(
-                threadID: thread, userText: trimmed, assistant: assistant,
+                threadID: thread, userText: keptAs ?? trimmed, assistant: assistant,
                 assistantMetadata: pendingClarification != nil || pendingReport != nil ? "local:interaction" : nil
             )
             stopStreaming()
@@ -1178,7 +1231,7 @@ public final class AISession {
             } else if case AITransportError.toolResultDeliveryAmbiguous = error {
                 controlDeliveryErrorLocalizationKey =
                     "The result may have been received, so BerryDB stopped safely instead of sending it twice."
-            } else if Self.isConnectivityError(error) {
+            } else if !isAlone, Self.isConnectivityError(error) {
                 // No point surfacing a dead-end error for something that
                 // will very likely resolve itself — queue this exact text
                 // for a silent one-shot retry once the network monitor
@@ -2287,6 +2340,7 @@ public final class AISession {
                 // completion, but it can take long to close the stream, and
                 // a turn that waited for that kept its answer hidden.
                 isAnswerComplete = true
+                completedAnswerID = assistantTurnID
                 sellMicros = price
                 break events
             case let .error(code, message):
@@ -2734,20 +2788,21 @@ public final class AISession {
     /// backend path. Called from `sendLocal` directly for an immediate
     /// send, and from `drainQueuedMessageIfReady` for a queued one.
     private func runLocalTurn(
-        _ trimmed: String, provider: any LocalCompletionProvider, assistant: Int, assistantTurnID: UUID
+        _ trimmed: String, provider: any LocalCompletionProvider, assistant: Int, assistantTurnID: UUID,
+        keptAs: String? = nil
     ) async {
         guard let turn = runningTurn, turn.assistantTurnID == assistantTurnID else { return await turnSaved() }
         _ = try? await perform(turn) { [self] in
-            await runLocalTurn(turn, text: trimmed, provider: provider, assistant: assistant)
+            await runLocalTurn(turn, text: trimmed, provider: provider, assistant: assistant, keptAs: keptAs)
         }
     }
 
     private func runLocalTurn(
-        _ turn: RunningTurn, text trimmed: String, provider: any LocalCompletionProvider, assistant: Int
+        _ turn: RunningTurn, text trimmed: String, provider: any LocalCompletionProvider, assistant: Int, keptAs: String?
     ) async {
-        let priorTranscript = localPromptTranscript()
+        let priorTranscript = keptAs == nil ? localPromptTranscript() : ""
         let transcriptCount = transcript.count - 1
-        let tools = localTurnTools()
+        let tools = keptAs == nil ? localTurnTools() : []
         let capabilityHost = executor as? LocalCapabilityHost
         do {
             let thread = try await ensureThread()
@@ -2773,11 +2828,12 @@ public final class AISession {
                 if answer.isEmpty, transcript[assistant].text.isEmpty {
                     lastError = "The on-device model didn't return an answer."
                 }
+                completedAnswerID = turn.assistantTurnID
                 // Not handed to the embedding indexer: it would send both
                 // messages to BerryDB's AI service. The marker also keeps a
                 // later backfill from embedding them.
                 let finished = finishedTurn(
-                    threadID: thread, userText: trimmed, assistant: assistant,
+                    threadID: thread, userText: keptAs ?? trimmed, assistant: assistant,
                     userMetadata: AIMessageRecord.onDeviceMarker,
                     assistantMetadata: AIMessageRecord.onDeviceMarker
                 )
