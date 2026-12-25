@@ -20,12 +20,33 @@ enum DiagramPrint {
         return operation
     }
 
-    /// Asks for the printer and the paper.
-    static func run(_ operation: NSPrintOperation) {
-        guard let window = NSApp.keyWindow else {
-            operation.run()
-            return
+    /// The window a person works in. Read at the click: while a large diagram
+    /// is made ready, they can go to another window or app.
+    static var window: NSWindow? { NSApp?.keyWindow ?? NSApp?.mainWindow }
+
+    /// Asks for the printer and the paper in a sheet, and returns once it is
+    /// closed and the diagram is printed. Never without a window: the dialog
+    /// would then hold all other work of the app.
+    /// - Returns: false when the window is no longer on the screen.
+    static func run(_ operation: NSPrintOperation, on window: NSWindow?) async -> Bool {
+        guard let window, window.isVisible else { return false }
+        let end = PrintEnd()
+        await withCheckedContinuation { continuation in
+            end.continuation = continuation
+            operation.runModal(
+                for: window, delegate: end, didRun: #selector(PrintEnd.printOperationDidRun(_:success:contextInfo:)), contextInfo: nil
+            )
         }
-        operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+        return true
+    }
+}
+
+@MainActor
+private final class PrintEnd: NSObject {
+    var continuation: CheckedContinuation<Void, Never>?
+
+    @objc func printOperationDidRun(_ operation: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer?) {
+        continuation?.resume()
+        continuation = nil
     }
 }

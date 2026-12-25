@@ -173,26 +173,36 @@ final class DiagramExporter {
     var notice: Notice?
     /// The name of the file that is being made.
     private(set) var file: String?
-    private(set) var isSaving = false
+    /// Whether a diagram is being saved or printed, its dialog included.
+    private(set) var isBusy = false
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let dialog: Dialog
-    @ObservationIgnored private let runPrint: @MainActor (NSPrintOperation) -> Void
+    typealias RunPrint = @MainActor (_ operation: NSPrintOperation, _ window: NSWindow?) async -> Bool
+    @ObservationIgnored private let runPrint: RunPrint
 
     init(
         defaults: UserDefaults = .standard, dialog: @escaping Dialog = DiagramExportPanel.choose,
-        runPrint: @escaping @MainActor (NSPrintOperation) -> Void = DiagramPrint.run
+        runPrint: @escaping RunPrint = DiagramPrint.run
     ) {
         self.defaults = defaults
         self.dialog = dialog
         self.runPrint = runPrint
     }
 
-    func print(_ picture: DiagramPicture, named name: String) async {
-        guard let pdf = await Self.pdf(of: picture), let operation = DiagramPrint.operation(for: pdf, named: name) else {
-            notice = Notice(title: L("“\(name)” was not printed."), detail: DiagramExportError.notDrawn.localizedDescription)
-            return
+    /// - Parameter window: the one of the click, which gets the dialog.
+    func print(_ picture: DiagramPicture, named name: String, on window: NSWindow?) async {
+        guard !isBusy else { return }
+        isBusy = true
+        defer { isBusy = false }
+        var problem: String?
+        if let pdf = await Self.pdf(of: picture), let operation = DiagramPrint.operation(for: pdf, named: name) {
+            guard !Task.isCancelled else { return }
+            if await !runPrint(operation, window) { problem = L("Its window was not on the screen.") }
+        } else {
+            problem = DiagramExportError.notDrawn.localizedDescription
         }
-        runPrint(operation)
+        guard let problem else { return }
+        notice = Notice(title: L("“\(name)” was not printed."), detail: problem)
     }
 
     /// Off the main actor: a large picture takes a while.
@@ -202,8 +212,8 @@ final class DiagramExporter {
     /// - Returns: the name of the file. Nil when none was written, or when
     ///   `notice` says more about it.
     func save(_ contents: [DiagramFileContent], named name: String) async -> String? {
-        isSaving = true
-        defer { isSaving = false }
+        isBusy = true
+        defer { isBusy = false }
         let options = DiagramExportOptions(contents, defaults: defaults)
         guard let url = await dialog(options, name), options.problem == nil else { return nil }
         options.keep()

@@ -272,7 +272,11 @@ struct MermaidViewTests {
 
         try await ViewSnapshot.write("mermaid-tab", size: CGSize(width: 500, height: 300), MermaidTabView(source: source, title: "Diagram"))
         var printed: [NSPrintOperation] = []
-        await DiagramExporter(runPrint: { printed.append($0) }).print(rendering.picture, named: "Diagram 1")
+        let printer = DiagramExporter(runPrint: { operation, _ in
+            printed.append(operation)
+            return true
+        })
+        await printer.print(rendering.picture, named: "Diagram 1", on: nil)
         #expect(printed.map(\.jobTitle) == ["Diagram 1"])
         #expect(printed.first?.printInfo.orientation == .landscape)
 

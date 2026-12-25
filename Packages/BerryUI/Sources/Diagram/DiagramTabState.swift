@@ -367,9 +367,10 @@ public final class DiagramTabState {
     /// Prints all of the diagram.
     func print() {
         guard canExport, let drawing else { return }
+        let window = DiagramPrint.window
         saving = Task {
             defer { saving = nil }
-            await exporter.print(drawing.picture, named: subject.name)
+            await exporter.print(drawing.picture, named: subject.name, on: window)
         }
     }
 

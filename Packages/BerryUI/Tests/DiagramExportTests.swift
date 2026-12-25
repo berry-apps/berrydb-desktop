@@ -308,19 +308,27 @@ struct DiagramExportTests {
     /// What is printed when `picture` is, as a file: no dialog, no printer.
     private func printed(_ picture: DiagramPicture, in place: Place) async throws -> (page: PDFPage, info: NSPrintInfo, title: String?) {
         var asked: [NSPrintOperation] = []
-        let exporter = DiagramExporter(defaults: place.defaults, runPrint: { asked.append($0) })
-        await exporter.print(picture, named: "orders")
+        let exporter = DiagramExporter(defaults: place.defaults, runPrint: { operation, _ in
+            asked.append(operation)
+            return true
+        })
+        await exporter.print(picture, named: "orders", on: nil)
         let operation = try #require(asked.first)
         #expect(asked.count == 1 && exporter.notice == nil)
         let file = place.folder.appendingPathComponent("printed.pdf")
-        operation.printInfo.jobDisposition = .save
-        operation.printInfo.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = file
-        operation.showsPrintPanel = false
-        operation.showsProgressPanel = false
+        Self.save(operation, to: file)
         #expect(operation.run())
         let document = try #require(PDFDocument(url: file))
         #expect(document.pageCount == 1)
         return (try #require(document.page(at: 0)), operation.printInfo, operation.jobTitle)
+    }
+
+    /// Makes the operation write a file and ask nothing.
+    private static func save(_ operation: NSPrintOperation, to file: URL) {
+        operation.printInfo.jobDisposition = .save
+        operation.printInfo.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = file
+        operation.showsPrintPanel = false
+        operation.showsProgressPanel = false
     }
 
     /// The part of a page that is not white, in points from its lower left.
@@ -398,7 +406,10 @@ struct DiagramExportTests {
         let loader = DiagramLoader(
             .table(Server.object("orders")), session: Server.shop().session(), reader: DiagramReader(connections: Server.connections())
         )
-        let exporter = DiagramExporter(defaults: place.defaults, runPrint: { titles.append($0.jobTitle) })
+        let exporter = DiagramExporter(defaults: place.defaults, runPrint: { operation, _ in
+            titles.append(operation.jobTitle)
+            return true
+        })
         let state = DiagramTabState(loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName(), exporter: exporter)
         state.print()
         state.load()
@@ -413,10 +424,67 @@ struct DiagramExportTests {
 
     @Test func aDiagramThatCannotBeDrawnIsNotPrinted() async throws {
         var count = 0
-        let exporter = DiagramExporter(defaults: try Place().defaults, runPrint: { _ in count += 1 })
-        await exporter.print(DiagramPicture(size: .zero) { _, _ in }, named: "orders")
+        let exporter = DiagramExporter(defaults: try Place().defaults, runPrint: { _, _ in
+            count += 1
+            return true
+        })
+        await exporter.print(DiagramPicture(size: .zero) { _, _ in }, named: "orders", on: nil)
         #expect(count == 0)
         #expect(exporter.notice?.title == "“orders” was not printed.")
+    }
+
+    private static let square = DiagramPicture(size: CGSize(width: 200, height: 200)) { context, _ in
+        context.fill(CGRect(x: 0, y: 0, width: 100, height: 100))
+    }
+
+    /// The dialog belongs to the window of the click, and a second click asks
+    /// for no second one.
+    @Test(.timeLimit(.minutes(1))) func onePrintAtATimeInTheWindowOfTheClick() async throws {
+        let (dialogs, dialog) = AsyncStream.makeStream(of: Void.self)
+        let (answers, answer) = AsyncStream.makeStream(of: Void.self)
+        var windows: [NSWindow?] = []
+        let exporter = DiagramExporter(defaults: try Place().defaults, runPrint: { _, window in
+            windows.append(window)
+            dialog.yield()
+            for await _ in answers { break }
+            return true
+        })
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 100, height: 40), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let first = Task { await exporter.print(Self.square, named: "orders", on: window) }
+        for await _ in dialogs { break }
+        #expect(exporter.isBusy)
+        await exporter.print(Self.square, named: "orders", on: nil)
+        answer.yield()
+        await first.value
+        #expect(windows.count == 1 && windows.first == window)
+        #expect(!exporter.isBusy && exporter.notice == nil)
+    }
+
+    /// Without the window of the click nothing is printed, and the tab says
+    /// so. The operation asks nothing here: it writes a file.
+    @Test(.timeLimit(.minutes(1))) func printingNeedsItsWindowAndEndsWithTheSheet() async throws {
+        _ = NSApplication.shared
+        let place = try Place()
+        let file = place.folder.appendingPathComponent("sheet.pdf")
+        let window = NSWindow(contentRect: CGRect(x: -9_000, y: -9_000, width: 200, height: 100), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let exporter = DiagramExporter(defaults: place.defaults, runPrint: { operation, window in
+            Self.save(operation, to: file)
+            return await DiagramPrint.run(operation, on: window)
+        })
+        for missing in [nil, window] {
+            await exporter.print(Self.square, named: "orders", on: missing)
+            #expect(exporter.notice?.title == "“orders” was not printed.")
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+            exporter.notice = nil
+        }
+
+        window.orderFrontRegardless()
+        defer { window.close() }
+        await exporter.print(Self.square, named: "orders", on: window)
+        #expect(exporter.notice == nil && !exporter.isBusy)
+        #expect(PDFDocument(url: file)?.pageCount == 1)
     }
 
     // MARK: Dragging
