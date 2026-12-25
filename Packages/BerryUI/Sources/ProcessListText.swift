@@ -4,21 +4,39 @@ import BerryDriverKit
 import Foundation
 
 /// The words the Processes view and the confirmation that ends a session
-/// use for one session.
+/// use for one session, or for an operation on a server that lists those.
 enum ProcessListText {
-    /// False for a process of the server and for a session a connection of
-    /// this process holds. A session known only by its application name can
-    /// be ended: the name is sent by the client, and it may belong to a copy
-    /// of the app on another machine.
+    /// False for a process of the server, for an index build and for a
+    /// session a connection of this process holds. A session known only by
+    /// its application name can be ended: the name is sent by the client, and
+    /// it may belong to a copy of the app on another machine.
     static func canAct(on session: SessionSnapshot) -> Bool {
-        session.ownRole?.isHeldByThisProcess != true && session.state != .background
+        session.ownRole?.isHeldByThisProcess != true && session.state != .background && session.operation?.isIndexBuild != true
     }
 
-    static func title(of action: SessionAction) -> String {
+    static func title(of action: SessionAction, on session: SessionSnapshot?) -> String {
         switch action {
-        case .cancelStatement: L("Cancel Statement")
+        case .cancelStatement: session?.operation == nil ? L("Cancel Statement") : L("Stop Operation")
         case .endSession: L("End Session")
         }
+    }
+
+    /// "Session 4242" or "Operation 4242".
+    static func name(of session: SessionSnapshot) -> String {
+        session.operation == nil ? L("Session \(session.id.text)") : L("Operation \(session.id.text)")
+    }
+
+    /// The collection with its database, or the database when the operation
+    /// is on none.
+    static func collection(of session: SessionSnapshot) -> String {
+        [session.database, session.operation?.collection ?? ""].filter { !$0.isEmpty }.joined(separator: ".")
+    }
+
+    /// What is known of an action on `session`, which the server may list no
+    /// more. An operation that is gone after it was told to stop was stopped.
+    static func status(of session: SessionSnapshot, isEnded: Bool, _ progress: SessionActionProgress?) -> SessionActionProgress? {
+        guard isEnded else { return progress }
+        return progress == .cancelled && session.operation != nil ? .cancelled : .ended
     }
 
     static func name(of state: SessionActivityState) -> String {
@@ -76,26 +94,29 @@ enum ProcessListText {
     }
 
     /// What a moment of the chart shows, for VoiceOver.
-    static func spoken(_ moment: SessionHistory.Moment) -> String {
+    static func spoken(_ moment: SessionHistory.Moment, ofOperations: Bool = false) -> String {
         let counts = moment.counts
+        if ofOperations { return L("\(time(moment.readAt)): \(counts.active) running, \(counts.waiting) waiting") }
         return L("\(time(moment.readAt)): \(counts.active) running, \(counts.waiting) waiting, \(counts.idleInTransaction) idle in transaction")
     }
 
-    static func count(_ sessions: Int) -> String {
-        sessions == 1 ? L("1 session") : L("\(sessions) sessions")
+    static func count(_ sessions: Int, ofOperations: Bool = false) -> String {
+        if ofOperations { return sessions == 1 ? L("1 operation") : L("\(sessions) operations") }
+        return sessions == 1 ? L("1 session") : L("\(sessions) sessions")
     }
 
     /// How many sessions are shown, and what became of the others.
-    static func summary(of arrangement: SessionArrangement) -> String {
+    static func summary(of arrangement: SessionArrangement, ofOperations: Bool = false) -> String {
         let hidden = arrangement.hidden
-        guard hidden.count > 0 else { return count(arrangement.total) }
+        let total = count(arrangement.total, ofOperations: ofOperations)
+        guard hidden.count > 0 else { return total }
         var parts: [String] = []
         if hidden.idle > 0 { parts.append(L("\(hidden.idle) idle")) }
         if hidden.serverProcesses > 0 { parts.append(L("\(hidden.serverProcesses) of the server's own")) }
         if hidden.own > 0 { parts.append(L("\(hidden.own) of BerryDB")) }
         if hidden.concealed > 0 { parts.append(L("\(hidden.concealed) without your privileges")) }
         if hidden.unmatched > 0 { parts.append(L("\(hidden.unmatched) not found by the search")) }
-        return L("\(arrangement.shownCount) of \(count(arrangement.total)) shown. Hidden: \(parts.joined(separator: ", "))")
+        return L("\(arrangement.shownCount) of \(total) shown. Hidden: \(parts.joined(separator: ", "))")
     }
 
     // MARK: Nothing to show
@@ -132,6 +153,15 @@ enum ProcessListText {
         let description = cleared.map { L("The last ones were free again when the list was read at \(time($0)).") }
             ?? L("Sessions that wait for a lock appear here, below the one they wait for.")
         return Note(title: L("No session is blocked"), symbol: "checkmark.circle", description: description)
+    }
+
+    /// `isLimited` when the server lists the operations of one's own login
+    /// only.
+    static func noOperation(isLimited: Bool) -> Note {
+        Note(
+            title: L("No operation is running"), symbol: isLimited ? "eye.slash" : "checkmark.circle",
+            description: isLimited ? cutShort : L("Queries and writes of the clients of this server appear here while they run.")
+        )
     }
 
     static func noOtherSessions(access: ActivityAccess) -> Note {
@@ -261,8 +291,10 @@ enum ProcessListText {
     /// The row as one sentence for VoiceOver.
     static func spoken(_ entry: SessionEntry, progress: SessionActionProgress?) -> String {
         let session = entry.session
-        var parts = [progress.map(label(for:)) ?? SessionColumn.state.text(of: entry), L("Session \(session.id.text)"), session.user]
+        var parts = [progress.map { label(for: $0, of: session) } ?? SessionColumn.state.text(of: entry), name(of: session), session.user]
         parts.append(SessionColumn.application.text(of: entry))
+        if session.operation != nil { parts.append(collection(of: session)) }
+        if session.operation?.readsWholeCollection == true { parts.append(L("Reads the whole collection")) }
         if session.waitsForLock { parts.append(L("Waits for a lock")) }
         if let age = entry.runningFor { parts.append(L("running for \(Self.age(age))")) }
         if let age = session.transactionAge { parts.append(L("transaction open for \(Self.age(age))")) }
@@ -276,7 +308,8 @@ enum ProcessListText {
         let facts: [(String, String?)] = [
             (L("User"), session.user),
             (L("Application"), SessionColumn.application.text(of: entry)),
-            (L("Database"), session.database),
+            session.operation == nil ? (L("Database"), session.database) : (L("Collection"), collection(of: session)),
+            (L("Reads"), SessionColumn.reads.text(of: entry)),
             (L("Client"), session.clientAddress),
             (L("Running"), entry.runningFor.map(age)),
             (L("Transaction open for"), session.transactionAge.map(age)),
@@ -291,6 +324,16 @@ enum ProcessListText {
 
     static func missing(_ privilege: String) -> String {
         L("Your login lacks \(privilege), so it cannot act on this session.")
+    }
+
+    static func label(for progress: SessionActionProgress, of session: SessionSnapshot) -> String {
+        guard session.operation != nil else { return label(for: progress) }
+        return switch progress {
+        case .underWay: L("Stopping")
+        case .still: L("Still stopping")
+        case .cancelled: L("Stopped")
+        default: label(for: progress)
+        }
     }
 
     static func label(for progress: SessionActionProgress) -> String {
@@ -325,12 +368,17 @@ enum ProcessListText {
     /// One line per fact the server reported about `session`: who it is,
     /// where it connects from, and what it runs or ran last.
     static func details(of session: SessionSnapshot) -> [String] {
-        var lines = [L("Session \(session.id.text): user “\(session.user)”, database “\(session.database)”")]
+        let place = session.operation == nil ? session.database : collection(of: session)
+        let who: String = session.operation == nil
+            ? L("Session \(session.id.text): user “\(session.user)”, database “\(place)”")
+            : L("Operation \(session.id.text): user “\(session.user)”, collection “\(place)”")
+        var lines = [who]
         if let role = session.ownRole { lines.append(label(for: role)) }
         if let client = session.clientAddress, !client.isEmpty { lines.append(L("Client: \(client)")) }
         if let application = session.application, !application.isEmpty {
             lines.append(L("Application: \(application)"))
         }
+        if session.operation?.readsWholeCollection == true { lines.append(L("Reads the whole collection")) }
         if let age = session.transactionAge {
             lines.append(L("Transaction open for \(Int(age.components.seconds)) s"))
         }

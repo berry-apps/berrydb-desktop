@@ -668,6 +668,7 @@ public final class WorkspaceViewModel {
         let coordinator = harvestCoordinator
         let connections = metadataConnections
         let monitor = monitorConnections
+        let operations = closeOperationMonitor()
         let diagrams = closeDiagramsOfWindow()
         let readOnly = readOnlyConnections
         let plans = planRouter
@@ -677,6 +678,7 @@ public final class WorkspaceViewModel {
             await hold?()
             await connections.closeAll()
             await monitor.closeAll()
+            await operations?.value
             await diagrams?.closeAll()
             await readOnly.closeAll()
             await plans.closeAll()
@@ -802,6 +804,7 @@ public final class WorkspaceViewModel {
             await workspace.harvestCoordinator?.cancelAll()
             await workspace.metadataConnections.closeAll()
             await workspace.monitorConnections.closeAll()
+            await workspace.closeOperationMonitor()?.value
             await workspace.diagramConnections.closeAll()
         }
     }
@@ -3212,7 +3215,50 @@ public final class WorkspaceViewModel {
     /// tabs.
     var processes: ProcessListModel?
 
+    /// Reads and stops the operations of a server without sessions, while
+    /// the Processes tab is open.
+    private var operationMonitor: ServerOperationMonitor?
+
+    private func makeOperationList(of session: DataSourceSession, openAnother: @escaping DataSourceSession.OpenAnother) -> ProcessListModel {
+        let monitor = ServerOperationMonitor(sessionID: session.id, profileID: session.profileID) {
+            let connection = try await openAnother()
+            if let monitoring = connection as? any OperationMonitoring { return monitoring }
+            await connection.close()
+            throw DriverError.unsupported("operations")
+        }
+        operationMonitor = monitor
+        return ProcessListModel(
+            activity: nil, listsOperations: true, interval: .saved, load: { try await monitor.listing(following: $0) },
+            send: { [weak self] _, target, listing in
+                guard let self else { throw DriverError.notConnected }
+                return try await self.stopOperation(target, listedIn: listing)
+            },
+            onIntervalChange: { RefreshInterval.saved = $0 }
+        )
+    }
+
+    /// Stops the operation `target`, which `listing` showed. What it does
+    /// stays out of the log, see `send`.
+    func stopOperation(
+        _ target: SessionSnapshot, listedIn listing: ServerActivityListing,
+        presenter: (any WritePrompter)? = QueryService.writePrompter
+    ) async throws -> SessionActionOutcome {
+        guard let dataSourceSession, let operationMonitor else { throw DriverError.notConnected }
+        let outcome = try await operationMonitor.stop(
+            target, listedIn: listing, at: DataSourceWriteGate.target(for: dataSourceSession),
+            policy: { DataSourceWriteGate.policy(for: dataSourceSession) }, presenter: presenter
+        )
+        if outcome == .sent {
+            let place = "user \(target.user), \(ProcessListText.collection(of: target))"
+            logWorkspaceAction("operation_stopped", description: "Stopped the operation \(target.id.text) (\(place))")
+        }
+        return outcome
+    }
+
     private func makeProcessList() -> ProcessListModel {
+        if let dataSourceSession, let openAnother = dataSourceSession.openAnother {
+            return makeOperationList(of: dataSourceSession, openAnother: openAnother)
+        }
         var openPlan: ProcessListModel.OpenPlan?
         if let session {
             openPlan = { [weak self] target, listing in self?.plan(of: target, listedIn: listing, on: session) }
@@ -3251,9 +3297,20 @@ public final class WorkspaceViewModel {
         processes?.closePlan()
         processes?.close()
         processes = nil
+        closeOperationMonitor()
+    }
+
+    @discardableResult
+    private func closeOperationMonitor() -> Task<Void, Never>? {
+        guard let monitor = operationMonitor else { return nil }
+        operationMonitor = nil
+        return Task { await monitor.close() }
     }
 
     public var processListSupported: Bool {
+        if let dataSourceSession {
+            return dataSourceSession.openAnother != nil && dataSourceSession.connection is any OperationMonitoring
+        }
         guard let session else { return false }
         return session.capabilities.processList && session.dialect.processListSQL() != nil
     }
@@ -4756,7 +4813,7 @@ public final class WorkspaceViewModel {
             let (effectiveConfig, tunnel) = try await prepareDataSourceEndpoint(config)
             do {
                 let connection = try await driverType.init().connect(effectiveConfig)
-                dataSourceSession = DataSourceSession(
+                let newSession = DataSourceSession(
                     profileID: profile.id,
                     isProduction: profile.envColor == "production",
                     connection: connection,
@@ -4764,8 +4821,15 @@ public final class WorkspaceViewModel {
                     capabilities: driverType.capabilities,
                     driverDisplayName: driverType.displayName,
                     displayName: profile.name,
-                    tunnel: tunnel
+                    tunnel: tunnel,
+                    openAnother: { try await driverType.init().connect(effectiveConfig) }
                 )
+                if let identifying = connection as? any ServerSessionIdentifying {
+                    await OwnServerSessions.shared.register(
+                        identifying, role: .main, sessionID: newSession.id, profileID: profile.id
+                    )
+                }
+                dataSourceSession = newSession
                 watchTunnel(tunnel, profileID: profile.id)
                 activeProfileID = profile.id
                 selectedCollectionID = nil

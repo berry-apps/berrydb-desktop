@@ -151,6 +151,7 @@ MCP privilege check on MySQL and MariaDB
 MCP privilege check on PostgreSQL
 Mongo driver conformance
 Mongo family smoke
+Mongo operations on servers
 Mongo replica-set conformance (v1)
 Mongo sign-in mechanisms
 MongoDB value types on servers

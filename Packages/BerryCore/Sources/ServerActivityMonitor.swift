@@ -49,6 +49,9 @@ public enum SessionActionError: Error, Equatable, Sendable {
     case ownSession
     /// The session is a process of the server's own.
     case serverProcess
+    /// An index build, which is ended by dropping the index
+    /// (https://www.mongodb.com/docs/manual/core/index-creation/).
+    case indexBuild
     /// The engine has no statement for the action.
     case unsupported
     /// The session ended, runs another statement, or was listed through a
@@ -151,22 +154,16 @@ public struct ServerActivityMonitor: Sendable {
         guard let sql = DialectActivityProvider(dialect: session.dialect).statement(for: action, on: target) else {
             throw SessionActionError.unsupported
         }
-        guard try await connections.connection(for: session).id == listing.connectionID,
-              action == .endSession || target.runsStatement else { throw SessionActionError.sessionChanged }
-        guard let authorization = await ProtectionGate.authorize(
-            action, on: target, sql: sql, policy: QueryService.policy(for: session),
-            target: WriteTarget(session: session), presenter: presenter
+        guard let authorization = try await Self.approval(
+            for: action, on: target, by: sql, listedIn: listing, policy: QueryService.policy(for: session),
+            at: WriteTarget(session: session), presenter: presenter,
+            connectionID: { try await connections.connection(for: session).id },
+            relist: { try await self.listing(for: session, withLockWaits: false) }
         ) else { return .declined }
         defer { authorization.finish() }
 
-        let current = try await self.listing(for: session, withLockWaits: false)
-        guard current.connectionID == listing.connectionID,
-              let now = current.sessions.first(where: { $0.key.id == target.key.id }),
-              target.describesSameActivity(as: now), action == .endSession || now.runsStatement
-        else { throw SessionActionError.sessionChanged }
-        try Self.check(now)
         let connection = try await connections.connection(for: session)
-        guard connection.id == current.connectionID else { throw SessionActionError.sessionChanged }
+        guard connection.id == listing.connectionID else { throw SessionActionError.sessionChanged }
         var answer: BerryValue?
         do {
             let statements = QueryService.execute(
@@ -193,14 +190,43 @@ public struct ServerActivityMonitor: Sendable {
         return .sent
     }
 
+    /// Asks for approval to carry out `action` on `target` with `statement`,
+    /// then reads the list again and makes sure that the server still shows
+    /// what was asked about, through the same connection. Nil when declined.
+    static func approval(
+        for action: SessionAction, on target: SessionSnapshot, by statement: String, listedIn listing: ServerActivityListing,
+        policy: ProtectionPolicy, at place: WriteTarget, presenter: (any WritePrompter)?,
+        connectionID: @Sendable () async throws -> UUID, relist: @Sendable () async throws -> ServerActivityListing
+    ) async throws -> WriteAuthorization? {
+        guard try await connectionID() == listing.connectionID, action == .endSession || target.runsStatement else {
+            throw SessionActionError.sessionChanged
+        }
+        guard let authorization = await ProtectionGate.authorize(
+            action, on: target, sql: statement, policy: policy, target: place, presenter: presenter
+        ) else { return nil }
+        do {
+            let current = try await relist()
+            guard current.connectionID == listing.connectionID,
+                  let now = current.sessions.first(where: { $0.key.id == target.key.id }),
+                  target.describesSameActivity(as: now), action == .endSession || now.runsStatement
+            else { throw SessionActionError.sessionChanged }
+            try check(now)
+            return authorization
+        } catch {
+            authorization.finish()
+            throw error
+        }
+    }
+
     /// MySQL's "Unknown thread id"
     /// (https://dev.mysql.com/doc/mysql-errors/8.4/en/server-error-reference.html#error_er_no_such_thread)
     /// and SQL Server's "not an active process ID".
     private static let noSuchSession: Set<Int32> = [1094, 6106]
 
-    private static func check(_ session: SessionSnapshot) throws {
+    static func check(_ session: SessionSnapshot) throws {
         if session.ownRole?.isHeldByThisProcess == true { throw SessionActionError.ownSession }
         if session.state == .background { throw SessionActionError.serverProcess }
+        if session.operation?.isIndexBuild == true { throw SessionActionError.indexBuild }
     }
 }
 

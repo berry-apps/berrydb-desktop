@@ -14,7 +14,7 @@ struct SessionDetailView: View {
     private var isEnded: Bool { model.ended != nil }
     private var status: SessionActionProgress? {
         if model.past != nil { return nil }
-        return isEnded ? .ended : model.progress[session.key]
+        return ProcessListText.status(of: session, isEnded: isEnded, model.progress[session.key])
     }
 
     var body: some View {
@@ -42,7 +42,7 @@ struct SessionDetailView: View {
         .background(BerryTheme.panel)
         .onGeometryChange(for: Bool.self) { $0.size.height < 205 } action: { isLow = $0 }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(L("Details of session \(session.id.text)"))
+        .accessibilityLabel(session.operation == nil ? L("Details of session \(session.id.text)") : L("Details of operation \(session.id.text)"))
     }
 
     private var header: some View {
@@ -63,8 +63,10 @@ struct SessionDetailView: View {
                     CopyTextButton(title: L("Copy Statement for the Administrator"), text: grant)
                 }
             } else if !isEnded, ProcessListText.canAct(on: session) {
-                if model.activity?.cancel != nil { button(.cancelStatement) }
-                button(.endSession)
+                ForEach(model.actions, id: \.self) { button($0) }
+            } else if !isEnded, session.operation?.isIndexBuild == true {
+                Text(ProcessListModel.message(for: .indexBuild)).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -73,18 +75,18 @@ struct SessionDetailView: View {
         HStack(spacing: BerryTheme.Space.sm) {
             let look = ProcessListText.look(of: session.state)
             Label {
-                Text(status.map(ProcessListText.label(for:)) ?? SessionColumn.state.text(of: entry)).font(.headline)
+                Text(status.map { ProcessListText.label(for: $0, of: session) } ?? SessionColumn.state.text(of: entry)).font(.headline)
             } icon: {
                 Image(systemName: status.map(ProcessListText.symbol(of:)) ?? look.symbol)
                     .foregroundStyle(status == nil ? Color(nsColor: look.color) : .secondary)
             }
-            Text(L("Session \(session.id.text)")).foregroundStyle(.secondary)
+            Text(ProcessListText.name(of: session)).foregroundStyle(.secondary)
             if status == .sending { ProgressView().controlSize(.small) }
         }
     }
 
     private func button(_ action: SessionAction) -> some View {
-        Button(ProcessListText.title(of: action), role: action == .endSession ? .destructive : nil) {
+        Button(ProcessListText.title(of: action, on: session), role: action == .endSession ? .destructive : nil) {
             Task { await model.send(action, to: session) }
         }
         .disabled(!model.canSend(action, to: session))

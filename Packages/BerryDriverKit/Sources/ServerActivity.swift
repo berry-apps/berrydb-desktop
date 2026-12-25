@@ -168,13 +168,15 @@ public struct SessionSnapshot: Sendable, Equatable, Identifiable {
     public let missingPrivilege: String?
     /// Set when the app itself opened the session.
     public let ownRole: OwnSessionRole?
+    /// Set on a server that lists operations in place of sessions.
+    public let operation: OperationDetail?
 
     public init(
         key: ServerSessionKey, user: String, database: String, clientAddress: String? = nil,
         application: String? = nil, state: SessionActivityState, rawState: String, query: String,
         statementAge: Duration? = nil, transactionAge: Duration? = nil, statementStartedAt: Date? = nil,
         wait: String? = nil, waitsForLock: Bool = false, progress: ActivityProgress? = nil,
-        missingPrivilege: String? = nil, ownRole: OwnSessionRole? = nil
+        missingPrivilege: String? = nil, ownRole: OwnSessionRole? = nil, operation: OperationDetail? = nil
     ) {
         self.key = key
         self.user = user
@@ -192,6 +194,7 @@ public struct SessionSnapshot: Sendable, Equatable, Identifiable {
         self.progress = progress
         self.missingPrivilege = missingPrivilege
         self.ownRole = ownRole
+        self.operation = operation
     }
 
     public var id: ServerSessionID { key.id }
@@ -320,6 +323,46 @@ public struct ActivityRows: Sendable, Equatable {
         self.columns = columns
         self.rows = rows
     }
+}
+
+/// What a document database tells about an operation, for which
+/// `SessionSnapshot` has no place.
+public struct OperationDetail: Sendable, Equatable {
+    /// Empty for an operation on no collection.
+    public let collection: String
+    /// Whether every document of the collection is read. Nil when the
+    /// server does not say.
+    public let readsWholeCollection: Bool?
+    public let isIndexBuild: Bool
+    /// True for a write sent through the router of a sharded cluster, whose
+    /// shards may go on with their part when the router's is stopped.
+    public let mayGoOnOnShards: Bool
+
+    public init(collection: String, readsWholeCollection: Bool? = nil, isIndexBuild: Bool = false, mayGoOnOnShards: Bool = false) {
+        self.collection = collection
+        self.readsWholeCollection = readsWholeCollection
+        self.isIndexBuild = isIndexBuild
+        self.mayGoOnOnShards = mayGoOnOnShards
+    }
+}
+
+/// A connection to a server that lists the operations it runs, each under an
+/// identifier of its own, and can stop one. Found with
+/// `as? any OperationMonitoring`. Errors are those of `DriverError`, with
+/// `queryFailed` for a command the server refused, which its message names.
+public protocol OperationMonitoring: ServerSessionIdentifying {
+    nonisolated var id: UUID { get }
+    /// `ownConnections` are those of the app, by the identifier the server
+    /// gave them (`serverSessionID`). `knownAccess` is what an earlier list
+    /// on this connection found out about the login.
+    func operations(ownConnections: [ServerSessionID: OwnSessionRole], knownAccess: ActivityAccess?) async throws -> ActivitySnapshot
+    /// Returns once the server took the request, which says nothing about
+    /// when the operation ends.
+    func stopOperation(_ id: ServerSessionID) async throws
+    /// The command `stopOperation` sends, for the confirmation.
+    nonisolated func stopCommand(for id: ServerSessionID) -> String
+    func ping() async -> Bool
+    func close() async
 }
 
 /// Runs an activity statement. Not tied to a connection type, so a provider

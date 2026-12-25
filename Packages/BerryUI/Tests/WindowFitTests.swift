@@ -371,6 +371,13 @@ struct WindowFitTests {
         vm.openTool(.users)
         vm.openTool(.backup)
         vm.openTool(.history)
+        if kind == .document {
+            vm.openTool(.processes)
+            let model = try #require(vm.processes)
+            model.appear()
+            await model.waitForLoad()
+            model.selection = try #require(model.sessions.first).key
+        }
         vm.tunnelEnd = .init(profileID: UUID(), message: Self.long)
         var names: [String: String] = [:]
         for (index, tab) in vm.tabs.enumerated() { names[tab.id] = "\(kind)-\(index)-\(tab.systemImage)" }
@@ -438,6 +445,15 @@ private actor StubConnection: DataSourceConnection {
     nonisolated var introspector: any DataSourceIntrospector { Introspector() }
     func ping() async -> Bool { true }
     func close() async {}
+}
+
+extension StubConnection: OperationMonitoring {
+    nonisolated var serverSessionID: ServerSessionID? { ServerSessionID(1) }
+    nonisolated func stopCommand(for id: ServerSessionID) -> String { "stop \(id.text)" }
+    func stopOperation(_ id: ServerSessionID) async throws {}
+    func operations(ownConnections: [ServerSessionID: OwnSessionRole], knownAccess: ActivityAccess?) async throws -> ActivitySnapshot {
+        ActivitySnapshot(sessions: [OperationListTests.operation(4242)], access: ActivityAccess(missingViewPrivilege: "inprog"))
+    }
 }
 
 private struct StubDocuments: DataSourceDriver {

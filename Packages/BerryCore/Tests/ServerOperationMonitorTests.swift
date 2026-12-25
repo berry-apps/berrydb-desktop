@@ -1,0 +1,205 @@
+import BerryDriverKit
+import Foundation
+import Testing
+
+@testable import BerryCore
+
+@Suite("ServerOperationMonitor")
+struct ServerOperationMonitorTests {
+    /// A server that runs one operation, and says what it was asked.
+    private actor Server: OperationMonitoring {
+        nonisolated let id = UUID()
+        nonisolated let serverSessionID: ServerSessionID? = ServerSessionID(9)
+        var running: [SessionSnapshot]
+        var stopped: [ServerSessionID] = []
+        var reads = 0
+        var isClosed = false
+        var isAlive = true
+        var failure: DriverError?
+        var stopFailure: DriverError?
+
+        init(_ running: [SessionSnapshot]) { self.running = running }
+
+        nonisolated func stopCommand(for id: ServerSessionID) -> String { "stop \(id.text)" }
+        func operations(ownConnections: [ServerSessionID: OwnSessionRole], knownAccess: ActivityAccess?) async throws -> ActivitySnapshot {
+            reads += 1
+            if let failure { throw failure }
+            return ActivitySnapshot(sessions: running)
+        }
+        func stopOperation(_ id: ServerSessionID) async throws {
+            if let stopFailure { throw stopFailure }
+            stopped.append(id)
+        }
+        func ping() async -> Bool { isAlive }
+        func close() async { isClosed = true }
+
+        func now(_ running: [SessionSnapshot]) { self.running = running }
+        func failStops(with failure: DriverError) { stopFailure = failure }
+        func die() {
+            failure = .connectionLost("gone")
+            isAlive = false
+        }
+    }
+
+    private actor Openings {
+        var servers: [Server]
+        var count = 0
+
+        init(_ servers: [Server]) { self.servers = servers }
+
+        func next() throws -> Server {
+            count += 1
+            guard !servers.isEmpty else { throw DriverError.notConnected }
+            return servers.removeFirst()
+        }
+    }
+
+    /// Answers after `before` changed something, as time passes while a
+    /// confirmation is open.
+    private struct Prompter: WritePrompter {
+        var answer = WritePromptAnswer.approved(typed: nil)
+        var before: @Sendable () async -> Void = {}
+
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+            await before()
+            #expect(prompt.sessionAction == .cancelStatement)
+            #expect(prompt.operations.map(\.display) == ["stop 4242"])
+            return answer
+        }
+    }
+
+    private static func operation(
+        _ id: Int64 = 4242, query: String = "{ find: 'orders' }", state: SessionActivityState = .active, isIndexBuild: Bool = false,
+        role: OwnSessionRole? = nil
+    ) -> SessionSnapshot {
+        SessionSnapshot(
+            key: ServerSessionKey(id: ServerSessionID(id), start: "31"), user: "shop_app", database: "shop", state: state, rawState: "query",
+            query: query, ownRole: role, operation: OperationDetail(collection: "orders", isIndexBuild: isIndexBuild)
+        )
+    }
+
+    private static func monitor(_ servers: [Server]) -> (ServerOperationMonitor, Openings) {
+        let openings = Openings(servers)
+        let monitor = ServerOperationMonitor(sessionID: UUID(), profileID: nil, ownSessions: OwnServerSessions()) { try await openings.next() }
+        return (monitor, openings)
+    }
+
+    private static func stop(
+        _ target: SessionSnapshot, on monitor: ServerOperationMonitor, listedIn listing: ServerActivityListing,
+        presenter: (any WritePrompter)? = Prompter(), policy: @Sendable () -> ProtectionPolicy = { ProtectionPolicy(isProduction: false, softDeletionConfirms: true) }
+    ) async throws -> SessionActionOutcome {
+        let place = WriteTarget(sessionID: UUID(), connectionName: "Shop", databaseName: nil, driver: nil)
+        return try await monitor.stop(target, listedIn: listing, at: place, policy: policy, presenter: presenter)
+    }
+
+    @Test func theOperationOnScreenIsStoppedOnce() async throws {
+        let server = Server([Self.operation(1), Self.operation()])
+        let (monitor, openings) = Self.monitor([server])
+        let listing = try await monitor.listing()
+        #expect(try await Self.stop(Self.operation(), on: monitor, listedIn: listing) == .sent)
+        #expect(await server.stopped == [ServerSessionID(4242)])
+        #expect(await openings.count == 1)
+    }
+
+    @Test func nothingIsSentWithoutAYes() async throws {
+        let server = Server([Self.operation()])
+        let (monitor, _) = Self.monitor([server])
+        let listing = try await monitor.listing()
+        #expect(try await Self.stop(Self.operation(), on: monitor, listedIn: listing, presenter: Prompter(answer: .declined)) == .declined)
+        #expect(try await Self.stop(Self.operation(), on: monitor, listedIn: listing, presenter: nil) == .declined)
+        #expect(await server.stopped.isEmpty)
+    }
+
+    /// While the question is open the operation ends, and the server may
+    /// give its number away or tell it to stop.
+    @Test(arguments: [
+        [], [ServerOperationMonitorTests.operation(query: "{ find: 'customers' }")], [ServerOperationMonitorTests.operation(state: .ending)],
+    ])
+    func anotherOperationIsNotStopped(now: [SessionSnapshot]) async throws {
+        let server = Server([Self.operation()])
+        let (monitor, _) = Self.monitor([server])
+        let listing = try await monitor.listing()
+        await #expect(throws: SessionActionError.sessionChanged) {
+            try await Self.stop(Self.operation(), on: monitor, listedIn: listing, presenter: Prompter { await server.now(now) })
+        }
+        #expect(await server.stopped.isEmpty)
+    }
+
+    @Test func whatIsNoClientsIsRefusedBeforeTheQuestion() async throws {
+        let refused: [(SessionSnapshot, SessionActionError)] = [
+            (Self.operation(isIndexBuild: true), .indexBuild), (Self.operation(state: .background), .serverProcess),
+            (Self.operation(role: .main), .ownSession),
+        ]
+        let server = Server(refused.map(\.0))
+        let (monitor, _) = Self.monitor([server])
+        let listing = try await monitor.listing()
+        for (target, error) in refused {
+            await #expect(throws: error) { try await Self.stop(target, on: monitor, listedIn: listing) }
+        }
+        #expect(await server.stopped.isEmpty)
+    }
+
+    /// A list read through a connection that is gone may name operations
+    /// that are others now.
+    @Test func aLostConnectionIsOpenedAgainAndItsListIsOver() async throws {
+        let first = Server([Self.operation()]), second = Server([Self.operation()])
+        let (monitor, openings) = Self.monitor([first, second])
+        let listing = try await monitor.listing()
+        await first.die()
+        await #expect(throws: DriverError.self) { try await monitor.listing() }
+        #expect(await first.isClosed)
+        await #expect(throws: SessionActionError.sessionChanged) {
+            try await Self.stop(Self.operation(), on: monitor, listedIn: listing)
+        }
+        #expect(await openings.count == 2)
+        #expect(await second.stopped.isEmpty)
+    }
+
+    /// Only the server's refusal says that the request had no effect.
+    @Test func aRefusalIsToldAndALostAnswerIsNoRefusal() async throws {
+        let server = Server([Self.operation()])
+        let (monitor, _) = Self.monitor([server])
+        let listing = try await monitor.listing()
+        await server.failStops(with: .queryFailed(message: "killOp: not authorized", code: 13))
+        do {
+            _ = try await Self.stop(Self.operation(), on: monitor, listedIn: listing)
+            Issue.record("the refusal was not told")
+        } catch let error as DriverError {
+            #expect(error.detail == "killOp: not authorized")
+        }
+        await server.failStops(with: .connectionLost("gone"))
+        await #expect(throws: SessionActionError.outcomeUnknown) {
+            try await Self.stop(Self.operation(), on: monitor, listedIn: listing)
+        }
+    }
+
+    @Test func aStricterPolicyDuringTheQuestionStopsIt() async throws {
+        let server = Server([Self.operation()])
+        let (monitor, _) = Self.monitor([server])
+        let listing = try await monitor.listing()
+        let asked = Asked()
+        let outcome = try await Self.stop(Self.operation(), on: monitor, listedIn: listing) {
+            asked.again()
+            return ProtectionPolicy(isProduction: asked.count > 1, softDeletionConfirms: true)
+        }
+        #expect(outcome == .declined)
+        #expect(await server.stopped.isEmpty)
+    }
+
+    @Test func closingEndsTheConnectionForGood() async throws {
+        let server = Server([])
+        let (monitor, openings) = Self.monitor([server])
+        _ = try await monitor.listing()
+        await monitor.close()
+        #expect(await server.isClosed)
+        await #expect(throws: DriverError.self) { try await monitor.listing() }
+        #expect(await openings.count == 1)
+    }
+
+    private final class Asked: @unchecked Sendable {
+        private let lock = NSLock()
+        private var times = 0
+        var count: Int { lock.withLock { times } }
+        func again() { lock.withLock { times += 1 } }
+    }
+}

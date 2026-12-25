@@ -49,6 +49,7 @@ public struct SessionHistory: Sendable {
             let texts = [
                 session.key.id.text, session.key.start, session.user, session.database, session.clientAddress,
                 session.application, session.rawState, session.query, session.wait, session.missingPrivilege,
+                session.operation?.collection,
             ]
             let characters = texts.reduce(0) { $0 + ($1?.utf8.count ?? 0) }
             // The object's own header, and one for each text kept apart.

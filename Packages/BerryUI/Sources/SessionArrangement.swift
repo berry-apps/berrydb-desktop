@@ -18,7 +18,7 @@ struct SessionEntry: Sendable, Equatable {
         statement = ProcessListText.statement(of: session)
         isConcealed = access.missingViewPrivilege != nil && session.state == .unknown && session.rawState.isEmpty
         searchText = [
-            session.id.text, session.user, session.database, session.application ?? "", session.clientAddress ?? "",
+            session.id.text, session.user, ProcessListText.collection(of: session), session.application ?? "", session.clientAddress ?? "",
             session.rawState, ProcessListText.name(of: session.state), session.wait ?? "", statement,
         ].joined(separator: "\n").lowercased()
     }
@@ -228,7 +228,7 @@ struct SessionArrangement: Equatable, Sendable {
             return arranged(by: { $0.runningFor }) { compare($0, $1) }
         case .transaction:
             return arranged(by: { $0.session.transactionAge }) { compare($0, $1) }
-        case .state, .user, .application, .database, .behind, .wait, .statement:
+        case .state, .user, .application, .database, .collection, .reads, .behind, .wait, .statement:
             return arranged(by: { order.column.text(of: $0) }) { first, second in
                 switch first.localizedStandardCompare(second) {
                 case .orderedSame: nil
