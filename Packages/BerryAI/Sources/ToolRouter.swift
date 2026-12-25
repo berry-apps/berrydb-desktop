@@ -11,15 +11,19 @@ public final class ToolRouter: AIToolExecutor {
  /// Prefix routes for dynamic namespaces like `skill:` / `mcp:`.
     private let prefixRoutes: [(prefix: String, executor: any AIToolExecutor)]
     private let fallback: (any AIToolExecutor)?
+    /// Why a call must not reach any tool, nil for one that may.
+    private let refusal: (AIToolCall) -> String?
 
     public init(
         routes: [String: any AIToolExecutor],
         prefixRoutes: [(prefix: String, executor: any AIToolExecutor)] = [],
-        fallback: (any AIToolExecutor)? = nil
+        fallback: (any AIToolExecutor)? = nil,
+        refusal: @escaping (AIToolCall) -> String? = { _ in nil }
     ) {
         self.routes = routes
         self.prefixRoutes = prefixRoutes
         self.fallback = fallback
+        self.refusal = refusal
     }
 
     /// Union of every routed + fallback executor's local handlers, deduped by
@@ -46,6 +50,7 @@ public final class ToolRouter: AIToolExecutor {
     }
 
     public func execute(_ call: AIToolCall) async -> ToolOutcome {
+        if let reason = refusal(call) { return .failed(reason) }
         if let executor = routes[call.name] {
             return await executor.execute(call)
         }
@@ -60,6 +65,7 @@ public final class ToolRouter: AIToolExecutor {
 
     public func execute(_ call: AIToolCall, lease: AIExecutionLease) async -> ToolOutcome {
         guard lease.isValid else { return .denied }
+        if let reason = refusal(call) { return .failed(reason) }
         if let executor = routes[call.name] {
             return await executor.execute(call, lease: lease)
         }

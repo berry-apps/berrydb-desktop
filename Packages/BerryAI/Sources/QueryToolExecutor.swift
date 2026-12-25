@@ -700,7 +700,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
         guard lease.isValid else { return .denied }
         onPropose(sql, Self.tabTitle(explicit: nil, sql: sql))
-        return .ok(Self.json(tellingMode(tabResultPayload(["proposed": true]))))
+        return .ok(Self.json(tellingMode(tabResultPayload(["proposed": true], text: sql))))
     }
 
  /// Folds the tab identity `readActiveTab()` now reports
@@ -709,7 +709,9 @@ public final class QueryToolExecutor: AIToolExecutor {
     /// correctly on a later turn. Best-effort: a nil snapshot (e.g. the
     /// mutation landed in a tab kind `readActiveTab()` doesn't cover, such as
     /// Qdrant) just omits these fields rather than failing the tool call.
-    private func tabResultPayload(_ base: [String: Any]) -> [String: Any] {
+    /// `text` is what was just written there. What `readActiveTab()` gives is
+    /// for the model and can have less in it, so it is not kept as a version.
+    private func tabResultPayload(_ base: [String: Any], text: String) -> [String: Any] {
         guard let snapshot = readActiveTab() else { return base }
         var payload = base
         payload["tab_id"] = snapshot.tabID
@@ -720,7 +722,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         // can link to it and it survives a history reload.
         if let kind = Self.artifactKind(forTabID: snapshot.tabID),
            let recorded = recordArtifactVersion(
-               kind: kind, title: snapshot.tabTitle, tabID: snapshot.tabID, payload: snapshot.text
+               kind: kind, title: snapshot.tabTitle, tabID: snapshot.tabID, payload: text
            ) {
             payload["artifact_id"] = recorded.artifactID.uuidString
             payload["artifact_version"] = recorded.versionNumber
@@ -1315,7 +1317,7 @@ public final class QueryToolExecutor: AIToolExecutor {
         }
         guard lease.isValid else { return .denied }
         createDebugTab(sql, Self.tabTitle(explicit: title, sql: sql))
-        return .ok(Self.json(tabResultPayload(["created": true])))
+        return .ok(Self.json(tabResultPayload(["created": true], text: sql)))
     }
 
  /// follow-up. No `tabResultPayload`/artifact-linking here (unlike
