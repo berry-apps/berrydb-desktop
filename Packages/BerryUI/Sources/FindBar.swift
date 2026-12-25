@@ -28,7 +28,11 @@ final class FindBar: NSView, NSTextFieldDelegate {
             stack.setClippingResistancePriority(.defaultLow, for: .horizontal)
             stack.setHuggingPriority(.defaultHigh, for: .horizontal)
         }
-        // In a narrow pane it goes first: Escape does the same.
+        // The second row is the narrower one. Hugging it as firmly as the
+        // first, the column would take from the status what it can give.
+        second.setHuggingPriority(.init(100), for: .horizontal)
+        // In a narrow pane the fields give way first, then the status, then
+        // this button: Escape does the same.
         first.setVisibilityPriority(.detachOnlyIfNecessary, for: done)
         // One width for all, so that the row fits a pane of 340 points
         // whatever the letters on them are.
@@ -60,8 +64,8 @@ final class FindBar: NSView, NSTextFieldDelegate {
         status.alignment = .right
         // Keeps the buttons in place while the numbers change.
         status.widthAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
-        // In a narrow pane the fields give way first, then this text, then
-        // the button that closes the bar.
+        // Weaker than what keeps the row from being clipped: in a narrow
+        // pane this text is cut short before a button is pushed out.
         status.setContentCompressionResistancePriority(.init(200), for: .horizontal)
 
         grid.rowSpacing = 6

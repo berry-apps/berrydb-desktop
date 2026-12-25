@@ -466,6 +466,16 @@ struct EditorFindTests {
         #expect(bar.status.frame.width < bar.status.intrinsicContentSize.width)
     }
 
+    /// The second row is narrower than the first and must not make it give
+    /// up room that it has.
+    @Test func aWidePaneShowsTheWholeStatus() async throws {
+        let host = EditorHost("a a", width: 720)
+        let bar = try await finder(host, "x").bar
+        bar.isReplacing = true
+        host.layOut()
+        #expect(bar.status.stringValue == "No matches" && bar.status.frame.width >= bar.status.intrinsicContentSize.width)
+    }
+
     @Test func aLongSearchSaysSoAndEndsWithItsEditor() async throws {
         let host = EditorHost(String(repeating: "a", count: 40) + "b")
         let finder = try open(host)
