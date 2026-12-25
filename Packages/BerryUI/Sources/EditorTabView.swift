@@ -213,6 +213,7 @@ struct EditorTabView: View {
                 commentToggleRequestID: document.commentToggleRequestID,
                 goToLineRequestID: document.goToLineRequestID,
                 errorMark: document.errorMark,
+                statementAtCaret: document.statementAtCaret,
                 goToErrorRequestID: goToErrorRequestID,
                 completionItems: { script, cursor in
                     let dialect = session?.dialect
@@ -242,6 +243,7 @@ struct EditorTabView: View {
                 onDidFocus: { document.pendingFocus = false }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background { CaretStatementReader(document: document, driver: session?.config.driver) }
             ParameterPanel(parameters: document.parameters, text: document.text, driver: session?.config.driver)
         }
     }
@@ -682,8 +684,10 @@ struct EditorTabView: View {
         let rows = document.results.reduce(0) { $0 + $1.buffer.rowCount }
         return ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                summaryRow(L("Statements"), "\(document.results.count + document.notRunCount)")
-                summaryRow(L("Succeeded"), "\(document.count(of: .complete))")
+                summaryRow(L("Statements"), "\(document.statementCount)")
+                // Of a repeated statement only the last round is a result.
+                let earlierRounds = max(document.startedCount - document.results.count, 0)
+                summaryRow(L("Succeeded"), "\(document.count(of: .complete) + earlierRounds)")
                 if document.failedResult != nil { summaryRow(L("Failed"), "1") }
                 if stopped > 0 { summaryRow(L("Stopped"), "\(stopped)") }
                 if document.notRunCount > 0 { summaryRow(L("Not run"), "\(document.notRunCount)") }

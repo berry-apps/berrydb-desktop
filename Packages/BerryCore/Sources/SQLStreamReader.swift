@@ -8,6 +8,9 @@ public struct SQLStreamStatement: Sendable, Equatable {
     /// Where the comments before the statement start, for the text of an
     /// editor in a syntax whose reader leaves them out of `sql`.
     var commentOffset: Int?
+    /// How often its batch runs, by the count after `GO`. The reader hands
+    /// the statements of the batch out that often.
+    public internal(set) var repeats = 1
 
     public init(sql: String, lineNumber: Int, byteOffset: Int) {
         self.sql = sql
@@ -43,7 +46,8 @@ public enum SQLStreamError: Error, LocalizedError, Sendable, Equatable {
     /// A `;` inside the body of a routine, trigger or event whose end the
     /// script does not mark. The rest of the body would run as statements.
     case unmarkedBody(lineNumber: Int)
-    /// `GO` with a count other than 1, which runs the batch that often
+    /// `GO` with a count that is 0 or above `TransactSQLBatch.mostRepeats`,
+    /// or after a batch too long to hold until its `GO`
     /// (https://learn.microsoft.com/en-us/sql/t-sql/language-elements/sql-server-utilities-statements-go).
     case batchCount(String, lineNumber: Int)
     /// Something other than a count and a comment follows `GO` on its line.
@@ -80,7 +84,7 @@ public enum SQLStreamError: Error, LocalizedError, Sendable, Equatable {
                 + "statements of its own. In a MySQL or MariaDB file, put DELIMITER ;; before it and ;; after it. "
                 + "A file of another database engine cannot be used here."
         case .batchCount(let count, let lineNumber):
-            return "Line \(lineNumber): GO \(count) runs a batch \(count) times, which this app does not do. Repeat the batch in the file, or run it with sqlcmd."
+            return "Line \(lineNumber): GO \(count) cannot be run. A batch can be repeated up to 10,000 times, if it is shorter than 1 MB."
         case .batchSeparatorLine(let lineNumber):
             return "Line \(lineNumber): GO ends a batch only on a line of its own, with nothing after it but a count or a comment."
         case .batchTooLong(let lineNumber):
@@ -538,11 +542,11 @@ struct SQLScriptSplitter {
                     try endBatchBeforeRefusal(into: &output)
                     throw SQLStreamError.batchSeparatorLine(lineNumber: lineNumber)
                 case .separator(let batchCount, let lineEnd):
-                    if let batchCount, !skipsClientInput {
-                        try endBatchBeforeRefusal(into: &output)
-                        throw SQLStreamError.batchCount(batchCount, lineNumber: lineNumber)
+                    if let batchCount, purpose != .completion {
+                        try repeatBatch(batchCount, into: &output)
+                    } else {
+                        try endBatch(into: &output)
                     }
-                    try endBatch(into: &output)
                     index = lineEnd
                     continue
                 case .refused, .notASeparator:
@@ -957,6 +961,21 @@ struct SQLScriptSplitter {
         batch.isStreamed = true
         statement.removeAll(keepingCapacity: true)
         atStatementStart = true
+    }
+
+    /// Hands the statements of the batch out `count` times, one round after
+    /// the other.
+    private mutating func repeatBatch(_ count: String, into output: inout [SQLStreamStatement]) throws {
+        guard let times = Int(count), (1...TransactSQLBatch.mostRepeats).contains(times), !batch.isStreamed else {
+            if purpose == .count { return try endBatch(into: &output) }
+            try endBatchBeforeRefusal(into: &output)
+            throw SQLStreamError.batchCount(count, lineNumber: lineNumber)
+        }
+        let first = output.count
+        try endBatch(into: &output)
+        for index in output.indices[first...] { output[index].repeats = times }
+        let round = output[first...]
+        for _ in 1..<times { output += round }
     }
 
     /// The batch before a `GO` that is refused is whole. An editor can still

@@ -19,6 +19,18 @@ struct EditorRoutineTests {
         func present(_ prompt: WritePrompt) async -> WritePromptAnswer { .approved(typed: prompt.expectedTypedName) }
     }
 
+    /// Approves, and keeps what it was asked.
+    private final class Asked: WritePrompter, @unchecked Sendable {
+        private let lock = NSLock()
+        private var kept: [WritePrompt] = []
+        var prompts: [WritePrompt] { lock.withLock { kept } }
+
+        func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
+            lock.withLock { kept.append(prompt) }
+            return .approved(typed: prompt.expectedTypedName)
+        }
+    }
+
     private static func session(
         _ driver: DriverID, on connection: any DriverConnection, isProduction: Bool = false
     ) -> Session {
@@ -53,6 +65,87 @@ struct EditorRoutineTests {
         let procedure = "CREATE PROCEDURE p AS SELECT 1; DELETE FROM t WHERE id = 1;"
         #expect(try await run(procedure, .sqlserver).sent == [procedure])
         #expect(try await run("\(procedure)\nGO\nEXEC p\ngo", .sqlserver).sent == [procedure, "EXEC p"])
+    }
+
+    /// The whole batch runs that often, and the question before says so.
+    @Test func aCountAfterGoRunsTheBatchThatOften() async throws {
+        let connection = RecordedConnection(matching: .contains)
+        let session = Self.session(.sqlserver, on: connection, isProduction: true)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let document = EditorDocument(title: "Script", text: "INSERT INTO t VALUES (1); INSERT INTO u VALUES (2)\nGO 3\nSELECT 1")
+        let prompter = Asked()
+        document.autoLimit = nil
+        document.run(.all, on: session, presenter: prompter)
+        try await until { await !document.isRunning }
+
+        let round = ["INSERT INTO t VALUES (1)", "INSERT INTO u VALUES (2)"]
+        #expect(connection.statements == round + round + round + ["SELECT 1"])
+        #expect(document.results.map(\.sql) == round + ["SELECT 1"])
+        #expect(document.statementCount == 7)
+        #expect(prompter.prompts.count == 1)
+        let prompt = try #require(prompter.prompts.first)
+        #expect(AlertWritePrompter.objectLines(prompt) == ["GO 3 runs its batch 3 times."])
+    }
+
+    /// The third insert breaks the primary key.
+    @Test func aFailureSaysWhichStatementsRan() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let path = NSTemporaryDirectory() + "berry-editor-failure-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let manager = ConnectionManager()
+        let session = try await manager.open(.sqlite(path: path, name: "Failure"), isProduction: false)
+        let document = EditorDocument(title: "Script", text: """
+            CREATE TABLE a (x INTEGER PRIMARY KEY);
+            INSERT INTO a VALUES (1);
+            INSERT INTO a VALUES (1);
+            INSERT INTO a VALUES (2);
+            """)
+        document.run(.all, on: session, presenter: Approving())
+        try await until { await !document.isRunning }
+        #expect(document.failureNotes(driver: .sqlite)
+            == ["Statement 3 of 4: INSERT INTO a VALUES (1)", "The 2 statements before it ran.", "1 statement was not run."])
+        await manager.close(session.id)
+    }
+
+    /// A selected routine and the one at the caret are sent like the whole
+    /// text, and no limit is added to a body.
+    @Test(arguments: [
+        ("CREATE PROCEDURE p AS SELECT * FROM t; SELECT * FROM u;", DriverID.sqlserver, "", "\nGO"),
+        ("CREATE PROCEDURE p() BEGIN SELECT * FROM t; SELECT * FROM u; END", .mysql, "DELIMITER //\n", " //\nDELIMITER ;"),
+        ("CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT 1; SELECT 2 $$", .postgres, "", ";"),
+    ])
+    func aRoutineIsOneStatementHoweverItIsRun(routine: String, driver: DriverID, before: String, after: String) async throws {
+        let text = "SELECT 0;\n" + (driver == .sqlserver ? "GO\n" : "") + before + routine + after
+        let place = (text as NSString).range(of: routine)
+        for mode in [EditorDocument.RunMode.all, .current(selection: place), .current(selection: nil)] {
+            let connection = RecordedConnection(matching: .contains)
+            let session = Self.session(driver, on: connection)
+            defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+            let document = EditorDocument(title: "Script", text: text)
+            document.cursorLocation = place.location + 30
+            document.run(mode, on: session, presenter: Approving())
+            try await until { await !document.isRunning }
+            #expect(connection.statements.last == routine, "\(mode)")
+            #expect(connection.statements.count <= 2)
+        }
+    }
+
+    @Test func theConfirmationNamesWhatIsCreated() async throws {
+        let prompter = Asked()
+        let session = Self.session(.postgres, on: RecordedConnection(matching: .contains), isProduction: true)
+        defer { SessionStateTracker.shared.forget(sessionID: session.id) }
+        let document = EditorDocument(title: "Script", text: """
+            -- why
+            CREATE OR REPLACE FUNCTION sales.total(a int) RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;
+            CREATE VIEW "My view" AS SELECT 1;
+            ALTER TABLE t ADD c int;
+            """)
+        document.run(.all, on: session, presenter: prompter)
+        try await until { await !document.isRunning }
+        let prompt = try #require(prompter.prompts.first)
+        #expect(AlertWritePrompter.objectLines(prompt)
+            == ["Creates or replaces FUNCTION sales.total", "Creates VIEW \"My view\"", "Changes TABLE t"])
     }
 
     @Test func aRoutineOfMySQLIsOneStatement() async throws {
@@ -214,7 +307,7 @@ struct EditorRoutineTests {
             Issue.record("No editor")
             return
         }
-        document.text = "DELETE FROM t;\nGO 5"
+        document.text = "DELETE FROM t;\nGO 0"
         workspace.transaction.autoCommit = false
         workspace.runFocusedEditor()
         try await until { await !document.results.isEmpty }

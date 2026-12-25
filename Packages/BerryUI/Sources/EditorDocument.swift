@@ -84,6 +84,9 @@ public final class EditorDocument: Identifiable {
     }
     public private(set) var results: [EditorResult] = []
     public private(set) var isRunning = false
+    /// How many statements the last run came to, each round of a repeated
+    /// batch counted. A plan is not a run.
+    private(set) var startedCount = 0
     /// How many statements the last run left out, after a failure or a stop.
     private(set) var notRunCount = 0
     /// The line the last run failed on, as it was when the run began.
@@ -99,6 +102,8 @@ public final class EditorDocument: Identifiable {
         return mark
     }
     let parameters = EditorParameters()
+    /// The statement Run takes at the caret, for the mark beside it.
+    var statementAtCaret: NSRange?
     /// What is open in the results pane.
     var pane = ResultPaneState()
     /// The statements of the run in progress, plans apart.
@@ -479,7 +484,7 @@ public final class EditorDocument: Identifiable {
         // An earlier result may still be loading more rows.
         for result in results { result.buffer.cancel() }
         results = []
-        notRunCount = 0
+        (startedCount, notRunCount) = (0, 0)
         failurePlace = nil
         failedText = nil
         mark = nil
@@ -531,6 +536,8 @@ public final class EditorDocument: Identifiable {
             }
             defer { authorization.finish() }
 
+            // The result of a repeated statement, by where it stands.
+            var rounds: [Int: Int] = [:]
             for (source, values) in zip(script.statements, script.values.ofStatements) {
                 let statement = source.sql
                 guard stops == self.stops else { break }
@@ -542,7 +549,14 @@ public final class EditorDocument: Identifiable {
                     sql: statement, buffer: buffer, origin: .run,
                     sessionID: session.id, rowLimit: limited.addedLimit, parameters: values
                 )
-                self.results.append(result)
+                // The next round takes the place of the last one.
+                if let index = rounds[source.range.location] {
+                    self.results[index] = result
+                } else {
+                    if source.repeats > 1 { rounds[source.range.location] = self.results.count }
+                    self.results.append(result)
+                }
+                self.startedCount += 1
                 let run = StatementRun()
                 buffer.consume(QueryService.execute(
                     statement, on: session, autoLimit: autoLimit,
@@ -560,7 +574,7 @@ public final class EditorDocument: Identifiable {
                 }
                 if buffer.state == .cancelled { break }
             }
-            self.notRunCount = script.statements.count - self.results.count
+            self.notRunCount = script.statements.count - self.startedCount
             if let failed = self.failedResult { self.openFailure(of: failed, on: session) }
             self.isRunning = false
             onCompleted?()
@@ -636,16 +650,17 @@ public final class EditorDocument: Identifiable {
         var values = EditorParameters.Values()
         var sql: [String] { statements.map(\.sql) }
 
-        /// `presenter`, told the values.
+        /// `presenter`, told the values and the repeated batches.
         func presenter(_ base: (any WritePrompter)?) -> (any WritePrompter)? {
-            guard let base, !values.shown.isEmpty else { return base }
-            return RunPrompter(base: base, values: values.shown)
+            let repeats = statements.map(\.repeats).filter { $0 > 1 }.uniqued()
+            guard let base, !values.shown.isEmpty || !repeats.isEmpty else { return base }
+            return RunPrompter(base: base, values: values.shown, batchRepeats: repeats)
         }
 
         /// All statements of `text`, also those that were not to run. None
         /// when it cannot be cut.
         func surroundings(_ driver: DriverID?) -> [StatementSplitter.Statement] {
-            isWhole ? statements : (try? StatementSplitter.split(text, driver: driver)) ?? []
+            isWhole && !statements.contains { $0.repeats > 1 } ? statements : (try? StatementSplitter.split(text, driver: driver)) ?? []
         }
     }
 

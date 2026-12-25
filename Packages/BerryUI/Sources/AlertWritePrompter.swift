@@ -39,6 +39,7 @@ public struct AlertWritePrompter: WritePrompter {
             lines.append(size.map { "\(name) (\($0))" } ?? name)
         }
         lines += WriteEstimateText.lines(for: prompt)
+        lines += objectLines(prompt)
         lines += parameterLines(prompt.parameters)
         guard let typed = ask(
             message: message,
@@ -141,6 +142,27 @@ public struct AlertWritePrompter: WritePrompter {
             let line = statement.split(whereSeparator: \.isNewline).joined(separator: " ")
             return line.count > 200 ? String(line.prefix(200)) + "…" : line
         }.joined(separator: "\n")
+    }
+
+    /// What the statements create or change by name, and how often a batch
+    /// runs.
+    static func objectLines(_ prompt: WritePrompt) -> [String] {
+        let shown = 6
+        let objects = prompt.operations.lazy.filter { $0.effect == .schemaChange }
+            .compactMap { CreatedObject($0.display, driver: prompt.target.driver) }.uniqued()
+        var lines = objects.prefix(shown).map { object in
+            switch object.change {
+            case .creates: L("Creates \(object.name)")
+            case .createsOrReplaces: L("Creates or replaces \(object.name)")
+            case .changes: L("Changes \(object.name)")
+            }
+        }
+        if objects.count > shown {
+            lines.append(String(localized: "…and \(objects.count - shown) more", bundle: berryModuleBundle))
+        }
+        var repeats = prompt.batchRepeats
+        if case .script(let script)? = prompt.estimate { repeats += script.batchRepeats }
+        return lines + repeats.map { L("GO \($0) runs its batch \($0) times.") }
     }
 
     /// The values the statements run with. A long one is cut, and past

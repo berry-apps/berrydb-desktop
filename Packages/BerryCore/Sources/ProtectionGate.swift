@@ -248,10 +248,13 @@ public struct WritePrompt: Sendable {
     public internal(set) var estimate: WriteEstimate?
     /// The values the statements run with, which their text does not show.
     public private(set) var parameters: [TypedParameter] = []
+    /// The counts after `GO`, each once.
+    public private(set) var batchRepeats: [Int] = []
 
-    public func showing(_ parameters: [TypedParameter]) -> WritePrompt {
+    public func showing(_ parameters: [TypedParameter], batchRepeats: [Int]) -> WritePrompt {
         var prompt = self
         prompt.parameters = parameters
+        prompt.batchRepeats = batchRepeats
         return prompt
     }
 

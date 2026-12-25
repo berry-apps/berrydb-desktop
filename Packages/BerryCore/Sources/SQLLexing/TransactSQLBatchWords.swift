@@ -249,6 +249,8 @@ struct TransactSQLBatch {
     /// independent. A script without any `GO` is one batch, and a file of
     /// rows must not be read into memory whole.
     static let heldBytes = 1 << 20
+    /// The rounds of a batch are listed before a run, so there is a limit.
+    static let mostRepeats = 10_000
 
     var words: TransactSQLBatchWords
     var pieces: [Piece] = []

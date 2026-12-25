@@ -1,0 +1,60 @@
+import BerryDriverKit
+import BerryDriverSQLite
+import Foundation
+import Testing
+
+@testable import BerryCore
+
+@Suite("Templates and names of objects")
+struct ObjectTemplateTests {
+    private static let kinds: [SchemaObjectKind] = [.view, .function, .procedure, .trigger]
+
+    @Test func anEngineOffersWhatItHas() {
+        func offered(_ driver: DriverID?) -> [SchemaObjectKind] {
+            Self.kinds.filter { ObjectTemplate.sql(for: $0, driver: driver) != nil }
+        }
+        for driver in [DriverID.postgres, .mysql, .sqlserver] { #expect(offered(driver) == Self.kinds) }
+        for driver in [DriverID.sqlite, .libsql] { #expect(offered(driver) == [.view, .trigger]) }
+        for driver in [DriverID.dynamodb, .mongodb, .redis, nil] { #expect(offered(driver).isEmpty) }
+    }
+
+    /// Each one is what an editor sends, whole, and named in a confirmation.
+    @Test(arguments: [DriverID.postgres, .mysql, .sqlserver, .sqlite, .libsql], kinds)
+    func aTemplateIsAStatementForEachObject(driver: DriverID, kind: SchemaObjectKind) throws {
+        guard let sql = ObjectTemplate.sql(for: kind, driver: driver) else { return }
+        let statements = try StatementSplitter.split(sql, driver: driver).map(\.sql)
+        #expect(statements.count == (driver == .postgres && kind == .trigger ? 2 : 1))
+        #expect(statements.allSatisfy { !$0.contains("DELIMITER") })
+        let object = try #require(statements.last.flatMap { CreatedObject($0, driver: driver) })
+        #expect(object.name.hasPrefix(kind.rawValue.uppercased()) && object.name.hasSuffix("new_\(kind.rawValue)"))
+    }
+
+    @Test func theTemplatesOfSQLiteRun() async throws {
+        let path = NSTemporaryDirectory() + "berry-templates-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let connection = try await SQLiteDriver().connect(.sqlite(path: path, name: "Templates"))
+        let templates = Self.kinds.compactMap { ObjectTemplate.sql(for: $0, driver: .sqlite) }
+        for sql in ["CREATE TABLE table_name (id INTEGER)"] + templates + ["INSERT INTO table_name VALUES (1)"] {
+            for try await _ in connection.execute(sql) {}
+        }
+        await connection.close()
+    }
+
+    @Test(arguments: [
+        ("CREATE TABLE IF NOT EXISTS shop.orders (id int)", "TABLE shop.orders"),
+        ("CREATE DEFINER=`a`@`%` TRIGGER `t` BEFORE INSERT ON b FOR EACH ROW SET @a = 1", "TRIGGER `t`"),
+        ("CREATE UNIQUE INDEX i ON t (a)", "INDEX i"),
+    ])
+    func anObjectIsNamedAsItIsWritten(sql: String, name: String) {
+        #expect(CreatedObject(sql, driver: .mysql)?.name == name)
+    }
+
+    @Test func otherStatementsNameNoObject() {
+        for sql in ["SELECT 1", "CREATE", "CREATE USER a", "INSERT INTO t VALUES (1)", ""] {
+            #expect(CreatedObject(sql, driver: .postgres) == nil)
+        }
+        #expect(CreatedObject("create or alter proc dbo.[a b] as select 1", driver: .sqlserver)?.name == "PROCEDURE dbo.[a b]")
+        #expect(CreatedObject("create or alter proc p as select 1", driver: .sqlserver)?.change == .createsOrReplaces)
+    }
+}

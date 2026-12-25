@@ -38,7 +38,9 @@ struct SQLStreamReaderSQLServerTests {
         // Part of a name, or of a statement.
         #expect(try await read("SELECT 1 AS\ngoing, 2 AS x\nGO") == ["SELECT 1 AS\ngoing, 2 AS x"])
         #expect(try await read("SELECT 1 AS a GO\nGO") == ["SELECT 1 AS a GO"])
-        await #expect(throws: SQLStreamError.batchCount("5", lineNumber: 2)) { try await read("INSERT INTO t VALUES (1)\nGO 5\n") }
+        let insert = "INSERT INTO t VALUES (1)", procedure = "CREATE PROC p AS SELECT 1; SELECT 2;"
+        #expect(try await read("\(insert)\nGO 3\n\(procedure)\nGO 2") == [insert, insert, insert, procedure, procedure])
+        await #expect(throws: SQLStreamError.batchCount("10001", lineNumber: 2)) { try await read("\(insert)\nGO 10001\n") }
     }
 
     /// `GO` is a valid alias, so a line that is not taken for a separator

@@ -29,6 +29,8 @@ struct SQLEditorTextView: NSViewRepresentable {
     var goToLineRequestID: Int = 0
     /// The failed statement of the document.
     var errorMark: ErrorMark?
+    /// The statement that runs at the caret.
+    var statementAtCaret: NSRange?
     /// Moves the caret to the place of `errorMark` when this value changes.
     var goToErrorRequestID: Int = 0
  /// Completion source: (script, utf16Cursor) → popup rows, already
@@ -115,6 +117,7 @@ struct SQLEditorTextView: NSViewRepresentable {
             editor.startOver(tabID: documentID)
         }
         editor.errorMark = errorMark
+        editor.statementAtCaret = statementAtCaret
         if coordinator.lastFormatID != formatRequestID {
             coordinator.lastFormatID = formatRequestID
             coordinator.performFormat()

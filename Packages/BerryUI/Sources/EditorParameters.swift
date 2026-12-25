@@ -169,9 +169,10 @@ struct ParametersForUser: LocalizedError {
 struct RunPrompter: WritePrompter {
     let base: any WritePrompter
     let values: [TypedParameter]
+    let batchRepeats: [Int]
 
     func present(_ prompt: WritePrompt) async -> WritePromptAnswer {
-        await base.present(prompt.showing(values))
+        await base.present(prompt.showing(values, batchRepeats: batchRepeats))
     }
 
 }
