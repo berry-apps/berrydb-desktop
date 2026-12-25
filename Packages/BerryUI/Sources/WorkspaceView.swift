@@ -2821,10 +2821,11 @@ public struct WorkspaceView: View {
             .onDisappear { viewModel.closeGraphView() }
         case .graphExplorer:
             GraphExplorerView(
-                graphChangedAt: viewModel.graphChangedAt,
+                graphChangedAt: viewModel.graphChangedAt, rulesRevision: viewModel.rulesRevision,
                 tables: { await viewModel.harvestedTableNames() },
                 overview: { await viewModel.graphOverview($0) },
                 simulateImpact: { await viewModel.simulateImpact($0) },
+                rules: { await viewModel.storedRules(of: $0) },
                 onReveal: { viewModel.revealObject(named: $0) },
                 onClose: close
             )

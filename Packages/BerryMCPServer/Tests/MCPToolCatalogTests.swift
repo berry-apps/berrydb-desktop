@@ -43,6 +43,36 @@ struct StoredSchema {
         self.rows[name] = rows
     }
 
+    /// One of everything rules can hold.
+    static let rules: TableRules = {
+        var column = TableRules.Column(name: "total")
+        column.collation = "C"
+        column.comment = "c"
+        column.expression = "(a + 1)"
+        column.generation = .stored
+        column.identity = "AUTO_INCREMENT"
+        column.onUpdate = "CURRENT_TIMESTAMP"
+        column.isInvisible = true
+        column.unknown = ["default"]
+        var check = TableRules.Constraint(name: "positive", kind: .check, columns: ["total"], definition: "CHECK (total > 0)")
+        check.isEnforced = true
+        check.isValidated = false
+        check.unknown = ["definition"]
+        var index = TableRules.Index(name: "i", method: "btree", isUnique: false, parts: [.init("lower(a)", isExpression: true, options: "DESC")])
+        index.included = ["b"]
+        index.filter = "a > 1"
+        index.isValid = false
+        index.unknown = ["filter"]
+        let key = ForeignKeyConstraint(
+            source: TableRef(name: "t"), target: TableRef(database: "shop", name: "p"), name: "k", ordinal: 0,
+            pairs: [.init(column: "a", referencedColumn: "id")], onDelete: .cascade, onUpdate: .noAction,
+            isEnforced: true, isValidated: true
+        )
+        return TableRules(
+            columns: [column], constraints: [check], indexes: [index], foreignKeys: [.init(key)], viewText: "SELECT 1", unknown: ["columns"]
+        )
+    }()
+
     /// A view whose columns were never read.
     mutating func view(_ name: String) {
         objects.append(SchemaListedObject(database: nil, name: name, kind: "view", fingerprint: nil))
@@ -60,6 +90,9 @@ struct StoredSchema {
     func write(to store: BerryStore, profileID: UUID, at: Date, checkedAt: Date) throws {
         let listing = try store.applySchemaListing(profileID: profileID, objects: objects, relations: relations, now: at)
         _ = try store.applySchemaDetails(profileID: profileID, details: definitions, now: at, changeID: listing.changeID)
+        try store.applySchemaRules(profileID: profileID, rules: try definitions.map {
+            SchemaRulesRecord(database: nil, name: $0.name, kind: $0.kind, rules: try Self.rules.json())
+        }, scope: nil)
         try store.replaceSchemaStats(profileID: profileID, rows: rows.map {
             SchemaStatsRecord(profileID: profileID, database: nil, name: $0.key, rows: $0.value, updatedAt: at)
         })

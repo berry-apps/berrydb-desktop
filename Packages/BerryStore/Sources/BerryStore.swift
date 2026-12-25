@@ -1175,6 +1175,19 @@ public final class BerryStore: Sendable {
                 t.add(column: "planKind", .text)
             }
         }
+        migrator.registerMigration("v50-schema-object-rules") { db in
+            // Beside `schema_object` rather than in it, see
+            // `BerryStore+SchemaRules.swift`. The key is that of a current
+            // object.
+            try db.create(table: "schema_object_rules") { t in
+                t.column("profileID", .blob).notNull()
+                t.column("database", .text).notNull()
+                t.column("name", .text).notNull()
+                t.column("kind", .text).notNull()
+                t.column("rules", .blob).notNull()
+                t.primaryKey(["profileID", "database", "name", "kind"])
+            }
+        }
         return migrator
     }
 

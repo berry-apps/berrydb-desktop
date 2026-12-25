@@ -339,3 +339,9 @@ extension SQLiteIntrospector: SchemaDumping {
         try await self.dump.positions(of: dump)
     }
 }
+
+extension SQLiteIntrospector: TableRulesReading {
+    public func rulesWithoutKeys(of refs: [TableRef]) async throws -> [TableRef: TableRules] {
+        try await SQLiteRules(dialect: dialect) { [connection] in try await connection.queryAll($0) }.rules(of: refs)
+    }
+}

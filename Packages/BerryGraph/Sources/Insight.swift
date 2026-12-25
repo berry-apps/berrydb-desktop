@@ -63,6 +63,13 @@ public struct Insight: Sendable, Equatable, Identifiable, Codable {
 /// dialect, so a Qdrant or Redis connection doesn't get warned for missing a
 /// primary key it was never meant to have.
 public enum InsightEngine {
+    /// The findings that need `TableRules`. A table whose rules have not been
+    /// read has none.
+    public static func analyze(rules: [(ref: TableRef, rules: TableRules)], dialect: DriverID) -> [Insight] {
+        guard DatabasePersona.persona(for: dialect) == .relational else { return [] }
+        return IndexAdvisor.unindexedForeignKeys(rules)
+    }
+
     public static func analyze(_ graph: SchemaGraph, dialect: DriverID) -> [Insight] {
         DatabasePersona.persona(for: dialect).analyzers
             .flatMap { $0.analyze(graph, dialect: dialect) }

@@ -432,7 +432,12 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
     /// Whether the rows still match is not known from then on.
     public func foreignKeyConstraints(_ reach: ForeignKeyReach) async throws -> [ForeignKeyConstraint] {
         let ownCopy = "(up.oid IS NULL OR up.conrelid <> con.conrelid)"
-        let ownKeys = "SELECT c.oid FROM pg_constraint c WHERE c.contype = 'f' AND c.conrelid IN (SELECT oid FROM asked)"
+        let ownKeys = "SELECT c.oid FROM pg_constraint c WHERE c.contype = 'f' AND c.conrelid = ANY (ARRAY(SELECT oid FROM asked))"
+        // An array is read once. Joined instead, a server that has not
+        // analyzed its catalog since the tables came looks for the keys again
+        // for every key it has: 18 s for 500 of 2,000 tables
+        // (PostgreSQL 16.16).
+        let isCandidate = "con.oid = ANY (ARRAY(SELECT oid FROM candidate))"
         let source: String, condition: String
         switch reach {
         case .touching(let tables):
@@ -447,14 +452,14 @@ public struct PostgresIntrospector: Introspector, CatalogReadScoping {
                 )
                 """
             condition = """
-                con.oid IN (SELECT oid FROM candidate)
+                \(isCandidate)
                   AND ((con.conrelid IN (SELECT oid FROM asked) AND \(ownCopy))
                        OR (con.confrelid IN (SELECT oid FROM asked) AND (up.oid IS NULL OR up.confrelid <> con.confrelid)))
                 """
         case .from(let tables):
             guard !tables.isEmpty else { return [] }
-            source = "WITH asked AS (\(oids(of: tables))), candidate AS (\(ownKeys) OFFSET 0)"
-            condition = "con.oid IN (SELECT oid FROM candidate) AND \(ownCopy)"
+            source = "WITH asked AS (\(oids(of: tables))), candidate AS (\(ownKeys))"
+            condition = "\(isCandidate) AND \(ownCopy)"
         case .inScope(let scope):
             source = ""
             condition = "con.conparentid = 0 AND \(scopeFilter(scope, namespace: "sn.nspname"))"

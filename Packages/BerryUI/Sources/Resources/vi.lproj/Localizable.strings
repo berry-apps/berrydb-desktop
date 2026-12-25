@@ -2206,3 +2206,14 @@
 "The server did not answer the full list, so open transactions and waits for a row are not known: %@" = "Server không trả về danh sách đầy đủ, nên không biết transaction nào đang mở và phiên nào chờ khóa dòng: %@";
 "The last ones were free again when the list was read at %@." = "Khi danh sách được đọc lúc %@, các phiên bị chặn gần nhất đã hết bị chặn.";
 "Sessions that wait for a lock appear here, below the one they wait for." = "Phiên đang chờ khóa hiện ở đây, bên dưới phiên mà phiên đó chờ.";
+"Constraints" = "Ràng buộc";
+"Foreign keys" = "Khóa ngoại";
+"Column details" = "Chi tiết cột";
+"View query" = "Câu truy vấn của view";
+"The server did not give: %@" = "Máy chủ không cung cấp: %@";
+"Not enforced" = "Không được áp dụng";
+"Existing rows not checked" = "Chưa kiểm tra các dòng có sẵn";
+"Not used by the server" = "Máy chủ không dùng index này";
+"Rules" = "Quy tắc";
+"No constraints, indexes or column details." = "Không có ràng buộc, index hay chi tiết cột.";
+"Not read yet. Refresh the schema to read constraints, indexes and column details." = "Chưa đọc. Làm mới schema để đọc ràng buộc, index và chi tiết cột.";

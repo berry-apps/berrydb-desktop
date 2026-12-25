@@ -199,6 +199,9 @@ Redis driver conformance
 Row limit on MySQL
 Row limit on Postgres
 Row limit on SQL Server
+Rules of a table on MySQL and MariaDB
+Rules of a table on Postgres
+Rules of a table on SQL Server
 RuntimeHealthHarvester on MySQL
 RuntimeHealthHarvester on Postgres
 SQL Server app transactions

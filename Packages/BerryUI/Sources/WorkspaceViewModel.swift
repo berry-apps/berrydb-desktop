@@ -478,6 +478,9 @@ public final class WorkspaceViewModel {
     /// When the active profile's stored schema last changed. Views that show
     /// the graph reload when it moves.
     public private(set) var graphChangedAt: Date?
+    /// Moves when a pass of the active profile stored rules, which come after
+    /// the schema and leave `graphChangedAt` as it was.
+    private(set) var rulesRevision = 0
     /// What the schema check of this session found, for the line above the
     /// object list. Nil while the first pass runs, and on a connection whose
     /// schema is not recorded.
@@ -612,13 +615,18 @@ public final class WorkspaceViewModel {
             if let sessionID { await connections.discard(sessionID: sessionID) }
         }
         harvestCoordinator = HarvestCoordinator(
-            store: store, introspector: introspector, dropConnection: dropConnection, passGate: passGate
+            store: store, introspector: introspector, dropConnection: dropConnection,
+            onRulesRead: { [weak self] profileID in await self?.noteRulesRead(profileID) }, passGate: passGate
         )
     }
 
     /// A pass was requested for a profile with no open session; the
     /// coordinator records it as a connection failure.
     struct NoOpenSession: Error {}
+
+    private func noteRulesRead(_ profileID: UUID) {
+        if activeProfileID == profileID { rulesRevision += 1 }
+    }
 
     /// The session a pass for `profileID` reads the catalog through. A pass
     /// for a profile this workspace has left was cancelled with its session,
@@ -2512,7 +2520,8 @@ public final class WorkspaceViewModel {
                     at: marks.map(\.at), load: { try? reader.fullGraph(profileID: profileID, asOf: $0) },
                     judge: ConventionMemory.hasIndexNamingConvention
                 )
-                return InsightEngine.analyze(graph, dialect: dialect)
+                let rules = (try? reader.rules(profileID: profileID)) ?? []
+                return InsightEngine.analyze(graph, dialect: dialect) + InsightEngine.analyze(rules: rules, dialect: dialect)
                     + ConventionMemory.namingMismatches(graph, historyHeldConvention: history)
             }.value
         }
@@ -2586,7 +2595,19 @@ public final class WorkspaceViewModel {
     public func harvestedTableNames() async -> [String] {
         guard let graph = await latestGraph() else { return [] }
         return await Task.detached(priority: .userInitiated) {
-            graph.nodes.values.filter { $0.kind == .table }.map(\.name).sorted()
+            graph.nodes.values.filter(Self.isRelation).map(\.name).sorted()
+        }.value
+    }
+
+    nonisolated private static func isRelation(_ node: GraphNode) -> Bool { node.kind == .table || node.kind == .view }
+
+    /// The stored rules of the table or view the Graph Explorer shows under
+    /// `name`; nil when they have not been read.
+    func storedRules(of name: String) async -> TableRules? {
+        guard let profileID = activeProfileID, let store, let graph = await latestGraph() else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            guard let node = graph.nodes.values.first(where: { Self.isRelation($0) && $0.name == name }) else { return nil }
+            return try? GraphReader(store: store).rules(profileID: profileID, of: TableRef(database: node.database, name: name))
         }.value
     }
 
@@ -2604,7 +2625,7 @@ public final class WorkspaceViewModel {
     }
 
     nonisolated private static func overview(of table: String, in graph: SchemaGraph) -> TableGraphOverview? {
-        guard let node = graph.nodes.values.first(where: { $0.kind == .table && $0.name == table }) else { return nil }
+        guard let node = graph.nodes.values.first(where: { isRelation($0) && $0.name == table }) else { return nil }
         let kinds: Set<EdgeKind> = [.references, .derivesFrom]
         func names(_ ids: [String]) -> [String] { ids.compactMap { graph.nodes[$0]?.name }.sorted() }
         return TableGraphOverview(
@@ -2631,7 +2652,7 @@ public final class WorkspaceViewModel {
         let workload = (try? store?.history(for: .profile(profileID)))?
             .filter { $0.status == "success" }.map(\.sql) ?? []
         return await Task.detached(priority: .userInitiated) {
-            let nodeID = graph.nodes.values.first { $0.kind == .table && $0.name == table }?.id ?? ""
+            let nodeID = graph.nodes.values.first { Self.isRelation($0) && $0.name == table }?.id ?? ""
             return ImpactSimulator.simulate(changing: nodeID, in: graph, workload: workload)
         }.value
     }

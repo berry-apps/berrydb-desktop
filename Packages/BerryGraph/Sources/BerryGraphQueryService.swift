@@ -1,3 +1,4 @@
+import BerryDriverKit
 import BerryStore
 import Foundation
 
@@ -233,10 +234,17 @@ public struct BerryGraphQueryService: Sendable {
         public let indexes: [Index]
         public let foreignKeys: [ForeignKey]
         public let detailPending: Bool
+        /// Constraints, how the indexes are built and what the foreign keys
+        /// do, in the server's own words.
+        public let rules: TableRules?
+        /// Whether `rules` has not been read yet; nil under `.overview`, which
+        /// does not look.
+        public let rulesPending: Bool?
 
         public init(
             name: String, database: String?, kind: NodeKind,
-            columns: [Column] = [], indexes: [Index] = [], foreignKeys: [ForeignKey] = [], detailPending: Bool = false
+            columns: [Column] = [], indexes: [Index] = [], foreignKeys: [ForeignKey] = [], detailPending: Bool = false,
+            rules: TableRules? = nil, rulesPending: Bool? = nil
         ) {
             self.name = name
             self.database = database
@@ -245,6 +253,8 @@ public struct BerryGraphQueryService: Sendable {
             self.indexes = indexes
             self.foreignKeys = foreignKeys
             self.detailPending = detailPending
+            self.rules = rules
+            self.rulesPending = rulesPending
         }
     }
 
@@ -471,7 +481,7 @@ public struct BerryGraphQueryService: Sendable {
             maxBytes: detail == .full ? maxBytes : .max, includeRelations: detail == .full
         )
         let foreignKeys = detail == .full ? foreignKeysBySource(page.relations) : [:]
-        let objects = page.objects.map { schemaObject(for: $0, detail: detail, foreignKeys: foreignKeys) }
+        let objects = page.objects.map { schemaObject(for: $0, detail: detail, foreignKeys: foreignKeys, rules: page.rules) }
         return SchemaListing(
             objects: objects,
             omittedCount: max(0, page.total - (max(0, offset) + objects.count)),
@@ -498,7 +508,8 @@ public struct BerryGraphQueryService: Sendable {
     /// Columns are listed by name, as the listing has always ordered them;
     /// foreign keys keep the store's order, which is by column.
     private func schemaObject(
-        for row: SchemaObjectRecord, detail: SchemaDetail, foreignKeys: [ObjectKey: [SchemaObject.ForeignKey]]
+        for row: SchemaObjectRecord, detail: SchemaDetail, foreignKeys: [ObjectKey: [SchemaObject.ForeignKey]],
+        rules: [ObjectKey: TableRules]
     ) -> SchemaObject {
         let kind: NodeKind = row.kind == "view" ? .view : .table
         // An overview shows no columns, so it needs only whether a definition
@@ -507,15 +518,17 @@ public struct BerryGraphQueryService: Sendable {
             return SchemaObject(name: row.name, database: row.database, kind: kind, detailPending: row.definition == nil)
         }
         guard let definition = GraphReader.definition(of: row) else {
-            return SchemaObject(name: row.name, database: row.database, kind: kind, detailPending: true)
+            return SchemaObject(name: row.name, database: row.database, kind: kind, detailPending: true, rulesPending: true)
         }
+        let rules = rules[ObjectKey(row)]
         return SchemaObject(
             name: row.name, database: row.database, kind: kind,
             columns: definition.columns.sorted { $0.name < $1.name }.map {
                 SchemaObject.Column(name: $0.name, type: $0.type, nullable: $0.nullable, primaryKey: $0.primaryKey)
             },
             indexes: definition.indexes.map { SchemaObject.Index(name: $0.name, columns: $0.columns, unique: $0.unique) },
-            foreignKeys: foreignKeys[ObjectKey(database: row.database, name: row.name)] ?? []
+            foreignKeys: foreignKeys[ObjectKey(database: row.database, name: row.name)] ?? [],
+            rules: rules, rulesPending: rules == nil
         )
     }
 
