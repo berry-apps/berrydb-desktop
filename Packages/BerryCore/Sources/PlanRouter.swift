@@ -257,6 +257,18 @@ public struct PlanRouter: Sendable {
         }
     }
 
+    /// The first cell of what `sql` answers on the connection that
+    /// `capture(_:inDatabase:on:)` plans on, for what a plan depends on there.
+    func text(from sql: String, inDatabase database: String, on session: Session) async -> String? {
+        try? await onReadOnlyConnection(of: session, in: Surroundings(database: database)) { connection in
+            var text: String?
+            for try await event in connection.executeReadOnly(sql, timeout: Self.asideTimeout) {
+                if case .rows(let rows) = event, text == nil { text = rows.first?.first?.displayString }
+            }
+            return text
+        }
+    }
+
     /// The request that has the server run `text` and measure it. Nil where
     /// the statement must not run a second time.
     private static func measuredSteps(for text: String, on session: Session) -> PlanSteps? {
@@ -331,18 +343,26 @@ public struct PlanRouter: Sendable {
         _ steps: PlanSteps, on session: Session, in surroundings: Surroundings, timeout: Duration,
         authorization: WriteAuthorization?, isBackground: Bool
     ) async throws -> RawPlan {
+        try await onReadOnlyConnection(of: session, in: surroundings) { connection in
+            try await QueryService.capturePlan(
+                steps, on: session,
+                via: { connection.executeReadOnly($0, timeout: timeout) }, authorization: authorization,
+                isBackground: isBackground
+            )
+        }
+    }
+
+    private func onReadOnlyConnection<Answer: Sendable>(
+        of session: Session, in surroundings: Surroundings, _ work: (any ReadOnlyExecuting) async throws -> Answer
+    ) async throws -> Answer {
         var surroundings = surroundings
         if surroundings.database == session.config.database { surroundings.database = nil }
         let lease = try await readOnly.lease(for: session, in: surroundings)
         do {
             try Task.checkCancellation()
-            let plan = try await QueryService.capturePlan(
-                steps, on: session,
-                via: { lease.connection.executeReadOnly($0, timeout: timeout) }, authorization: authorization,
-                isBackground: isBackground
-            )
+            let answer = try await work(lease.connection)
             await lease.finish(failed: false)
-            return plan
+            return answer
         } catch {
             await lease.finish(failed: !error.isCancellation)
             throw error

@@ -2165,6 +2165,14 @@
 "Every %lld seconds" = "Mỗi %lld giây";
 "%lld s" = "%lld giây";
 "Refresh: off" = "Làm mới: tắt";
+"In use, with estimated numbers" = "Đang dùng, với các số ước tính";
+"Slowed to every %lld seconds" = "Giãn còn mỗi %lld giây";
+"Paused" = "Đã tạm dừng";
+"These are the numbers of %@." = "Đây là các số liệu lúc %@.";
+"Tables named without a schema were looked up where BerryDB's login finds them. The session may look elsewhere." = "Bảng không ghi schema được tìm theo tài khoản của BerryDB. Phiên này có thể tìm ở nơi khác.";
+"Tables named without a schema were looked up in: %@. The session may look in others." = "Bảng không ghi schema được tìm trong: %@. Phiên này có thể tìm ở schema khác.";
+"This server is too old to give the plan of another session. MySQL does from version 5.7 on, MariaDB from 10.9 on." = "Server này quá cũ để đưa ra kế hoạch của phiên khác. MySQL có từ phiên bản 5.7, MariaDB có từ 10.9.";
+"The server said: %@. BerryDB looked in: %@. The session may look in other schemas, and then there is no estimate of its statement." = "Server báo: %@. BerryDB đã tìm trong: %@. Phiên này có thể tìm ở schema khác, khi đó không có ước tính cho câu lệnh của nó.";
 "How often the list is read again. A server that takes long to answer is asked less often." = "Bao lâu đọc lại danh sách một lần. Server trả lời chậm sẽ được hỏi thưa hơn.";
 "Pause Refreshing" = "Tạm dừng làm mới";
 "Go On Refreshing" = "Tiếp tục làm mới";

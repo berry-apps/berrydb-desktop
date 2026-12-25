@@ -12,8 +12,9 @@ final class SessionPlan {
     let session: SessionSnapshot
     private(set) var result: PlanResult
     let buffer = ResultBuffer()
-    /// Which plan it is and when it was taken, once it is here.
-    private(set) var origin: (kind: RunningPlan.Kind, takenAt: Date)?
+    /// Which plan it is, when it was taken and where it looked for tables,
+    /// once it is here.
+    private(set) var origin: (kind: RunningPlan.Kind, takenAt: Date, searchPath: String?)?
     var showsOriginal = false
     @ObservationIgnored private var task: Task<Void, Never>?
 
@@ -30,7 +31,9 @@ final class SessionPlan {
             do {
                 let plan = try await capture()
                 raw = plan.raw
-                self?.origin = (plan.kind, plan.takenAt)
+                self?.origin = (plan.kind, plan.takenAt, plan.searchPath)
+                // The statement does run by it, so "not run" would be wrong.
+                if plan.kind == .inUse { self?.result.kind = L("In use, with estimated numbers") }
                 events = AsyncThrowingStream { continuation in
                     continuation.yield(.columns(plan.raw.columns))
                     continuation.yield(.rows(plan.raw.rows))
@@ -70,7 +73,7 @@ final class SessionPlan {
         let id = session.id.text
         guard let origin else { return L("Plan of session \(id)") }
         let time = ProcessListText.time(origin.takenAt)
-        return switch origin.kind {
+        let kind = switch origin.kind {
         case .inUse:
             L("The plan session \(id) is using, taken at \(time).")
         case .estimate(withoutValues: false):
@@ -78,6 +81,10 @@ final class SessionPlan {
         case .estimate(withoutValues: true):
             L("An estimate without the actual values for the statement of session \(id), made at \(time) in database \(session.database). The session may be using another plan.")
         }
+        if origin.kind == .inUse { return kind }
+        let place = origin.searchPath.map { L("Tables named without a schema were looked up in: \($0). The session may look in others.") }
+            ?? L("Tables named without a schema were looked up where BerryDB's login finds them. The session may look elsewhere.")
+        return kind + " " + place
     }
 
     static func message(for error: RunningPlanError) -> String {
@@ -90,6 +97,10 @@ final class SessionPlan {
             L("The server has no plan for what this session runs now.")
         case .lacksValues:
             L("This statement has placeholders such as $1. The server can plan it without their values from PostgreSQL 12 on.")
+        case .tooOld:
+            L("This server is too old to give the plan of another session. MySQL does from version 5.7 on, MariaDB from 10.9 on.")
+        case .unknownName(let message, let path):
+            L("The server said: \(message). BerryDB looked in: \(path). The session may look in other schemas, and then there is no estimate of its statement.")
         case .missingPrivilege(let privilege):
             L("Your login lacks \(privilege), so the server does not give the plan of another session.")
         case .otherDatabase(let database):
@@ -118,6 +129,7 @@ struct SessionPlanView: View {
                 Label(plan.note, systemImage: plan.origin?.kind == .inUse ? "bolt.horizontal.circle" : "function")
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
+                StatementLine(text: plan.result.statement)
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)

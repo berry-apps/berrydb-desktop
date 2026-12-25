@@ -356,7 +356,40 @@ struct PostgresReadOnlyLiveTests {
         #expect(plan.contains(".id = $1)") && plan.contains(".id < $2)"), "\(plan)")
         #expect(write.first?.first?.displayString?.contains("\"Insert\"") == true, "\(write)")
         #expect(try await rowCount(opened) == [[.int(0)]])
-        #expect(try await readOnly("SELECT count(*) FROM pg_prepared_statements WHERE name LIKE 'berrydb%'", on: opened) == [[.int(0)]])
+        #expect(try await readOnly(preparedPlans, on: opened) == [[.int(0)]])
+    }
+
+    private let preparedPlans = "SELECT count(*) FROM pg_prepared_statements WHERE name LIKE 'berrydb%'"
+
+    /// A prepared statement stays after the transaction that made it, so
+    /// each plan that failed or was stopped would leave one.
+    @Test func aPlanThatFailsOrIsStoppedLeavesNoPreparedStatement() async throws {
+        let opened = try await open()
+        defer { Task { await close(opened) } }
+        // The planner works out what is constant, and fails or waits there.
+        for refused in ["SELECT 1 / 0 WHERE $1 = 1", "SELECT FROM nowhere WHERE id = $1", "SELECT ("] {
+            await #expect(throws: DriverError.self, "\(refused)") {
+                try await readOnly("\(PostgresDialect.genericPlan) \(refused)", on: opened)
+            }
+            #expect(try await readOnly(preparedPlans, on: opened) == [[.int(0)]], "\(refused)")
+        }
+
+        let slow = "\(opened.table)_slow"
+        try await drain(opened.main.execute(
+            "CREATE FUNCTION \(slow)() RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(60); RETURN 1; END $$"
+        ))
+        let planning = Task { try await readOnly("\(PostgresDialect.genericPlan) SELECT \(slow)() WHERE $1 = 1", on: opened) }
+        let isPlanning = "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND query LIKE 'EXPLAIN%EXECUTE berrydb_plan_%'"
+        var waits = 0
+        while waits < 200, try await drain(opened.main.execute(isPlanning)) == [[.int(0)]] {
+            waits += 1
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(waits < 200, "the plan was never asked for")
+        planning.cancel()
+        _ = await planning.result
+        #expect(try await readOnly(preparedPlans, on: opened) == [[.int(0)]])
+        try await drain(opened.main.execute("DROP FUNCTION \(slow)()"))
     }
 
     /// `DO` and `CALL` run procedural code, which can try to change the

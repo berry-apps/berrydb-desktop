@@ -75,7 +75,10 @@ extension PostgresDialect {
             progress: [all, builds],
             lockWaits: [.init([Self.lockWaits(since: "w.waitstart"), Self.lockWaits(since: "NULL::timestamptz")])],
             cancel: { Self.isValidSessionID($0) ? "SELECT pg_cancel_backend(\($0))" : nil },
-            plan: .estimate { Self.isValidSessionID($0) ? Self.statementCheck(id: $0) : nil },
+            plan: .estimate(
+                check: { Self.isValidSessionID($0) ? Self.statementCheck(id: $0) : nil },
+                searchPath: "SELECT array_to_string(current_schemas(false), ', ')"
+            ),
             grant: { privilege, login in
                 // Nothing less than a superuser reaches a superuser's
                 // session, and that is no privilege to hand out for it.

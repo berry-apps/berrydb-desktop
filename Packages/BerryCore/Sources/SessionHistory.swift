@@ -49,7 +49,7 @@ public struct SessionHistory: Sendable {
             let texts = [
                 session.key.id.text, session.key.start, session.user, session.database, session.clientAddress,
                 session.application, session.rawState, session.query, session.wait, session.missingPrivilege,
-                session.operation?.collection,
+                session.operation?.collection, session.operation?.planSummary,
             ]
             let characters = texts.reduce(0) { $0 + ($1?.utf8.count ?? 0) }
             // The object's own header, and one for each text kept apart.
@@ -142,13 +142,9 @@ public struct SessionHistory: Sendable {
         lists.removeFirst(dropped)
     }
 
-    /// False for a moment whose list was dropped and only its counts are left.
-    public func hasList(of moment: Moment) -> Bool {
-        lists.first.map { $0.moment <= moment.id } ?? false
-    }
-
-    /// The list of a moment, to look at. The monitor carries out nothing that
-    /// was read from it: it names a connection that never was.
+    /// The list of a moment, to look at, or nil when it was dropped and only
+    /// its counts are left. The monitor carries out nothing that was read
+    /// from it: it names a connection that never was.
     public func listing(of moment: Moment) -> ServerActivityListing? {
         guard let list = lists.first(where: { $0.moment == moment.id }) else { return nil }
         let sessions = list.records.map { $0.session.aged(by: .seconds(list.readAt.timeIntervalSince($0.readAt))) }

@@ -1473,19 +1473,47 @@ extension PostgresDriverConnection: ReadOnlyExecuting {
     /// placeholder (verified against PostgreSQL 16.15). The plan of a prepared
     /// statement under `force_generic_plan` does without
     /// (https://www.postgresql.org/docs/current/runtime-config-query.html#GUC-PLAN-CACHE-MODE).
-    /// EXPLAIN without ANALYZE runs nothing.
+    /// EXPLAIN without ANALYZE does not run the statement. The planner works
+    /// out functions marked immutable or stable, as with every EXPLAIN, which
+    /// the read-only transaction and its time limit cover.
     private func streamGenericPlan(
         of statement: String, into continuation: AsyncThrowingStream<ResultEvent, Error>.Continuation
     ) async throws {
-        // Of one use, as a prepared statement outlives a rolled back
-        // transaction.
+        // Of one use. It outlives the transaction, also one that is rolled
+        // back, so each way out removes it.
         let name = "berrydb_plan_" + UUID().uuidString.prefix(8).lowercased()
         try await command("SET LOCAL plan_cache_mode = force_generic_plan")
-        try await command("PREPARE \(name) AS \(statement)")
-        let count = try await lastInt32("SELECT cardinality(parameter_types) FROM pg_prepared_statements WHERE name = '\(name)'") ?? 0
-        let values = count > 0 ? "(\(Array(repeating: "NULL", count: Int(count)).joined(separator: ", ")))" : ""
-        try await streamRows("EXPLAIN (VERBOSE, FORMAT JSON) EXECUTE \(name)\(values)", parameters: [], into: continuation)
-        try await command("DEALLOCATE \(name)")
+        try await command("SAVEPOINT \(name)")
+        do {
+            try await command("PREPARE \(name) AS \(statement)")
+            let count = try await lastInt32("SELECT cardinality(parameter_types) FROM pg_prepared_statements WHERE name = '\(name)'") ?? 0
+            let values = count > 0 ? "(\(Array(repeating: "NULL", count: Int(count)).joined(separator: ", ")))" : ""
+            try await streamRows("EXPLAIN (VERBOSE, FORMAT JSON) EXECUTE \(name)\(values)", parameters: [], into: continuation)
+        } catch {
+            await deallocate(name)
+            throw error
+        }
+        await deallocate(name)
+    }
+
+    /// Removes the prepared statement `name`, made after a savepoint of the
+    /// same name. Within the transaction, as a pooler can give the next one
+    /// another backend. A cancel meant for the statement can hit this in its
+    /// place, once. The connection is closed when the statement cannot be
+    /// removed.
+    private func deallocate(_ name: String) async {
+        for _ in 0..<2 {
+            do {
+                // The server takes nothing else in a transaction that failed.
+                try await command("ROLLBACK TO SAVEPOINT \(name)")
+                try await command("DEALLOCATE \(name)")
+                return
+            } catch let error as PSQLError where error.serverInfo?[.sqlState] == "26000" {
+                // PREPARE was refused, so there is none.
+                return
+            } catch {}
+        }
+        await close()
     }
 
     func holdAfterReadOnlyPreamble(_ hold: @escaping @Sendable () async -> Void) {

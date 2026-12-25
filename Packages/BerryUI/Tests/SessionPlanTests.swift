@@ -10,7 +10,7 @@ import Testing
 
 /// The plan of a running statement in the Processes view.
 @MainActor
-@Suite("Session plan")
+@Suite("Session plan", .timeLimit(.minutes(2)))
 struct SessionPlanTests {
     nonisolated static let document = """
         [{"Plan": {"Node Type": "Aggregate", "Strategy": "Plain", "Startup Cost": 4100.2, "Total Cost": 4100.3, "Plan Rows": 1, "Plans": [
@@ -31,7 +31,10 @@ struct SessionPlanTests {
             let raw = RawPlan(
                 format: .postgresJSON, columns: [ColumnMeta(name: "QUERY PLAN", declaredType: "json")], rows: [[.json(document)]]
             )
-            return RunningPlan(raw: raw, kind: try answer.get(), takenAt: Date(timeIntervalSince1970: 1_766_400_000))
+            let kind = try answer.get()
+            return RunningPlan(
+                raw: raw, kind: kind, searchPath: kind == .inUse ? nil : "shop, public", takenAt: Date(timeIntervalSince1970: 1_766_400_000)
+            )
         }
     }
 
@@ -64,6 +67,9 @@ struct SessionPlanTests {
         }
         #expect(plan.buffer.rowCount == 1)
         #expect(plan.note.contains("without the actual values") && plan.note.contains("4242") && plan.note.contains("shop"))
+        // A table of the same name in another schema would be another one.
+        #expect(plan.note.contains("shop, public"))
+        #expect(plan.result.kind == nil)
 
         #expect(!model.closes(onEscape: true))
         #expect(model.plan == nil)
@@ -86,7 +92,8 @@ struct SessionPlanTests {
     }
 
     @Test(arguments: [
-        RunningPlanError.finished, .cutOff, .noPlan, .lacksValues, .missingPrivilege("PROCESS"), .otherDatabase("shop"), .tookTooLong,
+        RunningPlanError.finished, .cutOff, .noPlan, .lacksValues, .tooOld, .missingPrivilege("PROCESS"), .otherDatabase("shop"), .tookTooLong,
+        .unknownName("relation \"orders\" does not exist", searchPath: "public"),
     ])
     func whyThereIsNoPlanIsSaid(error: RunningPlanError) async throws {
         let plan = Self.plan(of: ProcessListStateTests.session(4242), .failure(error))
@@ -96,8 +103,21 @@ struct SessionPlanTests {
         switch error {
         case .missingPrivilege(let name), .otherDatabase(let name): #expect(message.contains(name))
         case .finished: #expect(message.contains("finished"))
+        case .tooOld: #expect(message.contains("5.7") && message.contains("10.9"))
+        case .unknownName(let words, let path): #expect(message.contains(words) && message.contains(path))
         default: break
         }
+    }
+
+    /// The session runs by it, so it is not one that was "not run".
+    @Test func aPlanInUseSaysSoInItsHeader() async throws {
+        let plan = Self.plan(of: ProcessListStateTests.session(4242), .success(.inUse))
+        await plan.waitUntilShown()
+        guard case .plan(let summary, let outline)? = plan.result.reading else { throw DriverError.notConnected }
+        let kind = L("In use, with estimated numbers")
+        #expect(plan.result.kind == kind)
+        let text = plan.result.markdown(summary, outline)
+        #expect(text.contains(kind) && !text.contains(outline.kind))
     }
 
     @Test func aStoppedPlanStaysStopped() async throws {
@@ -129,6 +149,7 @@ struct SessionPlanPictures {
     @Test func pictures() async throws {
         try await write("in-use", .success(.inUse))
         try await write("estimate", .success(.estimate(withoutValues: true)))
+        try await write("unknown-name", .failure(RunningPlanError.unknownName("relation \"orders\" does not exist", searchPath: "public")))
         try await write("estimate-narrow", .success(.estimate(withoutValues: true)), width: 320)
         try await write("finished", .failure(RunningPlanError.finished))
         try await write("cut-off", .failure(RunningPlanError.cutOff), width: 480)

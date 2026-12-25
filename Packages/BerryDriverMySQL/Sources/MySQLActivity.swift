@@ -34,7 +34,7 @@ extension MySQLDialect {
                          OR p.COMMAND LIKE 'Binlog Dump%' THEN 'background'
                     WHEN t.waiting = 1 OR p.STATE LIKE 'Waiting for % lock' THEN 'waiting'
                     WHEN p.COMMAND = 'Sleep' THEN 'idle' ELSE 'active' END AS phase,
-               p.INFO AS query, p.TIME AS seconds, p.HOST AS client,
+               \(Self.start(of: "p.INFO")) AS query, p.TIME AS seconds, p.HOST AS client,
                UNIX_TIMESTAMP() - p.TIME AS statement_start,
                TIMESTAMPDIFF(SECOND, t.started, \(Self.systemNow)) AS transaction_seconds,
                CASE WHEN t.waiting = 1 THEN 'InnoDB: LOCK WAIT' WHEN p.STATE LIKE 'Waiting%' THEN p.STATE END AS wait,
@@ -54,6 +54,12 @@ extension MySQLDialect {
         WHERE t.undoing = 1 AND t.id NOT IN (SELECT ID FROM information_schema.PROCESSLIST)
         ORDER BY seconds DESC
         """
+    }
+
+    /// The list is read every few seconds, and an import has statements of
+    /// many megabytes.
+    private static func start(of statement: String) -> String {
+        "CASE WHEN CHAR_LENGTH(\(statement)) > 4000 THEN CONCAT(LEFT(\(statement), 4000), '…') ELSE \(statement) END"
     }
 
     /// The clock `INNODB_TRX` writes its times by, which is that of the
@@ -97,7 +103,7 @@ extension MySQLDialect {
                            CASE WHEN STATE = 'Rollback' THEN 'rolling back' WHEN COMMAND = 'Killed' THEN 'killed'
                                 WHEN STATE LIKE 'Waiting for % lock' THEN 'waiting'
                                 WHEN COMMAND = 'Sleep' THEN 'idle' WHEN COMMAND = 'Daemon' THEN 'background' ELSE 'active' END AS phase,
-                           INFO AS query, TIME AS seconds, HOST AS client, UNIX_TIMESTAMP() - TIME AS statement_start,
+                           \(Self.start(of: "INFO")) AS query, TIME AS seconds, HOST AS client, UNIX_TIMESTAMP() - TIME AS statement_start,
                            CASE WHEN STATE LIKE 'Waiting%' THEN STATE END AS wait,
                            CASE WHEN STATE LIKE 'Waiting for % lock' THEN 1 ELSE 0 END AS lock_wait
                     FROM information_schema.PROCESSLIST
