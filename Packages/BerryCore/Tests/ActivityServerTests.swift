@@ -148,14 +148,19 @@ private struct ActivityScene {
     }
 
     /// The states session `id` goes through until the server lists it no
-    /// more, for up to a minute.
+    /// more, for up to a minute. The first look comes after a pause, as in
+    /// the app: for a moment after a KILL, MySQL lists the session nowhere,
+    /// see `MySQLDialect.processListSQL()`.
     func statesUntilGone(_ id: ServerSessionKey) async throws -> [SessionSnapshot] {
         var seen: [SessionSnapshot] = []
+        var pause: Duration = .milliseconds(150)
         let deadline = ContinuousClock.now + .seconds(60)
         while ContinuousClock.now < deadline {
-            guard let now = try await setup.monitor.listing(for: setup.session).sessions.first(where: { $0.key == id }) else { return seen }
+            try await Task.sleep(for: pause)
+            pause = .milliseconds(50)
+            let listed = try await setup.monitor.listing(for: setup.session).sessions
+            guard let now = listed.first(where: { $0.key == id }) else { return seen }
             seen.append(now)
-            try await Task.sleep(for: .milliseconds(50))
         }
         throw ConformanceFailure("session \(id) was still listed after a minute: \(String(describing: seen.last))")
     }
@@ -200,21 +205,31 @@ private struct ActivityScene {
     }
 
     /// Ends a session with a large open transaction: the server lists it,
-    /// undoing its changes, until they are undone.
-    func endingALargeTransactionIsSeenThrough(fill: [String], update: String) async throws -> [SessionSnapshot] {
+    /// undoing its changes, until they are undone. The session sits idle
+    /// when it is ended, or runs `during`.
+    func endingALargeTransactionIsSeenThrough(
+        fill: [String], update: String, during: String? = nil
+    ) async throws -> [SessionSnapshot] {
         var states: [SessionSnapshot] = []
         try await withClients(1) { clients in
             let client = clients[0]
+            let session = try self.id(of: client)
             for statement in fill { try await Self.execute(statement, on: client) }
             try await Self.execute(begin(), on: client)
             try await Self.execute(update, on: client)
-            let (shown, target) = try await listing(id(of: client)) { $0.state == .idleInTransaction }
+            var running: Task<Void, any Error>?
+            if let during { running = Task { try await Self.execute(during, on: client) } }
+            let (shown, target) = try await listing(session) { listed in
+                guard let during else { return listed.state == .idleInTransaction }
+                return listed.runsStatement && listed.query.contains(during)
+            }
             #expect(target.transactionAge != nil)
             let prompter = RecordingPrompter(.typeExpectedName)
             let outcome = try await setup.monitor.send(.endSession, to: target, listedIn: shown, on: setup.session, presenter: prompter)
             #expect(outcome == .sent)
             #expect(prompter.prompts.count == 1)
             states = try await statesUntilGone(target.key)
+            _ = await running?.result
         }
         return states
     }
@@ -415,15 +430,19 @@ struct ActivityMySQLTests {
     }
 
     /// MySQL takes a killed session off its process list before its
-    /// transaction is undone.
+    /// transaction is undone. The rows are many and wide, so that undoing
+    /// them takes several looks at the list: MySQL 8.4.13 and MariaDB
+    /// 11.8.10 undid half as many in 0.3 s.
     @Test(arguments: TestServer.mysqlFamily)
     func anEndedSessionIsListedUntilItsChangesAreUndone(server: TestServer) async throws {
         try await ActivityScene.run(server, .mysql) { scene in
-            let double = "INSERT INTO big (v) SELECT v FROM big"
+            let double = "INSERT INTO big (v, p) SELECT v, p FROM big"
             let states = try await scene.endingALargeTransactionIsSeenThrough(
-                fill: ["CREATE TABLE big (id int AUTO_INCREMENT PRIMARY KEY, v int)", "INSERT INTO big (v) VALUES (0)"]
-                    + Array(repeating: double, count: 17),
-                update: "UPDATE big SET v = v + 1"
+                fill: [
+                    "CREATE TABLE big (id int AUTO_INCREMENT PRIMARY KEY, v int, p varchar(300))",
+                    "INSERT INTO big (v, p) VALUES (0, REPEAT('x', 300))",
+                ] + Array(repeating: double, count: 18),
+                update: "UPDATE big SET v = v + 1, p = REPEAT('y', 300)"
             )
             #expect(states.contains { $0.state == .undoing }, "\(states.map(\.rawState))")
         }
@@ -470,6 +489,12 @@ struct ActivitySQLServerTests {
         }
     }
 
+    /// SQL Server says that it undoes a session's changes only through the
+    /// session's request, so the session runs a statement when it is ended.
+    /// Verified against SQL Server 2022 CU28: ended while it waits in
+    /// `WAITFOR`, its request takes the status "rollback" with a rising
+    /// `percent_complete`; ended while idle in its transaction, it has no
+    /// request and stays listed as an idle session until it is gone.
     @Test(arguments: TestServer.sqlServerFamily)
     func theProgressOfUndoingIsReported(server: TestServer) async throws {
         try await ActivityScene.run(server, .sqlserver) { scene in
@@ -478,7 +503,7 @@ struct ActivitySQLServerTests {
                     "CREATE TABLE big (id int IDENTITY PRIMARY KEY, v int, p char(300))",
                     "INSERT INTO big (v, p) SELECT TOP 200000 1, 'x' FROM sys.all_columns a CROSS JOIN sys.all_columns b",
                 ],
-                update: "UPDATE big SET v = v + 1, p = 'y'"
+                update: "UPDATE big SET v = v + 1, p = 'y'", during: "WAITFOR DELAY '00:01:00'"
             )
             let undoing = states.filter { $0.state == .undoing }
             #expect(!undoing.isEmpty, "\(states.map(\.rawState))")

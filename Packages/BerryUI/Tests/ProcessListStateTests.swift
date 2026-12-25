@@ -40,6 +40,8 @@ private final class Server {
     var access = ActivityAccess(login: "alice", user: "alice")
     var waits: LockWaits?
     var pauses = 0
+    /// How long the model waited before each of its reads after the first.
+    var waitsBeforeReads: [Int: Duration] = [:]
     var activity: ActivitySQL? = PostgresDialect().activity
 
     func load() async throws -> ServerActivityListing {
@@ -59,11 +61,14 @@ private final class Server {
                 self.sent.append(action)
                 return try self.outcome.get()
             },
-            pause: { _ in await self.pause() }
+            pause: { await self.pause($0) }
         )
     }
 
-    private func pause() { pauses += 1 }
+    private func pause(_ wait: Duration) {
+        pauses += 1
+        waitsBeforeReads[loads + 1, default: .zero] += wait
+    }
 
     /// A model that has read its first list.
     func loadedModel() async -> ProcessListModel {
@@ -162,6 +167,23 @@ struct ProcessListStateTests {
         #expect(server.loads == 4)
         #expect(model.progress[target.key] == .ended)
         #expect(model.actionError == nil)
+    }
+
+    /// For a moment after a session was ended, MySQL's `INNODB_TRX` still
+    /// has its transaction as running, while the process list has dropped
+    /// the session. A list read at once has it in neither place and would
+    /// say that it ended; 0.17 s after the KILL it was seen as undoing.
+    @Test func theListIsNotReadAgainRightAfterAnActionWasSent() async {
+        let server = Server()
+        let model = await server.loadedModel()
+        let target = model.sessions[0]
+        server.next = [[]]
+
+        await model.send(.endSession, to: target)
+
+        let waited = server.waitsBeforeReads[2] ?? .zero
+        #expect(server.loads == 2)
+        #expect(waited >= .milliseconds(200))
     }
 
     @Test func eachListSaysHowFarTheActionIs() {

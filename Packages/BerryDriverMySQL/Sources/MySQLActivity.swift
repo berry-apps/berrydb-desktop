@@ -12,14 +12,22 @@ extension MySQLDialect {
     /// A session that waits for a row reads "updating", so the transaction
     /// says that it waits. The second half adds a killed session whose
     /// transaction is still being undone: MySQL 8.4 takes it off the process
-    /// list at once, while its locks stay until the end.
+    /// list at once, while its locks stay until the end. MariaDB 11.8 keeps
+    /// it on the list with the state "Rollback", which counts as well.
+    ///
+    /// `INNODB_TRX` can be a moment behind. Observed on MySQL 8.4.13 and
+    /// MariaDB 11.8.10: read 23 ms and 28 ms after a KILL, shortly after
+    /// another read, it still had the transaction as RUNNING, and 0.15 s
+    /// later as ROLLING BACK. On MySQL the list has the session in neither
+    /// half for that moment, so a caller that follows a session it ended
+    /// waits before it reads the list again.
     ///
     /// `end_needs` is left empty for a login with a role, whose privileges
     /// `USER_PRIVILEGES` does not have; the server then decides.
     public func processListSQL() -> String? {
         """
         SELECT p.ID AS pid, p.USER AS user, p.DB AS db, COALESCE(NULLIF(p.STATE, ''), p.COMMAND) AS state,
-               CASE WHEN t.undoing = 1 THEN 'rolling back' WHEN p.COMMAND = 'Killed' THEN 'killed'
+               CASE WHEN t.undoing = 1 OR p.STATE = 'Rollback' THEN 'rolling back' WHEN p.COMMAND = 'Killed' THEN 'killed'
                     WHEN p.USER IN ('system user', 'event_scheduler') OR p.COMMAND IN ('Daemon', 'Connect')
                          OR p.COMMAND LIKE 'Binlog Dump%' THEN 'background'
                     WHEN t.waiting = 1 OR p.STATE LIKE 'Waiting for % lock' THEN 'waiting'
@@ -75,7 +83,8 @@ extension MySQLDialect {
             limited: .init(
                 sql: """
                     SELECT ID AS pid, USER AS user, DB AS db, COALESCE(NULLIF(STATE, ''), COMMAND) AS state,
-                           CASE WHEN COMMAND = 'Killed' THEN 'killed' WHEN STATE LIKE 'Waiting for % lock' THEN 'waiting'
+                           CASE WHEN STATE = 'Rollback' THEN 'rolling back' WHEN COMMAND = 'Killed' THEN 'killed'
+                                WHEN STATE LIKE 'Waiting for % lock' THEN 'waiting'
                                 WHEN COMMAND = 'Sleep' THEN 'idle' WHEN COMMAND = 'Daemon' THEN 'background' ELSE 'active' END AS phase,
                            INFO AS query, TIME AS seconds, HOST AS client, UNIX_TIMESTAMP() - TIME AS statement_start,
                            CASE WHEN STATE LIKE 'Waiting%' THEN STATE END AS wait,
