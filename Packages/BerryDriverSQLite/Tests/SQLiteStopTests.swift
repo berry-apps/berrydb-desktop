@@ -100,4 +100,33 @@ struct SQLiteStopTests {
         sqlite3_finalize(writer)
         await connection.close()
     }
+
+    /// `sqlite3_interrupt` on a connection that is closed is a use of freed
+    /// memory (https://www.sqlite.org/c3ref/interrupt.html), which a test
+    /// cannot see. What it can see is that no interrupt is sent once the
+    /// handle has closed.
+    @Test func noInterruptIsSentAfterTheClose() async throws {
+        let connection = try SQLiteConnection(path: ":memory:", registrar: nil)
+        let handle = connection.handle
+        #expect(handle.interrupt())
+
+        await connection.close()
+
+        try #require(!handle.interrupt())
+        connection.cancelCurrentQuery()
+        await connection.close()
+    }
+
+    /// Stop comes from any thread while the connection closes on its actor.
+    @Test func cancelsThatRaceTheCloseEndWithTheHandleClosed() async throws {
+        for _ in 0..<50 {
+            let connection = try SQLiteConnection(path: ":memory:", registrar: nil)
+            async let cancels: Void = withTaskGroup(of: Void.self) { group in
+                for _ in 0..<8 { group.addTask { connection.cancelCurrentQuery() } }
+            }
+            await connection.close()
+            await cancels
+            #expect(!connection.handle.interrupt())
+        }
+    }
 }

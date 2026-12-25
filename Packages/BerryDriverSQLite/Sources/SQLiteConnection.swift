@@ -9,8 +9,31 @@ final class SQLiteHandle: @unchecked Sendable {
     let db: OpaquePointer
     /// The statement that is stepped, while no other one is half read.
     private let alone = Mutex<StatementTurn?>(nil)
+    /// Whether `close()` has run. SQLite requires that the connection is
+    /// not closed before `sqlite3_interrupt` returns
+    /// (https://www.sqlite.org/c3ref/interrupt.html), and a cancel comes
+    /// from any thread while the connection closes on its actor. So the
+    /// close and every interrupt hold this lock, and none is sent after it.
+    private let closed = Mutex(false)
 
     init(db: OpaquePointer) { self.db = db }
+
+    /// Interrupts what the connection runs. False once it has closed.
+    @discardableResult
+    func interrupt() -> Bool {
+        closed.withLock { isClosed in
+            if !isClosed { sqlite3_interrupt(db) }
+            return !isClosed
+        }
+    }
+
+    func close() {
+        closed.withLock { isClosed in
+            guard !isClosed else { return }
+            isClosed = true
+            sqlite3_close_v2(db)
+        }
+    }
 
     /// Lets a cancel of `statement` end it until `release()`. False when it
     /// was cancelled before its first step, and is not to be stepped.
@@ -38,7 +61,7 @@ final class SQLiteHandle: @unchecked Sendable {
         }, Unmanaged.passUnretained(statement).toOpaque())
         guard statement.isCancelled else { return true }
         guard sqlite3_stmt_busy(stmt) != 0 else { return false }
-        if other == nil { sqlite3_interrupt(db) }
+        if other == nil { interrupt() }
         return true
     }
 
@@ -48,7 +71,7 @@ final class SQLiteHandle: @unchecked Sendable {
     }
 
     func interrupt(_ statement: StatementTurn) {
-        alone.withLock { if $0 === statement { sqlite3_interrupt(db) } }
+        alone.withLock { if $0 === statement { interrupt() } }
     }
 }
 
@@ -255,7 +278,7 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
     // MARK: - Control
 
     public nonisolated func cancelCurrentQuery() {
-        sqlite3_interrupt(handle.db)
+        handle.interrupt()
     }
 
     public func setDatabase(_ name: String) async throws {
@@ -271,7 +294,7 @@ public actor SQLiteConnection: DriverConnection, TransactionStateReporting {
     public func close() async {
         guard !isClosed else { return }
         isClosed = true
-        sqlite3_close_v2(handle.db)
+        handle.close()
         relatedItems?.remove()
     }
 
