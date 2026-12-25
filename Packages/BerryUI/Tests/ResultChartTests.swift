@@ -206,6 +206,10 @@ struct ResultChartTests {
         #expect(decimals.scale == .category)
         #expect(decimals.points.count == 3)
 
+        let neighbours = try chart(Request(x: 0, y: 1, combine: .sum), [[.int(1 << 53), .int(1)], [.int((1 << 53) + 1), .int(1)]])
+        #expect(neighbours.scale == .category)
+        #expect(neighbours.points.map(\.y) == [1, 1])
+
         // An average as PostgreSQL returns it, and the same long number twice.
         let apart = try chart(Request(kind: .line, x: 0, y: 1), [
             [.int(1 << 53), .int(1)], [.decimal("3.5000000000000000"), .int(1)], [.decimal("4.2500000000000000"), .int(1)],

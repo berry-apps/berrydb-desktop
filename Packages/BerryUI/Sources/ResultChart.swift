@@ -256,11 +256,11 @@ private struct Builder {
         for index in samples.indices { samples[index].series = moved[samples[index].series] }
     }
 
-    /// The number in full when a `Double` may not hold it: an integer
-    /// beyond 53 bits, a decimal of more than 15 digits.
+    /// The number in full when a `Double` may not hold it or its neighbour:
+    /// an integer of 53 bits or more, a decimal of more than 15 digits.
     private func exact(_ value: BerryValue) -> Decimal? {
         switch value {
-        case .int(let number) where number.magnitude > 1 << 53: Decimal(number)
+        case .int(let number) where number.magnitude >= 1 << 53: Decimal(number)
         case .decimal(let text) where text.utf8.count > 15: Decimal(string: text)
         default: nil
         }
