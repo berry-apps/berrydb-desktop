@@ -284,6 +284,78 @@ struct ProcessListStateTests {
         #expect(model.state == .loaded)
     }
 
+    // MARK: Keeping the list
+
+    @Test func aFailedReloadKeepsTheLastListWhichCannotBeActedOn() async {
+        let server = Server()
+        let model = await server.loadedModel()
+        let read = model.listing?.readAt
+        server.loadFailure = DriverError.connectionLost("reset by peer")
+
+        model.reloadOnRequest()
+        await model.waitForLoad()
+
+        #expect(model.isStale)
+        #expect(model.listing?.readAt == read)
+        #expect(model.arrangement.shownCount == 1)
+        for action in [SessionAction.cancelStatement, .endSession] {
+            #expect(!model.canSend(action, to: model.sessions[0]))
+        }
+
+        server.loadFailure = nil
+        model.reloadOnRequest()
+        await model.waitForLoad()
+        #expect(!model.isStale && model.canSend(.endSession, to: model.sessions[0]))
+    }
+
+    /// The selection is kept over a reload, and marked once the session is
+    /// gone, until another one is selected.
+    @Test func theSelectedSessionStaysSelected() async {
+        let server = Server()
+        let first = Self.session(1), second = Self.session(2)
+        server.sessions = [first, second]
+        let model = await server.loadedModel()
+        model.selection = first.key
+        for next in [[first, second], [second], [second]] {
+            server.sessions = next
+            model.reload()
+            await model.waitForLoad()
+            #expect(model.selection == first.key)
+            #expect(model.selected?.session == first)
+            #expect((model.ended != nil) == !next.contains(first))
+        }
+        #expect(model.arrangement.groups.flatMap(\.entries).count == 2)
+        #expect(!model.canSend(.endSession, to: first))
+
+        model.selection = second.key
+        #expect(model.ended == nil)
+        #expect(model.arrangement.groups.flatMap(\.entries).map(\.session) == [second])
+    }
+
+    /// Another session under the number of the selected one is not it.
+    @Test func theNumberAloneIsNotTheSelection() async {
+        let server = Server()
+        let model = await server.loadedModel()
+        model.selection = model.sessions[0].key
+        server.sessions = [Self.session(4242, start: "1766400999.5")]
+        model.reload()
+        await model.waitForLoad()
+        #expect(model.ended?.session.key.start == "1766400000.25")
+        #expect(model.arrangement.groups.flatMap(\.entries).count == 2)
+    }
+
+    @Test func hiddenSessionsAreCountedAndOneClickBringsThemBack() async {
+        let server = Server()
+        server.sessions = [Self.session(1), Self.session(2, state: "idle"), Self.session(3, state: "idle", role: .main)]
+        let model = await server.loadedModel()
+        #expect(ProcessListText.summary(of: model.arrangement).contains(L("\(2) idle")))
+        model.options.hidesOwn = true
+        model.options.search = "no such text"
+        model.showAll()
+        #expect(model.arrangement.shownCount == 3)
+        #expect(ProcessListText.summary(of: model.arrangement) == ProcessListText.count(3))
+    }
+
     // MARK: What is offered
 
     /// Without the privilege nothing is sent, and the statement that gives
@@ -380,11 +452,7 @@ struct ProcessListStateTests {
             "Sessions of other connections to this server appear here",
             "PID",
             "User",
-            "DB",
             "State",
-            "Query",
-            "Sec",
-            "Actions",
             "Cancel Statement",
             "End Session",
             "Keep Running",
@@ -404,7 +472,58 @@ struct ProcessListStateTests {
             "The connection dropped before the server answered, so it is not known whether this was carried out. Reload the list to see.",
             "This cancels the statement of another database session. The session stays open.",
             "Its open transaction will be undone. That can take a while, and its locks stay until it is done.",
-            "%lld processes",
+            "Needs Attention",
+            "All Sessions",
+            "Search sessions",
+            "Group by",
+            "No Groups",
+            "By %@",
+            "Group",
+            "Hide BerryDB's Own Sessions",
+            "Application",
+            "Client",
+            "Not reported",
+            "Waits for",
+            "Running",
+            "Transaction",
+            "Statement",
+            "Database",
+            "Sessions",
+            "How long the statement has run. Marked after 1 minute.",
+            "How long the transaction has been open. Marked when the session sits idle in it for more than 5 minutes.",
+            "a lock",
+            "Waits for a lock",
+            "Hidden by your privileges",
+            "Idle in transaction",
+            "Waiting",
+            "Server process",
+            "Unknown",
+            "1 session",
+            "%lld sessions",
+            "%lld idle",
+            "%lld of the server's own",
+            "%lld of BerryDB",
+            "%lld without your privileges",
+            "%lld not found by the search",
+            "%lld of %@ shown. Hidden: %@",
+            "Session %@",
+            "running for %@",
+            "transaction open for %@",
+            "Transaction open for",
+            "State as the server names it",
+            "Details of session %@",
+            "Last statement",
+            "Copy Statement",
+            "Your login lacks %@, so the server leaves out sessions of others or what they do.",
+            "This list is from %@. It could not be read again, so nothing can be done with it: %@",
+            "No session matches",
+            "Look for a user, an application, a database, a client or a part of the statement.",
+            "Nothing needs attention",
+            "No session runs a statement, waits for a lock or sits idle in an open transaction.",
+            "Show All",
+            "Read at %@",
+            "Show",
+            "Copy",
             "Close",
             "BerryDB (main connection)",
             "BerryDB (metadata)",
@@ -495,15 +614,113 @@ struct WorkspaceProcessMonitorTests {
 @MainActor
 @Suite("Process list pictures", .enabled(if: ViewSnapshot.folder != nil), .serialized)
 struct ProcessListPictures {
-    @Test func ownSessions() async throws {
-        let roles: [OwnSessionRole?] = [.main, .metadata, .diagram, nil]
-        let sessions = roles.enumerated().map { ProcessListStateTests.session(Int64(4_201 + $0), query: "SELECT 1", role: $1) }
+    private func write(_ name: String, _ model: ProcessListModel, height: CGFloat = 520) async throws {
         try await ViewSnapshot.write(
-            "processes", size: CGSize(width: 700, height: 420), settle: .milliseconds(400),
-            ProcessListView(
-                activity: PostgresDialect().activity,
-                load: { ServerActivityListing(sessions: sessions, connectionID: UUID()) }, send: { _, _, _ in .declined }, onClose: {}
-            )
+            "processes-\(name)", size: CGSize(width: 1000, height: height), settle: .milliseconds(400),
+            ProcessListView(model: model, onClose: {})
         )
+    }
+
+    /// The view of a server that lists `sessions`, after `prepare` set the
+    /// model up.
+    private func write(
+        _ name: String, _ sessions: [SessionSnapshot], access: ActivityAccess = ActivityAccess(login: "alice", user: "alice"),
+        height: CGFloat = 520, prepare: (ProcessListModel) async -> Void = { _ in }
+    ) async throws {
+        let server = Server()
+        server.sessions = sessions
+        server.access = access
+        let model = await server.loadedModel()
+        await prepare(model)
+        try await write(name, model, height: height)
+    }
+
+    static func session(
+        _ pid: Int64, _ state: SessionActivityState, raw: String? = nil, user: String = "shop_app", app: String? = "checkout",
+        client: String? = "10.0.4.17", query: String = "UPDATE orders SET status = 'paid' WHERE id = 1042", running: Double? = nil,
+        open: Double? = nil, wait: String? = nil, waits: Bool = false, progress: Double? = nil, step: String? = nil,
+        missing: String? = nil, role: OwnSessionRole? = nil
+    ) -> SessionSnapshot {
+        SessionSnapshot(
+            key: ServerSessionKey(id: ServerSessionID(pid), start: "1"), user: user, database: "shop", clientAddress: client, application: app,
+            state: state, rawState: raw ?? "\(state)", query: query, statementAge: running.map { .seconds($0) },
+            transactionAge: open.map { .seconds($0) }, wait: wait, waitsForLock: waits,
+            progress: ActivityProgress(percent: progress, step: step), missingPrivilege: missing, ownRole: role
+        )
+    }
+
+    private static let busy: [SessionSnapshot] = [
+        session(4201, .idleInTransaction, open: 842),
+        session(4202, .waiting, query: "UPDATE orders SET note = 'x'\nWHERE id = 1042", running: 95, open: 96, wait: "Lock: transactionid", waits: true),
+        session(
+            4203, .active, user: "etl", app: "nightly load", query: "CREATE INDEX CONCURRENTLY orders_by_day ON orders (created_at)",
+            running: 372, wait: "IO: DataFileRead", progress: 41, step: "building index: scanning table"
+        ),
+        session(4204, .active, user: "report", app: "Metabase", query: "SELECT count(*) FROM order_items", running: 3),
+        session(4205, .active, user: "alice", app: "BerryDB", query: "SELECT 1", running: 1, role: .main),
+        session(4206, .undoing, user: "etl", app: "nightly load", query: "DELETE FROM events", running: 60, open: 61, progress: 30),
+    ]
+    private static let idle = (0..<281).map { session(Int64(5000 + $0), .idle, query: "SELECT 1") }
+    private static let mixed = busy + idle + [session(90, .background, user: "", app: "", client: nil, query: "")]
+
+    @Test func attention() async throws {
+        try await write("attention", Self.mixed)
+        try await write("details", Self.mixed, height: 640) { $0.selection = Self.mixed[2].key }
+        try await write("grouped", Self.mixed) { $0.options.grouping = .application }
+        try await write("nothing", Array(Self.mixed.suffix(12)))
+        try await write("no-match", Self.mixed) { $0.options.search = "warehouse" }
+    }
+
+    /// Before there is a list: none to show, none yet, none to get.
+    @Test func withoutAList() async throws {
+        let empty = Server()
+        empty.sessions = []
+        try await write("empty", empty.loadedModel())
+
+        let refusing = Server()
+        refusing.loadFailure = DriverError.queryFailed(message: "permission denied for view pg_stat_activity", code: nil)
+        try await write("failed", refusing.model())
+
+        let slow = Server()
+        let hold = Hold()
+        slow.hold = hold
+        try await write("loading", slow.model())
+        await hold.open()
+    }
+
+    @Test func limits() async throws {
+        let theirs = Self.session(4201, .idleInTransaction, open: 842, missing: "pg_signal_backend")
+        let concealed = Self.session(4300, .unknown, raw: "", user: "billing", app: nil, client: nil, query: "<insufficient privilege>")
+        try await write(
+            "privileges", [theirs, concealed], access: ActivityAccess(login: "alice", missingViewPrivilege: "pg_read_all_stats"),
+            height: 600
+        ) { model in
+            model.options.scope = .all
+            model.selection = theirs.key
+        }
+    }
+
+    /// The selected session has ended, and then the list cannot be read
+    /// again: the view reads it once more when it appears.
+    @Test func lost() async throws {
+        let server = Server()
+        server.sessions = Self.mixed
+        let model = await server.loadedModel()
+        model.selection = Self.mixed[0].key
+        server.sessions = Array(Self.mixed.dropFirst())
+        model.reload()
+        await model.waitForLoad()
+        server.loadFailure = DriverError.connectionLost("reset by peer")
+        try await write("lost", model, height: 640)
+    }
+
+    @Test func manySessions() async throws {
+        let many = (0..<5000).map { number in
+            Self.session(
+                Int64(number + 100), number.isMultiple(of: 9) ? .idleInTransaction : .active, running: Double(number % 700),
+                open: Double(number % 900)
+            )
+        }
+        try await write("5000", many)
     }
 }

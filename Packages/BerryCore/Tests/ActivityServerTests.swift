@@ -130,6 +130,11 @@ private struct ActivityScene {
         if let failure { throw failure }
     }
 
+    /// The statement that opens a transaction on this engine.
+    func begin() throws -> String {
+        try #require(setup.session.dialect.transactions.begin)
+    }
+
     func id(of client: any DriverConnection) throws -> ServerSessionID {
         try ProcessMonitorScenario.sessionID(of: client)
     }
@@ -182,6 +187,18 @@ private struct ActivityScene {
         }
     }
 
+    /// A session that changed a row and went idle is listed with the age of
+    /// its transaction, which is what others may be waiting for.
+    func aChangedIdleSessionShowsItsTransaction() async throws {
+        try await withClients(1) { clients in
+            try await Self.execute(begin(), on: clients[0])
+            try await Self.execute("UPDATE \(table) SET v = 1 WHERE id = 1", on: clients[0])
+            let (_, idle) = try await listing(id(of: clients[0])) { $0.state == .idleInTransaction }
+            #expect((idle.transactionAge ?? .seconds(-1)) >= .zero)
+            #expect(!idle.waitsForLock && !idle.runsStatement)
+        }
+    }
+
     /// Ends a session with a large open transaction: the server lists it,
     /// undoing its changes, until they are undone.
     func endingALargeTransactionIsSeenThrough(fill: [String], update: String) async throws -> [SessionSnapshot] {
@@ -189,7 +206,7 @@ private struct ActivityScene {
         try await withClients(1) { clients in
             let client = clients[0]
             for statement in fill { try await Self.execute(statement, on: client) }
-            try await Self.execute(#require(setup.session.dialect.transactions.begin), on: client)
+            try await Self.execute(begin(), on: client)
             try await Self.execute(update, on: client)
             let (shown, target) = try await listing(id(of: client)) { $0.state == .idleInTransaction }
             #expect(target.transactionAge != nil)
@@ -225,6 +242,11 @@ private extension ConnectionConfig {
 @Suite("Activity on Postgres", .serialized, .enabled(if: !TestServer.postgresFamily.isEmpty))
 struct ActivityPostgresTests {
     @Test(arguments: TestServer.postgresFamily)
+    func aChangedIdleSessionShowsItsTransaction(server: TestServer) async throws {
+        try await ActivityScene.run(server, .postgres) { try await $0.aChangedIdleSessionShowsItsTransaction() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
     func cancellingKeepsTheSession(server: TestServer) async throws {
         try await ActivityScene.run(server, .postgres) { try await $0.cancelKeepsTheSession(sleep: "SELECT pg_sleep(60)") }
     }
@@ -245,6 +267,11 @@ struct ActivityPostgresTests {
 
 @Suite("Activity on MySQL and MariaDB", .serialized, .enabled(if: !TestServer.mysqlFamily.isEmpty))
 struct ActivityMySQLTests {
+    @Test(arguments: TestServer.mysqlFamily)
+    func aChangedIdleSessionShowsItsTransaction(server: TestServer) async throws {
+        try await ActivityScene.run(server, .mysql) { try await $0.aChangedIdleSessionShowsItsTransaction() }
+    }
+
     @Test(arguments: TestServer.mysqlFamily)
     func cancellingKeepsTheSession(server: TestServer) async throws {
         try await ActivityScene.run(server, .mysql) { try await $0.cancelKeepsTheSession(sleep: "SELECT SLEEP(60)") }
@@ -278,6 +305,11 @@ struct ActivityMySQLTests {
 /// `.serialized` for the reason `ProcessMonitorSQLServerTests` gives.
 @Suite("Activity on SQL Server", .serialized, .enabled(if: !TestServer.sqlServerFamily.isEmpty))
 struct ActivitySQLServerTests {
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aChangedIdleSessionShowsItsTransaction(server: TestServer) async throws {
+        try await ActivityScene.run(server, .sqlserver) { try await $0.aChangedIdleSessionShowsItsTransaction() }
+    }
+
     @Test(arguments: TestServer.sqlServerFamily)
     func missingPrivilegesAreNamed(server: TestServer) async throws {
         let login = "berry_low_\(UUID().uuidString.prefix(8).lowercased())"

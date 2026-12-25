@@ -40,6 +40,23 @@ final class ProcessListModel {
     private(set) var actionError: String?
     private(set) var progress: [ServerSessionKey: SessionActionProgress] = [:]
 
+    var options = SessionArrangement.Options() {
+        didSet { if options != oldValue { arrange() } }
+    }
+    var selection: ServerSessionKey? {
+        didSet {
+            guard selection != oldValue, let left = oldValue else { return }
+            // The session that was kept in the list for being selected.
+            if ended?.session.key == left { ended = nil }
+            arrange()
+        }
+    }
+    private(set) var arrangement = SessionArrangement()
+    /// The selected session, as it was last listed, when the server lists it
+    /// no more.
+    private(set) var ended: SessionEntry?
+
+    @ObservationIgnored private var entries: [SessionEntry] = []
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var followed: [ServerSessionKey: SessionAction] = [:]
     @ObservationIgnored private let load: Load
@@ -59,25 +76,63 @@ final class ProcessListModel {
 
     var sessions: [SessionSnapshot] { listing?.sessions ?? [] }
 
+    var selected: SessionEntry? {
+        guard let selection else { return nil }
+        return ended ?? entries.first { $0.session.key == selection }
+    }
+
+    /// True when the list on show could not be read again.
+    var isStale: Bool {
+        if case .failed = state { return listing != nil }
+        return false
+    }
+
+    func showAll() {
+        var all = options
+        all.scope = .all
+        all.hidesOwn = false
+        all.search = ""
+        options = all
+    }
+
+    private func arrange() {
+        arrangement = SessionArrangement(entries, keeping: selection, ended: ended, options: options)
+    }
+
     /// Reads the sessions again. A read that is still running is left to
     /// finish and no second one starts: the reads share one connection, so
     /// a second would only wait behind the first, and cancelling the first
-    /// cancels a statement on the server. A failed read keeps its error in
-    /// place of the list, so a server that refused the read does not look
-    /// like one with nothing running.
+    /// cancels a statement on the server. A failed read leaves the last list
+    /// in sight, which then cannot be acted on. Without one its error takes
+    /// the place of the list, so a server that refused the read does not
+    /// look like one with nothing running.
     func reload() {
         guard loadTask == nil else { return }
         state = .loading
         loadTask = Task {
             do {
-                listing = try await load()
+                let listing = try await load()
+                let listed = await Self.entries(of: listing)
+                // Read here and not before the waits, during which another
+                // session can be selected.
+                let before = selected
+                entries = listed
+                self.listing = listing
+                let isListed = entries.contains { $0.session.key == selection }
+                ended = isListed ? nil : ended ?? before
+                arrange()
                 state = .loaded
             } catch {
-                listing = nil
                 state = .failed(error.localizedDescription)
             }
             loadTask = nil
         }
+    }
+
+    /// Away from the main thread: taking the passwords out of thousands of
+    /// statements takes longer than a frame.
+    private nonisolated static func entries(of listing: ServerActivityListing) async -> [SessionEntry] {
+        await Task.detached { listing.sessions.map { SessionEntry($0, access: listing.access) } }.value
     }
 
     /// Reload and Try Again. The outcome of an earlier action describes the
@@ -98,10 +153,10 @@ final class ProcessListModel {
     // MARK: Actions
 
     /// The same request is never sent to a session twice, however long the
-    /// first one takes.
+    /// first one takes, and none to a session the server lists no more.
     func canSend(_ action: SessionAction, to session: SessionSnapshot) -> Bool {
         guard state == .loaded, !progress.values.contains(.sending), ProcessListText.canAct(on: session),
-              session.missingPrivilege == nil else { return false }
+              session.missingPrivilege == nil, ended?.session.key != session.key else { return false }
         if action == .cancelStatement, activity?.cancel == nil || !session.runsStatement { return false }
         return switch progress[session.key] {
         case nil, .cancelled?: true
