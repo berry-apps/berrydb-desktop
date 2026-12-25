@@ -178,18 +178,23 @@ struct ReadOnlyConnectionTests {
         workspace.save(profile: saved, secrets: ConnectionSecrets())
         await workspace.connect(profile: saved)
         #expect(!workspace.isReadOnlySession)
+        #expect(!workspace.readOnlyAwaitsReconnect)
         saved.isReadOnly = true
         workspace.save(profile: saved, secrets: ConnectionSecrets())
         #expect(workspace.isReadOnlySession)
+        #expect(workspace.readOnlyAwaitsReconnect)
         saved.isReadOnly = false
         workspace.save(profile: saved, secrets: ConnectionSecrets())
         #expect(workspace.isReadOnlySession)
+        // A reconnect would take the mode away.
+        #expect(!workspace.readOnlyAwaitsReconnect)
         await workspace.connect(profile: saved)
         #expect(!workspace.isReadOnlySession)
         saved.isReadOnly = true
         workspace.save(profile: saved, secrets: ConnectionSecrets())
         await workspace.connect(profile: saved)
         #expect(workspace.session?.config.isReadOnly == true)
+        #expect(!workspace.readOnlyAwaitsReconnect)
         workspace.duplicate(profile: saved)
         #expect(workspace.profiles.map(\.isReadOnly) == [true, true])
         workspace.disconnect()
@@ -204,13 +209,33 @@ struct ReadOnlyPictures {
         for driver in [DriverID.postgres, .mysql, .sqlserver] {
             var profile = ConnectionProfile(driverID: driver.rawValue, name: "Shop", host: "db.example")
             profile.environment = .production
-            profile.isReadOnly = driver != .postgres
+            profile.isReadOnly = true
             let sheet = ConnectionSheet(
                 profile: profile, availableDrivers: [driver],
                 onTest: { _ in ConnectionTestReport(steps: [], errorMessage: nil) }, onSave: { _, _ in }, tab: .advanced
             )
             try await ViewSnapshot.write("read-only-editor-\(driver.rawValue)", size: CGSize(width: 540, height: 900), sheet)
         }
+    }
+
+    @Test func theReconnectNotice() async throws {
+        DriverRegistry.register(SQLiteDriver.self)
+        let file = TemporaryStoreFile(), database = TemporaryStoreFile()
+        defer { file.remove(); database.remove() }
+        FileManager.default.createFile(atPath: database.path, contents: nil)
+        let workspace = try WorkspaceViewModel(storePath: file.path)
+        var saved = ConnectionProfile(driverID: "sqlite", name: "Shop", filePath: database.path)
+        workspace.save(profile: saved, secrets: ConnectionSecrets())
+        await workspace.connect(profile: saved)
+        saved.isReadOnly = true
+        workspace.save(profile: saved, secrets: ConnectionSecrets())
+        for width in [420, 900] {
+            try await ViewSnapshot.write(
+                "read-only-reconnect-\(width)", size: CGSize(width: width, height: 60),
+                ReadOnlyReconnectNotice(viewModel: workspace).frame(maxHeight: .infinity, alignment: .top)
+            )
+        }
+        workspace.disconnect()
     }
 
     @Test func theWindowStrip() async throws {

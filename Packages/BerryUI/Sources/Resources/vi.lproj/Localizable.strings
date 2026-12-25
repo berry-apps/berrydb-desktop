@@ -2219,9 +2219,9 @@
 "Pink" = "Hồng";
 "Brown" = "Nâu";
 "Every write asks first, and nothing is read in the background." = "Mọi lệnh ghi đều hỏi trước, và không đọc gì ở chế độ nền.";
-"The server's certificate is not checked." = "Chứng chỉ của máy chủ không được kiểm tra.";
+"The server's certificate is not checked." = "Chứng chỉ của server không được kiểm tra.";
 "Verify Certificate and Test" = "Kiểm tra chứng chỉ và thử kết nối";
-"The TLS setting was not changed. With a private certificate authority, choose its file in the TLS tab." = "Thiết lập TLS không thay đổi. Nếu dùng nơi cấp chứng chỉ riêng, chọn file của nơi đó trong thẻ TLS.";
+"The TLS setting was not changed. With a private certificate authority, choose its file in the TLS tab." = "Thiết lập TLS không thay đổi. Nếu dùng nơi cấp chứng chỉ riêng, chọn tệp của nơi đó trong thẻ TLS.";
 "Make this connection less strict?" = "Nới lỏng bảo vệ cho kết nối này?";
 "Make Less Strict" = "Nới lỏng";
 "In a window that is connected, this counts from the next connect." = "Trong cửa sổ đang kết nối, thay đổi có hiệu lực từ lần kết nối sau.";
@@ -2263,8 +2263,7 @@
 "This connection is read-only, so nothing can be changed here." = "Kết nối này chỉ đọc nên không thay đổi được gì ở đây.";
 "Nothing was sent" = "Chưa gửi gì";
 "Statements that change data or structure can run again." = "Câu lệnh thay đổi dữ liệu hoặc cấu trúc lại chạy được.";
-"Open in Read-Only Mode" = "Mở ở chế độ chỉ đọc";
-"For a connection you only look at. You can turn it off below." = "Dành cho kết nối chỉ để xem. Có thể tắt ở bên dưới.";
+"Read-only mode is on: BerryDB refuses writes. The database refuses them itself once you reconnect." = "Chế độ chỉ đọc đang bật: BerryDB từ chối lệnh ghi. Sau khi kết nối lại, chính database cũng từ chối.";
 "Refuse everything that writes" = "Từ chối mọi thao tác ghi";
 "PostgreSQL refuses writes to tables itself, also inside functions. A function that writes files or reaches another server can still do so if the account may." = "PostgreSQL tự từ chối việc ghi vào bảng, kể cả trong hàm. Hàm ghi tệp hoặc kết nối tới server khác vẫn chạy được nếu tài khoản có quyền.";
 "The server refuses writes to tables itself, also inside functions. An account with the FILE right can still write files on the server." = "Server tự từ chối việc ghi vào bảng, kể cả trong hàm. Tài khoản có quyền FILE vẫn ghi được tệp trên server.";

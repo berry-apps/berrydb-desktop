@@ -2209,6 +2209,7 @@ public struct WorkspaceView: View {
         detailContent
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .top, spacing: 0) { tunnelEndNotice }
+            .safeAreaInset(edge: .top, spacing: 0) { ReadOnlyReconnectNotice(viewModel: viewModel) }
             .connectionWaitBanner(viewModel.session)
     }
 

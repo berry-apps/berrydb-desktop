@@ -67,10 +67,14 @@ struct EnvironmentBadge: View {
     /// Read out with the label where the badge is the only place that names
     /// the connection.
     var connectionName: String?
+    /// Where nothing beside the badge needs the room.
+    var isWhole = false
     @Environment(\.colorSchemeContrast) private var contrast
 
+    var text: String { isWhole ? label.title : label.shortTitle }
+
     var body: some View {
-        Text(verbatim: label.shortTitle)
+        Text(verbatim: text)
             .font(.system(size: 10, weight: .semibold))
             .lineLimit(1)
             .fixedSize()

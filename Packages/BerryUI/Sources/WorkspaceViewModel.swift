@@ -876,12 +876,19 @@ public final class WorkspaceViewModel {
         return "BerryDB"
     }
 
+    private var openSession: (any ProtectedSession)? {
+        let sessions: [(any ProtectedSession)?] = [session, dataSourceSession, keyValueSession]
+        return sessions.lazy.compactMap { $0 }.first
+    }
+
+    private var openProfile: ConnectionProfile? { profiles.first { $0.id == activeProfileID } }
+
     /// The protection of the open connection, nil without one. The sessions
     /// hold it outside of what a view observes, so what the saved connection
     /// adds to it is read from `profiles`.
     var openProtection: ConnectionProtection? {
-        let open = session?.protection ?? dataSourceSession?.protection ?? keyValueSession?.protection
-        guard let saved = profiles.first(where: { $0.id == activeProfileID })?.protection else { return open }
+        let open = openSession?.protection
+        guard let saved = openProfile?.protection else { return open }
         return open?.tightened(by: saved)
     }
 
@@ -902,6 +909,20 @@ public final class WorkspaceViewModel {
     public var isProductionSession: Bool { openProtection?.isProduction ?? false }
 
     var isReadOnlySession: Bool { openProtection?.isReadOnly ?? false }
+
+    /// The mode was turned on after this window connected, and the engine has
+    /// one of its own, which it is given only when a connection opens.
+    var readOnlyAwaitsReconnect: Bool {
+        guard let config = session?.config, config.driver.enforcesReadOnlyMode, !config.isReadOnly else { return false }
+        return openProfile?.isReadOnly == true
+    }
+
+    /// Connects again as the connection is saved now. Work that this would
+    /// drop is asked about first.
+    func reconnect() {
+        guard let profile = openProfile else { return }
+        confirmingConnect(.reconnecting) { [self] in await connect(profile: profile, alreadyBegun: true) }
+    }
 
     /// What a window's title says about its connection.
     var protectionSubtitle: String {
@@ -1244,10 +1265,15 @@ public final class WorkspaceViewModel {
 
     private func reloadProfiles() {
         profiles = (try? store?.allProfiles()) ?? profiles
-        guard let saved = profiles.first(where: { $0.id == activeProfileID })?.protection else { return }
-        session?.tightenProtection(by: saved)
-        dataSourceSession?.tightenProtection(by: saved)
-        keyValueSession?.tightenProtection(by: saved)
+        tightenOpenSession()
+    }
+
+    /// Every connect path calls this once its session is there: the session
+    /// was given the protection from before the Keychain, the tunnel and the
+    /// login, and the connection may have been saved as a stricter one since.
+    private func tightenOpenSession() {
+        guard let saved = openProfile?.protection else { return }
+        openSession?.tightenProtection(by: saved)
     }
 
     /// A file a saved profile connects with that can no longer be opened. The
@@ -1286,7 +1312,16 @@ public final class WorkspaceViewModel {
         case let .success(access):
             if access.needsSaving {
                 do {
-                    try store?.save(access.stored)
+                    // Another window can have saved the connection since
+                    // `profile` was read, as a stricter one for example, so
+                    // only the files go into what is stored now.
+                    var saved = profiles.first { $0.id == profile.id } ?? profile
+                    for field in ProfileFileField.fields(of: profile)
+                    where saved[keyPath: field.path] == profile[keyPath: field.path] {
+                        saved[keyPath: field.path] = access.stored[keyPath: field.path]
+                        saved[keyPath: field.bookmark] = access.stored[keyPath: field.bookmark]
+                    }
+                    try store?.save(saved)
                     reloadProfiles()
                 } catch {
                     storeError = error.localizedDescription
@@ -1724,6 +1759,7 @@ public final class WorkspaceViewModel {
             if let profileID { leftGraphProfiles.remove(profileID) }
             dropTabs()
             activeProfileID = profileID
+            tightenOpenSession()
             catalog = SchemaCatalog(session: newSession, snapshotSink: snapshotSink)
             transaction = transactionController(for: newSession)
             Task { [planRouter, newSession] in await planRouter.openEarly(for: newSession) }
@@ -4801,6 +4837,7 @@ public final class WorkspaceViewModel {
                 )
                 watchTunnel(tunnel, profileID: profile.id)
                 activeProfileID = profile.id
+                tightenOpenSession()
                 selectedCollectionID = nil
                 try await refreshCollections()
             } catch {
@@ -4892,6 +4929,7 @@ public final class WorkspaceViewModel {
                 )
                 watchTunnel(tunnel, profileID: profile.id)
                 activeProfileID = profile.id
+                tightenOpenSession()
             } catch {
                 await tunnel?.close()
                 throw error

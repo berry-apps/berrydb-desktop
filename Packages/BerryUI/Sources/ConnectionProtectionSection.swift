@@ -121,17 +121,13 @@ struct ConnectionProtectionSection<CertificateCheck: View>: View {
                 }
             }
             if let label = environment.label {
-                LabeledContent(L("Shown as")) { EnvironmentBadge(label: label) }
+                LabeledContent(L("Shown as")) { EnvironmentBadge(label: label, isWhole: true) }
             }
             if environment.kind == .production {
                 Text(L("Every write asks first, and nothing is read in the background."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 certificateCheck()
-                if !isReadOnly {
-                    Button(L("Open in Read-Only Mode")) { isReadOnly = true }
-                        .help(L("For a connection you only look at. You can turn it off below."))
-                }
             }
         }
         Section(L("Read-only")) {

@@ -49,3 +49,19 @@ struct ReadOnlyMenuNote: View {
         if isReadOnly { Text(ReadOnlyText.reason) }
     }
 }
+
+/// Shown while only the app's own check refuses writes, because the mode was
+/// turned on in a connected window.
+struct ReadOnlyReconnectNotice: View {
+    let viewModel: WorkspaceViewModel
+
+    var body: some View {
+        if viewModel.readOnlyAwaitsReconnect {
+            WindowNotice(text: L("Read-only mode is on: BerryDB refuses writes. The database refuses them itself once you reconnect.")) {
+                Image(systemName: "lock.fill").accessibilityHidden(true)
+            } action: {
+                Button(L("Reconnect")) { viewModel.reconnect() }
+            }
+        }
+    }
+}
