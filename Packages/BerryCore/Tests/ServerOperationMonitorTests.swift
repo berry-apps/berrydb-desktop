@@ -4,7 +4,7 @@ import Testing
 
 @testable import BerryCore
 
-@Suite("ServerOperationMonitor")
+@Suite("ServerOperationMonitor", .timeLimit(.minutes(2)))
 struct ServerOperationMonitorTests {
     /// A server that runs one operation, and says what it was asked.
     private actor Server: OperationMonitoring {
@@ -17,12 +17,18 @@ struct ServerOperationMonitorTests {
         var isAlive = true
         var failure: DriverError?
         var stopFailure: DriverError?
+        /// While it is open no answer comes.
+        nonisolated let silence = AsyncStream<Void>.makeStream()
 
-        init(_ running: [SessionSnapshot]) { self.running = running }
+        init(_ running: [SessionSnapshot], isSilent: Bool = false) {
+            self.running = running
+            if !isSilent { silence.continuation.finish() }
+        }
 
         nonisolated func stopCommand(for id: ServerSessionID) -> String { "stop \(id.text)" }
         func operations(ownConnections: [ServerSessionID: OwnSessionRole], knownAccess: ActivityAccess?) async throws -> ActivitySnapshot {
             reads += 1
+            for await _ in silence.stream {}
             if let failure { throw failure }
             return ActivitySnapshot(sessions: running)
         }
@@ -78,9 +84,11 @@ struct ServerOperationMonitorTests {
         )
     }
 
-    private static func monitor(_ servers: [Server]) -> (ServerOperationMonitor, Openings) {
+    private static func monitor(_ servers: [Server], listBound: Duration = .seconds(60)) -> (ServerOperationMonitor, Openings) {
         let openings = Openings(servers)
-        let monitor = ServerOperationMonitor(sessionID: UUID(), profileID: nil, ownSessions: OwnServerSessions()) { try await openings.next() }
+        let monitor = ServerOperationMonitor(
+            sessionID: UUID(), profileID: nil, ownSessions: OwnServerSessions(), listBound: listBound
+        ) { try await openings.next() }
         return (monitor, openings)
     }
 
@@ -153,6 +161,22 @@ struct ServerOperationMonitorTests {
         }
         #expect(await openings.count == 2)
         #expect(await second.stopped.isEmpty)
+    }
+
+    /// A connection can break without either end being told. The list is
+    /// given up then, and the next one takes another connection.
+    @Test func aServerThatNeverAnswersIsNotWaitedForForever() async throws {
+        let silent = Server([], isSilent: true), next = Server([Self.operation()])
+        let (monitor, openings) = Self.monitor([silent, next], listBound: .milliseconds(50))
+        let error = await #expect(throws: DriverError.self) { try await monitor.listing() }
+        guard case .connectionLost? = error else {
+            Issue.record("\(String(describing: error))")
+            return
+        }
+        // The next server answers at once, but on a busy machine not always
+        // within that time.
+        _ = try? await monitor.listing()
+        #expect(await openings.count == 2)
     }
 
     /// Only the server's refusal says that the request had no effect.

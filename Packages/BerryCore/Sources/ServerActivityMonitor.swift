@@ -86,6 +86,16 @@ public struct ServerActivityMonitor: Sendable {
     /// shown without it after that.
     var lockWaitBound: Duration = .seconds(5)
 
+    /// How long the server may take for the list in all. A connection that
+    /// broke without a word, as one does while the Mac sleeps, would keep a
+    /// read waiting for good. Longer than any limit the server is given.
+    static let listBound: Duration = .seconds(30)
+    var listBound = Self.listBound
+
+    static func noAnswer(within bound: Duration) -> DriverError {
+        .connectionLost("no answer within \(Int(bound.seconds)) seconds")
+    }
+
     /// How long the plan of a running statement may take in all.
     var planBound: Duration = .seconds(15)
 
@@ -105,6 +115,18 @@ public struct ServerActivityMonitor: Sendable {
         for session: Session, following earlier: ServerActivityListing? = nil, withLockWaits: Bool
     ) async throws -> ServerActivityListing {
         let connection = try await connections.connection(for: session)
+        guard let listing = try await boundedResult(within: listBound, of: {
+            try await read(on: connection, for: session, following: earlier, withLockWaits: withLockWaits)
+        }) else {
+            await connections.abandon(sessionID: session.id)
+            throw Self.noAnswer(within: listBound)
+        }
+        return listing
+    }
+
+    private func read(
+        on connection: any DriverConnection, for session: Session, following earlier: ServerActivityListing?, withLockWaits: Bool
+    ) async throws -> ServerActivityListing {
         let earlier = earlier?.connectionID == connection.id ? earlier : nil
         do {
             let querying = MonitorQuerying(session: session, connection: connection)

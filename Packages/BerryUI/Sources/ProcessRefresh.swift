@@ -29,9 +29,11 @@ enum RefreshInterval: Int, CaseIterable, Sendable {
     private static let key = "berry.processes.refresh"
 }
 
-/// Tells when nobody can see the window the view sits in: it is in the Dock,
-/// the app is hidden, or the Mac goes to sleep. A window behind another one
-/// counts as seen, since a part of it may be.
+/// Tells when nobody can see the window the view sits in, or the Mac goes to
+/// sleep. A window is out of sight in the Dock, while its app is hidden,
+/// behind other windows that cover all of it, on another Space and on a
+/// locked screen
+/// (https://developer.apple.com/documentation/appkit/nswindow/occlusionstate-swift.property).
 struct WindowSightObserver: NSViewRepresentable {
     let onChange: @MainActor (_ isAway: Bool) -> Void
 
@@ -42,8 +44,7 @@ struct WindowSightObserver: NSViewRepresentable {
     final class ObserverView: NSView {
         var onChange: @MainActor (Bool) -> Void
         private var isAsleep = false
-        private var isMinimized = false
-        private var isHiddenApp = false
+        private var isOutOfSight = false
         private var reported = false
 
         init(onChange: @escaping @MainActor (Bool) -> Void) {
@@ -63,29 +64,25 @@ struct WindowSightObserver: NSViewRepresentable {
             center.removeObserver(self)
             workspace.removeObserver(self)
             guard let window else { return }
-            let changes: [(Notification.Name, Selector, Any?)] = [
-                (NSWindow.didMiniaturizeNotification, #selector(minimized), window),
-                (NSWindow.didDeminiaturizeNotification, #selector(restored), window),
-                (NSApplication.didHideNotification, #selector(appHidden), nil),
-                (NSApplication.didUnhideNotification, #selector(appShown), nil),
-            ]
-            for (name, selector, object) in changes { center.addObserver(self, selector: selector, name: name, object: object) }
+            center.addObserver(self, selector: #selector(sightChanged), name: NSWindow.didChangeOcclusionStateNotification, object: window)
             workspace.addObserver(self, selector: #selector(fellAsleep), name: NSWorkspace.willSleepNotification, object: nil)
             workspace.addObserver(self, selector: #selector(wokeUp), name: NSWorkspace.didWakeNotification, object: nil)
-            isMinimized = window.isMiniaturized
-            isHiddenApp = NSApp?.isHidden ?? false
+            // A window that is about to open is not in sight yet either, and
+            // no change may follow. One in the Dock stays there.
+            isOutOfSight = window.isMiniaturized
             report()
         }
 
-        @objc private func minimized() { isMinimized = true; report() }
-        @objc private func restored() { isMinimized = false; report() }
-        @objc private func appHidden() { isHiddenApp = true; report() }
-        @objc private func appShown() { isHiddenApp = false; report() }
+        @objc private func sightChanged() {
+            isOutOfSight = window.map { !$0.occlusionState.contains(.visible) } ?? false
+            report()
+        }
+
         @objc private func fellAsleep() { isAsleep = true; report() }
         @objc private func wokeUp() { isAsleep = false; report() }
 
         private func report() {
-            let isAway = isMinimized || isHiddenApp || isAsleep
+            let isAway = isOutOfSight || isAsleep
             guard isAway != reported else { return }
             reported = isAway
             onChange(isAway)
