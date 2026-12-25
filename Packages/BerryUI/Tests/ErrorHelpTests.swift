@@ -257,7 +257,7 @@ struct ErrorHelpTests {
         #expect(!titles.isEmpty)
         DiagnosticLog.default.flush()
         let stored = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).map { try Data(contentsOf: $0) }
-        #expect(stored.contains { $0.range(of: Data("This statement failed.".utf8)) != nil })
+        #expect(stored.contains { $0.range(of: Data("A statement failed.".utf8)) != nil })
         var places = assistant.server.bodies + stored + [Data(titles.joined(separator: "\n").utf8)]
         places.append(Data((try? Data(contentsOf: DiagnosticLog.default.fileURL))?.dropFirst(logged) ?? Data()))
         for place in places {
@@ -297,6 +297,43 @@ struct ErrorHelpTests {
         #expect(try await tool("read_current_tab").contains("zqann"))
     }
 
+    /// The next message is one with tools again. What they write would take the
+    /// place of the values and comments of the user.
+    @Test func noToolWritesWhatWasLeftOut() async throws {
+        let assistant = try await Assistant(answer: "Why not.")
+        defer { assistant.server.stop() }
+        let controller = assistant.controller, workspace = assistant.workspace, mine = "-- mine\n" + Self.insert
+        workspace.newEditorTab(text: mine)
+        let document = try #require(workspace.activeTab?.failedQueryTab as? EditorDocument)
+        controller.readActiveTab = { workspace.activeTabSnapshot() }
+        controller.onPropose = { sql, _ in document.text = sql }
+        controller.createDebugTab = { sql, title in workspace.newEditorTab(text: sql, title: title) }
+        controller.openMermaidTab = { text, _ in workspace.newEditorTab(text: text) }
+        let (_, query) = try await failed(Self.insert)
+        await controller.ask(.explain, about: query, question: await query.question(), includingValues: false)
+        func call(_ name: String, _ args: [String: String]) async throws -> ToolOutcome {
+            let router = try #require(controller.toolRouter)
+            return await router.execute(AIToolCall(id: "1", name: name, args: args), lease: .alwaysValid())
+        }
+
+        let masked = "INSERT INTO users (NAME_1, age) VALUES ('VALUE_1', VALUE_2)"
+        for (name, args) in [
+            ("propose_sql", ["sql": masked]), ("propose_query", ["query": masked]), ("create_debug_tab", ["sql": masked, "title": "a"]),
+            ("create_debug_tab", ["sql": "SELECT 1", "title": "NAME_1"]), ("run_sql", ["sql": "SELECT 'VALUE_1'"]),
+            ("open_mermaid_tab", ["diagram": "flowchart\nNAME_1"]), ("mcp:files:write", ["text": masked]),
+        ] {
+            let outcome = try await call(name, args)
+            #expect(outcome.status == "error" && "\(outcome)".contains("Suggest a Fix"), "\(name): \(outcome)")
+        }
+        #expect(document.text == mine && workspace.tabs.count == 1)
+
+        #expect(try await call("propose_sql", ["sql": "SELECT 2"]).status == "ok")
+        #expect(document.text == mine && workspace.tabs.count == 2)
+        controller.aiSession?.startNewThread()
+        #expect(try await call("propose_sql", ["sql": masked]).status == "ok")
+        #expect(document.text == masked)
+    }
+
     /// The tables are read after the click. The statement goes to nobody when
     /// the panel then belongs to another connection or conversation.
     @Test(arguments: ["connection", "conversation", "off", "none"])
@@ -332,7 +369,7 @@ struct ErrorHelpTests {
                 #expect(ErrorQuestion.Kind(asking: try #require(await question.content(kind)?.text)) == kind)
             }
         }
-        #expect(ErrorQuestion.Kind(asking: "This statement failed.") == nil)
+        #expect(ErrorQuestion.Kind(asking: "A statement failed. Correct it.\n\nPlease.") == nil)
         await assistant.controller.ask(.explain, about: query, question: question, includingValues: false)
         let threads = await assistant.controller.aiSession?.availableThreads() ?? []
         #expect(threads.map(\.title) == [String("Explain Error: INSERT INTO users (NAME_1, age) VALUES".prefix(48))])
@@ -373,7 +410,38 @@ struct ErrorHelpTests {
         #expect(text.contains("- email TEXT, not null") && text.contains("- foreign key city to city.id"))
         #expect(text.contains("Engine: SQLite 3.") && !text.contains("ann@example.com") && !text.contains("Tables: "))
         let missing = try await question("SELECT * FROM usres")
-        #expect(missing.contains("Tables: ") && missing.contains("users"))
+        #expect(missing.contains("\n\nTables: users\n\n") && missing.contains("NAME_1 resembles: users"))
+    }
+
+    /// The names of all tables can be those of customers.
+    @Test(arguments: [
+        ("function fooo(integer) does not exist", ValueMask.Language.sql(.postgres), nil),
+        ("column \"orders\" does not exist", .sql(.postgres), nil),
+        ("relation \"shop.order\" does not exist", .sql(.postgres), "Tables: orders"),
+        ("Table 'shop.order' doesn't exist", .sql(.mysql), "Tables: orders"), ("Invalid object name 'order'.", .sql(.sqlserver), "Tables: orders"),
+        ("no such table: main.order", .sql(.sqlite), "Tables: orders"), ("relation \"invoice\" does not exist", .sql(.postgres), nil),
+        ("no such index [order]", .script, "Collections: orders"), ("Collection `order` doesn't exist!", .script, "Collections: orders"),
+    ] as [(String, ValueMask.Language, String?)])
+    func onlyTablesLikeAMissingOneAreNamed(message: String, language: ValueMask.Language, expected: String?) async throws {
+        let question = ErrorQuestion(
+            statement: "SELECT 1", language: language, engine: "", failure: QueryFailure(message: message),
+            names: ["customer_acme", "customer_ann_lee", "orders"]
+        )
+        let text = try #require(await question.content(.fix)?.text)
+        #expect(!text.contains("customer") && expected.map(text.contains) ?? !text.contains("Tables: "), "\(text)")
+    }
+
+    /// The user looks for the data. A server can send megabytes of it.
+    @Test(arguments: [false, true])
+    func theFactsComeFirstAndHaveALimit(includingValues: Bool) async throws {
+        var fields = ServerErrorFields()
+        fields.detail = String(repeating: "y", count: 1_000_000)
+        let failure = QueryFailure(DriverError.queryFailed(message: String(repeating: "x", count: 1_000_000), code: nil, fields: fields))
+        let question = ErrorQuestion(statement: "SELECT 1", language: .sql(.postgres), engine: "", failure: failure)
+        let content = try #require(await question.content(.explain, includingValues: includingValues))
+        #expect(content.text.count < 12_000 && content.facts.contains("(cut)"))
+        #expect(content.text == content.facts + "\n\n" + content.instructions)
+        #expect(content.facts.hasPrefix("A statement failed. Explain the error.\n\nStatement:") && !content.facts.contains("No tools"))
     }
 
     @Test func aTextThatWasNotSentIsNoQuestion() async throws {
@@ -413,6 +481,38 @@ struct ErrorHelpTests {
         ] {
             #expect(await fix(Self.wrong, answer) == nil, "\(answer)")
         }
+    }
+
+    @Test func aFixHasTheWordAMisspeltOneResembles() async throws {
+        let question = ErrorQuestion(
+            statement: "SELECT id -- the id\nFORM users WHERE name = 'Ann'", language: .sql(.postgres), engine: "",
+            failure: QueryFailure(message: "syntax error at or near \"users\""), names: ["users"], otherNames: ["id", "name"]
+        )
+        let content = try #require(await question.content(.fix))
+        #expect(content.facts.contains("NAME_1 users WHERE name = 'VALUE_1'") && content.facts.contains("NAME_1 resembles: FROM, FOR"))
+        #expect(!content.facts.contains("FORM") && content.droppedComments)
+        #expect(content.correction(in: "```\nSELECT id\nFROM users WHERE name = 'VALUE_1'\n```") == "SELECT id\nFROM users WHERE name = 'Ann'")
+    }
+
+    /// SQLite reads a name that it does not know as a text.
+    @Test func aValueIsNotPutInThePlaceOfAnother() async throws {
+        let question = ErrorQuestion(
+            statement: "UPDATE users SET name = \"Ann\" WHER name = \"ann\"", language: .sql(.sqlite), engine: "",
+            failure: QueryFailure(message: "near \"name\": syntax error"), names: ["users"], otherNames: ["name"]
+        )
+        let content = try #require(await question.content(.fix))
+        #expect(content.statement == "UPDATE users SET name = \"NAME_1\" NAME_2 name = \"NAME_3\"")
+        #expect(content.correction(in: "```\nUPDATE users SET name = \"NAME_1\" WHERE name = \"NAME_3\"\n```")
+            == "UPDATE users SET name = \"Ann\" WHERE name = \"ann\"")
+    }
+
+    @Test func aScriptOfTwoStatementsIsNoFix() async throws {
+        let question = ErrorQuestion(
+            statement: "db.users.find({ age: 5 }", language: .script, engine: "", failure: QueryFailure(message: "no"), names: ["users"]
+        )
+        let content = try #require(await question.content(.fix))
+        #expect(content.correction(in: "```\ndb.users.find({ NAME_1: VALUE_1 })\n```") == "db.users.find({ age: 5 })")
+        #expect(content.correction(in: "```\ndb.users.find({ NAME_1: VALUE_1 }); db.users.drop()\n```") == nil)
     }
 
     @Test func aFixIsOfferedUntilTheConversationGoesOn() async throws {
@@ -759,7 +859,8 @@ struct ErrorHelpTests {
         for key in [
             "Explain Error", "Suggest a Fix", "What Is Sent", "This statement is too long to send.", "The assistant is still answering.",
             "Question", "Include the values for this question", "Corrected statement", "It has not been run.", "Use in Editor",
-            "Without them, values and unknown words are replaced by words such as VALUE_1 and NAME_1, and comments are left out.",
+            "Without them, values and unknown words are replaced by words such as VALUE_1 and NAME_1, and comments are left out. Names of tables and columns are sent, also those an unknown word resembles.",
+            "Instructions for the assistant", "It has not been run. The comments are removed.",
             "Removed: %@", "Added: %@",
             "Reconnect", "Copy", "Close", "Explain this error", "Suggest a fix for this error", "It was sent with its values.",
             "Text for the assistant", "Expanded", "Collapsed", "Words such as VALUE_1 and NAME_1 stand for what was not sent.",
@@ -775,7 +876,7 @@ struct ErrorHelpTests {
     func pictures() async throws {
         let assistant = try await Assistant(answer: "The first word is misspelled: `SELCT` is no command, so the server could not read the statement.\n\n```sql\nSELECT *\nFROM users\nWHERE users.email = 'VALUE_1'\nORDER BY age\n```")
         defer { assistant.server.stop() }
-        let (_, query) = try await failed("SELCT *\nFROM users\nWHERE users.email = 'ann@example.com'\nORDER BY age"), workspace = assistant.workspace
+        let (_, query) = try await failed("SELCT * -- all\nFROM users\nWHERE users.email = 'ann@example.com'\nORDER BY age"), workspace = assistant.workspace
         let (_, insert) = try await failed(Self.insert), question = await insert.question()
         let (_, lost) = try await failed(Self.insert, on: Self.session(failing: .connectionLost("server closed the connection")))
         for width in [320.0, 760] {
@@ -785,8 +886,10 @@ struct ErrorHelpTests {
         try await connect(workspace)
         let lostView = QueryErrorView(failure: lost.failure, query: lost).environment(workspace)
         try await ViewSnapshot.write("lost", size: CGSize(width: 480, height: 160), lostView)
-        for (name, values) in [("masked", false), ("values", true)] {
-            let preview = ErrorQuestionPreview(load: { question }, ask: { _, _ in }, question: question, kind: .fix, includesValues: values)
+        for (name, values, isOpen) in [("masked", false, false), ("values", true, false), ("instructions", false, true)] {
+            let preview = ErrorQuestionPreview(
+                load: { question }, ask: { _, _ in }, question: question, kind: .fix, includesValues: values, showsInstructions: isOpen
+            )
             try await ViewSnapshot.write("question-\(name)", size: CGSize(width: 440, height: 440), preview)
         }
         let secret = FailedQuery(

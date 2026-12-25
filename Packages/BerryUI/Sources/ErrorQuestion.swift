@@ -77,12 +77,18 @@ struct ErrorQuestion: Sendable {
 
     /// The text and what puts the values back into the answer.
     struct Content: Sendable {
-        let text: String
+        /// What is known about the failure, which a user wants to check.
+        let facts: String
+        /// The same for every question, apart from the words it explains.
+        let instructions: String
+        var text: String { facts + "\n\n" + instructions }
         /// The statement as it stands in `text`. Empty when it cannot be sent.
         let statement: String
         fileprivate let mask: ValueMask
         fileprivate let original: String
         fileprivate let language: ValueMask.Language
+        /// A corrected statement has none of its comments then.
+        let droppedComments: Bool
     }
 
     /// Behind the kept text of a question that was sent with the values,
@@ -95,11 +101,12 @@ struct ErrorQuestion: Sendable {
     static func isAboutSecrets(_ statement: String, _ failure: QueryFailure) async -> Bool {
         let fields = failure.fields
         let messages = [failure.message, fields?.detail, fields?.hint, fields?.context].compactMap(\.self)
-        return [statement, fields?.internalQuery ?? ""].contains { ValueMask.isAboutSecrets($0) }
+        return [statement, fields?.internalQuery.map(Self.start(of:)) ?? ""].contains { ValueMask.isAboutSecrets($0) }
             || messages.contains { ValueMask.isAboutSecrets($0, isMessage: true) }
     }
 
-    private static let tableLimit = 8, columnLimit = 100, nameLimit = 100
+    private static let tableLimit = 8, columnLimit = 100, nameLimit = 20
+    private static func start(of query: String) -> String { String(query.prefix(4_000)) }
 
     /// Every name of the schema that is known here.
     var knownNames: [String] {
@@ -115,37 +122,35 @@ struct ErrorQuestion: Sendable {
     func content(_ kind: Kind, includingValues: Bool = false) async -> Content? {
         guard await !Self.isAboutSecrets(statement, failure) else { return nil }
         var mask = ValueMask(names: knownNames, language: language, keepsValues: includingValues)
-        var sections = [Self.request(kind, answersIn: answersIn)]
+        var facts = [kind.heading], words = ""
         let server = "Engine: " + [engine, version].compactMap(\.self).joined(separator: " ")
         let codes = [("Code", failure.code), ("SQLSTATE", failure.fields?.sqlState)].compactMap { label, code in code.map { "\(label): \($0)" } }
-        guard let sent = mask.mask(statement: statement)?.trimmingCharacters(in: .whitespacesAndNewlines) else {
-            sections.append("The statement and the words of the server are left out, because nothing tells for sure where the quotes and comments in the statement end. A quote that does not close is a common cause.")
-            sections += [server, "Error:\n" + (codes.isEmpty ? "It has no code." : codes.joined(separator: "\n"))]
-            return Content(text: sections.joined(separator: "\n\n"), statement: "", mask: mask, original: statement, language: language)
+        let sent = mask.mask(statement: statement)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let droppedComments = mask.droppedComments
+        if let sent {
+            facts += ["Statement:\n```\n\(sent)\n```", "Error:\n" + (error(with: &mask) + codes).joined(separator: "\n")]
+            if !mask.resemblances.isEmpty { facts.append(mask.resemblances.joined(separator: "\n")) }
+            facts += structure()
+        } else {
+            facts.append("The statement and the words of the server are left out, because nothing tells for sure where the quotes and comments in the statement end. A quote that does not close is a common cause.")
+            facts.append("Error:\n" + (codes.isEmpty ? "It has no code." : codes.joined(separator: "\n")))
         }
-        if !includingValues {
-            let words = mask.examples
-            sections.append("A word such as \(words.value) stands for a value that was left out, and one such as \(words.name) for a word that is neither part of the language nor a name in the schema that is known here, such as an alias. The same word stands for the same thing. Keep these words as they are. Comments were left out.")
+        facts.append(server)
+        if sent != nil, !includingValues {
+            let (value, name) = mask.examples
+            words = " A word such as \(value) stands for a value that was left out, and one such as \(name) for a word that is neither part of the language nor a name in the schema that is known here, such as an alias. The same word stands for the same thing. Keep these words as they are. Where one is said to resemble others, it can be a misspelling of one of them: if the error comes from that, write the right one in its place. Comments were left out."
         }
-        sections += [server, "Statement:\n```\n\(sent)\n```", "Error:\n" + (error(with: &mask) + codes).joined(separator: "\n")]
-        let described = structure()
-        if !described.isEmpty { sections.append(described) }
-        return Content(text: sections.joined(separator: "\n\n"), statement: sent, mask: mask, original: statement, language: language)
+        return Content(
+            facts: facts.joined(separator: "\n\n"), instructions: Self.instructionsTitle + kind.request + language(answersIn) + words,
+            statement: sent ?? "", mask: mask, original: statement, language: language, droppedComments: droppedComments
+        )
     }
 
-    /// The service tells the model of tools that read the tab and propose a
-    /// statement. A question that stands alone has none.
-    private static let alone = "No tools are available for this question, so do not call one, and do not ask back: this message is all there is."
+    fileprivate static let instructionsTitle = "What to answer:\n"
 
-    fileprivate static func request(_ kind: Kind, answersIn code: String?) -> String {
-        let task = switch kind {
-        case .explain:
-            "This statement failed. Explain in a few short sentences what went wrong, where in the statement, and what usually causes it. If the cause cannot be told from what is here, say so. \(alone)"
-        case .fix:
-            "This statement failed. If the cause is clear, say in one or two sentences what was wrong, then write the full corrected statement in the answer itself, in exactly one code block. Change only what the error requires. If the cause cannot be told from what is here, say so and write no code block. \(alone)"
-        }
-        guard let code, !code.hasPrefix("en"), let name = Locale(identifier: "en").localizedString(forLanguageCode: code) else { return task }
-        return task + " Answer in \(name)."
+    private func language(_ code: String?) -> String {
+        guard let code, !code.hasPrefix("en"), let name = Locale(identifier: "en").localizedString(forLanguageCode: code) else { return "" }
+        return " Answer in \(name)."
     }
 
     private func error(with mask: inout ValueMask) -> [String] {
@@ -154,33 +159,41 @@ struct ErrorQuestion: Sendable {
         for (label, value) in [("Detail", fields?.detail), ("Hint", fields?.hint), ("Context", fields?.context)] {
             if let value { lines.append("\(label): " + mask.mask(message: value)) }
         }
-        if let query = fields?.internalQuery, let sent = mask.mask(statement: String(query.prefix(4_000))) { lines.append("Internal query: " + sent) }
         let names = [
-            ("Stopped at", marked), ("Schema", fields?.schema), ("Table", fields?.table), ("Column", fields?.column),
-            ("Constraint", fields?.constraint), ("Data type", fields?.dataType), ("Procedure", fields?.procedure),
+            ("Stopped near", marked), ("Schema", fields?.schema), ("Table", fields?.table), ("Column", fields?.column),
+            ("Constraint", fields?.constraint), ("Procedure", fields?.procedure),
         ]
         for (label, value) in names {
-            if let value, !value.isEmpty { lines.append("\(label): " + mask.mask(message: "\"\(value)\"")) }
+            if let value, !value.isEmpty { lines.append(mask.mask(message: "\(label) \"\(value)\"")) }
         }
+        // Last, since the mask then knows this statement and not the other.
+        if let query = fields?.internalQuery, let sent = mask.mask(statement: Self.start(of: query)) { lines.append("Internal query: " + sent) }
         return lines
     }
 
-    nonisolated(unsafe) private static let missing =
-        /(?i)no such|does(?:n't| not) exist|invalid object name|not found|unknown (?:table|collection|index)/
+    /// The table, collection or index of a search store the server misses.
+    private var missingName: String? {
+        let text = String(failure.message.prefix(500))
+        let kinds = language == .script ? "table|collection|index|namespace" : "table|relation|view"
+        let name = "[\\s:]+[\"'`\\[]?([^\\s\"'`\\]]+)[\"'`\\]]?"
+        for pattern in ["(?:no such|unknown) (?:\(kinds))\(name)", "invalid object name\(name)", "(?:\(kinds))\(name) (?:does ?n[o']t exist|not found)"] {
+            guard let expression = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+                  let match = expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let range = Range(match.range(at: 1), in: text)
+            else { continue }
+            return text[range].split(separator: ".").last.map(String.init)
+        }
+        return nil
+    }
 
     /// A quoted name can hold anything, also the end of the block it is in.
     private static func line(_ text: String) -> String { text.replacing(/[\r\n`]/, with: " ") }
 
-    /// The tables of the statement, or the names there are when the server
-    /// misses one.
-    private func structure() -> String {
-        guard !tables.isEmpty else {
-            guard failure.message.contains(Self.missing) else { return "" }
-            let label = language == .script ? "Collections: " : "Tables: "
-            let more = names.count > Self.nameLimit ? ", and \(names.count - Self.nameLimit) more" : ""
-            return names.isEmpty ? "" : label + names.prefix(Self.nameLimit).map(Self.line).joined(separator: ", ") + more
-        }
-        return tables.prefix(Self.tableLimit).map { table in
+    /// The tables of the statement, and those a missing one can be meant for.
+    private func structure() -> [String] {
+        let near = missingName.map { ValueMask.nearest(names, to: $0, limit: Self.nameLimit) } ?? []
+        let list = near.isEmpty ? [] : [(language == .script ? "Collections: " : "Tables: ") + near.map(Self.line).joined(separator: ", ")]
+        return list + tables.prefix(Self.tableLimit).map { table in
             var lines = ["Table " + Self.line([table.ref.database, table.ref.name].compactMap(\.self).joined(separator: ".")) + ":"]
             for column in table.columns.prefix(Self.columnLimit) {
                 // The labels of an ENUM are data.
@@ -196,15 +209,37 @@ struct ErrorQuestion: Sendable {
             }
             for key in table.foreignKeys { lines.append(Self.line("- foreign key \(key.column) to \(key.referencedTable).\(key.referencedColumn)")) }
             return lines.joined(separator: "\n")
-        }.joined(separator: "\n\n")
+        }
     }
 }
 
 extension ErrorQuestion.Kind {
+    /// The first line of a question, by which the conversation knows it.
+    fileprivate var heading: String {
+        switch self {
+        case .explain: "A statement failed. Explain the error."
+        case .fix: "A statement failed. Correct it."
+        }
+    }
+
+    /// The service tells the model of tools that read the tab and propose a
+    /// statement. A question that stands alone has none.
+    fileprivate var request: String {
+        let task = switch self {
+        case .explain:
+            "Explain in a few short sentences what went wrong, where in the statement, and what usually causes it. If the cause cannot be told from what is here, say so."
+        case .fix:
+            "If the cause is clear, say in one or two sentences what was wrong, then write the full corrected statement in the answer itself, in exactly one code block. Change only what the error requires. If the cause cannot be told from what is here, say so and write no code block."
+        }
+        return task + " No tools are available for this question, so do not call one, and do not ask back: this message is all there is."
+    }
+
     /// The kind of a question the conversation holds, nil for any other
     /// message.
     init?(asking text: String) {
-        guard let kind = Self.allCases.first(where: { text.hasPrefix(ErrorQuestion.request($0, answersIn: nil)) }) else { return nil }
+        guard text.contains("\n\n" + ErrorQuestion.instructionsTitle),
+              let kind = Self.allCases.first(where: { text.hasPrefix($0.heading + "\n\n") })
+        else { return nil }
         self = kind
     }
 }
@@ -222,6 +257,8 @@ extension ErrorQuestion.Content {
         if case .sql(let driver) = language {
             guard let statements = try? StatementSplitter.split(statement, driver: driver), statements.count == 1 else { return nil }
             statement = statements[0].sql
+        } else if let statements = try? MongoShellParser.parse(statement), statements.count > 1 {
+            return nil
         }
         func words(_ text: String) -> [Substring] { text.split(whereSeparator: \.isWhitespace) }
         return words(statement) == words(original) ? nil : statement
