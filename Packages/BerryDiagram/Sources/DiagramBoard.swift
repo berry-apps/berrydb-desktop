@@ -87,7 +87,7 @@ extension DiagramBoard {
 
     /// Places the cards where the board has them, and those that it does not
     /// have beside `anchor`. No card moves that a person has placed, but one
-    /// below a card that was opened gives way for as long as it is open.
+    /// below or beside a card that was opened gives way while it is open.
     /// - Throws: `CancellationError`.
     public func placed(
         _ model: DiagramModel, content: CardContent, beside anchor: DiagramNodeID? = nil, measuring: some DiagramTextMeasuring
@@ -108,6 +108,7 @@ extension DiagramBoard {
         }
         for index in frames.indices.sorted(by: { frames[$0].minY < frames[$1].minY }) where graph.cards[index].isExpanded {
             Self.makeRoom(below: index, in: &frames)
+            Self.makeRoom(beside: index, in: &frames)
         }
         try Task.checkCancellation()
 
@@ -217,6 +218,16 @@ extension DiagramBoard {
         }
         let sides = [card.maxX + 80, card.minX - 80 - size.width].map { place(for: size, at: CGPoint(x: $0, y: card.minY), among: others) }
         return sides[1].y < sides[0].y ? sides[1] : sides[0]
+    }
+
+    /// An open card is wider too. Moves those at its height or above to its
+    /// right, or down from there to the first free place.
+    private static func makeRoom(beside index: Int, in frames: inout [CGRect]) {
+        for other in frames.indices where frames[other].minX > frames[index].minX && frames[other].intersects(frames[index]) {
+            let others = frames.indices.filter { $0 != other }.map { frames[$0] }
+            let start = CGPoint(x: frames[index].maxX + gap, y: frames[other].minY)
+            frames[other].origin = place(for: frames[other].size, at: start, among: others)
+        }
     }
 
     /// Moves the cards down that the one at `index` covers.

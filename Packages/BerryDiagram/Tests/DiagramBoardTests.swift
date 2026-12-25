@@ -108,6 +108,23 @@ struct DiagramBoardTests {
         #expect(try frame("b", placed(open.board, model)).minY == 120)
     }
 
+    /// A long name makes the open card wider than the folded one.
+    @Test func aCardThatIsOpenedCoversNoneBesideIt() throws {
+        let columns = ["id*"] + (1...20).map { "a_rather_long_name_of_a_column_\($0)" }
+        let model = DiagramSample("open", ["a", "b", "c", "d"].map { SampleTable($0, $0 == "a" ? columns : ["id*"]) }).model
+        var board = DiagramBoard()
+        let folded = try frame("a", placed(board, model, CardContent(columns: [Self.id("a"): ["id"]])))
+        let beside = folded.width + DiagramBoard.gap
+        board.places = [
+            Self.id("a"): .zero, Self.id("b"): CGPoint(x: beside, y: 0), Self.id("c"): CGPoint(x: beside, y: -40),
+            Self.id("d"): CGPoint(x: beside, y: 200),
+        ]
+        let open = try placed(board, model, CardContent(expanded: [Self.id("a")]))
+        #expect(try frame("a", open).width > beside)
+        #expect(overlaps(open) == 0)
+        #expect(open.board.places == board.places)
+    }
+
     // MARK: Arranging
 
     @Test func someTablesAreArrangedAndTheRestStays() throws {
@@ -183,7 +200,7 @@ struct DiagramBoardTests {
 
     @Test func aVeryLongNoteEnds() {
         let text = NoteText(String(repeating: "word\n", count: 1000), measuring: FixedWidthText())
-        #expect(text.pieces.count <= NoteText.lineLimit)
+        #expect(text.pieces.count <= NoteText.lineLimit && text.pieces.last?.text.string == "word…")
         #expect(text.size.height <= NoteText.lineHeight * CGFloat(NoteText.lineLimit) + 2 * NoteText.padding)
     }
 
