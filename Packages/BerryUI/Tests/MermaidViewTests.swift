@@ -185,7 +185,13 @@ struct MermaidViewTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         var answer: CheckedContinuation<URL?, Never>?
         let exporter = DiagramExporter(defaults: defaults) { _, _ in await withCheckedContinuation { answer = $0 } }
-        let tab = MermaidTabView(source: source, title: "Diagram", exporter: exporter)
+        // The checkmark stays until the test lets it go, so no slow machine
+        // can miss it.
+        let (released, release) = AsyncStream.makeStream(of: Void.self)
+        let said = Said()
+        let tab = MermaidTabView(
+            source: source, title: "Diagram", exporter: exporter, pause: { for await _ in released { break } }, announce: { said.texts.append($0) }
+        )
         let (window, hosting) = host(tab, size: NSSize(width: 500, height: 300))
         _ = window
         _ = try await drawn(source)
@@ -206,18 +212,26 @@ struct MermaidViewTests {
         answer?.resume(returning: file)
         try await waitUntil { !buttons().isEmpty }
         #expect(FileManager.default.fileExists(atPath: file.path))
-        // The symbol is another one for a moment. `waitUntil` ends without
-        // a failure when its time is up, so what it saw is kept.
+        // `waitUntil` ends without a failure when its time is up, so what it
+        // saw is kept.
         var (isConfirmed, isBack) = (false, false)
         try await waitUntil {
             isConfirmed = bar() != before
             return isConfirmed
         }
+        #expect(isConfirmed)
+        #expect(said.texts == [DiagramText.saved(file.lastPathComponent)])
+        release.yield()
         try await waitUntil {
             isBack = bar() == before
             return isBack
         }
-        #expect(isConfirmed && isBack)
+        #expect(isBack)
+    }
+
+    @MainActor
+    private final class Said {
+        var texts: [String] = []
     }
 
     /// A `click … href` or a label link becomes a link in the PDF; its URL

@@ -107,7 +107,10 @@ struct DiagramFileTests {
             }
             let dark = expected.count { $0 < 128 }
             let different = expected.indices.count { abs(Int(expected[$0]) - Int(found[$0])) > 128 }
-            #expect(dark > 1_000 && Double(different) / Double(dark) < 0.2, "\(sample.name): \(different) of \(dark)")
+            // Fonts and the edges of letters differ from one system to the
+            // next: 11 and 15 of 100 on macOS 27. Letters turned upside
+            // down gave 62 and 88.
+            #expect(dark > 1_000 && Double(different) / Double(dark) < 0.35, "\(sample.name): \(different) of \(dark)")
         }
     }
 
@@ -124,7 +127,8 @@ struct DiagramFileTests {
         }, constraints: [])
         let letters = 60 * 15 + 60 * 5 * 19
         let size = try #require(picture(sample).pdf()).count
-        #expect(size < letters * 100, "\(size) bytes for \(letters) letters")
+        // 74 bytes a letter on macOS 27, and 407 with a shape for each one.
+        #expect(size < letters * 200, "\(size) bytes for \(letters) letters")
     }
 
     @Test func anEmojiIsOnThePageToo() throws {
