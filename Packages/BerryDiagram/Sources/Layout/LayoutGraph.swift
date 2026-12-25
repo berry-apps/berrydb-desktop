@@ -20,6 +20,7 @@ struct LayoutGraph: Sendable, Equatable {
         /// of them, so one branch goes straight on.
         let parentMain: Int
         let childMain: Int
+        var isLikely = false
 
         var parentPort: Int { parentRows[parentMain] }
         var childPort: Int { childRows[childMain] }
@@ -52,10 +53,10 @@ struct LayoutGraph: Sendable, Equatable {
         var known: Set<String> = []
         let tables = model.tables.filter { known.insert($0.id.rawValue).inserted }.sorted { $0.id.rawValue < $1.id.rawValue }
         known = []
-        let relationships = model.relationships.filter { known.insert($0.id).inserted }.sorted { $0.id < $1.id }
+        let relationships = model.lines.filter { known.insert($0.id).inserted }.sorted { $0.id < $1.id }
         let indexes = Dictionary(uniqueKeysWithValues: tables.enumerated().map { ($0.element.id, $0.offset) })
 
-        let referenced = relationships.referencedColumns
+        let referenced = model.referencedColumns
         let showsSchema = tables.haveSeveralSchemas
         let shapes = tables.map { table in
             CardShape(
@@ -105,7 +106,8 @@ struct LayoutGraph: Sendable, Equatable {
             Edge(
                 id: end.relationship.id, parent: end.parent, child: end.child, parentRows: end.parentRows,
                 childRows: end.childRows, parentEnd: end.relationship.cardinality.parent,
-                parentMain: main(of: end.parentRows, at: end.parent), childMain: main(of: end.childRows, at: end.child)
+                parentMain: main(of: end.parentRows, at: end.parent), childMain: main(of: end.childRows, at: end.child),
+                isLikely: end.relationship.isLikely
             )
         }
         self.init(

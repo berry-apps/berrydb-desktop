@@ -41,6 +41,9 @@ struct DiagramReading: Sendable, Equatable {
     /// Why the reading ended early. Nil when it is complete.
     var interruption: Interruption?
 
+    /// What the check for likely relationships went by. Nil without one.
+    var likely: DiagramLikelyCheck?
+
     var omittedTableCount: Int { omittedTables.count }
 
     /// These tables alone, as a diagram of their own.
@@ -64,6 +67,7 @@ struct DiagramChoice: Sendable, Equatable {
     /// Also those that were taken off later, to be put back with the others.
     fileprivate(set) var added: [TableRef] = []
     fileprivate(set) var removed: Set<DiagramNodeID> = []
+    var likely = DiagramLikelyChoice()
 
     mutating func add(_ tables: [TableRef]) {
         added += tables

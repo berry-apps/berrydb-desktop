@@ -53,7 +53,7 @@ extension DiagramDrawing {
                 return keys(on: trail).first.map { (target: .keys([$0]), trail: trail) }
             }
         case .keys(let ids):
-            guard let key = model.relationships.first(where: { ids.contains($0.id) }) else { return nil }
+            guard let key = model.lines.first(where: { ids.contains($0.id) }) else { return nil }
             switch step {
             case .up, .down:
                 let trail = trail ?? DiagramTrail(table: key.child, isToParents: true)
@@ -87,7 +87,7 @@ extension DiagramDrawing {
 
     /// From top to bottom.
     private func keys(on trail: DiagramTrail) -> [String] {
-        let keys = model.relationships.filter { (trail.isToParents ? $0.child : $0.parent) == trail.table }.map(\.id)
+        let keys = model.lines.filter { (trail.isToParents ? $0.child : $0.parent) == trail.table }.map(\.id)
         let places = Dictionary(uniqueKeysWithValues: keys.map { ($0, scene.place(ofKey: $0)?.start ?? .zero) })
         return keys.sorted { (places[$0]!.y, places[$0]!.x, $0) < (places[$1]!.y, places[$1]!.x, $1) }
     }

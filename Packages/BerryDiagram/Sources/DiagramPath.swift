@@ -64,7 +64,7 @@ public struct DiagramPaths: Sendable, Equatable {
     /// A statement that joins the tables of a path. Nil when the server did
     /// not say which column a key refers to.
     public static func join(_ path: [ForeignKeyConstraint], from start: TableRef, dialect: some SQLDialect) -> String? {
-        let tables = tables(of: path, from: start)
+        let tables = Self.tables(of: path, from: start)
         var lines = ["SELECT *", "FROM " + dialect.qualifiedName(of: start)]
         for (table, key) in zip(tables.dropFirst(), path) {
             var conditions: [String] = []

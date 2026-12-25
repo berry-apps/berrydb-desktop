@@ -100,6 +100,47 @@ struct DiagramPictures {
         try await write(large, "find-overview", size: CGSize(width: 1000, height: 560))
     }
 
+    /// The shop without a key: what is likely, one line selected, far away,
+    /// nothing found, and the pictures that leave the app.
+    @Test func likely() async throws {
+        let joins = [DiagramJoin(
+            .init(table: TableRef(database: "public", name: "order_items"), column: "order_id"),
+            .init(table: TableRef(database: "public", name: "orders"), column: "id")
+        ): 14]
+        func tab(_ tables: [TableDetail], _ keys: [ForeignKeyConstraint], logs: Bool = true) async throws -> DiagramTabState {
+            let loader = DiagramLoader(
+                .schema("public", name: "public", catalog: nil), session: Server(tables: tables, keys: keys).session(),
+                reader: DiagramReader(connections: Server.connections())
+            )
+            let state = DiagramTabState(
+                loader: loader, database: "shop", driver: .postgres, pasteboard: .withUniqueName(), joinReader: { Server.joinReader(logs ? joins : nil) }
+            )
+            state.load()
+            try await Server.wait { state.canChange }
+            state.toggleLikely()
+            try await Server.wait { state.showsLikely && state.canChange }
+            return state
+        }
+        let state = try await tab(Server.shopTables, Array(Server.shopKeys.prefix(2)))
+        try await write(state, "likely", size: CGSize(width: 1000, height: 460))
+        try await write(state, "likely-narrow", size: CGSize(width: 480, height: 420))
+        let guess = try #require(state.reading?.model.guesses.first)
+        try await write(state, "likely-selected") { view in
+            func find(_ view: NSView) -> DiagramCanvasView? { (view as? DiagramCanvasView) ?? view.subviews.lazy.compactMap(find).first }
+            find(view)?.go(to: .keys([guess.id]))
+        }
+        state.viewport = DiagramViewport(zoom: 0.25, center: CGPoint(x: 300, y: 150))
+        try await write(state, "likely-far")
+        try await write(try await tab(Server.shopTables, [], logs: false), "likely-without-history")
+        try await write(try await tab([Server.table("a", columns: ["id"]), Server.table("b", columns: ["id"])], []), "likely-none")
+        let picture = try #require(state.drawing?.picture)
+        if let folder = ViewSnapshot.folder {
+            try picture.copy().png?.write(to: folder.appendingPathComponent("likely-file.png"))
+            try picture.copy().pdf?.write(to: folder.appendingPathComponent("likely-file.pdf"))
+            try Data((picture.svg() ?? "").utf8).write(to: folder.appendingPathComponent("likely-file.svg"))
+        }
+    }
+
     /// The choices below the save panel, for each thing they can say.
     @Test func exportDialog() async throws {
         try await withSample { vm in

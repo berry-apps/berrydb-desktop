@@ -2240,6 +2240,35 @@
 "Show Overview" = "Show Overview";
 "Hide Overview" = "Hide Overview";
 "%lld of %lld" = "%lld of %lld";
+/* Likely relationships on a diagram */
+"Dashed lines: likely relationships that no foreign key declares" = "Dashed lines: likely relationships that no foreign key declares";
+"likely relationship" = "likely relationship";
+"%@ may refer to %@" = "%@ may refer to %@";
+"likely" = "likely";
+"Likely relationship that no foreign key declares" = "Likely relationship that no foreign key declares";
+"Likely relationship. No foreign key declares it." = "Likely relationship. No foreign key declares it.";
+"Likely relationships are in comments, because DBML has only foreign keys." = "Likely relationships are in comments, because DBML has only foreign keys.";
+"Likely relationships are dotted and labelled as likely." = "Likely relationships are dotted and labelled as likely.";
+"Likely relationships are dashed, and a line below the diagram says so." = "Likely relationships are dashed, and a line below the diagram says so.";
+"Include likely relationships" = "Include likely relationships";
+"Hide Likely Relationship" = "Hide Likely Relationship";
+"Hide Likely Relationships" = "Hide Likely Relationships";
+"Show Likely Relationships" = "Show Likely Relationships";
+"Likely" = "Likely";
+"Show Hidden" = "Show Hidden";
+"1 likely relationship" = "1 likely relationship";
+"%lld likely relationships" = "%lld likely relationships";
+"1 is hidden." = "1 is hidden.";
+"%lld are hidden." = "%lld are hidden.";
+"Names, types and the joins in your query history were checked." = "Names, types and the joins in your query history were checked.";
+"Names and types were checked. Joins were not, because queries of this connection are not logged." = "Names and types were checked. Joins were not, because queries of this connection are not logged.";
+"No likely relationships were found." = "No likely relationships were found.";
+"No foreign key declares them." = "No foreign key declares them.";
+"Name and type match the primary key of %@" = "Name and type match the primary key of %@";
+"Name and type match a unique key of %@" = "Name and type match a unique key of %@";
+"Joined in 1 of your queries" = "Joined in 1 of your queries";
+"Joined in %lld of your queries" = "Joined in %lld of your queries";
+
 
 "Explain Error" = "Explain Error";
 "Suggest a Fix" = "Suggest a Fix";

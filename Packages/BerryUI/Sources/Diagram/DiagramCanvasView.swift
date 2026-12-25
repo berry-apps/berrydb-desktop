@@ -37,6 +37,9 @@ struct DiagramCanvas: NSViewRepresentable {
             if let item = state.finder.step(isBack: isBack) { controls.show(item, of: state) }
         }
         view.canvas.onShowPath = state.canChange ? { state.finder.choosePathEnd(from: $0) } : nil
+        view.canvas.showsLikely = state.showsLikely
+        view.canvas.onLikely = state.canChange ? { state.toggleLikely() } : nil
+        view.canvas.onHideLikely = state.canChange ? { state.hideLikely($0) } : nil
         view.canvas.mark(state.finder.marks)
         view.canvas.onNote = { [controls] in controls.note = $0 }
         view.canvas.onCopy = state.canCopy ? { state.copy(as: $0) } : nil
@@ -433,6 +436,9 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
     var onStep: (_ isBack: Bool) -> Void = { _ in }
     /// Nil while no path can be looked for.
     var onShowPath: ((DiagramNodeID) -> Void)?
+    var showsLikely = false
+    var onLikely: (() -> Void)?
+    var onHideLikely: (([String]) -> Void)?
     var onNote: (PlacedDiagramNote?) -> Void = { _ in }
 
     /// What the pointer is over and what is selected.
@@ -690,7 +696,7 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
             add(L("Show DDL"), isEnabled: isRead) { [onTable] in onTable(.showDDL, id) }
         case .keys(let ids):
             guard let drawing else { break }
-            let keys = drawing.model.relationships.filter { ids.contains($0.id) }
+            let keys = drawing.model.lines.filter { ids.contains($0.id) }
             var known: Set<DiagramNodeID> = []
             for id in keys.map(\.child) + keys.map(\.parent) where known.insert(id).inserted {
                 guard let table = drawing.model.tables.first(where: { $0.id == id }) else { continue }
@@ -698,6 +704,11 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
             }
             if let parents = missingParents(of: ids) {
                 add(L("Add \(parents.names)"), isEnabled: onAdd != nil) { [onAdd] in onAdd?(parents.addition) }
+            }
+            if keys.contains(where: \.isLikely) {
+                add(keys.count == 1 ? L("Hide Likely Relationship") : L("Hide Likely Relationships"), isEnabled: onHideLikely != nil) {
+                    [onHideLikely] in onHideLikely?(keys.map(\.id))
+                }
             }
         case nil:
             for format in copyFormats {
@@ -707,6 +718,8 @@ final class DiagramCanvasView: NSView, NSUserInterfaceValidations {
             add(L("Print…"), isEnabled: onPrint != nil) { [onPrint] in onPrint?() }
             menu.addItem(.separator())
             add(L("Zoom to Fit"), key: "9", isEnabled: drawing != nil) { [weak self] in self?.scrollView?.zoomToFit() }
+            add(L("Show Likely Relationships"), isEnabled: onLikely != nil) { [onLikely] in onLikely?() }
+            menu.items.last?.state = showsLikely ? .on : .off
             add(L("Reload"), key: "r", isEnabled: onReload != nil) { [onReload] in onReload?() }
             addPutBack()
         }

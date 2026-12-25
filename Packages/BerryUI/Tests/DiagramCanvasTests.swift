@@ -558,7 +558,7 @@ struct DiagramCanvasTests {
             clickCount: 1, pressure: 1
         ))
         var menu = try #require(canvas.menu(for: click))
-        #expect(menu.items.map(\.title) == ["Copy as Picture", "Copy as Mermaid", "Copy as DBML", "Export…", "Print…", "", "Zoom to Fit", "Reload"])
+        #expect(menu.items.map(\.title) == ["Copy as Picture", "Copy as Mermaid", "Copy as DBML", "Export…", "Print…", "", "Zoom to Fit", "Show Likely Relationships", "Reload"])
         #expect(menu.items.allSatisfy { !$0.isEnabled || $0.isSeparatorItem })
         #expect(!canvas.validateUserInterfaceItem(keys))
 

@@ -30,6 +30,7 @@ enum DiagramMetrics {
     static let leastMarkReach: CGFloat = 1.5
 
     static let strikeLength: CGFloat = 11
+    static let dashLength: CGFloat = 6
 
     /// The size of the names on the screen where they are all that is left,
     /// and how much smaller one may be to stay on its card.

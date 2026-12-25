@@ -136,7 +136,7 @@ final class DiagramFinder {
             item = .table(id)
         case .keys(let ids):
             if case .key(let id, _)? = item, ids.contains(id) { return }
-            guard let key = outline?.model.relationships.first(where: { ids.contains($0.id) }) else { return }
+            guard let key = outline?.model.lines.first(where: { ids.contains($0.id) }) else { return }
             if found == nil { expanded.insert(key.child) }
             item = .key(key.id, of: key.child)
         }

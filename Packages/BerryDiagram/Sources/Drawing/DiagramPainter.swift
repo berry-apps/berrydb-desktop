@@ -106,6 +106,7 @@ private struct Drawing<Surface: DrawingSurface> {
         let near = clip.insetBy(dx: -DiagramScene.OpenEnd.width, dy: aids?.found.isEmpty == false ? -4 / zoom : 0)
         for index in cards where scene.cards[index].frame.intersects(near) { draw(scene.cards[index], &ink) }
         if withTitle, let title = scene.gridTitle, closeness != .names { write(title, palette.secondaryText, &ink) }
+        if withTitle, let caption = scene.caption { write(caption, palette.text, &ink) }
         context.setFillColor(palette.bar.cgColor)
         fill(ink.bars)
         ink.draw(in: context, grid)
@@ -134,7 +135,9 @@ private struct Drawing<Surface: DrawingSurface> {
         var lines = Lines()
         for trunk in trunks where trunk.bounds.insetBy(dx: -10, dy: -10).intersects(clip) {
             context.beginPath()
-            for stroke in trunk.strokes { add(stroke, width, showsMarks: showsMarks, &lines) }
+            // Not shorter than can be seen from far away.
+            let strokes = trunk.isDashed ? trunk.strokes.flatMap { $0.dashes(of: max(DiagramMetrics.dashLength, 4 / zoom)) } : trunk.strokes
+            for stroke in strokes { add(stroke, width, showsMarks: showsMarks, &lines) }
             if showsMarks {
                 for mark in trunk.marks where isNearClip(mark.point) {
                     add(mark, width)
@@ -597,7 +600,7 @@ private final class PageOutlines {
 
 /// What a legend explains.
 public enum DiagramSymbol: CaseIterable, Sendable {
-    case primaryKey, foreignKey, primaryAndForeignKey, exactlyOne, zeroOrOne, zeroOrMany, notEnforced, missingTable
+    case primaryKey, foreignKey, primaryAndForeignKey, exactlyOne, zeroOrOne, zeroOrMany, notEnforced, likely, missingTable
 }
 
 extension DiagramPainter {
@@ -611,14 +614,15 @@ extension DiagramPainter {
             let text = DiagramScene.Text(string: "", role: .columnName, x: 16 + CGFloat(CardShape.symbolWidth), width: 0, middle: middle)
             return .init(name: text, type: text, symbol: key, isListedForKey: true)
         }
-        func line(_ kind: DiagramScene.Mark.Kind?, strikes: [CGPoint] = []) -> DiagramScene.Trunk {
+        func line(_ kind: DiagramScene.Mark.Kind?, strikes: [CGPoint] = [], isDashed: Bool = false) -> DiagramScene.Trunk {
             let marks = kind.map {
                 [DiagramScene.Mark(kind: $0, point: CGPoint(x: 6, y: middle), direction: 1, reach: DiagramMetrics.barLength / 2, isOnBranches: false)]
             } ?? []
             let points = [CGPoint(x: kind == nil ? 0 : 6, y: middle), CGPoint(x: Self.symbolSize.width, y: middle)]
             return .init(
                 bounds: CGRect(origin: .zero, size: Self.symbolSize),
-                strokes: [.init(points: points, startInset: marks.first?.length ?? 0)], junctions: [], marks: marks, strikes: strikes
+                strokes: [.init(points: points, startInset: marks.first?.length ?? 0)], junctions: [], marks: marks, strikes: strikes,
+                isDashed: isDashed
             )
         }
         let scene = DiagramScene(size: Self.symbolSize, cards: [], trunks: [], links: [:], cardsByImportance: [], gridTitle: nil)
@@ -634,6 +638,7 @@ extension DiagramPainter {
         case .zeroOrOne: drawing.drawLineEnd(line(.parent(.zeroOrOne)))
         case .zeroOrMany: drawing.drawLineEnd(line(.child(.zeroOrMany)))
         case .notEnforced: drawing.drawLineEnd(line(nil, strikes: [CGPoint(x: Self.symbolSize.width / 2, y: middle)]))
+        case .likely: drawing.drawLineEnd(line(nil, isDashed: true))
         case .missingTable:
             KeySymbols.addPlus(to: context, at: CGPoint(x: 31, y: middle))
             drawing.strokeSymbol()

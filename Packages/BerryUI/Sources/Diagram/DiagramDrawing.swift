@@ -42,6 +42,7 @@ struct DiagramDrawing: Sendable, Identifiable {
     /// A column of the table in `focus` to scroll to.
     var focusedColumn: String?
     let omittedTables: [TableRef]
+    let likely: DiagramLikelyCheck?
     private let order: DiagramOrder
 
     /// Lays out what was read. Not for the main thread. Throws only when the
@@ -74,6 +75,7 @@ struct DiagramDrawing: Sendable, Identifiable {
         self.anchor = anchor
         self.focus = focus
         omittedTables = reading.omittedTables
+        likely = reading.likely
         order = layout.order
     }
 
@@ -92,7 +94,10 @@ struct DiagramDrawing: Sendable, Identifiable {
     }
 
     /// All of it, on white.
-    var picture: DiagramPicture { DiagramPicture(scene, painter: Self.painter) }
+    var picture: DiagramPicture {
+        let scene = model.guesses.isEmpty ? scene : scene.captioned(L("Dashed lines: likely relationships that no foreign key declares"), measuring: DiagramFonts.app)
+        return DiagramPicture(scene, painter: Self.painter)
+    }
 
     func frame(of table: DiagramNodeID) -> CGRect? { cards.first { $0.id == table }?.frame }
     var rootFrame: CGRect? { root.flatMap { frame(of: $0) } }
@@ -100,7 +105,7 @@ struct DiagramDrawing: Sendable, Identifiable {
     /// Where a person starts: the table the diagram was opened from. Of a
     /// schema, the one that most keys refer to.
     var start: DiagramNodeID? {
-        let counts = model.relationships.reduce(into: [DiagramNodeID: Int]()) { $0[$1.parent, default: 0] += 1 }
+        let counts = model.lines.reduce(into: [DiagramNodeID: Int]()) { $0[$1.parent, default: 0] += 1 }
         return root ?? tablesInOrder.max { counts[$0, default: 0] < counts[$1, default: 0] }
     }
 
@@ -113,7 +118,7 @@ struct DiagramDrawing: Sendable, Identifiable {
     func contains(_ target: DiagramTarget) -> Bool {
         switch target {
         case .table(let id): frame(of: id) != nil
-        case .keys(let ids): Set(ids).isSubset(of: model.relationships.map(\.id))
+        case .keys(let ids): Set(ids).isSubset(of: model.lines.map(\.id))
         }
     }
 

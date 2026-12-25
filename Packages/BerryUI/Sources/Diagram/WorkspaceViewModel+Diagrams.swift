@@ -95,7 +95,9 @@ extension WorkspaceViewModel {
             // The name of a group is not that of a database.
             session.config.driver == .mysql ? schema ?? name : catalog ?? session.config.database ?? schema ?? session.displayName
         }
-        let state = DiagramTabState(loader: loader, database: database, driver: session.config.driver)
+        let state = DiagramTabState(loader: loader, database: database, driver: session.config.driver) { [weak self] in
+            self?.joinReader(for: session)
+        }
         openTab(.diagram(state))
         state.load(subject, without: names ?? [])
     }
@@ -132,6 +134,18 @@ extension WorkspaceViewModel {
             schema: driver == .mysql ? first.database : nil, catalog: first.catalog
         )
         openDiagram(subject, withoutNames: read.unknown)
+    }
+
+    /// Reads the joins of the statements that were run on the connection
+    /// before. Nil for one that logs none, also when older ones are there:
+    /// who turned the log off does not expect it to be used.
+    private func joinReader(for session: Session) -> DiagramJoinReader? {
+        guard let store, let profile = profiles.first(where: { $0.id == session.profileID }), profile.historyEnabled else { return nil }
+        let (names, driver) = (tableNames(of: session), session.config.driver)
+        return { [id = profile.id] in
+            let entries = (try? store.history(for: .profile(id), limit: DiagramText.checkedQueries)) ?? []
+            return DiagramJoin.counts(in: entries.filter { $0.status == "success" }.map(\.sql), among: names, driver: driver)
+        }
     }
 
     private func tableNames(of session: Session) -> TableNames {

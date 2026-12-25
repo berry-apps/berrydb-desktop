@@ -54,6 +54,8 @@ struct TextContent {
 
     let tables: [Table]
     let keys: [Key]
+    /// Relationships that no key declares.
+    let guesses: [Key]
     let hasSeveralSchemas: Bool
     /// What a reader of the text has to know is not there. It has no name
     /// from the database, so there is nothing to escape. Nil when it is all.
@@ -63,7 +65,7 @@ struct TextContent {
         let sorted = model.tables.sorted { $0.id.rawValue < $1.id.rawValue }
         let hasSeveralSchemas = sorted.haveSeveralSchemas
         self.hasSeveralSchemas = hasSeveralSchemas
-        let referenced = model.relationships.referencedColumns
+        let referenced = model.referencedColumns
         tables = sorted.map { table in
             Table(
                 table, name: Self.name(of: table.ref, withSchema: hasSeveralSchemas), detail: expanded.contains(table.id) ? .all : detail,
@@ -80,8 +82,8 @@ struct TextContent {
 
         let indexes = Dictionary(sorted.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         let names = tables.map(\.name)
-        keys = model.relationships
-            .compactMap { key in indexes[key.child].map { (key: key, child: $0, order: Self.order(of: key)) } }
+        func inOrder(_ keys: [DiagramRelationship]) -> [Key] {
+            keys.compactMap { key in indexes[key.child].map { (key: key, child: $0, order: Self.order(of: key)) } }
             .sorted { ($0.child, $0.order) < ($1.child, $1.order) }
             .map { key, child, _ in
                 Key(
@@ -92,6 +94,8 @@ struct TextContent {
                     name: names[child] + "." + Self.list(key.constraint.pairs.map(\.column))
                 )
             }
+        }
+        (keys, guesses) = (inOrder(model.relationships), inOrder(model.guesses))
     }
 
     private static func count(_ number: Int, _ word: String) -> String { "\(number) \(word)" + (number == 1 ? "" : "s") }
