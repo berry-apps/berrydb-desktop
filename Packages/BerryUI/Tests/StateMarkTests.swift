@@ -100,8 +100,8 @@ struct StateMarkTests {
                 try await GridWindow.untilShown { table.numberOfRows == 3 }
                 for row in 0..<3 {
                     for column in 0..<3 {
-                        let cell = try cell(table, row, column)
-                        #expect(cell.marks == GridCellMarks() && !isStruck(cell) && cell.isEditable)
+                        let shown = try cell(table, row, column)
+                        #expect(shown.marks == GridCellMarks() && !isStruck(shown) && shown.isEditable)
                     }
                 }
             }
@@ -151,7 +151,7 @@ struct StateMarkPictures {
             }
             grid.stageDeleteRows([0, 3])
             grid.pasteRows("8\teight\t\n9\tnine\tx")
-            let view = TableTabView(state: grid, session: nil, isProduction: false, confirmReread: { $0() })
+            let view = GridWindow.tab(of: grid)
             for (name, isFocused) in [("grid", false), ("grid-selected", true)] {
                 try await ViewSnapshot.write(name, size: CGSize(width: 560, height: 300), settle: .milliseconds(400), prepare: { host in
                     let table = try #require(GridWindow.table(in: host))
@@ -170,7 +170,7 @@ struct StateMarkPictures {
             grid.stageEdit(row: 1, column: 1, text: "changed")
             grid.stageNull(row: 1, column: 2)
             grid.isRowInspectorOpen = true
-            let view = TableTabView(state: grid, session: nil, isProduction: false, confirmReread: { $0() })
+            let view = GridWindow.tab(of: grid)
             try await ViewSnapshot.write("row-details", size: CGSize(width: 820, height: 340), settle: .milliseconds(400), prepare: { host in
                 let table = try #require(GridWindow.table(in: host))
                 table.selectRowIndexes([1], byExtendingSelection: false)

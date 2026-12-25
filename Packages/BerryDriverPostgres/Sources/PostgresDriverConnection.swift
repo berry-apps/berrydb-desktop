@@ -329,6 +329,9 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
     /// (PostgreSQL's `src/backend/utils/adt/enum.c`,
     /// `contrib/citext/citext--1.4.sql`).
     private var textTypes: Set<UInt32> = []
+    /// Whether the server has the catalogs of the types. A query it refuses
+    /// would end the user's open transaction.
+    private var hasTypeCatalogs = false
     /// Types that were looked up and are not among them.
     private var otherTypes: Set<UInt32> = []
     /// The first number of a type that is not built in (`FirstNormalObjectId`
@@ -340,13 +343,16 @@ public actor PostgresDriverConnection: StatementBoundingConnection, CatalogReadS
         UNION SELECT oid::int8 FROM pg_catalog.pg_type WHERE typname = 'citext' AND typtype = 'b'), ',')
         """
 
-    private func takeTextTypes(_ list: String) { textTypes = Set(list.split(separator: ",").compactMap { UInt32($0) }) }
+    private func takeTextTypes(_ list: String) {
+        textTypes = Set(list.split(separator: ",").compactMap { UInt32($0) })
+        hasTypeCatalogs = true
+    }
 
     /// Reads the types again once a result has one that was made after the
     /// connection was opened. The next result shows its values.
     private func lookUp(_ types: Set<UInt32>) async {
         let new = types.filter { $0 >= Self.firstOwnType }.subtracting(textTypes).subtracting(otherTypes)
-        guard !new.isEmpty, let rows = try? await send(PostgresQuery(unsafeSQL: "SELECT \(Self.textTypesSQL)")) else { return }
+        guard hasTypeCatalogs, !new.isEmpty, let rows = try? await send(PostgresQuery(unsafeSQL: "SELECT \(Self.textTypesSQL)")) else { return }
         do {
             for try await list in rows.decode(String.self) { takeTextTypes(list) }
             otherTypes.formUnion(new.subtracting(textTypes))

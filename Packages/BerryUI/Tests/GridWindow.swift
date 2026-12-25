@@ -12,7 +12,7 @@ enum GridWindow {
     static func show(
         _ grid: TableTabState, appearance: NSAppearance.Name = .aqua, _ body: @MainActor (NSWindow, GridTableView) async throws -> Void
     ) async throws {
-        let view = TableTabView(state: grid, session: nil, isProduction: false, confirmReread: { $0() })
+        let view = tab(of: grid)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: appearance)
@@ -22,6 +22,10 @@ enum GridWindow {
         try await untilShown { table(in: window.contentView)?.numberOfRows == grid.buffer.rowCount + grid.insertedRows.count }
         let table = try #require(Self.table(in: window.contentView))
         try await body(window, table)
+    }
+
+    static func tab(of grid: TableTabState) -> TableTabView {
+        TableTabView(state: grid, session: nil, isProduction: false, confirmReread: { $0() })
     }
 
     static func table(in view: NSView?) -> GridTableView? {

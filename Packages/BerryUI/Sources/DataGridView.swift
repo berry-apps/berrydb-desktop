@@ -396,9 +396,9 @@ public struct DataGridView: NSViewRepresentable {
             let value = staged ?? (isAppended ? .null : buffer.rows[row][columnIndex])
             let deleted = parent.isRowDeleted?(row) ?? false
             let takesEdits = parent.isEditable && parent.staging?.takesEdits(row: row) ?? !deleted
-            let hasInput = takesEdits && hasInput(row: row, column: columnIndex)
-            cell.isEditable = takesEdits && !hasInput
-            if hasInput != cell.hasInput { cell.hasInput = hasInput }
+            let opensInput = takesEdits && hasInput(row: row, column: columnIndex)
+            cell.isEditable = takesEdits && !opensInput
+            if opensInput != cell.hasInput { cell.hasInput = opensInput }
             let original = staged == nil ? nil : parent.staging?.originalValue(row: row, column: columnIndex)
             cell.toolTip = original.map { L("Original value: \(RowValuePreview($0, limit: 500).shown)") }
 
