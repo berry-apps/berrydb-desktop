@@ -76,4 +76,28 @@ struct SQLiteStopTests {
         #expect(try await rows("SELECT count(*) FROM t", on: connection) == [[.int(2)]])
         await connection.close()
     }
+
+    /// An interrupt would end the statement beside it too.
+    @Test func aStatementBesideOneThatIsHalfReadIsNotInterrupted() async throws {
+        let path = NSTemporaryDirectory() + "berrydb-stop-\(UUID().uuidString).sqlite"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let connection = try SQLiteConnection(path: path, registrar: nil)
+        try await within { _ = try await rows("CREATE TABLE t (a); INSERT INTO t VALUES (1), (2)", on: connection) }
+        let handle = connection.handle
+        var reader: OpaquePointer?
+        var writer: OpaquePointer?
+        #expect(sqlite3_prepare_v2(handle.db, "SELECT a FROM t", -1, &reader, nil) == SQLITE_OK)
+        #expect(sqlite3_prepare_v2(handle.db, "DELETE FROM t", -1, &writer, nil) == SQLITE_OK)
+        #expect(sqlite3_step(reader) == SQLITE_ROW)
+        let turn = StatementTurn()
+        #expect(handle.hold(turn, stepping: try #require(writer)))
+        turn.cancel()
+        handle.interrupt(turn)
+        withExtendedLifetime(turn) { handle.release() }
+        #expect(sqlite3_step(reader) == SQLITE_ROW)
+        sqlite3_finalize(reader)
+        sqlite3_finalize(writer)
+        await connection.close()
+    }
 }

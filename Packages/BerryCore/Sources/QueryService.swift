@@ -351,7 +351,12 @@ public enum QueryService {
                         serverState = await session.probedTransactionState()
                     }
                     tracker.recordServerTransactionState(serverState, sessionID: sessionID, afterFailure: afterFailure)
-                    run.hasUndoneTransaction.store(tracker.undoneCount(for: sessionID) != undone, ordering: .relaxed)
+                    // Not of a text that can end a transaction itself: MySQL
+                    // commits the open one before DDL
+                    // (https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html),
+                    // and a COMMIT can be stopped after it went through.
+                    let isOne = SingleQuery(sql, driver: driver, leads: ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"])?.mayLeadOn == false
+                    run.hasUndoneTransaction.store(isOne && tracker.undoneCount(for: sessionID) != undone, ordering: .relaxed)
                 }
 
                 // A statement copied from history holds the mask instead of

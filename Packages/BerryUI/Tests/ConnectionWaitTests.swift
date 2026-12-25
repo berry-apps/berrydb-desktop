@@ -1,4 +1,5 @@
 import BerryDriverKit
+import BerryDriverMySQL
 import BerryDriverPostgres
 import BerryDriverTestKit
 import BerryStore
@@ -32,12 +33,13 @@ struct ConnectionWaitTests {
         }
     }
 
-    private func session(on connection: RecordedConnection) -> Session {
+    private func session(on connection: RecordedConnection, driver: DriverID = .postgres) -> Session {
         Session(
             id: UUID(), profileID: nil, isProduction: false,
-            config: ConnectionConfig(driver: .postgres, name: "Shop", database: "shop"),
+            config: ConnectionConfig(driver: driver, name: "Shop", database: "shop"),
             connection: connection, capabilities: Capabilities(transactions: true, explain: true),
-            dialect: PostgresDialect(), driverDisplayName: "PostgreSQL", tunnel: nil, recordHistory: false
+            dialect: driver == .mysql ? MySQLDialect() : PostgresDialect(), driverDisplayName: "PostgreSQL",
+            tunnel: nil, recordHistory: false
         )
     }
 
@@ -230,21 +232,25 @@ struct ConnectionWaitTests {
         #expect(other.results.map(\.buffer.state) == [.complete])
     }
 
-    /// Such a statement has no columns, so the tab shows its messages.
-    @Test func theMessagesSayThatAWriteWasCarriedOutBeforeTheStop() async throws {
+    /// Such a statement has no columns, so the tab shows its messages. Where
+    /// the server gives no count, as PostgreSQL does for some statements,
+    /// "0 rows returned" would say nothing of what it changed.
+    @Test(arguments: [3, nil] as [Int64?])
+    func theMessagesSayThatAWriteWasCarriedOutBeforeTheStop(affected: Int64?) async throws {
         let (buffer, run) = (ResultBuffer(), StatementRun())
         #expect(run.begin("DELETE FROM t", driver: .postgres))
         let (stream, sender) = AsyncThrowingStream.makeStream(of: ResultEvent.self, throwing: (any Error).self)
         buffer.consume(stream, run: run)
         #expect(run.succeed() == .success)
         buffer.stop(within: hangLimit)
-        sender.yield(.complete(QueryStats(rowsAffected: 3, duration: .zero)))
+        sender.yield(.complete(QueryStats(rowsAffected: affected, duration: .zero)))
         sender.finish()
         try await within { await buffer.waitUntilFinished() }
         let line = EditorTabView.messageLine(EditorResult(
             sql: "DELETE FROM t", buffer: buffer, origin: .run, sessionID: nil, rowLimit: nil
         ))
-        #expect(line.hasPrefix(L("The statement was carried out before it could be stopped.") + " " + L("\(3) row(s) affected")))
+        let note = L("The statement was carried out before it could be stopped.")
+        #expect(affected == nil ? line == note : line.hasPrefix(note + " " + L("\(3) row(s) affected")))
     }
 
     /// Rows a write returned do not count once it is undone.
@@ -264,21 +270,27 @@ struct ConnectionWaitTests {
         #expect(line.contains(L("Kept \(2) received rows.")) == areNamed)
     }
 
-    @Test func theMessagesSayThatTheTransactionIsUndone() async throws {
-        let held = HeldStatement("DELETE")
+    /// Not of a statement that can end a transaction itself: MySQL commits
+    /// the open one before DDL (https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html).
+    @Test(arguments: [
+        ("BEGIN; DELETE FROM t", DriverID.postgres, true), ("START TRANSACTION; ALTER TABLE t ADD c INT", .mysql, false),
+    ])
+    func theMessagesSayThatTheTransactionIsUndone(text: String, driver: DriverID, isSaid: Bool) async throws {
+        let held = HeldStatement("DELETE", "ALTER")
         let connection = RecordedConnection(matching: .contains, hold: held.hold)
-        let session = session(on: connection)
+        let session = session(on: connection, driver: driver)
         defer { SessionStateTracker.shared.forget(sessionID: session.id) }
-        let document = EditorDocument(title: "Stopped", text: "BEGIN; DELETE FROM t")
+        let document = EditorDocument(title: "Stopped", text: text)
         document.run(.all, on: session, presenter: GateTestPrompter(.approve))
-        try await until { connection.statements.contains { $0.contains("DELETE") } }
+        try await until { connection.statements.contains { $0.contains("DELETE") || $0.contains("ALTER") } }
         await connection.reportServerTransactionState(.none)
 
         document.stop()
 
         try await until { await !document.isRunning }
         let line = EditorTabView.messageLine(try #require(document.results.last))
-        #expect(line.hasSuffix(L("The transaction that was open has ended, so its changes in tables that support transactions were undone.")))
+        #expect(line.hasPrefix(L("Stopped.")))
+        #expect(line.hasSuffix(L("The transaction that was open has ended, so its changes in tables that support transactions were undone.")) == isSaid)
     }
 
     @Test func aStoppedStatementIsExplainedInBothLanguages() throws {

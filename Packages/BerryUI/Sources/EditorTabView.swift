@@ -737,8 +737,11 @@ struct EditorTabView: View {
         case .failed(let message): return result.failure.map { [$0.advice, $0.message].compactMap(\.self).joined(separator: " ") } ?? message
         case .complete:
             let time = result.buffer.stats.map { " · " + BufferStatusBar.format($0.duration) } ?? ""
-            let rows = result.buffer.stats?.rowsAffected.map { L("\(Int($0)) row(s) affected") }
-                ?? L("\(result.buffer.rowCount) row(s) returned")
+            let affected = result.buffer.stats?.rowsAffected.map { L("\(Int($0)) row(s) affected") }
+            // No rows returned says nothing of what a statement without
+            // columns changed.
+            if let note, affected == nil, result.buffer.columns.isEmpty { return note }
+            let rows = affected ?? L("\(result.buffer.rowCount) row(s) returned")
             return [note, rows + time].compactMap(\.self).joined(separator: " ")
         }
     }

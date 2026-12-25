@@ -114,6 +114,10 @@ struct StatementRunTests {
         ("SELECT comment FROM t", .postgres, .cancelled), ("SELECT pg_notify('a', 'b')", .postgres, .unconfirmed),
         ("SELECT 1 AS a INTO t", .postgres, .unconfirmed),
         ("INSERT INTO t SELECT dblink_exec('x', 'DELETE FROM u')", .postgres, .unconfirmed),
+        ("INSERT INTO \"t\" (\"a\") SELECT a FROM u", .postgres, .notCarriedOut),
+        ("INSERT INTO app.http (a) VALUES (1)", .postgres, .notCarriedOut),
+        ("INSERT INTO schedule (a) VALUES (1)", .sqlite, .notCarriedOut),
+        ("INSERT INTO t (a) VALUES (http('x'))", .postgres, .unconfirmed),
     ])
     func theServersAnswerSaysWhatBecameOfIt(
         sql: String, driver: DriverID, expected: ExecutedStatement.Status

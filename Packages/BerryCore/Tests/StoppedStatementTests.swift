@@ -135,6 +135,38 @@ struct StopTarget: Sendable, CustomStringConvertible {
         }
     }
 
+    // MARK: MySQL
+
+    /// MySQL commits the open transaction before DDL
+    /// (https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html), here
+    /// before the statement waits for a table that another session reads.
+    @MainActor
+    func checkAStoppedStatementThatCommittedClaimsNoUndoing() async throws {
+        try await withTable { other, _ in
+            try await withTable { session, table in
+                for sql in ["START TRANSACTION", "UPDATE \(table) SET v = 7"] {
+                    let step = try await start(sql, on: session)
+                    try await within { await step.waitUntilFinished() }
+                }
+                for sql in ["START TRANSACTION", "SELECT v FROM \(table)"] {
+                    _ = try await within { try await rows(sql, on: other.connection) }
+                }
+                let stopped = try await start("ALTER TABLE \(table) ADD w INT", on: session)
+                let waiting = """
+                    SELECT COUNT(*) FROM information_schema.processlist
+                    WHERE info LIKE 'ALTER TABLE \(table)%' AND state = 'Waiting for table metadata lock'
+                    """
+                try await until { (try? await rows(waiting, on: other.connection)) == [[.int(1)]] }
+                stopped.stop(within: hangLimit)
+                try await within { await stopped.waitUntilFinished() }
+                #expect(stopped.state == .cancelled)
+                #expect(!stopped.hasUndoneTransaction)
+                _ = try await within { try await rows("COMMIT", on: other.connection) }
+                #expect(try await within { try await rows("SELECT v FROM \(table)", on: other.connection) } == [[.int(7)]])
+            }
+        }
+    }
+
     // MARK: SQL Server
 
     /// The server compiles a statement first, and waits for that while
@@ -239,6 +271,11 @@ struct StoppedStatementServerTests {
     @Test(arguments: StopTarget.servers)
     func aStopEndsTheRunningStatementAndSaysSo(target: StopTarget) async throws {
         try await target.checkAStopEndsTheRunningStatementAndSaysSo()
+    }
+
+    @Test(arguments: StopTarget.servers.filter { $0.driver == .mysql })
+    func aStoppedStatementThatCommittedClaimsNoUndoing(target: StopTarget) async throws {
+        try await target.checkAStoppedStatementThatCommittedClaimsNoUndoing()
     }
 
     @Test(arguments: StopTarget.servers.filter { $0.driver == .sqlserver })

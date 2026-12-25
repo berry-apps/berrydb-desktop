@@ -18,7 +18,10 @@ final class SQLiteHandle: @unchecked Sendable {
     /// that start before these are over
     /// (https://www.sqlite.org/c3ref/interrupt.html), so it is for one that is
     /// alone. The progress handler ends any, but SQLite does not ask it
-    /// within one long step, such as the count of a table's rows.
+    /// within one long step, such as the count of a table's rows (verified
+    /// against the system SQLite 3.54.0). A cancel between the check here
+    /// and the first step is lost to the interrupt, which SQLite clears when
+    /// nothing runs, and is left to the handler.
     ///
     /// A statement that was cancelled between two of its steps is ended the
     /// same way and stepped once more. Left as it is, a write would stay:
