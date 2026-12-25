@@ -2608,7 +2608,10 @@
 "“%@” is neither true nor false" = "“%@” không phải true cũng không phải false";
 "“%@” is not one of the values this column had when the table was opened" = "“%@” không có trong các giá trị của cột này khi mở bảng";
 "“%@” is not in a form this column takes. Write it like %@." = "“%@” không đúng dạng cột này nhận. Hãy viết như %@.";
-"“%@” has too many digits after the second. This column keeps %lld." = "“%@” có quá nhiều chữ số lẻ của giây. Cột này giữ %lld chữ số.";
+"“%@” has digits after the decimal point. This column keeps none." = "“%@” có chữ số sau dấu thập phân. Cột này không giữ chữ số nào ở đó.";
+"“%@” has too many digits after the decimal point. This column keeps %lld." = "“%@” có quá nhiều chữ số sau dấu thập phân. Cột này giữ %lld chữ số.";
+"“%@” has seconds. This column keeps only hours and minutes." = "“%@” có giây. Cột này chỉ giữ giờ và phút.";
+"“%@” is between two times this column can keep. It keeps 3 digits of a second, and the last one is 0, 3 or 7." = "“%@” nằm giữa hai thời điểm mà cột này lưu được. Cột này giữ 3 chữ số lẻ của giây, chữ số cuối là 0, 3 hoặc 7.";
 "This column takes neither NULL nor an empty text" = "Cột này không nhận NULL và cũng không nhận văn bản trống";
 "Nothing was pasted. Line %lld, column “%@”: %@" = "Chưa dán gì. Dòng %lld, cột “%@”: %@";
 "Day" = "Ngày";

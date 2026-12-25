@@ -113,7 +113,7 @@ struct CellTarget: Identifiable {
         in staging: GridEditStaging? = nil
     ) -> CellTarget? {
         guard column < buffer.columns.count else { return nil }
-        let value: BerryValue
+        var value: BerryValue
         if let overlayValue {
             value = overlayValue
         } else if row < buffer.rowCount, column < buffer.rows[row].count {
@@ -122,6 +122,9 @@ struct CellTarget: Identifiable {
             value = .null
         }
         let meta = buffer.columns[column]
+        if case .timestamp = value, let text = value.displayString, let input = staging?.input(of: meta)?.input {
+            value = .text(input.edited(text))
+        }
         return CellTarget(
             row: row, column: column, value: value, columnName: meta.name,
             isJSON: isJSON(staging?.typeName(of: meta) ?? meta.declaredType),

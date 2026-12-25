@@ -46,10 +46,65 @@ struct GridCopyTests {
         state.buffer.seedColumnsIfEmpty(source.columns)
         state.pasteRows(text, removingFormulaProtection: true)
         #expect(state.insertedRows == [
-            [.value(.text("id")), .value(.text("name"))],
             [.value(.text("-1")), .value(.text("=HYPERLINK(\"https://example.com\")"))],
             [.value(.text("2")), .value(.text("＠SUM(A1)"))],
         ])
+    }
+
+    /// The way to duplicate a row. Its times are shown with a `Z` that none of
+    /// these columns takes as UTC, and one of its texts has a tab.
+    @Test func aCopiedRowIsPastedAsItIs() async throws {
+        let types = [("id", "integer"), ("at", "timestamp(3)"), ("day", "datetime(3)"), ("mood", "enum('sad','ok')"), ("note", "text")]
+        let source = ResultBuffer()
+        let time = Date(timeIntervalSince1970: 1_704_164_645.125)
+        source.consume(AsyncThrowingStream { continuation in
+            continuation.yield(.columns(types.map { ColumnMeta(name: $0.0, declaredType: "") }))
+            continuation.yield(.rows([[
+                .int(1), .timestamp(time, hasTimezone: true), .timestamp(time, hasTimezone: false), .text("ok"), .text("a\t=b"),
+            ]]))
+            continuation.finish()
+        })
+        await source.waitUntilFinished()
+        var inputs: [String: ColumnInput] = [:]
+        for (name, type) in types { inputs[name] = ColumnInput(catalogType: type, driver: .mysql, isNullable: true) }
+        let staging = GridEditStaging()
+        staging.open(ChangeSet(table: TableRef(name: "t"), pkColumns: ["id"]), pkColumns: ["id"], inputs: inputs, buffer: source)
+
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("berrydb-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        let text = try #require(GridCopy.text(format: .csv, buffer: source, rowIndexes: [0], tableRef: nil, dialect: nil))
+        GridCopy.write(text, formulaProtected: true, to: pasteboard)
+        let paste = try #require(GridCopy.pasteText(from: pasteboard))
+        staging.pasteRows(paste.text, removingFormulaProtection: paste.formulaProtected)
+        #expect(staging.editError == nil)
+        #expect(staging.newRows.map(\.cells) == [[
+            .value(.int(1)), .value(.text("2024-01-02T03:04:05.125")), .value(.text("2024-01-02T03:04:05.125")), .value(.text("ok")),
+            .value(.text("a\t=b")),
+        ]])
+
+        // The same text from another program has a line that is no row.
+        GridCopy.write(text, formulaProtected: false, to: pasteboard)
+        let foreign = try #require(GridCopy.pasteText(from: pasteboard))
+        staging.pasteRows(foreign.text, removingFormulaProtection: foreign.formulaProtected)
+        #expect(staging.newRows.count == 1 && staging.editError?.contains("id") == true)
+    }
+
+    /// The viewer shows a time as the input does, without the `Z` of the grid.
+    @Test func theViewerShowsATimeThatCanBeEdited() async throws {
+        let source = ResultBuffer()
+        source.consume(AsyncThrowingStream { continuation in
+            continuation.yield(.columns([ColumnMeta(name: "at", declaredType: "")]))
+            continuation.yield(.rows([[.timestamp(Date(timeIntervalSince1970: 0), hasTimezone: false)]]))
+            continuation.finish()
+        })
+        await source.waitUntilFinished()
+        let staging = GridEditStaging()
+        let input = ColumnInput(catalogType: "datetime", driver: .mysql, isNullable: true)
+        staging.open(ChangeSet(table: TableRef(name: "t"), pkColumns: ["at"]), pkColumns: ["at"], inputs: ["at": input], buffer: source)
+        let target = try #require(CellTarget.from(buffer: source, row: 0, column: 0, in: staging))
+        #expect(target.value == .text("1970-01-01T00:00:00.000"))
+        staging.stageEdit(row: 0, column: 0, text: "1970-01-01T00:00:00.000")
+        #expect(staging.pendingCount == 0 && staging.editError == nil)
     }
 
     /// Rows with a binary value longer than the grid shows are staged with

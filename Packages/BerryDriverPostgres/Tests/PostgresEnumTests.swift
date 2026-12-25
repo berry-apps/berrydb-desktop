@@ -75,6 +75,9 @@ struct PostgresEnumServerTests {
             _ = try await connection.queryAll("CREATE TYPE \(schema).mood AS ENUM ('sad', 'it''s', 'a, b')")
             _ = try await connection.queryAll("ALTER TYPE \(schema).mood ADD VALUE 'first' BEFORE 'sad'")
             _ = try await connection.queryAll("CREATE DOMAIN \(schema).feeling AS \(schema).mood")
+            _ = try await connection.queryAll("CREATE DOMAIN \(schema).price AS numeric(5,2)")
+            _ = try await connection.queryAll("CREATE DOMAIN \(schema).discount AS \(schema).price")
+            _ = try await connection.queryAll("CREATE TABLE \(schema).prices (id int, d \(schema).discount, m money)")
             _ = try await connection.queryAll("""
                 CREATE TABLE \(schema).t (id int PRIMARY KEY, "Mood" \(schema).mood, f \(schema).feeling, x text, t time, z timetz, at timestamptz)
                 """)
@@ -82,9 +85,13 @@ struct PostgresEnumServerTests {
                 INSERT INTO \(schema).t VALUES (1, 'it''s', 'first', 'x', '03:04:05.5', '03:04:05+07', 'infinity'), (2, NULL, NULL, NULL, NULL, NULL, '2200-01-01 00:00:00.123457+00')
                 """)
             let ref = TableRef(database: schema, name: "t")
-            let introspector = try #require(connection.introspector as? any EnumeratedTypeListing)
+            let introspector = try #require(connection.introspector as? any ValueTypeReading)
             let values = ["first", "sad", "it's", "a, b"]
-            #expect(try await introspector.enumeratedValues(in: ref) == ["Mood": values, "f": values])
+            let types = try await introspector.valueTypes(in: ref)
+            #expect(types["Mood"]?.labels == values && types["f"]?.labels == values && types["f"]?.name == types["Mood"]?.name)
+            #expect(types["x"] == ColumnValueType(name: "text"))
+            let prices = try await introspector.valueTypes(in: TableRef(database: schema, name: "prices"))
+            #expect(prices.mapValues(\.name) == ["id": "integer", "d": "numeric(5,2)", "m": "money(2)"])
 
             func rows(_ connection: PostgresDriverConnection) async throws -> [[BerryValue]] {
                 var rows: [[BerryValue]] = []

@@ -159,8 +159,10 @@ final class CellInputModel {
         get { day ?? Self.today }
         set {
             let parts = Self.calendar.dateComponents([.year, .month, .day], from: newValue)
-            guard let year = parts.year, let month = parts.month, let day = parts.day, (Self.firstYear...9999).contains(year) else { return }
-            text = CellInput.setting(year: year, month: month, day: day, in: text)
+            guard let year = parts.year, let month = parts.month, let day = parts.day, (Self.firstYear...9999).contains(year),
+                  let new = CellInput.setting(year: year, month: month, day: day, in: text)
+            else { return }
+            text = new
         }
     }
 
@@ -209,9 +211,9 @@ final class CellInputModel {
         guard !isList else { return nil }
         var keys: [String] = []
         if hasCalendar, isOnCalendar { keys += ["↑↓ " + L("Day"), "⇞⇟ " + L("Month")] }
-        if hasCalendar { keys.append("⌘T " + L("Today")) }
-        if takesNull { keys.append("⌘N NULL") }
-        if let defaultName { keys.append("⌘D " + defaultName) }
+        if hasCalendar { keys.append("⌃⌘T " + L("Today")) }
+        if takesNull { keys.append("⌃⌘N NULL") }
+        if let defaultName { keys.append("⌃⌘U " + defaultName) }
         // A key stays on the line of what it does.
         return keys.isEmpty ? nil : keys.map { $0.replacingOccurrences(of: " ", with: "\u{A0}") }.joined(separator: "   ")
     }
@@ -229,7 +231,10 @@ extension CellInput.Refusal {
         case .notBoolean: L("“\(text)” is neither true nor false")
         case .notListed: L("“\(text)” is not one of the values this column had when the table was opened")
         case .notTemporal(let example): L("“\(text)” is not in a form this column takes. Write it like \(example).")
-        case .tooPrecise(let digits): L("“\(text)” has too many digits after the second. This column keeps \(digits).")
+        case .tooPrecise(0): L("“\(text)” has digits after the decimal point. This column keeps none.")
+        case .tooPrecise(let digits): L("“\(text)” has too many digits after the decimal point. This column keeps \(digits).")
+        case .tooPreciseForMinutes: L("“\(text)” has seconds. This column keeps only hours and minutes.")
+        case .betweenTicks: L("“\(text)” is between two times this column can keep. It keeps 3 digits of a second, and the last one is 0, 3 or 7.")
         case .empty: L("This column takes neither NULL nor an empty text")
         }
     }

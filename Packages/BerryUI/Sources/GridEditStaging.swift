@@ -264,6 +264,9 @@ final class GridEditStaging {
     /// `removingFormulaProtection` is true when this app wrote the text with
     /// `CSVFormulaProtection` (`GridCopy.pasteText`): each field loses the
     /// apostrophe the protection added, so a copied value pastes as stored.
+    /// When such a text starts with the names of the columns it is a copy of
+    /// these rows: the names are left out, and its times are read as the grid
+    /// shows them (`CellInput.edited`).
     ///
     /// A field for a binary column is read as its bytes. One that holds only
     /// part of them refuses the whole paste: its characters would be saved in
@@ -274,23 +277,26 @@ final class GridEditStaging {
     /// the paste as well.
     func pasteRows(_ text: String, removingFormulaProtection: Bool = false) {
         guard !isApplying, let buffer, !buffer.columns.isEmpty, !buffer.isAppending else { return }
-        let delimiter: Character = text.contains("\t") ? "\t" : ","
+        // A copy has no tab in its first line, though its values can.
+        let delimiter: Character = text.prefix { !$0.isNewline }.contains("\t") ? "\t" : ","
         let types = buffer.columns.map { (text: ColumnText(catalogType: typeName(of: $0)), input: input(of: $0)) }
         var records: [CSVParser.Record] = []
         if let line = CSVParser.parse(text, delimiter: delimiter, { records.append($0) }) {
             editError = L("Nothing was pasted: a quote opens on line \(line) of the text and is never closed.")
             return
         }
+        if removingFormulaProtection { records = records.map { $0.removingFormulaProtection() } }
+        let isCopy = removingFormulaProtection && records.first?.fields == buffer.columns.map(\.name)
+        if isCopy { records.removeFirst() }
         var rows: [[NewCell]] = []
         for record in records {
             var row = Array(repeating: NewCell.unset, count: types.count)
             for (column, field) in record.fields.prefix(types.count).enumerated() where !field.isEmpty {
-                let field = removingFormulaProtection ? CSVFormulaProtection.unprotect(field) : field
                 let type = types[column]
                 var sent: String? = field
                 if let input = type.input {
                     do {
-                        sent = try input.entered(field)
+                        sent = try input.entered(isCopy ? input.input.edited(field) : field)
                     } catch {
                         let name = buffer.columns[column].name
                         editError = L("Nothing was pasted. Line \(record.line), column “\(name)”: \(error.message(for: field))")
@@ -323,7 +329,7 @@ final class GridEditStaging {
     /// those of the key; for any other attribute the type of the values read
     /// is what is known.
     func typeName(of column: ColumnMeta) -> String {
-        changeSet?.catalogType(of: column.name) ?? column.declaredType
+        input(of: column)?.type ?? changeSet?.catalogType(of: column.name) ?? column.declaredType
     }
 
     /// Stages a cell edit typed as text; the new value is parsed against the
@@ -357,7 +363,7 @@ final class GridEditStaging {
                 editError = error.message(for: text)
                 return
             }
-            if let storedText, let sent = try? entry.entered(storedText) { isStored = sent == text }
+            if let storedText, let sent = try? entry.entered(entry.input.edited(storedText)) { isStored = sent == text }
         }
         if isInsertedRow(row) {
             let insertIndex = row - buffer.rowCount
