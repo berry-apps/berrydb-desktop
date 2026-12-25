@@ -230,14 +230,20 @@ extension DiagramBoard {
         }
     }
 
-    /// Moves the cards down that the one at `index` covers.
+    /// Moves the cards down that the one at `index` covers. The upper ones
+    /// go first, each to the first place that is free then, and those below
+    /// give way to them in turn.
     private static func makeRoom(below index: Int, in frames: inout [CGRect]) {
-        var open = [index]
-        while let upper = open.popLast() {
-            for lower in frames.indices where frames[lower].minY > frames[upper].minY && frames[lower].intersects(frames[upper]) {
-                frames[lower].origin.y = frames[upper].maxY + gap
-                open.append(lower)
+        let order = frames.indices.sorted { (frames[$0].minY, $0) < (frames[$1].minY, $1) }
+        let lower = order.filter { frames[$0].minY > frames[index].minY }
+        var settled = order.filter { frames[$0].minY <= frames[index].minY }.map { frames[$0] }
+        var grown = [frames[index]]
+        for card in lower {
+            if grown.contains(where: { $0.intersects(frames[card]) }) {
+                frames[card].origin = place(for: frames[card].size, at: frames[card].origin, among: settled)
+                grown.append(frames[card])
             }
+            settled.append(frames[card])
         }
     }
 }

@@ -124,6 +124,22 @@ struct DiagramCanvasTests {
         #expect(canvas.scroll.canvas.aids.selected == .table(last.id))
     }
 
+    /// A path of several keys is shown at the size of the window it gets, not
+    /// from so far away as for one without a size.
+    @Test func aCanvasWithoutASizeGoesToAPathLater() throws {
+        let drawing = try Self.shop()
+        let path = DiagramTarget.keys(drawing.model.lines.prefix(2).map(\.id)), size = CGSize(width: 700, height: 460)
+        let sized = Canvas(size: size), later = Canvas(size: .zero)
+        for canvas in [sized, later] {
+            canvas.scroll.show(drawing, restoring: DiagramViewport(zoom: 1, center: .zero))
+            canvas.scroll.go(to: path)
+        }
+        later.scroll.setFrameSize(size)
+        #expect(later.scroll.canvas.aids.selected == path)
+        #expect(sized.scroll.magnification > DiagramScene.namesOnlyZoom)
+        #expect(abs(later.scroll.magnification - sized.scroll.magnification) < 0.01)
+    }
+
     @Test func aNarrowCanvasHasNoRoomForAMap() throws {
         let canvas = Canvas(size: CGSize(width: 480, height: 400)), controls = DiagramCanvasControls()
         controls.view = canvas.scroll
