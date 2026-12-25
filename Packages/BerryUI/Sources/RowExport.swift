@@ -111,12 +111,36 @@ extension EditorResult {
         let query = reason == nil ? session.map {
             ExportQuery(sql: sql, session: $0.requiring(database: buffer.stats?.database))
         } : nil
-        let stoppedAtLimit = rowLimit.map { buffer.rowCount >= $0 } ?? false
-        let mayHaveMoreRows = buffer.state != .complete || buffer.isCutShort || stoppedAtLimit
         return ExportSource(
             kind: .statement, buffer: buffer, query: query, loadedRowsOnlyReason: reason,
             offersEveryRowFirst: query != nil && mayHaveMoreRows
         )
+    }
+}
+
+extension EditorResult {
+    /// Whether the statement may return more rows than the grid holds: it
+    /// has not finished, rows were left out for their size, or as many came
+    /// as the automatic limit allows.
+    var mayHaveMoreRows: Bool {
+        let stoppedAtLimit = rowLimit.map { buffer.rowCount >= $0 } ?? false
+        return buffer.state != .complete || buffer.isCutShort || stoppedAtLimit
+    }
+}
+
+extension WorkbookExportError {
+    /// What stopped the export, what became of the file, and another way.
+    var message: String {
+        switch self {
+        case .tooManyColumns(let count):
+            L("The result has \(count) columns, and a sheet holds 16,384. Nothing was written. Export as CSV or JSON instead.")
+        case .tooManyRows:
+            L("The result has more rows than the 1,048,575 that fit on a sheet under the column names. No file was kept. Export as CSV or JSON instead.")
+        case .cellTooLong(let column, let row, let length):
+            L("Row \(row) of “\(column)” holds \(length) characters, and a cell holds 32,767. No file was kept. Export as CSV or JSON instead.")
+        case .tooLarge:
+            L("The result is larger than the 4 GB a workbook can be. No file was kept. Export as CSV or JSON instead.")
+        }
     }
 }
 
@@ -141,6 +165,9 @@ final class ExportRun {
     }
 
     private(set) var state: State = .idle
+    /// The columns in which the finished export wrote a number or a date as
+    /// text (`ExportOutcome`).
+    private(set) var columnsWrittenAsText: [String] = []
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private let confirmBilledRead: BilledReadConfirmation
 
@@ -156,9 +183,14 @@ final class ExportRun {
     func start(_ rows: ExportRows, to destination: ExportDestination) {
         guard !isRunning else { return }
         state = .running(rowsWritten: 0)
+        columnsWrittenAsText = []
         task = Task {
             do {
-                state = .finished(rowCount: try await write(rows, to: destination))
+                let outcome = try await write(rows, to: destination)
+                columnsWrittenAsText = outcome.columnsWrittenAsText
+                state = .finished(rowCount: outcome.rowCount)
+            } catch let error as WorkbookExportError {
+                state = .failed(error.message)
             } catch is CancellationError {
                 state = .cancelled
             } catch DriverError.cancelled {
@@ -179,16 +211,16 @@ final class ExportRun {
 
     func waitUntilFinished() async { await task?.value }
 
-    private func write(_ rows: ExportRows, to destination: ExportDestination) async throws -> Int {
+    private func write(_ rows: ExportRows, to destination: ExportDestination) async throws -> ExportOutcome {
         switch rows {
         case .loaded(let buffer):
-            return try await ExportEngine.export(
-                columns: buffer.columns, rows: buffer.rows, to: destination.url, format: destination.format
+            return try await ExportEngine.outcome(
+                ofExporting: buffer.columns, rows: buffer.rows, to: destination.url, format: destination.format
             )
         case .every(let query):
             if query.needsBilledReadConfirmation, await !confirmBilledRead(query) { throw CancellationError() }
-            return try await ExportEngine.export(
-                stream: QueryService.execute(query.sql, on: query.session, autoLimit: nil, recordHistory: false),
+            return try await ExportEngine.outcome(
+                ofExporting: QueryService.execute(query.sql, on: query.session, autoLimit: nil, recordHistory: false),
                 to: destination.url, format: destination.format,
                 onProgress: { rowCount in
                     Task { @MainActor in self.report(rowCount) }

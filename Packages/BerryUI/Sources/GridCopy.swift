@@ -122,11 +122,22 @@ struct CellTarget: Identifiable {
     }
 }
 
+/// Runs when another format is chosen in the save panel.
+@MainActor
+private final class FormatChoice: NSObject {
+    private let apply: () -> Void
+
+    init(_ apply: @escaping () -> Void) { self.apply = apply }
+
+    @objc func changed(_: Any?) { apply() }
+}
+
 /// The save panels of the grid exports. Each returns where to write and in
 /// which format, or nil when the user cancels; `ExportRun` does the writing.
 @MainActor
 enum ExportPanel {
-    /// CSV, TSV or JSON. The file extension follows the chosen format.
+    /// CSV, TSV, JSON or an Excel workbook. The file extension follows the
+    /// chosen format.
     static func chooseDestination() -> ExportDestination? {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "export.csv"
@@ -136,14 +147,15 @@ enum ExportPanel {
             UTType.tabSeparatedText,
             UTType.json,
             UTType(filenameExtension: "ndjson"),
+            UTType(filenameExtension: "xlsx"),
         ].compactMap(\.self)
 
         // Accessory: format + encoding + header, so TSV and UTF-16 are reachable
  // instead of inferring everything from the file extension.
-        let extensions = ["csv", "tsv", "json", "ndjson"]
+        let extensions = ["csv", "tsv", "json", "ndjson", "xlsx"]
         let formatPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         formatPopup.addItems(withTitles: [
-            L("CSV (comma)"), L("TSV (tab)"), L("JSON array"), L("NDJSON"),
+            L("CSV (comma)"), L("TSV (tab)"), L("JSON array"), L("NDJSON"), L("Excel workbook (.xlsx)"),
         ])
         let encodingPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         encodingPopup.addItems(withTitles: ["UTF-8", "UTF-16"])
@@ -170,8 +182,19 @@ enum ExportPanel {
         stack.edgeInsets = NSEdgeInsets(top: 8, left: 16, bottom: 8, right: 16)
         stack.frame = NSRect(x: 0, y: 0, width: 820, height: 40)
         panel.accessoryView = stack
+        // The encoding, the header row and the protection belong to CSV and
+        // TSV: JSON has neither, and a workbook always has the column names
+        // and never reads text as a formula.
+        let choice = FormatChoice {
+            let isText = formatPopup.indexOfSelectedItem < 2
+            for control in [encodingPopup, headerCheck, protectionCheck] { control.isEnabled = isText }
+            let name = (panel.nameFieldStringValue as NSString).deletingPathExtension
+            panel.nameFieldStringValue = "\(name).\(extensions[formatPopup.indexOfSelectedItem])"
+        }
+        formatPopup.target = choice
+        formatPopup.action = #selector(FormatChoice.changed)
 
-        guard panel.runModal() == .OK, var url = panel.url else { return nil }
+        guard withExtendedLifetime(choice, { panel.runModal() }) == .OK, var url = panel.url else { return nil }
 
         let index = formatPopup.indexOfSelectedItem
         let ext = extensions[index]
@@ -185,7 +208,8 @@ enum ExportPanel {
         case 0: .csv(delimiter: ",", header: header, encoding: encoding, formulaProtection: protection)
         case 1: .csv(delimiter: "\t", header: header, encoding: encoding, formulaProtection: protection)
         case 2: .jsonArray
-        default: .ndjson
+        case 3: .ndjson
+        default: .xlsx
         }
         return ExportDestination(url: url, format: format)
     }

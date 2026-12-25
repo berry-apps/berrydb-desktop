@@ -11,16 +11,17 @@ struct ExportSheet<Options: View>: View {
     private let options: Options
 
     @Environment(\.dismiss) private var dismiss
-    @State private var run = ExportRun()
+    @State private var run: ExportRun
     @State private var everyRow: Bool
 
     /// `chooseDestination` shows the save panel and returns nil when the user
     /// cancels it, which keeps the dialog open.
     init(
-        title: String, systemImage: String, source: ExportSource,
+        title: String, systemImage: String, source: ExportSource, run: ExportRun = ExportRun(),
         chooseDestination: @escaping @MainActor () -> ExportDestination?,
         @ViewBuilder options: () -> Options
     ) {
+        _run = State(initialValue: run)
         self.title = title
         self.systemImage = systemImage
         self.source = source
@@ -90,7 +91,18 @@ struct ExportSheet<Options: View>: View {
                 Text(L("\(rowsWritten) rows written")).font(.caption).foregroundStyle(.secondary)
             }
         case .finished(let rowCount):
-            Text(L("Exported \(rowCount) rows")).font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(L("Exported \(rowCount) rows"))
+                if !run.columnsWrittenAsText.isEmpty {
+                    let names = run.columnsWrittenAsText.joined(separator: ", ")
+                    Text(L("Numbers and dates that a spreadsheet cannot hold exactly were written as text in: \(names)"))
+                        .textSelection(.enabled)
+                        .lineLimit(6)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
         case .cancelled:
             Text(L("Export cancelled. No unfinished file was kept.")).font(.caption).foregroundStyle(.secondary)
         case .failed(let message):
@@ -130,10 +142,10 @@ struct ExportSheet<Options: View>: View {
 }
 
 extension ExportSheet where Options == EmptyView {
-    /// CSV, TSV or JSON; the save panel asks which one.
-    init(source: ExportSource) {
+    /// CSV, TSV, JSON or a workbook; the save panel asks which one.
+    init(source: ExportSource, run: ExportRun = ExportRun()) {
         self.init(
-            title: L("Export Rows"), systemImage: "square.and.arrow.up", source: source,
+            title: L("Export Rows"), systemImage: "square.and.arrow.up", source: source, run: run,
             chooseDestination: { ExportPanel.chooseDestination() }, options: { EmptyView() }
         )
     }

@@ -664,15 +664,58 @@
 
 /* Visualize Result (AI SQL Copilot) */
 "Visualize Result" = "Trực quan hóa kết quả";
-"Not enough data to visualize" = "Chưa đủ dữ liệu để trực quan hóa";
-"Run a query with at least two columns and one numeric value." = "Chạy một query có ít nhất 2 cột và 1 giá trị số.";
 "X" = "X";
 "Y" = "Y";
 "Chart type" = "Loại biểu đồ";
 "Bar" = "Cột";
 "Line" = "Đường";
-"No numeric values in this column" = "Không có giá trị số nào trong cột này";
-"Pick a different Y column." = "Chọn cột Y khác.";
+"Scatter" = "Phân tán";
+"Histogram" = "Tần suất";
+"Every row" = "Từng dòng";
+"Sum" = "Tổng";
+"Average" = "Trung bình";
+"Minimum" = "Nhỏ nhất";
+"Maximum" = "Lớn nhất";
+"Count" = "Đếm";
+"Other" = "Khác";
+"Sum of %@" = "Tổng %@";
+"Average of %@" = "Trung bình %@";
+"Minimum of %@" = "%@ nhỏ nhất";
+"Maximum of %@" = "%@ lớn nhất";
+"Count of %@" = "Số dòng có %@";
+"Histogram of %@" = "Tần suất của %@";
+"%@ by %@" = "%1$@ theo %2$@";
+"%@, split by %@" = "%1$@, tách theo %2$@";
+"Based on the first %lld rows" = "Dựa trên %lld dòng đầu tiên";
+"1 row without a value left out" = "Bỏ qua 1 dòng không có giá trị";
+"%lld rows without a value left out" = "Bỏ qua %lld dòng không có giá trị";
+"%lld of %lld points drawn, evenly spaced" = "Vẽ %1$lld trên %2$lld điểm, cách đều nhau";
+"The %lld smallest groups are drawn as one, Other" = "%lld nhóm nhỏ nhất được vẽ chung thành một nhóm, Khác";
+"Bar chart" = "Biểu đồ cột";
+"Line chart" = "Biểu đồ đường";
+"Scatter chart" = "Biểu đồ phân tán";
+"%lld points" = "%lld điểm";
+"Values from %@ to %@" = "Giá trị từ %1$@ đến %2$@";
+"Groups: %@" = "Các nhóm: %@";
+"Split by" = "Tách theo";
+"Combine" = "Gộp dòng";
+"Value" = "Giá trị";
+"Save as PNG…" = "Lưu thành PNG…";
+"Picture copied." = "Đã chép ảnh.";
+"The picture could not be made." = "Không tạo được ảnh.";
+"Picture saved." = "Đã lưu ảnh.";
+"Drawing the chart…" = "Đang vẽ biểu đồ…";
+"Nothing to draw" = "Không có gì để vẽ";
+"No row has a value in the chosen columns. Choose other columns, or Count to count rows." = "Không dòng nào có giá trị ở các cột đã chọn. Hãy chọn cột khác, hoặc chọn Đếm để đếm số dòng.";
+"This result has no rows to draw." = "Kết quả này không có dòng nào để vẽ.";
+
+/* Export as an Excel workbook */
+"Excel workbook (.xlsx)" = "Bảng tính Excel (.xlsx)";
+"Numbers and dates that a spreadsheet cannot hold exactly were written as text in: %@" = "Các số và ngày mà bảng tính không giữ chính xác được đã được ghi dạng văn bản ở: %@";
+"The result has %lld columns, and a sheet holds 16,384. Nothing was written. Export as CSV or JSON instead." = "Kết quả có %lld cột, một trang tính chứa được 16.384 cột. Chưa ghi gì. Hãy xuất dạng CSV hoặc JSON.";
+"The result has more rows than the 1,048,575 that fit on a sheet under the column names. No file was kept. Export as CSV or JSON instead." = "Kết quả có nhiều hơn 1.048.575 dòng, là số dòng một trang tính chứa được dưới dòng tên cột. Không giữ lại tệp nào. Hãy xuất dạng CSV hoặc JSON.";
+"Row %lld of “%@” holds %lld characters, and a cell holds 32,767. No file was kept. Export as CSV or JSON instead." = "Dòng %1$lld của “%2$@” có %3$lld ký tự, một ô chứa được 32.767 ký tự. Không giữ lại tệp nào. Hãy xuất dạng CSV hoặc JSON.";
+"The result is larger than the 4 GB a workbook can be. No file was kept. Export as CSV or JSON instead." = "Kết quả lớn hơn mức 4 GB của một bảng tính. Không giữ lại tệp nào. Hãy xuất dạng CSV hoặc JSON.";
 
 /* App menu — auto-update */
 "Check for Updates…" = "Kiểm tra cập nhật…";

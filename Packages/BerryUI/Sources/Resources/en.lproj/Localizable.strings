@@ -664,15 +664,58 @@
 
 /* Visualize Result (AI SQL Copilot) */
 "Visualize Result" = "Visualize Result";
-"Not enough data to visualize" = "Not enough data to visualize";
-"Run a query with at least two columns and one numeric value." = "Run a query with at least two columns and one numeric value.";
 "X" = "X";
 "Y" = "Y";
 "Chart type" = "Chart type";
 "Bar" = "Bar";
 "Line" = "Line";
-"No numeric values in this column" = "No numeric values in this column";
-"Pick a different Y column." = "Pick a different Y column.";
+"Scatter" = "Scatter";
+"Histogram" = "Histogram";
+"Every row" = "Every row";
+"Sum" = "Sum";
+"Average" = "Average";
+"Minimum" = "Minimum";
+"Maximum" = "Maximum";
+"Count" = "Count";
+"Other" = "Other";
+"Sum of %@" = "Sum of %@";
+"Average of %@" = "Average of %@";
+"Minimum of %@" = "Minimum of %@";
+"Maximum of %@" = "Maximum of %@";
+"Count of %@" = "Count of %@";
+"Histogram of %@" = "Histogram of %@";
+"%@ by %@" = "%@ by %@";
+"%@, split by %@" = "%@, split by %@";
+"Based on the first %lld rows" = "Based on the first %lld rows";
+"1 row without a value left out" = "1 row without a value left out";
+"%lld rows without a value left out" = "%lld rows without a value left out";
+"%lld of %lld points drawn, evenly spaced" = "%lld of %lld points drawn, evenly spaced";
+"The %lld smallest groups are drawn as one, Other" = "The %lld smallest groups are drawn as one, Other";
+"Bar chart" = "Bar chart";
+"Line chart" = "Line chart";
+"Scatter chart" = "Scatter chart";
+"%lld points" = "%lld points";
+"Values from %@ to %@" = "Values from %@ to %@";
+"Groups: %@" = "Groups: %@";
+"Split by" = "Split by";
+"Combine" = "Combine";
+"Value" = "Value";
+"Save as PNG…" = "Save as PNG…";
+"Picture copied." = "Picture copied.";
+"The picture could not be made." = "The picture could not be made.";
+"Picture saved." = "Picture saved.";
+"Drawing the chart…" = "Drawing the chart…";
+"Nothing to draw" = "Nothing to draw";
+"No row has a value in the chosen columns. Choose other columns, or Count to count rows." = "No row has a value in the chosen columns. Choose other columns, or Count to count rows.";
+"This result has no rows to draw." = "This result has no rows to draw.";
+
+/* Export as an Excel workbook */
+"Excel workbook (.xlsx)" = "Excel workbook (.xlsx)";
+"Numbers and dates that a spreadsheet cannot hold exactly were written as text in: %@" = "Numbers and dates that a spreadsheet cannot hold exactly were written as text in: %@";
+"The result has %lld columns, and a sheet holds 16,384. Nothing was written. Export as CSV or JSON instead." = "The result has %lld columns, and a sheet holds 16,384. Nothing was written. Export as CSV or JSON instead.";
+"The result has more rows than the 1,048,575 that fit on a sheet under the column names. No file was kept. Export as CSV or JSON instead." = "The result has more rows than the 1,048,575 that fit on a sheet under the column names. No file was kept. Export as CSV or JSON instead.";
+"Row %lld of “%@” holds %lld characters, and a cell holds 32,767. No file was kept. Export as CSV or JSON instead." = "Row %lld of “%@” holds %lld characters, and a cell holds 32,767. No file was kept. Export as CSV or JSON instead.";
+"The result is larger than the 4 GB a workbook can be. No file was kept. Export as CSV or JSON instead." = "The result is larger than the 4 GB a workbook can be. No file was kept. Export as CSV or JSON instead.";
 
 /* App menu — auto-update */
 "Check for Updates…" = "Check for Updates…";
