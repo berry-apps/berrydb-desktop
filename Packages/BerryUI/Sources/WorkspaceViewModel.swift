@@ -142,8 +142,11 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .table(let table): "diagram:\(scope(table.catalog))\(table.id)"
         case .schema(let schema, _, let catalog): "diagram:\(scope(catalog))schema:\(schema ?? "")"
         case .group(_, let name, let schema, let catalog): "diagram:\(scope(catalog))schema:\(schema ?? "")\u{1F}\(name)"
+        case .saved(let id, _, _, _): diagramID(ofSaved: id)
         }
     }
+
+    static func diagramID(ofSaved id: UUID) -> String { "diagram:saved:\(id.uuidString)" }
 
     static func tableID(of object: SchemaObject) -> String {
         "table:\(scope(object.catalog))\(object.id)"
@@ -170,7 +173,7 @@ public enum WorkspaceTab: @preconcurrency Identifiable {
         case .qdrantQuery(let state): state.title
         case .elasticsearchQuery(let state): state.title
         case .mermaidDiagram(let state): state.title
-        case .diagram(let state): L("\(state.subject.name) – Diagram")
+        case .diagram(let state): L("\(state.name) – Diagram")
         }
     }
 
@@ -2160,6 +2163,7 @@ public final class WorkspaceViewModel {
         objects = listed
         listedDatabase = database
         listsProfileDatabase = isProfileDatabase
+        refreshSavedDiagrams()
     }
 
     /// Lists the objects again when the connection is in another database
@@ -3738,6 +3742,7 @@ public final class WorkspaceViewModel {
     private func dropTabs() {
         saveEditorTexts()
         tabs = []
+        savedDiagrams = []
         groups = []
         layoutRows = []
         focusedGroupID = ""
@@ -3751,6 +3756,7 @@ public final class WorkspaceViewModel {
     /// takes the tab away.
     private func saveEditorTexts() {
         for case .editor(let document) in tabs { persistEditor(document) }
+        writeDiagrams()
     }
 
     // MARK: - Menu-bar actions on the focused editor pane
@@ -3877,6 +3883,8 @@ public final class WorkspaceViewModel {
  // MARK: - Saved queries
 
     public private(set) var savedQueries: [SavedQuery] = []
+    /// The kept diagrams of the connection.
+    var savedDiagrams: [SavedDiagramItem] = []
 
     public func refreshSavedQueries() {
         savedQueries = (try? store?.savedQueries(profileID: activeProfileID)) ?? []

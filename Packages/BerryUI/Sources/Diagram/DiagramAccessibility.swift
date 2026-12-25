@@ -114,7 +114,20 @@ extension DiagramDrawing {
                 target: target, area: place.area.insetBy(dx: -3, dy: -3), in: canvas, parent: canvas
             ) { [weak canvas] in canvas?.focus(on: target) }
         }
-        return cards + keys
+        var marks: [(target: DiagramTarget, text: String, frame: CGRect?)] = []
+        for area in board?.areas ?? [] {
+            marks.append((target: .area(area.id), text: DiagramText.description(of: area, in: model), frame: scene.frame(ofArea: area.id)))
+        }
+        for note in board?.notes ?? [] {
+            marks.append((target: .note(note.id), text: DiagramText.description(of: note, in: model), frame: scene.frame(ofNote: note.id)))
+        }
+        return cards + keys + marks.compactMap { mark in
+            mark.frame.map { frame in
+                DiagramElement(.staticText, mark.text, target: mark.target, area: frame, in: canvas, parent: canvas) { [weak canvas] in
+                    canvas?.focus(on: mark.target)
+                }
+            }
+        }
     }
 }
 
@@ -130,6 +143,16 @@ extension DiagramText {
             keys == 1 ? localized("1 relationship", bundle) : localized("\(keys) relationships", bundle),
             likely == 0 ? nil : likelyRelationships(likely, bundle),
         ].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    static func description(of area: DiagramBoard.Area, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> String {
+        let names = model.tables.filter { area.tables.contains($0.id) }.map(\.ref.name)
+        return localized("group \(area.title)", bundle) + ", " + names.joined(separator: ", ")
+    }
+
+    static func description(of note: DiagramBoard.Note, in model: DiagramModel, bundle: Bundle = berryModuleBundle) -> String {
+        let table = note.table.flatMap { id in model.tables.first { $0.id == id }?.ref.name }
+        return (table.map { localized("note on \($0)", bundle) } ?? localized("note", bundle)) + ", " + note.text
     }
 
     /// Says what the key and the question mark beside a column show.

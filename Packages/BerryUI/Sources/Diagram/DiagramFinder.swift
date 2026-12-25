@@ -129,7 +129,7 @@ final class DiagramFinder {
     /// on the canvas.
     func follow(_ target: DiagramTarget?) {
         switch target {
-        case nil: item = nil
+        case nil, .note?, .area?: item = nil
         case .table(let id):
             // The line of a column stays when its table is selected with it.
             if case .column(_, id)? = item { return }

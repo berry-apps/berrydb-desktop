@@ -155,9 +155,23 @@ struct DiagramLayoutBenchmarks {
 
     /// Every key is one that the names tell, and none is declared.
     @Test func likelyRelationships() throws {
-        var model = model(tables: 500, keys: 750)
-        model.relationships = []
-        #expect(try LikelyRelationships.find(in: model).count > 600)
-        report("likely relationships n=500", try medianTime { _ = try LikelyRelationships.find(in: model) }, budget: .milliseconds(100))
+        var schema = model(tables: 500, keys: 750)
+        schema.relationships = []
+        #expect(try LikelyRelationships.find(in: schema).count > 600)
+        report("likely relationships n=500", try medianTime { _ = try LikelyRelationships.find(in: schema) }, budget: .milliseconds(100))
+    }
+
+    /// What is done when one table was moved, up to the drawing.
+    @Test func aMovedTable() throws {
+        let schema = model(tables: 500, keys: 750)
+        var board = DiagramBoard(try DiagramLayout.arrange(schema, measuring: FixedWidthText()))
+        let table = try #require(schema.tables.first?.id)
+        let time = try medianTime {
+            board.places[table]?.x += 10
+            let placed = try board.placed(schema, content: CardContent(), measuring: FixedWidthText())
+            _ = DiagramScene(placed, of: schema, measuring: FixedWidthText())
+            board = placed.board
+        }
+        report("moved table n=500", time, budget: .milliseconds(150))
     }
 }

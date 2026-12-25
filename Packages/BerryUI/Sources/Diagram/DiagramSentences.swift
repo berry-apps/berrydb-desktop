@@ -20,6 +20,8 @@ extension DiagramText {
         for target: DiagramTarget, in model: DiagramModel, zoom: CGFloat = 1, hasPlus: Bool = false, bundle: Bundle = berryModuleBundle
     ) -> DiagramNote? {
         switch target {
+        // Their words are on them.
+        case .note, .area: return nil
         case .table(let id):
             guard let table = model.tables.first(where: { $0.id == id }), zoom < DiagramScene.namesOnlyZoom || !table.mostReferenced.isEmpty
             else { return nil }

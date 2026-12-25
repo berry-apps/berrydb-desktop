@@ -11,7 +11,8 @@ struct WorkspaceDiagramTab: View {
     var body: some View {
         DiagramTabView(
             state: state, objects: viewModel.objects, isProduction: viewModel.isProductionSession,
-            isConnectionLost: viewModel.isConnectionLost
+            isConnectionLost: viewModel.isConnectionLost,
+            onKeep: viewModel.canKeepDiagrams ? { viewModel.keepDiagram(state, named: $0) } : nil
         ) { action, id in
             if let group = state.group(id) { return viewModel.openDiagram(group) }
             guard let table = viewModel.table(id, on: state) else { return }
@@ -36,27 +37,43 @@ struct DiagramTabView: View {
     let isProduction: Bool
     /// Nothing tells the app that the tables changed after this.
     let isConnectionLost: Bool
+    /// Nil where a diagram cannot be kept.
+    var onKeep: ((String) -> Void)?
     let onTable: (DiagramTableAction, DiagramNodeID) -> Void
 
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = true
     @State private var controls = DiagramCanvasControls()
     @State private var showsLegend = false
+    @State private var isNaming = false
+    @State private var newName = ""
     @AppStorage("diagram.showsOverview") private var showsOverview = true
 
     var body: some View {
         VStack(spacing: 0) {
             headerBar
             Divider()
-            if let notice = state.reloadFailure {
+            if let other = state.keeper?.otherDatabase {
+                noticeRow(DiagramText.otherDatabase(state.database, now: other), isWarning: true) {
+                    Button(L("Read from “\(other)”")) { state.readFromOtherDatabase() }
+                }
+                Divider()
+            } else if let notice = state.reloadFailure {
                 noticeRow(notice, interruption: .failed(notice))
                 Divider()
             } else if let reading = state.reading,
-               let notice = DiagramText.notice(for: reading, of: state.subject.name, isGroup: state.subject.isGroup, on: state.driver) {
+               let notice = DiagramText.notice(for: reading, of: state.name, isGroup: state.subject.isGroup, on: state.driver) {
                 noticeRow(notice, interruption: reading.interruption, hiddenLikely: reading.likely?.hiddenCount ?? 0)
                 Divider()
             }
             if !state.unknownNames.isEmpty {
                 noticeRow(DiagramText.unknownNames(state.unknownNames), interruption: nil)
+                Divider()
+            }
+            if let tables = state.keeper?.newTables, !tables.isEmpty {
+                noticeRow(DiagramText.newTables(tables), isWarning: false) {
+                    Button(tables.count == 1 ? L("Add Table") : L("Add Tables")) { state.addNewTables() }.disabled(!state.canChange || !canReload)
+                    Button(L("Not Now")) { state.dismissNewTables() }
+                }
                 Divider()
             }
             if let path = state.path {
@@ -88,8 +105,22 @@ struct DiagramTabView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .exportNotice(of: state.exporter)
-        .onChange(of: state.drawing?.id, initial: true) { updateOutline() }
-        .onChange(of: objects) { updateOutline() }
+        .onChange(of: state.drawing?.id, initial: true) {
+            updateOutline()
+            state.compare(with: objects)
+        }
+        .onChange(of: objects) {
+            updateOutline()
+            state.compare(with: objects)
+        }
+        .sheet(item: Binding { controls.draft } set: { controls.draft = $0 }) { DiagramDraftSheet(state: state, draft: $0) }
+        .alert(L("Save Diagram"), isPresented: $isNaming) {
+            TextField(L("Name"), text: $newName)
+            Button(L("Save")) { onKeep?(newName) }
+            Button(L("Cancel"), role: .cancel) {}
+        } message: {
+            Text(L("It is listed with the connection. Tables can be moved, grouped and given notes there, and every change is kept."))
+        }
         .onChange(of: state.finder.isShown) { updateOutline() }
     }
 
@@ -172,6 +203,16 @@ struct DiagramTabView: View {
                 .help(L("Show Likely Relationships"))
                 .accessibilityLabel(L("Show Likely Relationships"))
                 .accessibilityAddTraits(state.showsLikely ? .isSelected : [])
+            if state.isKept {
+                headerButton(L("Undo"), "arrow.uturn.backward", "⌘Z", showsLabels: showsLabels) { state.undo() }.disabled(!state.canEdit || state.done.isEmpty)
+                headerButton(L("Redo"), "arrow.uturn.forward", "⇧⌘Z", showsLabels: showsLabels) { state.redo() }.disabled(!state.canEdit || state.undone.isEmpty)
+            } else if onKeep != nil {
+                headerButton(L("Save Diagram…"), "square.and.arrow.down.on.square", nil, showsLabels: showsLabels) {
+                    newName = state.name
+                    isNaming = true
+                }
+                .disabled(!state.canKeep)
+            }
             Spacer()
         }
         .padding(.horizontal, 6)
@@ -179,9 +220,25 @@ struct DiagramTabView: View {
         .background(.bar)
     }
 
+    private func headerButton(_ title: String, _ image: String, _ keys: String?, showsLabels: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(title, systemImage: image) }
+            .buttonStyle(IconButtonStyle(showsLabel: showsLabels))
+            .labelStyle(IconOrTitledLabelStyle(showsTitle: showsLabels))
+            .help(Text(verbatim: [title, keys].compactMap(\.self).joined(separator: "  ")))
+    }
+
     private func noticeRow(_ text: String, interruption: DiagramReading.Interruption?, hiddenLikely: Int = 0) -> some View {
-        let isWarning = interruption != nil && interruption != .stopped
-        return HStack(spacing: 8) {
+        noticeRow(text, isWarning: interruption != nil && interruption != .stopped) {
+            if interruption != nil {
+                Button(L("Try Again")) { state.tryAgain() }
+                    .disabled(state.isReading)
+            }
+            if hiddenLikely > 0 { Button(L("Show Hidden")) { state.showHiddenLikely() }.disabled(!state.canChange) }
+        }
+    }
+
+    private func noticeRow(_ text: String, isWarning: Bool, @ViewBuilder buttons: () -> some View) -> some View {
+        HStack(spacing: 8) {
             Image(systemName: isWarning ? "exclamationmark.triangle.fill" : "info.circle")
                 .foregroundStyle(isWarning ? .orange : .secondary)
                 .accessibilityHidden(true)
@@ -189,11 +246,7 @@ struct DiagramTabView: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
-            if interruption != nil {
-                Button(L("Try Again")) { state.tryAgain() }
-                    .disabled(state.isReading)
-            }
-            if hiddenLikely > 0 { Button(L("Show Hidden")) { state.showHiddenLikely() }.disabled(!state.canChange) }
+            buttons()
         }
         .font(.caption)
         .controlSize(.small)
