@@ -15,7 +15,7 @@ import Testing
 struct ProcessKillTests {
     private static let columns = [
         "pid", "user", "db", "state", "query", "seconds", "application", "client", "session_start",
-        "statement_start",
+        "statement_start", "lock_wait",
     ]
 
     /// One listed session. `sessionStart` is nil for an engine whose list
@@ -23,11 +23,11 @@ struct ProcessKillTests {
     private static func row(
         pid: Int64 = 4242, user: String = "alice", database: String = "shop",
         query: String = "SELECT pg_sleep(600)", sessionStart: String? = "1766400000.25",
-        statementStart: Double = 1_766_400_100, state: String = "active"
+        statementStart: Double = 1_766_400_100, state: String = "active", waits: Bool = false
     ) -> [BerryValue] {
         [
             .int(pid), .text(user), .text(database), .text(state), .text(query), .int(30), .text("psql"),
-            .text("10.0.0.5"), sessionStart.map { .text($0) } ?? .null, .double(statementStart),
+            .text("10.0.0.5"), sessionStart.map { .text($0) } ?? .null, .double(statementStart), .int(waits ? 1 : 0),
         ]
     }
 
@@ -484,6 +484,46 @@ struct ProcessKillTests {
         #expect(recorded.map(\.sql) == [])
     }
 
+    // MARK: Who blocks whom
+
+    private static let lockWaitStatements = PostgresDialect().activity?.lockWaits.flatMap(\.statements) ?? []
+
+    /// The servers gather it from their lock tables, so it is not asked for
+    /// a list in which nobody waits, nor by the check before an action.
+    @Test func whoBlocksWhomIsAskedOnlyWhileASessionWaits() async throws {
+        #expect(Self.lockWaitStatements.count == 2)
+        let calm = await Self.fixture(lists: [[Self.row()]])
+        defer { Task { await calm.pool.closeAll() } }
+        #expect(try await calm.monitor.listing(for: calm.session).lockWaits == nil)
+        #expect(await calm.script.executed.filter { Self.lockWaitStatements.contains($0) }.isEmpty)
+
+        let jammed = await Self.fixture(lists: [[Self.row(waits: true)]])
+        defer { Task { await jammed.pool.closeAll() } }
+        let listing = try await jammed.monitor.listing(for: jammed.session)
+        #expect(listing.lockWaits == LockWaits())
+        let target = try #require(listing.sessions.first)
+        _ = try await jammed.monitor.send(
+            .endSession, to: target, listedIn: listing, on: jammed.session, presenter: RecordingPrompter(.typeExpectedName)
+        )
+        let sent = await jammed.script.executed
+        #expect(sent.filter { Self.lockWaitStatements.contains($0) } == [Self.lockWaitStatements[0]])
+        #expect(Self.kills(sent).count == 1)
+    }
+
+    /// The list is shown without it, and says that it was not read.
+    @Test func aServerThatTakesTooLongToSayWhoBlocksWhomIsNotWaitedFor() async throws {
+        let jammed = await Self.fixture(lists: [[Self.row(waits: true)]])
+        defer { Task { await jammed.pool.closeAll() } }
+        await jammed.script.hold(Self.lockWaitStatements.first)
+        var monitor = jammed.monitor
+        monitor.lockWaitBound = .milliseconds(50)
+
+        let listing = try await monitor.listing(for: jammed.session)
+
+        #expect(listing.lockWaits == LockWaits(isRead: false))
+        #expect(listing.sessions.map(\.waitsForLock) == [true])
+    }
+
     // MARK: The monitor connection
 
     /// PostgreSQL bounds a statement on its own only inside a catalog read
@@ -532,6 +572,8 @@ private actor MonitorScript {
     private var listFailure: (any Error)?
     private var killAnswer: BerryValue = .bool(true)
     private var killFailure: DriverError?
+    /// A statement the server never answers.
+    private var held: String?
     private let accessStatement: String?
     private let login: String
     let boundsAnswer: Bool
@@ -557,6 +599,8 @@ private actor MonitorScript {
 
     func failKill(with error: DriverError) { killFailure = error }
 
+    func hold(_ statement: String?) { held = statement }
+
     func connected(_ config: ConnectionConfig) { configs.append(config) }
 
     func bound(by timeout: Duration) -> Bool {
@@ -564,8 +608,9 @@ private actor MonitorScript {
         return boundsAnswer
     }
 
-    func run(_ sql: String) throws -> (columns: [String], rows: [[BerryValue]])? {
+    func run(_ sql: String) async throws -> (columns: [String], rows: [[BerryValue]])? {
         executed.append(sql)
+        if sql == held { try await Task.sleep(for: .seconds(60)) }
         if sql == listStatement {
             if let listFailure { throw listFailure }
             guard let answer = lists.first else { return nil }

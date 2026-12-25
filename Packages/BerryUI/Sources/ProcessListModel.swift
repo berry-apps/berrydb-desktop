@@ -52,6 +52,10 @@ final class ProcessListModel {
         }
     }
     private(set) var arrangement = SessionArrangement()
+    private(set) var blocking = BlockingTree()
+    /// When the list was read that first showed nobody blocked any more.
+    private(set) var clearedAt: Date?
+    private(set) var entriesByID: [ServerSessionID: SessionEntry] = [:]
     /// The selected session, as it was last listed, when the server lists it
     /// no more.
     private(set) var ended: SessionEntry?
@@ -112,11 +116,15 @@ final class ProcessListModel {
         loadTask = Task {
             do {
                 let listing = try await load()
-                let listed = await Self.entries(of: listing)
+                let (listed, tree) = await Self.entries(of: listing)
                 // Read here and not before the waits, during which another
                 // session can be selected.
                 let before = selected
+                let hadBlocked = blocking.blockedCount > 0
                 entries = listed
+                blocking = tree
+                entriesByID = Dictionary(listed.map { ($0.session.id, $0) }) { first, _ in first }
+                if tree.blockedCount > 0 { clearedAt = nil } else if hadBlocked { clearedAt = listing.readAt }
                 self.listing = listing
                 let isListed = entries.contains { $0.session.key == selection }
                 ended = isListed ? nil : ended ?? before
@@ -131,8 +139,13 @@ final class ProcessListModel {
 
     /// Away from the main thread: taking the passwords out of thousands of
     /// statements takes longer than a frame.
-    private nonisolated static func entries(of listing: ServerActivityListing) async -> [SessionEntry] {
-        await Task.detached { listing.sessions.map { SessionEntry($0, access: listing.access) } }.value
+    private nonisolated static func entries(of listing: ServerActivityListing) async -> ([SessionEntry], BlockingTree) {
+        await Task.detached {
+            (
+                listing.sessions.map { SessionEntry($0, access: listing.access) },
+                listing.lockWaits.map { BlockingTree(sessions: listing.sessions, waits: $0, access: listing.access) } ?? BlockingTree()
+            )
+        }.value
     }
 
     /// Reload and Try Again. The outcome of an earlier action describes the

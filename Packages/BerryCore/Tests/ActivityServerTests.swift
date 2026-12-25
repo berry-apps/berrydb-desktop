@@ -231,6 +231,112 @@ private struct ActivityScene {
             #expect(other?.missingPrivilege == end)
         }
     }
+
+    // MARK: Blocking
+
+    /// The tree of these sessions and what they wait for.
+    func blocking(in listing: ServerActivityListing, among ids: [ServerSessionID]) throws -> (tree: BlockingTree, waits: LockWaits) {
+        let own = Set(ids)
+        let waits = try #require(listing.lockWaits).of(own)
+        return (BlockingTree(sessions: listing.sessions.filter { own.contains($0.id) }, waits: waits), waits)
+    }
+
+    /// A changed a row and sits idle, B changed another one and waits for
+    /// A's, C waits for B's.
+    func chainIsReadAsATree() async throws {
+        let open = try begin()
+        try await withClients(3) { clients in
+            let ids = try clients.map { try id(of: $0) }
+            let (a, b, c) = (clients[0], clients[1], clients[2])
+            try await Self.execute(open, on: a)
+            try await Self.execute("UPDATE \(table) SET v = 1 WHERE id = 1", on: a)
+            try await Self.execute(open, on: b)
+            try await Self.execute("UPDATE \(table) SET v = 1 WHERE id = 2", on: b)
+            let second = Task { try await Self.execute("UPDATE \(table) SET v = 2 WHERE id = 1", on: b) }
+            _ = try await listing(ids[1]) { $0.waitsForLock }
+            let third = Task { try await Self.execute("UPDATE \(table) SET v = 3 WHERE id = 2", on: c) }
+            let (shown, last) = try await listing(ids[2]) { $0.waitsForLock }
+            #expect(last.state == .waiting)
+            let first = ids[0]
+            let holder = try #require(shown.sessions.first { $0.id == first })
+            #expect(holder.state == .idleInTransaction && holder.transactionAge != nil)
+
+            let (tree, waits) = try blocking(in: shown, among: ids)
+            #expect(tree.rows.map(\.subject) == ids.map { BlockingTree.Subject.session($0) })
+            #expect(tree.rows.map(\.parent) == [nil, 0, 1])
+            #expect(tree.rows.map(\.behind) == [2, 1, 0])
+            for wait in waits.waits {
+                #expect(wait.lock == "row" && wait.object?.hasSuffix(".t") == true, "\(wait)")
+            }
+
+            try await Self.execute("ROLLBACK", on: a)
+            try await second.value
+            try await Self.execute("ROLLBACK", on: b)
+            try await third.value
+        }
+    }
+
+    /// Someone reads a table in an open transaction, a second changes the
+    /// table, and a third wants to read it.
+    func changeOfATableIsReported(alter: String) async throws {
+        try await withClients(3) { clients in
+            let ids = try clients.map { try id(of: $0) }
+            try await Self.execute(begin(), on: clients[0])
+            try await Self.execute("UPDATE \(table) SET v = 1 WHERE id = 1", on: clients[0])
+            let change = Task { try await Self.execute(alter, on: clients[1]) }
+            _ = try await listing(ids[1]) { $0.waitsForLock }
+            let read = Task { try await Self.execute("SELECT * FROM \(table)", on: clients[2]) }
+            let (shown, _) = try await listing(ids[2]) { $0.waitsForLock }
+            let (tree, waits) = try blocking(in: shown, among: ids)
+            if waits.omitsTableLocks {
+                #expect(tree.rows.first?.subject == .unreported)
+            } else {
+                #expect(tree.rows.map(\.subject) == ids.map { BlockingTree.Subject.session($0) })
+                #expect(waits.waits.allSatisfy { $0.lock == "table" && $0.object?.hasSuffix(".t") == true })
+            }
+            #expect(tree.blockedCount == 2)
+            try await Self.execute("ROLLBACK", on: clients[0])
+            try await change.value
+            try await read.value
+        }
+    }
+
+    /// A transaction prepared for two-phase commit whose session is gone.
+    func preparedTransactionIsNamed(prepare: [String], finish: String, name: String?) async throws {
+        try await withClients(3) { clients in
+            for statement in prepare { try await Self.execute(statement, on: clients[0]) }
+            await clients[0].close()
+            let waiter = try id(of: clients[1])
+            let waiting = Task { try await Self.execute("UPDATE \(table) SET v = 3 WHERE id = 4", on: clients[1]) }
+            var shown: ServerActivityListing?
+            var failure: (any Error)?
+            do {
+                shown = try await ProcessMonitorScenario.listing(of: setup) { listing in
+                    listing.lockWaits?.waits.contains { $0.waiter == waiter } == true
+                }
+            } catch { failure = error }
+            // It outlives its session, so it is undone whatever was read.
+            try await Self.execute(finish, on: clients[2])
+            try await waiting.value
+            if let failure { throw failure }
+            let blockers = shown?.lockWaits?.of([waiter]).waits.map(\.blocker) ?? []
+            #expect(blockers.count == 1)
+            guard case .prepared(let named)? = blockers.first else {
+                Issue.record("\(blockers)")
+                return
+            }
+            #expect(named != nil && (name == nil || named == name))
+        }
+    }
+}
+
+private extension LockWaits {
+    /// The waits of these sessions only: others use the server too.
+    func of(_ ids: Set<ServerSessionID>) -> LockWaits {
+        var some = self
+        some.waits = waits.filter { ids.contains($0.waiter) }
+        return some
+    }
 }
 
 private extension ConnectionConfig {
@@ -262,6 +368,28 @@ struct ActivityPostgresTests {
             )
         }
         #expect(PostgresDialect().activity?.grant("superuser", login) == nil)
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aChainOfWaitersIsReadAsATree(server: TestServer) async throws {
+        try await ActivityScene.run(server, .postgres) { try await $0.chainIsReadAsATree() }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func waitingForAChangeOfTheTableIsReported(server: TestServer) async throws {
+        try await ActivityScene.run(server, .postgres) { scene in
+            try await scene.changeOfATableIsReported(alter: "ALTER TABLE \(scene.table) ADD z int")
+        }
+    }
+
+    @Test(arguments: TestServer.postgresFamily)
+    func aPreparedTransactionIsNamed(server: TestServer) async throws {
+        try await ActivityScene.run(server, .postgres) { scene in
+            try await scene.preparedTransactionIsNamed(
+                prepare: ["BEGIN", "UPDATE \(scene.table) SET v = 9 WHERE id = 4", "PREPARE TRANSACTION '\(scene.name)'"],
+                finish: "ROLLBACK PREPARED '\(scene.name)'", name: scene.name
+            )
+        }
     }
 }
 
@@ -300,6 +428,30 @@ struct ActivityMySQLTests {
             #expect(states.contains { $0.state == .undoing }, "\(states.map(\.rawState))")
         }
     }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func aChainOfWaitersIsReadAsATree(server: TestServer) async throws {
+        try await ActivityScene.run(server, .mysql) { try await $0.chainIsReadAsATree() }
+    }
+
+    @Test(arguments: TestServer.mysqlFamily)
+    func waitingForAChangeOfTheTableIsReported(server: TestServer) async throws {
+        try await ActivityScene.run(server, .mysql) { scene in
+            try await scene.changeOfATableIsReported(alter: "ALTER TABLE \(scene.table) ADD z int")
+        }
+    }
+
+    /// The servers name it by its InnoDB number, not by its XA name.
+    @Test(arguments: TestServer.mysqlFamily)
+    func aPreparedTransactionIsNamed(server: TestServer) async throws {
+        try await ActivityScene.run(server, .mysql) { scene in
+            let xa = "'\(scene.name)'"
+            try await scene.preparedTransactionIsNamed(
+                prepare: ["XA START \(xa)", "UPDATE t SET v = 9 WHERE id = 4", "XA END \(xa)", "XA PREPARE \(xa)"],
+                finish: "XA ROLLBACK \(xa)", name: nil
+            )
+        }
+    }
 }
 
 /// `.serialized` for the reason `ProcessMonitorSQLServerTests` gives.
@@ -331,6 +483,18 @@ struct ActivitySQLServerTests {
             let undoing = states.filter { $0.state == .undoing }
             #expect(!undoing.isEmpty, "\(states.map(\.rawState))")
             #expect(undoing.contains { $0.progress != nil })
+        }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aChainOfWaitersIsReadAsATree(server: TestServer) async throws {
+        try await ActivityScene.run(server, .sqlserver) { try await $0.chainIsReadAsATree() }
+    }
+
+    @Test(arguments: TestServer.sqlServerFamily)
+    func waitingForAChangeOfTheTableIsReported(server: TestServer) async throws {
+        try await ActivityScene.run(server, .sqlserver) { scene in
+            try await scene.changeOfATableIsReported(alter: "ALTER TABLE \(scene.table) ADD z int")
         }
     }
 }

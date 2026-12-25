@@ -65,6 +65,7 @@ extension PostgresDialect {
                        CASE WHEN pg_has_role('pg_read_all_stats', 'USAGE') THEN NULL ELSE 'pg_read_all_stats' END AS view_needs
                 """,
             progress: [all, builds],
+            lockWaits: [.init([Self.lockWaits(since: "w.waitstart"), Self.lockWaits(since: "NULL::timestamptz")])],
             cancel: { Self.isValidSessionID($0) ? "SELECT pg_cancel_backend(\($0))" : nil },
             grant: { privilege, login in
                 // Nothing less than a superuser reaches a superuser's
@@ -72,5 +73,45 @@ extension PostgresDialect {
                 privilege == "superuser" ? nil : "GRANT \(privilege) TO \(PostgresDialect().quoteIdentifier(login));"
             }
         )
+    }
+
+    /// `pg_blocking_pids` also names those who wait further ahead, and says
+    /// 0 for a prepared transaction, whose locks have no pid
+    /// (https://www.postgresql.org/docs/current/functions-info.html#FUNCTIONS-INFO-SESSION).
+    /// Its call briefly takes the lock manager's own locks, so each waiting
+    /// session is asked about once.
+    ///
+    /// A session that waits for a row waits for the transaction that changed
+    /// it and holds a lock on the row meanwhile, which names the table
+    /// (https://www.postgresql.org/docs/current/view-pg-locks.html). Only
+    /// names of the connected database can be read. `waitstart` came with
+    /// version 14.
+    private static func lockWaits(since: String) -> String {
+        """
+        WITH locks AS (
+            SELECT l.*, ROW(l.locktype, l.database, l.relation, l.page, l.tuple, l.virtualxid, l.transactionid,
+                            l.classid, l.objid, l.objsubid)::text AS tag
+            FROM pg_locks l
+        ), waits AS (
+            SELECT DISTINCT w.pid, w.tag, w.locktype, w.database, w.relation, \(since) AS since, b.pid AS blocker
+            FROM (SELECT *, pg_blocking_pids(pid) AS blockers FROM locks WHERE NOT granted) w
+            CROSS JOIN LATERAL unnest(w.blockers) AS b(pid)
+        )
+        SELECT w.pid AS waiter, NULLIF(w.blocker, 0) AS blocker, CASE WHEN w.blocker = 0 THEN 'prepared' ELSE 'session' END AS kind,
+               (SELECT min(p.gid) FROM locks h
+                JOIN locks x ON x.virtualtransaction = h.virtualtransaction AND x.pid IS NULL AND x.locktype = 'transactionid'
+                JOIN pg_prepared_xacts p ON p.transaction = x.transactionid
+                WHERE w.blocker = 0 AND h.pid IS NULL AND h.tag = w.tag) AS blocker_name,
+               (SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE c.oid = COALESCE(w.relation, (SELECT min(t.relation::bigint)::oid FROM locks t WHERE t.pid = w.pid AND t.locktype = 'tuple'))
+                  AND w.database IS NOT DISTINCT FROM CASE WHEN w.relation IS NULL THEN w.database ELSE d.oid END) AS object,
+               CASE WHEN w.locktype IN ('tuple', 'transactionid') THEN 'row' WHEN w.locktype = 'relation' THEN 'table'
+                    ELSE w.locktype END AS lock,
+               EXTRACT(EPOCH FROM (clock_timestamp() - w.since))::float8 AS wait_seconds,
+               (EXISTS (SELECT 1 FROM locks q WHERE q.pid = w.blocker AND q.tag = w.tag AND NOT q.granted)
+                AND NOT EXISTS (SELECT 1 FROM locks q WHERE q.pid = w.blocker AND q.tag = w.tag AND q.granted))::int AS queued
+        FROM waits w JOIN pg_database d ON d.datname = current_database()
+        LIMIT 10000
+        """
     }
 }

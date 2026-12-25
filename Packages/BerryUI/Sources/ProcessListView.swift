@@ -44,31 +44,16 @@ struct ProcessListView: View {
     private var header: some View {
         HStack(spacing: BerryTheme.Space.sm) {
             Picker(L("Show"), selection: $model.options.scope) {
-                ForEach(SessionScope.allCases, id: \.self) { Text($0.title) }
+                ForEach(SessionScope.allCases, id: \.self) { scope in
+                    let blocked = model.blocking.blockedCount
+                    Text(scope == .blocking && blocked > 0 ? "\(scope.title) (\(blocked))" : scope.title)
+                }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
-            HStack(spacing: 4) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField(L("Search sessions"), text: $model.options.search).textFieldStyle(.plain)
-            }
-            .padding(.horizontal, 6)
-            .frame(minWidth: 90, idealWidth: 200, maxWidth: 260, minHeight: BerryTheme.Metric.control)
-            .background(BerryTheme.bento, in: RoundedRectangle(cornerRadius: BerryTheme.Radius.control))
+            if model.options.scope != .blocking { filters }
             Spacer(minLength: 0)
-            Menu {
-                Picker(L("Group by"), selection: $model.options.grouping) {
-                    Text(L("No Groups")).tag(SessionGrouping?.none)
-                    ForEach(SessionGrouping.allCases, id: \.self) { Text($0.title).tag(SessionGrouping?.some($0)) }
-                }
-                .pickerStyle(.inline)
-                Divider()
-                Toggle(L("Hide BerryDB's Own Sessions"), isOn: $model.options.hidesOwn)
-            } label: {
-                Text(model.options.grouping.map { L("By \($0.title)") } ?? L("Group"))
-            }
-            .fixedSize()
             if model.state == .loading { ProgressView().controlSize(.small) }
             ReloadButton { model.reloadOnRequest() }
                 .fixedSize()
@@ -91,6 +76,31 @@ struct ProcessListView: View {
         .padding(10)
     }
 
+    /// The tree is short and cut short by nothing: a hidden row would leave
+    /// those below it without their cause.
+    @ViewBuilder
+    private var filters: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField(L("Search sessions"), text: $model.options.search).textFieldStyle(.plain)
+        }
+        .padding(.horizontal, 6)
+        .frame(minWidth: 90, idealWidth: 200, maxWidth: 260, minHeight: BerryTheme.Metric.control)
+        .background(BerryTheme.bento, in: RoundedRectangle(cornerRadius: BerryTheme.Radius.control))
+        Menu {
+            Picker(L("Group by"), selection: $model.options.grouping) {
+                Text(L("No Groups")).tag(SessionGrouping?.none)
+                ForEach(SessionGrouping.allCases, id: \.self) { Text($0.title).tag(SessionGrouping?.some($0)) }
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Toggle(L("Hide BerryDB's Own Sessions"), isOn: $model.options.hidesOwn)
+        } label: {
+            Text(model.options.grouping.map { L("By \($0.title)") } ?? L("Group"))
+        }
+        .fixedSize()
+    }
+
     // MARK: Notices
 
     @ViewBuilder
@@ -103,6 +113,12 @@ struct ProcessListView: View {
                 Button(L("Try Again")) { model.reloadOnRequest() }
             }
         }
+        if model.blocking.blockedCount > 0, model.options.scope != .blocking {
+            notice(ProcessListText.blocked(model.blocking), symbol: "lock.trianglebadge.exclamationmark.fill", color: .orange) {
+                Button(L("Show Who Blocks Whom")) { model.options.scope = .blocking }
+            }
+        }
+        if model.options.scope == .blocking, let waits = model.listing?.lockWaits { lockWaitNotices(waits) }
         if let error = model.actionError {
             notice(error, symbol: "xmark.octagon.fill", color: .red) {}
         }
@@ -110,11 +126,30 @@ struct ProcessListView: View {
             notice(
                 L("Your login lacks \(privilege), so the server leaves out sessions of others or what they do."),
                 symbol: "eye.slash", color: .secondary
-            ) {
-                if let grant = model.grantStatement(for: privilege) {
-                    CopyTextButton(title: L("Copy Statement for the Administrator"), text: grant)
-                }
-            }
+            ) { grantButton(privilege) }
+        }
+    }
+
+    @ViewBuilder
+    private func lockWaitNotices(_ waits: LockWaits) -> some View {
+        if let privilege = waits.missingPrivilege {
+            notice(
+                L("Your login lacks \(privilege), so the server does not say who blocks whom."), symbol: "eye.slash", color: .secondary
+            ) { grantButton(privilege) }
+        } else if !waits.isRead {
+            notice(L("The server did not say who blocks whom. Reload to ask again."), symbol: "clock.badge.exclamationmark", color: .orange) {}
+        } else if waits.omitsTableLocks {
+            notice(
+                L("This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause."),
+                symbol: "info.circle", color: .secondary
+            ) {}
+        }
+    }
+
+    @ViewBuilder
+    private func grantButton(_ privilege: String) -> some View {
+        if let grant = model.grantStatement(for: privilege) {
+            CopyTextButton(title: L("Copy Statement for the Administrator"), text: grant)
         }
     }
 
@@ -151,13 +186,12 @@ struct ProcessListView: View {
             } else {
                 ProgressView(L("Loading…"))
             }
+        } else if model.options.scope == .blocking, model.blocking.blockedCount == 0 {
+            ContentUnavailableView(L("No session is blocked"), systemImage: "checkmark.circle", description: Text(nobodyBlocked))
+        } else if model.options.scope == .blocking {
+            outline(.blocking(model.blocking, model.entriesByID)).id(SessionScope.blocking)
         } else if !model.arrangement.groups.isEmpty {
-            SessionOutlineView(
-                arrangement: model.arrangement, progress: model.progress, ended: model.ended?.session.key,
-                order: model.options.order, selection: model.selection,
-                onSelect: { model.selection = $0 }, onSort: { model.options.order = $0 }, menu: menu
-            )
-            .opacity(model.isStale ? 0.6 : 1)
+            outline(.list(model.arrangement))
         } else if !model.options.search.trimmingCharacters(in: .whitespaces).isEmpty {
             ContentUnavailableView(
                 L("No session matches"), systemImage: "magnifyingglass",
@@ -175,6 +209,24 @@ struct ProcessListView: View {
                 Text(L("No session runs a statement, waits for a lock or sits idle in an open transaction."))
             }
         }
+    }
+
+    /// A jam that cleared says when, so the view that showed it is not just
+    /// empty all at once.
+    private var nobodyBlocked: String {
+        if let cleared = model.clearedAt {
+            return L("The last ones were free again when the list was read at \(ProcessListText.time(cleared)).")
+        }
+        return L("Sessions that wait for a lock appear here, below the one they wait for.")
+    }
+
+    private func outline(_ content: SessionOutlineView.Content) -> some View {
+        SessionOutlineView(
+            content: content, progress: model.progress, ended: model.ended?.session.key,
+            order: model.options.order, selection: model.selection,
+            onSelect: { model.selection = $0 }, onSort: { model.options.order = $0 }, menu: menu
+        )
+        .opacity(model.isStale ? 0.6 : 1)
     }
 
     private func menu(for entry: SessionEntry) -> [SessionOutlineView.MenuItem] {
@@ -197,8 +249,10 @@ struct ProcessListView: View {
     private var footer: some View {
         HStack(spacing: BerryTheme.Space.sm) {
             if let listing = model.listing {
-                Text(ProcessListText.summary(of: model.arrangement)).lineLimit(1).truncationMode(.tail)
-                if model.arrangement.hidden.count > 0 {
+                let isBlocking = model.options.scope == .blocking
+                Text(isBlocking ? ProcessListText.blocked(model.blocking) : ProcessListText.summary(of: model.arrangement))
+                    .lineLimit(1).truncationMode(.tail)
+                if !isBlocking, model.arrangement.hidden.count > 0 {
                     Button(L("Show All")) { model.showAll() }.buttonStyle(.link)
                 }
                 Spacer()

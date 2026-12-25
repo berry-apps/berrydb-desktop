@@ -86,12 +86,13 @@ struct SessionOrder: Equatable, Sendable {
 }
 
 enum SessionScope: CaseIterable, Sendable {
-    case attention, all
+    case attention, all, blocking
 
     var title: String {
         switch self {
         case .attention: L("Needs Attention")
         case .all: L("All Sessions")
+        case .blocking: L("Blocking")
         }
     }
 }
@@ -202,7 +203,7 @@ struct SessionArrangement: Equatable, Sendable {
             return arranged(by: { $0.runningFor }) { compare($0, $1) }
         case .transaction:
             return arranged(by: { $0.session.transactionAge }) { compare($0, $1) }
-        case .state, .user, .application, .database, .wait, .statement:
+        case .state, .user, .application, .database, .behind, .wait, .statement:
             return arranged(by: { order.column.text(of: $0) }) { first, second in
                 switch first.localizedStandardCompare(second) {
                 case .orderedSame: nil

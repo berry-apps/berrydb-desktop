@@ -92,6 +92,81 @@ enum ProcessListText {
         return L("\(arrangement.shownCount) of \(count(arrangement.total)) shown. Hidden: \(parts.joined(separator: ", "))")
     }
 
+    // MARK: Blocking
+
+    /// "38 sessions are blocked by 1".
+    static func blocked(_ tree: BlockingTree) -> String {
+        let blockers = tree.roots.count
+        switch tree.blockedCount {
+        case 0: return ""
+        case 1: return L("1 session is blocked by \(blockers)")
+        default: return L("\(tree.blockedCount) sessions are blocked by \(blockers)")
+        }
+    }
+
+    static func behind(_ row: BlockingTree.Row) -> String {
+        guard row.behind > 0 else { return "" }
+        // Its other row can be above this one or below it.
+        if row.isRepeated { return L("\(count(row.behind)), listed at its other row") }
+        return row.longestWait.map { L("\(count(row.behind)), up to \(age($0))") } ?? count(row.behind)
+    }
+
+    /// What a row waits for, such as "a row of public.orders, 12s".
+    static func waits(_ row: BlockingTree.Row) -> String {
+        guard let wait = row.waits.max(by: { ($0.age ?? .zero) < ($1.age ?? .zero) }) else { return "" }
+        let what: String = switch (wait.lock, wait.object) {
+        case ("row", let table?): L("a row of \(table)")
+        case ("row", nil): L("a row")
+        case ("table", let table?): L("the table \(table)")
+        case ("table", nil): L("a table")
+        case ("", _): L("a lock")
+        case (let lock, let object): [L("a lock (\(lock))"), object].compactMap { $0 }.joined(separator: " ")
+        }
+        return wait.age.map { "\(what), \(age($0))" } ?? what
+    }
+
+    static func name(of subject: BlockingTree.Subject) -> String {
+        switch subject {
+        case .session: L("No longer listed")
+        case .prepared: L("Prepared transaction")
+        case .other: L("Not a session")
+        case .deadlock: L("Deadlock")
+        case .hidden: L("Hidden by your privileges")
+        case .unreported: L("Not reported")
+        }
+    }
+
+    static func symbol(of subject: BlockingTree.Subject) -> String {
+        switch subject {
+        case .session, .unreported: "questionmark.circle"
+        case .prepared: "tray.full"
+        case .other: "gearshape"
+        case .deadlock: "arrow.triangle.2.circlepath"
+        case .hidden: "eye.slash"
+        }
+    }
+
+    static func explanation(of subject: BlockingTree.Subject) -> String {
+        switch subject {
+        case .session: L("The session ended, or its lock was passed on, while the list was read.")
+        case .prepared(let name?): L("\(name) belongs to no session. It keeps its locks until it is committed or rolled back by its name.")
+        case .prepared(nil): L("It belongs to no session and keeps its locks until it is committed or rolled back by its name.")
+        case .other(let name): name ?? ""
+        case .deadlock: L("These sessions wait for each other. The server usually ends the statement of one of them.")
+        case .hidden: L("Your login may not see who blocks these sessions.")
+        case .unreported: L("The server does not say who blocks these sessions.")
+        }
+    }
+
+    /// The row of the tree as one sentence for VoiceOver.
+    static func spoken(_ row: BlockingTree.Row, _ entry: SessionEntry?, level: Int) -> String {
+        var parts = [L("Level \(level)")]
+        if !row.waits.isEmpty { parts.append(L("waits for \(waits(row))")) }
+        if row.behind > 0 { parts.append(L("blocks \(behind(row))")) }
+        parts.append(entry.map { spoken($0, progress: nil) } ?? "\(name(of: row.subject)), \(explanation(of: row.subject))")
+        return parts.joined(separator: ", ")
+    }
+
     /// The row as one sentence for VoiceOver.
     static func spoken(_ entry: SessionEntry, progress: SessionActionProgress?) -> String {
         let session = entry.session

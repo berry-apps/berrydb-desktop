@@ -83,7 +83,45 @@ extension SQLServerDialect {
                     """,
                 privilege: "VIEW SERVER STATE", refusals: [297, 300]
             ),
+            lockWaits: [.init([Self.lockWaits], privilege: "VIEW SERVER STATE", refusals: [297, 300])],
             grant: { "GRANT \($0) TO \(SQLServerDialect().quoteIdentifier($1));" }
         )
     }
+
+    /// One row for each pair, where `sys.dm_exec_requests` names one blocker
+    /// only. Numbers below zero stand for blockers that are no session: -2
+    /// is a distributed transaction nobody owns any more
+    /// (https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-os-waiting-tasks-transact-sql).
+    ///
+    /// The locked object is part of a text. Its name is read from the
+    /// catalog without locks, since `OBJECT_NAME` waits for the statement
+    /// that changes the table, and only for the connected database.
+    private static let lockWaits = """
+        SELECT TOP 10000 w.session_id AS waiter, CASE WHEN w.blocking_session_id > 0 THEN w.blocking_session_id END AS blocker,
+               CASE WHEN w.blocking_session_id > 0 THEN 'session' WHEN w.blocking_session_id = -2 THEN 'prepared' ELSE 'other' END AS kind,
+               CASE w.blocking_session_id WHEN -3 THEN 'deferred recovery' WHEN -4 THEN 'latch' WHEN -5 THEN 'latch' END AS blocker_name,
+               COALESCE(owner.name + '.', '') + o.name AS object,
+               CASE WHEN d.kind = 'objectlock' THEN 'table' WHEN d.kind IN ('keylock', 'ridlock') THEN 'row'
+                    ELSE REPLACE(d.kind, 'lock', '') END AS lock,
+               w.wait_duration_ms / 1000.0 AS wait_seconds,
+               CASE WHEN EXISTS (SELECT 1 FROM sys.dm_os_waiting_tasks q
+                                 WHERE q.session_id = w.blocking_session_id AND q.resource_address = w.resource_address)
+                    THEN 1 ELSE 0 END AS queued
+        FROM sys.dm_os_waiting_tasks w
+        CROSS APPLY (SELECT LEFT(w.resource_description, CHARINDEX(' ', w.resource_description + ' ') - 1) AS kind,
+                            CHARINDEX(' dbid=', w.resource_description) AS db_at,
+                            CHARINDEX(' objid=', w.resource_description) AS object_at,
+                            CHARINDEX(' associatedObjectId=', w.resource_description) AS part_at) d
+        CROSS APPLY (SELECT CASE WHEN d.db_at > 0 THEN SUBSTRING(w.resource_description, d.db_at + 6, 20) END + ' ' AS db,
+                            CASE WHEN d.object_at > 0 THEN SUBSTRING(w.resource_description, d.object_at + 7, 20) END + ' ' AS object,
+                            CASE WHEN d.part_at > 0 THEN SUBSTRING(w.resource_description, d.part_at + 20, 25) END + ' ' AS part) n
+        LEFT JOIN sys.partitions p WITH (NOLOCK)
+               ON d.kind <> 'objectlock' AND p.hobt_id = TRY_CAST(LEFT(n.part, CHARINDEX(' ', n.part)) AS bigint)
+              AND TRY_CAST(LEFT(n.db, CHARINDEX(' ', n.db)) AS int) = DB_ID()
+        LEFT JOIN sys.objects o WITH (NOLOCK)
+               ON o.object_id = CASE WHEN d.kind = 'objectlock' THEN TRY_CAST(LEFT(n.object, CHARINDEX(' ', n.object)) AS int) ELSE p.object_id END
+              AND TRY_CAST(LEFT(n.db, CHARINDEX(' ', n.db)) AS int) = DB_ID()
+        LEFT JOIN sys.schemas owner WITH (NOLOCK) ON owner.schema_id = o.schema_id
+        WHERE w.wait_type LIKE 'LCK%' AND w.blocking_session_id IS NOT NULL AND w.blocking_session_id <> w.session_id
+        """
 }

@@ -38,6 +38,7 @@ private final class Server {
     var sent: [SessionAction] = []
     var outcome: Result<SessionActionOutcome, any Error> = .success(.sent)
     var access = ActivityAccess(login: "alice", user: "alice")
+    var waits: LockWaits?
     var pauses = 0
     var activity: ActivitySQL? = PostgresDialect().activity
 
@@ -47,7 +48,7 @@ private final class Server {
         if Task.isCancelled { cancelledLoads += 1 }
         if let loadFailure { throw loadFailure }
         if !next.isEmpty { sessions = next.removeFirst() }
-        return ServerActivityListing(sessions: sessions, access: access, connectionID: UUID())
+        return ServerActivityListing(sessions: sessions, access: access, lockWaits: waits, connectionID: UUID())
     }
 
     func model() -> ProcessListModel {
@@ -356,6 +357,52 @@ struct ProcessListStateTests {
         #expect(ProcessListText.summary(of: model.arrangement) == ProcessListText.count(3))
     }
 
+    // MARK: Who blocks whom
+
+    private static func waiting(_ pid: Int64) -> SessionSnapshot {
+        SessionSnapshot(
+            key: ServerSessionKey(id: ServerSessionID(pid), start: "1"), user: "alice", database: "shop", state: .waiting,
+            rawState: "active", query: "UPDATE orders SET note = 'x'", waitsForLock: true
+        )
+    }
+
+    /// The view that showed a jam says when it was over, until the next one.
+    @Test func aJamThatClearedSaysWhen() async {
+        let jam = LockWaits([LockWait(waiter: ServerSessionID(2), blocker: .session(ServerSessionID(4242)))])
+        let server = Server()
+        let model = await server.loadedModel()
+        #expect(model.blocking.blockedCount == 0 && model.clearedAt == nil)
+
+        server.sessions = [Self.session(4242), Self.waiting(2)]
+        server.waits = jam
+        model.reload()
+        await model.waitForLoad()
+        #expect(model.blocking.blockedCount == 1)
+        #expect(model.blocking.roots.map(\.subject) == [.session(ServerSessionID(4242))])
+        #expect(model.entriesByID[ServerSessionID(2)]?.session.waitsForLock == true)
+        #expect(model.clearedAt == nil)
+
+        server.sessions = [Self.session(4242)]
+        server.waits = nil
+        model.reload()
+        await model.waitForLoad()
+        let cleared = model.clearedAt
+        #expect(model.blocking.blockedCount == 0)
+        #expect(cleared != nil && cleared == model.listing?.readAt)
+
+        // A later list without a jam keeps the time.
+        model.reload()
+        await model.waitForLoad()
+        #expect(model.clearedAt == cleared)
+        #expect(model.listing?.readAt != cleared)
+
+        server.sessions = [Self.session(4242), Self.waiting(2)]
+        server.waits = jam
+        model.reload()
+        await model.waitForLoad()
+        #expect(model.clearedAt == nil)
+    }
+
     // MARK: What is offered
 
     /// Without the privilege nothing is sent, and the statement that gives
@@ -524,6 +571,38 @@ struct ProcessListStateTests {
             "Read at %@",
             "Show",
             "Copy",
+            "Blocking",
+            "Blocks",
+            "Who blocks whom",
+            "Show Who Blocks Whom",
+            "1 session is blocked by %lld",
+            "%lld sessions are blocked by %lld",
+            "%@, listed at its other row",
+            "%@, up to %@",
+            "a row of %@",
+            "a row",
+            "the table %@",
+            "a table",
+            "a lock (%@)",
+            "No longer listed",
+            "Prepared transaction",
+            "Not a session",
+            "Deadlock",
+            "The session ended, or its lock was passed on, while the list was read.",
+            "%@ belongs to no session. It keeps its locks until it is committed or rolled back by its name.",
+            "It belongs to no session and keeps its locks until it is committed or rolled back by its name.",
+            "These sessions wait for each other. The server usually ends the statement of one of them.",
+            "Your login may not see who blocks these sessions.",
+            "The server does not say who blocks these sessions.",
+            "Level %lld",
+            "waits for %@",
+            "blocks %@",
+            "Your login lacks %@, so the server does not say who blocks whom.",
+            "The server did not say who blocks whom. Reload to ask again.",
+            "This server does not report who holds a table that others wait to change or to read, so such a wait is listed without its cause.",
+            "No session is blocked",
+            "The last ones were free again when the list was read at %@.",
+            "Sessions that wait for a lock appear here, below the one they wait for.",
             "Close",
             "BerryDB (main connection)",
             "BerryDB (metadata)",
@@ -625,11 +704,12 @@ struct ProcessListPictures {
     /// model up.
     private func write(
         _ name: String, _ sessions: [SessionSnapshot], access: ActivityAccess = ActivityAccess(login: "alice", user: "alice"),
-        height: CGFloat = 520, prepare: (ProcessListModel) async -> Void = { _ in }
+        waits: LockWaits? = nil, height: CGFloat = 520, prepare: (ProcessListModel) async -> Void = { _ in }
     ) async throws {
         let server = Server()
         server.sessions = sessions
         server.access = access
+        server.waits = waits
         let model = await server.loadedModel()
         await prepare(model)
         try await write(name, model, height: height)
@@ -722,5 +802,64 @@ struct ProcessListPictures {
             return Self.session(Int64(number + 100), state, running: running, open: open)
         }
         try await write("5000", many)
+    }
+
+    // MARK: Blocking
+
+    private func writeBlocking(
+        _ name: String, _ sessions: [SessionSnapshot], _ waits: LockWaits, access: ActivityAccess = ActivityAccess(login: "alice"),
+        height: CGFloat = 460, selecting selected: SessionSnapshot? = nil
+    ) async throws {
+        try await write(name, sessions, access: access, waits: waits, height: height) { model in
+            model.options.scope = .blocking
+            model.selection = selected?.key
+        }
+    }
+
+    private static func waiting(_ pid: Int64, seconds: Double, query: String = "UPDATE orders SET note = 'x' WHERE id = 1042") -> SessionSnapshot {
+        session(pid, .waiting, query: query, running: seconds, open: seconds, wait: "Lock: transactionid", waits: true)
+    }
+
+    @Test func blocking() async throws {
+        let root = Self.session(4201, .idleInTransaction, open: 842)
+        let change = Self.waiting(4310, seconds: 200, query: "ALTER TABLE orders ADD COLUMN channel text")
+        let first = Self.waiting(4300, seconds: 640)
+        let readers = (0..<6).map { number -> SessionSnapshot in
+            Self.waiting(Int64(4320 + number), seconds: Double(190 - number * 7), query: "SELECT * FROM orders WHERE id = \(number)")
+        }
+        func wait(_ waiter: SessionSnapshot, _ blocker: SessionSnapshot, lock: String = "table") -> LockWait {
+            LockWait(waiter: waiter.id, blocker: .session(blocker.id), object: "public.orders", lock: lock, age: waiter.statementAge)
+        }
+        var held = [wait(first, root, lock: "row"), wait(change, root), wait(change, first)]
+        held += readers.map { wait($0, change) }
+        let jam = LockWaits(held)
+        let sessions = [root, first, change] + readers
+        try await writeBlocking("jam", sessions, jam, height: 640, selecting: root)
+        try await write("jam-notice", sessions + Self.mixed.suffix(40), waits: jam)
+        let circle = LockWaits([wait(first, change, lock: "row"), wait(change, first, lock: "row"), wait(readers[0], change)])
+        try await writeBlocking("deadlock", [first, change, readers[0]], circle)
+        let nightly = LockWait(waiter: first.id, blocker: .prepared("nightly-close"), object: "public.orders", age: .seconds(640))
+        try await writeBlocking("prepared", [first], LockWaits([nightly]))
+        let lacking = LockWaits([wait(readers[0], first)], missingPrivilege: "SELECT ON performance_schema.*")
+        try await writeBlocking("hidden", [first, readers[0]], lacking)
+        try await writeBlocking("unreported", [change], LockWaits(omitsTableLocks: true))
+        try await writeBlocking("unread", [change], LockWaits(isRead: false))
+        try await writeBlocking("free", [Self.session(4204, .active, running: 2)], LockWaits())
+    }
+
+    /// The jam is over when the list is read again.
+    @Test func cleared() async throws {
+        let root = Self.session(4201, .idleInTransaction, open: 842)
+        let waiter = Self.waiting(4300, seconds: 640)
+        let server = Server()
+        server.sessions = [root, waiter]
+        server.waits = LockWaits([LockWait(waiter: waiter.id, blocker: .session(root.id), object: "public.orders")])
+        let model = await server.loadedModel()
+        model.options.scope = .blocking
+        server.sessions = [root]
+        server.waits = nil
+        model.reload()
+        await model.waitForLoad()
+        try await write("cleared", model, height: 460)
     }
 }

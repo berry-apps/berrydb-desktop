@@ -6,6 +6,8 @@ import Foundation
 public struct ServerActivityListing: Sendable, Equatable {
     public let sessions: [SessionSnapshot]
     public let access: ActivityAccess
+    /// Who waits for whom. Nil when no listed session waits for a lock.
+    public let lockWaits: LockWaits?
     /// When it was read, by this machine's clock.
     public let readAt: Date
     /// A session is ended only through the connection that listed it. A
@@ -14,9 +16,13 @@ public struct ServerActivityListing: Sendable, Equatable {
     /// name sessions that are other sessions now.
     let connectionID: UUID
 
-    init(sessions: [SessionSnapshot], access: ActivityAccess = ActivityAccess(), readAt: Date = Date(), connectionID: UUID) {
+    init(
+        sessions: [SessionSnapshot], access: ActivityAccess = ActivityAccess(), lockWaits: LockWaits? = nil, readAt: Date = Date(),
+        connectionID: UUID
+    ) {
         self.sessions = sessions
         self.access = access
+        self.lockWaits = lockWaits
         self.readAt = readAt
         self.connectionID = connectionID
     }
@@ -57,16 +63,33 @@ public struct ServerActivityMonitor: Sendable {
         self.ownSessions = ownSessions
     }
 
+    /// How long the server may take to say who waits for whom. The list is
+    /// shown without it after that.
+    var lockWaitBound: Duration = .seconds(5)
+
     public func listing(for session: Session) async throws -> ServerActivityListing {
+        try await listing(for: session, withLockWaits: true)
+    }
+
+    private func listing(for session: Session, withLockWaits: Bool) async throws -> ServerActivityListing {
         let connection = try await connections.connection(for: session)
         do {
+            let querying = MonitorQuerying(session: session, connection: connection)
             let context = ActivityContext(
-                querying: MonitorQuerying(session: session, connection: connection),
+                querying: querying,
                 ownSessions: await ownSessions.roles(sessionID: session.id, profileID: session.profileID),
                 ownApplications: OwnServerSessions.helperApplications
             )
-            let snapshot = try await DialectActivityProvider(dialect: session.dialect).snapshot(context)
-            return ServerActivityListing(sessions: snapshot.sessions, access: snapshot.access, connectionID: connection.id)
+            let provider = DialectActivityProvider(dialect: session.dialect)
+            let snapshot = try await provider.snapshot(context)
+            var lockWaits: LockWaits?
+            if withLockWaits, snapshot.sessions.contains(where: \.waitsForLock) {
+                lockWaits = await boundedAnswer(within: lockWaitBound) { await provider.lockWaits(querying) }
+                    ?? LockWaits(isRead: false)
+            }
+            return ServerActivityListing(
+                sessions: snapshot.sessions, access: snapshot.access, lockWaits: lockWaits, connectionID: connection.id
+            )
         } catch {
             // A connection the server dropped would fail every later read;
             // the next one connects again.
@@ -99,7 +122,7 @@ public struct ServerActivityMonitor: Sendable {
         ) else { return .declined }
         defer { authorization.finish() }
 
-        let current = try await self.listing(for: session)
+        let current = try await self.listing(for: session, withLockWaits: false)
         guard current.connectionID == listing.connectionID,
               let now = current.sessions.first(where: { $0.key.id == target.key.id }),
               target.describesSameActivity(as: now), action == .endSession || now.runsStatement

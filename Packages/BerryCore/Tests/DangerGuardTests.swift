@@ -641,6 +641,7 @@ struct DangerGuardTests {
             if let sql = dialect.processListSQL() { statements.append(sql) }
             if let activity = dialect.activity {
                 statements += [activity.access, activity.limited?.sql].compactMap { $0 } + activity.progress
+                statements += activity.lockWaits.flatMap(\.statements)
             }
             if let sql = dialect.listUsersSQL() { statements.append(sql) }
             for sql in statements {

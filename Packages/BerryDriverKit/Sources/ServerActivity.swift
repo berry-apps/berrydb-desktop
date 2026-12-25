@@ -324,6 +324,8 @@ public struct ActivitySQL: Sendable {
     /// They are tried in order until the server knows one, since the
     /// sources differ between the releases of an engine.
     public let progress: [String]
+    /// Where the engine says who waits for whom. Each is read.
+    public let lockWaits: [LockWaitSource]
     /// The statement that stops what a session runs. Nil for an engine that
     /// can only end the session.
     public let cancel: (@Sendable (_ id: String) -> String?)?
@@ -333,12 +335,13 @@ public struct ActivitySQL: Sendable {
 
     public init(
         access: String, limited: LimitedList? = nil, progress: [String] = [],
-        cancel: (@Sendable (_ id: String) -> String?)? = nil,
+        lockWaits: [LockWaitSource] = [], cancel: (@Sendable (_ id: String) -> String?)? = nil,
         grant: @escaping @Sendable (_ privilege: String, _ login: String) -> String?
     ) {
         self.access = access
         self.limited = limited
         self.progress = progress
+        self.lockWaits = lockWaits
         self.cancel = cancel
         self.grant = grant
     }
@@ -357,7 +360,7 @@ public struct DialectActivityProvider: ActivityProvider {
     /// A statement that has run this long is asked how far it is.
     static let longRunning: Duration = .seconds(5)
 
-    private let dialect: any SQLDialect
+    let dialect: any SQLDialect
 
     public init(dialect: any SQLDialect) {
         self.dialect = dialect

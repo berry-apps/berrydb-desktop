@@ -4,7 +4,11 @@ import BerryDriverKit
 import SwiftUI
 
 enum SessionColumn: String, CaseIterable, Sendable {
-    case state, session, user, application, database, wait, running, transaction, statement
+    case state, session, user, application, database, behind, wait, running, transaction, statement
+
+    static let ofList = allCases.filter { $0 != .behind }
+    /// Who waits, for whom and for what comes before what a session is.
+    static let ofBlocking: [SessionColumn] = [.state, .session, .behind, .wait, .user, .application, .transaction, .statement]
 
     var identifier: NSUserInterfaceItemIdentifier { .init(rawValue) }
 
@@ -15,6 +19,7 @@ enum SessionColumn: String, CaseIterable, Sendable {
         case .user: L("User")
         case .application: L("Application")
         case .database: L("Database")
+        case .behind: L("Blocks")
         case .wait: L("Waits for")
         case .running: L("Running")
         case .transaction: L("Transaction")
@@ -33,6 +38,7 @@ enum SessionColumn: String, CaseIterable, Sendable {
     var width: CGFloat {
         switch self {
         case .state: 150
+        case .behind: 130
         case .session: 62
         case .user, .database: 90
         case .application, .wait: 120
@@ -51,6 +57,8 @@ enum SessionColumn: String, CaseIterable, Sendable {
         case .user: session.user
         case .application: session.ownRole.map(ProcessListText.label(for:)) ?? session.application ?? ""
         case .database: session.database
+        // Only a row of the tree has it.
+        case .behind: ""
         case .wait: session.waitsForLock ? L("a lock") : session.wait ?? ""
         case .running: entry.runningFor.map(ProcessListText.age) ?? ""
         case .transaction: session.transactionAge.map(ProcessListText.age) ?? ""
@@ -65,6 +73,8 @@ final class SessionOutlineItem {
     enum Content {
         case group(String)
         case session(SessionEntry)
+        /// The entry is nil for what is no session of the list.
+        case blocking(BlockingTree.Row, SessionEntry?)
     }
 
     let content: Content
@@ -76,8 +86,30 @@ final class SessionOutlineItem {
     }
 
     var entry: SessionEntry? {
-        if case .session(let entry) = content { return entry }
-        return nil
+        switch content {
+        case .group: nil
+        case .session(let entry): entry
+        case .blocking(_, let entry): entry
+        }
+    }
+
+    var isGroup: Bool {
+        if case .group = content { return true }
+        return false
+    }
+
+    /// The rows of the tree name their parents, which come before them, so
+    /// the last row has all its children when its turn comes.
+    static func items(of tree: BlockingTree, entries: [ServerSessionID: SessionEntry]) -> [SessionOutlineItem] {
+        var below: [Int: [SessionOutlineItem]] = [:]
+        var roots: [SessionOutlineItem] = []
+        for (index, row) in tree.rows.enumerated().reversed() {
+            var entry: SessionEntry?
+            if case .session(let id) = row.subject { entry = entries[id] }
+            let item = SessionOutlineItem(.blocking(row, entry), children: (below[index] ?? []).reversed())
+            if let parent = row.parent { below[parent, default: []].append(item) } else { roots.append(item) }
+        }
+        return roots.reversed()
     }
 
     static func items(of arrangement: SessionArrangement) -> [SessionOutlineItem] {
@@ -100,7 +132,16 @@ struct SessionOutlineView: NSViewRepresentable {
         let run: @MainActor () -> Void
     }
 
-    let arrangement: SessionArrangement
+    enum Content: Equatable {
+        case list(SessionArrangement)
+        case blocking(BlockingTree, [ServerSessionID: SessionEntry])
+
+        var columns: [SessionColumn] {
+            if case .list = self { SessionColumn.ofList } else { SessionColumn.ofBlocking }
+        }
+    }
+
+    let content: Content
     let progress: [ServerSessionKey: SessionActionProgress]
     /// The selected session when the server lists it no more.
     let ended: ServerSessionKey?
@@ -121,13 +162,15 @@ struct SessionOutlineView: NSViewRepresentable {
         view.intercellSpacing.width = 10
         view.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         view.floatsGroupRows = true
-        for column in SessionColumn.allCases {
+        for column in content.columns {
             let tableColumn = NSTableColumn(identifier: column.identifier)
             tableColumn.title = column.title
             tableColumn.headerToolTip = column.help
             tableColumn.width = column.width
             tableColumn.minWidth = 44
-            tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: column.rawValue, ascending: !column.isNumber || column == .session)
+            if case .list = content {
+                tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: column.rawValue, ascending: !column.isNumber || column == .session)
+            }
             if column.isNumber { tableColumn.headerCell.alignment = .right }
             view.addTableColumn(tableColumn)
             if column == .state { view.outlineTableColumn = tableColumn }
@@ -139,7 +182,7 @@ struct SessionOutlineView: NSViewRepresentable {
         menu.delegate = context.coordinator
         menu.autoenablesItems = false
         view.menu = menu
-        view.setAccessibilityLabel(L("Sessions"))
+        view.setAccessibilityLabel(content.columns.contains(.behind) ? L("Who blocks whom") : L("Sessions"))
         let scroll = NSScrollView()
         scroll.documentView = view
         scroll.hasVerticalScroller = true
@@ -168,7 +211,7 @@ struct SessionOutlineView: NSViewRepresentable {
         init(_ shown: SessionOutlineView) { self.shown = shown }
 
         func show(_ next: SessionOutlineView, in view: NSOutlineView) {
-            let changed = self.view == nil || next.arrangement != shown.arrangement || next.progress != shown.progress
+            let changed = self.view == nil || next.content != shown.content || next.progress != shown.progress
                 || next.ended != shown.ended
             shown = next
             self.view = view
@@ -177,13 +220,20 @@ struct SessionOutlineView: NSViewRepresentable {
             let descriptors = next.order.map { [NSSortDescriptor(key: $0.column.rawValue, ascending: $0.ascending)] } ?? []
             if view.sortDescriptors != descriptors { view.sortDescriptors = descriptors }
             if changed {
-                items = SessionOutlineItem.items(of: next.arrangement)
+                switch next.content {
+                case .list(let arrangement): items = SessionOutlineItem.items(of: arrangement)
+                case .blocking(let tree, let entries): items = SessionOutlineItem.items(of: tree, entries: entries)
+                }
                 view.reloadData()
                 for item in items where !item.children.isEmpty {
                     if case .group(let title) = item.content, closedGroups.contains(title) { continue }
-                    view.expandItem(item)
+                    view.expandItem(item, expandChildren: !item.isGroup)
                 }
             }
+            // One session can have several rows, and the one that was clicked
+            // stays selected. So does a row that is no session, which stands
+            // for no selection.
+            if let item = item(atRow: view.selectedRow), !item.isGroup, item.entry?.session.key == next.selection { return }
             let row = next.selection.flatMap { key in
                 (0..<view.numberOfRows).first { entry(atRow: $0)?.session.key == key }
             }
@@ -191,13 +241,15 @@ struct SessionOutlineView: NSViewRepresentable {
             if view.selectedRowIndexes != rows { view.selectRowIndexes(rows, byExtendingSelection: false) }
         }
 
-        private func entry(atRow row: Int) -> SessionEntry? {
-            row < 0 ? nil : (view?.item(atRow: row) as? SessionOutlineItem)?.entry
+        private func item(atRow row: Int) -> SessionOutlineItem? {
+            row < 0 ? nil : view?.item(atRow: row) as? SessionOutlineItem
         }
 
+        private func entry(atRow row: Int) -> SessionEntry? { item(atRow: row)?.entry }
+
         func text(ofRows rows: IndexSet) -> String? {
-            let lines = rows.compactMap(entry(atRow:)).map { entry in
-                SessionColumn.allCases.map { $0.text(of: entry) }.joined(separator: "\t")
+            let lines = rows.compactMap(item(atRow:)).map { item in
+                shown.content.columns.map { Self.text(of: item, $0) }.joined(separator: "\t")
             }
             return lines.isEmpty ? nil : lines.joined(separator: "\n")
         }
@@ -214,9 +266,9 @@ struct SessionOutlineView: NSViewRepresentable {
 
         func outlineView(_ view: NSOutlineView, isItemExpandable item: Any) -> Bool { !children(of: item).isEmpty }
 
-        func outlineView(_ view: NSOutlineView, isGroupItem item: Any) -> Bool { (item as? SessionOutlineItem)?.entry == nil }
+        func outlineView(_ view: NSOutlineView, isGroupItem item: Any) -> Bool { (item as? SessionOutlineItem)?.isGroup == true }
 
-        func outlineView(_ view: NSOutlineView, shouldSelectItem item: Any) -> Bool { (item as? SessionOutlineItem)?.entry != nil }
+        func outlineView(_ view: NSOutlineView, shouldSelectItem item: Any) -> Bool { (item as? SessionOutlineItem)?.isGroup == false }
 
         func outlineView(_ view: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
             guard let item = item as? SessionOutlineItem else { return nil }
@@ -228,8 +280,39 @@ struct SessionOutlineView: NSViewRepresentable {
             case .session(let entry):
                 guard let column = SessionColumn(rawValue: identifier.rawValue) else { return nil }
                 show(entry, column, in: cell)
+            case .blocking(let row, let entry):
+                guard let column = SessionColumn(rawValue: identifier.rawValue) else { return nil }
+                if let entry { show(entry, column, in: cell) }
+                let isLead = column == .state
+                if entry == nil || column == .behind || column == .wait {
+                    cell.show(
+                        Self.text(of: item, column), font: .systemFont(ofSize: 12, weight: row.parent == nil && !isLead ? .semibold : .regular),
+                        symbol: isLead ? ProcessListText.symbol(of: row.subject) : nil
+                    )
+                    cell.toolTip = Self.text(of: item, column)
+                }
             }
             return cell
+        }
+
+        /// What a cell says. A row that is no session of the list says in its
+        /// place what it is and why it is there.
+        static func text(of item: SessionOutlineItem, _ column: SessionColumn) -> String {
+            guard case .blocking(let row, let entry) = item.content else { return item.entry.map(column.text(of:)) ?? "" }
+            switch column {
+            case .behind: return ProcessListText.behind(row)
+            case .wait: return ProcessListText.waits(row)
+            default: break
+            }
+            if let entry { return column.text(of: entry) }
+            switch column {
+            case .state: return ProcessListText.name(of: row.subject)
+            case .statement: return ProcessListText.explanation(of: row.subject)
+            case .session:
+                if case .session(let id) = row.subject { return id.text }
+                return ""
+            default: return ""
+            }
         }
 
         private func show(_ entry: SessionEntry, _ column: SessionColumn, in cell: SessionCell) {
@@ -252,7 +335,7 @@ struct SessionOutlineView: NSViewRepresentable {
             case .running: isMarked = entry.isRunningLong && !isEnded
             case .transaction: isMarked = entry.isIdleInTransactionLong && !isEnded
             case .application where session.isOwnSession, .wait where !session.waitsForLock: color = .secondaryLabelColor
-            case .session, .user, .application, .database, .wait, .statement: break
+            case .session, .user, .application, .database, .behind, .wait, .statement: break
             }
             let font: NSFont = switch column {
             case .session, .running, .transaction: .monospacedDigitSystemFont(ofSize: 12, weight: isMarked ? .semibold : .regular)
@@ -264,7 +347,12 @@ struct SessionOutlineView: NSViewRepresentable {
         }
 
         func outlineView(_ view: NSOutlineView, didAdd rowView: NSTableRowView, forRow row: Int) {
-            guard let entry = entry(atRow: row) else { return }
+            guard let item = view.item(atRow: row) as? SessionOutlineItem else { return }
+            if case .blocking(let place, let entry) = item.content {
+                rowView.setAccessibilityLabel(ProcessListText.spoken(place, entry, level: view.level(forRow: row) + 1))
+                return
+            }
+            guard let entry = item.entry else { return }
             let status: SessionActionProgress? = entry.session.key == shown.ended ? .ended : shown.progress[entry.session.key]
             rowView.setAccessibilityLabel(ProcessListText.spoken(entry, progress: status))
         }

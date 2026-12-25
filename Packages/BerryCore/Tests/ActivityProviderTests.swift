@@ -157,4 +157,105 @@ struct ActivityProviderTests {
         #expect(ActivityProgress(percent: 130)?.fraction == 1)
         for none in [nil, 0, -3, Double.nan, .infinity] { #expect(ActivityProgress(percent: none) == nil) }
     }
+
+    // MARK: Who waits for whom
+
+    private static let waitColumns = ["waiter", "blocker", "kind", "blocker_name", "object", "lock", "wait_seconds", "queued"]
+
+    private static func waitRow(
+        _ waiter: Int64, _ blocker: Int64?, kind: String = "session", name: String? = nil, object: String? = "public.orders",
+        lock: String = "row", seconds: Double? = 4, queued: Bool = false
+    ) -> [BerryValue] {
+        let blockedBy: BerryValue = blocker.map(BerryValue.int) ?? .null
+        let named: BerryValue = name.map(BerryValue.text) ?? .null
+        let locked: BerryValue = object.map(BerryValue.text) ?? .null
+        let waited: BerryValue = seconds.map(BerryValue.double) ?? .null
+        return [.int(waiter), blockedBy, .text(kind), named, locked, .text(lock), waited, .int(queued ? 1 : 0)]
+    }
+
+    /// PostgreSQL 13 has no `waitstart`, so the first statement fails there
+    /// and the second answers.
+    @Test func whoWaitsForWhomIsReadFromTheFirstStatementTheServerKnows() async throws {
+        let dialect = PostgresDialect()
+        let statements = try #require(dialect.activity?.lockWaits.first?.statements)
+        #expect(statements.count == 2)
+        let script = ScriptedActivity()
+        await script.answer(statements[1], columns: Self.waitColumns, [
+            Self.waitRow(8, 7),
+            Self.waitRow(9, 8, lock: "table", seconds: nil, queued: true),
+            Self.waitRow(10, nil, kind: "prepared", name: "nightly", object: nil),
+            // A session is not its own blocker.
+            Self.waitRow(11, 11),
+        ])
+
+        let waits = await DialectActivityProvider(dialect: dialect).lockWaits(script)
+
+        let (seven, eight) = (ServerSessionID(7), ServerSessionID(8))
+        #expect(waits == LockWaits([
+            LockWait(waiter: eight, blocker: .session(seven), object: "public.orders", lock: "row", age: .seconds(4)),
+            LockWait(waiter: ServerSessionID(9), blocker: .session(eight), object: "public.orders", lock: "table", isQueued: true),
+            LockWait(waiter: ServerSessionID(10), blocker: .prepared("nightly"), lock: "row", age: .seconds(4)),
+        ]))
+        #expect(await script.asked == statements)
+    }
+
+    /// MySQL keeps the waits for rows and those for tables in two places,
+    /// and both are read. A login that may not read one is told the
+    /// privilege, and a server that does not record the locks on tables says
+    /// so in a row of its own.
+    @Test func eachSourceIsReadAndARefusalNamesThePrivilege() async throws {
+        let dialect = MySQLDialect()
+        let activity = try #require(dialect.activity)
+        let sources = activity.lockWaits
+        #expect(sources.map(\.statements.count) == [2, 1])
+        let script = ScriptedActivity()
+        for statement in sources[0].statements {
+            await script.fail(statement, with: .queryFailed(message: "SELECT command denied", code: 1142))
+        }
+        await script.answer(sources[1].statements[0], columns: Self.waitColumns, [
+            Self.waitRow(80, 76, object: "shop.orders", lock: "table", seconds: nil),
+            [.null, .null, .text("uncovered"), .null, .null, .null, .null, .int(0)],
+        ])
+
+        let waits = await DialectActivityProvider(dialect: dialect).lockWaits(script)
+
+        #expect(waits.waits.map(\.waiter.text) == ["80"])
+        #expect(waits.missingPrivilege == "SELECT ON performance_schema.*")
+        #expect(waits.omitsTableLocks && waits.isRead)
+        #expect(await script.asked == sources.flatMap(\.statements))
+        // The privilege names its own tables, so the statement adds none.
+        #expect(activity.grant("SELECT ON performance_schema.*", "app@10.0.0.%") == "GRANT SELECT ON performance_schema.* TO `app`@`10.0.0.%`;")
+        #expect(activity.grant("PROCESS", "app@%") == "GRANT PROCESS ON *.* TO `app`@`%`;")
+    }
+
+    /// MariaDB has no `data_lock_waits`, and its own tables of lock waits
+    /// need no privilege on the performance schema.
+    @Test func aStatementThatAnswersLeavesNoPrivilegeMissing() async throws {
+        let dialect = MySQLDialect()
+        let rows = try #require(dialect.activity?.lockWaits.first)
+        let script = ScriptedActivity()
+        await script.fail(rows.statements[0], with: .queryFailed(message: "SELECT command denied", code: 1142))
+        await script.answer(rows.statements[1], columns: Self.waitColumns, [Self.waitRow(8, 7, object: "shop.orders")])
+
+        let waits = await DialectActivityProvider(dialect: dialect).lockWaits(script)
+
+        #expect(waits.waits.count == 1)
+        #expect(waits.missingPrivilege == nil && waits.isRead)
+    }
+
+    /// SQL Server shows its waiting tasks only with VIEW SERVER STATE. What
+    /// could not be read is not the answer that nobody waits.
+    @Test func whatCouldNotBeReadIsNotAnEmptyAnswer() async throws {
+        let dialect = SQLServerDialect()
+        let source = try #require(dialect.activity?.lockWaits.first)
+        let script = ScriptedActivity()
+        await script.fail(source.statements[0], with: .queryFailed(message: "The user does not have permission", code: 297))
+
+        let refused = await DialectActivityProvider(dialect: dialect).lockWaits(script)
+        #expect(refused == LockWaits(missingPrivilege: "VIEW SERVER STATE", isRead: false))
+
+        // A view the server does not have is no refusal.
+        let unknown = await DialectActivityProvider(dialect: dialect).lockWaits(ScriptedActivity())
+        #expect(unknown == LockWaits(isRead: false))
+    }
 }
