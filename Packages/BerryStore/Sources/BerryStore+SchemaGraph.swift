@@ -822,14 +822,16 @@ extension BerryStore {
             """
     }()
 
+    static let recordedObjectsSQL = """
+        SELECT DISTINCT database, name, kind FROM schema_object INDEXED BY schema_object_change
+        WHERE profileID = ? ORDER BY name, database, kind
+        """
+
     /// Every table and view that the kept history names, also those that were
     /// removed, by name. Read from an index: the rows hold the definitions.
     public func recordedSchemaObjects(profileID: UUID) throws -> [SchemaObjectKey] {
         try read { db in
-            try Row.fetchAll(db, sql: """
-                SELECT DISTINCT database, name, kind FROM schema_object INDEXED BY schema_object_change
-                WHERE profileID = ? ORDER BY name, database, kind
-                """, arguments: [profileID]).map {
+            try Row.fetchAll(db, sql: Self.recordedObjectsSQL, arguments: [profileID]).map {
                 SchemaObjectKey(database: SchemaNamespace.read($0[0]), name: $0[1], kind: $0[2])
             }
         }

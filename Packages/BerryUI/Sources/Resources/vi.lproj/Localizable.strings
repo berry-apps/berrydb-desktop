@@ -709,7 +709,7 @@
 "Name of a table or view" = "Tên bảng hoặc view";
 "Show only the changes of %@" = "Chỉ xem thay đổi của %@";
 "No recorded changes of %@" = "Chưa ghi nhận thay đổi nào của %@";
-"The history of this connection starts on %@." = "Lịch sử của kết nối này bắt đầu từ %@.";
+"The history of this connection starts on %@. Details of old changes are not kept." = "Lịch sử của kết nối này bắt đầu từ %@. Chi tiết của các thay đổi cũ không được giữ lại.";
 "Show Changes in Time Machine" = "Xem thay đổi trong Time Machine";
 "1 schema change since %@" = "1 thay đổi schema kể từ %@";
 "First recorded check: %lld objects" = "Lần kiểm tra đầu tiên được ghi: %lld đối tượng";

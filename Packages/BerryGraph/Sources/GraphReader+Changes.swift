@@ -143,7 +143,12 @@ extension GraphReader {
     /// counts of what it did to it.
     public func changeMarks(profileID: UUID, of object: SchemaObjectKey? = nil) throws -> [SchemaChangeRecord] {
         guard let checkedAt = try state(profileID: profileID).checkedAt else { return [] }
-        let marks = try object.map { try store.schemaChangeMarks(profileID: profileID, of: $0) } ?? store.schemaChangeMarks(profileID: profileID)
+        let marks: [SchemaChangeRecord]
+        if let object {
+            marks = try store.schemaChangeMarks(profileID: profileID, of: object)
+        } else {
+            marks = try store.schemaChangeMarks(profileID: profileID)
+        }
         return marks.filter { $0.at <= checkedAt }
     }
 

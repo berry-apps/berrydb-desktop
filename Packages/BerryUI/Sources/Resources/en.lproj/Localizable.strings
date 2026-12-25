@@ -709,7 +709,7 @@
 "Name of a table or view" = "Name of a table or view";
 "Show only the changes of %@" = "Show only the changes of %@";
 "No recorded changes of %@" = "No recorded changes of %@";
-"The history of this connection starts on %@." = "The history of this connection starts on %@.";
+"The history of this connection starts on %@. Details of old changes are not kept." = "The history of this connection starts on %@. Details of old changes are not kept.";
 "Show Changes in Time Machine" = "Show Changes in Time Machine";
 "1 schema change since %@" = "1 schema change since %@";
 "First recorded check: %lld objects" = "First recorded check: %lld objects";
