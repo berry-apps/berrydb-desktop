@@ -117,7 +117,7 @@ struct PlanComparisonViewTests {
         ] {
             #expect(english.problem(problem).title != vietnamese.problem(problem).title)
         }
-        for change in [PlanComparison.Change.added, .removed, .replaced] { #expect(english.label(change) != vietnamese.label(change)) }
+        for change in [PlanComparison.Change.added, .removed, .replaced, .rowLimit] { #expect(english.label(change) != vietnamese.label(change)) }
     }
 
     // MARK: What cannot be compared as it is
@@ -234,7 +234,8 @@ struct PlanComparisonViewTests {
     @Test func savedRunsWithARowLimitAreOfOneQuery() throws {
         let library = self.library(try BerryStore(path: ":memory:"))
         for second in [0.0, 60] {
-            let sent = plan(milliseconds: 20, statement: Self.sql + " LIMIT 500", at: second)
+            var sent = plan(milliseconds: 20, at: second)
+            sent.addedRowLimit = 500
             try library.store?.saveQueryReplaySnapshot(QueryReplaySnapshotRecord(
                 profileID: #require(library.profileID), queryHash: QueryReplayRecord.hash(of: Self.sql), sql: Self.sql,
                 ts: #require(sent.takenAt), durationMS: 20, planKind: .actual, keptPlan: #require(sent.stored)
@@ -242,7 +243,49 @@ struct PlanComparisonViewTests {
         }
         let saves = library.saves(of: plan())
         #expect(saves.count == 2)
-        #expect(try library.saves(like: library.load(saves[0])) == saves)
+        #expect(try library.saves(of: library.load(saves[0]).plan) == saves)
+    }
+
+    /// The plan of a run has the limit that the tab adds, and Explain has none.
+    @Test func onlyTheRowLimitDiffers() async throws {
+        let inner = document("Seq Scan", cost: 2_900).dropFirst("[{\"Plan\": ".count).dropLast("}]".count)
+        let raw = RawPlan(
+            format: .postgresJSON, columns: [ColumnMeta(name: "QUERY PLAN", declaredType: "json")],
+            rows: [[.json("""
+                [{"Plan": {"Node Type": "Limit", "Startup Cost": 0, "Total Cost": 50, "Plan Rows": 500, "Plan Width": 40, "Plans": [\(inner)]}}]
+                """)]]
+        )
+        let limited = KeptPlan(raw, engine: .postgres, statement: Self.sql, addedRowLimit: 500)
+        let reading = try await self.reading(limited, plan())
+        #expect(reading.comparison.rows.map(\.change) == [.rowLimit, .same, .same, .same, .same])
+        #expect(reading.comparison.hasSameSteps && !reading.statementsDiffer)
+        let words = PlanComparisonText()
+        #expect(try words.rowLimits(#require(reading.rowLimits)) ==
+            "One of the plans has the limit of 500 rows that running the query adds. The other has no limit.")
+        #expect(try await self.reading(plan(), limited).comparison.rows.map(\.change) == [.rowLimit, .same, .same, .same, .same])
+        #expect(try await self.reading(limited, limited).rowLimits == nil)
+        var other = limited
+        other.addedRowLimit = 1_000
+        let limits = try #require(try await self.reading(limited, other).rowLimits)
+        #expect(words.rowLimits(limits) == "The row limit differs: 500 rows before, \(1_000.formatted()) rows after.")
+        if ViewSnapshot.folder != nil {
+            try await ViewSnapshot.write(
+                "compare-row-limit", size: NSSize(width: 900, height: 420), settle: .milliseconds(600),
+                PlanComparisonView(
+                    request: PlanComparisonRequest(
+                        shown: ComparedPlan(plan: plan(), place: .shown), other: .success(ComparedPlan(plan: limited, place: .tab("Query 1"))),
+                        otherPlace: .tab("Query 1")
+                    ), library: library(nil)
+                )
+            )
+        }
+    }
+
+    @Test func aSpokenLineHasItsNumbersAndItsIndex() async throws {
+        let reading = try await self.reading(plan(), plan("Index Scan", cost: 180, at: 60))
+        let line = PlanComparisonText().spoken(reading.comparison.rows[2], in: reading)
+        #expect(line.hasPrefix("Replaced. Before: ") && line.contains("After: "))
+        #expect(line.contains("orders_customer_id") && line.contains("Rows 50, Cost \(PlanNumberText.cost(180))"), "\(line)")
     }
 
     /// The checks before the first save and between the two see `orders`
@@ -299,6 +342,8 @@ struct PlanComparisonViewTests {
         try await until { await tab.results.last?.plan?.kept?.serverVersion != nil }
         let kept = try #require(tab.results.last?.plan?.kept)
         #expect(kept.serverVersion == "16.4" && kept.database == "shop" && kept.statement == Self.sql && kept.takenAt != nil)
+        // Told of the statement, not of the EXPLAIN that was sent for it.
+        #expect(tab.results.last?.plan?.canBeMeasured == true)
         #expect(try kept.read().graph.steps.count == 4)
         #expect(!main.statements.contains("SHOW server_version"))
         await plans.router.closeAll()

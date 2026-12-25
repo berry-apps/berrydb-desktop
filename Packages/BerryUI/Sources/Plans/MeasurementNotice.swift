@@ -36,13 +36,34 @@ struct MeasurementNotice: Equatable, Sendable {
                 ? text("The server rolls back when a connection ends, but it did not confirm that. Check the data before you try again.")
                 : text("The statement was not tried again.")
             isWarning = isWrite
-        case MeasurementEnded.notRolledBack(let message):
-            title = text("The server did not confirm that the changes were rolled back.")
-            detail = [message, text("The connection was closed, which rolls them back as well. Check the data to be sure.")]
-                .filter { !$0.isEmpty }.joined(separator: "\n")
-            isWarning = true
+        case MeasurementEnded.notUndone(let unconfirmed, let cause):
+            let notice = MeasurementNotice(unconfirmed, cause: cause, bundle: bundle)
+            (title, detail, isWarning) = (notice.title, notice.detail, notice.isWarning)
         default: return nil
         }
+    }
+
+    /// `cause` is the error of a statement that failed.
+    init(_ unconfirmed: Unconfirmed, cause: String? = nil, bundle: Bundle = berryModuleBundle) {
+        func text(_ key: String.LocalizationValue) -> String { String(localized: key, bundle: bundle) }
+        let more: [String]
+        switch unconfirmed {
+        case .refused(let message):
+            title = text("The server did not confirm that the changes were rolled back.")
+            more = [message, text("The connection was closed, which rolls them back as well. Check the data to be sure.")]
+        case .connectionLost:
+            title = text("The connection was lost while the changes were being undone.")
+            more = [text("The server finishes that by itself. Until then the rows stay locked.")]
+        case .committed:
+            title = text("A trigger committed the changes, so they were not rolled back.")
+            more = [text("Check the data, and undo the changes yourself if you do not want them.")]
+        case .notWaitedFor:
+            title = text("The server is still undoing the changes.")
+            more = [text("The server finishes that by itself. Until then the rows stay locked.")]
+        }
+        let failure = cause.map { text("The statement failed: \($0)") }
+        detail = ([failure ?? ""] + more).filter { !$0.isEmpty }.joined(separator: "\n")
+        isWarning = true
     }
 
     private static func reason(_ refusal: MeasurementRefused, engine: String, _ text: PlanSummaryText.Lookup) -> String {
@@ -51,13 +72,18 @@ struct MeasurementNotice: Equatable, Sendable {
         case .notOneStatement: text("Only one statement at a time can be measured.")
         case .otherStatement: text("Only SELECT, INSERT, UPDATE, DELETE and MERGE can be measured.")
         case .asksForPlan: text("It already asks for a plan. Take that part out to measure the statement.")
+        case .unclear: text("BerryDB cannot tell for certain what this statement does, so it does not run it to measure it.")
         case .actsOutside: text("It calls a function whose effect a rollback does not undo.")
+        case .runsProcedure: text("It runs a procedure or a text with EXEC, which can do more than a rollback undoes.")
+        case .otherServer: text("It names a table of another server, where a rollback may not reach.")
         case .insertOnMySQL: text("MySQL does not measure an INSERT. Explain shows its estimated plan.")
         case .oneTableOnMySQL:
             text("MySQL measures an UPDATE or DELETE only when it names more than one table. Explain shows its estimated plan.")
         case .needsNewerServer(let version): text("This needs MySQL 8.3 or later. The server is version \(version).")
         case .tableWithoutTransactions(let table):
             text("The table \(table) has no transactions, so a change to it could not be rolled back.")
+        case .foreignTable(let table):
+            text("The table \(table) is kept outside this database, where a rollback may not reach.")
         case .view(let view): text("It names the view \(view). Whether all tables behind a view have transactions is not known.")
         }
     }
@@ -75,5 +101,26 @@ struct MeasurementNoticeView: View {
         } actions: {
             if notice.isAtLimit, let onChangeLimit { Button(L("Change the Limit…"), action: onChangeLimit) }
         }
+    }
+}
+
+/// Above a plan whose changes may still be there.
+struct MeasurementWarning: View {
+    let notice: MeasurementNotice
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: notice.title).font(.callout.weight(.semibold))
+                if let detail = notice.detail { Text(verbatim: detail).font(.callout).textSelection(.enabled) }
+            }
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, BerryTheme.Space.md)
+        .padding(.vertical, BerryTheme.Space.sm)
+        .accessibilityElement(children: .combine)
     }
 }

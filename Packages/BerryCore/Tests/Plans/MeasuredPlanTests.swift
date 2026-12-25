@@ -212,7 +212,7 @@ struct MeasuredPlanTests {
         // Made for this run, unlike the others.
         #expect(try fixture.read().graph.planningTime == 63)
         let findings = try fixture.findings()
-        #expect(findings.contains(.slowPlanning(planning: 63, running: 9)))
+        #expect(findings.contains(.slowPlanning(planning: 63, running: 9, isKept: true)))
         #expect(findings.contains(.fullRead(PlanFinding.FullRead(
             table: "orders", read: 100_000, kept: 200, isMeasured: true, columns: ["product_id"]
         ))))

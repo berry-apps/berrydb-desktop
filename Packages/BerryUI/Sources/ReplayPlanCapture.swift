@@ -52,9 +52,12 @@ enum ReplayPlanCapture: Sendable, Equatable {
                     of: sql, rowLimit: rowLimit, mayMeasure: mayMeasure, on: session
                 )
                 let version = await router.serverVersion(of: session)
+                var kept = KeptPlan(plan, of: sql, on: session, version: version, takenAt: Date())
                 // The plan is of the text that ran, with its row limit.
-                let sent = QueryService.limited(sql, dialect: session.dialect, driver: session.config.driver, limit: rowLimit).sql
-                return stored(KeptPlan(plan, of: sent, on: session, version: version, takenAt: Date()), kind: kind)
+                kept?.addedRowLimit = QueryService.limited(
+                    sql, dialect: session.dialect, driver: session.config.driver, limit: rowLimit
+                ).addedLimit
+                return stored(kept, kind: kind)
             } catch {
                 return .unavailable(reason(for: error))
             }

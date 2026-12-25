@@ -77,12 +77,14 @@ struct PlanFindingsViewTests {
 
     @Test func whatAnEmptyListSays() async throws {
         let measured = try await read(Self.postgres("join-of-three-tables"), of: "SELECT 1").outline
-        #expect(PlanFindingsView.note(measured) == "No problems found by these checks.")
+        #expect(PlanFindingsView.note(measured, canBeMeasured: true) == "No problems found by these checks.")
         let estimated = try await read(Self.postgres("small-table", measured: false), of: "SELECT 1").outline
-        #expect(PlanFindingsView.note(estimated)
+        #expect(PlanFindingsView.note(estimated, canBeMeasured: true)
             == "No problems found by these checks. These are estimates. Measuring the statement would show more.")
+        // Such as in the window of saved plans, or for an INSERT on MySQL.
+        #expect(PlanFindingsView.note(estimated, canBeMeasured: false) == "No problems found by these checks. These are estimates.")
         let found = try await read(Self.postgres("large-sort"), of: "SELECT 1").outline
-        #expect(!found.findings.list.isEmpty && PlanFindingsView.note(found) == nil)
+        #expect(!found.findings.list.isEmpty && PlanFindingsView.note(found, canBeMeasured: true) == nil)
     }
 
     /// Every kind of finding in both languages, with nothing left in English.
@@ -105,7 +107,7 @@ struct PlanFindingsViewTests {
             .spill(.sort(kilobytes: 12_856)), .spill(.sort(kilobytes: nil)), .spill(.hash(parts: 16)), .spill(.hash(parts: nil)),
             .spill(.grouping(kilobytes: 400)), .spill(.grouping(kilobytes: nil)),
             .repeats(runs: 2_000, time: 28, total: 38, isLookup: true), .repeats(runs: 2_000, time: 28, total: 38, isLookup: false),
-            .slowPlanning(planning: 200, running: 3), .slowCompiling(compiling: 67, total: 101), .serverSuggests(index),
+            .slowPlanning(planning: 200, running: 3, isKept: true), .slowPlanning(planning: 200, running: 3, isKept: false), .slowCompiling(compiling: 67, total: 101), .serverSuggests(index),
             .serverSuggests(wide),
         ]
         for observation in observations {

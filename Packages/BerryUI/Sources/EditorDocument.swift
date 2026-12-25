@@ -401,17 +401,24 @@ public final class EditorDocument: Identifiable {
             let stop = MeasurementStop()
             self.measuring = stop
             defer { self.measuring = nil }
+            let undoing: @Sendable () -> Void = { [weak self] in Task { await self?.showUndoing(of: stop) } }
             await self.showPlan(
                 plan, of: measurement.statement, on: session, objects: objects,
                 from: Task { [measurementDriver] in
                     try await measurement.run(
-                        on: session, limit: limit, authorization: authorization, stop: stop, driverType: measurementDriver
+                        on: session, limit: limit, authorization: authorization, stop: stop, undoing: undoing,
+                        driverType: measurementDriver
                     )
                 },
                 through: router, measurement: measurement
             )
             self.findPlace(of: review.source, sent: measurement.statement, in: review.script, on: session)
         }
+    }
+
+    private func showUndoing(of stop: MeasurementStop) {
+        guard measuring === stop, let last = results.indices.last else { return }
+        results[last].plan?.work = .undoing(isWrite: measured?.measurement.isWrite == true)
     }
 
     /// Asks once more about the statement that was measured last.
@@ -441,7 +448,7 @@ public final class EditorDocument: Identifiable {
 
     private func showPlan(
         _ plan: PlanResult?, of sql: String, on session: Session, objects: [SchemaObject],
-        from capture: Task<RawPlan, any Error>, through router: PlanRouter? = nil, measurement: StatementMeasurement? = nil
+        from capture: Task<MeasuredStatement, any Error>, through router: PlanRouter? = nil, measurement: StatementMeasurement? = nil
     ) async {
         let buffer = ResultBuffer()
         let result = EditorResult(
@@ -457,16 +464,26 @@ public final class EditorDocument: Identifiable {
         // it ended.
         buffer.consume(Self.events(of: capture, cancels: measurement == nil))
         await buffer.waitUntilFinished()
-        if buffer.state == .complete, case .failure(let error) = await capture.result,
-           let notice = MeasurementNotice(error, of: measurement, engine: session.driverDisplayName),
-           let index = results.firstIndex(where: { $0.id == result.id }) {
-            results[index].plan?.reading = .notMeasured(notice)
-            NSAccessibility.announce("\(title): \(notice.title)")
-            return
+        if measurement != nil, let index = results.firstIndex(where: { $0.id == result.id }) {
+            // From here on, Stop ends the reading of the plan.
+            measuring = nil
+            results[index].plan?.work = .planning
+            if case .failed = buffer.state { results[index].plan?.leftNoChanges = measurement?.isWrite == true }
+        }
+        if buffer.state == .complete, let index = results.firstIndex(where: { $0.id == result.id }) {
+            switch await capture.result {
+            case .success(let measured): results[index].plan?.warning = measured.unconfirmed.map { MeasurementNotice($0) }
+            case .failure(let error):
+                guard let notice = MeasurementNotice(error, of: measurement, engine: session.driverDisplayName) else { break }
+                results[index].plan?.reading = .notMeasured(notice)
+                NSAccessibility.announce("\(title): \(notice.title)")
+                return
+            }
         }
         openFailure(of: result, on: session)
         await readPlan(of: result.id, on: session, objects: objects)
-        guard let router, let index = results.firstIndex(where: { $0.id == result.id }), results[index].plan?.kept != nil
+        guard let router, let statement = plan?.statement, let index = results.firstIndex(where: { $0.id == result.id }),
+              results[index].plan?.kept != nil
         else { return }
         // The plan is on screen already, and does not wait for this.
         Task { [weak self] in
@@ -474,6 +491,8 @@ public final class EditorDocument: Identifiable {
                   let index = self.results.firstIndex(where: { $0.id == result.id })
             else { return }
             self.results[index].plan?.kept?.setServer(version: version)
+            let mayMeasure = StatementMeasurement.mayMeasure(statement, driver: session.config.driver, version: version)
+            self.results[index].plan?.canBeMeasured = mayMeasure
         }
     }
 
@@ -507,6 +526,9 @@ public final class EditorDocument: Identifiable {
         guard let index = results.firstIndex(where: { $0.id == id }) else { return }
         results[index].plan?.reading = reading
         guard case .plan = reading else { return }
+        results[index].plan?.canBeMeasured = StatementMeasurement.mayMeasure(
+            plan.statement, driver: session.config.driver, version: session.serverVersion.known
+        )
         results[index].plan?.kept = KeptPlan(
             raw, of: plan.statement, on: session, version: session.serverVersion.known, takenAt: plan.requestedAt
         )
@@ -558,11 +580,11 @@ public final class EditorDocument: Identifiable {
     /// A plan as the events of a result, so that a tab shows it running and
     /// can cancel it. Cancelled, the tab is free at once; the connection is
     /// when the server has answered.
-    private static func events(of capture: Task<RawPlan, any Error>, cancels: Bool) -> AsyncThrowingStream<ResultEvent, Error> {
+    private static func events(of capture: Task<MeasuredStatement, any Error>, cancels: Bool) -> AsyncThrowingStream<ResultEvent, Error> {
         AsyncThrowingStream { continuation in
             Task {
                 do {
-                    let plan = try await capture.value
+                    let plan = try await capture.value.plan
                     continuation.yield(.columns(plan.columns))
                     continuation.yield(.rows(plan.rows))
                     continuation.yield(.complete(QueryStats(rowsAffected: nil, duration: plan.duration)))
@@ -583,13 +605,13 @@ public final class EditorDocument: Identifiable {
 
     private static func capture(
         _ steps: PlanSteps, on session: Session, through router: PlanRouter?, authorization: WriteAuthorization?
-    ) -> Task<RawPlan, any Error> {
+    ) -> Task<MeasuredStatement, any Error> {
         Task {
             defer { authorization?.finish() }
             guard let router else {
-                return try await QueryService.capturePlan(steps, on: session, authorization: authorization)
+                return MeasuredStatement(plan: try await QueryService.capturePlan(steps, on: session, authorization: authorization))
             }
-            return try await router.capture(steps, on: session, authorization: authorization)
+            return MeasuredStatement(plan: try await router.capture(steps, on: session, authorization: authorization))
         }
     }
 
@@ -688,14 +710,16 @@ public final class EditorDocument: Identifiable {
     /// Called again, it leaves without waiting for that.
     public func stop() {
         guard let measuring else { return end { $0.stop() } }
+        if case .undoing? = results.last?.plan?.work { return measuring.leave() }
         stops += 1
         measuring.stop()
-        if let last = results.indices.last { results[last].plan?.work = .undoing }
+        showUndoing(of: measuring)
     }
 
     /// Stops the run for a tab that closes, and leaves at once.
     public func cancel() {
         measuring?.stop()
+        measuring?.leave()
         end { $0.cancel() }
     }
 

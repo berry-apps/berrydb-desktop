@@ -61,14 +61,12 @@ struct StatementMeasurementTests {
     }
 
     private func measure(
-        _ statement: String, on session: Session, limit: Duration = .seconds(3_600), patience: Duration = .seconds(3_600),
-        stop: MeasurementStop = MeasurementStop()
-    ) async throws -> RawPlan {
+        _ statement: String, on session: Session, limit: Duration = .seconds(3_600), stop: MeasurementStop = MeasurementStop()
+    ) async throws -> MeasuredStatement {
         let measurement = try await StatementMeasurement.prepare(statement, on: session)
         let authorization = try #require(await measurement.authorize(on: session, presenter: Answers(isApproved: true)))
         return try await measurement.run(
-            on: session, limit: limit, patience: patience, authorization: authorization, stop: stop,
-            driverType: { _ in Driver.self }
+            on: session, limit: limit, authorization: authorization, stop: stop, driverType: { _ in Driver.self }
         )
     }
 
@@ -104,10 +102,50 @@ struct StatementMeasurementTests {
         ("EXPLAIN SELECT 1", .postgres, .asksForPlan),
         ("SELECT pg_terminate_backend(1)", .postgres, .actsOutside),
         ("SELECT setval('s', 1)", .postgres, .actsOutside),
+        ("SELECT \"dblink_exec\"('x', 'DELETE FROM t')", .postgres, .actsOutside),
+        ("SELECT * FROM U&\"dblin\\006b\"('x') AS t(id int)", .postgres, .actsOutside),
+        ("INSERT INTO t SELECT * FROM OPENROWSET('SQLNCLI', 'x', 'SELECT 1')", .sqlserver, .actsOutside),
+        ("DELETE FROM OPENQUERY(other, 'SELECT * FROM t')", .sqlserver, .actsOutside),
+        ("SELECT sys_exec('ls')", .mysql, .actsOutside),
+        ("INSERT INTO t EXEC p", .sqlserver, .runsProcedure),
+        ("INSERT INTO t (a) EXECUTE master..xp_cmdshell 'dir'", .sqlserver, .runsProcedure),
+        ("INSERT INTO t EXEC ('SELECT 1') AT other", .sqlserver, .runsProcedure),
+        ("UPDATE t SET a = 1 EXEC p", .sqlserver, .runsProcedure),
+        ("UPDATE other.shop.dbo.t SET a = 1", .sqlserver, .otherServer),
+        ("DELETE FROM [other].[shop]..[t]", .sqlserver, .otherServer),
+        ("COPY t TO PROGRAM 'cat'", .postgres, .otherStatement),
+        ("LOAD DATA INFILE 'a' INTO TABLE t", .mysql, .otherStatement),
+        ("DELETE FROM t WHERE a = 'x\\' OR b = ' OR 1 = 1", .mysql, .unclear),
+        ("DELETE FROM t WHERE a = 'open", .postgres, .unclear),
         ("SELECT * FROM t", .sqlite, .onlyEstimates),
     ])
     func whatIsRefused(statement: String, driver: DriverID, reason: MeasurementRefused) {
         #expect(throws: reason, "\(statement)") { try StatementMeasurement.check(statement, driver: driver) }
+    }
+
+    /// Text that one engine reads otherwise than another, and names in quotes.
+    @Test(arguments: [
+        ("SELECT id --only this\nFROM t", DriverID.postgres), ("SELECT * FROM t WHERE a LIKE 'a\\_%'", .postgres),
+        ("SELECT * FROM t WHERE a LIKE 'a\\_%'", .mysql), ("SELECT data #>> '{a}' FROM t", .postgres),
+        ("SELECT $$text$$", .postgres), ("SELECT id # comment\nFROM t", .mysql), ("SELECT \"myFunc\"(id) FROM t", .postgres),
+        ("SELECT * FROM generate_series(1, 2) AS \"g\"(n)", .postgres), ("SELECT [exec] FROM t", .sqlserver),
+        ("SELECT 'EXEC p' AS text /* EXEC */ FROM t", .sqlserver),
+        ("SELECT * FROM shop.dbo.t WHERE a = 1.5", .sqlserver),
+        ("UPDATE t SET a = b.a FROM shop.dbo.t b", .sqlserver),
+        ("INSERT INTO app.http (a) VALUES (1)", .postgres),
+    ])
+    func whatIsHarmlessIsMeasured(statement: String, driver: DriverID) throws {
+        _ = try StatementMeasurement.check(statement, driver: driver)
+    }
+
+    @Test func whetherMeasuringIsOffered() {
+        func isOffered(_ statement: String, _ driver: DriverID, _ version: String?) -> Bool {
+            StatementMeasurement.mayMeasure(statement, driver: driver, version: version)
+        }
+        #expect(isOffered(Self.write, .postgres, nil) && !isOffered("SELECT 1", .sqlite, "3.50"))
+        #expect(isOffered("SELECT 1", .mysql, "8.4.13") && !isOffered("SELECT 1", .mysql, "8.0.40"))
+        #expect(!isOffered("SELECT 1", .mysql, nil) && !isOffered(Self.write, .mysql, "8.4.13"))
+        #expect(isOffered(Self.write, .mysql, "11.8.10-MariaDB"))
     }
 
     /// Two statements without a `;`, which SQL Server runs.
@@ -159,6 +197,23 @@ struct StatementMeasurementTests {
         #expect(await refusal(nil) == nil)
     }
 
+    /// Nor one that something outside the database keeps.
+    @Test func aForeignTableIsRefused() async throws {
+        for (driver, view) in [(DriverID.postgres, "pg_foreign_table"), (.sqlserver, "sys.external_tables")] {
+            let main = RecordedConnection(matching: .contains, replies: [.rows(view, columns: ["t"], rows: [[.text("2t")]])])
+            let session = self.session(driver, main: main)
+            await #expect(throws: MeasurementRefused.foreignTable("t")) {
+                try await StatementMeasurement.prepare(Self.write, on: session)
+            }
+            _ = try await StatementMeasurement.prepare("SELECT * FROM t", on: session)
+        }
+        // SQL Server before 2016 does not know the view.
+        let old = RecordedConnection(matching: .contains, replies: [
+            .fails("sys.external_tables", with: DriverError.queryFailed(message: "Invalid object name", code: 208))
+        ])
+        _ = try await StatementMeasurement.prepare(Self.write, on: session(.sqlserver, main: old))
+    }
+
     // MARK: Approval
 
     /// The text that is sent asks for the same approval as the statement.
@@ -207,12 +262,13 @@ struct StatementMeasurementTests {
     @Test func aWriteIsRolledBackOnItsOwnConnection() async throws {
         let own = RecordedConnection(matching: .contains, replies: [Self.plan])
         let main = RecordedConnection(matching: .contains)
-        let plan = try await measure(Self.write, on: session(own: own, main: main))
-        #expect(plan.format == .postgresJSON && plan.rows == [[.json("[]")]])
+        let measured = try await measure(Self.write, on: session(own: own, main: main))
+        #expect(measured.plan.format == .postgresJSON && measured.plan.rows == [[.json("[]")]] && measured.unconfirmed == nil)
         #expect(own.statements.count == 3)
         #expect(own.statements.first == "BEGIN" && own.statements.last == "ROLLBACK")
         #expect(own.statements[1].contains("ANALYZE") && own.statements[1].hasSuffix(Self.write))
-        #expect(main.statements.isEmpty)
+        // Whether the table belongs to another server.
+        #expect(main.statements.count == 1 && main.statements[0].contains("pg_foreign_table"))
     }
 
     /// PostgreSQL refuses a write in it, also one of a function.
@@ -268,26 +324,87 @@ struct StatementMeasurementTests {
         #expect(own.statements.count { $0.hasSuffix(Self.write) } == 1 && own.statements.last != "ROLLBACK")
     }
 
-    /// The server takes no notice of being told to stop.
-    @Test func aServerThatDoesNotAnswerIsNotWaitedFor() async throws {
+    /// The server takes no notice of being told to stop. The user leaves, and
+    /// the statement is rolled back once the server answers.
+    @Test func aServerThatDoesNotAnswerCanBeLeft() async throws {
         let isOver = FirstAnswer<Void>()
         let own = RecordedConnection(matching: .contains, replies: [Self.plan]) { sql in
-            guard sql.contains("EXPLAIN") else { return }
-            await isOver.value()
+            if sql.contains("EXPLAIN") { await isOver.value() }
         }
-        defer { isOver.give(()) }
-        await #expect(throws: MeasurementEnded.lost) {
-            try await measure(Self.write, on: session(own: own), limit: .milliseconds(1), patience: .milliseconds(1))
+        let stop = MeasurementStop(), session = self.session(own: own)
+        let running = Task { try await measure(Self.write, on: session, stop: stop) }
+        try await until { own.statements.contains { $0.hasSuffix(Self.write) } }
+        stop.stop()
+        stop.leave()
+        await #expect(throws: MeasurementEnded.notUndone(.notWaitedFor, cause: nil)) { try await running.value }
+        #expect(own.statements.last != "ROLLBACK")
+        isOver.give(())
+        try await until { own.isClosed }
+        #expect(own.statements.last == "ROLLBACK")
+    }
+
+    /// A long rollback is neither cut off nor in the way of the plan.
+    @Test func thePlanIsKeptWhenTheUserLeavesALongRollback() async throws {
+        let isUndone = FirstAnswer<Void>()
+        let own = RecordedConnection(matching: .contains, replies: [Self.plan]) { sql in
+            if sql == "ROLLBACK" { await isUndone.value() }
         }
+        let stop = MeasurementStop(), session = self.session(own: own)
+        let running = Task { try await measure(Self.write, on: session, limit: .milliseconds(1), stop: stop) }
+        try await until { own.statements.last == "ROLLBACK" }
+        #expect(!own.isClosed)
+        stop.leave()
+        let measured = try await running.value
+        #expect(measured.plan.rows == [[.json("[]")]] && measured.unconfirmed == .notWaitedFor)
+        #expect(!own.isClosed && own.cancelRequests <= 1)
+        isUndone.give(())
+        try await until { own.isClosed }
     }
 
     @Test func aRollbackThatIsNotConfirmedIsSaid() async throws {
         let refused = RecordedConnection.Reply.fails("ROLLBACK", with: DriverError.queryFailed(message: "no", code: nil))
-        let own = RecordedConnection(matching: .contains, replies: [Self.plan, refused])
-        await #expect(throws: MeasurementEnded.notRolledBack("no")) { try await measure(Self.write, on: session(own: own)) }
-        // A read has nothing to take back.
-        let other = RecordedConnection(matching: .contains, replies: [Self.plan, refused])
-        _ = try await measure("SELECT 1", on: session(own: other))
+        let lost = RecordedConnection.Reply.fails("ROLLBACK", with: DriverError.connectionLost("reset by peer"))
+        for (reply, unconfirmed) in [(refused, Unconfirmed.refused("no")), (lost, .connectionLost)] {
+            let own = RecordedConnection(matching: .contains, replies: [Self.plan, reply])
+            #expect(try await measure(Self.write, on: session(own: own)).unconfirmed == unconfirmed)
+            // The error of the statement is not lost either.
+            let failing = RecordedConnection(matching: .contains, replies: [
+                .fails("EXPLAIN", with: DriverError.queryFailed(message: "duplicate key", code: nil)), reply,
+            ])
+            await #expect(throws: MeasurementEnded.notUndone(unconfirmed, cause: "duplicate key")) {
+                try await measure(Self.write, on: session(own: failing))
+            }
+            // A read has nothing to take back.
+            let other = RecordedConnection(matching: .contains, replies: [Self.plan, reply])
+            #expect(try await measure("SELECT 1", on: session(own: other)).unconfirmed == nil)
+        }
+    }
+
+    /// SQL Server has no transaction left after some errors, and refuses
+    /// ROLLBACK then.
+    @Test func aTransactionThatTheServerEndedIsNotRolledBackAgain() async throws {
+        let failure = DriverError.queryFailed(message: "Conversion failed", code: 245)
+        func own(state: Int64, isMarkLeft: Int64?) -> RecordedConnection {
+            RecordedConnection(matching: .contains, replies: [
+                .fails("DELETE", with: failure), .rows("XACT_STATE", columns: ["s"], rows: [[.int(state)]]),
+                .rows("OBJECT_ID", columns: ["m"], rows: isMarkLeft.map { [[.int($0)]] } ?? []),
+                .fails("ROLLBACK", with: DriverError.queryFailed(message: "no corresponding BEGIN", code: 3903)),
+            ])
+        }
+        let undone = own(state: 0, isMarkLeft: 0)
+        let error = await #expect(throws: DriverError.self) { try await measure(Self.write, on: session(.sqlserver, own: undone)) }
+        #expect(error?.localizedDescription == failure.localizedDescription)
+        #expect(!undone.statements.contains { $0.contains("ROLLBACK") })
+        #expect(undone.statements.prefix(3).last == "CREATE TABLE #berrydb_measured (id int)")
+        await #expect(throws: MeasurementEnded.notUndone(.committed, cause: "Conversion failed")) {
+            try await measure(Self.write, on: session(.sqlserver, own: own(state: 0, isMarkLeft: 1)))
+        }
+        await #expect(throws: MeasurementEnded.notUndone(.refused(""), cause: "Conversion failed")) {
+            try await measure(Self.write, on: session(.sqlserver, own: own(state: 0, isMarkLeft: nil)))
+        }
+        await #expect(throws: MeasurementEnded.notUndone(.refused("no corresponding BEGIN"), cause: "Conversion failed")) {
+            try await measure(Self.write, on: session(.sqlserver, own: own(state: -1, isMarkLeft: 0)))
+        }
     }
 
     @Test func theErrorOfTheServerIsPassedOn() async throws {

@@ -10,7 +10,8 @@ public struct PlanFinding: Sendable, Equatable {
         case spill(Spill)
         /// Milliseconds of all runs, and of the statement.
         case repeats(runs: Double, time: Double, total: Double, isLookup: Bool)
-        case slowPlanning(planning: Double, running: Double)
+        /// `isKept`: a prepared statement can go on with the plan it has.
+        case slowPlanning(planning: Double, running: Double, isKept: Bool)
         /// Milliseconds of the statement in which it was compiled.
         case slowCompiling(compiling: Double, total: Double)
         case serverSuggests(PlanSuggestedIndex)
@@ -99,7 +100,7 @@ public struct PlanFindings: Sendable, Equatable {
             }
             if !isSaid { list.append(again) }
         }
-        list += preparations(of: graph)
+        list += preparations(of: graph, driver: driver)
         list += graph.suggestedIndexes.map {
             PlanFinding(observation: .serverSuggests($0), step: nil, weight: min(1, $0.impact / 100))
         }
@@ -358,12 +359,19 @@ public struct PlanFindings: Sendable, Equatable {
 
     // MARK: Before the statement runs
 
-    private static func preparations(of graph: PlanGraph) -> [PlanFinding] {
+    private static func preparations(of graph: PlanGraph, driver: DriverID) -> [PlanFinding] {
         guard graph.kind == .actual, let running = graph.executionTime else { return [] }
         var list: [PlanFinding] = []
         if let planning = graph.planningTime, planning >= PlanStandout.smallTime, planning > running {
             let weight = planning / (planning + running)
-            list.append(PlanFinding(observation: .slowPlanning(planning: planning, running: running), step: nil, weight: weight))
+            // https://www.postgresql.org/docs/current/sql-prepare.html#SQL-PREPARE-NOTES
+            // and https://learn.microsoft.com/en-us/sql/relational-databases/query-processing-architecture-guide#prepare-and-execute-sql-statements.
+            // The documentation of MariaDB does not say what it keeps
+            // (https://mariadb.com/kb/en/prepare-statement/).
+            let isKept = driver == .postgres || driver == .sqlserver
+            list.append(PlanFinding(
+                observation: .slowPlanning(planning: planning, running: running, isKept: isKept), step: nil, weight: weight
+            ))
         }
         // Every process compiles for itself, side by side with the others.
         let compiling = (graph.compileTime ?? 0) / (graph.processes.max() ?? 1)

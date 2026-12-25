@@ -34,9 +34,11 @@ struct PlanFindingText: Equatable {
             direction = isLookup
                 ? text("For so many rows, a join that reads the table once can be faster.")
                 : text("An index for its condition, or a join that reads the table once, can be faster.")
-        case .slowPlanning(let planning, let running):
+        case .slowPlanning(let planning, let running, let isKept):
             observation = text("Planning took \(time(planning)), running \(time(running)).")
-            direction = text("Many joins or partitions make planning slow. A prepared statement can keep its plan.")
+            direction = isKept
+                ? text("Many joins or partitions make planning slow. A prepared statement can keep its plan.")
+                : text("Many joins or partitions make planning slow.")
         case .slowCompiling(let compiling, let total):
             observation = text("Compiling the statement took about \(time(compiling)) of \(time(total)).")
             direction = text("For statements as short as this one, compiling (JIT) can cost more than it saves.")

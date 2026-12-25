@@ -19,7 +19,7 @@ struct PlanComparisonView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var outcome: Result<PlanComparisonReading, PlanComparisonReading.Problem>?
     @State private var changes: (entries: [SchemaChangeGroup], isWhole: Bool)?
-    /// Nil leaves it to the dates.
+    /// False leaves the order to the dates.
     @State private var isSwapped = false
 
     private let words = PlanComparisonText()
@@ -87,6 +87,7 @@ struct PlanComparisonView: View {
             } else if reading.namesNoStatement {
                 note(L("A plan file does not name its statement. Check that both plans are of the same one."))
             }
+            if let limits = reading.rowLimits { note(words.rowLimits(limits)) }
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -193,7 +194,7 @@ private struct PlanComparisonRows: View {
     }
 
     private func line(_ row: PlanComparison.Row) -> some View {
-        let isChanged = row.change != .same
+        let isChanged = ![.same, .rowLimit].contains(row.change)
         let before = row.before.map { reading.before.outline.items[$0] }, after = row.after.map { reading.after.outline.items[$0] }
         return HStack(alignment: .firstTextBaseline, spacing: BerryTheme.Space.lg) {
             HStack(spacing: BerryTheme.Space.xs) {
@@ -210,15 +211,7 @@ private struct PlanComparisonRows: View {
         .padding(.vertical, 3)
         .background(isChanged ? BerryTheme.accent.opacity(0.12) : .clear)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(spoken(row, before, after))
-    }
-
-    private func spoken(_ row: PlanComparison.Row, _ before: PlanOutline.Item?, _ after: PlanOutline.Item?) -> String {
-        func side(_ title: String, _ item: PlanOutline.Item?) -> String? {
-            item.map { "\(title): \($0.text.action) \($0.text.target)" }
-        }
-        let mark = row.change == .same ? L("Unchanged") : words.label(row.change)
-        return [mark, side(L("Before"), before), side(L("After"), after)].compactMap(\.self).joined(separator: ", ")
+        .accessibilityLabel(words.spoken(row, in: reading))
     }
 }
 
@@ -249,10 +242,7 @@ private struct PlanComparisonCell: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// The index tells two reads of one table apart.
     private func words(_ item: PlanOutline.Item) -> Text {
-        var target = item.text.target
-        if case .named(let index, _) = item.step.object?.index, !item.text.action.contains(index) { target += " (\(index))" }
-        return Text(verbatim: item.text.action) + Text(verbatim: "  " + target).foregroundStyle(.secondary)
+        Text(verbatim: item.text.action) + Text(verbatim: "  " + item.targetWithIndex).foregroundStyle(.secondary)
     }
 }

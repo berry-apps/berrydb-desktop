@@ -77,7 +77,9 @@ struct StatementMeasurementServerTests {
     ) async throws -> PlanGraph {
         let measurement = try await StatementMeasurement.prepare(statement, on: session)
         let authorization = try #require(await measurement.authorize(on: session, presenter: Approves()))
-        let plan = try await measurement.run(on: session, limit: limit, authorization: authorization, stop: stop)
+        let measured = try await measurement.run(on: session, limit: limit, authorization: authorization, stop: stop)
+        #expect(measured.unconfirmed == nil)
+        let plan = measured.plan
         let reading = PlanReader.read(plan, statement: statement, objects: [], driver: session.config.driver)
         guard case .plan(let graph, _)? = reading else {
             Issue.record("\(String(describing: reading))")
@@ -102,6 +104,55 @@ struct StatementMeasurementServerTests {
                 }
                 #expect(try await sum(place) == "50")
             }
+        }
+    }
+
+    /// The error of the statement is what the user is told, and nothing of it
+    /// is left, also where the server ended the transaction with the error.
+    @Test(arguments: measuringServers)
+    func aWriteThatFailsReportsItsOwnError(server: TestServer) async throws {
+        try await withPlace(on: server) { place in
+            let (failing, message) = switch place.session.config.driver {
+            case .sqlserver: ("UPDATE \(place.table) SET amount = CONVERT(int, 'x' + CONVERT(varchar(9), id))", "Conversion failed")
+            case .postgres: ("UPDATE \(place.table) SET amount = 1 / (id - 10)", "division by zero")
+            default: ("UPDATE \(place.table) t JOIN \(place.other) o ON o.id = t.id SET t.id = 1", "Duplicate entry")
+            }
+            // MySQL answers with a plan and drops the error, for which SHOW
+            // WARNINGS has nothing either (observed on 8.4.13).
+            if place.session.config.driver == .mysql,
+               try await run("SELECT VERSION()", on: place.session).first?.first?.contains("MariaDB") == false {
+                _ = try await measure(failing, on: place.session)
+                let left = try await sum(place)
+                #expect(left == "50")
+                return
+            }
+            let error = await #expect(throws: DriverError.self) { try await measure(failing, on: place.session) }
+            #expect(error.map { QueryFailure($0).message.contains(message) } == true, "\(String(describing: error))")
+            let left = try await sum(place)
+            #expect(left == "50")
+        }
+    }
+
+    /// Error 3609 comes whichever way the trigger ended the transaction.
+    @Test(arguments: TestServer.sqlServerFamily)
+    func aTriggerThatEndsTheTransactionIsToldApart(server: TestServer) async throws {
+        try await withPlace(on: server) { place in
+            func trigger(_ body: String) async throws {
+                try await run(
+                    "CREATE OR ALTER TRIGGER \(place.table)_tr ON \(place.table) AFTER UPDATE AS BEGIN \(body) END", on: place.session
+                )
+            }
+            try await trigger("ROLLBACK")
+            let error = await #expect(throws: DriverError.self) { try await measure(place.write, on: place.session) }
+            #expect(error.map { QueryFailure($0).message.contains("trigger") } == true, "\(String(describing: error))")
+            #expect(try await sum(place) == "50")
+            try await trigger("COMMIT")
+            let ended = await #expect(throws: MeasurementEnded.self) { try await measure(place.write, on: place.session) }
+            guard case .notUndone(.committed, _?)? = ended else {
+                Issue.record("\(String(describing: ended))")
+                return
+            }
+            #expect(try await sum(place) == "60")
         }
     }
 

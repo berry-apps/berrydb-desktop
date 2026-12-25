@@ -90,10 +90,74 @@ struct EditorMeasurementTests {
         try await until { side.statements.contains { $0.contains("EXPLAIN") } }
         #expect(document.results.last?.plan?.work == .measuring)
         document.stop()
-        #expect(document.results.last?.plan?.work == .undoing && document.isRunning)
+        #expect(document.results.last?.plan?.work == .undoing(isWrite: true) && document.isRunning)
         let notice = try #require(try await self.notice(finish(document)))
         #expect(notice.title == "Stopped. The changes were rolled back." && !notice.isWarning)
         #expect(side.statements.last == "ROLLBACK")
+    }
+
+    /// The plan is there although the server still puts the rows back.
+    @Test func thePlanIsShownWhenTheUserLeavesTheRollback() async throws {
+        let isUndone = FirstAnswer<Void>()
+        defer { isUndone.give(()) }
+        let side = RecordedConnection(matching: .contains, replies: [Self.plan]) { sql in
+            if sql == "ROLLBACK" { await isUndone.value() }
+        }
+        let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: side), document = self.document(Self.write)
+        document.measure(on: plans.session)
+        try await until { await document.measurementToReview != nil }
+        document.measure(
+            try #require(document.measurementToReview), within: .seconds(3_600), on: plans.session,
+            presenter: Answers(isApproved: true)
+        )
+        try await until { await document.results.last?.plan?.work == .undoing(isWrite: true) }
+        document.stop()
+        let plan = try #require(try await finish(document).plan)
+        guard case .plan? = plan.reading else {
+            Issue.record("not read")
+            return
+        }
+        #expect(plan.warning?.title == "The server is still undoing the changes.")
+    }
+
+    @Test func anErrorOfTheStatementSaysThatNothingIsLeft() async throws {
+        let side = RecordedConnection(matching: .contains, replies: [
+            .fails("EXPLAIN", with: DriverError.queryFailed(message: "duplicate key", code: nil))
+        ])
+        let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: side), document = self.document(Self.write)
+        document.measure(on: plans.session)
+        try await until { await document.measurementToReview != nil }
+        document.measure(
+            try #require(document.measurementToReview), within: .seconds(60), on: plans.session, presenter: Answers(isApproved: true)
+        )
+        try await until { await !document.isRunning }
+        #expect(document.failedResult?.failure?.message == "duplicate key" && document.failedResult?.plan?.leftNoChanges == true)
+    }
+
+    /// Typed and not left, as it is when the button is clicked.
+    @Test func theLimitThatIsTypedCounts() async throws {
+        let plans = SplitPlans(main: RecordedConnection(matching: .contains), side: RecordedConnection(matching: .contains))
+        var started: [Duration] = []
+        let sheet = MeasurementSheet(measurement: measurement(isWrite: true), session: plans.session) { started.append($0) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 460), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = NSHostingView(rootView: sheet)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let editor = try ViewSnapshot.editor(in: #require(window.contentView))
+        editor.selectAll(nil)
+        editor.insertText("90", replacementRange: editor.selectedRange())
+        let back = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        for _ in 0..<100 where started.isEmpty {
+            _ = window.performKeyEquivalent(with: back)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(started == [.seconds(90)])
+        for typed in ["", "0", "3601", "1.5", "a"] { #expect(MeasurementSheet.limit(typed) == nil, "\(typed)") }
+        #expect(MeasurementSheet.limit(" 45 ") == 45)
     }
 
     @Test func theLimitCanBeChangedAfterwards() async throws {
@@ -135,9 +199,11 @@ struct EditorMeasurementTests {
             MeasurementRefused.onlyEstimates, MeasurementRefused.notOneStatement, MeasurementRefused.otherStatement,
             MeasurementRefused.asksForPlan, MeasurementRefused.actsOutside, MeasurementRefused.insertOnMySQL,
             MeasurementRefused.oneTableOnMySQL, MeasurementRefused.needsNewerServer(version: "8.0.40"),
-            MeasurementRefused.tableWithoutTransactions("t"), MeasurementRefused.view("v"), MeasurementEnded.stopped,
+            MeasurementRefused.tableWithoutTransactions("t"), MeasurementRefused.view("v"), MeasurementRefused.unclear,
+            MeasurementRefused.runsProcedure, MeasurementRefused.otherServer, MeasurementRefused.foreignTable("t"), MeasurementEnded.stopped,
             MeasurementEnded.timeLimit(.seconds(90)), MeasurementEnded.noConnection, MeasurementEnded.lost,
-            MeasurementEnded.notRolledBack(""),
+            MeasurementEnded.notUndone(.refused("no"), cause: "x"), MeasurementEnded.notUndone(.connectionLost, cause: nil),
+            MeasurementEnded.notUndone(.committed, cause: "x"), MeasurementEnded.notUndone(.notWaitedFor, cause: nil),
         ]
         let english = try PlanPicture.bundle("en"), vietnamese = try PlanPicture.bundle("vi")
         for error in errors {
@@ -177,11 +243,22 @@ struct EditorMeasurementTests {
         )
         for (name, error) in [
             ("refused", MeasurementRefused.oneTableOnMySQL as any Error), ("limit", MeasurementEnded.timeLimit(.seconds(60))),
-            ("lost", MeasurementEnded.lost),
+            ("lost", MeasurementEnded.lost), ("unclear", MeasurementRefused.unclear),
+            ("trigger", MeasurementEnded.notUndone(.committed, cause: "The transaction ended in the trigger.")),
         ] {
             let notice = try #require(MeasurementNotice(error, of: write, engine: "MySQL"))
             try await ViewSnapshot.write(
                 "measure-\(name)", size: NSSize(width: 560, height: 260), MeasurementNoticeView(notice: notice) {}
+            )
+        }
+        for width in [900.0, 420] {
+            try await ViewSnapshot.write(
+                "measure-undoing-\(Int(width))", size: NSSize(width: width, height: 220),
+                PlanWaitingView(since: Date(timeIntervalSinceNow: -95), work: .undoing(isWrite: true)) {}
+            )
+            let warning = MeasurementNotice(.connectionLost)
+            try await ViewSnapshot.write(
+                "measure-warning-\(Int(width))", size: NSSize(width: width, height: 80), MeasurementWarning(notice: warning)
             )
         }
         for (name, server, engine) in [

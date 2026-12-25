@@ -6,6 +6,7 @@ import SwiftUI
 struct PlanFindingsView: View {
     let outline: PlanOutline
     let engine: String
+    let canBeMeasured: Bool
     /// The steps below need room as well.
     let limit: CGFloat
     /// Called with the step of a finding that was clicked.
@@ -29,7 +30,7 @@ struct PlanFindingsView: View {
         return VStack(alignment: .leading, spacing: BerryTheme.Space.sm) {
             ForEach(Array(shown.enumerated()), id: \.offset) { _, finding in row(finding) }
             HStack(spacing: BerryTheme.Space.md) {
-                if let note = Self.note(outline) {
+                if let note = Self.note(outline, canBeMeasured: canBeMeasured) {
                     Text(verbatim: note).font(.callout).foregroundStyle(.secondary)
                 }
                 if all.count > shown.count {
@@ -56,10 +57,11 @@ struct PlanFindingsView: View {
     }
 
     /// What an empty list means, and what an estimated plan cannot tell.
-    static func note(_ outline: PlanOutline) -> String? {
+    static func note(_ outline: PlanOutline, canBeMeasured: Bool) -> String? {
         let nothing = outline.findings.list.isEmpty ? L("No problems found by these checks.") : nil
-        let more = outline.isMeasured ? nil : L("These are estimates. Measuring the statement would show more.")
-        let parts = [nothing, more].compactMap(\.self)
+        let more = canBeMeasured
+            ? L("These are estimates. Measuring the statement would show more.") : L("These are estimates.")
+        let parts = [nothing, outline.isMeasured ? nil : more].compactMap(\.self)
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 }

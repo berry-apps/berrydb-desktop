@@ -211,7 +211,7 @@ struct PlanFindingsTests {
     @Test(arguments: PostgresPlanFixture.servers)
     func planningThatTakesLongerThanRunning(server: String) throws {
         let observations = try postgres("many-joins", server).findings.list.map(\.observation)
-        guard case .slowPlanning(let planning, let running)? = observations.first else {
+        guard case .slowPlanning(let planning, let running, isKept: true)? = observations.first else {
             Issue.record("\(observations)")
             return
         }

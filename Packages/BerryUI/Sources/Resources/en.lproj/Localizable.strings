@@ -2308,7 +2308,6 @@
 "Run the statement at the cursor, measure each step, and roll it back" = "Run the statement at the cursor, measure each step, and roll it back";
 "%@ only estimates. It cannot measure a statement." = "%@ only estimates. It cannot measure a statement.";
 "Running and measuring… %@" = "Running and measuring… %@";
-"Stopping and rolling back… %@" = "Stopping and rolling back… %@";
 "This statement cannot be measured." = "This statement cannot be measured.";
 "Stopped. The changes were rolled back." = "Stopped. The changes were rolled back.";
 "Stopped before the statement was measured." = "Stopped before the statement was measured.";
@@ -2399,6 +2398,25 @@
 "This plan is too large to show as steps." = "This plan is too large to show as steps.";
 "Total time: %@ before, %@ after." = "Total time: %@ before, %@ after.";
 "Unchanged" = "Unchanged";
+"Many joins or partitions make planning slow." = "Many joins or partitions make planning slow.";
+"These are estimates." = "These are estimates.";
+"The statement left no changes." = "The statement left no changes.";
+"Undoing the changes… %@" = "Undoing the changes… %@";
+"Ending the statement… %@" = "Ending the statement… %@";
+"This can take as long as the statement itself ran. The rows stay locked until then." = "This can take as long as the statement itself ran. The rows stay locked until then.";
+"The connection was lost while the changes were being undone." = "The connection was lost while the changes were being undone.";
+"The server finishes that by itself. Until then the rows stay locked." = "The server finishes that by itself. Until then the rows stay locked.";
+"A trigger committed the changes, so they were not rolled back." = "A trigger committed the changes, so they were not rolled back.";
+"Check the data, and undo the changes yourself if you do not want them." = "Check the data, and undo the changes yourself if you do not want them.";
+"The server is still undoing the changes." = "The server is still undoing the changes.";
+"The statement failed: %@" = "The statement failed: %@";
+"BerryDB cannot tell for certain what this statement does, so it does not run it to measure it." = "BerryDB cannot tell for certain what this statement does, so it does not run it to measure it.";
+"It runs a procedure or a text with EXEC, which can do more than a rollback undoes." = "It runs a procedure or a text with EXEC, which can do more than a rollback undoes.";
+"It names a table of another server, where a rollback may not reach." = "It names a table of another server, where a rollback may not reach.";
+"The table %@ is kept outside this database, where a rollback may not reach." = "The table %@ is kept outside this database, where a rollback may not reach.";
+"The row limit differs: %lld rows before, %lld rows after." = "The row limit differs: %lld rows before, %lld rows after.";
+"One of the plans has the limit of %lld rows that running the query adds. The other has no limit." = "One of the plans has the limit of %lld rows that running the query adds. The other has no limit.";
+"Row limit" = "Row limit";
 
 /* Finding tables and paths on a diagram */
 "Table or column name" = "Table or column name";
