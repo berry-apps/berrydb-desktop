@@ -114,6 +114,10 @@ final class ProcessListModel {
     @ObservationIgnored private var pastTask: Task<Void, Never>?
     /// When the last read began, and when the next one may at the earliest.
     @ObservationIgnored private var nextRefresh: ContinuousClock.Instant?
+    /// How long the server is left alone after the last read. One that took
+    /// long gets nine times as long, so that watching it keeps it busy for a
+    /// tenth of the time at the most.
+    @ObservationIgnored private var rest: Duration = .zero
     /// Something kept the list from being read since the last time.
     @ObservationIgnored private var isInterrupted = false
     @ObservationIgnored private let clock: () -> ContinuousClock.Instant
@@ -284,12 +288,11 @@ final class ProcessListModel {
     /// the server took the request.
     private var isAsking: Bool { progress.values.contains(.sending) }
 
-    /// The next read begins one interval after this one did. A server that
-    /// took long gets nine times as long without a read, so that watching it
-    /// keeps it busy for a tenth of the time at the most.
+    /// The next read begins one interval after this one did, or after `rest`.
     private func setNextRefresh(after began: ContinuousClock.Instant) {
         let ended = clock()
-        nextRefresh = max(began + interval.duration, ended + (ended - began) * 9)
+        rest = (ended - began) * 9
+        nextRefresh = max(began + interval.duration, ended + rest)
     }
 
     /// Waits for the next read. There is one wait at a time and none while a
@@ -512,8 +515,8 @@ final class ProcessListModel {
     /// reads that follow each other closely with the same list, in which a
     /// session that was just ended is missing, see
     /// `MySQLDialect.processListSQL()`.
-    private static let pauses: [Duration] = [.milliseconds(500), .seconds(1), .seconds(1), .seconds(2)]
-        + Array(repeating: .seconds(5), count: 120)
+    private static let pauses = closePauses + Array(repeating: Duration.seconds(5), count: 120)
+    private static let closePauses: [Duration] = [.milliseconds(500), .seconds(1), .seconds(1), .seconds(2)]
     private static let shortWait: Duration = .seconds(4)
 
     /// An action the list has yet to show the result of.
@@ -542,7 +545,8 @@ final class ProcessListModel {
     /// the tab was hidden, or another action on the session took over.
     private func look(at key: ServerSessionKey) async {
         while let following = followed[key], following.looks < Self.pauses.count {
-            let wait = Self.pauses[following.looks]
+            let isClose = following.looks < Self.closePauses.count
+            let wait = max(Self.pauses[following.looks], isClose ? .zero : rest)
             do { try await pause(wait) } catch { return }
             if Task.isCancelled { return }
             // A question about another session is open.
