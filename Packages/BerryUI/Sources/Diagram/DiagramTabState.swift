@@ -216,7 +216,6 @@ public final class DiagramTabState {
             let known = Set((self.reading?.model.tables ?? []).map(\.id))
             let new = reading.model.tables.map(\.id).filter { !known.contains($0) }
             focus = (new.count == 1 ? new[0] : addition.table).map { .table($0) }
-            if case .path(_, let keys, _) = addition { focus = .keys(keys) }
             text = addition.table.flatMap(ref).map { DiagramText.added(new.count, further: reading.furtherChildCount, to: $0.name, on: driver) }
                 ?? DiagramText.putBack(new.count)
             if case .path = addition, let path { text = DiagramText.shown(path) }
@@ -224,6 +223,8 @@ public final class DiagramTabState {
         show(reading, after: earlier, anchor: addition?.table, focus: focus) { [self] drawing in
             endProgress()
             reloadFailure = nil
+            // Unlike a focus, this waits for a tab that is not in front.
+            if case .path(_, let keys, _)? = addition, drawing.contains(.keys(keys)) { wanted = .keys(keys) }
             // The cards stand elsewhere than on one that was not complete.
             viewport = earlier.flatMap { earlier in viewport.map { drawing.viewport($0, after: earlier) } }
             if earlier != nil, !drawing.cards.isEmpty { announce(text, for: addition == nil ? Self.messageDuration : Self.errorDuration) }

@@ -8,6 +8,7 @@ import Foundation
 import Testing
 
 @testable import BerryCore
+@testable import BerryDiagram
 @testable import BerryUI
 
 /// Diagrams read from a real server, on the connection the app opens for them.
@@ -73,6 +74,16 @@ private struct DiagramOnServer {
         let reading = try #require(try await within { await ended.first { _ in true } })
         #expect(reading.interruption == nil)
         return reading
+    }
+
+    /// Reads the path between two tables, and runs its join.
+    func checkJoin(from start: TableRef, to end: TableRef, catalog: String? = nil, keyCount: Int) async throws {
+        let subject = DiagramSubject.schema(start.database, name: "", catalog: catalog)
+        let loader = DiagramLoader(subject, session: session, reader: reader)
+        let paths = try DiagramPaths(from: start, to: end, in: try await loader.keys(around: [start, end]))
+        #expect(paths.paths.map(\.count) == [keyCount])
+        let join = try #require(paths.paths.first.flatMap { DiagramPaths.join($0, from: start, dialect: loader.dialect) })
+        try await Self.run(join, on: session.connection)
     }
 }
 
@@ -140,6 +151,8 @@ struct DiagramLoadingPostgresTests {
             #expect(whole.names == ["events", "notes"])
             #expect(whole.lines == ["notes > events"])
             #expect(whole.partitionedRoot == nil)
+            // A key of two columns.
+            try await server.checkJoin(from: TableRef(database: schema, name: "notes"), to: TableRef(database: schema, name: "events"), keyCount: 1)
 
             let named = "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'BerryDB diagram' AND datname = current_database()"
             let count = try await DiagramOnServer.run(named, on: server.session.connection)
@@ -169,6 +182,7 @@ struct DiagramLoadingPostgresTests {
             #expect(reading.names == ["customers", "events", "orders"])
             #expect(reading.lines == ["customers > regions", "orders > customers"])
             #expect(reading.model.tables.allSatisfy { $0.state == .loaded })
+            try await server.checkJoin(from: TableRef(database: other, name: "regions"), to: TableRef(database: schema, name: "orders"), keyCount: 2)
         }
     }
 
@@ -232,6 +246,11 @@ struct DiagramLoadingSQLServerTests {
             #expect(reading.names == ["customers", "orders", "settings"])
             #expect(reading.lines == ["customers > regions", "orders > customers"])
             #expect(reading.model.tables.allSatisfy { $0.state == .loaded })
+            // The join names no database, like every statement that is copied.
+            try await DiagramOnServer.run("USE \(name)", on: server.session.connection)
+            try await server.checkJoin(
+                from: TableRef(database: "sales", name: "orders"), to: TableRef(database: "dbo", name: "regions"), catalog: name, keyCount: 2
+            )
         }
     }
 }
@@ -260,6 +279,7 @@ struct DiagramLoadingMySQLTests {
                 TableRef(database: sales, name: "invoices"),
             ])
             #expect(reading.lines == ["invoices > orders", "orders > customers"])
+            try await server.checkJoin(from: TableRef(database: sales, name: "invoices"), to: TableRef(database: shop, name: "customers"), keyCount: 2)
         }
     }
 
@@ -318,6 +338,8 @@ struct DiagramLoadingLibSQLTests {
             // The first ID is that of the row and never NULL, the second is
             // an ordinary column.
             #expect(reading.model.tables.map { $0.columns.first?.isNullable } == [false, true])
+            // The key names no column, so it is the primary key that is meant.
+            try await server.checkJoin(from: TableRef(name: customers), to: TableRef(name: orders), keyCount: 1)
         }
     }
 
