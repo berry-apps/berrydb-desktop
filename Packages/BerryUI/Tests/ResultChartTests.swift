@@ -293,7 +293,7 @@ struct ResultChartTests {
         let expected: [Double] = [33, 34, 35, 36, 37, 38, 36, 37, 38, 39, 40, 41, 39, 40, 41, 42, 43, 44]
         #expect(others.sorted() == expected.sorted())
         #expect(ResultChartText.notices(for: everyRow, isCutOff: false) == [
-            "The 3 smallest groups are drawn as one, Other, without a line, which would join points of different groups",
+            "The 3 smallest groups are drawn as one, Other, as points only: a line would join different groups",
         ])
 
         // One value for each X value is a line of its own.
@@ -525,7 +525,8 @@ struct ResultChartTests {
             "%@, split by %@", "Based on the first %lld rows", "1 row without a value left out",
             "%lld rows without a value left out", "%lld of %lld points drawn, evenly spaced",
             "The %lld smallest groups are drawn as one, Other",
-            "The %lld smallest groups are drawn as one, Other, without a line, which would join points of different groups", "Bar chart", "Line chart", "Scatter chart", "%lld points",
+            "The %lld smallest groups are drawn as one, Other, as points only: a line would join different groups",
+            "Bar chart", "Line chart", "Scatter chart", "%lld points",
             "Values from %@ to %@", "Groups: %@", "Split by", "Combine", "None", "Value", "Copy as Picture", "Save as PNG…",
             "Picture copied.", "The picture could not be made.", "Picture saved.", "Drawing the chart…",
             "Nothing to draw", "No row has a value in the chosen columns. Choose other columns, or Count to count rows.",

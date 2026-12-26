@@ -55,7 +55,7 @@ extension LastSave.Row {
         case .changedOtherTables(let names):
             String(localized: "The save also deleted or changed rows in: \(names.joined(separator: ", ")).", bundle: bundle)
         case .ranTriggers(let names):
-            String(localized: "Deleting it ran these triggers: \(quotedNames(names)). They can have changed other rows.", bundle: bundle)
+            String(localized: "Deleting it ran these triggers: \(quotedNames(names)). They may have changed other rows.", bundle: bundle)
         case .isReferenced(let names):
             String(localized: "Rows refer to it in: \(names.joined(separator: ", ")).", bundle: bundle)
         case .refersToNothing(let names):

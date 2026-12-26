@@ -1154,7 +1154,7 @@
 "%lld rows without a value left out" = "Bỏ qua %lld dòng không có giá trị";
 "%lld of %lld points drawn, evenly spaced" = "Vẽ %1$lld trên %2$lld điểm, cách đều nhau";
 "The %lld smallest groups are drawn as one, Other" = "%lld nhóm nhỏ nhất được gộp thành nhóm “Khác”";
-"The %lld smallest groups are drawn as one, Other, without a line, which would join points of different groups" = "%lld nhóm nhỏ nhất được gộp thành nhóm “Khác”, không có đường nối vì đường đó sẽ nối điểm của các nhóm khác nhau";
+"The %lld smallest groups are drawn as one, Other, as points only: a line would join different groups" = "%lld nhóm nhỏ nhất được gộp thành nhóm “Khác” và chỉ vẽ điểm, vì đường nối sẽ đi qua nhiều nhóm khác nhau";
 "Bar chart" = "Biểu đồ cột";
 "Line chart" = "Biểu đồ đường";
 "Scatter chart" = "Biểu đồ phân tán";
@@ -3715,7 +3715,7 @@
 "It was deleted after the save." = "Hàng đã bị xoá sau lần lưu.";
 "Another row has its key now." = "Hiện có hàng khác dùng khoá của hàng này.";
 "The save also deleted or changed rows in: %@." = "Lần lưu cũng đã xoá hoặc thay đổi hàng trong: %@.";
-"Deleting it ran these triggers: %@. They can have changed other rows." = "Việc xoá hàng đã chạy các trigger: %@. Chúng có thể đã thay đổi các hàng khác.";
+"Deleting it ran these triggers: %@. They may have changed other rows." = "Việc xoá hàng đã chạy các trigger: %@. Chúng có thể đã thay đổi các hàng khác.";
 "Rows refer to it in: %@." = "Có hàng tham chiếu đến hàng này trong: %@.";
 "The row it referred to is gone from: %@." = "Hàng mà nó tham chiếu không còn trong: %@.";
 "The earlier values of these columns cannot be written back exactly: %@." = "Không thể ghi lại chính xác giá trị trước đó của các cột này: %@.";

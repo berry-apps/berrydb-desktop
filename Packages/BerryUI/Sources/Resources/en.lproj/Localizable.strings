@@ -1154,7 +1154,7 @@
 "%lld rows without a value left out" = "%lld rows without a value left out";
 "%lld of %lld points drawn, evenly spaced" = "%lld of %lld points drawn, evenly spaced";
 "The %lld smallest groups are drawn as one, Other" = "The %lld smallest groups are drawn as one, Other";
-"The %lld smallest groups are drawn as one, Other, without a line, which would join points of different groups" = "The %lld smallest groups are drawn as one, Other, without a line, which would join points of different groups";
+"The %lld smallest groups are drawn as one, Other, as points only: a line would join different groups" = "The %lld smallest groups are drawn as one, Other, as points only: a line would join different groups";
 "Bar chart" = "Bar chart";
 "Line chart" = "Line chart";
 "Scatter chart" = "Scatter chart";
@@ -3715,7 +3715,7 @@
 "It was deleted after the save." = "It was deleted after the save.";
 "Another row has its key now." = "Another row has its key now.";
 "The save also deleted or changed rows in: %@." = "The save also deleted or changed rows in: %@.";
-"Deleting it ran these triggers: %@. They can have changed other rows." = "Deleting it ran these triggers: %@. They can have changed other rows.";
+"Deleting it ran these triggers: %@. They may have changed other rows." = "Deleting it ran these triggers: %@. They may have changed other rows.";
 "Rows refer to it in: %@." = "Rows refer to it in: %@.";
 "The row it referred to is gone from: %@." = "The row it referred to is gone from: %@.";
 "The earlier values of these columns cannot be written back exactly: %@." = "The earlier values of these columns cannot be written back exactly: %@.";
