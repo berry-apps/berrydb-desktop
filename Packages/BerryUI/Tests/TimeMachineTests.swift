@@ -30,6 +30,24 @@ struct TimeMachineTests {
         return path
     }
 
+    /// Asks for a pass twice, as a refresh and a person can, and waits until
+    /// the rules are read, which comes after the outcome of a pass.
+    private func harvest(_ vm: WorkspaceViewModel, _ profile: ConnectionProfile) async throws {
+        try await vm.refreshObjects()
+        await vm.harvestGraphNow()
+        let store = try #require(vm.store)
+        let deadline = ContinuousClock.now + .seconds(150)
+        while true {
+            let state = try store.schemaGraphState(profileID: profile.id)
+            if let read = state?.rulesCheckedAt, read == state?.lastCheckedAt { return }
+            guard ContinuousClock.now < deadline else {
+                Issue.record("the rules were not read")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
     /// SQLite changes a type, a key or the column order by building the
     /// table again, which is what the second pass sees here.
     @Test func aRecordedChangeShowsWhatChangedBeforeAndAfter() async throws {
@@ -45,8 +63,7 @@ struct TimeMachineTests {
             CREATE TABLE import_run (id INTEGER PRIMARY KEY, customer_id INTEGER);
             COMMIT;
             """, on: session)
-        try await vm.refreshObjects()
-        await vm.harvestGraphNow()
+        try await harvest(vm, profile)
 
         try await exec("""
             BEGIN;
@@ -58,12 +75,12 @@ struct TimeMachineTests {
             CREATE VIEW customer_names AS SELECT name FROM customer;
             COMMIT;
             """, on: session)
-        try await vm.refreshObjects()
-        await vm.harvestGraphNow()
+        try await harvest(vm, profile)
 
         let marks = try await vm.timelineSnapshots()
-        // One mark per pass that changed the schema. The pass over the empty
-        // schema at connect changes nothing.
+        // One mark per change of the schema, its rules included, whichever
+        // pass read them. The pass over the empty schema at connect changes
+        // nothing.
         try #require(marks.count == 2)
         #expect((marks[0].added, marks[0].changed, marks[0].relationsAdded) == (1, 1, 1))
 
@@ -89,7 +106,9 @@ struct TimeMachineTests {
         ])
         #expect(SchemaChangeText.caption(of: groups[1]) == L("View added"))
         #expect(groups[2].change == nil)
-        #expect(groups[2].rows == [SchemaChangeRow(kind: .added, subject: .foreignKey("customer_id → customer.id"))])
+        // The rules give the whole key in the place of its column pair.
+        #expect(groups[2].rows.map(\.kind) == [.added])
+        #expect(groups[2].rows.map(\.subject) == [.foreignKey("(customer_id) → customer (id)")])
 
         // The first mark holds what the first pass found, and nothing of the
         // second.
@@ -104,7 +123,8 @@ struct TimeMachineTests {
         #expect(vm.activeTab?.id == "tool:timeline")
         #expect(object == groups[2].id)
         #expect(try await vm.timelineSnapshots(of: object).map(\.id) == marks.map(\.id))
-        #expect(try await vm.timelineEntries(of: try #require(marks[0].id), only: object, from: nil).entries.map(\.kind) == [.relationAdded])
+        let own = try await vm.timelineEntries(of: try #require(marks[0].id), only: object, from: nil)
+        #expect(own.entries.map(\.kind) == [.relationAdded, .rulesChanged])
         #expect(try await vm.recordedObjects().map(\.name) == ["customer", "customer_names", "import_run"])
         // The line above the object list counted the changes of all tables.
         vm.openSchemaHistory(at: try #require(marks[1].id))

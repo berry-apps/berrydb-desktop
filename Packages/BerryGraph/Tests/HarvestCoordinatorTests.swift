@@ -161,6 +161,8 @@ actor Gate {
         for waiter in waiters { waiter.resume() }
         waiters.removeAll()
     }
+
+    func close() { isOpen = false }
 }
 
 /// Polls `condition` until it holds. Gives up after 150 seconds, so a broken

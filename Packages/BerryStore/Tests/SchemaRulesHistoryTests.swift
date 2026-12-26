@@ -88,6 +88,28 @@ struct SchemaRulesHistoryTests {
         #expect(try marks(store).map(\.rulesChanged) == [0, 0, 0])
     }
 
+    /// A reading that was stopped is taken up by the next pass.
+    @Test func rulesReadLaterBelongToTheChangeThatIsStillOpen() throws {
+        let store = try store()
+        try read(["a": "x", "b": "y"], at: t1, in: store)
+        try store.updateSchemaGraphState(profileID: profile) { $0.rulesCheckedAt = t1 }
+        try list(["a", "b", "c"], at: t2, in: store)
+        func readLate(_ rules: String, openSince: Date?) throws {
+            try store.applySchemaRules(
+                profileID: profile, rules: [SchemaRulesRecord(database: "shop", name: "a", kind: "table", rules: rules)], scope: nil,
+                history: .init(now: t3, readAt: t3, openSince: openSince) { _, _ in .rules }
+            )
+        }
+        try readLate("z", openSince: t2)
+        #expect(try marks(store).map(\.at) == [t2, t1])
+        let mark = try #require(try marks(store).first)
+        #expect(mark.rulesChanged == 1 && mark.previousCheckAt == t1 && mark.finishedAt == t3)
+        #expect(try store.schemaGraphState(profileID: profile)?.lastChangedAt == t2)
+        // Nothing was left open: the change is one of this pass.
+        try readLate("w", openSince: nil)
+        #expect(try marks(store).map(\.at) == [t3, t2, t1])
+    }
+
     @Test func rulesOfOldChangesAreForgottenWithTheirChange() throws {
         let store = try store()
         try read(["a": "1", "b": "1"], at: t1, in: store)
