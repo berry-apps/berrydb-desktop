@@ -310,7 +310,9 @@ struct WorkspaceKeyValueTests {
         for database in [4, 3] {
             #expect(await vm.selectKeyValueDatabase(database) == nil)
             #expect(try await vm.keyValuePage(key).value == .string("kept"))
-            #expect(await vm.writeKeyValue(.delete(key: key), presenter: GateTestPrompter(.approve)) == nil)
+            let prompter = GateTestPrompter(.approve)
+            #expect(await vm.writeKeyValue(.delete(key: key), presenter: prompter) == nil)
+            #expect(prompter.prompts.first?.operations.first?.display.hasPrefix("DB \(database)> DEL ") == true)
         }
         vm.disconnect()
     }

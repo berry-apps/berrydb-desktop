@@ -307,24 +307,30 @@ enum KeyValueWriteGate {
         WriteTarget(sessionID: session.id, connectionName: session.displayName, databaseName: nil, driver: nil)
     }
 
-    static func operations(for change: KeyValueChangeSet) -> [ClassifiedOperation] {
-        KeyValueDangerGuard.classify(change, display: KeyValueCommandPreview.render(change))
+    /// The question names the database as the one of the console does, and an
+    /// approval holds only there: the same key can be another one elsewhere.
+    ///
+    /// - Parameter database: nil for a store without numbered databases.
+    static func operations(for change: KeyValueChangeSet, in database: Int?) -> [ClassifiedOperation] {
+        let command = KeyValueCommandPreview.render(change)
+        let place = database.map { KeyConsoleState(database: $0).prompt + " " } ?? ""
+        return KeyValueDangerGuard.classify(change, display: place + command)
     }
 
     /// One approval for `changes` as a whole. Nil when refused.
     static func authorize(
-        _ changes: [KeyValueChangeSet], on session: KeyValueSession, presenter: (any WritePrompter)?
+        _ changes: [KeyValueChangeSet], in database: Int? = nil, on session: KeyValueSession, presenter: (any WritePrompter)?
     ) async -> WriteAuthorization? {
         await ProtectionGate.authorize(
-            .classified(changes.flatMap(operations(for:)), target: target(for: session)),
+            .classified(changes.flatMap { operations(for: $0, in: database) }, target: target(for: session)),
             policy: policy(for: session), presenter: presenter
         )
     }
 
     static func write(
-        _ change: KeyValueChangeSet, on session: KeyValueSession, authorization: WriteAuthorization
+        _ change: KeyValueChangeSet, in database: Int? = nil, on session: KeyValueSession, authorization: WriteAuthorization
     ) async throws {
-        try spend(authorization, on: operations(for: change), session: session, under: policy(for: session))
+        try spend(authorization, on: operations(for: change, in: database), session: session, under: policy(for: session))
         do {
             try await session.connection.write(change)
         } catch let reason as KeyValueConnectionError {
@@ -372,25 +378,25 @@ enum KeyValueWriteGate {
     /// `isStillShown` says whether the database that `change` was made for is
     /// still the chosen one once the approval is there.
     static func run(
-        _ change: KeyValueChangeSet, on session: KeyValueSession, presenter: (any WritePrompter)?,
+        _ change: KeyValueChangeSet, in database: Int?, on session: KeyValueSession, presenter: (any WritePrompter)?,
         isStillShown: @MainActor () -> Bool = { true }
     ) async throws {
-        guard let authorization = await authorize([change], on: session, presenter: presenter) else {
+        guard let authorization = await authorize([change], in: database, on: session, presenter: presenter) else {
             throw WriteNotApprovedError()
         }
         defer { authorization.finish() }
         guard await isStillShown() else { throw DatabaseChangedError() }
-        try await write(change, on: session, authorization: authorization)
+        try await write(change, in: database, on: session, authorization: authorization)
     }
 
     /// `run` with nil on success; otherwise the error, which for a declined
     /// confirmation is `WriteNotApprovedError`'s description.
     static func apply(
-        _ change: KeyValueChangeSet, on session: KeyValueSession, presenter: (any WritePrompter)?,
+        _ change: KeyValueChangeSet, in database: Int? = nil, on session: KeyValueSession, presenter: (any WritePrompter)?,
         isStillShown: @MainActor () -> Bool = { true }
     ) async -> String? {
         do {
-            try await run(change, on: session, presenter: presenter, isStillShown: isStillShown)
+            try await run(change, in: database, on: session, presenter: presenter, isStillShown: isStillShown)
             return nil
         } catch {
             return message(for: error)

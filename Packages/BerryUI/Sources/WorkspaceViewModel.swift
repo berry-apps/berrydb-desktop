@@ -407,8 +407,11 @@ public final class WorkspaceViewModel {
         didSet {
             keyWorkspace?.close()
             keyWorkspace = keyValueSession.map(makeKeyWorkspace)
+            keyValueDatabase = keyValueSession?.database ?? 0
         }
     }
+    /// The numbered database that the key list reads and writes.
+    @ObservationIgnored private var keyValueDatabase = 0
     /// What is open of `keyValueSession`, with what is typed there.
     private(set) var keyWorkspace: KeyValueWorkspace?
     /// Sidebar/tree selection for collections — kept separate from
@@ -5113,6 +5116,7 @@ public final class WorkspaceViewModel {
         }
         do {
             try await keyValueSession.connection.selectDatabase(index)
+            keyValueDatabase = index
             return nil
         } catch {
             return KeyValueWriteGate.message(for: error)
@@ -5138,7 +5142,8 @@ public final class WorkspaceViewModel {
     private func runKeyValueWrite(_ change: KeyValueChangeSet, presenter: (any WritePrompter)?) async throws {
         guard let keyValueSession else { throw KeyValueViewModelError.noConnection }
         let finished = finishedKeyValueSwitches
-        try await KeyValueWriteGate.run(change, on: keyValueSession, presenter: presenter) {
+        let database = keyValueSession.capabilities.numberedDatabases ? keyValueDatabase : nil
+        try await KeyValueWriteGate.run(change, in: database, on: keyValueSession, presenter: presenter) {
             openKeyValueSwitches == 0 && finishedKeyValueSwitches == finished
         }
     }

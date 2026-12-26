@@ -78,6 +78,26 @@ struct WorkspaceKeyValueWriteTests {
         #expect(await connection.writes == [delete])
     }
 
+    /// The same name can stand for another key in another database.
+    @Test func theQuestionNamesTheDatabaseAndTheApprovalHoldsThere() async throws {
+        let connection = GateTestKeyValueConnection()
+        let session = GateTestSessions.keyValue(connection, isProduction: true)
+        let changes: [KeyValueChangeSet] = [.delete(key: "session:1"), .expire(key: "session:1", ttl: 60), set]
+        let prompter = GateTestPrompter(.approve)
+        for change in changes {
+            let authorization = try #require(
+                await KeyValueWriteGate.authorize([change], in: 3, on: session, presenter: prompter)
+            )
+            await #expect(throws: WriteNotApprovedError.self) {
+                try await KeyValueWriteGate.write(change, in: 0, on: session, authorization: authorization)
+            }
+            try await KeyValueWriteGate.write(change, in: 3, on: session, authorization: authorization)
+        }
+        let shown = prompter.prompts.flatMap(\.operations).map(\.display)
+        #expect(shown == changes.map { "DB 3> " + KeyValueCommandPreview.render($0) })
+        #expect(await connection.writes == changes)
+    }
+
     /// With no prompter installed nobody can confirm, so production refuses.
     @Test func productionRefusesWhenNothingCanAsk() async {
         let connection = GateTestKeyValueConnection()
