@@ -8,7 +8,7 @@ import Testing
 
 /// A document store that hands out the documents a test makes for a request,
 /// page by page, and records what it was asked for.
-actor PagedConnection: DataSourceConnection, DocumentPaging {
+actor PagedDocumentConnection: DataSourceConnection, DocumentPaging {
     typealias Answer = @Sendable (DocumentPageRequest) throws -> [BerryDocument]
 
     private final class Log: @unchecked Sendable {
@@ -124,7 +124,7 @@ struct CollectionPagesTests {
     }
 
     private func tab(
-        _ connection: PagedConnection, kind: DataSourceKind = .document, stopRead: CollectionTabState.StopRead? = nil
+        _ connection: PagedDocumentConnection, kind: DataSourceKind = .document, stopRead: CollectionTabState.StopRead? = nil
     ) -> CollectionTabState {
         CollectionTabState(ref: CollectionRef(name: "users"), kind: kind, connection: connection, stopRead: stopRead)
     }
@@ -134,7 +134,7 @@ struct CollectionPagesTests {
     private static let written = DataSourceBatchOutcome(succeeded: 1, affected: 1, outcome: .succeeded)
 
     @Test func everyPageTogetherHoldsEachDocumentOnce() async {
-        let connection = PagedConnection { _ in Self.documents(1_200) }
+        let connection = PagedDocumentConnection { _ in Self.documents(1_200) }
         let state = tab(connection)
         state.run()
         await state.buffer.waitUntilFinished()
@@ -152,7 +152,7 @@ struct CollectionPagesTests {
     }
 
     @Test func aFilterThatCannotBeReadIsNotSent() async {
-        let connection = PagedConnection { _ in Self.documents(3) }
+        let connection = PagedDocumentConnection { _ in Self.documents(3) }
         let state = tab(connection)
         state.run()
         await state.buffer.waitUntilFinished()
@@ -169,7 +169,7 @@ struct CollectionPagesTests {
     }
 
     @Test func aFilterTheServerRefusesLeavesTheDocuments() async {
-        let connection = PagedConnection { request in
+        let connection = PagedDocumentConnection { request in
             if request.filter["name"] != nil { throw DataSourceError.queryFailed("unknown operator: $foo") }
             return Self.documents(3)
         }
@@ -184,7 +184,7 @@ struct CollectionPagesTests {
     }
 
     @Test func aLostConnectionLeavesTheDocumentsAndThePageCanBeAskedForAgain() async {
-        let connection = PagedConnection { _ in Self.documents(700) }
+        let connection = PagedDocumentConnection { _ in Self.documents(700) }
         let state = tab(connection)
         state.run()
         await state.buffer.waitUntilFinished()
@@ -204,7 +204,7 @@ struct CollectionPagesTests {
     }
 
     @Test func stopLeavesTheDocumentsAndTellsTheServer() async throws {
-        let connection = PagedConnection { _ in Self.documents(700) }
+        let connection = PagedDocumentConnection { _ in Self.documents(700) }
         let (tags, stopped) = AsyncStream<String>.makeStream()
         let state = tab(connection) { stopped.yield($0) }
         state.run()
@@ -228,7 +228,7 @@ struct CollectionPagesTests {
     }
 
     @Test func aWriteKeepsFilterOrderAndPages() async throws {
-        let connection = PagedConnection { _ in Self.documents(900) }
+        let connection = PagedDocumentConnection { _ in Self.documents(900) }
         let state = tab(connection)
         state.filterText = "{ active: true }"
         state.run()
@@ -252,7 +252,7 @@ struct CollectionPagesTests {
 
     /// The server can have made the change that it answers with an error to.
     @Test func aWriteThatFailedIsReadAgain() async throws {
-        let connection = PagedConnection { _ in Self.documents(3) }
+        let connection = PagedDocumentConnection { _ in Self.documents(3) }
         let state = tab(connection)
         state.run()
         await state.buffer.waitUntilFinished()
@@ -268,7 +268,7 @@ struct CollectionPagesTests {
     }
 
     @Test func aFilterWithoutAMatchIsTakenBack() async {
-        let connection = PagedConnection { request in request.filter == .object([]) ? Self.documents(3) : [] }
+        let connection = PagedDocumentConnection { request in request.filter == .object([]) ? Self.documents(3) : [] }
         let state = tab(connection)
         state.run()
         await state.buffer.waitUntilFinished()
@@ -282,7 +282,7 @@ struct CollectionPagesTests {
     }
 
     @Test func aFilterByAValueKeepsItsTypeAndTheFilterBefore() async throws {
-        let connection = PagedConnection { _ in Self.documents(3) }
+        let connection = PagedDocumentConnection { _ in Self.documents(3) }
         let state = tab(connection)
         state.run()
         await state.buffer.waitUntilFinished()
@@ -299,7 +299,7 @@ struct CollectionPagesTests {
     /// Only without a filter: the server knows how many documents there are,
     /// not how many match.
     @Test func theNumberOfDocumentsIsAnEstimate() async throws {
-        let connection = PagedConnection(count: 4_200_000) { _ in Self.documents(700) }
+        let connection = PagedDocumentConnection(count: 4_200_000) { _ in Self.documents(700) }
         let state = tab(connection)
         state.run()
         await state.buffer.waitUntilFinished()
@@ -317,7 +317,7 @@ struct CollectionPagesTests {
     /// Also with a filter and without a next page, unlike the estimate.
     @Test(arguments: [true, false])
     func aTextIsComparedExactlyWhereTheCollectionWouldNot(collates: Bool) async throws {
-        let connection = PagedConnection(collates: collates) { _ in Self.documents(1) }
+        let connection = PagedDocumentConnection(collates: collates) { _ in Self.documents(1) }
         let state = tab(connection)
         let opened = Self.documents(1)[0]
         let edited = BerryDocument.object([("_id", .int(0)), ("name", .string("An")), ("address", opened["address"] ?? .null)])
@@ -340,7 +340,7 @@ struct CollectionPagesTests {
     /// was opened.
     @Test func aDocumentIsReadAgainByExactlyItsID() async throws {
         func document(_ number: Int64) -> BerryDocument { .object([("_id", .string("ann")), ("n", .int(number))]) }
-        let connection = PagedConnection { _ in [] }
+        let connection = PagedDocumentConnection { _ in [] }
         let state = tab(connection)
         _ = try await state.save(document(2), opened: document(1)) { _ in
             DataSourceBatchOutcome(succeeded: 1, affected: 0, outcome: .succeeded)
@@ -354,7 +354,7 @@ struct CollectionPagesTests {
 
     @Test func theOtherStoresGoOnWithTheirToken() async {
         for kind in [DataSourceKind.vector, .search] {
-            let connection = PagedConnection { _ in [] }
+            let connection = PagedDocumentConnection { _ in [] }
             let state = tab(connection, kind: kind)
             state.run()
             await state.buffer.waitUntilFinished()
@@ -368,7 +368,7 @@ struct CollectionPagesTests {
 
     @Test(arguments: [DataSourceKind.vector, .search])
     func aWriteKeepsThePagesOfTheOtherStores(kind: DataSourceKind) async {
-        let connection = PagedConnection { _ in [] }
+        let connection = PagedDocumentConnection { _ in [] }
         let state = tab(connection, kind: kind)
         state.run()
         await state.buffer.waitUntilFinished()
@@ -382,7 +382,7 @@ struct CollectionPagesTests {
 
     /// With the same token the page would fail each time.
     @Test func aPageThatWasAskedForTooLateIsReadFromTheStart() async {
-        let connection = PagedConnection { _ in [] }
+        let connection = PagedDocumentConnection { _ in [] }
         let state = tab(connection, kind: .search)
         state.run()
         await state.buffer.waitUntilFinished()
@@ -400,13 +400,13 @@ struct CollectionPagesTests {
     }
 
     @Test func aFieldWithADotCannotBeSortedBy() {
-        let state = tab(PagedConnection { _ in [] })
+        let state = tab(PagedDocumentConnection { _ in [] })
         #expect(state.fixedOrderReason == nil && state.sortProblem("name") == nil)
         #expect(state.sortProblem("a.b") != nil && state.sortProblem("$a") != nil)
     }
 
     @Test func theQueryTabGetsTheFilterOnScreen() async throws {
-        let state = tab(PagedConnection { _ in Self.documents(1) })
+        let state = tab(PagedDocumentConnection { _ in Self.documents(1) })
         state.filterText = "{ age: { $gt: 5 } }"
         state.run()
         await state.buffer.waitUntilFinished()
@@ -458,7 +458,7 @@ struct CollectionPagesTests {
     }
 
     @Test func theMenuFiltersByTheClickedField() async throws {
-        let connection = PagedConnection { _ in Self.documents(3) + [.object([("_id", .int(9)), ("extra", .int(1))])] }
+        let connection = PagedDocumentConnection { _ in Self.documents(3) + [.object([("_id", .int(9)), ("extra", .int(1))])] }
         let state = tab(connection)
         state.run()
         await state.buffer.waitUntilFinished()
@@ -484,14 +484,14 @@ struct CollectionPagesTests {
     }
 
     @Test func onlyAFieldThatCanBeSortedByHasASortingHeader() async throws {
-        let state = tab(PagedConnection { _ in [.object([("_id", .int(1)), ("a.b", .int(1))])] })
+        let state = tab(PagedDocumentConnection { _ in [.object([("_id", .int(1)), ("a.b", .int(1))])] })
         state.run()
         await state.buffer.waitUntilFinished()
         #expect(grid(state).1.tableColumns.map { $0.sortDescriptorPrototype?.key } == ["_id", nil])
         state.sort(by: DocumentSort(field: "_id", ascending: false))
         await state.buffer.waitUntilFinished()
         #expect(grid(state).1.sortDescriptors.map(\.ascending) == [false])
-        let points = tab(PagedConnection { _ in [] }, kind: .vector)
+        let points = tab(PagedDocumentConnection { _ in [] }, kind: .vector)
         points.run()
         await points.buffer.waitUntilFinished()
         #expect(grid(points).1.tableColumns.map { $0.sortDescriptorPrototype?.key } == [nil])
@@ -519,7 +519,7 @@ struct CollectionPagesTests {
 
     @Test func picturesOfTheTab() async throws {
         let wide = CGSize(width: 900, height: 320), narrow = CGSize(width: 420, height: 320)
-        let connection = PagedConnection(count: 4_200_000) { request in
+        let connection = PagedDocumentConnection(count: 4_200_000) { request in
             request.filter["name"] == .string("nobody") ? [] : Self.documents(1_200)
         }
         let state = tab(connection)
@@ -541,7 +541,7 @@ struct CollectionPagesTests {
         state.run()
         await state.buffer.waitUntilFinished()
         try await ViewSnapshot.write("collection-no-match", size: wide, view(state))
-        let points = tab(PagedConnection { _ in [] }, kind: .vector)
+        let points = tab(PagedDocumentConnection { _ in [] }, kind: .vector)
         points.run()
         await points.buffer.waitUntilFinished()
         try await ViewSnapshot.write("collection-of-points", size: narrow, view(points))
