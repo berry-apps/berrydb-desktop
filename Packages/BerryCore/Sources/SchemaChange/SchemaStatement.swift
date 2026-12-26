@@ -154,6 +154,10 @@ public enum SchemaStatement {
             let isDatabase = words.count > 1 && ["DATABASE", "SCHEMA"].contains(words[1])
             return found.count > 1 || isDatabase ? found : []
         case "DROP" where driver == .sqlserver: return found.count > 1 ? found : []
+        // SELECT INTO creates the table first. Only the rows are undone when
+        // they cannot be written
+        // (https://learn.microsoft.com/en-us/sql/t-sql/queries/select-into-clause-transact-sql).
+        case "SELECT" where driver == .sqlserver, "WITH" where driver == .sqlserver: return found
         // What a procedure or a block saved before the error is not told.
         case "CALL", "DO", "EXEC", "EXECUTE", "BEGIN": return found.filter { $0.action == .unread }
         default: return []

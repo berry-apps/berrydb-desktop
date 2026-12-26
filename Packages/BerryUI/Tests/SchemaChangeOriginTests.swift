@@ -374,6 +374,15 @@ struct SchemaChangeOriginTests {
         #expect(found(row(.added, .index("i"), [columns, (.unique, .flag(true))]), index) == "possibly 1")
         #expect(found(row(.added, .index("i"), [columns, (filter, .text("(closed IS NOT NULL)"))]), index) == "possibly 1")
         #expect(found(row(.added, .index("i"), [columns]), "CREATE UNIQUE INDEX i ON public.orders (a, b DESC)") == "possibly 1")
+        func built(by method: String) -> SchemaChangeRow {
+            row(.added, .index("i"), [(.columns, .text("a")), (.rule("method"), .text(method))])
+        }
+        let (plain, hash) = ("CREATE INDEX i ON public.orders (a)", "CREATE INDEX i ON public.orders USING hash (a)")
+        #expect(found(built(by: "btree"), plain) == "made 1" && found(built(by: "hash"), hash) == "made 1")
+        #expect(found(built(by: "btree"), hash) == "possibly 1" && found(built(by: "hash"), plain) == "possibly 1")
+        let clustered = "CREATE CLUSTERED INDEX i ON dbo.orders (a)"
+        #expect(found(built(by: "CLUSTERED"), clustered, .sqlserver, "dbo") == "made 1")
+        #expect(found(built(by: "NONCLUSTERED"), clustered, .sqlserver, "dbo") == "possibly 1")
 
         let check = "ALTER TABLE public.orders ADD CONSTRAINT positive CHECK (total > 0)"
         let positive = SchemaChangeRow.Subject.constraint(.check, "positive")
@@ -500,9 +509,8 @@ struct SchemaChangeHistoryTests {
         return found
     }
 
-    /// Nil when another suite took the sink meanwhile, so that a statement
-    /// is missing from the store.
-    private func workspaceWithChanges() async throws -> (vm: WorkspaceViewModel, session: Session, store: BerryStore)? {
+    /// A workspace whose database has two tables that were read once.
+    private func workspace() async throws -> (vm: WorkspaceViewModel, session: Session, store: BerryStore) {
         DriverRegistry.register(SQLiteDriver.self)
         let folder = FileManager.default.temporaryDirectory
         let path = folder.appendingPathComponent("berry-origins-\(UUID().uuidString).sqlite").path
@@ -516,7 +524,13 @@ struct SchemaChangeHistoryTests {
             try await run(sql, on: session, store)
         }
         await vm.harvestGraphNow()
+        return (vm, session, store)
+    }
 
+    /// Nil when another suite took the sink meanwhile, so that a statement
+    /// is missing from the store.
+    private func workspaceWithChanges() async throws -> (vm: WorkspaceViewModel, session: Session, store: BerryStore)? {
+        let (vm, session, store) = try await workspace()
         try await run("ALTER TABLE first ADD COLUMN typed TEXT", on: session, store)
         let design = TableDesign(detail: try await session.introspector.tableDetail(TableRef(database: nil, name: "second")))
         var edited = design
@@ -535,7 +549,7 @@ struct SchemaChangeHistoryTests {
         }
         await vm.harvestGraphNow()
 
-        let entries = try store.history(for: .profile(profile.id))
+        let entries = try store.history(for: .profile(try #require(vm.activeProfileID)))
         let states = entries.filter { $0.sql.contains("ADD COLUMN") && $0.status == "success" }.map(\.transactionState)
         guard states == [.undone, .saved, .saved] else {
             vm.disconnect()
@@ -584,6 +598,54 @@ struct SchemaChangeHistoryTests {
             vm.clearHistory()
             #expect(try await vm.timelineSnapshots().count == changes)
             #expect(Set(try await origins(in: vm).values.map { $0 == .unknown(.incomplete) }) == [true])
+            return
+        }
+        Issue.record("the history sink kept being replaced")
+    }
+
+    /// The schema is read while the transaction is open, and does not show
+    /// the change yet. One that is rolled back is not named for the same
+    /// change by another client.
+    @Test(arguments: [true, false])
+    func aChangeOfATransactionIsLinkedOnceItIsSaved(isSaved: Bool) async throws {
+        for _ in 0..<10 {
+            let (vm, session, store) = try await workspace()
+            defer { vm.disconnect() }
+            let sql = "ALTER TABLE first ADD COLUMN late TEXT"
+            let marks = try await vm.timelineSnapshots().count
+            try await run("BEGIN", on: session, store)
+            try await run(sql, on: session, store)
+            await vm.harvestGraphNow()
+            #expect(try await vm.timelineSnapshots().count == marks)
+            try await run(isSaved ? "COMMIT" : "ROLLBACK", on: session, store)
+            if !isSaved {
+                for try await _ in session.connection.execute(sql) {}
+            }
+            await vm.harvestGraphNow()
+
+            let entries = try store.history(for: .profile(try #require(vm.activeProfileID)))
+            let state: QueryHistoryEntry.TransactionState = isSaved ? .saved : .undone
+            guard let entry = entries.first(where: { $0.sql == sql }), entry.transactionState == state else { continue }
+            let origin = try await origins(in: vm)["first.late"]
+            if isSaved {
+                guard case .made(let statement)? = origin else {
+                    Issue.record("\(String(describing: origin))")
+                    return
+                }
+                #expect(statement.id == entry.id)
+            } else {
+                #expect(origin == .notFound)
+            }
+            #expect(await vm.openSchemaChange(madeBy: entry) == isSaved)
+
+            // The period on the screen is the one that was searched.
+            var mark = try #require(try await vm.timelineSnapshots().first)
+            mark.finishedAt = mark.at.addingTimeInterval(60)
+            guard case let .known(late)? = await vm.schemaChangeOrigins(of: mark, after: nil) else {
+                Issue.record("no origins")
+                return
+            }
+            #expect(late.until == mark.finishedAt)
             return
         }
         Issue.record("the history sink kept being replaced")
@@ -648,6 +710,26 @@ struct StatementOriginStoreTests {
         #expect(found.entries.map(\.sql) == ["stopped earlier", "lost earlier", "long", "inside", "failed", "stopped"])
         #expect(found.isComplete)
         #expect(try !store.statements(profileID: profileID, from: nil, through: start).isComplete)
+    }
+
+    /// Others see what a transaction did once it is saved, which can be after
+    /// a reading that began when its statements had ended.
+    @Test func aStatementCountsUntilItsTransactionEnds() throws {
+        func ran(_ sql: String, at offset: TimeInterval) throws -> UUID {
+            let session = UUID()
+            try record(sql, at: offset, session: session, .open)
+            return session
+        }
+        try store.endTransaction(sessionID: ran("saved before", at: -60), isSaved: true, at: start.addingTimeInterval(-1))
+        try store.endTransaction(sessionID: ran("saved", at: -50), isSaved: true, at: start.addingTimeInterval(1))
+        try store.endTransaction(sessionID: ran("undone", at: -40), isSaved: false, at: start.addingTimeInterval(1))
+        // The rest of its transaction can be saved later.
+        try store.leaveTransactionUnsettled(sessionID: ran("undone in part", at: -30), at: start.addingTimeInterval(-1))
+        _ = try ran("open", at: -20)
+        _ = try ran("open for days", at: -200_000)
+        let found = try store.statements(profileID: profileID, from: start, through: start.addingTimeInterval(50)).entries
+        #expect(found.map(\.sql) == ["saved", "undone in part", "open"])
+        #expect(found.map(\.transactionState) == [.saved, nil, .open])
     }
 
     /// The reading of rules can have failed while the rest was read, so a
@@ -720,6 +802,18 @@ struct StatementOriginStoreTests {
         try store.clearHistory()
         #expect(try !store.statements(profileID: profileID, from: start, through: Date()).isComplete)
         #expect(try store.statements(profileID: profileID, from: Date().addingTimeInterval(1), through: Date()).isComplete)
+    }
+
+    /// A command-line client goes on when the app quits, and nothing tells the
+    /// app later how long it ran.
+    @Test func aScriptThatOutlivesTheAppLeavesTheGapOpen() throws {
+        let nextHour = Date().addingTimeInterval(3_600)
+        try store.updateSchemaGraphState(profileID: profileID) { $0.lastCheckedAt = Date() }
+        try store.noteHistoryGap(profileID: profileID, goesOn: true)
+        #expect(try !store.statements(profileID: profileID, from: nextHour, through: nextHour).isComplete)
+        // It ended while the app was there.
+        try store.noteHistoryGap(profileID: profileID)
+        #expect(try store.statements(profileID: profileID, from: nextHour, through: nextHour).isComplete)
     }
 
     @Test func aPageCanBeReadAroundAnEntry() throws {

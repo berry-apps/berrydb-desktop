@@ -1,3 +1,4 @@
+import BerryCore
 import BerryDriverKit
 import BerryStore
 import Foundation
@@ -114,10 +115,14 @@ struct HarvestRulesTests {
         fake.catalog.details[ref] = TableDetail(ref: ref, columns: [column], indexes: [], foreignKeys: [])
     }
 
-    /// Whichever pass gets to read the rules, one change is one entry.
-    @Test func rulesOfAReadingThatWasStoppedBelongToTheChangeOfItsPass() async throws {
+    /// Whichever pass gets to read the rules, one change is one entry, also
+    /// where the second pass finds the version of the catalog that the first
+    /// one stored.
+    @Test(arguments: [false, true])
+    func rulesOfAReadingThatWasStoppedBelongToTheChangeOfItsPass(hasVersions: Bool) async throws {
         let fake = RulesIntrospector()
         fake.catalog.seed(tables: 3)
+        fake.catalog.token = hasVersions ? "v1" : nil
         await fake.gate.open()
         let (store, coordinator, landings) = try make(fake)
         _ = await coordinator.request(.userAction, for: profile)
@@ -127,6 +132,7 @@ struct HarvestRulesTests {
         // the next request comes before the checks are read.
         await fake.gate.close()
         try change("t0", in: fake, to: "bigint")
+        fake.catalog.token = hasVersions ? "v2" : nil
         fake.rules = [first: checked, TableRef(database: "shop", name: "t1"): checked]
         guard case .updated = await coordinator.request(.userAction, for: profile) else { Issue.record("no change"); return }
         try await waitUntil { fake.ruleReads.count == 2 }
@@ -144,6 +150,61 @@ struct HarvestRulesTests {
         // The change covers the time until its rules were read.
         let finished = try #require(marks[0].finishedAt)
         #expect(finished >= marks[0].at)
+    }
+
+    /// The version of the catalog was stored before the rules were read, so it
+    /// does not tell that they are older.
+    @Test func rulesThatCouldNotBeReadAreReadByTheNextPass() async throws {
+        let fake = RulesIntrospector()
+        fake.catalog.seed(tables: 2)
+        fake.catalog.token = "v1"
+        await fake.gate.open()
+        let (store, coordinator, landings) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        try await waitUntil { await landings.count == 1 }
+
+        fake.rules = [first: checked]
+        fake.failure = DriverError.queryFailed(message: "timeout", code: nil)
+        fake.catalog.token = "v2"
+        _ = await coordinator.request(.ownDDL, for: profile)
+        try await waitUntil { fake.catalog.calls.contains { $0.name == "refused rules" } }
+        fake.failure = nil
+        _ = await coordinator.request(.ownDDL, for: profile)
+        try await waitUntil { await landings.count == 2 }
+        #expect(try GraphReader(store: store).rules(profileID: profile, of: first) == checked)
+        let marks = try store.schemaChangeMarks(profileID: profile)
+        try #require(marks.count == 2)
+        // The check can be as old as the last reading that saw the rules.
+        #expect(marks[0].rulesChanged == 1 && marks[0].previousCheckAt == marks[1].at)
+
+        // Read to the end, they are not read again for the same version.
+        _ = await coordinator.request(.ownDDL, for: profile)
+        _ = await coordinator.request(.ownDDL, for: profile)
+        #expect(fake.ruleReads == [2, 2, 2])
+    }
+
+    /// What is stored also reaches the assistant and MCP clients.
+    @Test func thePasswordInTheQueryOfAViewIsNotStored() async throws {
+        let fake = RulesIntrospector()
+        fake.catalog.seed(tables: 1)
+        await fake.gate.open()
+        func rules(_ password: String) -> TableRules {
+            let source = "dblink('host=db password=\(password)', 'SELECT 1')"
+            var index = TableRules.Index(name: "i", method: nil, isUnique: false, parts: [.init("id"), .init(source, isExpression: true)])
+            index.filter = "id > 0"
+            return TableRules(
+                constraints: [.init(name: "c", kind: .check, definition: "id > 0")], indexes: [index],
+                viewText: "SELECT * FROM \(source) AS r (a int)"
+            )
+        }
+        fake.rules = [first: rules("hunter2")]
+        let (store, coordinator, landings) = try make(fake)
+        _ = await coordinator.request(.userAction, for: profile)
+        try await waitUntil { await landings.count == 1 }
+        let stored = try #require(try store.schemaRules(profileID: profile).first?.rules)
+        #expect(!stored.contains("hunter2"))
+        // The rest is as the server gave it.
+        #expect(TableRules(json: stored) == rules(SQLSecretRedactor.mask))
     }
 
     /// A pass that found a change of its own leaves the rules of the one

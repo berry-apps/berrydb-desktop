@@ -439,6 +439,8 @@ private struct PassResult: Sendable {
     var failure: HarvestErrorCode?
     /// When the pass began, under which its change is recorded.
     var checkedAt: Date?
+    /// The start of the last whole pass before it, as it is stored.
+    var previousCheckAt: Date?
     /// The catalog's version is the one of the pass before.
     var isSameVersion = false
     /// What the pass read with.
@@ -541,7 +543,8 @@ struct HarvestPass: Sendable {
             let outcome = try await harvest(state: state, checkedAt: checkedAt, progress: &progress)
             return PassResult(
                 outcome: outcome, isFailure: false, prunedAt: pruneDue ? prune(at: checkedAt) : nil,
-                checkedAt: checkedAt, isSameVersion: progress.isSameVersion, introspector: progress.introspector
+                checkedAt: checkedAt, previousCheckAt: state?.lastCheckedAt, isSameVersion: progress.isSameVersion,
+                introspector: progress.introspector
             )
         } catch {
             return failed(error, progress: progress)
@@ -551,17 +554,22 @@ struct HarvestPass: Sendable {
     /// Reads the rules of the stored objects, those without any first, and
     /// returns whether it stored some. The fingerprints do not see a check, a
     /// comment or the body of a view, so every pass over a changed or unknown
-    /// catalog reads all of them again, and so does a refresh by hand.
+    /// catalog reads all of them again, and so does a refresh by hand. So does
+    /// one over an unchanged catalog when the pass before did not read them to
+    /// the end: its version was stored before they were read.
     ///
     /// Rules that changed since the last reading are recorded under the change
-    /// of this pass, or of the one before it that did not get to them. Not part of its outcome: what could not be read stays as it
-    /// was, an object without rules saying so, and the next pass tries again.
+    /// of this pass, or of the one before it that did not get to them. Not
+    /// part of its outcome: what could not be read stays as it was, an object
+    /// without rules saying so, and the next pass tries again.
     fileprivate func readRules(after result: PassResult) async -> RulesReading {
         guard let reader = result.introspector as? any TableRulesReading else { return RulesReading(isComplete: true) }
         var reading = RulesReading()
         do {
-            let onlyMissing = result.isSameVersion && reason < .userAction
-            let scope = PassScope(selectedSchemas: try store.schemaGraphState(profileID: profileID)?.selectedSchemas)
+            let state = try store.schemaGraphState(profileID: profileID)
+            let isLastReadingWhole = state?.rulesCheckedAt == result.previousCheckAt
+            let onlyMissing = result.isSameVersion && isLastReadingWhole && reason < .userAction
+            let scope = PassScope(selectedSchemas: state?.selectedSchemas)
             let objects = try store.schemaObjectsByRules(profileID: profileID)
                 .filter { !(onlyMissing && $0.hasRules) }.map(\.object)
             for start in stride(from: 0, to: objects.count, by: chunkSize) {
@@ -604,7 +612,9 @@ struct HarvestPass: Sendable {
         }
         return try zip(objects, refs).compactMap { object, ref in
             guard let rules = rules[ref] else { return nil }
-            return SchemaRulesRecord(database: object.database, name: object.name, kind: object.kind, rules: try rules.json())
+            return SchemaRulesRecord(
+                database: object.database, name: object.name, kind: object.kind, rules: try rules.withoutPasswords().json()
+            )
         }
     }
 

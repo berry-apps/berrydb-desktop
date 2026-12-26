@@ -82,7 +82,9 @@ struct SchemaChangeOrigins: Equatable, Sendable {
 
     /// The start of the reading before the change; nil when it is not known.
     let after: Date?
-    /// The start of the reading that found it.
+    /// The end of the reading that found it, or its start in a change that
+    /// does not say when that was. Rules can be read by a later pass than the
+    /// rest, so the change can be younger than the start.
     let until: Date
     /// Whether the history holds every statement logged since `after`.
     let isComplete: Bool

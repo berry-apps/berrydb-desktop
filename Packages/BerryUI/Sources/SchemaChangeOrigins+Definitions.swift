@@ -33,11 +33,20 @@ extension SchemaChangeOrigins {
         case (.unique, .flag(let isUnique)): return isUnique == (written.says("UNIQUE") || written.says("PRIMARY"))
         case (.rule("filter"), .text(let condition)): return written.hasCondition(condition, ofIndex: true)
         case (.rule("included"), .text(let columns)): return written.says("INCLUDE (\(columns))")
-        // The usual one is often not written.
-        case (.rule("method"), _): return true
+        case (.rule("method"), .text(let method)):
+            if written.says("USING") { return written.says("USING \(method)") }
+            // Without a word for it a text means the usual one.
+            return usualMethods.contains(method.lowercased()) || written.says(method)
         default: return false
         }
     }
+
+    /// What PostgreSQL and MySQL, and what SQL Server build when the text does
+    /// not say
+    /// (https://www.postgresql.org/docs/current/sql-createindex.html,
+    /// https://dev.mysql.com/doc/refman/8.4/en/create-index.html,
+    /// https://learn.microsoft.com/en-us/sql/t-sql/statements/create-index-transact-sql).
+    private static let usualMethods: Set<String> = ["btree", "nonclustered"]
 
     private static func confirmsConstraint(
         _ written: WrittenDefinition, _ part: TableRuleChange.Part, _ attribute: SchemaChangeRow.Attribute

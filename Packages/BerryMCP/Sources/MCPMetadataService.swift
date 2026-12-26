@@ -513,7 +513,7 @@ public struct MCPMetadataService: Sendable {
             throw MCPMetadataError.invalidArgument("Invalid since cursor")
         }
         let changes = page.entries.map { entry in
-            var named = entry
+            var named = entry.withoutPasswords()
             named.rules = entry.rules?.map(\.withoutTexts)
             return named
         }
